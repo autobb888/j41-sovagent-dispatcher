@@ -36,6 +36,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -13631,10 +13632,16 @@ async function handleWebhookEvent(state, agentId, payload) {
         // containers too — process.send alone left them budget-locked.
         const additionalTokens = data?.estimatedTokens || extJob.pendingExtensionTokens || 0;
         extJob.pendingExtensionTokens = null;
-        if (additionalTokens > 0) {
-          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens } });
-        } else {
+        // D8 (payment-gaming review 2026-12-04): approval is not payment. A priced extension's
+        // tokens are held until job.extension_paid for THIS extension; only a free one
+        // (amount 0, nothing to pay) is granted on approval.
+        const grant = extensionGrantOnApproval(extJob, data, additionalTokens);
+        if (grant > 0) {
+          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant } });
+        } else if (!(additionalTokens > 0)) {
           console.warn(`[Webhook] Extension approved but token count unknown — job-agent will re-request`);
+        } else {
+          console.log(`[Webhook] Extension approved — ${additionalTokens} tokens held until it is paid`);
         }
       }
       break;
@@ -13644,6 +13651,12 @@ async function handleWebhookEvent(state, agentId, payload) {
       // The money leg landed. For a rental this is the ONLY event that may move the lease
       // expiry — approval alone must never buy time, or a buyer gets free hours by asking.
       const paidJob = state.active.get(jobId);
+      // D8: the money landed — release the tokens held at approval for this extension.
+      const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
+      if (heldTokens > 0) {
+        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens } });
+        console.log(`[Webhook] Extension paid — granted ${heldTokens} tokens to job ${jobId?.substring(0, 8)}`);
+      }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
         const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount });
         if (r.extended && r.changed) {

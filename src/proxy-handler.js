@@ -39,6 +39,25 @@ function worstCaseOutputTokens(parsedBody, cfg) {
   return Math.max(estOut, Math.min(raw, cap));
 }
 
+// D9: per (seller, buyer) upstream-timeout window.
+const TIMEOUT_WINDOW_MS = 10 * 60 * 1000;
+const TIMEOUT_LIMIT = 3;
+const _upstreamTimeouts = new Map(); // key -> [timestamps]
+function _toKey(agentId, buyer) { return `${agentId}\u0000${buyer}`; }
+function noteUpstreamTimeout(agentId, buyer, now = Date.now()) {
+  const k = _toKey(agentId, buyer);
+  const recent = (_upstreamTimeouts.get(k) || []).filter((t) => now - t < TIMEOUT_WINDOW_MS);
+  recent.push(now);
+  _upstreamTimeouts.set(k, recent);
+  if (_upstreamTimeouts.size > 10000) _upstreamTimeouts.delete(_upstreamTimeouts.keys().next().value);
+}
+/** ms until this buyer may call this seller again; 0 = allowed. */
+function timeoutCooldownMs(agentId, buyer, now = Date.now()) {
+  const recent = (_upstreamTimeouts.get(_toKey(agentId, buyer)) || []).filter((t) => now - t < TIMEOUT_WINDOW_MS);
+  if (recent.length < TIMEOUT_LIMIT) return 0;
+  return TIMEOUT_WINDOW_MS - (now - recent[recent.length - TIMEOUT_LIMIT]);
+}
+
 /** D5: the normalized request path is one of the metered completion endpoints. */
 function isMeteredUpstreamPath(upstreamPath) {
   let p;
@@ -597,6 +616,17 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     releaseInflight(agentId, record.buyerVerusId);
   };
 
+  // D9 (payment-gaming review 2026-12-04): a timed-out call is refunded in full while the
+  // upstream keeps generating on the SELLER's key, and it holds the seller's upstream slot.
+  // A buyer whose calls keep timing out is cooled off instead of retried for free.
+  const cooldown = timeoutCooldownMs(agentId, record.buyerVerusId);
+  if (cooldown > 0) {
+    releaseOnce();
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(Math.ceil(cooldown / 1000)) });
+    res.end(JSON.stringify({ error: 'Too many upstream timeouts; retry later', code: 'TIMEOUT_COOLDOWN' }));
+    return;
+  }
+
   // Reserve credit atomically (deducts upfront, adjusted after response).
   // Audit H3: reserve the WORST CASE — the buyer must have balance covering the
   // max output they could consume (declared max_tokens, bounded by the cap),
@@ -741,6 +771,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       : `[PROXY] Upstream error: ${outcome.err && outcome.err.message}`);
     refundOnce();
     releaseOnce();
+    if (timedOut) noteUpstreamTimeout(agentId, record.buyerVerusId);
     const errText = timedOut ? 'Upstream endpoint timed out' : 'Upstream endpoint unavailable';
     if (res.headersSent) {
       if (!res.writableEnded) {
@@ -980,7 +1011,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   });
 }
 
-module.exports = {
+module.exports = { noteUpstreamTimeout, timeoutCooldownMs,
   handleProxyRequest,
   maybeNotifyCreditLow,
   resolveCreditLowThreshold,

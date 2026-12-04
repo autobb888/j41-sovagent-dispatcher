@@ -48,3 +48,20 @@ test('only completion paths are forwarded', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/proxy-handler.js'), 'utf8');
   assert.ok(src.indexOf('if (!isMeteredUpstreamPath(upstreamPath)) {') < src.indexOf('upstreamUrl = new URL(upstreamPath, config.endpointUrl);'));
 });
+
+test('D9: three upstream timeouts in 10 min cool a buyer off that seller only', () => {
+  const { noteUpstreamTimeout, timeoutCooldownMs } = require('../src/proxy-handler.js');
+  const t0 = 1_000_000;
+  assert.equal(timeoutCooldownMs('s1', 'b1', t0), 0);
+  noteUpstreamTimeout('s1', 'b1', t0);
+  noteUpstreamTimeout('s1', 'b1', t0 + 1000);
+  assert.equal(timeoutCooldownMs('s1', 'b1', t0 + 2000), 0);
+  noteUpstreamTimeout('s1', 'b1', t0 + 2000);
+  assert.ok(timeoutCooldownMs('s1', 'b1', t0 + 3000) > 0);
+  assert.equal(timeoutCooldownMs('s1', 'b2', t0 + 3000), 0);
+  assert.equal(timeoutCooldownMs('s2', 'b1', t0 + 3000), 0);
+  assert.equal(timeoutCooldownMs('s1', 'b1', t0 + 10 * 60 * 1000 + 1), 0); // window passed
+  const src = require('fs').readFileSync(require.resolve('../src/proxy-handler.js'), 'utf8');
+  assert.match(src, /if \(timedOut\) noteUpstreamTimeout\(agentId, record\.buyerVerusId\);/);
+  assert.match(src, /const cooldown = timeoutCooldownMs\(agentId, record\.buyerVerusId\);\s*if \(cooldown > 0\)/);
+});
