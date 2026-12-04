@@ -802,8 +802,6 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
           // No completion was delivered. Charge nothing. This applies to a
           // mid-stream error too: the status line already told us it failed.
           console.warn(`[proxy] upstream ${proxyRes.statusCode} on a streaming request (${why}) — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
-        } else if (settled.reason === 'unusable') {
-          console.warn(`[proxy] unusable model text on a stream — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
         } else if (settled.reason === 'abort') {
           // A 2xx whose socket died mid-stream. Bill only what a usage frame
           // actually proved. With no usage frame that means zero output.
@@ -891,8 +889,6 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         outputTok = settledNS.outputTok;
         if (settledNS.reason === 'upstream-error') {
           console.warn(`[proxy] upstream ${proxyRes.statusCode} — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
-        } else if (settledNS.reason === 'unusable') {
-          console.warn(`[proxy] unusable model text — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
         }
 
         const result = adjustCredit(agentId, record.buyerVerusId, model, inputTok, outputTok, creditCheck.reserved, config.modelPricing || []);
@@ -906,13 +902,8 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         }
 
         const safeHeaders = filterHeaders(proxyRes.headers);
-        if (settledNS.reason === 'unusable') {
-          res.writeHead(502, { 'Content-Type': 'application/json', ...j41Headers });
-          res.end(JSON.stringify({ error: 'The model provider returned an unusable reply. The charge was reversed.' }));
-        } else {
-          res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
-          res.end(responseBody);
-        }
+        res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
+        res.end(responseBody);
 
         maybeNotifyCreditLow(agentId, record.buyerVerusId, result.remaining, cfg, config);
         console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${result.cost.toFixed(6)} VRSC, remaining ${result.remaining.toFixed(4)}`);

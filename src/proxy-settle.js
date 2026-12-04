@@ -1,7 +1,5 @@
 'use strict';
 
-const { isModelOutageText } = require('./model-outage');
-
 function completionText(raw) {
   const s = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw || '');
   const trimmed = s.trim();
@@ -29,9 +27,17 @@ function completionText(raw) {
 }
 
 /**
- * What the meter may keep. An error, a dropped stream with no usage, and an
- * unusable completion cost nothing. A 2xx with no usage frame keeps the
- * reserved output so a silent upstream cannot give the tokens away.
+ * What the meter may keep. An error and a dropped stream with no usage cost
+ * nothing. A 2xx with no usage frame keeps the reserved output so a silent
+ * upstream cannot give the tokens away.
+ *
+ * The completion TEXT never decides the bill (payment-gaming review D1,
+ * 2026-12-04). It used to: a 2xx whose text "looked like an outage" was billed
+ * 0 after streaming in full. The outage test counts only [A-Za-z0-9], so every
+ * Chinese, Japanese or Arabic answer was free, and a buyer could simply ask the
+ * model to say "I experienced a temporary issue". Those sentences are the
+ * dispatcher's own labour fallback, never an upstream API's — an upstream that
+ * fails says so with its status code. `text` is accepted and ignored.
  */
 function settleTokenCounts({
   statusOk = false,
@@ -42,8 +48,8 @@ function settleTokenCounts({
   reserveOutput = 0,
   text = '',
 } = {}) {
+  void text;
   if (!statusOk) return { inputTok: 0, outputTok: 0, reason: 'upstream-error' };
-  if (text && isModelOutageText(text)) return { inputTok: 0, outputTok: 0, reason: 'unusable' };
   if (aborted) return { inputTok, outputTok: sawOutput ? outputTok : 0, reason: 'abort' };
   if (!sawOutput) return { inputTok, outputTok: reserveOutput, reason: 'no-usage' };
   return { inputTok, outputTok, reason: 'usage' };

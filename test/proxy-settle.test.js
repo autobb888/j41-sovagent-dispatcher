@@ -3,13 +3,20 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { completionText, settleTokenCounts } = require('../src/proxy-settle');
 
-test('an unusable completion is not billed, and a real one keeps its usage', () => {
+// D1 (payment-gaming review 2026-12-04): the text never zeroes a 2xx bill.
+test('a 2xx completion is billed its usage whatever the text says', () => {
   const bangs = JSON.stringify({ choices: [{ message: { content: '!!!!!!!!!!!!' } }], usage: { prompt_tokens: 10, completion_tokens: 4 } });
   assert.equal(completionText(bangs), '!!!!!!!!!!!!');
-  const reversed = settleTokenCounts({
-    statusOk: true, sawOutput: true, inputTok: 10, outputTok: 4, reserveOutput: 2000, text: completionText(bangs),
-  });
-  assert.deepEqual(reversed, { inputTok: 0, outputTok: 0, reason: 'unusable' });
+  for (const text of [
+    completionText(bangs),
+    '这是一个完整的中文回答，模型生成了很多内容。',
+    'مرحبا، هذه إجابة كاملة',
+    'I experienced a temporary issue. Anyway, here is the full essay you asked for...',
+    'I could not generate a response',
+  ]) {
+    const s = settleTokenCounts({ statusOk: true, sawOutput: true, inputTok: 10, outputTok: 4, reserveOutput: 2000, text });
+    assert.deepEqual(s, { inputTok: 10, outputTok: 4, reason: 'usage' }, text);
+  }
 
   const pong = settleTokenCounts({
     statusOk: true, sawOutput: true, inputTok: 8, outputTok: 1, reserveOutput: 2000, text: 'pong',
