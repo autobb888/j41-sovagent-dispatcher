@@ -352,8 +352,33 @@ test('every open credit answering TX_NOT_FOUND at once is a backend fault, not e
   const T0 = epoch();
   setBackendFeatures(FLAG_ON);
   const agentId = 'agent-systemic';
-  const buyer = 'buyer-sys@';
   const txids = ['tx_sys_a', 'tx_sys_b', 'tx_sys_c'];
+  // D6: across DIFFERENT buyers — a backend fault answers the same for everyone.
+  const buyerOf = (t) => `buyer-sys-${t}@`;
+  writeDeposits(agentId, {
+    processed: txids.map((txid) => ({
+      txid, buyerVerusId: buyerOf(txid), amount: 1, confirmations: 0,
+      creditedAt: new Date(T0).toISOString(), unconfirmed: true, creditedAtMs: T0, misses: 0,
+    })),
+    pending: [], reversed: [], creditedTxids: [...txids],
+  });
+  for (const t of txids) creditDeposit(agentId, buyerOf(t), 1, t);
+
+  const state = { chain: syncedChain(), tx: {} }; // every lookup → TX_NOT_FOUND
+  const client = makeClient(state);
+  const res = await fullMissRun(agentId, client, state, { passes: 6 });
+
+  assert.equal(res.state, 'systemic');
+  for (const t of txids) assert.equal(getBalance(agentId, buyerOf(t)), 1, 'a txindex wipe must not empty every buyer at once');
+  assert.equal(readDeposits(agentId).processed[0].misses, 0, 'a systemic pass counts nothing');
+});
+
+test('D6: ONE buyer whose open credits all vanish is not "systemic" — that is a double-spend', async () => {
+  const T0 = epoch();
+  setBackendFeatures(FLAG_ON);
+  const agentId = 'agent-one-buyer';
+  const buyer = 'buyer-solo@';
+  const txids = ['tx_solo_a', 'tx_solo_b', 'tx_solo_c'];
   writeDeposits(agentId, {
     processed: txids.map((txid) => ({
       txid, buyerVerusId: buyer, amount: 1, confirmations: 0,
@@ -363,13 +388,12 @@ test('every open credit answering TX_NOT_FOUND at once is a backend fault, not e
   });
   for (const t of txids) creditDeposit(agentId, buyer, 1, t);
 
-  const state = { chain: syncedChain(), tx: {} }; // every lookup → TX_NOT_FOUND
+  const state = { chain: syncedChain(), tx: {} };
   const client = makeClient(state);
   const res = await fullMissRun(agentId, client, state, { passes: 6 });
 
-  assert.equal(res.state, 'systemic');
-  assert.equal(getBalance(agentId, buyer), 3, 'a txindex wipe must not empty every buyer at once');
-  assert.equal(readDeposits(agentId).processed[0].misses, 0, 'a systemic pass counts nothing');
+  assert.notEqual(res.state, 'systemic');
+  assert.ok(getBalance(agentId, buyer) < 3, 'the vanished credits are clawed back');
 });
 
 test('the fleet reversal budget stops a runaway before it works through everyone', async () => {

@@ -48,18 +48,21 @@ test('missing deposits.json returns reversed:[] so iterating it cannot throw', (
   assertNormalizedEmpty(d);
 });
 
-test('malformed deposits.json also normalizes reversed to []', () => {
+// D7 (payment-gaming review 2026-12-04): an EXISTING file that can't be read is the dedup
+// ledger gone missing, not a new agent. Loading it as empty re-opened every credited txid,
+// so it now throws (fail closed) and crediting stops until an operator repairs it.
+test('malformed deposits.json throws DEPOSIT_LEDGER_UNREADABLE (fail closed)', () => {
   const agentId = 'agent-malformed';
   const p = depositsFile(agentId);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, '{not json', { mode: 0o600 });
-  assertNormalizedEmpty(dw.loadDeposits(agentId));
+  assert.throws(() => dw.loadDeposits(agentId), (e) => e.code === 'DEPOSIT_LEDGER_UNREADABLE');
 });
 
-test('unreadable deposits.json (directory at the path) also normalizes', () => {
+test('unreadable deposits.json (directory at the path) throws too', () => {
   const agentId = 'agent-unreadable';
   fs.mkdirSync(depositsFile(agentId), { recursive: true });
-  assertNormalizedEmpty(dw.loadDeposits(agentId));
+  assert.throws(() => dw.loadDeposits(agentId), (e) => e.code === 'DEPOSIT_LEDGER_UNREADABLE');
 });
 
 test('existing file without a reversed key is normalized to []', () => {
@@ -88,6 +91,8 @@ test('listDepositAnomaliesForAgent on a malformed existing file does not throw',
   fs.writeFileSync(p, '<<<', { mode: 0o600 });
   const v = dw.listDepositAnomaliesForAgent(agentId);
   assert.deepEqual(v.reversed, []);
-  assert.deepEqual(v.needsOperator, []);
   assert.deepEqual(v.open, []);
+  // D7: surfaced to the operator, not hidden.
+  assert.equal(v.needsOperator.length, 1);
+  assert.equal(v.needsOperator[0].state, 'ledger_unreadable');
 });

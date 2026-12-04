@@ -134,6 +134,31 @@ function requiredConfirmations(amount) {
   return 6;                    // 6 blocks for large
 }
 
+// D6 (payment-gaming review 2026-12-04): the 0-conf tier was per deposit, so any number
+// of sub-2-VRSC deposits from one chain of unconfirmed outputs were all credited at once,
+// and conflicting the root took them all back. Unconfirmed credit is capped per agent; past
+// the cap a small deposit waits for one block like a medium one.
+const ZEROCONF_OPEN_CAP_DEFAULT = 5;
+function zeroConfOpenCap() {
+  const n = Number(process.env.J41_ZEROCONF_OPEN_CAP);
+  return Number.isFinite(n) && n >= 0 ? n : ZEROCONF_OPEN_CAP_DEFAULT;
+}
+function openZeroConfTotal(deposits) {
+  return (deposits && Array.isArray(deposits.processed) ? deposits.processed : [])
+    .filter((r) => r && r.unconfirmed)
+    .reduce((n, r) => n + (Number(r.amount) || 0), 0);
+}
+/**
+ * The confirmations this deposit needs given what is already credited unconfirmed. A tx
+ * the backend reports orphaned (block left the main chain) is never 0-conf money.
+ */
+function effectiveRequiredConfirmations(amount, deposits, txStatus) {
+  const base = requiredConfirmations(amount);
+  if (base > 0) return base;
+  if (txStatus && txStatus.orphaned === true) return 1;
+  return openZeroConfTotal(deposits) + Number(amount) > zeroConfOpenCap() ? 1 : 0;
+}
+
 function depositsPath(agentId) {
   return path.join(AGENTS_DIR, agentId, 'deposits.json');
 }
@@ -178,13 +203,13 @@ function _hasCreditedTxid(deposits, txid) {
 }
 
 function _rememberCreditedTxid(deposits, txid) {
-  if (!deposits.creditedTxids.includes(txid)) deposits.creditedTxids.push(txid);
-  if (deposits.creditedTxids.length > CREDITED_TXID_CAP) {
-    const dropped = deposits.creditedTxids.splice(0, deposits.creditedTxids.length - CREDITED_TXID_CAP);
-    // Loud on purpose. Past this horizon a re-reported deposit CAN be credited
-    // twice, and a silent cap would make that look like it never happened.
-    console.warn(`[Deposits] dedup ledger full — ${dropped.length} oldest txid(s) evicted; ` +
-      'a deposit older than that horizon could be re-reported and credited again');
+  if (deposits.creditedTxids.includes(txid)) return;
+  deposits.creditedTxids.push(txid);
+  // D7 (2026-12-04): never evict. An evicted txid could be re-reported and credited again,
+  // so the cap only warns (each entry is one real deposit, ~70 bytes).
+  if (deposits.creditedTxids.length % CREDITED_TXID_CAP === 0) {
+    console.warn(`[Deposits] dedup ledger holds ${deposits.creditedTxids.length} txids; ` +
+      'none are evicted (eviction would allow a double credit)');
   }
 }
 
@@ -309,10 +334,19 @@ function releaseTxid(agentId, txid) {
 
 function loadDeposits(agentId) {
   const p = depositsPath(agentId);
+  if (!fs.existsSync(p)) return _normalizeDeposits({});
+  // Payment-gaming review D7 (2026-12-04): fail CLOSED. This file is the only thing
+  // stopping a txid being credited twice. Loading an unreadable file as empty (as before)
+  // re-opened every deposit ever credited — and the next save overwrote the evidence.
   try {
-    if (fs.existsSync(p)) return _normalizeDeposits(JSON.parse(fs.readFileSync(p, 'utf8')));
-  } catch {}
-  return _normalizeDeposits({});
+    return _normalizeDeposits(JSON.parse(fs.readFileSync(p, 'utf8')));
+  } catch (e) {
+    const err = new Error(`deposit ledger unreadable for ${agentId} (${p}): ${e.message}. ` +
+      'Crediting is stopped for this agent until an operator repairs or restores the file.');
+    err.code = 'DEPOSIT_LEDGER_UNREADABLE';
+    console.error(`[Deposits] ${err.message}`);
+    throw err;
+  }
 }
 
 function saveDeposits(agentId, data) {
@@ -470,6 +504,9 @@ async function reportDeposit(agentId, client, report, payAddress, network = 'ver
     if (e && e.code === 'DEPOSIT_LOCK_BUSY') {
       return { credited: false, code: 'BUSY', message: 'Deposit ledger is busy; please retry in a moment' };
     }
+    if (e && e.code === 'DEPOSIT_LEDGER_UNREADABLE') {
+      return { credited: false, code: 'LEDGER_UNREADABLE', message: 'Deposit ledger is unreadable; crediting is paused until the operator repairs it' };
+    }
     throw e;
   }
 }
@@ -611,7 +648,7 @@ async function _reportVerifiedDeposit(agentId, client, report, payAddress, netwo
 
     // Check confirmations
     const txStatus = await client.getTxStatus(txid);
-    const required = requiredConfirmations(expectedAmount);
+    const required = effectiveRequiredConfirmations(expectedAmount, loadDeposits(agentId), txStatus);
     if (txStatus.confirmations < required) {
       // Add to pending — will be credited when confirmed.
       //
@@ -1172,7 +1209,11 @@ async function _reconcileLocked(agentId, client, now, emit) {
   // its peers' tip, so this is judged over the STRONG class — the class that
   // can actually move money.
   const strongMisses = lookups.filter((l) => l.strength === 'strong').length;
-  if (lookups.length > 1 && strongMisses === lookups.length) {
+  // D6: a backend fault answers the same for EVERY buyer. When every open credit belongs to
+  // ONE buyer, "all missing" is exactly what that buyer double-spending all of them looks
+  // like — so it is not called systemic; the normal miss count (and later restore) applies.
+  const missBuyers = new Set(lookups.map((l) => String(l.rec.buyerVerusId || '')));
+  if (lookups.length > 1 && strongMisses === lookups.length && missBuyers.size > 1) {
     console.error(`[Deposits] ${agentId}: all ${lookups.length} open 0-conf lookups returned TX_NOT_FOUND ` +
       'identically — treating as a backend-side fault, not as evidence about any transaction. Nothing counted.');
     const restoredOnly = await _recheckReversals(agentId, client, now, emit);
@@ -1677,7 +1718,11 @@ function listDepositAnomaliesForAgent(agentId) {
   const hit = _anomalyCache.get(agentId);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
 
-  const d = loadDeposits(agentId);
+  let d;
+  try { d = loadDeposits(agentId); } catch (e) {
+    // Unreadable ledger: surface it as an operator item; never cache it.
+    return { agentId, open: [], reversed: [], needsOperator: [{ txid: null, state: 'ledger_unreadable', reason: e.message }] };
+  }
   const open = d.processed
     .filter((r) => r && (r.unconfirmed || r.crediting))
     .map((r) => ({
@@ -2125,4 +2170,4 @@ async function notifyJ41CreditLow(sellerWif, sellerVerusId, buyerVerusId, balanc
   }
 }
 
-module.exports = { networkCurrency, retryPendingNotifies, _pendingNotifies, NOTIFY_MAX_ATTEMPTS, STUCK_CREDITING_MS, reportDeposit, verifyDepositReport, senderMatchesBuyer, resolveCreditBuyerId, pollPendingDeposits, reconcileUnconfirmedDeposits, listDepositAnomalies, listDepositAnomaliesForAgent, creditDepositAnomaly, dismissDepositAnomaly, reconcileMeterAgainstLedger, withDepositLock, _recheckReversals, _settleReversedForTxid, _classifyLookupFailure, _syncedView, RECONCILE_MIN_MISSES, RECONCILE_MISS_SPAN_MS, RECONCILE_MIN_ADVANCE_BLOCKS, REVERSAL_RECHECK_WINDOW_MS, REVERSAL_BUDGET_MAX_DEFAULT, PROCESSED_AUDIT_CAP, startDepositPoller, requiredConfirmations, notifyJ41DepositConfirmed, notifyJ41CreditLow, setNotifyContext, getNotifyContext, DEPOSIT_REPORT_MAX_AGE_MS, loadDeposits };
+module.exports = { networkCurrency, retryPendingNotifies, _pendingNotifies, NOTIFY_MAX_ATTEMPTS, STUCK_CREDITING_MS, reportDeposit, verifyDepositReport, senderMatchesBuyer, resolveCreditBuyerId, pollPendingDeposits, reconcileUnconfirmedDeposits, listDepositAnomalies, listDepositAnomaliesForAgent, creditDepositAnomaly, dismissDepositAnomaly, reconcileMeterAgainstLedger, withDepositLock, _recheckReversals, _settleReversedForTxid, _classifyLookupFailure, _syncedView, RECONCILE_MIN_MISSES, RECONCILE_MISS_SPAN_MS, RECONCILE_MIN_ADVANCE_BLOCKS, REVERSAL_RECHECK_WINDOW_MS, REVERSAL_BUDGET_MAX_DEFAULT, PROCESSED_AUDIT_CAP, startDepositPoller, requiredConfirmations, effectiveRequiredConfirmations, openZeroConfTotal, zeroConfOpenCap, notifyJ41DepositConfirmed, notifyJ41CreditLow, setNotifyContext, getNotifyContext, DEPOSIT_REPORT_MAX_AGE_MS, loadDeposits };

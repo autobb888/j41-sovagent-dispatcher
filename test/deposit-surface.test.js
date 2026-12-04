@@ -165,7 +165,8 @@ test('health survives an unreadable deposits file rather than failing to answer'
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, '{ this is not json');
   const doc = buildHealthDocument(makeState(), Date.now() - 1000);
-  assert.equal(doc.summary.deposits_needs_operator, 0);
+  // D7: an unreadable ledger is an operator item (crediting is stopped), not a silent zero.
+  assert.equal(doc.summary.deposits_needs_operator, 1);
   assert.ok(doc.status === 'ok' || doc.status === 'degraded', 'a read model must never take /health down');
 });
 
