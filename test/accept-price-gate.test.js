@@ -104,3 +104,14 @@ test('all three auto-accept paths in cli.js call the gate before signing the acc
   const poll = cli.slice(0, cli.indexOf('agent.client.acceptJob(job.id, acceptSig, timestamp, agentInfo.address)'));
   assert.match(poll.slice(-2500), /priceGateHold\(state, job\.id, priceGate\)/);
 });
+
+// Wave 2 A (owner ruling): a discounted GPU rental is accepted at or above the floor.
+test('a discounted GPU rental is accepted between minAcceptableAmount and the listed price', () => {
+  const at = (amount, minAcceptableAmount) => acceptPriceGate({ job: { serviceId: 'svc-g', amount, minAcceptableAmount }, services: [gpu] });
+  assert.equal(at(1.5, 1.5).ok, true);   // 25% discount floor
+  assert.equal(at(1.8, 1.5).ok, true);
+  assert.equal(at(2, 1.5).ok, true);
+  assert.equal(at(1.4, 1.5).code, 'COMPUTE_PRICE'); // below the floor: still refused
+  assert.equal(at(2.5, 1.5).code, 'COMPUTE_PRICE'); // above the listed price: refused
+  assert.equal(at(1.5, null).code, 'COMPUTE_PRICE'); // no floor: exactly the listed price
+});

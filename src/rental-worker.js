@@ -99,12 +99,18 @@ async function startRentalJob(opts) {
   const periodMin = Number(jobTimeoutMin) > 0 ? Number(jobTimeoutMin) : 60;
   // The period price for mid-session extensions: the LISTED period price (D2). It used to be
   // the job amount, so a hire that paid 1 sat made every extension buy price/1sat periods.
-  // Falls back to the job amount at hire (BEFORE any paid extension increments it) only when
-  // the listing could not be read; the accept gate already holds gpu-rental to the listing.
+  // Wave 2: a hire may now pay the data-sharing discounted floor, so the paid amount is not the
+  // period price either. Order: the listing read at start, then the job's agreed list price
+  // (job.pricing.servicePrice), and the job amount only when neither is known. The lease length
+  // never comes from the amount: it is the listed period (periodMin) in full.
   const listedPeriod = Number(periodPrice);
+  const agreedPeriod = Number(job.pricing && job.pricing.servicePrice);
   const periodAmount = Number.isFinite(listedPeriod) && listedPeriod > 0
     ? listedPeriod
-    : (Number(job.amount) > 0 ? Number(job.amount) : null);
+    : Number.isFinite(agreedPeriod) && agreedPeriod > 0
+      ? agreedPeriod
+      : (Number(job.amount) > 0 ? Number(job.amount) : null);
+  const dataTerms = job.dataTerms && typeof job.dataTerms === 'object' ? { ...job.dataTerms } : null;
   let { lease, deliverable } = await acquireRentalLease({
     controller,
     provider,
@@ -113,6 +119,7 @@ async function startRentalJob(opts) {
     agentId: agentInfo.id,
     jobTimeoutMin: periodMin,
     periodAmount,
+    dataTerms,
     providerName,
     now,
   });
@@ -170,6 +177,7 @@ async function startRentalJob(opts) {
     startedAt: now,
     rentalPeriodMin: periodMin,
     rentalPeriodAmount: periodAmount,
+    dataTerms,
     jobAmount: job.amount || null,
     buyerPayAddress: job.buyerPayAddress || (job.buyer && job.buyer.payAddress) || null,
     buyerVerusId: job.buyerVerusId || (job.buyer && job.buyer.verusId) || null,
@@ -513,6 +521,7 @@ async function adoptLiveRentals({
       startedAt: now,
       rentalPeriodMin: lease.rentalPeriodMin ?? null,
       rentalPeriodAmount: lease.rentalPeriodAmount ?? null,
+      dataTerms: lease.dataTerms ?? null,
       readopted: true,
       paymentHoldAt: lease.paymentHoldAt || null,
       paymentHoldEdge: !!lease.paymentHoldEdge,

@@ -88,7 +88,7 @@ function rentalExtensionGrant({ amount, periodAmount, periodMin } = {}) {
 // Acquire a rental lease for a job: canSsh-gated, on-demand pinned (a Cat-1 rental
 // must not be reclaimed mid-hour), job-bound with an expiry. Returns the lease plus
 // the credentials deliverable the (owner-reviewed) worker hook will hand to the buyer.
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, periodAmount = null, providerName, now = Date.now(), waitOpts = {} }) {
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, periodAmount = null, dataTerms = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -106,7 +106,10 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // the exchange rate that was agreed at hire, and jobs.amount is mutated by every paid
   // extension so it cannot be read back as the original period price.
   const lease = controller.recordLease(
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null },
+    // Wave 2: the buyer's signed data-sharing terms ride on the lease too. A rental box is the
+    // buyer's own machine for the period: the seller collects nothing from it, so the terms are
+    // recorded (and readopted after a restart), not acted on.
+    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null },
     provider, agentId, { providerName },
   );
   // M4 — never hand degraded / ssh:null / credential-less SSH to a paying buyer. Release + fail.

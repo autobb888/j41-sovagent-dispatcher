@@ -50,7 +50,8 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
  * - LISTING_UNKNOWN: hold; the caller counts misses and refreshes the service list.
  * - The amount is compared against job.minAcceptableAmount (the floor the backend enforced,
  *   signed data-sharing discount included) when present, else the listed price. A GPU
- *   period stays exactly its listed price.
+ *   period is accepted between that floor and its listed price (exactly the listed price
+ *   when there is no floor).
  */
 function acceptPriceGate({ job, services } = {}) {
   const serviceId = job && (job.serviceId || job.service_id);
@@ -64,8 +65,28 @@ function acceptPriceGate({ job, services } = {}) {
   }
   const serviceType = svc.serviceType || svc.service_type;
   const floor = job.minAcceptableAmount;
-  const useFloor = floor !== null && floor !== undefined && Number.isFinite(Number(floor)) && Number(floor) > 0
-    && serviceType !== 'gpu-rental' && serviceType !== 'compute';
+  const hasFloor = floor !== null && floor !== undefined && Number.isFinite(Number(floor)) && Number(floor) > 0;
+  const isGpu = serviceType === 'gpu-rental' || serviceType === 'compute';
+  // Wave 2 (owner ruling): a GPU period discounted by the buyer's signed data-sharing terms is
+  // accepted at or above the backend floor, and never above the listed price (more would buy
+  // the wrong rate). The lease still runs the full listed period: the discount is a price cut.
+  if (isGpu && hasFloor) {
+    const paid = satsOf(job.amount);
+    const lo = satsOf(Number(floor));
+    const hi = satsOf(svc.price);
+    if (!paid.ok || paid.sats <= 0) {
+      return { ok: false, code: 'BAD_AMOUNT', message: (paid && paid.error) || '--amount must be a positive number' };
+    }
+    if (lo.ok && hi.ok && hi.sats > 0 && (paid.sats < lo.sats || paid.sats > hi.sats)) {
+      return {
+        ok: false,
+        code: 'COMPUTE_PRICE',
+        message: `This GPU period is listed at ${formatVrsc(hi.sats)} (${formatVrsc(lo.sats)} with the buyer's data-sharing discount). The hire paid ${formatVrsc(paid.sats)}.`,
+      };
+    }
+    return { ok: true };
+  }
+  const useFloor = hasFloor && !isGpu;
   return assertPaysListing({
     serviceType,
     amount: job.amount,
