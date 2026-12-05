@@ -10446,6 +10446,9 @@ async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
     return ok;
   }
   if (rq.markReady(state.reactivationQueue, jobId)) {
+    // Wave 2 C1: the hold is over; the entry is an ordinary resume now.
+    const held = state.reactivationQueue.find(x => x.job && x.job.id === jobId);
+    if (held) delete held.paymentHold;
     persistReactivationQueue(state.reactivationQueue);
     console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — respawning`);
     await (deps.respawnReadyResumes || respawnReadyResumes)(state);
@@ -10516,6 +10519,44 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
   return true;
 }
 
+// Wave 2 C1: a payment-held reactivation-queue entry whose hold signal was missed (a dead
+// reactivation payment, a conflicted webhook that never arrived) would wait forever: the TTL
+// sweep skips payment-held entries. Re-read each one: a terminal job is dropped; a job no
+// longer held loses the flag (a live one resumes, an ordinary pause waits for pause_ttl).
+const PAYMENT_HELD_TERMINAL = ['completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'expired'];
+async function reconcilePaymentHeldQueue(state, deps = {}) {
+  const out = { dropped: [], cleared: [], resumed: [] };
+  for (const e of [...(state.reactivationQueue || [])]) {
+    if (!e || !e.paymentHold || !e.job || !e.job.id) continue;
+    const jobId = e.job.id;
+    const agentInfo = state.agents.find(a => a.id === e.agentId);
+    if (!agentInfo) continue;
+    let job = null;
+    try { job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch { continue; } // transient — next sweep
+    if (!job || typeof job !== 'object') continue;
+    const cls = paySig.classifyJobPayment(job);
+    if (cls === 'hold') continue;
+    if (PAYMENT_HELD_TERMINAL.includes(job.status) && cls !== 'failed') {
+      rq.removeJob(state.reactivationQueue, jobId);
+      out.dropped.push(jobId);
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} dropped — job is ${job.status}`);
+      continue;
+    }
+    if (cls === 'failed') continue; // the conflicted path owns it (payment queue)
+    delete e.paymentHold;
+    out.cleared.push(jobId);
+    if (cls === 'live' && !e.readyToRespawn) {
+      out.resumed.push(jobId);
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} no longer held (job ${job.status}) — resuming`);
+      await resumeJobFromPaymentHold(state, jobId, deps);
+    } else {
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} no longer held (job ${job.status}) — ordinary pause`);
+    }
+  }
+  if (out.dropped.length || out.cleared.length) persistReactivationQueue(state.reactivationQueue);
+  return out;
+}
+
 // Poll-mode sweep of the payment queue.
 async function sweepPaymentQueue(state, deps = {}) {
   const q = paymentQueueOf(state);
@@ -10566,6 +10607,14 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
   const active = state.active.get(jobId);
   const cls = job ? paySig.classifyJobPayment(job, { kind: active?.kind }) : null;
   if (event === 'job.payment.mined') {
+    // Wave 2 C6: a mined reactivation payment resumes only a job the re-read shows live
+    // (accepted / in_progress, not held). The job may have idle-paused again since the
+    // reactivation, and that queued entry must wait for the buyer, not respawn on this signal.
+    // An unreadable job is not resumed here; the poll decides.
+    if (typeof data?.scope === 'string' && data.scope.startsWith('react:') && cls !== 'live') {
+      console.log(`[Payment] Job ${jobId.substring(0, 8)} reactivation payment mined, job not live (${cls === null ? 'unreadable' : job?.status}) — not resuming`);
+      return;
+    }
     // Final review I3/I1: one leg mining does not lift the hold while another is still unpaid.
     // An unreadable job resumes as before (the poll re-holds if the backend still says hold).
     if (cls === 'hold') {
@@ -10591,7 +10640,9 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     if (active && active.kind === 'gpu-rental') await stopRentalJob(state, jobId);
     else if (active) await moveJobToReactivationQueue(state, jobId);
     const e = state.reactivationQueue.find(x => x.job.id === jobId);
-    if (e) { e.readyToRespawn = false; persistReactivationQueue(state.reactivationQueue); }
+    // Wave 2 C1: an ordinary pause again, so the entry is no longer payment-held: pause_ttl
+    // applies (sweepExpiredQueue skips payment-held entries) and the buyer can reactivate.
+    if (e) { e.readyToRespawn = false; delete e.paymentHold; persistReactivationQueue(state.reactivationQueue); }
     return;
   }
   if (cls === 'failed' || cls === null) {
@@ -13299,6 +13350,8 @@ async function pollForJobs(state) {
 
   // Payment integrity 3.6: start payment-queued jobs the backend shows live again.
   try { await sweepPaymentQueue(state); } catch (e) { console.error(`[Payment] queue sweep failed: ${e.message}`); }
+  // Wave 2 C1: drop or clear payment-held reactivation entries whose hold signal was missed.
+  try { await reconcilePaymentHeldQueue(state); } catch (e) { console.error(`[Payment] held-queue reconcile failed: ${e.message}`); }
 
   // Flush queued workspace messages for newly-spawned job-agents
   if (state._pendingWorkspace?.size) {
@@ -18606,7 +18659,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

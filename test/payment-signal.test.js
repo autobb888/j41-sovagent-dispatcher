@@ -643,3 +643,67 @@ test('M-d: a payment-held reactivation entry is not dropped by the pause-TTL swe
   assert.deepEqual(out, []);
   assert.ok(state.reactivationQueue.some((x) => x.job.id === jobId), 'kept');
 });
+
+// ── Wave 2 C1 / C6 ──
+test('C1: a dead reactivation payment (conflicted react:) clears paymentHold on the queue entry', async () => {
+  const { state, jobId, agentInfo, current } = baseState();
+  current.job = held;
+  await send(state, agentInfo, 'job.payment.late', { jobId });
+  assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).paymentHold, true);
+  current.job = { status: 'paused', pauseReason: null };
+  await send(state, agentInfo, 'job.payment.conflicted', { jobId, scope: 'react:r1', reason: 'PAYMENT_DOUBLE_SPENT' });
+  const e = state.reactivationQueue.find((x) => x.job.id === jobId);
+  assert.equal(e.paymentHold, undefined, 'pause_ttl applies again');
+  assert.equal(e.readyToRespawn, false);
+});
+
+test('C1: reconcile drops a payment-held entry whose job is terminal', async () => {
+  const { state, jobId, agentInfo, current } = baseState();
+  current.job = held;
+  await send(state, agentInfo, 'job.payment.late', { jobId });
+  current.job = { status: 'completed' };
+  const r = await cli.reconcilePaymentHeldQueue(state);
+  assert.deepEqual(r.dropped, [jobId]);
+  assert.equal(state.reactivationQueue.some((x) => x.job.id === jobId), false);
+});
+
+test('C1: reconcile clears the flag on an ordinary pause and resumes a live job; leaves a held one', async () => {
+  const a = baseState();
+  a.current.job = held;
+  await send(a.state, a.agentInfo, 'job.payment.late', { jobId: a.jobId });
+  assert.equal((await cli.reconcilePaymentHeldQueue(a.state)).cleared.length, 0, 'still held: untouched');
+  a.current.job = { status: 'paused', pauseReason: null };
+  const r1 = await cli.reconcilePaymentHeldQueue(a.state);
+  assert.deepEqual(r1.cleared, [a.jobId]);
+  assert.deepEqual(a.respawns, []);
+  assert.equal(a.state.reactivationQueue.find((x) => x.job.id === a.jobId).paymentHold, undefined);
+
+  const b = baseState();
+  b.current.job = held;
+  await send(b.state, b.agentInfo, 'job.payment.late', { jobId: b.jobId });
+  b.current.job = { status: 'in_progress' };
+  const r2 = await cli.reconcilePaymentHeldQueue(b.state);
+  assert.deepEqual(r2.resumed, [b.jobId]);
+  assert.deepEqual(b.respawns, [b.jobId]);
+});
+
+test('C1: pollForJobs runs the held-queue reconcile (wiring)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.match(src, /await reconcilePaymentHeldQueue\(state\);/);
+});
+
+test('C6: job.payment.mined for a react: row does not respawn a job that is not live', async () => {
+  const { state, jobId, agentInfo, current, respawns } = baseState();
+  current.job = held;
+  await send(state, agentInfo, 'job.payment.late', { jobId });
+  current.job = { status: 'paused', pauseReason: null }; // idle-paused again
+  await send(state, agentInfo, 'job.payment.mined', { jobId, scope: 'react:r1' });
+  assert.deepEqual(respawns, []);
+  current.fail = true; // unreadable
+  await send(state, agentInfo, 'job.payment.mined', { jobId, scope: 'react:r1' });
+  assert.deepEqual(respawns, []);
+  current.fail = false;
+  current.job = { status: 'in_progress' };
+  await send(state, agentInfo, 'job.payment.mined', { jobId, scope: 'react:r1' });
+  assert.deepEqual(respawns, [jobId]);
+});
