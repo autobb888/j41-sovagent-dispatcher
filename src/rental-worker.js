@@ -287,7 +287,16 @@ async function holdRentalForPayment(state, jobId, now = Date.now()) {
   active.paymentHoldAt = now;
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
-  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, now);
+  // Persist the hold first (crash-safe), then again with what it actually revoked.
+  const persistHold = () => {
+    if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') {
+      ctrl.setLeasePaymentHold(lease.id, now, {
+        paymentHoldEdge: !!active.paymentHoldEdge,
+        paymentHoldAccessRevoked: !!active.paymentHoldAccessRevoked,
+      });
+    }
+  };
+  persistHold();
   if (active.edge) {
     try { require('./compute-edge').dropEdgeSockets(active.edge); } catch { /* ignore */ }
     active.edge = null;
@@ -303,6 +312,7 @@ async function holdRentalForPayment(state, jobId, now = Date.now()) {
       console.error(`[Rental] PAYMENT HOLD on ${jobId}: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
     }
   }
+  persistHold();
   return true;
 }
 
@@ -319,6 +329,9 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   const lease = findRentalLease(ctrl, active, jobId);
   const heldAt = active.paymentHoldAt || (lease && lease.paymentHoldAt) || null;
   if (!heldAt) return false;
+  // Undo what the hold did (persisted on the lease), never what config says now.
+  const hadEdge = !!(active.paymentHoldEdge || (lease && lease.paymentHoldEdge));
+  const revoked = !!(active.paymentHoldAccessRevoked || (lease && lease.paymentHoldAccessRevoked));
   const heldMs = Math.max(0, now - heldAt);
   if (lease && heldMs > 0 && ctrl && typeof ctrl.extendLease === 'function') {
     ctrl.extendLease(lease.id, heldMs, `payment-hold:${heldAt}`, now);
@@ -326,8 +339,16 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
   active.paymentHoldAt = null;
 
-  const wantEdge = !!(active.paymentHoldEdge || opts.outboundSshV1 || state.outboundSshV1);
-  if (wantEdge && lease) {
+  if (revoked && lease) {
+    try {
+      const r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
+      if (!r.ok) console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason}`);
+    } catch (e) {
+      console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${e && e.message}`);
+    }
+    active.paymentHoldAccessRevoked = false;
+  }
+  if (hadEdge && lease) {
     try {
       if (!opts.client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
       const attached = await attachRentalOutbound({
@@ -346,14 +367,6 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
       active.edgeAttachError = (e && e.message) || String(e);
       console.error(`[Rental] re-issue after payment hold failed for ${jobId}: ${active.edgeAttachError}`);
     }
-  } else if (lease) {
-    try {
-      const r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
-      if (!r.ok && active.paymentHoldAccessRevoked) console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason}`);
-    } catch (e) {
-      console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${e && e.message}`);
-    }
-    active.paymentHoldAccessRevoked = false;
   }
   return true;
 }
@@ -502,6 +515,8 @@ async function adoptLiveRentals({
       rentalPeriodAmount: lease.rentalPeriodAmount ?? null,
       readopted: true,
       paymentHoldAt: lease.paymentHoldAt || null,
+      paymentHoldEdge: !!lease.paymentHoldEdge,
+      paymentHoldAccessRevoked: !!lease.paymentHoldAccessRevoked,
     };
     state.active.set(lease.jobId, rec);
     if (Array.isArray(state.available)) {
@@ -513,7 +528,6 @@ async function adoptLiveRentals({
     // release on failure — the buyer already paid and the box is still running.
     if (rec.paymentHoldAt) {
       // Payment integrity 3.6: held when we went down. Stay revoked until the hold lifts.
-      rec.paymentHoldEdge = wantEdge;
       console.log(`[Rental] ${lease.jobId} is on a payment hold — not re-issuing access`);
     } else if (wantEdge) {
       try {

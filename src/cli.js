@@ -13222,7 +13222,7 @@ async function pollForJobs(state) {
           console.log(`[Poll] Queued job ${jobId.substring(0, 8)} resumed (platform) — respawning`);
           if (rq.markReady(state.reactivationQueue, jobId)) {
             persistReactivationQueue(state.reactivationQueue);
-            await respawnReadyResumes(state);
+            await ((state._paymentDeps && state._paymentDeps.respawnReadyResumes) || respawnReadyResumes)(state); // _paymentDeps: tests
           }
         }
       } catch { /* transient — retried next sweep */ }

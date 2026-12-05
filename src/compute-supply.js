@@ -152,10 +152,14 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
 
   // Payment integrity 3.6: persist a payment hold on the lease so a restart mid-hold still
   // credits the held span and does not re-issue access. at=null clears it.
-  function setLeasePaymentHold(leaseId, at) {
+  // `flags` records what the hold actually did (paymentHoldEdge, paymentHoldAccessRevoked) so
+  // the lift undoes exactly that, also after a restart. Clearing (at=null) clears them too.
+  function setLeasePaymentHold(leaseId, at, flags = {}) {
     const cur = leases.get(leaseId);
     if (!cur) return null;
-    const next = { ...cur, paymentHoldAt: at == null ? null : Number(at) };
+    const next = at == null
+      ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false }
+      : { ...cur, paymentHoldAt: Number(at), paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked };
     leases.set(leaseId, next);
     persist();
     return next;
