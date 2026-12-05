@@ -49,4 +49,21 @@ function pickResumeBatch(queue, cursor, batchSize) {
   return { batch, nextCursor: i };
 }
 
-module.exports = { shouldPauseOnPoll, pickResumeBatch };
+/**
+ * Payment integrity task 3.1: should the job.paused handler send the automatic free
+ * extension? Only for an auto (idle) pause on a free-lifecycle job, and never for a job the
+ * platform parked on a payment hold (pauseReason 'PAYMENT_NOT_MINED'): only the payment being
+ * mined releases that hold, and the platform refuses the extension with 409 PAYMENT_HOLD.
+ *
+ * @param {{ auto?: boolean, pauseReason?: string|null } | null | undefined} data  job.paused webhook data.
+ * @param {{ reactivationFee?: number } | null | undefined} pauseInfo  Entry from state.active.
+ * @param {{ pauseReason?: string|null } | null | undefined} [job]  The paused job, when known.
+ * @returns {boolean}
+ */
+function shouldAutoExtendPaused(data, pauseInfo, job) {
+  if (!data?.auto || pauseInfo?.reactivationFee !== 0) return false;
+  if (data.pauseReason === 'PAYMENT_NOT_MINED' || job?.pauseReason === 'PAYMENT_NOT_MINED') return false;
+  return true;
+}
+
+module.exports = { shouldPauseOnPoll, pickResumeBatch, shouldAutoExtendPaused };

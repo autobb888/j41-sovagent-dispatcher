@@ -13543,7 +13543,9 @@ async function handleWebhookEvent(state, agentId, payload) {
       if (pauseInfo && !pauseInfo.paused && !pauseInfo._pausing) {
         pauseInfo._pausing = true;   // synchronous guard — survives the await yields below
         // For free-lifecycle agents, auto-extend to resume before tearing down
-        if (data?.auto && pauseInfo.reactivationFee === 0) {
+        // ...but never on a payment hold (pauseReason PAYMENT_NOT_MINED, payment integrity 3.1).
+        const { shouldAutoExtendPaused } = require('./reactivation-poll.js');
+        if (shouldAutoExtendPaused(data, pauseInfo, data?.job)) {
           try {
             const agentSession = await getAgentSession(state, pauseInfo.agentInfo);
             // SDK signature is (jobId, amount, reason) — an object here sent NaN to the platform
