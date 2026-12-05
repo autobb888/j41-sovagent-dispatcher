@@ -707,3 +707,15 @@ test('C6: job.payment.mined for a react: row does not respawn a job that is not 
   await send(state, agentInfo, 'job.payment.mined', { jobId, scope: 'react:r1' });
   assert.deepEqual(respawns, [jobId]);
 });
+
+test('fix round C1: reconcile fails a held entry whose job reads payment-failed into the payment queue', async () => {
+  const { state, jobId, agentInfo, current } = baseState();
+  current.job = held;
+  await send(state, agentInfo, 'job.payment.late', { jobId });
+  current.job = doubleSpent;
+  const r = await cli.reconcilePaymentHeldQueue(state);
+  assert.deepEqual(r.failed, [jobId]);
+  assert.equal(state.reactivationQueue.some((x) => x.job.id === jobId), false, 'not stranded in the reactivation queue');
+  const onDisk = JSON.parse(fs.readFileSync(paySig.paymentQueuePath(agentInfo.id, AGENTS_DIR), 'utf8'));
+  assert.ok(onDisk.some((e) => e.jobId === jobId && e.reason === 'PAYMENT_DOUBLE_SPENT'));
+});

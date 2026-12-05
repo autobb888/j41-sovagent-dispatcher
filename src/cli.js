@@ -10525,7 +10525,7 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
 // longer held loses the flag (a live one resumes, an ordinary pause waits for pause_ttl).
 const PAYMENT_HELD_TERMINAL = ['completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'expired'];
 async function reconcilePaymentHeldQueue(state, deps = {}) {
-  const out = { dropped: [], cleared: [], resumed: [] };
+  const out = { dropped: [], cleared: [], resumed: [], failed: [] };
   for (const e of [...(state.reactivationQueue || [])]) {
     if (!e || !e.paymentHold || !e.job || !e.job.id) continue;
     const jobId = e.job.id;
@@ -10542,7 +10542,13 @@ async function reconcilePaymentHeldQueue(state, deps = {}) {
       console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} dropped — job is ${job.status}`);
       continue;
     }
-    if (cls === 'failed') continue; // the conflicted path owns it (payment queue)
+    // Fix round: a missed conflicted signal must not strand the entry: fail it into the payment
+    // queue exactly as the conflicted webhook would.
+    if (cls === 'failed') {
+      await failJobForPayment(state, agentInfo, jobId, job.failureReason);
+      out.failed.push(jobId);
+      continue;
+    }
     delete e.paymentHold;
     out.cleared.push(jobId);
     if (cls === 'live' && !e.readyToRespawn) {

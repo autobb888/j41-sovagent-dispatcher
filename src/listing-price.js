@@ -53,6 +53,9 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
  *   period is accepted between that floor and its listed price (exactly the listed price
  *   when there is no floor).
  */
+/** The backend accepts a hire up to 1 sat under its floor (float slack); so does the gate. */
+const FLOOR_SLACK_SATS = 1;
+
 function acceptPriceGate({ job, services } = {}) {
   const serviceId = job && (job.serviceId || job.service_id);
   if (!serviceId) {
@@ -77,16 +80,26 @@ function acceptPriceGate({ job, services } = {}) {
     if (!paid.ok || paid.sats <= 0) {
       return { ok: false, code: 'BAD_AMOUNT', message: (paid && paid.error) || '--amount must be a positive number' };
     }
-    if (lo.ok && hi.ok && hi.sats > 0 && (paid.sats < lo.sats || paid.sats > hi.sats)) {
+    // Fix round: the floor is enforced whenever it parses, even if the listed price is
+    // unreadable or 0, with the backend's 1 sat of float slack (budget-limits.ts hireAmountError).
+    if (lo.ok && paid.sats < lo.sats - FLOOR_SLACK_SATS) {
+      return { ok: false, code: 'COMPUTE_PRICE', message: `This GPU period's floor is ${formatVrsc(lo.sats)}. The hire paid ${formatVrsc(paid.sats)}.` };
+    }
+    if (hi.ok && hi.sats > 0 && paid.sats > hi.sats) {
       return {
         ok: false,
         code: 'COMPUTE_PRICE',
-        message: `This GPU period is listed at ${formatVrsc(hi.sats)} (${formatVrsc(lo.sats)} with the buyer's data-sharing discount). The hire paid ${formatVrsc(paid.sats)}.`,
+        message: `This GPU period is listed at ${formatVrsc(hi.sats)}. The hire paid ${formatVrsc(paid.sats)}, more than the period price.`,
       };
     }
     return { ok: true };
   }
   const useFloor = hasFloor && !isGpu;
+  if (useFloor) {
+    const paid = satsOf(job.amount);
+    const lo = satsOf(Number(floor));
+    if (paid.ok && lo.ok && paid.sats > 0 && paid.sats >= lo.sats - FLOOR_SLACK_SATS) return { ok: true };
+  }
   return assertPaysListing({
     serviceType,
     amount: job.amount,
