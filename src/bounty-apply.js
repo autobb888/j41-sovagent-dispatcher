@@ -33,4 +33,19 @@ function resolveApplyListing(services, requested) {
   return { error: `You have ${listings.length} active 'agent' listings; pass --service <id>. Choose from: ${ids}` };
 }
 
-module.exports = { resolveApplyListing, activeAgentListings };
+/**
+ * Canonical J41-BOUNTY-APPLY message (wave 2). Byte-identical to the backend's
+ * generateBountyApplyMessage: the bounty, the listing applied with, the applicant's
+ * session i-address, and a unix-seconds timestamp the backend checks for freshness.
+ */
+function buildBountyApplyMessage(bountyId, serviceId, applicantVerusId, timestamp) {
+  for (const [name, v] of [['bountyId', bountyId], ['serviceId', serviceId], ['applicantVerusId', applicantVerusId]]) {
+    if (typeof v !== 'string' || !v.trim()) throw new Error(`buildBountyApplyMessage: ${name} is required`);
+  }
+  if (!Number.isInteger(timestamp) || timestamp <= 0) {
+    throw new Error('buildBountyApplyMessage: timestamp must be a positive integer (unix seconds)');
+  }
+  return `J41-BOUNTY-APPLY|Bounty:${bountyId}|Service:${serviceId}|Applicant:${applicantVerusId}|Ts:${timestamp}|I apply to claim this bounty with this listing.`;
+}
+
+module.exports = { resolveApplyListing, activeAgentListings, buildBountyApplyMessage };

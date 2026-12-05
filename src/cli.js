@@ -17004,9 +17004,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { buildApplyBountyMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-    const { resolveApplyListing } = require('./bounty-apply.js');
+    const { resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
     const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
     await agent.authenticate();
 
@@ -17017,8 +17016,11 @@ program
         console.error(`❌ ${picked.error}`);
         process.exit(1);
       }
+      // The platform binds the applicant to the session identity; sign exactly that value.
+      const session = await agent._client.getSession();
+      if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signMessage(keys.wif, buildApplyBountyMessage(bountyId, timestamp), J41_NETWORK);
+      const signature = signMessage(keys.wif, buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp), J41_NETWORK);
       const result = await agent._client.applyToBounty(bountyId, {
         serviceId: picked.serviceId,
         message: options.message,
