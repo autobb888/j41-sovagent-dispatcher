@@ -10416,7 +10416,7 @@ async function holdJobForPayment(state, jobId) {
   const active = state.active.get(jobId);
   if (!active) return false;
   if (active.kind === 'gpu-rental') {
-    const held = holdRentalForPayment(state, jobId);
+    const held = await holdRentalForPayment(state, jobId);
     if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — rental credentials revoked, lease clock frozen`);
     return held;
   }
@@ -10425,10 +10425,23 @@ async function holdJobForPayment(state, jobId) {
   return moveJobToReactivationQueue(state, jobId);
 }
 
-async function resumeJobFromPaymentHold(state, jobId, deps = {}) {
+async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
+  const deps = { ...(state._paymentDeps || {}), ...depsIn }; // _paymentDeps: injected in tests
   const active = state.active.get(jobId);
   if (active && active.kind === 'gpu-rental') {
-    const ok = releaseRentalPaymentHold(state, jobId);
+    // Re-issue access: re-attach the edge and re-post the stored secret (as adoptLiveRentals).
+    const agentInfo = active.agentInfo || state.agents.find(a => a.id === active.agentId);
+    let client = null;
+    try { client = (await getAgentSession(state, agentInfo)).client; } catch (e) {
+      console.error(`[Payment] no session to re-issue rental access for ${jobId.substring(0, 8)}: ${e.message}`);
+    }
+    const signMessage = deps.signMessage || ((message) => {
+      const { createLocalSigner } = require('./job-signer');
+      return createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK }).signMessage(message);
+    });
+    const ok = await (deps.releaseRentalPaymentHold || releaseRentalPaymentHold)(state, jobId, {
+      client, signMessage, outboundSshV1: !!state.outboundSshV1, attachEdge: deps.attachEdge, connect: deps.connect,
+    });
     if (ok) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — rental clock resumed`);
     return ok;
   }
@@ -10475,7 +10488,8 @@ function clearStaleForPaymentRestart(state, jobId) {
 
 // Start a payment-queued job only when the backend shows it 'accepted' or 'in_progress'.
 // Returns true once it is placed (or queued for capacity) and has left the payment queue.
-async function restartPaymentQueued(state, agentInfo, job, deps = {}) {
+async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
+  const deps = { ...(state._paymentDeps || {}), ...depsIn }; // _paymentDeps: injected in tests
   const q = paymentQueueOf(state);
   if (!job || !q.has(job.id)) return false;
   const cls = paySig.classifyJobPayment(job);
@@ -13112,7 +13126,10 @@ async function pollForJobs(state) {
       const payClass = paySig.classifyJobPayment(currentJob);
       if (payClass === 'hold') { await holdJobForPayment(state, jobId); continue; }
       if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
-      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) await resumeJobFromPaymentHold(state, jobId);
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt
+          && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null))) {
+        await resumeJobFromPaymentHold(state, jobId);
+      }
       const lastStatus = state._lastSentStatus.get(jobId);
       if (currentJob.status === lastStatus) continue; // Already sent this status
       if (currentJob.status === 'completed') {

@@ -573,6 +573,27 @@ class HomeGpuProvider extends ComputeProvider {
     }
   }
 
+  // Payment integrity 3.6: a payment hold on a rental reached directly (no edge). Empty the
+  // renter's authorized_keys and end their live sessions; the jail and its work are kept.
+  async suspendAccess(lease) {
+    const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    if (!id) throw new Error('HOME_GPU_NO_CONTAINER: cannot revoke access');
+    const container = this.docker.getContainer(id);
+    await container.putArchive(tarAuthorizedKeys(''), { path: '/home/renter/.ssh' });
+    try {
+      const exec = await container.exec({ Cmd: ['pkill', '-KILL', '-u', 'renter'], User: 'root' });
+      await exec.start({ Detach: true });
+    } catch (e) { console.error(`[home-gpu] could not end renter sessions on ${id}: ${e && e.message}`); }
+  }
+
+  // The hold lifted: put the renter's public key back.
+  async restoreAccess(lease) {
+    const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    const pub = lease && lease.meta && lease.meta.publicKey;
+    if (!id || !pub) throw new Error('HOME_GPU_NO_CONTAINER: cannot restore access');
+    await injectRenterAuthorizedKeys(this.docker.getContainer(id), pub);
+  }
+
   async probe(lease) {
     const id = (lease.meta && lease.meta.containerId) || this._containerId;
     if (!id) return { healthy: false, reason: 'no container' };

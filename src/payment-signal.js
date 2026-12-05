@@ -42,12 +42,25 @@ function paymentQueuePath(agentId, agentsDir = defaultAgentsDir()) {
   return path.join(agentsDir, String(agentId), 'payment-queue.json');
 }
 
+// Only a missing file is empty. A corrupt file is moved aside (never overwritten) and
+// reported loudly, so a job it held can be recovered by hand.
 function readQueueFile(file) {
+  let raw;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Array.isArray(parsed) ? parsed.filter((e) => e && typeof e.jobId === 'string') : [];
-  } catch {
-    return []; // absent is normal
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return [];
+    throw e;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw new Error('not an array');
+    return parsed.filter((e) => e && typeof e.jobId === 'string');
+  } catch (e) {
+    const aside = `${file}.corrupt-${Date.now()}`;
+    try { fs.renameSync(file, aside); } catch { /* reported below either way */ }
+    console.error(`[Payment] PAYMENT QUEUE CORRUPT: ${file} (${e.message}) moved to ${aside}. Jobs it held are NOT queued; recover them from that file.`);
+    return [];
   }
 }
 
@@ -67,7 +80,13 @@ function savePaymentQueueFor(q, agentId, agentsDir = defaultAgentsDir()) {
   const entries = [...q.values()].filter((e) => e.agentId === agentId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(entries, null, 2), { mode: 0o600 });
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify(entries, null, 2));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, file);
 }
 

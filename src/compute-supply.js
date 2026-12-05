@@ -150,6 +150,32 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     return next;
   }
 
+  // Payment integrity 3.6: persist a payment hold on the lease so a restart mid-hold still
+  // credits the held span and does not re-issue access. at=null clears it.
+  function setLeasePaymentHold(leaseId, at) {
+    const cur = leases.get(leaseId);
+    if (!cur) return null;
+    const next = { ...cur, paymentHoldAt: at == null ? null : Number(at) };
+    leases.set(leaseId, next);
+    persist();
+    return next;
+  }
+
+  // Payment integrity 3.6: revoke / restore a buyer's direct access on the box, for rentals
+  // that are not reached through the edge. Only providers that implement it can.
+  async function suspendLeaseAccess(lease) {
+    const provider = reconstructProvider(lease);
+    if (!provider || typeof provider.suspendAccess !== 'function') return { ok: false, reason: 'provider cannot revoke access' };
+    await provider.suspendAccess(lease);
+    return { ok: true };
+  }
+  async function restoreLeaseAccess(lease) {
+    const provider = reconstructProvider(lease);
+    if (!provider || typeof provider.restoreAccess !== 'function') return { ok: false, reason: 'provider cannot restore access' };
+    await provider.restoreAccess(lease);
+    return { ok: true };
+  }
+
   // Payment integrity 3.6: undo a paid extension whose payment the backend reversed. Takes
   // the time back off the expiry and forgets the id, so a re-applied extension extends again.
   function revertLeaseExtension(leaseId, extensionId) {
@@ -352,7 +378,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   return {
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, getLeases,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
-    releaseLease, extendLease, revertLeaseExtension, bindJobLease, _injectBoundLease,
+    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, bindJobLease, _injectBoundLease,
   };
 }
 

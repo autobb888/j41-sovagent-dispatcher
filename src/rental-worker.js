@@ -274,32 +274,87 @@ function revertRentalExtension({ state, jobId, extensionId } = {}) {
 }
 
 /**
- * Payment integrity 3.6: a payment hold on a rental. Revoke the buyer's credentials (drop the
- * edge sockets, clear the SSH secret) and freeze the lease clock; the box is kept.
+ * Payment integrity 3.6: a payment hold on a rental. Revoke the buyer's reachability and
+ * freeze the lease clock; the box, its work and the stored secret are kept so a lift can
+ * re-post the same credentials. Edge rentals lose their edge sockets (which also stops the
+ * auto-reattach). A rental reached directly (no edge) has access revoked on the box by its
+ * provider; a provider that cannot do that is logged loudly. The hold time is persisted on
+ * the lease so it survives a restart.
  */
-function holdRentalForPayment(state, jobId, now = Date.now()) {
+async function holdRentalForPayment(state, jobId, now = Date.now()) {
   const active = state && state.active && state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental' || active.paymentHoldAt) return false;
   active.paymentHoldAt = now;
-  try { require('./compute-edge').dropEdgeSockets(active.edge); } catch { /* ignore */ }
-  try { require('./config').clearRentalSshSecret(jobId); } catch { /* ignore */ }
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, now);
+  if (active.edge) {
+    try { require('./compute-edge').dropEdgeSockets(active.edge); } catch { /* ignore */ }
+    active.edge = null;
+    active.paymentHoldEdge = true;
+  } else {
+    let r = { ok: false, reason: 'no lease' };
+    try {
+      if (lease && ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
+      else r = { ok: false, reason: 'no compute controller' };
+    } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+    active.paymentHoldAccessRevoked = !!r.ok;
+    if (!r.ok) {
+      console.error(`[Rental] PAYMENT HOLD on ${jobId}: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
+    }
+  }
   return true;
 }
 
 /**
- * The hold lifted: give back the frozen time by pushing the expiry out by the held span.
- * Credentials are not re-sent here; the buyer reconnects through the normal path.
+ * The hold lifted: give back the frozen time and re-issue access. An edge rental re-attaches
+ * and re-posts the stored secret (as adoptLiveRentals does); a direct rental gets its access
+ * restored on the box.
  */
-function releaseRentalPaymentHold(state, jobId, now = Date.now()) {
+async function releaseRentalPaymentHold(state, jobId, opts = {}) {
+  const now = opts.now != null ? opts.now : Date.now();
   const active = state && state.active && state.active.get(jobId);
-  if (!active || active.kind !== 'gpu-rental' || !active.paymentHoldAt) return false;
-  const heldMs = Math.max(0, now - active.paymentHoldAt);
+  if (!active || active.kind !== 'gpu-rental') return false;
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
+  const heldAt = active.paymentHoldAt || (lease && lease.paymentHoldAt) || null;
+  if (!heldAt) return false;
+  const heldMs = Math.max(0, now - heldAt);
   if (lease && heldMs > 0 && ctrl && typeof ctrl.extendLease === 'function') {
-    ctrl.extendLease(lease.id, heldMs, `payment-hold:${active.paymentHoldAt}`, now);
+    ctrl.extendLease(lease.id, heldMs, `payment-hold:${heldAt}`, now);
   }
+  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
   active.paymentHoldAt = null;
+
+  const wantEdge = !!(active.paymentHoldEdge || opts.outboundSshV1 || state.outboundSshV1);
+  if (wantEdge && lease) {
+    try {
+      if (!opts.client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
+      const attached = await attachRentalOutbound({
+        client: opts.client,
+        jobId,
+        deliverable: rentalDeliverableForAdopt(lease),
+        signMessage: opts.signMessage,
+        attachEdge: opts.attachEdge,
+        connect: opts.connect,
+      });
+      active.edge = attached.edge;
+      active.paymentHoldEdge = false;
+      const { postRentalSecret } = require('./rental-delivery');
+      await postRentalSecret(opts.client, jobId, attached.deliverable);
+    } catch (e) {
+      active.edgeAttachError = (e && e.message) || String(e);
+      console.error(`[Rental] re-issue after payment hold failed for ${jobId}: ${active.edgeAttachError}`);
+    }
+  } else if (lease) {
+    try {
+      const r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
+      if (!r.ok && active.paymentHoldAccessRevoked) console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason}`);
+    } catch (e) {
+      console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${e && e.message}`);
+    }
+    active.paymentHoldAccessRevoked = false;
+  }
   return true;
 }
 
@@ -446,6 +501,7 @@ async function adoptLiveRentals({
       rentalPeriodMin: lease.rentalPeriodMin ?? null,
       rentalPeriodAmount: lease.rentalPeriodAmount ?? null,
       readopted: true,
+      paymentHoldAt: lease.paymentHoldAt || null,
     };
     state.active.set(lease.jobId, rec);
     if (Array.isArray(state.available)) {
@@ -455,7 +511,11 @@ async function adoptLiveRentals({
 
     // Seller→edge TCP died with the process. Re-attach the paid jail; do NOT
     // release on failure — the buyer already paid and the box is still running.
-    if (wantEdge) {
+    if (rec.paymentHoldAt) {
+      // Payment integrity 3.6: held when we went down. Stay revoked until the hold lifts.
+      rec.paymentHoldEdge = wantEdge;
+      console.log(`[Rental] ${lease.jobId} is on a payment hold — not re-issuing access`);
+    } else if (wantEdge) {
       try {
         if (!session || !session.client) {
           session = typeof getSession === 'function' ? await getSession(agentInfo) : session;

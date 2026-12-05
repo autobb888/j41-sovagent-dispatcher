@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Next (not yet released): payment integrity 3.6
 
 The dispatcher stops, resumes and queues on the backend's payment signals (payment integrity 3.6).
 
@@ -8,6 +8,8 @@ The dispatcher stops, resumes and queues on the backend's payment signals (payme
 - `job.payment.mined`, or a poll that no longer sees the hold, resumes the job. A rental gets the held time added back to its expiry.
 - `job.payment.conflicted` (double spend or `PAYMENT_EXPIRED`), or a poll that sees `status` `failed` with that `failureReason`, stops the job and releases a rental. The job goes into `agents/<id>/payment-queue.json`, next to the deposit ledger, and starts again only when the backend shows `accepted` or `in_progress`. A second `job.started` for that job is not dropped by the seen-dedup.
 - An extension whose payment is reversed (`reversed: true`) takes back its tokens (`budget_decreased`) or lease time. `job.extension_paid` with `reapplied` grants them again.
+- Rental access after a hold: the stored secret is kept; on lift an edge rental re-attaches and re-posts it, a direct (no-edge) rental has access restored on the box (home-gpu empties and restores `authorized_keys`; a provider that cannot revoke is logged loudly). The hold time is persisted on the lease and survives a restart.
+- A corrupt payment-queue file is moved aside to `.corrupt-<ts>` and reported, never silently replaced.
 - Dispatcher deposits are unchanged (M4 reconcile).
 
 ## 2.37.5 — 2026-09-26

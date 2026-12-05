@@ -21,10 +21,11 @@ const AGENTS_DIR = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents');
 let seq = 0;
 
 // A client stub: getJob / getExtensions from the test, empty for everything else poll asks.
-function stubClient(current, extensions = []) {
+function stubClient(current, extensions = [], posted = []) {
   return new Proxy({
     async getJob(id) { return { id, ...current.job }; },
     async getExtensions() { return extensions; },
+    async postRentalSecret(jobId, body) { posted.push({ jobId, body }); return { ok: true }; },
   }, {
     get(target, prop) {
       if (prop in target) return target[prop];
@@ -34,7 +35,7 @@ function stubClient(current, extensions = []) {
   });
 }
 
-function baseState({ job, kind = 'labour', extensions } = {}) {
+function baseState({ job, kind = 'labour', extensions, edge = null } = {}) {
   const jobId = `job-pay-${++seq}-aaaaaaaa`;
   const agentInfo = { id: `agent-${seq}`, identity: `agent${seq}@`, iAddress: `iAgent${seq}`, address: 'Ragent' };
   const current = { job: job || { status: 'in_progress' } };
@@ -42,8 +43,13 @@ function baseState({ job, kind = 'labour', extensions } = {}) {
   const released = [];
   const lease = { id: `lease-${seq}`, jobId, state: 'ready', expiresAt: Date.now() + 3_600_000, appliedExtensions: [] };
   const leases = new Map([[lease.id, lease]]);
+  const posted = [];
+  const access = [];
+  const respawns = [];
+  const starts = [];
+  const attaches = [];
   const active = kind === 'gpu-rental'
-    ? { kind: 'gpu-rental', leaseId: lease.id, agentId: agentInfo.id, agentInfo, edge: null }
+    ? { kind: 'gpu-rental', leaseId: lease.id, agentId: agentInfo.id, agentInfo, edge }
     : {
       agentId: agentInfo.id, agentInfo, job: { id: jobId },
       container: { stop: async () => { stopped.push('stop'); }, remove: async () => {} },
@@ -62,8 +68,18 @@ function baseState({ job, kind = 'labour', extensions } = {}) {
     _lastExtensionCheck: new Map(),
     _pendingWorkspace: new Map(),
     emitEvent() {},
+    _paymentDeps: {
+      respawnReadyResumes: async () => { respawns.push(jobId); return 0; },
+      startJob: async (st, j) => { starts.push(j.id); st.active.set(j.id, { agentId: agentInfo.id, agentInfo }); },
+      attachEdge: async (opts) => { attaches.push(opts.jobId); return { host: 'edge.example', port: 4022 }; },
+      signMessage: () => 'sig',
+      services: [],
+    },
     computeSupply: {
       getLeases() { return [...leases.values()]; },
+      setLeasePaymentHold(id, at) { const next = { ...leases.get(id), paymentHoldAt: at }; leases.set(id, next); return next; },
+      async suspendLeaseAccess(l) { access.push(['suspend', l.id]); return { ok: true }; },
+      async restoreLeaseAccess(l) { access.push(['restore', l.id]); return { ok: true }; },
       async releaseLease(l) { released.push(l.id); leases.set(l.id, { ...leases.get(l.id), state: 'released' }); },
       extendLease(id, ms, extId) {
         const cur = leases.get(id);
@@ -81,9 +97,9 @@ function baseState({ job, kind = 'labour', extensions } = {}) {
         return next;
       },
     },
-    _testAgentSession: { client: stubClient(current, extensions || []) },
+    _testAgentSession: { client: stubClient(current, extensions || [], posted) },
   };
-  return { state, jobId, agentInfo, current, stopped, released, leases, lease };
+  return { state, jobId, agentInfo, current, stopped, released, leases, lease, posted, access, respawns, starts, attaches };
 }
 
 const held = { status: 'paused', pauseReason: 'PAYMENT_NOT_MINED' };
@@ -150,15 +166,14 @@ test('poll: a held rental loses credentials but keeps the box', async () => {
 
 // ── mined ──
 test('webhook job.payment.mined respawns a held labour job', async () => {
-  const { state, jobId, agentInfo, current } = baseState();
+  const { state, jobId, agentInfo, current, respawns } = baseState();
   current.job = held;
   await send(state, agentInfo, 'job.payment.late', { jobId });
   assert.equal(state.reactivationQueue[0].readyToRespawn, false);
   current.job = { status: 'in_progress' };
-  // No real worker can boot here; the respawn re-queues it as ready. Ready is the signal.
   await send(state, agentInfo, 'job.payment.mined', { jobId });
-  const e = state.reactivationQueue.find((x) => x.job.id === jobId);
-  assert.ok(!e || e.readyToRespawn === true, 'resume requested');
+  assert.deepEqual(respawns, [jobId], 'respawnReadyResumes called');
+  assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).readyToRespawn, true);
 });
 
 test('webhook job.payment.mined resumes a held rental and gives back the frozen time', async () => {
@@ -185,10 +200,13 @@ test('poll: a held labour job resumes when the platform shows in_progress', asyn
   const { state, jobId, current } = baseState();
   current.job = held;
   await pollForJobs(state);
+  assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).readyToRespawn, false);
   current.job = { status: 'in_progress' };
+  // The existing poll resume calls the real respawnReadyResumes, which takes the entry off
+  // the queue to start it. With no docker the boot fails and re-queues it, ready.
   await pollForJobs(state);
   const e = state.reactivationQueue.find((x) => x.job.id === jobId);
-  assert.ok(!e || e.readyToRespawn === true);
+  assert.ok(e && e.readyToRespawn === true, 'marked ready and a respawn attempted');
 });
 
 // ── conflicted / expired ──
@@ -253,16 +271,17 @@ test('the payment queue survives a restart and starts only when the job is live 
 });
 
 test('a second job.started for a known, payment-queued jobId is not dropped by the seen-dedup', async () => {
-  const { state, jobId, agentInfo, current } = baseState();
+  const { state, jobId, agentInfo, current, starts } = baseState();
   current.job = doubleSpent;
   await send(state, agentInfo, 'job.payment.conflicted', { jobId, reason: 'PAYMENT_DOUBLE_SPENT', scope: `hire:${jobId}` });
   assert.ok(state.seen.has(jobId));
+  assert.equal(starts.length, 0);
   current.job = { status: 'in_progress', payment: { verified: true }, amount: 1 };
   await send(state, agentInfo, 'job.started', { jobId });
-  // The start was attempted: stale seen/worker state cleared. No docker here, so the boot
-  // may not place it, in which case it stays queued for the next attempt.
+  assert.deepEqual(starts, [jobId], 'a start was attempted');
   assert.equal(state.seen.has(jobId), false, 'seen cleared for the restart');
   assert.equal(state.active.get(jobId)?._paymentFailed, undefined, 'no stale worker entry');
+  assert.equal(state.paymentQueue.has(jobId), false, 'left the queue once placed');
 });
 
 test('poll: the payment-queue sweep starts a job the backend shows accepted again', async () => {
@@ -354,4 +373,148 @@ test('poll: pollForJobs runs the payment-queue sweep (wiring)', async () => {
   current.job = { status: 'accepted', payment: { verified: true }, amount: 1 };
   await pollForJobs(state);
   assert.equal(state.seen.has(jobId), false, 'the sweep reached the restart for the live job');
+});
+
+
+// ── fix round 1 ──
+function fakeEdge() {
+  const destroyed = [];
+  const mk = (n) => ({ destroy() { destroyed.push(n); } });
+  let watching = true;
+  return { edge: { remote: mk('remote'), local: mk('local'), edgeSocket: mk('edgeSocket'), stopWatch() { watching = false; } }, destroyed, watching: () => watching };
+}
+
+test('edge rental: the hold destroys the sockets and keeps the secret; mined re-attaches and re-posts it (webhook)', async () => {
+  const fe = fakeEdge();
+  const { state, jobId, agentInfo, posted, attaches, leases, lease } = baseState({ kind: 'gpu-rental', edge: fe.edge });
+  const config = require('../src/config.js');
+  config.persistRentalSshSecret(jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'PRIVKEY' });
+  await send(state, agentInfo, 'job.paused', { jobId, pauseReason: 'PAYMENT_NOT_MINED' });
+  assert.deepEqual(fe.destroyed.sort(), ['edgeSocket', 'local', 'remote']);
+  assert.equal(fe.watching(), false, 'auto-reattach stopped');
+  assert.ok(config.loadRentalSshSecret(jobId), 'secret kept at hold');
+  assert.ok(leases.get(lease.id).paymentHoldAt, 'hold persisted on the lease');
+  await send(state, agentInfo, 'job.payment.mined', { jobId });
+  assert.deepEqual(attaches, [jobId], 'edge re-attached');
+  assert.ok(state.active.get(jobId).edge, 'the new edge is kept on the job');
+  assert.equal(posted.length, 1, 'secret re-posted');
+  assert.equal(posted[0].body.ssh.privateKey, 'PRIVKEY');
+  assert.equal(posted[0].body.ssh.host, 'edge.example');
+  assert.equal(leases.get(lease.id).paymentHoldAt, null);
+});
+
+test('edge rental: poll lift re-attaches and re-posts the secret', async () => {
+  const fe = fakeEdge();
+  const { state, jobId, current, posted, attaches } = baseState({ kind: 'gpu-rental', edge: fe.edge });
+  require('../src/config.js').persistRentalSshSecret(jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'K' });
+  current.job = held;
+  await pollForJobs(state);
+  current.job = { status: 'in_progress', pauseReason: null };
+  await pollForJobs(state);
+  assert.deepEqual(attaches, [jobId]);
+  assert.equal(posted.length, 1);
+});
+
+test('poll lift fires only on live or delivered-unheld, not on failed/other', async () => {
+  const { state, jobId, current, access } = baseState({ kind: 'gpu-rental' });
+  current.job = held;
+  await pollForJobs(state);
+  current.job = { status: 'delivered', pauseReason: 'OTHER' }; // not live, not delivered-unheld
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'not lifted on an unrelated pause');
+  assert.equal(access.filter((a) => a[0] === 'restore').length, 0);
+});
+
+test('direct rental (no edge): the hold revokes access on the box and the lift restores it', async () => {
+  const { state, jobId, agentInfo, access, lease } = baseState({ kind: 'gpu-rental' });
+  await send(state, agentInfo, 'job.paused', { jobId, pauseReason: 'PAYMENT_NOT_MINED' });
+  assert.deepEqual(access, [['suspend', lease.id]]);
+  await send(state, agentInfo, 'job.payment.mined', { jobId });
+  assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]]);
+});
+
+test('direct rental whose provider cannot revoke access is logged loudly', async () => {
+  const { state, jobId, agentInfo } = baseState({ kind: 'gpu-rental' });
+  state.computeSupply.suspendLeaseAccess = async () => ({ ok: false, reason: 'provider cannot revoke access' });
+  const errs = [];
+  const orig = console.error;
+  console.error = (...a) => errs.push(a.join(' '));
+  try {
+    await send(state, agentInfo, 'job.paused', { jobId, pauseReason: 'PAYMENT_NOT_MINED' });
+  } finally { console.error = orig; }
+  assert.ok(errs.some((e) => /could NOT be revoked/.test(e)), errs.join('\n'));
+});
+
+test('a restart mid-hold re-adopts the rental held, without re-issuing access, and credits the span on lift', async () => {
+  const { adoptLiveRentals } = require('../src/rental-worker.js');
+  const { state, jobId, agentInfo, leases, lease, posted, attaches } = baseState({ kind: 'gpu-rental' });
+  const heldAt = Date.now() - 120_000;
+  leases.set(lease.id, { ...lease, boundAgentId: agentInfo.id, paymentHoldAt: heldAt });
+  state.active = new Map(); // restart
+  state.outboundSshV1 = true;
+  const n = await adoptLiveRentals({ state, getSession: async () => state._testAgentSession, persist() {}, attachEdge: state._paymentDeps.attachEdge, signMessage: () => 's' });
+  assert.equal(n, 1);
+  assert.equal(state.active.get(jobId).paymentHoldAt, heldAt, 'hold restored from the lease');
+  assert.equal(attaches.length, 0, 'no access re-issued while held');
+  const before = leases.get(lease.id).expiresAt;
+  await send(state, agentInfo, 'job.payment.mined', { jobId });
+  assert.ok(leases.get(lease.id).expiresAt >= before + 120_000, 'held span credited');
+  assert.equal(attaches.length, 1);
+  assert.equal(posted.length, 1);
+});
+
+test('a corrupt payment queue file is moved aside, not silently overwritten', () => {
+  const agent = { id: 'agent-corrupt' };
+  const file = paySig.paymentQueuePath(agent.id, AGENTS_DIR);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{not json');
+  const errs = [];
+  const orig = console.error;
+  console.error = (...a) => errs.push(a.join(' '));
+  let q;
+  try { q = paySig.loadPaymentQueue([agent], AGENTS_DIR); } finally { console.error = orig; }
+  assert.equal(q.size, 0);
+  const aside = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('payment-queue.json.corrupt-'));
+  assert.equal(aside.length, 1);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), aside[0]), 'utf8'), '{not json');
+  assert.ok(errs.some((e) => /PAYMENT QUEUE CORRUPT/.test(e)));
+  paySig.enqueuePaymentFailure(q, { jobId: 'j-new', agentId: agent.id }, AGENTS_DIR);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].jobId, 'j-new');
+});
+
+test('home-gpu provider suspendAccess empties authorized_keys and ends sessions; restoreAccess puts the key back', async () => {
+  const { HomeGpuProvider } = require('../src/providers/home-gpu.js');
+  const calls = [];
+  const container = {
+    async putArchive(stream, opts) {
+      const chunks = []; for await (const c of stream) chunks.push(c);
+      calls.push(['put', opts.path, Buffer.concat(chunks).toString('utf8').includes('ssh-ed25519 PUB')]);
+    },
+    async exec(o) { calls.push(['exec', o.Cmd.join(' ')]); return { async start() {} }; },
+  };
+  const p = Object.create(HomeGpuProvider.prototype);
+  p.docker = { getContainer: () => container };
+  const lease = { id: 'l', meta: { containerId: 'c1', publicKey: 'ssh-ed25519 PUB' } };
+  await p.suspendAccess(lease);
+  await p.restoreAccess(lease);
+  assert.deepEqual(calls, [['put', '/home/renter/.ssh', false], ['exec', 'pkill -KILL -u renter'], ['put', '/home/renter/.ssh', true]]);
+});
+
+test('the lift reads the hold from the lease when the in-memory mark is missing', async () => {
+  const { state, jobId, agentInfo, leases, lease } = baseState({ kind: 'gpu-rental' });
+  await send(state, agentInfo, 'job.paused', { jobId, pauseReason: 'PAYMENT_NOT_MINED' });
+  const at = leases.get(lease.id).paymentHoldAt;
+  leases.set(lease.id, { ...leases.get(lease.id), paymentHoldAt: at - 60_000 });
+  state.active.get(jobId).paymentHoldAt = null;
+  const before = leases.get(lease.id).expiresAt;
+  const r = await require('../src/rental-worker.js').releaseRentalPaymentHold(state, jobId, { client: null });
+  assert.equal(r, true);
+  assert.ok(leases.get(lease.id).expiresAt >= before + 60_000);
+});
+
+test('an unreadable payment queue (not ENOENT) is an error, not an empty queue', () => {
+  const agent = { id: 'agent-unreadable' };
+  const file = paySig.paymentQueuePath(agent.id, AGENTS_DIR);
+  fs.mkdirSync(file, { recursive: true }); // a directory: EISDIR
+  assert.throws(() => paySig.loadPaymentQueue([agent], AGENTS_DIR), /EISDIR/);
 });
