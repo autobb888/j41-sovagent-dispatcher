@@ -36,7 +36,8 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
+const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -143,7 +144,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, adoptLiveRentals } = require('./rental-worker.js');
+const { isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, adoptLiveRentals } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -10398,6 +10399,178 @@ function sendToJobAgent(activeInfo, msg) {
   return false;
 }
 
+// ── Payment integrity 3.6: stop, resume and queue on the backend's payment signals ──
+//
+// Hold (job.payment.late / pauseReason PAYMENT_NOT_MINED): stop the worker the way a pause
+// does, keeping the work; a rental keeps its box but loses its credentials and its clock
+// freezes. Mined: resume. Conflicted/expired (status 'failed'): stop, revoke a rental, and
+// keep the job in the payment queue file until the backend shows it live again after a
+// confirmed retry. Dispatcher deposits are not touched here (M4 reconcile, plan S5).
+
+function paymentQueueOf(state) {
+  if (!state.paymentQueue) state.paymentQueue = paySig.loadPaymentQueue(state.agents);
+  return state.paymentQueue;
+}
+
+async function holdJobForPayment(state, jobId) {
+  const active = state.active.get(jobId);
+  if (!active) return false;
+  if (active.kind === 'gpu-rental') {
+    const held = holdRentalForPayment(state, jobId);
+    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — rental credentials revoked, lease clock frozen`);
+    return held;
+  }
+  if (active.paused || active._pausing) return false;
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — stopping the worker (work kept)`);
+  return moveJobToReactivationQueue(state, jobId);
+}
+
+async function resumeJobFromPaymentHold(state, jobId, deps = {}) {
+  const active = state.active.get(jobId);
+  if (active && active.kind === 'gpu-rental') {
+    const ok = releaseRentalPaymentHold(state, jobId);
+    if (ok) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — rental clock resumed`);
+    return ok;
+  }
+  if (rq.markReady(state.reactivationQueue, jobId)) {
+    persistReactivationQueue(state.reactivationQueue);
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — respawning`);
+    await (deps.respawnReadyResumes || respawnReadyResumes)(state);
+    return true;
+  }
+  return false;
+}
+
+async function failJobForPayment(state, agentInfo, jobId, reason, deps = {}) {
+  const active = state.active.get(jobId);
+  const kind = active ? (active.kind || null) : null;
+  if (active) {
+    active._killed = true;
+    active._paymentFailed = true;
+    const stop = deps.stopJob || (RUNTIME === 'docker' ? stopJobContainer : stopJobLocal);
+    try { await stop(state, jobId); } catch (e) { console.error(`[Payment] stop failed for ${jobId.substring(0, 8)}: ${e.message}`); }
+  }
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+  if (Array.isArray(state.queue)) state.queue = state.queue.filter(j => j.id !== jobId);
+  paySig.enqueuePaymentFailure(paymentQueueOf(state), { jobId, agentId: agentInfo.id, reason: reason || null, kind });
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} payment ${reason || 'failed'} — stopped, queued until a confirmed retry`);
+  return true;
+}
+
+function clearStaleForPaymentRestart(state, jobId) {
+  const active = state.active.get(jobId);
+  if (active && active._paymentFailed) state.active.delete(jobId);
+  state.seen?.delete?.(jobId);
+  state._lastSentStatus?.delete?.(jobId);
+  state.pendingPayment?.delete?.(jobId);
+  state.retries?.delete?.(jobId);
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+}
+
+// Start a payment-queued job only when the backend shows it 'accepted' or 'in_progress'.
+// Returns true once it is placed (or queued for capacity) and has left the payment queue.
+async function restartPaymentQueued(state, agentInfo, job, deps = {}) {
+  const q = paymentQueueOf(state);
+  if (!job || !q.has(job.id)) return false;
+  const cls = paySig.classifyJobPayment(job);
+  if (cls !== 'live') {
+    // A job that ended some other way (completed, cancelled, resolved) will never retry.
+    if (cls === 'other' && job.status && job.status !== 'paused') paySig.dequeuePaymentFailure(q, job.id);
+    return false;
+  }
+  clearStaleForPaymentRestart(state, job.id);
+  if (state.active.has(job.id)) return false;
+  if (!jobPaymentReady(job, { allowUnpriced: process.env.J41_ALLOW_UNPRICED_JOBS === '1' })) return false;
+  const svcs = deps.services || servicesForAgent(state, agentInfo, loadAgentConfig);
+  const rental = isGpuRentalJob(job, svcs) || (svcs || []).some((s) => s && s.serviceType === 'gpu-rental');
+  const maxAgents = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
+  if (!rental && state.active.size >= maxAgents) {
+    queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
+  } else {
+    console.log(`[Payment] Job ${job.id.substring(0, 8)} live again after a confirmed retry — starting`);
+    if (rental) await (deps.startRentalJob || startRentalJobWired)(state, job, agentInfo);
+    else await (deps.startJob || startJob)(state, job, agentInfo);
+    if (!state.active.has(job.id)) return false; // boot did not place it; stay queued
+  }
+  paySig.dequeuePaymentFailure(q, job.id);
+  return true;
+}
+
+// Poll-mode sweep of the payment queue.
+async function sweepPaymentQueue(state, deps = {}) {
+  const q = paymentQueueOf(state);
+  let started = 0;
+  for (const entry of [...q.values()]) {
+    const agentInfo = state.agents.find(a => a.id === entry.agentId);
+    if (!agentInfo) continue;
+    try {
+      const session = await getAgentSession(state, agentInfo);
+      const job = await session.client.getJob(entry.jobId);
+      if (await restartPaymentQueued(state, agentInfo, job, deps)) started++;
+    } catch { /* transient — next sweep */ }
+  }
+  return started;
+}
+
+// An extension's payment was reversed: take back the tokens or lease time it bought.
+async function reverseExtensionGrant(state, jobId, extensionId) {
+  const active = state.active.get(jobId);
+  if (!active || !extensionId) return { tokens: 0, lease: false };
+  const tokens = extensionReverseGrant(active, { extensionId });
+  if (tokens > 0) {
+    sendToJobAgent(active, { type: 'budget_decreased', data: { tokens, extensionId } });
+    console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — took back ${tokens} tokens from ${jobId.substring(0, 8)}`);
+  }
+  let lease = false;
+  if (active.kind === 'gpu-rental') {
+    const r = revertRentalExtension({ state, jobId, extensionId });
+    lease = !!r.reverted;
+    if (lease) console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — rental expiry back to ${new Date(r.expiresAt).toISOString()}`);
+  }
+  return { tokens, lease };
+}
+
+// Webhook: job.payment.late / job.payment.conflicted for the hire (no extensionId).
+async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
+  if (data?.extensionId) {
+    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId);
+    return;
+  }
+  if (event === 'job.payment.mined') { await resumeJobFromPaymentHold(state, jobId); return; }
+  let job = null;
+  try {
+    const session = await getAgentSession(state, agentInfo);
+    job = await session.client.getJob(jobId);
+  } catch (e) {
+    console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message}) — acting on the signal`);
+  }
+  const cls = job ? paySig.classifyJobPayment(job) : null;
+  if (event === 'job.payment.late') {
+    // The backend holds only accepted/in_progress jobs. Fail closed when it cannot be read.
+    if (cls === 'hold' || cls === null) await holdJobForPayment(state, jobId);
+    return;
+  }
+  // conflicted
+  if (typeof data?.scope === 'string' && data.scope.startsWith('react:')) {
+    // A reactivation payment died: the backend puts the job back into an ordinary pause.
+    const active = state.active.get(jobId);
+    if (active && active.kind === 'gpu-rental') await stopRentalJob(state, jobId);
+    else if (active) await moveJobToReactivationQueue(state, jobId);
+    const e = state.reactivationQueue.find(x => x.job.id === jobId);
+    if (e) { e.readyToRespawn = false; persistReactivationQueue(state.reactivationQueue); }
+    return;
+  }
+  if (cls === 'failed' || cls === null) {
+    await failJobForPayment(state, agentInfo, jobId, job?.failureReason || data?.reason);
+  }
+}
+
 // Free a paused job's container and move it to the reactivation queue. The
 // container is torn down (0 CPU/RAM/slot); the job waits in the queue until the
 // buyer resumes (respawn) or pause_ttl expires (refund). Reuses the job's
@@ -12935,6 +13108,11 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
+      // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
+      const payClass = paySig.classifyJobPayment(currentJob);
+      if (payClass === 'hold') { await holdJobForPayment(state, jobId); continue; }
+      if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) await resumeJobFromPaymentHold(state, jobId);
       const lastStatus = state._lastSentStatus.get(jobId);
       if (currentJob.status === lastStatus) continue; // Already sent this status
       if (currentJob.status === 'completed') {
@@ -13054,6 +13232,16 @@ async function pollForJobs(state) {
       // the reconcile loop releases the box on expiry, so a dropped `job.extension_paid`
       // costs the buyer time they have already paid for. applyRentalExtension is idempotent
       // by extension id, which is what makes running both paths safe.
+      // Payment integrity 3.6: poll equivalents of a reversed / re-applied extension.
+      for (const ext of (extensions || [])) {
+        if (!ext || !ext.id) continue;
+        if (ext.status === 'unpaid' || ext.status === 'closed') {
+          await reverseExtensionGrant(state, jobId, ext.id);
+        } else if (ext.status === 'paid' && activeInfo.grantedExtensionTokens && activeInfo.heldExtensionTokens?.has(String(ext.id))) {
+          const n = extensionGrantOnPaid(activeInfo, { extensionId: ext.id });
+          if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n } });
+        }
+      }
       if (activeInfo.kind === 'gpu-rental') {
         for (const ext of (extensions || []).filter((e) => e && e.status === 'paid')) {
           const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
@@ -13073,6 +13261,9 @@ async function pollForJobs(state) {
   // Sweep queued reactivation entries whose pause_ttl has elapsed.
   // (Nothing in state.active is ever paused — pause deletes the active entry.)
   await sweepExpiredQueue(state);
+
+  // Payment integrity 3.6: start payment-queued jobs the backend shows live again.
+  try { await sweepPaymentQueue(state); } catch (e) { console.error(`[Payment] queue sweep failed: ${e.message}`); }
 
   // Flush queued workspace messages for newly-spawned job-agents
   if (state._pendingWorkspace?.size) {
@@ -13290,7 +13481,19 @@ async function handleWebhookEvent(state, agentId, payload) {
     }
 
     case 'job.started': {
-      if (!jobId || state.active.has(jobId) || state.seen.has(jobId)) return;
+      if (!jobId) return;
+      // Payment integrity 3.6: a confirmed retry re-emits job.started for a job this
+      // dispatcher already knows. A payment-queued job bypasses the seen-dedup.
+      if (paymentQueueOf(state).has(jobId)) {
+        try {
+          const agent = await getAgentSession(state, agentInfo);
+          await restartPaymentQueued(state, agentInfo, await agent.client.getJob(jobId));
+        } catch (e) {
+          console.error(`[Webhook] Payment-queued restart failed: ${e.message}`);
+        }
+        break;
+      }
+      if (state.active.has(jobId) || state.seen.has(jobId)) return;
       try {
         const agent = await getAgentSession(state, agentInfo);
         const job = await agent.client.getJob(jobId);
@@ -13536,7 +13739,21 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'job.payment.late':
+    case 'job.payment.mined':
+    case 'job.payment.conflicted': {
+      if (!jobId) return;
+      await handlePaymentSignal(state, agentInfo, event, jobId, data);
+      break;
+    }
+
     case 'job.paused': {
+      if (data?.pauseReason === paySig.PAYMENT_HOLD_REASON) {
+        // Payment hold: a rental keeps its box (credentials revoked), labour is paused.
+        console.log(`[Webhook] Job ${jobId?.substring(0, 8)} paused (payment not mined)`);
+        if (jobId) await holdJobForPayment(state, jobId);
+        break;
+      }
       const pauseReason = data?.auto ? ` (auto: ${data.reason || 'idle'})` : '';
       console.log(`[Webhook] Job ${jobId?.substring(0, 8)} paused${pauseReason}`);
       const pauseInfo = state.active.get(jobId);
@@ -18346,7 +18563,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

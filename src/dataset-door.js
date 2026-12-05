@@ -6,6 +6,7 @@ const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
 const { quoteDataset, paymentCoversQuote } = require('./dataset-price');
+const { classifyJobPayment } = require('./payment-signal');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -234,6 +235,9 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
   async function paidJob(jobId) {
     const job = await getJob(jobId);
     if (!job || !job.payment || job.payment.verified !== true) return null;
+    // Payment integrity 3.6: no queries while the payment is held or after it failed.
+    const pay = classifyJobPayment(job);
+    if (pay === 'hold' || pay === 'failed') return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;
     const terms = termsFromJob(job);

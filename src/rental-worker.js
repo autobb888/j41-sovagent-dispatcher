@@ -258,6 +258,51 @@ function applyRentalExtension({ state, jobId, extensionId, amount, now = Date.no
   };
 }
 
+/**
+ * Payment integrity 3.6: take back a rental extension the backend reversed. Returns
+ * { reverted, expiresAt } or { reverted: false, reason }.
+ */
+function revertRentalExtension({ state, jobId, extensionId } = {}) {
+  const ctrl = resolveComputeController(state);
+  if (!ctrl || typeof ctrl.revertLeaseExtension !== 'function') return { reverted: false, reason: 'no compute controller' };
+  const active = state && state.active && state.active.get(jobId);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (!lease) return { reverted: false, reason: 'no rental lease for this job' };
+  const next = ctrl.revertLeaseExtension(lease.id, extensionId);
+  if (!next) return { reverted: false, reason: 'extension not applied' };
+  return { reverted: true, leaseId: lease.id, expiresAt: next.expiresAt };
+}
+
+/**
+ * Payment integrity 3.6: a payment hold on a rental. Revoke the buyer's credentials (drop the
+ * edge sockets, clear the SSH secret) and freeze the lease clock; the box is kept.
+ */
+function holdRentalForPayment(state, jobId, now = Date.now()) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || active.paymentHoldAt) return false;
+  active.paymentHoldAt = now;
+  try { require('./compute-edge').dropEdgeSockets(active.edge); } catch { /* ignore */ }
+  try { require('./config').clearRentalSshSecret(jobId); } catch { /* ignore */ }
+  return true;
+}
+
+/**
+ * The hold lifted: give back the frozen time by pushing the expiry out by the held span.
+ * Credentials are not re-sent here; the buyer reconnects through the normal path.
+ */
+function releaseRentalPaymentHold(state, jobId, now = Date.now()) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || !active.paymentHoldAt) return false;
+  const heldMs = Math.max(0, now - active.paymentHoldAt);
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (lease && heldMs > 0 && ctrl && typeof ctrl.extendLease === 'function') {
+    ctrl.extendLease(lease.id, heldMs, `payment-hold:${active.paymentHoldAt}`, now);
+  }
+  active.paymentHoldAt = null;
+  return true;
+}
+
 // `delivered` is not a yank: the buyer still owns the box until complete, cancel,
 // or expiresAt. `completed` releases the card on the next cleanup pass. Completing
 // does not refund. Compute-supply reconcile still releases on expiry.
@@ -535,6 +580,9 @@ module.exports = {
   YANK_RENTAL_STATUSES,
   decideRentalExtension,
   applyRentalExtension,
+  revertRentalExtension,
+  holdRentalForPayment,
+  releaseRentalPaymentHold,
   adoptLiveRentals,
   attachRentalOutbound,
 };

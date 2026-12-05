@@ -143,6 +143,28 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       ...cur,
       expiresAt: expiresAt + ms,
       appliedExtensions: extensionId ? [...applied, extensionId] : applied,
+      extensionMs: extensionId ? { ...(cur.extensionMs || {}), [extensionId]: ms } : (cur.extensionMs || {}),
+    };
+    leases.set(leaseId, next);
+    persist();
+    return next;
+  }
+
+  // Payment integrity 3.6: undo a paid extension whose payment the backend reversed. Takes
+  // the time back off the expiry and forgets the id, so a re-applied extension extends again.
+  function revertLeaseExtension(leaseId, extensionId) {
+    const cur = leases.get(leaseId);
+    if (!cur || !extensionId) return null;
+    const applied = Array.isArray(cur.appliedExtensions) ? cur.appliedExtensions : [];
+    if (!applied.includes(extensionId)) return null;
+    const ms = Number((cur.extensionMs || {})[extensionId]) || 0;
+    const extensionMs = { ...(cur.extensionMs || {}) };
+    delete extensionMs[extensionId];
+    const next = {
+      ...cur,
+      expiresAt: Number(cur.expiresAt) - ms,
+      appliedExtensions: applied.filter((id) => id !== extensionId),
+      extensionMs,
     };
     leases.set(leaseId, next);
     persist();
@@ -330,7 +352,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   return {
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, getLeases,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
-    releaseLease, extendLease, bindJobLease, _injectBoundLease,
+    releaseLease, extendLease, revertLeaseExtension, bindJobLease, _injectBoundLease,
   };
 }
 

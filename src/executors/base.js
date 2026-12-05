@@ -63,6 +63,13 @@ class Executor {
     }
   }
 
+  // Payment integrity 3.6: a paid extension was reversed; take its tokens back.
+  decreaseBudget(tokens) {
+    if (this._budgetTokens != null && Number.isFinite(tokens) && tokens > 0) {
+      this._budgetTokens = Math.max(0, this._budgetTokens - tokens);
+    }
+  }
+
   isBudgetExhausted() {
     if (this._budgetTokens == null) return false;
     return this._tokenUsage.totalTokens >= this._budgetTokens;

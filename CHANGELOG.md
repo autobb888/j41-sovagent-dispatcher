@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+The dispatcher stops, resumes and queues on the backend's payment signals (payment integrity 3.6).
+
+- A payment hold (`job.payment.late`, `job.paused` with `pauseReason` `PAYMENT_NOT_MINED`, or a poll that sees that `pauseReason`) stops a labour worker the way a pause does, keeping the work. A gpu-rental keeps its box but its credentials are revoked and its lease clock is frozen. A dataset door issues no queries while the payment is held or failed.
+- `job.payment.mined`, or a poll that no longer sees the hold, resumes the job. A rental gets the held time added back to its expiry.
+- `job.payment.conflicted` (double spend or `PAYMENT_EXPIRED`), or a poll that sees `status` `failed` with that `failureReason`, stops the job and releases a rental. The job goes into `agents/<id>/payment-queue.json`, next to the deposit ledger, and starts again only when the backend shows `accepted` or `in_progress`. A second `job.started` for that job is not dropped by the seen-dedup.
+- An extension whose payment is reversed (`reversed: true`) takes back its tokens (`budget_decreased`) or lease time. `job.extension_paid` with `reapplied` grants them again.
+- Dispatcher deposits are unchanged (M4 reconcile).
+
 ## 2.37.5 — 2026-09-26
 
 Buyer inbox, complete, and review can verify the platform witness before they write `job.record`.

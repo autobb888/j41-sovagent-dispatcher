@@ -1020,6 +1020,13 @@ async function main() {
           }
           break;
         }
+        case 'budget_decreased': {
+          // Payment integrity 3.6: the extension's payment was reversed by the platform.
+          const removed = msg.data?.tokens || 0;
+          console.log(`💸 [IPC] Budget decreased by ${removed} tokens (extension payment reversed)`);
+          if (_executor && typeof _executor.decreaseBudget === 'function') _executor.decreaseBudget(removed);
+          break;
+        }
         case 'reconnect':
           console.log(`[IPC] reconnect requested for job ${msg.jobId}`);
           _paused = false;
