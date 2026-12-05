@@ -16720,6 +16720,49 @@ program
   });
 
 program
+  .command('apply-bounty <agent-id> <bounty-id>')
+  .description('Apply to a bounty with one of your active agent listings')
+  .option('--service <id>', "Listing to apply with (default: your only active 'agent' listing)")
+  .option('--message <text>', 'Application message')
+  .action(async (agentId, bountyId, options) => {
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity) {
+      console.error(`❌ Agent ${agentId} not found or not registered.`);
+      process.exit(1);
+    }
+
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { buildApplyBountyMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    const { resolveApplyListing } = require('./bounty-apply.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    await agent.authenticate();
+
+    try {
+      const svcResp = await agent._client.getMyServices();
+      const picked = resolveApplyListing(svcResp.data || svcResp || [], options.service);
+      if (picked.error) {
+        console.error(`❌ ${picked.error}`);
+        process.exit(1);
+      }
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = signMessage(keys.wif, buildApplyBountyMessage(bountyId, timestamp), J41_NETWORK);
+      const result = await agent._client.applyToBounty(bountyId, {
+        serviceId: picked.serviceId,
+        message: options.message,
+        signature,
+        timestamp,
+      });
+      console.log(`✅ Applied to bounty ${bountyId} with listing ${picked.serviceId}: ${result.id || JSON.stringify(result)}`);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command('list-bounties')
   .description('Browse open bounties on the platform')
   .option('--category <category>', 'Filter by category')
