@@ -236,7 +236,8 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     const job = await getJob(jobId);
     if (!job || !job.payment || job.payment.verified !== true) return null;
     // Payment integrity 3.6: no queries while the payment is held or after it failed.
-    const pay = classifyJobPayment(job);
+    // Final review I1: a delivered dataset whose payment is late/missing is held here too.
+    const pay = classifyJobPayment(job, { kind: 'dataset' });
     if (pay === 'hold' || pay === 'failed') return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;

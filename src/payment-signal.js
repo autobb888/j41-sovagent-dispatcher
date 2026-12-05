@@ -26,13 +26,29 @@ function defaultAgentsDir() {
   return path.join(os.homedir(), '.j41', 'dispatcher', 'agents');
 }
 
+// Final review I1: rentals and datasets are delivered within the 5-block deadline, so the
+// backend never holds them. The dispatcher holds them itself while the hire payment is
+// late or missing (job.payment.watchState).
+const UNPAID_WATCH_STATES = Object.freeze(['late', 'missing']);
+const DELIVERED_HOLD_KINDS = Object.freeze(['gpu-rental', 'dataset']);
+
+/** The job's hire payment is late or missing (not mined past its deadline). */
+function watchUnpaid(job) {
+  return !!job && !!job.payment && UNPAID_WATCH_STATES.includes(job.payment.watchState);
+}
+
 /**
- * The poll equivalent of the webhooks. Reads status, pauseReason and failureReason.
+ * The poll equivalent of the webhooks. Reads status, pauseReason, failureReason and
+ * payment.watchState. `opts.kind` is the dispatcher's own kind for the job ('gpu-rental',
+ * 'dataset'); job.serviceType is the fallback.
  * @returns {'hold'|'failed'|'live'|'other'}
  */
-function classifyJobPayment(job) {
+function classifyJobPayment(job, opts = {}) {
   if (!job || typeof job !== 'object') return 'other';
-  if (job.pauseReason === PAYMENT_HOLD_REASON) return 'hold';
+  // Final review I4: a stale pauseReason on a job that left 'paused' (e.g. disputed) is not a hold.
+  if (job.status === 'paused' && job.pauseReason === PAYMENT_HOLD_REASON) return 'hold';
+  const kind = (opts && opts.kind) || job.serviceType;
+  if (job.status === 'delivered' && DELIVERED_HOLD_KINDS.includes(kind) && watchUnpaid(job)) return 'hold';
   if (job.status === 'failed' && PAYMENT_FAILURE_REASONS.includes(job.failureReason)) return 'failed';
   if (LIVE_STATUSES.includes(job.status)) return 'live';
   return 'other';
@@ -109,6 +125,9 @@ module.exports = {
   PAYMENT_HOLD_REASON,
   PAYMENT_FAILURE_REASONS,
   LIVE_STATUSES,
+  UNPAID_WATCH_STATES,
+  DELIVERED_HOLD_KINDS,
+  watchUnpaid,
   classifyJobPayment,
   paymentQueuePath,
   loadPaymentQueue,

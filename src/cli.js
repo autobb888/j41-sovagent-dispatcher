@@ -10422,7 +10422,7 @@ async function holdJobForPayment(state, jobId) {
   }
   if (active.paused || active._pausing) return false;
   console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — stopping the worker (work kept)`);
-  return moveJobToReactivationQueue(state, jobId);
+  return moveJobToReactivationQueue(state, jobId, { paymentHold: true });
 }
 
 async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
@@ -10556,18 +10556,32 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId);
     return;
   }
-  if (event === 'job.payment.mined') { await resumeJobFromPaymentHold(state, jobId); return; }
   let job = null;
   try {
     const session = await getAgentSession(state, agentInfo);
     job = await session.client.getJob(jobId);
   } catch (e) {
-    console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message}) — acting on the signal`);
+    console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message})`);
   }
-  const cls = job ? paySig.classifyJobPayment(job) : null;
+  const active = state.active.get(jobId);
+  const cls = job ? paySig.classifyJobPayment(job, { kind: active?.kind }) : null;
+  if (event === 'job.payment.mined') {
+    // Final review I3/I1: one leg mining does not lift the hold while another is still unpaid.
+    // An unreadable job resumes as before (the poll re-holds if the backend still says hold).
+    if (cls === 'hold') {
+      console.log(`[Payment] Job ${jobId.substring(0, 8)} one payment mined, another still unpaid — staying held`);
+      return;
+    }
+    await resumeJobFromPaymentHold(state, jobId);
+    return;
+  }
   if (event === 'job.payment.late') {
-    // The backend holds only accepted/in_progress jobs. Fail closed when it cannot be read.
-    if (cls === 'hold' || cls === null) await holdJobForPayment(state, jobId);
+    // The backend holds accepted/in_progress jobs; the dispatcher holds a delivered rental or
+    // dataset itself (classifyJobPayment). Final review I1: an unreadable job is NOT held on
+    // this signal (a transient API error must not pause a delivered job); the next poll reads
+    // the job again and holds it if the backend still says so.
+    if (cls === 'hold') await holdJobForPayment(state, jobId);
+    else if (cls === null) console.warn(`[Payment] Job ${jobId.substring(0, 8)} late signal, job unreadable — deciding on the next poll`);
     return;
   }
   // conflicted
@@ -10589,7 +10603,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
 // container is torn down (0 CPU/RAM/slot); the job waits in the queue until the
 // buyer resumes (respawn) or pause_ttl expires (refund). Reuses the job's
 // stored info from state.active.
-async function moveJobToReactivationQueue(state, jobId, { persist = true } = {}) {
+async function moveJobToReactivationQueue(state, jobId, { persist = true, paymentHold = false } = {}) {
   const info = state.active.get(jobId);
   if (!info) return false;
   info._pausing = true; // guard: prevents cleanupCompletedJobs from respawning mid-teardown (I3)
@@ -10606,6 +10620,8 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true } = {})
     pausedAt: Date.now(),
     pauseTtlMin: info.pauseTtlMin || 60,
     readyToRespawn: false,
+    // Final review M-d: a payment hold is not an idle pause; the pause-TTL sweep leaves it.
+    ...(paymentHold ? { paymentHold: true } : {}),
   });
   if (persist) persistReactivationQueue(state.reactivationQueue);
 
@@ -11232,7 +11248,8 @@ function hasMemoryHeadroom(freeBytes, perContainerBytes, marginBytes = REACTIVAT
 // needs to drop the local queue entry and log. deps.now() is injectable for tests.
 async function sweepExpiredQueue(state, deps = {}) {
   const now = (deps.now || Date.now)();
-  const expired = rq.findExpired(state.reactivationQueue, now);
+  // Final review M-d: a payment-held entry waits for its payment, not for pause_ttl.
+  const expired = rq.findExpired(state.reactivationQueue, now).filter((e) => !e.paymentHold);
   for (const e of expired) {
     if (e.dispute) {
       console.error(`[TTL] dispute job ${e.job.id.substring(0, 8)} dropped from respawn queue after ${e.pauseTtlMin} min — surfacing failed; operator must respond via the dispute CLI`);
@@ -13123,10 +13140,11 @@ async function pollForJobs(state) {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
       // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
-      const payClass = paySig.classifyJobPayment(currentJob);
+      const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
       if (payClass === 'hold') { await holdJobForPayment(state, jobId); continue; }
       if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
-      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt
+      // Final review I1: never lift while the hire payment is still late or missing.
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && !paySig.watchUnpaid(currentJob)
           && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null))) {
         await resumeJobFromPaymentHold(state, jobId);
       }
@@ -13742,6 +13760,12 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.resumed': {
       console.log(`[Webhook] Job resumed — unthrottling ${jobId?.substring(0, 8)}`);
+      // Final review I3: the backend releases a payment hold level-triggered (after the last
+      // leg mines) with job.resumed reason PAYMENT_MINED. Lift it the same way as mined.
+      if (data?.reason === 'PAYMENT_MINED' && jobId) {
+        await resumeJobFromPaymentHold(state, jobId);
+        break;
+      }
       if (rq.markReady(state.reactivationQueue, jobId)) {
         persistReactivationQueue(state.reactivationQueue);
         await respawnReadyResumes(state);

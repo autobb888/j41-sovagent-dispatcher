@@ -23,7 +23,7 @@ let seq = 0;
 // A client stub: getJob / getExtensions from the test, empty for everything else poll asks.
 function stubClient(current, extensions = [], posted = []) {
   return new Proxy({
-    async getJob(id) { return { id, ...current.job }; },
+    async getJob(id) { if (current.fail) throw new Error('ECONNRESET'); return { id, ...current.job }; },
     async getExtensions() { return extensions; },
     async postRentalSecret(jobId, body) { posted.push({ jobId, body }); return { ok: true }; },
   }, {
@@ -545,4 +545,101 @@ test('no edge at hold, outboundSshV1 on, restart mid-hold: the lift still restor
   assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]]);
   assert.equal(attaches.length, 0, 'no edge re-attach: the hold did not drop one');
   assert.equal(leases.get(lease.id).paymentHoldAccessRevoked, false);
+});
+
+
+// ── final review ──
+const lateRental = (ws = 'late') => ({ status: 'delivered', pauseReason: null, serviceType: 'gpu-rental', payment: { verified: true, watchState: ws } });
+
+test('I1: classify holds a delivered rental or dataset whose payment is late/missing; not labour, not pending', () => {
+  assert.equal(paySig.classifyJobPayment(lateRental('late')), 'hold');
+  assert.equal(paySig.classifyJobPayment(lateRental('missing')), 'hold');
+  assert.equal(paySig.classifyJobPayment({ ...lateRental(), serviceType: 'dataset' }), 'hold');
+  assert.equal(paySig.classifyJobPayment({ ...lateRental(), serviceType: undefined }, { kind: 'gpu-rental' }), 'hold');
+  assert.equal(paySig.classifyJobPayment(lateRental('pending')), 'other');
+  assert.equal(paySig.classifyJobPayment({ ...lateRental(), serviceType: 'agent' }), 'other');
+  assert.equal(paySig.classifyJobPayment({ ...lateRental(), status: 'completed' }), 'other');
+});
+
+test('I4: a stale pauseReason on a job that is no longer paused is not a hold', () => {
+  assert.equal(paySig.classifyJobPayment({ status: 'disputed', pauseReason: 'PAYMENT_NOT_MINED' }), 'other');
+  assert.equal(paySig.classifyJobPayment({ status: 'paused', pauseReason: 'PAYMENT_NOT_MINED' }), 'hold');
+});
+
+test('I1: webhook job.payment.late holds a delivered rental whose payment is late', async () => {
+  const { state, jobId, agentInfo, current } = baseState({ kind: 'gpu-rental' });
+  current.job = lateRental();
+  await send(state, agentInfo, 'job.payment.late', { jobId, state: 'late' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'held');
+});
+
+test('I1: poll holds a delivered rental while late and lifts it once the payment mines', async () => {
+  const { state, jobId, current } = baseState({ kind: 'gpu-rental' });
+  current.job = { ...lateRental(), serviceType: undefined }; // kind from the dispatcher's own record
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'held while late');
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'not lifted while still late');
+  current.job = lateRental(null);
+  await pollForJobs(state);
+  assert.equal(state.active.get(jobId).paymentHoldAt, null, 'lifted once mined');
+});
+
+test('I1: the poll lift also requires watchState not late/missing', async () => {
+  // A rental held earlier; the backend now shows the job in_progress (live) but a watch row late.
+  const { state, jobId, current } = baseState({ kind: 'gpu-rental' });
+  current.job = held;
+  await pollForJobs(state);
+  current.job = { status: 'in_progress', pauseReason: null, payment: { watchState: 'missing' } };
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'not lifted while a payment is missing');
+});
+
+test('I1: a transient API read error on job.payment.late does not pause a delivered job', async () => {
+  for (const kind of ['gpu-rental', 'labour']) {
+    const { state, jobId, agentInfo, current } = baseState({ kind });
+    current.fail = true;
+    await send(state, agentInfo, 'job.payment.late', { jobId, state: 'late' });
+    assert.equal(state.active.has(jobId), true, kind);
+    assert.ok(!state.active.get(jobId).paymentHoldAt, `${kind}: not held on an unreadable job`);
+    assert.equal(state.reactivationQueue.length, 0);
+  }
+});
+
+test('I3: job.payment.mined while another leg is still unpaid keeps the hold; job.resumed PAYMENT_MINED lifts it', async () => {
+  const { state, jobId, agentInfo, current } = baseState({ kind: 'gpu-rental' });
+  await send(state, agentInfo, 'job.paused', { jobId, pauseReason: 'PAYMENT_NOT_MINED' });
+  current.job = held; // the backend still holds the job
+  await send(state, agentInfo, 'job.payment.mined', { jobId });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'still held');
+  current.job = { status: 'in_progress', pauseReason: null };
+  await send(state, agentInfo, 'job.resumed', { jobId, reason: 'PAYMENT_MINED' });
+  assert.equal(state.active.get(jobId).paymentHoldAt, null, 'lifted on the level-triggered release');
+});
+
+test('I1: the dataset door refuses a delivered dataset whose payment is late', async () => {
+  const base = {
+    id: 'job-d', buyerVerusId: 'b@', amount: '1', status: 'delivered',
+    reviewWindowExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    datasetTerms: { color: 'red', kind: '', taste: '', q: '', hash: 'h' },
+  };
+  for (const [ws, ok] of [[null, true], ['pending', true], ['late', false], ['missing', false]]) {
+    const door = createOrchardDoor({
+      docPath: path.join(__dirname, '../templates/orchard-apples.json'), unitPrice: '0.0001', secret: 's',
+      verifyMessage: () => true, getJob: async () => ({ ...base, payment: { verified: true, watchState: ws } }),
+    });
+    const r = await door.openGrant({ jobId: 'job-d', timestamp: 1, signature: 'x', address: 'R', buyer: 'b@' });
+    assert.equal(!!r.token, ok, String(ws));
+  }
+});
+
+test('M-d: a payment-held reactivation entry is not dropped by the pause-TTL sweep', async () => {
+  const { state, jobId, agentInfo, current } = baseState();
+  current.job = held;
+  await send(state, agentInfo, 'job.payment.late', { jobId });
+  const e = state.reactivationQueue.find((x) => x.job.id === jobId);
+  assert.equal(e.paymentHold, true, 'the hold marks its entry');
+  const out = await cli.sweepExpiredQueue(state, { now: () => e.pausedAt + e.pauseTtlMin * 60000 + 1 });
+  assert.deepEqual(out, []);
+  assert.ok(state.reactivationQueue.some((x) => x.job.id === jobId), 'kept');
 });
