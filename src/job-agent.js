@@ -360,6 +360,11 @@ function isPostDeliveryReconnect(status) {
   return POST_DELIVERY_STATUSES.has(status);
 }
 
+/** May the worker start on a job in this status? Only one already accepted (or a reconnect). */
+function workerMayStart(status) {
+  return status === 'accepted' || status === 'in_progress' || isPostDeliveryReconnect(status);
+}
+
 // A dispute deadline is days away. The worker holds for that deadline, capped,
 // instead of dying on the one-hour job clock. A respawn that is already
 // disputed never sees dispute.filed again, so the same plan runs at startup.
@@ -902,19 +907,14 @@ async function main() {
 
   const _isPostDeliveryReconnect = isPostDeliveryReconnect(fullJob.status);
 
-  if (_isPostDeliveryReconnect || fullJob.status === 'accepted' || fullJob.status === 'in_progress') {
-    log.info('Job already accepted (or post-delivery reconnect)', { jobId: JOB_ID, status: fullJob.status });
-  } else {
-    const brokered = await signer.signAccept({
-      jobId: job.id,
-      jobHash: fullJob.jobHash,
-      buyerVerusId: fullJob.buyerVerusId,
-      amount: fullJob.amount,
-      currency: fullJob.currency,
-    });
-    await withRetry(() => agent.client.acceptJob(job.id, brokered.signature, brokered.timestamp), 'acceptJob');
-    log.info('Job accepted', { jobId: JOB_ID, buyer: fullJob.buyerVerusId, amount: fullJob.amount, currency: fullJob.currency, signer: signer.mode });
+  // Task 1.3 fix: the worker never accepts. Accepting belongs only to the three price-gated
+  // paths in cli.js (poll, job.requested, bounty.awarded) and the manual accept-job override.
+  // Pay routes have no status gate (12-04 P13), so a paid but unaccepted job could reach here.
+  if (!workerMayStart(fullJob.status)) {
+    log.error('Job is not accepted; the worker does not accept jobs. Exiting without work.', { jobId: JOB_ID, status: fullJob.status });
+    process.exit(2);
   }
+  log.info('Job already accepted (or post-delivery reconnect)', { jobId: JOB_ID, status: fullJob.status });
 
   // Connect to chat (guarded — job is already accepted, must not crash without delivery)
   try {
@@ -2845,5 +2845,5 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS };
+  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS };
 }
