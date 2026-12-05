@@ -231,3 +231,12 @@ test('CLI has access/chat; TUI does not hire models', () => {
   assert.match(dash, /j41-dispatcher access/);
   assert.match(dash, /MODEL_NOT_A_LABOUR_JOB/);
 });
+
+test('every hire names a listing: agent hire without serviceId is refused', () => {
+  for (const serviceId of [undefined, null, '', '  ']) {
+    const r = assertHireAllowed({ sellerKind: 'agent', serviceId });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'LISTING_REQUIRED');
+  }
+  assert.equal(assertHireAllowed({ sellerKind: 'agent', serviceType: 'agent', serviceId: 's1' }).ok, true);
+});

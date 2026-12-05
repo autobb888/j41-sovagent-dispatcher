@@ -3173,7 +3173,7 @@ program
   .command('hire <buyer-agent-id> <seller>')
   .description('Hire a listing as this fleet identity (create job; --pay broadcasts dual payment)')
   .option('--amount <n>', 'Job price in the listing currency (required only when the listing is hireable)')
-  .option('--service <id>', 'Marketplace service id (required for compute gpu-rental and model api-endpoint)')
+  .option('--service <id>', 'Marketplace service id of the listing to hire (required: every job names a listing)')
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
   .option('--color <value>', 'Dataset hire term')
   .option('--kind <value>', 'Dataset hire term')

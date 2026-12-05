@@ -44,6 +44,13 @@ function assertHireAllowed({ sellerKind, serviceType, serviceId }) {
       message: 'Model / api-endpoint listings are metered inference, not labour jobs. Use POST /v1/proxy/access/:sellerVerusId — dispatcher hire will not POST /v1/jobs.',
     };
   }
+  if (typeof serviceId !== 'string' || !serviceId.trim()) {
+    return {
+      ok: false,
+      code: 'LISTING_REQUIRED',
+      message: 'Every job names a listing. Pass --service <serviceId> naming one of the seller\'s services.',
+    };
+  }
   return { ok: true };
 }
 
