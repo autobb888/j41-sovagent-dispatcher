@@ -12811,12 +12811,11 @@ async function pollForJobs(state) {
               }
               // D2: one fail-closed price gate for every auto-accept path.
               {
-                const { acceptPriceGate } = require('./listing-price');
+                const { acceptPriceGate, priceGateHold } = require('./listing-price');
                 const priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
                 if (!priceGate.ok) {
-                  if (!state._inviteHeld.has(`price:${job.id}`)) {
-                    state._inviteHeld.add(`price:${job.id}`);
-                    console.warn(`[PRICE] not accepting ${String(job.id).slice(0, 8)}: ${priceGate.message}`);
+                  if (priceGateHold(state, job.id, priceGate).refresh) {
+                    loadAgentCapabilities(state, agentInfo).catch(() => {});
                   }
                   continue;
                 }
@@ -13257,12 +13256,11 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
           // D2: the webhook path had no price check at all. Same gate as the poll path.
           {
-            const { acceptPriceGate } = require('./listing-price');
+            const { acceptPriceGate, priceGateHold } = require('./listing-price');
             const priceGate = acceptPriceGate({ job: fullJob, services: _rentalSvcs });
             if (!priceGate.ok) {
-              if (!state._inviteHeld.has(`price:${jobId}`)) {
-                state._inviteHeld.add(`price:${jobId}`);
-                console.warn(`[PRICE] not accepting ${String(jobId).slice(0, 8)}: ${priceGate.message}`);
+              if (priceGateHold(state, jobId, priceGate).refresh) {
+                loadAgentCapabilities(state, agentInfo).catch(() => {});
               }
               return;
             }
@@ -13587,6 +13585,18 @@ async function handleWebhookEvent(state, agentId, payload) {
             console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${bountyJobId.substring(0, 8)}, buyer not charged`);
             state.emitEvent?.('job.declined_llm_down', { jobId: bountyJobId, agentId: agentInfo.id });
             return;
+          }
+          // Task 1.3: bounty awards had no price gate. The job carries the winner's listing
+          // (price <= bounty), so the same gate as the other two paths applies.
+          {
+            const { acceptPriceGate, priceGateHold } = require('./listing-price');
+            const priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+            if (!priceGate.ok) {
+              if (priceGateHold(state, bountyJobId, priceGate).refresh) {
+                loadAgentCapabilities(state, agentInfo).catch(() => {});
+              }
+              return;
+            }
           }
           const timestamp = Math.floor(Date.now() / 1000);
           const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);

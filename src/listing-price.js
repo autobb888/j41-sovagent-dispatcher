@@ -40,28 +40,68 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
 }
 
 /**
- * May the dispatcher AUTO-accept this hire? (payment-gaming review D2, 2026-12-04)
+ * May the dispatcher AUTO-accept this hire? (payment-gaming review D2, 2026-12-04;
+ * payment-integrity Task 1.3, 2026-12-05)
  *
- * One gate for every auto-accept path. The webhook path had no price check at all, and
- * the poll path skipped its check whenever the listing was not resolved — so a 1-sat hire
- * against a priced listing was accepted and worked. Fails closed: no listing named, or the
- * named listing not loaded, holds the job (the poll retries; `accept-job` accepts by hand).
+ * One gate for every auto-accept path: poll, webhook job.requested and webhook
+ * bounty.awarded. The backend refuses a hire with no listing and a bounty job carries the
+ * winner's listing, so every real hire names one.
+ * - NO_LISTING: a permanent skip (skip: true), logged once per job.
+ * - LISTING_UNKNOWN: hold; the caller counts misses and refreshes the service list.
+ * - The amount is compared against job.minAcceptableAmount (the floor the backend enforced,
+ *   signed data-sharing discount included) when present, else the listed price. A GPU
+ *   period stays exactly its listed price.
  */
 function acceptPriceGate({ job, services } = {}) {
   const serviceId = job && (job.serviceId || job.service_id);
   if (!serviceId) {
-    return { ok: false, code: 'NO_LISTING', message: 'the hire names no listing, so there is no price to check. Accept it by hand with accept-job.' };
+    return { ok: false, code: 'NO_LISTING', skip: true, message: 'the hire names no listing, so there is no price to check; skipping it' };
   }
   const list = Array.isArray(services) ? services : [];
   const svc = list.find((s) => s && (s.id === serviceId || s.serviceId === serviceId));
   if (!svc) {
     return { ok: false, code: 'LISTING_UNKNOWN', message: `listing ${serviceId} is not loaded yet, holding until it is` };
   }
+  const serviceType = svc.serviceType || svc.service_type;
+  const floor = job.minAcceptableAmount;
+  const useFloor = floor !== null && floor !== undefined && Number.isFinite(Number(floor)) && Number(floor) > 0
+    && serviceType !== 'gpu-rental' && serviceType !== 'compute';
   return assertPaysListing({
-    serviceType: svc.serviceType || svc.service_type,
+    serviceType,
     amount: job.amount,
-    listedPrice: svc.price,
+    listedPrice: useFloor ? Number(floor) : svc.price,
   });
 }
 
-module.exports = { assertPaysListing, acceptPriceGate };
+const LISTING_MISS_REFRESH = 10;
+
+/**
+ * Record a refused gate for one job. Logs once per job; NO_LISTING marks the job seen so
+ * it is never re-checked. LISTING_UNKNOWN counts misses in memory (next to _inviteHeld; a
+ * restart resets it, which is harmless) and returns refresh: true on every 10th miss so the
+ * caller reloads the service list once.
+ */
+function priceGateHold(state, jobId, gate) {
+  if (!state._inviteHeld) state._inviteHeld = new Set();
+  const key = `price:${jobId}`;
+  if (!state._inviteHeld.has(key)) {
+    state._inviteHeld.add(key);
+    console.warn(`[PRICE] not accepting ${String(jobId).slice(0, 8)}: ${gate.message}`);
+  }
+  if (gate.skip) {
+    if (state.seen && typeof state.seen.set === 'function') state.seen.set(jobId, Date.now());
+    return { refresh: false };
+  }
+  if (gate.code === 'LISTING_UNKNOWN') {
+    if (!state._listingMisses) state._listingMisses = new Map();
+    const n = (state._listingMisses.get(jobId) || 0) + 1;
+    if (n >= LISTING_MISS_REFRESH) {
+      state._listingMisses.set(jobId, 0);
+      return { refresh: true };
+    }
+    state._listingMisses.set(jobId, n);
+  }
+  return { refresh: false };
+}
+
+module.exports = { assertPaysListing, acceptPriceGate, priceGateHold, LISTING_MISS_REFRESH };
