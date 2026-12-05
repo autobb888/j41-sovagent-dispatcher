@@ -262,7 +262,7 @@ function applyRentalExtension({ state, jobId, extensionId, amount, now = Date.no
 // or expiresAt. `completed` releases the card on the next cleanup pass. Completing
 // does not refund. Compute-supply reconcile still releases on expiry.
 const YANK_RENTAL_STATUSES = Object.freeze([
-  'completed', 'cancelled', 'resolved', 'resolved_rejected',
+  'completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected',
 ]);
 
 /**

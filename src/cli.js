@@ -43,7 +43,7 @@ const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 async function deliverDatasetNotice(agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
   if (!full || !jobPaymentReady(full)) return 'wait';
-  if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled') return 'already';
+  if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled' || full.status === 'failed') return 'already';
   if (!full.jobHash) return 'wait';
   const note = 'Dataset hire paid. Run data-open after the review window is open. This notice has no rows and no token. Review while that window is open. complete ends the bearer.';
   const { datasetDeliveryHash } = require('./dataset-terms');
@@ -246,7 +246,7 @@ const JOB_TIMEOUT_MS = (_cfg.jobTimeoutMin || 60) * 60 * 1000;
 const MAX_RETRIES = 2;
 const SEEN_JOBS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 // Job statuses that are permanently done — never re-run (H1: terminal-status check on retry).
-const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'resolved', 'resolved_rejected'];
+const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected'];
 
 /**
  * Return an agent to the available pool, at most once.
@@ -3634,7 +3634,7 @@ program
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
     if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
     const st = String(job.status || '');
-    if (['cancelled', 'refunded', 'disputed'].includes(st)) {
+    if (['cancelled', 'failed', 'refunded', 'disputed'].includes(st)) {
       fail('PAY_NOT_PAYABLE', `Job status ${st} is not payable.`, { jobId: job.id, status: st });
     }
     let pending = loadWalletPending(buyerAgentId);

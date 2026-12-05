@@ -1,5 +1,5 @@
 'use strict';
-const FINISHED_STATUSES = ['completed', 'resolved', 'resolved_rejected', 'cancelled', 'delivered'];
+const FINISHED_STATUSES = ['completed', 'resolved', 'resolved_rejected', 'cancelled', 'failed', 'delivered'];
 /** Should an orphaned job be refunded on crash recovery? Only if NOT in a terminal state. */
 function shouldRefundOrphan(job, finishedStatuses = FINISHED_STATUSES) {
   if (!job || typeof job.status !== 'string') return false;
