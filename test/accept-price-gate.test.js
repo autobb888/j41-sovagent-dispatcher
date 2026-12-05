@@ -132,6 +132,7 @@ test('fix round: the GPU floor holds even when the listed price is unreadable or
 
 test('fix round 2: a present but unreadable GPU floor is refused', () => {
   for (const f of ['abc', 'NaN', '-1']) {
-    assert.equal(acceptPriceGate({ job: { serviceId: 'svc-g', amount: 5, minAcceptableAmount: f }, services: [gpu] }).code, 'COMPUTE_PRICE', String(f));
+    // amount = listed price: only the floor guard refuses it
+    assert.equal(acceptPriceGate({ job: { serviceId: 'svc-g', amount: 2, minAcceptableAmount: f }, services: [gpu] }).code, 'COMPUTE_PRICE', String(f));
   }
 });
