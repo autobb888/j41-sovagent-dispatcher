@@ -35,13 +35,13 @@ test('concurrent processes crediting one buyer do not lose a balance update', as
       { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] }));
 
   const { balance, ok, errs } = await new Promise((resolve) => {
-    let exited = 0;
+    let exited = 0; // 'close' (not 'exit'): stdout is fully drained, so a CREDITED line is never lost under load
     const outs = new Array(N).fill('');
     const errsArr = new Array(N).fill('');
     kids.forEach((c, i) => {
       c.stdout.on('data', (d) => { outs[i] += String(d); });
       c.stderr.on('data', (d) => { errsArr[i] += String(d); });
-      c.on('exit', () => {
+      c.on('close', () => {
         if (++exited !== N) return;
         let b = null;
         try {

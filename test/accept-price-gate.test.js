@@ -129,3 +129,9 @@ test('fix round: the GPU floor holds even when the listed price is unreadable or
   assert.equal(acceptPriceGate({ job: { serviceId: 'svc-d', amount: 7.49999999, minAcceptableAmount: 7.5 }, services: [lab] }).ok, true);
   assert.equal(acceptPriceGate({ job: { serviceId: 'svc-d', amount: 7.49999998, minAcceptableAmount: 7.5 }, services: [lab] }).ok, false);
 });
+
+test('fix round 2: a present but unreadable GPU floor is refused', () => {
+  for (const f of ['abc', 'NaN', '-1']) {
+    assert.equal(acceptPriceGate({ job: { serviceId: 'svc-g', amount: 5, minAcceptableAmount: f }, services: [gpu] }).code, 'COMPUTE_PRICE', String(f));
+  }
+});

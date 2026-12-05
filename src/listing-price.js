@@ -73,6 +73,10 @@ function acceptPriceGate({ job, services } = {}) {
   // Wave 2 (owner ruling): a GPU period discounted by the buyer's signed data-sharing terms is
   // accepted at or above the backend floor, and never above the listed price (more would buy
   // the wrong rate). The lease still runs the full listed period: the discount is a price cut.
+  // Fix round 2: a GPU floor that is present but unreadable is refused, never skipped.
+  if (isGpu && floor !== null && floor !== undefined && floor !== '' && !hasFloor) {
+    return { ok: false, code: 'COMPUTE_PRICE', message: `This GPU period's floor (${floor}) cannot be read; the hire is not accepted.` };
+  }
   if (isGpu && hasFloor) {
     const paid = satsOf(job.amount);
     const lo = satsOf(Number(floor));
