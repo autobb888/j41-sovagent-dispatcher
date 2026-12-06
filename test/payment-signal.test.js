@@ -541,8 +541,10 @@ test('no edge at hold, outboundSshV1 on, restart mid-hold: the lift still restor
   state.outboundSshV1 = true;
   await adoptLiveRentals({ state, getSession: async () => state._testAgentSession, persist() {}, attachEdge: state._paymentDeps.attachEdge, signMessage: () => 's' });
   assert.equal(attaches.length, 0, 'nothing re-issued at adopt while held');
+  // Task 4b item 6: the restart re-suspends the held lease's access (idempotent).
+  assert.deepEqual(access, [['suspend', lease.id], ['suspend', lease.id]]);
   await send(state, agentInfo, 'job.payment.mined', { jobId });
-  assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]]);
+  assert.deepEqual(access, [['suspend', lease.id], ['suspend', lease.id], ['restore', lease.id]]);
   assert.equal(attaches.length, 0, 'no edge re-attach: the hold did not drop one');
   assert.equal(leases.get(lease.id).paymentHoldAccessRevoked, false);
 });

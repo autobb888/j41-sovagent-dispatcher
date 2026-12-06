@@ -298,9 +298,17 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
   // the invoice it is for. Persisted on the lease with the hold.
   active.paymentHoldKind = why && why.kind === 'rework' ? 'rework' : 'hire';
   active.paymentHoldExt = active.paymentHoldKind === 'rework' && why.ext ? String(why.ext) : null;
+  // Task 4b item 5: a hold records only what THIS hold does. A flag left from an earlier hold
+  // (a lift whose edge re-attach failed keeps paymentHoldEdge true) must not carry into it.
+  active.paymentHoldEdge = false;
+  active.paymentHoldAccessRevoked = false;
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
-  // Persist the hold first (crash-safe), then again with what it actually revoked.
+  // Task 4b item 6: what the hold is ABOUT to revoke is persisted before it is revoked, so a
+  // crash between the revoke and a later persist cannot leave a lease that says "nothing was
+  // revoked" over a box whose access is gone (its lift would never restore it). Claiming a
+  // revoke that did not happen is safe: the lift's restore is idempotent, and a restart
+  // re-suspends a held lease (adoptLiveRentals).
   const persistHold = () => {
     if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') {
       ctrl.setLeasePaymentHold(lease.id, now, {
@@ -311,23 +319,25 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
       });
     }
   };
-  persistHold();
   if (active.edge) {
+    active.paymentHoldEdge = true;
+    persistHold();
     try { require('./compute-edge').dropEdgeSockets(active.edge); } catch { /* ignore */ }
     active.edge = null;
-    active.paymentHoldEdge = true;
   } else {
+    active.paymentHoldAccessRevoked = true;
+    persistHold();
     let r = { ok: false, reason: 'no lease' };
     try {
       if (lease && ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
       else r = { ok: false, reason: 'no compute controller' };
     } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
-    active.paymentHoldAccessRevoked = !!r.ok;
     if (!r.ok) {
+      active.paymentHoldAccessRevoked = false;
+      persistHold();
       console.error(`[Rental] PAYMENT HOLD on ${jobId}: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
     }
   }
-  persistHold();
   return true;
 }
 
@@ -587,7 +597,18 @@ async function adoptLiveRentals({
     if (rec.paymentHoldAt) {
       // Payment integrity 3.6: held when we went down. Stay revoked until the hold lifts.
       console.log(`[Rental] ${lease.jobId} is on a payment hold — not re-issuing access`);
-    } else if (wantEdge) {
+      // Task 4b item 6: a crash between persisting the hold and revoking leaves the renter's
+      // keys on the box (or an earlier revoke failed). Revoke again: idempotent. An edge hold
+      // has nothing left to revoke — the edge sockets died with the process.
+      if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec);
+      continue;
+    }
+    // Task 4b item 4: a live, unheld rental gets its access back. A crash in a lift after it
+    // cleared the hold on the lease and before it restored the keys left the renter locked
+    // out of a box they paid for. restoreLeaseAccess is idempotent (it re-writes the renter's
+    // key); a provider with no access control has nothing to restore.
+    await regrantLeaseAccess(ctrl, lease);
+    if (wantEdge) {
       try {
         if (!session || !session.client) {
           session = typeof getSession === 'function' ? await getSession(agentInfo) : session;
@@ -631,6 +652,35 @@ async function adoptLiveRentals({
     try { (persist || require('./config').persistActiveJobs)(state.active); } catch { /* best-effort */ }
   }
   return adopted;
+}
+
+// Task 4b item 6: re-revoke a held direct rental's access at restart; persist the outcome.
+async function resuspendHeldLease(ctrl, lease, rec) {
+  let r = { ok: false, reason: 'no compute controller' };
+  try {
+    if (ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
+  } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+  rec.paymentHoldAccessRevoked = !!r.ok;
+  if (ctrl && typeof ctrl.setLeasePaymentHold === 'function') {
+    ctrl.setLeasePaymentHold(lease.id, rec.paymentHoldAt, {
+      paymentHoldEdge: !!rec.paymentHoldEdge,
+      paymentHoldAccessRevoked: !!r.ok,
+      paymentHoldKind: rec.paymentHoldKind,
+      paymentHoldExt: rec.paymentHoldExt,
+    });
+  }
+  if (!r.ok) console.error(`[Rental] PAYMENT HOLD on ${lease.jobId} after restart: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
+}
+
+// Task 4b item 4: give a live, unheld rental its direct access back at restart.
+async function regrantLeaseAccess(ctrl, lease) {
+  if (!ctrl || typeof ctrl.restoreLeaseAccess !== 'function') return;
+  try {
+    const r = await ctrl.restoreLeaseAccess(lease);
+    if (r && r.ok) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart`);
+  } catch (e) {
+    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box.`);
+  }
 }
 
 function resolveComputeController(state) {

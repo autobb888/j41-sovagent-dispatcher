@@ -368,3 +368,117 @@ for (const kind of ['gpu-rental', 'labour']) {
     }
   });
 }
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Items 4, 5, 6 (3.6): rental credentials across a hold and a restart.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const rw = require('../src/rental-worker.js');
+function fakeEdgeFor(h) {
+  const mk = (n) => ({ destroy() { h.dropped = (h.dropped || []).concat([{ n, leaseAtDrop: { ...h.leases.get(h.lease.id) } }]); } });
+  return { remote: mk('remote'), local: mk('local'), edgeSocket: mk('edgeSocket'), stopWatch() {} };
+}
+function restart(h) {
+  h.state.active = new Map();
+  return rw.adoptLiveRentals({ state: h.state, getSession: async () => h.state._testAgentSession, persist() {}, attachEdge: h.state._paymentDeps.attachEdge, signMessage: () => 's' });
+}
+
+test('item 5: a hold records only what it does — paymentHoldEdge left over from a failed re-attach does not carry into the next hold', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.state.active.get(h.jobId).edge = fakeEdgeFor(h);
+  h.be.db.status = 'delivered';
+  require('../src/config.js').persistRentalSshSecret(h.jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'K' });
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  assert.equal(h.leases.get(h.lease.id).paymentHoldEdge, true, 'hold 1 dropped the edge');
+  // The lift's edge re-attach fails: the rental is left with no edge.
+  const ok = await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: async () => { throw new Error('edge down'); } });
+  assert.equal(ok, true);
+  assert.equal(h.state.active.get(h.jobId).edge, null);
+  // Hold 2: there is no edge to drop; it revokes direct access. Every persist of it says so.
+  h.persists = [];
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  assert.ok(h.persists.length >= 1);
+  for (const p of h.persists) assert.equal(!!p.paymentHoldEdge, false, JSON.stringify(h.persists));
+  assert.equal(h.leases.get(h.lease.id).paymentHoldEdge, false);
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, true);
+  assert.equal(h.state.active.get(h.jobId).paymentHoldEdge, false);
+});
+
+test('item 6: the hold flags are persisted BEFORE access is revoked (direct and edge), and a failed revoke is persisted as not revoked', async () => {
+  // direct: at the moment suspendLeaseAccess runs, the lease already says access is revoked
+  const a = harness({ kind: 'gpu-rental' });
+  let atSuspend = null;
+  a.state.computeSupply.suspendLeaseAccess = async (l) => { atSuspend = { ...a.leases.get(l.id) }; a.access.push(['suspend', l.id]); return { ok: true }; };
+  await rw.holdRentalForPayment(a.state, a.jobId, Date.now(), { kind: 'hire' });
+  assert.ok(atSuspend.paymentHoldAt, 'held on the lease before the revoke');
+  assert.equal(atSuspend.paymentHoldAccessRevoked, true, 'the revoke is on the lease before it happens');
+  assert.equal(a.leases.get(a.lease.id).paymentHoldAccessRevoked, true);
+  // edge: at the moment the sockets drop, the lease already says the edge was dropped
+  const b = harness({ kind: 'gpu-rental' });
+  b.state.active.get(b.jobId).edge = fakeEdgeFor(b);
+  await rw.holdRentalForPayment(b.state, b.jobId, Date.now(), { kind: 'hire' });
+  assert.ok(b.dropped.length >= 1);
+  for (const d of b.dropped) assert.equal(d.leaseAtDrop.paymentHoldEdge, true, 'persisted before the drop');
+  // a revoke that fails ends persisted as NOT revoked (and is logged loudly)
+  const c = harness({ kind: 'gpu-rental' });
+  c.state.computeSupply.suspendLeaseAccess = async () => ({ ok: false, reason: 'provider cannot revoke access' });
+  const lines = await captureLogs(() => rw.holdRentalForPayment(c.state, c.jobId, Date.now(), { kind: 'hire' }));
+  assert.equal(c.leases.get(c.lease.id).paymentHoldAccessRevoked, false);
+  assert.ok(lines.some((l) => /could NOT be revoked/.test(l)));
+});
+
+test('item 6: a crash after the hold was persisted but before the revoke ran: the restart re-suspends access on the held lease', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  // Simulate the crash: the lease says held + revoked, but suspend never ran (the box still lets the renter in).
+  h.leases.set(h.lease.id, { ...h.lease, paymentHoldAt: Date.now() - 30_000, paymentHoldAccessRevoked: true, paymentHoldEdge: false, paymentHoldKind: 'hire' });
+  const n = await restart(h);
+  assert.equal(n, 1);
+  assert.deepEqual(h.access, [['suspend', h.lease.id]], 're-suspended at adopt');
+  assert.ok(h.state.active.get(h.jobId).paymentHoldAt, 'still held');
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, true);
+  assert.equal(h.leases.get(h.lease.id).paymentHoldKind, 'hire', 'why it is held survives the re-suspend');
+  assert.deepEqual(h.attaches, [], 'nothing re-issued while held');
+  // A held lease whose suspend failed before is retried at restart and persisted if it now works.
+  const b = harness({ kind: 'gpu-rental' });
+  b.leases.set(b.lease.id, { ...b.lease, paymentHoldAt: Date.now() - 30_000, paymentHoldAccessRevoked: false, paymentHoldEdge: false, paymentHoldKind: 'hire' });
+  await restart(b);
+  assert.deepEqual(b.access, [['suspend', b.lease.id]]);
+  assert.equal(b.leases.get(b.lease.id).paymentHoldAccessRevoked, true);
+  // A held EDGE lease has no access left after a restart (the edge died with the process): no suspend.
+  const c = harness({ kind: 'gpu-rental' });
+  c.leases.set(c.lease.id, { ...c.lease, paymentHoldAt: Date.now() - 30_000, paymentHoldEdge: true, paymentHoldKind: 'hire' });
+  await restart(c);
+  assert.deepEqual(c.access, []);
+});
+
+test('item 4: after a restart a live, unheld rental gets its credentials re-granted (direct access restored; edge re-attached and re-posted)', async () => {
+  // direct rental: the release cleared the hold on the lease, then the process died before the restore
+  const a = harness({ kind: 'gpu-rental' });
+  a.be.db.status = 'delivered';
+  a.leases.set(a.lease.id, { ...a.lease, paymentHoldAt: null, paymentHoldAccessRevoked: false });
+  await restart(a);
+  assert.deepEqual(a.access, [['restore', a.lease.id]], 'access re-granted');
+  // edge mode: re-attached and re-posted as before, and direct access restored too
+  const b = harness({ kind: 'gpu-rental' });
+  b.be.db.status = 'delivered';
+  b.state.outboundSshV1 = true;
+  require('../src/config.js').persistRentalSshSecret(b.jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'K' });
+  await restart(b);
+  assert.deepEqual(b.access, [['restore', b.lease.id]]);
+  assert.deepEqual(b.attaches, [b.jobId]);
+  assert.equal(b.posted.length, 1);
+  // held: nothing re-granted
+  const c = harness({ kind: 'gpu-rental' });
+  c.leases.set(c.lease.id, { ...c.lease, paymentHoldAt: Date.now() - 1000, paymentHoldAccessRevoked: true, paymentHoldKind: 'hire' });
+  await restart(c);
+  assert.equal(c.access.filter((x) => x[0] === 'restore').length, 0);
+  // a provider with no access control: nothing to re-grant, and no noise
+  const d = harness({ kind: 'gpu-rental' });
+  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, reason: 'provider cannot restore access' });
+  const lines = await captureLogs(() => restart(d));
+  assert.equal(lines.some((l) => /NOT re-granted/.test(l)), false, lines.join('\n'));
+  // a provider that fails to restore is logged loudly
+  const e = harness({ kind: 'gpu-rental' });
+  e.state.computeSupply.restoreLeaseAccess = async () => { throw new Error('HOME_GPU_NO_CONTAINER'); };
+  const lines2 = await captureLogs(() => restart(e));
+  assert.ok(lines2.some((l) => /NOT re-granted/.test(l) && l.includes(e.jobId)), lines2.join('\n'));
+});
