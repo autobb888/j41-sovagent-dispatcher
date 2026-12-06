@@ -146,6 +146,9 @@ function redactLeaseSecrets(lease) {
   return out;
 }
 
+// Round 4 (I-1b): answers true when the lease file was written, false when it was not. A caller
+// that must know the lease reached the disk (a rental's `ready` write, before any credential
+// leaves) checks it; nothing is thrown.
 function persistLeases(leaseMap) {
   try {
     fs.mkdirSync(DISPATCHER_DIR, { recursive: true, mode: 0o700 });
@@ -158,18 +161,38 @@ function persistLeases(leaseMap) {
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, LEASES_PATH); // atomic replace
     fs.chmodSync(LEASES_PATH, 0o600); // umask can mask writeFileSync mode
+    return true;
   } catch (e) {
     console.error(`[config] Failed to persist leases: ${e.message}`);
+    return false;
   }
 }
 
-function loadLeases() {
+// Round 4 (I-1a): the lease file, and whether it could be read at all.
+//  - no file: a fresh install, no leases ({ leases: {}, unreadable: false });
+//  - a file that cannot be read, is not JSON, or is not a JSON object: UNREADABLE. The leases it
+//    held are not known, so the caller must not act as if there were none (a running, paid
+//    rental's jail would look like a jail no lease knows).
+function readLeaseFile() {
+  let raw;
   try {
-    if (!fs.existsSync(LEASES_PATH)) return {};
-    return JSON.parse(fs.readFileSync(LEASES_PATH, 'utf8')) || {};
-  } catch {
-    return {};
+    raw = fs.readFileSync(LEASES_PATH, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { leases: {}, unreadable: false };
+    return { leases: {}, unreadable: true, error: (e && e.message) || String(e) };
   }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (e) {
+    return { leases: {}, unreadable: true, error: `not valid JSON (${(e && e.message) || e})` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { leases: {}, unreadable: true, error: 'not a JSON object' };
+  }
+  return { leases: parsed, unreadable: false };
+}
+
+function loadLeases() {
+  return readLeaseFile().leases;
 }
 
 function loadRentalSecretsFile() {
@@ -245,6 +268,7 @@ module.exports = {
   loadReactivationQueue,
   persistLeases,
   loadLeases,
+  readLeaseFile,
   redactLeaseSecrets,
   persistRentalSshSecret,
   loadRentalSshSecret,

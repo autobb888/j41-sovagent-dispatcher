@@ -273,6 +273,26 @@ function returnAgentToPool(state, agentInfo) {
   return true;
 }
 
+// Round 4 (P-1): the ONE claim on "this job is being started". Every path that starts a job
+// (the poll, the capacity-queue drain, the job.started webhook, a payment-queued restart) takes
+// it synchronously, before its first await, and gives it back when its start has returned or
+// thrown. A start awaits for a long time before the job is in state.active, and the webhook
+// never marked the job seen: a poll that listed the same job in that gap started it a second
+// time (two Vast machines on the seller's money, or a labour container replaced under its job).
+// The claim is refused for a job that is being started or is already active. It is only held
+// during the start, so a start that was skipped or failed leaves the job free for the next poll.
+function claimJobStart(state, jobId) {
+  if (!state || !jobId) return false;
+  if (!state._startingJobs) state._startingJobs = new Set();
+  if (state._startingJobs.has(jobId)) return false;
+  if (state.active && state.active.has(jobId)) return false;
+  state._startingJobs.add(jobId);
+  return true;
+}
+function releaseJobStart(state, jobId) {
+  if (state && state._startingJobs) state._startingJobs.delete(jobId);
+}
+
 // ── Telling someone how to fund an agent ────────────────────────────────────
 
 // Junction41 funds a newly registered agent's R-address with 0.0033 — about 33
@@ -10625,9 +10645,15 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
   if (!rental && state.active.size >= maxAgents) {
     queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
   } else {
-    console.log(`[Payment] Job ${job.id.substring(0, 8)} live again after a confirmed retry — starting`);
-    if (rental) await (deps.startRentalJob || startRentalJobWired)(state, job, agentInfo);
-    else await (deps.startJob || startJob)(state, job, agentInfo);
+    // Round 4 (P-1): the webhook and the poll both restart a payment-queued job; one start.
+    if (!claimJobStart(state, job.id)) return false; // being started right now; stay queued
+    try {
+      console.log(`[Payment] Job ${job.id.substring(0, 8)} live again after a confirmed retry — starting`);
+      if (rental) await (deps.startRentalJob || startRentalJobWired)(state, job, agentInfo);
+      else await (deps.startJob || startJob)(state, job, agentInfo);
+    } finally {
+      releaseJobStart(state, job.id);
+    }
     if (!state.active.has(job.id)) return false; // boot did not place it; stay queued
   }
   paySig.dequeuePaymentFailure(q, job.id);
@@ -13547,9 +13573,16 @@ async function pollForJobs(state) {
         // here made a restart skip a paid job that never started, for 7 days.
         // startJobContainer catches spawn errors and returns, so a missing
         // active row is the same failure as a throw.
+        // Round 4 (P-1): this pass has awaited since it checked the job at the top of the loop.
+        // A job.started webhook that took the job meanwhile (it is starting it or has started
+        // it) owns it: one start. (A copy it queued is dropped by the drain's own claim.) The claim is taken here, synchronously with the
+        // seen mark and the start, and given back when the start has returned or thrown.
+        // At capacity the job is only queued: the drain takes the claim when it starts it.
+        const _atCapacity = state.active.size >= MAX_AGENTS;
+        if (!_atCapacity && !claimJobStart(state, job.id)) continue;
         state.seen.set(job.id, Date.now());
 
-        if (state.active.size >= MAX_AGENTS) {
+        if (_atCapacity) {
           console.log(`   → Queueing (max capacity, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
         } else {
@@ -13561,6 +13594,8 @@ async function pollForJobs(state) {
             state.seen.delete(job.id);
             try { saveSeenJobs(state.seen); } catch { /* retry path still live in memory */ }
             throw startErr;
+          } finally {
+            releaseJobStart(state, job.id);
           }
           if (!state.active.has(job.id)) {
             state.seen.delete(job.id);
@@ -13861,6 +13896,10 @@ async function pollForJobs(state) {
       break;
     }
     const queuedJob = state.queue.shift();
+    // Round 4 (P-1): off the queue the job is guarded by nothing until it is active (a job the
+    // webhook queued is not even seen), so the drain takes the start claim too. A job that is
+    // being started or is active already is not started again: its queued copy is dropped.
+    if (!claimJobStart(state, queuedJob.id)) continue;
     const agent = state.available.pop();
     console.log(`   → Processing queued job ${queuedJob.id} with ${agent.id}`);
     try {
@@ -13871,6 +13910,8 @@ async function pollForJobs(state) {
       returnAgentToPool(state, agent);
       state.queue.push(queuedJob);
       break; // Don't keep trying if container creation is failing
+    } finally {
+      releaseJobStart(state, queuedJob.id);
     }
     // Round 3 (N1): the start returned without placing the job (a refused rental start is a
     // skip, not a throw; a labour boot that failed returns too). The agent goes back to the
@@ -14037,6 +14078,11 @@ async function handleWebhookEvent(state, agentId, payload) {
         break;
       }
       if (state.active.has(jobId) || state.seen.has(jobId)) return;
+      // Round 4 (P-1): claimed HERE, before the first await. The job is read and started over
+      // several awaits without being marked seen; a poll that listed it in that gap started
+      // it a second time. The claim is given back whatever happens (the finally below): a
+      // start that was skipped or failed leaves the job unseen, and the next poll retries it.
+      if (!claimJobStart(state, jobId)) return;
       try {
         const agent = await getAgentSession(state, agentInfo);
         const job = await agent.client.getJob(jobId);
@@ -14061,6 +14107,8 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
       } catch (e) {
         console.error(`[Webhook] Start failed: ${e.message}`);
+      } finally {
+        releaseJobStart(state, jobId);
       }
       break;
     }
@@ -16705,7 +16753,10 @@ function saveRentalStartReported(jobId, now = Date.now()) {
   }
 }
 
-const RENTAL_START_SKIP_CODES = ['VAST_PAYMENT_NOT_MINED', 'VAST_PREPAY_REQUIRED', 'HOME_GPU_NO_FREEZE'];
+// Round 4 (I-1, I-2): a start refused because its lease could not be saved, the lease file is
+// unreadable or this install has no id is a skip too: said once, retried by the next poll (the
+// operator repairs the dispatcher directory), never thrown into the agent's poll pass.
+const RENTAL_START_SKIP_CODES = ['VAST_PAYMENT_NOT_MINED', 'VAST_PREPAY_REQUIRED', 'HOME_GPU_NO_FREEZE', 'RENTAL_LEASE_NOT_SAVED', 'LEASE_FILE_UNREADABLE', 'HOME_GPU_NO_INSTALL_ID'];
 async function skipRefusedRentalStart(state, job, agentInfo, client, err) {
   const code = err && err.code;
   if (!RENTAL_START_SKIP_CODES.includes(code)) return null;
@@ -19294,7 +19345,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, skipRefusedRentalStart, loadRentalStartReported, runBuyerComplete };
+    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, loadRentalStartReported, runBuyerComplete };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).

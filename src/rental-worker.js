@@ -376,8 +376,12 @@ function oweRestoreAfterLiftedRevoke(ctrl, lease, rec, r, now, jobId) {
   if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: true });
   let nextAt = Date.now();
   if (!r.ok) {
-    const settleAt = lease && ctrl && typeof ctrl.armLateWriteSettle === 'function' ? Number(ctrl.armLateWriteSettle(lease.id)) : NaN;
-    nextAt = Number.isFinite(settleAt) ? settleAt : Date.now() + LATE_WRITE_GRACE_MS;
+    // Round 4 (m-2): only a real time counts. armLateWriteSettle answers null for a lease it no
+    // longer has, and Number(null) is 0: the restore was then retried at once, before the
+    // cut-off write could land. Anything that is not a positive time keeps the 15 s.
+    const armed = lease && ctrl && typeof ctrl.armLateWriteSettle === 'function' ? ctrl.armLateWriteSettle(lease.id) : null;
+    const settleAt = Number.isFinite(armed) && armed > 0 ? armed : null;
+    nextAt = settleAt != null ? settleAt : Date.now() + LATE_WRITE_GRACE_MS;
   }
   rec.restoreRetry = { failures: 0, nextAt };
   console.warn(`[Rental] ${jobId}: the payment hold lifted while access was being revoked — the renter's keys will be restored again`);

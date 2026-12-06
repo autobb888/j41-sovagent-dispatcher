@@ -1908,8 +1908,7 @@ test('M2: a jail is created with labels naming its kind, its lease and this disp
   assert.equal(L['j41.kind'], 'gpu-jail');
   assert.equal(L['j41.lease.id'], liveLease(r).id);
   assert.equal(L['j41.dispatcher'], hg3.installLabel());
-  assert.equal(hg3.installLabel(), require('crypto').createHash('sha256').update(path.join(TEST_HOME, '.j41', 'dispatcher')).digest('hex').slice(0, 16), 'named after this install\'s own directory');
-  assert.match(hg3.installLabel(), /^[0-9a-f]{16}$/);
+  assert.match(hg3.installLabel(), /^[0-9a-f]{32}$/); // round 4 (I-2): a random install id, see below
 });
 
 test('M2 (probe T): a create that times out and finishes later leaves a jail no lease knows — the reconcile removes it', async () => {
@@ -2137,4 +2136,484 @@ test('F3: with a controller that cannot record the time, the owed restore still 
   const t0 = Date.now();
   await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, t0, { kind: 'hire' }));
   assert.ok(act(h).restoreRetry.nextAt >= t0 + TIMEOUT_MS + 15_000 - 5, `got +${act(h).restoreRetry.nextAt - t0} ms`);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-ups round 4
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const cfg4 = require('../src/config.js');
+const LEASES = cfg4.LEASES_PATH;
+const LEASES_TMP = `${LEASES}.tmp`;
+const lockOf = (r) => hg3.deviceLockPath(r.pcfg.device_index);
+const rmrf = (f) => fs.rmSync(f, { recursive: true, force: true });
+// What is at the lease file's path, byte for byte (or that it is a directory / absent).
+const leaseFileNow = () => { try { return fs.statSync(LEASES).isDirectory() ? '<dir>' : fs.readFileSync(LEASES, 'utf8'); } catch { return '<none>'; } };
+// Every lease write fails while fn runs (leases.json.tmp is a directory: disk full / a file
+// owned by someone else behave the same to the writer).
+async function leaseWritesFailing(fn) {
+  fs.mkdirSync(LEASES_TMP, { recursive: true });
+  try { return await fn(); } finally { rmrf(LEASES_TMP); }
+}
+const startOf = async (r, jobId) => { let out = null; let err = null; const lines = await captureLogs(async () => { try { out = await r.start(jobId); } catch (e) { err = e; } }); return { out, err, lines }; };
+
+// ── I-1a (probe U): an unreadable lease file is not "no leases" ──
+test('I-1a: readLeaseFile tells a missing file (a fresh install) from one that cannot be read; loadLeases still answers {} for both', async () => {
+  rmrf(LEASES);
+  fs.mkdirSync(path.dirname(LEASES), { recursive: true });
+  assert.deepEqual(cfg4.readLeaseFile(), { leases: {}, unreadable: false });
+  fs.writeFileSync(LEASES, '{"a":{"id":"a","state":"ready"}}');
+  assert.deepEqual(cfg4.readLeaseFile(), { leases: { a: { id: 'a', state: 'ready' } }, unreadable: false });
+  for (const bad of ['{ "truncated": ', '', '[]', 'null', '"text"', '7']) {
+    fs.writeFileSync(LEASES, bad);
+    const f = cfg4.readLeaseFile();
+    assert.equal(f.unreadable, true, `"${bad}"`);
+    assert.ok(f.error);
+    assert.deepEqual(loadLeases(), {});
+  }
+  rmrf(LEASES);
+  fs.mkdirSync(LEASES); // a read error that is not "no such file"
+  assert.equal(cfg4.readLeaseFile().unreadable, true);
+  rmrf(LEASES);
+});
+
+test('I-1a (probe U): boot with an unreadable leases.json while a paid rental is live — nothing is released, nothing is swept, the file is left exactly as it is, nothing new starts, and it is said at error level at boot and on every reconcile', async () => {
+  const cases = [
+    ['cut-off JSON', () => fs.writeFileSync(LEASES, '{ "truncated": ')],
+    ['an empty file', () => fs.writeFileSync(LEASES, '')],
+    ['not an object', () => fs.writeFileSync(LEASES, '[]')],
+    ['a read error', () => { rmrf(LEASES); fs.mkdirSync(LEASES); }],
+  ];
+  for (const [what, corrupt] of cases) {
+    const r = jailHost();
+    await captureLogs(() => r.start());
+    r.st.containers.set('orphan', { running: true, labels: r.labels() }); // a healthy boot sweeps this one
+    const lock = lockOf(r);
+    assert.ok(fs.existsSync(lock));
+    try {
+      corrupt();
+      const before = leaseFileNow();
+      const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+      const atBoot = await captureErrors(() => boot.releaseOrphansOnBoot(() => true));
+      assert.deepEqual([...r.st.containers.keys()].sort(), ['ctr-1', 'orphan'], `${what}: the paid jail is kept, and nothing is swept`);
+      assert.equal(atBoot.filter((l) => /leases\.json cannot be read/.test(l)).length, 1, `${what}: ${atBoot.join('\n')}`);
+      assert.ok(boot.leaseFileProblem(), what);
+      assert.equal(boot.getLeases().length, 0);
+      // every reconcile says it again, and sweeps nothing
+      for (let i = 0; i < 2; i++) {
+        const tick = await captureErrors(() => boot.reconcileTick());
+        assert.equal(tick.filter((l) => /leases\.json cannot be read/.test(l)).length, 1, `${what}: tick ${i}`);
+      }
+      assert.deepEqual(await boot.sweepOrphanJails(), { removed: [], failed: [] });
+      assert.equal(r.calls.includes('list'), false, 'the daemon is not even asked');
+      assert.deepEqual([...r.st.containers.keys()].sort(), ['ctr-1', 'orphan']);
+      // nothing new is acquired: no jail, no card lock taken, and a skip code for the poll
+      const p2 = new HomeGpuProvider({ id: r.name, ...r.pcfg });
+      const { acquireRentalLease } = require('../src/rental-job.js');
+      let err = null;
+      await captureLogs(async () => { try { await acquireRentalLease({ controller: boot, provider: p2, jobId: 'job-new', agentId: 'a', providerName: r.name }); } catch (e) { err = e; } });
+      assert.equal(err && err.code, 'LEASE_FILE_UNREADABLE', what);
+      assert.equal(r.calls.filter((c) => c === 'create').length, 1, 'only the first rental\'s create');
+      // no write of this controller replaces the file
+      boot.recordLease({ id: 'local:x', provider: 'local', state: 'ready' }, null, null);
+      assert.equal(boot.recordLeaseChecked({ id: 'local:y', provider: 'local', state: 'ready' }, null, null).saved, false);
+      await captureErrors(() => boot.reconcileTick());
+      assert.equal(leaseFileNow(), before, `${what}: the unreadable file is preserved`);
+      assert.ok(fs.existsSync(lock), 'the live rental\'s card lock is untouched');
+    } finally { rmrf(LEASES); rmrf(lock); }
+  }
+});
+
+test('I-1a: a MISSING leases.json is a fresh install — the boot releases and sweeps as before, says nothing, and writes the file', async () => {
+  rmrf(LEASES);
+  const r = jailHost();
+  r.st.containers.set('crashed', { running: true, labels: r.labels() });
+  const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  const errs = await captureErrors(() => boot.releaseOrphansOnBoot(() => false));
+  assert.deepEqual(errs, []);
+  assert.equal(boot.leaseFileProblem(), null);
+  assert.equal(r.st.containers.size, 0, 'swept');
+  assert.equal(leaseFileNow(), '{}');
+  assert.equal(boot.recordLeaseChecked({ id: 'local:x', provider: 'local', state: 'ready' }, null, null).saved, true);
+});
+
+test('I-1a: the start-up of the compute controller does not reclaim a card lock, and attaches no paid box, while the lease file is unreadable', async () => {
+  const lock = hg3.deviceLockPath(977);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '');
+  const cfg = { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } };
+  try {
+    fs.writeFileSync(LEASES, '{ "x": ');
+    const c = await captureErrors(() => supply.maybeStartComputeSupply({ cfg, agentConfigs: new Map() }));
+    clearInterval(supply.getCurrentController()._timer);
+    assert.ok(c.some((l) => /cannot be read/.test(l)));
+    assert.ok(fs.existsSync(lock), 'with unknown leases no lock is known to be stale');
+    assert.equal(leaseFileNow(), '{ "x": ');
+    await assert.rejects(() => supply.getCurrentController().acquireUnderCeiling({ acquire: async () => { throw new Error('must not be reached'); } }, { usdPerHour: 1 }, {}), (e) => e.code === 'LEASE_FILE_UNREADABLE');
+    // control: with the file gone (a fresh install) the stale lock is reclaimed, as before
+    rmrf(LEASES);
+    await captureErrors(() => supply.maybeStartComputeSupply({ cfg, agentConfigs: new Map() }));
+    clearInterval(supply.getCurrentController()._timer);
+    assert.equal(fs.existsSync(lock), false);
+  } finally {
+    rmrf(lock); rmrf(LEASES);
+    await supply.maybeStartComputeSupply({ cfg: {}, agentConfigs: new Map() }); // no current controller
+  }
+});
+
+// ── I-1b (probe F): the ready lease is on disk before any credential leaves ──
+test('I-1b (probe F): a rental whose READY lease write fails is refused — no deliverable, the jail removed and the card freed now; a restart then finds nothing to destroy, and the next start works', async () => {
+  rmrf(LEASES);
+  const r = jailHost({ hooks: { start: async () => { fs.mkdirSync(LEASES_TMP, { recursive: true }); } } }); // every write from the jail's start on fails
+  let res;
+  try { res = await startOf(r, 'job-f1'); } finally { rmrf(LEASES_TMP); }
+  assert.equal(res.out, null, 'no lease and no SSH deliverable is returned');
+  assert.equal(res.err && res.err.code, 'RENTAL_LEASE_NOT_SAVED', res.err && res.err.message);
+  assert.equal(r.calls.filter((c) => c === 'create').length, 1, 'the jail did exist');
+  assert.equal(r.st.containers.size, 0, 'and is removed, before anybody holds a credential');
+  assert.equal(fs.existsSync(lockOf(r)), false, 'the card is free');
+  assert.equal(liveLease(r), undefined);
+  // the file still says "pending" for it; the restart releases that and has no jail to remove
+  assert.equal(loadLeases()[r.name].state, 'pending');
+  const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => true));
+  assert.equal(boot.getLeases().filter((l) => l.state !== 'released').length, 0);
+  // the disk works again: the next start is delivered, with `ready` on disk, and survives a restart
+  const again = await startOf(r, 'job-f2');
+  assert.equal(again.out && again.out.lease.state, 'ready', again.err && again.err.message);
+  assert.ok(again.out.deliverable.ssh);
+  assert.equal(loadLeases()[r.name].state, 'ready');
+  const boot2 = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot2.releaseOrphansOnBoot(() => false));
+  assert.equal(r.st.containers.size, 1, 'a delivered rental is kept by the restart');
+});
+
+test('I-1b: with a lease file that can never be written the start is refused before a jail is created; the CLI treats it as a skip (said once, retried, never thrown into the poll pass)', async () => {
+  const r = jailHost();
+  const res = await leaseWritesFailing(() => startOf(r, 'job-never'));
+  assert.equal(res.err && res.err.code, 'RENTAL_LEASE_NOT_SAVED');
+  assert.equal(res.out, null);
+  assert.equal(r.calls.includes('create'), false, 'no jail was made');
+  assert.equal(fs.existsSync(lockOf(r)), false, 'the card is free');
+  assert.equal(liveLease(r), undefined);
+  const h = vastAgent([]);
+  const cl = h.state._testAgentSession.client;
+  for (const code of ['RENTAL_LEASE_NOT_SAVED', 'LEASE_FILE_UNREADABLE', 'HOME_GPU_NO_INSTALL_ID']) {
+    const err = Object.assign(new Error(`${code}: x`), { code });
+    let out;
+    const lines = await captureLogs(async () => { out = await cli.skipRefusedRentalStart(h.state, { id: `job-${code}` }, h.agentInfo, cl, err); await cli.skipRefusedRentalStart(h.state, { id: `job-${code}` }, h.agentInfo, cl, err); });
+    assert.deepEqual(out, { skipped: code });
+    assert.equal(lines.length, 1, lines.join('\n'));
+  }
+  assert.equal(h.reports.length, 0);
+});
+
+test('I-1b: a failed write of any OTHER state change removes nothing — the rental stays live in memory, the write is retried every reconcile, and a start whose container-id write failed but whose ready write landed is a good start', async () => {
+  const r = jailHost();
+  const { out } = await startOf(r, 'job-live');
+  const id = out.lease.id;
+  const exp = out.lease.expiresAt;
+  await leaseWritesFailing(async () => {
+    await captureLogs(async () => {
+      r.ctrl.setLeasePaymentHold(id, null);
+      assert.ok(r.ctrl.extendLease(id, 3_600_000, 'ext-1'));
+      r.ctrl.noteLeaseContainer(id, 'ctr-1');
+      await r.ctrl.reconcileTick();
+      await r.ctrl.reconcileTick();
+    });
+    assert.ok(r.st.containers.has('ctr-1'), 'the paid jail is untouched');
+    assert.equal(liveLease(r).state, 'ready');
+    assert.equal(liveLease(r).expiresAt, exp + 3_600_000);
+    assert.equal(loadLeases()[id].appliedExtensions, undefined, 'the file is behind');
+  });
+  await captureLogs(() => r.ctrl.reconcileTick());
+  assert.deepEqual(loadLeases()[id].appliedExtensions, ['ext-1'], 'written once the disk works again');
+  assert.ok(r.st.containers.has('ctr-1'));
+  // the write of the jail's id fails; the ready write lands
+  const q = jailHost({ hooks: { create: async () => { fs.mkdirSync(LEASES_TMP, { recursive: true }); }, start: async () => { rmrf(LEASES_TMP); } } });
+  let res;
+  try { res = await startOf(q, 'job-q'); } finally { rmrf(LEASES_TMP); }
+  assert.equal(res.out && res.out.lease.state, 'ready', res.err && res.err.message);
+  assert.equal(q.st.containers.size, 1);
+  assert.equal(loadLeases()[q.name].state, 'ready');
+  assert.equal(loadLeases()[q.name].meta.containerId, 'ctr-1');
+});
+
+// ── I-2 (probe K): the install label is a random id, not the HOME path ──
+async function withInstallIdFile(fn) {
+  const p = hg3.installIdPath();
+  const keep = fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p) : null;
+  try { return await fn(p); } finally {
+    rmrf(p);
+    if (keep) fs.writeFileSync(p, keep, { mode: 0o600 });
+  }
+}
+
+test('I-2 (probe K): the install label is a random 128-bit id kept in the dispatcher directory — two installs with the same HOME path get different labels, and neither sweeps the other\'s jails', async () => {
+  await withInstallIdFile(async (p) => {
+    rmrf(p);
+    const mask = process.umask(0o022); // so the file's own mode shows, whatever this shell's umask is
+    let a;
+    try { a = hg3.installLabel(); } finally { process.umask(mask); }
+    assert.match(a, /^[0-9a-f]{32}$/);
+    assert.equal(fs.readFileSync(p, 'utf8').trim(), a, 'created on first use');
+    assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+    assert.equal(hg3.installLabel(), a, 'read on later starts');
+    assert.equal(hg3.jailLabels('x')['j41.dispatcher'], a);
+    // install A: a live rental and a leftover jail
+    const r = jailHost();
+    await captureLogs(() => r.start());
+    assert.equal(r.st.specs[0].Labels['j41.dispatcher'], a);
+    r.st.containers.set('a-orphan', { running: true, labels: r.labels() });
+    // install B: the SAME home path text on another disk (a second dispatcher container,
+    // HOME=/root, on the same Docker socket). It has no id file yet and no leases.
+    rmrf(p);
+    const b = hg3.installLabel();
+    assert.match(b, /^[0-9a-f]{32}$/);
+    assert.notEqual(b, a);
+    r.st.containers.set('b-orphan', { running: true, labels: r.labels() });
+    const other = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+    await captureLogs(() => other.sweepOrphanJails());
+    assert.deepEqual([...r.st.containers.keys()].sort(), ['a-orphan', 'ctr-1'], 'B removed its own leftover and none of A\'s (A\'s live paid jail among them)');
+    assert.deepEqual(r.st.listFilters[r.st.listFilters.length - 1].label[1], `j41.dispatcher=${b}`);
+  });
+});
+
+test('I-2: of two processes creating the install id at once, the one that loses the create reads the winner\'s id and never replaces it', async () => {
+  await withInstallIdFile(async (p) => {
+    rmrf(p);
+    const winner = 'ab'.repeat(16);
+    const realRead = fs.readFileSync;
+    let first = true;
+    // this process finds no file; the other one creates it before this one's create
+    fs.readFileSync = (f, ...rest) => {
+      if (f === p && first) { first = false; fs.writeFileSync(p, `${winner}\n`, { mode: 0o600 }); throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }); }
+      return realRead(f, ...rest);
+    };
+    try { assert.equal(hg3.installLabel(), winner); } finally { fs.readFileSync = realRead; }
+    assert.equal(fs.readFileSync(p, 'utf8').trim(), winner);
+  });
+});
+
+test('I-2: an install id that cannot be read or created means NO sweep (said at error level every time) and no new jail', async () => {
+  const cases = [
+    ['a read error', (p) => { rmrf(p); fs.mkdirSync(p); }],
+    ['an empty file (caught between create and write)', (p) => fs.writeFileSync(p, '')],
+    ['not an id', (p) => fs.writeFileSync(p, 'null\n')],
+    ['too short', (p) => fs.writeFileSync(p, '8f143648d78f36c5\n')],
+  ];
+  for (const [what, breakIt] of cases) {
+    await withInstallIdFile(async (p) => {
+      const r = jailHost();
+      const mine = r.labels();
+      breakIt(p);
+      const before = fs.statSync(p).isFile() ? fs.readFileSync(p, 'utf8') : '<dir>';
+      assert.equal(hg3.installLabel(), null, what);
+      for (const v of [mine['j41.dispatcher'], 'null', 'undefined', '']) r.st.containers.set(`jail-${v}`, { running: true, labels: { ...mine, 'j41.dispatcher': v } });
+      r.st.containers.set('jail-nolabel', { running: true, labels: { 'j41.kind': 'gpu-jail', 'j41.lease.id': r.name } });
+      for (let i = 0; i < 2; i++) {
+        const errs = await captureErrors(() => r.ctrl.reconcileTick());
+        assert.equal(errs.filter((l) => /NOT looked for/.test(l) && /install id/.test(l)).length, 1, `${what}: ${errs.join('\n')}`);
+      }
+      assert.equal(r.st.containers.size, 5, `${what}: nothing is removed`);
+      assert.equal(r.calls.includes('list'), false, 'the daemon is not asked');
+      const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+      await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+      assert.equal(r.st.containers.size, 5, `${what}: nor by the boot sweep`);
+      // no jail is created without an id (it could not be told from another install's)
+      const res = await startOf(r, 'job-noid');
+      assert.equal(res.err && res.err.code, 'HOME_GPU_NO_INSTALL_ID', what);
+      assert.equal(r.calls.includes('create'), false);
+      assert.equal(fs.existsSync(lockOf(r)), false, 'the card is free');
+      assert.equal(fs.statSync(p).isFile() ? fs.readFileSync(p, 'utf8') : '<dir>', before, 'the file is not replaced');
+    });
+  }
+  // cannot be created: the dispatcher directory cannot exist
+  const save = os.homedir;
+  const blocker = path.join(TEST_HOME, 'a-regular-file');
+  fs.writeFileSync(blocker, 'x');
+  os.homedir = () => blocker;
+  try {
+    assert.equal(hg3.installLabel(), null);
+    assert.throws(() => hg3.jailLabels('x'), (e) => e.code === 'HOME_GPU_NO_INSTALL_ID');
+  } finally { os.homedir = save; }
+});
+
+// ── m-1 (probe E): only an answer from the daemon, or a state that disagrees, is definite ──
+test('m-1 (probe E): a pause test that fails because the daemon never answered (ECONNREFUSED, socket hang up, an abort), or because the jail is gone, refuses the start but is not "this host cannot pause"; an HTTP error to the pause or unpause, or a state that disagrees, is', async () => {
+  const conn = (message, code, name) => Object.assign(new Error(message), { code, ...(name ? { name } : {}) });
+  const cases = [
+    ['pause: ECONNREFUSED', { pause: () => { throw conn('connect ECONNREFUSED /var/run/docker.sock', 'ECONNREFUSED'); } }, false],
+    ['pause: socket hang up', { pause: () => { throw conn('socket hang up', 'ECONNRESET'); } }, false],
+    ['pause: aborted', { pause: () => { throw conn('This operation was aborted', 'ABORT_ERR', 'AbortError'); } }, false],
+    ['pause: 404 (the jail is gone)', { pause: () => { throw dockerErr(404, 'no such container - No such container: ctr-1'); } }, false],
+    ['pause: HTTP 500', { pause: () => { throw dockerErr(500, 'server error - cannot freeze: no freezer cgroup'); } }, true],
+    ['pause: HTTP 409', { pause: () => { throw dockerErr(409, 'conflict - cannot pause'); } }, true],
+    ['inspect after the pause: HTTP 500', { inspect: () => { throw dockerErr(500, 'server error'); } }, false],
+    ['inspect after the pause: socket hang up', { inspect: () => { throw conn('socket hang up', 'ECONNRESET'); } }, false],
+    ['the jail is gone after the pause', { inspect: null }, false],
+    ['inspect after the unpause: HTTP 500', { inspect: 'second' }, false],
+    ['the jail is gone after the unpause', { inspect: 'second-gone' }, false],
+    ['unpause: socket hang up', { unpause: () => { throw conn('socket hang up', 'ECONNRESET'); } }, false],
+    ['unpause: HTTP 500', { unpause: () => { throw dockerErr(500, 'server error - cannot thaw'); } }, true],
+  ];
+  for (const [what, hooks, definite] of cases) {
+    const r = jailHost({ hooks });
+    if (hooks.inspect === null) hooks.inspect = () => { r.st.containers.clear(); };
+    // a hook runs once; one set from inside the first inspect runs at the second
+    if (hooks.inspect === 'second') hooks.inspect = () => { hooks.inspect = () => { throw dockerErr(500, 'server error'); }; };
+    if (hooks.inspect === 'second-gone') hooks.inspect = () => { hooks.inspect = () => { r.st.containers.clear(); }; };
+    const { err, out } = await startOf(r, `job-${what}`);
+    assert.equal(out, null, what);
+    assert.equal(err && err.code, 'HOME_GPU_NO_FREEZE', `${what}: ${err && err.message}`);
+    assert.equal(err.definite, definite, what);
+    assert.equal(!!hg3.freezerFailure(r.docker), definite, `${what}: the 10-minute window`);
+    assert.match(err.message, definite ? /this host cannot pause/ : /did not finish/, what);
+  }
+});
+
+// ── m-2: a null from armLateWriteSettle keeps the 15 s ──
+test('m-2: when the controller cannot arm the settle time (it answers null), the owed restore still waits 15 s — it is not retried at once', async () => {
+  for (const answer of [null, undefined, 0, NaN, 'soon', Infinity]) {
+    const h = jail();
+    const real = h.state.computeSupply;
+    h.state.computeSupply = new Proxy(real, { get: (t, p) => (p === 'armLateWriteSettle' ? () => answer : t[p]) });
+    const realPut = h.docker.container.putArchive;
+    let first = true;
+    h.docker.container.putArchive = async (stream, opts) => {
+      if (!first) return realPut(stream, opts);
+      first = false;
+      await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+      await new Promise(() => {});
+    };
+    const t0 = Date.now();
+    await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, t0, { kind: 'hire' }));
+    assert.ok(act(h).restoreRetry.nextAt >= t0 + TIMEOUT_MS + 15_000 - 5, `${String(answer)}: got +${act(h).restoreRetry.nextAt - t0} ms`);
+    assert.ok(act(h).restoreRetry.nextAt <= Date.now() + 15_000, `${String(answer)}: and it IS retried`);
+  }
+});
+
+// ── P-1: one start per job, whichever paths reach it ──
+const minedJob = () => vastJob({ status: 'in_progress', payment: { verified: true, watchState: null, hireDead: false } });
+const startedHook = (h, id) => handleWebhookEvent(h.state, h.agentInfo.id, { event: 'job.started', data: { jobId: id } });
+const until = async (cond, ms = 3000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error(`not reached within ${ms} ms`); await sleep(2); } };
+function countStarts(h, ms = 30) {
+  const started = [];
+  h.state._testStartRentalJob = async (args) => { started.push(args.job.id); await sleep(ms); h.state.active.set(args.job.id, { kind: 'gpu-rental', agentInfo: h.agentInfo }); };
+  return started;
+}
+
+test('P-1: a job.started webhook and a poll that reach the same unseen job in the same tick start it exactly once', async () => {
+  for (const order of ['webhook first', 'poll first']) {
+    const a = minedJob();
+    const h = vastAgent([a]);
+    const started = countStarts(h);
+    await captureLogs(() => Promise.all(order === 'webhook first' ? [startedHook(h, a.id), pollForJobs(h.state)] : [pollForJobs(h.state), startedHook(h, a.id)]));
+    assert.deepEqual(started, [a.id], order);
+    assert.ok(h.state.active.has(a.id));
+    assert.equal(h.state._startingJobs.size, 0, 'no claim is left behind');
+  }
+  // the webhook's start is in flight (it has read the job, the box is coming up) when the poll lists the job
+  const a = minedJob();
+  const h = vastAgent([a]);
+  const started = countStarts(h, 60);
+  await captureLogs(async () => {
+    const hook = startedHook(h, a.id);
+    await until(() => started.length);
+    await pollForJobs(h.state);
+    await hook;
+  });
+  assert.deepEqual(started, [a.id]);
+});
+
+test('P-1: the claim is given back when the webhook\'s start is skipped or fails — the job is left unseen and the next poll starts it', async () => {
+  // skipped: a Vast hire whose payment is not mined yet
+  const a = vastJob({ status: 'in_progress' });
+  const h = vastAgent([a]);
+  const l1 = await captureLogs(() => startedHook(h, a.id));
+  assert.ok(l1.some((l) => /awaiting confirmation/.test(l)), l1.join('\n'));
+  assert.equal(h.state._startingJobs.has(a.id), false);
+  assert.equal(h.state.seen.has(a.id), false);
+  a.payment = { ...a.payment, watchState: null };
+  const started = countStarts(h, 1);
+  await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(started, [a.id]);
+  // failed: the job read throws
+  const b = minedJob();
+  const g = vastAgent([b]);
+  const cl = g.state._testAgentSession.client;
+  let failing = true;
+  g.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getJob' && failing ? async () => { throw new Error('ECONNRESET'); } : t[p]) }) };
+  const l2 = await captureLogs(() => startedHook(g, b.id));
+  assert.ok(l2.some((l) => /Start failed: ECONNRESET/.test(l)), l2.join('\n'));
+  assert.equal(g.state._startingJobs.has(b.id), false);
+  failing = false;
+  const started2 = countStarts(g, 1);
+  await captureLogs(() => pollForJobs(g.state));
+  assert.deepEqual(started2, [b.id]);
+  // and the poll's own claim is given back when ITS start is skipped
+  const c = vastJob({ status: 'in_progress' });
+  const k = vastAgent([c]);
+  await captureLogs(() => pollForJobs(k.state));
+  assert.equal(k.state._startingJobs.has(c.id), false);
+  c.payment = { ...c.payment, watchState: null };
+  const started3 = countStarts(k, 1);
+  await captureLogs(() => startedHook(k, c.id));
+  assert.deepEqual(started3, [c.id], 'the webhook can start it now');
+});
+
+test('P-1: a poll that finds the job being started by the webhook leaves it UNSEEN — when that start then comes to nothing, the next poll starts it', async () => {
+  const a = minedJob();
+  const h = vastAgent([a]);
+  const tried = [];
+  // the webhook's start runs for a while and then does not place the job (a refused start)
+  h.state._testStartRentalJob = async (args) => { tried.push(args.job.id); await sleep(60); };
+  await captureLogs(async () => {
+    const hook = startedHook(h, a.id);
+    await until(() => tried.length);
+    await pollForJobs(h.state); // lists the job while the webhook holds the claim
+    assert.equal(tried.length, 1, 'the poll does not start it a second time');
+    assert.equal(h.state.seen.has(a.id), false, 'and does not mark it seen: the start is not its own');
+    await hook;
+  });
+  assert.equal(h.state.active.has(a.id), false);
+  assert.equal(h.state.seen.has(a.id), false);
+  const started = countStarts(h, 1);
+  await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(started, [a.id], 'a rental is not revived as a stranded job: left seen it would never start');
+});
+
+test('P-1: a queued job the drain is starting is not started again by a webhook; a second queued copy of a started job is dropped; a payment-queued job restarted by the webhook and the poll at once starts once', async () => {
+  // the webhook queued it at capacity (so it is not seen); the drain's start is in flight
+  const a = minedJob();
+  const h = vastAgent([]);
+  h.state.queue.push({ ...a, assignedAgent: h.agentInfo }, { ...a, assignedAgent: h.agentInfo });
+  const spare = { ...h.agentInfo, id: `${h.agentInfo.id}-spare` };
+  h.state.capabilities.set(spare.id, { services: [{ serviceType: 'gpu-rental' }] });
+  h.state.available.push(spare, h.agentInfo); // the drain takes the last one
+  h.jobs = [];
+  const cl = h.state._testAgentSession.client;
+  h.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getJob' ? async () => a : t[p]) }) };
+  const started = countStarts(h, 60);
+  await captureLogs(async () => {
+    const poll = pollForJobs(h.state);
+    await until(() => started.length);
+    await startedHook(h, a.id);
+    await poll;
+  });
+  assert.deepEqual(started, [a.id]);
+  assert.equal(h.state.queue.length, 0, 'the second copy is dropped, not started');
+  assert.deepEqual(h.state.available.map((x) => x.id), [spare.id], 'and takes no agent');
+  assert.equal(h.state._startingJobs.size, 0);
+  // a payment-queued job
+  const g = vastAgent([]);
+  const jobId = `job-pq-${seq}`;
+  g.state.paymentQueue = new Map([[jobId, { jobId, agentId: g.agentInfo.id, queuedAt: Date.now(), reason: 'PAYMENT_DOUBLE_SPENT' }]]);
+  const job = { id: jobId, status: 'in_progress', payment: { verified: true }, amount: 1 };
+  const starts = [];
+  const deps = { services: [{ serviceType: 'gpu-rental' }], startRentalJob: async (st, j) => { starts.push(j.id); await sleep(30); st.active.set(j.id, { kind: 'gpu-rental', agentInfo: g.agentInfo }); } };
+  let res;
+  await captureLogs(async () => { res = await Promise.all([cli.restartPaymentQueued(g.state, g.agentInfo, { ...job }, deps), cli.restartPaymentQueued(g.state, g.agentInfo, { ...job }, deps)]); });
+  assert.deepEqual(starts, [jobId]);
+  assert.deepEqual(res, [true, false]);
+  assert.equal(g.state._startingJobs.size, 0);
 });

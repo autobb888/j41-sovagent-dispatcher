@@ -530,17 +530,49 @@ function hostFilesBytes(files) {
 }
 
 // Round 3 (M2): every jail is labelled at create, so one that no lease knows can be found.
-// j41.dispatcher names the install (its config directory), so two dispatchers on one Docker
-// host, or a test run, never see each other's jails.
+// j41.dispatcher names the install, so two dispatchers on one Docker host, or a test run, never
+// see each other's jails.
 const JAIL_LABEL_KIND = 'j41.kind';
 const JAIL_KIND = 'gpu-jail';
 const JAIL_LABEL_LEASE = 'j41.lease.id';
 const JAIL_LABEL_INSTALL = 'j41.dispatcher';
+// Round 4 (I-2): the install is named by a random id (128 bits) kept in the dispatcher
+// directory, not by the HOME path: every dispatcher container has HOME=/root, so two of them on
+// one Docker socket shared a label and would have swept each other's live jails.
+//  - created on first use with the `wx` flag: of two processes racing, one creates the file and
+//    the other reads it;
+//  - read from the file on every use (nothing is cached), so what is on disk is what counts;
+//  - null when it cannot be read or created, or does not hold an id (a file caught between its
+//    create and its write reads empty: the next call reads it again). With no id nothing is
+//    swept, and no jail is created (it could never be told apart from another install's).
+const INSTALL_ID_FILE = 'install-id';
+const INSTALL_ID_RE = /^[0-9a-f]{32}$/;
+function installIdPath() {
+  return path.join(os.homedir(), '.j41', 'dispatcher', INSTALL_ID_FILE);
+}
 function installLabel() {
-  return require('crypto').createHash('sha256').update(path.join(os.homedir(), '.j41', 'dispatcher')).digest('hex').slice(0, 16);
+  const file = installIdPath();
+  const read = () => {
+    const id = fs.readFileSync(file, 'utf8').trim();
+    return INSTALL_ID_RE.test(id) ? id : null;
+  };
+  try { return read(); } catch { /* no file yet (or unreadable: the create below fails too) */ }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const id = require('crypto').randomBytes(16).toString('hex');
+    fs.writeFileSync(file, `${id}\n`, { flag: 'wx', mode: 0o600 }); // never replaces a file
+    return id;
+  } catch { /* another process created it first, or it cannot be created */ }
+  try { return read(); } catch { return null; }
 }
 function jailLabels(leaseId) {
-  return { [JAIL_LABEL_KIND]: JAIL_KIND, [JAIL_LABEL_LEASE]: String(leaseId), [JAIL_LABEL_INSTALL]: installLabel() };
+  const install = installLabel();
+  if (!install) {
+    const err = new Error(`HOME_GPU_NO_INSTALL_ID: this dispatcher's install id (${installIdPath()}) cannot be read or created, so a rental jail could not be told apart from another dispatcher's. The rental is refused. Check that file and its directory (ownership, disk space); delete the file if it is empty.`);
+    err.code = 'HOME_GPU_NO_INSTALL_ID';
+    throw err;
+  }
+  return { [JAIL_LABEL_KIND]: JAIL_KIND, [JAIL_LABEL_LEASE]: String(leaseId), [JAIL_LABEL_INSTALL]: install };
 }
 
 class HomeGpuProvider extends ComputeProvider {
@@ -608,14 +640,21 @@ class HomeGpuProvider extends ComputeProvider {
   async sweepOrphanJails({ isLive } = {}) {
     if (typeof isLive !== 'function') throw new Error('HOME_GPU_SWEEP: isLive is required');
     if (!this.docker || typeof this.docker.listContainers !== 'function') return { removed: [], failed: [] };
-    const filters = { label: [`${JAIL_LABEL_KIND}=${JAIL_KIND}`, `${JAIL_LABEL_INSTALL}=${installLabel()}`, `${JAIL_LABEL_LEASE}=${this._leaseId()}`] };
+    // Round 4 (I-2): no install id, no sweep (which jails are this install's is not known).
+    const install = installLabel();
+    if (!install) {
+      const err = new Error(`this dispatcher's install id (${installIdPath()}) cannot be read or created; no jail is swept`);
+      err.code = 'HOME_GPU_NO_INSTALL_ID';
+      throw err;
+    }
+    const filters = { label: [`${JAIL_LABEL_KIND}=${JAIL_KIND}`, `${JAIL_LABEL_INSTALL}=${install}`, `${JAIL_LABEL_LEASE}=${this._leaseId()}`] };
     const list = await this._bounded('list jails', (abortSignal) => this.docker.listContainers({ all: true, filters, abortSignal }));
     const removed = []; const failed = [];
     for (const c of (Array.isArray(list) ? list : [])) {
       const id = c && c.Id;
       const labels = (c && c.Labels) || {};
       // the daemon filtered; check again here (a filter the daemon ignored must never widen this)
-      if (!id || labels[JAIL_LABEL_KIND] !== JAIL_KIND || labels[JAIL_LABEL_INSTALL] !== installLabel() || labels[JAIL_LABEL_LEASE] !== this._leaseId()) continue;
+      if (!id || labels[JAIL_LABEL_KIND] !== JAIL_KIND || labels[JAIL_LABEL_INSTALL] !== install || labels[JAIL_LABEL_LEASE] !== this._leaseId()) continue;
       if (isLive(id)) continue;
       try { await this._forceRemove(id); removed.push(id); } catch (e) { failed.push({ id, reason: (e && e.message) || String(e) }); }
     }
@@ -741,6 +780,8 @@ class HomeGpuProvider extends ComputeProvider {
       const hostname = assertTunnelHostname(this.cfg.ssh_hostname);
       const tunnelPort = assertTunnelPort(this.cfg.ssh_tunnel_port);
       const { memoryMb, diskGb } = assertJailResources(this.cfg);
+      // Round 4 (I-2): refused here, before anything is made, when this install has no id.
+      const labels = jailLabels(lease.id);
       const deviceId = String(this._deviceIndex());
       const gen = this.cfg.__generateKeypair || generateRenterKeypair;
       const pair = gen();
@@ -780,7 +821,7 @@ class HomeGpuProvider extends ComputeProvider {
       try {
         container = await bounded('create', (abortSignal) => this.docker.createContainer({
           abortSignal,
-          Labels: jailLabels(lease.id),
+          Labels: labels,
           Image: jailImageRef(this.cfg),
           Hostname: 'gpu-jail',
           ExposedPorts: { '22/tcp': {} },
@@ -965,35 +1006,50 @@ class HomeGpuProvider extends ComputeProvider {
   }
 
   async _freezerSelfTest(container) {
-    // Round 3 (M3): `definite` = the daemon answered with an error, or the jail's state
-    // disagrees after the call: this host cannot freeze. A call that only timed out proves
-    // nothing about the freezer: this start is refused all the same (fail closed), but it is
-    // not remembered and not reported.
-    const fail = (e) => {
+    // Round 3 (M3) / round 4 (m-1): `definite` = this host cannot freeze, and only then is the
+    // failure remembered and reported. It is definite only when
+    //  - the daemon ANSWERED the pause (or the unpause) with an HTTP error status that is not
+    //    404 (404 = the jail is gone, which says nothing about the freezer), or
+    //  - the inspect after the call shows a state that disagrees with it.
+    // A call that timed out, a connection that failed (ECONNREFUSED, socket hang up: the daemon
+    // never answered), a jail that is gone, and an inspect that failed prove nothing about the
+    // freezer: this start is refused all the same (fail closed), the next one tests again.
+    const answeredError = (e) => {
+      const status = Number(e && (e.statusCode || e.status));
+      return Number.isInteger(status) && status >= 400 && !gone(e);
+    };
+    const fail = (e, definite) => {
       const why = (e && e.message) || String(e);
-      const timedOut = !!(e && e.code === 'HOME_GPU_DOCKER_TIMEOUT');
-      const err = new Error(timedOut
-        ? `HOME_GPU_NO_FREEZE: the pause test on the rental jail did not finish (${why}). Without it a payment hold could not be trusted to stop the jail, so this start is refused; the next one tests again.`
-        : `HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (${why}). A payment hold could not stop it, so the rental is refused.`);
+      const err = new Error(definite
+        ? `HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (${why}). A payment hold could not stop it, so the rental is refused.`
+        : `HOME_GPU_NO_FREEZE: the pause test on the rental jail did not finish (${why}). Without it a payment hold could not be trusted to stop the jail, so this start is refused; the next one tests again.`);
       err.code = 'HOME_GPU_NO_FREEZE';
-      err.definite = !timedOut;
+      err.definite = definite;
       return err;
     };
+    const disagrees = (what) => Object.assign(new Error(what), { stateDisagrees: true });
+    const isDefinite = (e, fromCall) => !!(e && e.stateDisagrees) || (fromCall && answeredError(e));
     let paused = false;
+    let inCall = true;
     try {
       await this._bounded('pause', (abortSignal) => container.pause({ abortSignal }));
       paused = true;
+      inCall = false;
       const st = await this._pauseState(container);
-      if (st.gone || !st.paused) throw new Error('the jail is not paused after a pause');
+      if (st.gone) throw new Error('the jail is gone after a pause');
+      if (!st.paused) throw disagrees('the jail is not paused after a pause');
     } catch (e) {
       if (paused) { try { await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal })); } catch { /* removed by the caller */ } }
-      throw fail(e);
+      throw fail(e, isDefinite(e, inCall));
     }
+    inCall = true;
     try {
       await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal }));
+      inCall = false;
       const st = await this._pauseState(container);
-      if (st.gone || st.paused) throw new Error('the jail is still paused after an unpause');
-    } catch (e) { throw fail(e); }
+      if (st.gone) throw new Error('the jail is gone after an unpause');
+      if (st.paused) throw disagrees('the jail is still paused after an unpause');
+    } catch (e) { throw fail(e, isDefinite(e, inCall)); }
   }
 
   // Task 4c: is the jail paused? Bounded. { gone } when there is no such container.
@@ -1098,7 +1154,7 @@ class HomeGpuProvider extends ComputeProvider {
 
 module.exports = {
   FREEZER_FAILURE_TTL_MS, freezerFailure, noteFreezerFailure, clearFreezerFailure,
-  nvidiaCopyTimeoutMs, NVIDIA_COPY_TIMEOUT_MAX_MS, jailLabels, installLabel, LATE_WRITE_SETTLE_MIN_MS,
+  nvidiaCopyTimeoutMs, NVIDIA_COPY_TIMEOUT_MAX_MS, jailLabels, installLabel, installIdPath, LATE_WRITE_SETTLE_MIN_MS,
   HomeGpuProvider, assertTunnelHostname, assertTunnelPort, assertJailResources,
   jailImageRef, deviceLockPath, generateRenterKeypair, reclaimStaleHomeGpuLocks,
   JAIL_MASKED_PATHS, JAIL_READONLY_PATHS, JAIL_CAP_ADD, tarAuthorizedKeys, injectRenterAuthorizedKeys,

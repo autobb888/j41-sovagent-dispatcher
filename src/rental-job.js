@@ -126,6 +126,12 @@ function rentalLeaseMinutes(job, periodMin) {
   return periodMin;
 }
 
+function leaseNotSaved() {
+  const err = new Error('RENTAL_LEASE_NOT_SAVED: the rental\'s lease could not be written to disk, so the rental was not started (a restart would have removed the box under the renter). No credential was sent; the box is released. Check the dispatcher directory (disk space, file ownership).');
+  err.code = 'RENTAL_LEASE_NOT_SAVED';
+  return err;
+}
+
 async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
@@ -140,6 +146,15 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // jobTimeoutMin is the listing PERIOD (extension pricing unit); leaseMin the bought length.
   const leaseLenMin = Number(leaseMin) > 0 ? Number(leaseMin) : jobTimeoutMin;
   const expiresAt = now + leaseLenMin * 60000;
+  // Round 4 (I-1b): when the lease file cannot be written at all, the start is refused HERE,
+  // before a jail is created (or a Vast box waited on for minutes): the `ready` write below
+  // could not succeed either. The pending lease is released (the card, a Vast instance).
+  if (controller.recordLeaseChecked(pending, provider, agentId, { providerName }).saved !== true) {
+    try { await controller.releaseLease(pending); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that could not be saved could not be released (${(re && re.message) || re})`);
+    }
+    throw leaseNotSaved();
+  }
   // Follow-ups round 2 (F6a): a start that fails (the freezer self-test, a daemon error) releases
   // its pending lease at once. Left for the reconcile, a dead pending lease counts against the
   // spend ceiling until the next tick. A release that fails stays release-pending (retried).
@@ -162,13 +177,24 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // process memory: a mid-session extension arriving after a dispatcher restart still needs
   // the exchange rate that was agreed at hire, and jobs.amount is mutated by every paid
   // extension so it cannot be read back as the original period price.
-  const lease = controller.recordLease(
+  const recorded = controller.recordLeaseChecked(
     // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
     // after a restart). They are recorded only: the dispatcher has no confidential compute or
     // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
     { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null },
     provider, agentId, { providerName },
   );
+  const lease = recorded.lease;
+  // Round 4 (I-1b): the `ready` lease must be ON DISK before any credential leaves. The file
+  // would otherwise still say `pending` (or nothing), and the next boot releases a pending
+  // lease and removes its jail: a delivered, paid box destroyed by a restart. A start whose
+  // ready write failed is refused and its box released now, while nobody holds a credential.
+  if (recorded.saved !== true) {
+    try { await controller.releaseLease(lease); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that could not be saved could not be released (${(re && re.message) || re})`);
+    }
+    throw leaseNotSaved();
+  }
   // M4 — never hand degraded / ssh:null / credential-less SSH to a paying buyer. Release + fail.
   if (lease.state !== 'ready' || !hasSshCredential(lease.ssh)) {
     await controller.releaseLease(lease);

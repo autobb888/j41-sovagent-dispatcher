@@ -16,7 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createProvider } = require('./providers');
-const { persistLeases, loadLeases, loadActiveJobs } = require('./config');
+const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
 
 const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
@@ -86,7 +86,26 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   const provCfgs = compute.providers || {};
 
   const sweepErrorLogged = new Set();
-  function persist() { try { persistLeases(leases); } catch { /* logged by writer */ } }
+  // Round 4 (I-1a): set when the boot found leases.json UNREADABLE (corrupt, or a read error).
+  // The leases it held are not known to this process, so until the operator repairs or removes
+  // the file and restarts:
+  //  - nothing is released at boot and no jail is swept (a live, paid rental's jail would look
+  //    like a jail no lease knows);
+  //  - the file is never written. Chosen over "set it aside and start a new file": a new valid
+  //    file that does not name the running rentals would let the NEXT boot sweep their jails,
+  //    and the unreadable file is the only record of them (and of any Vast box still billing);
+  //  - nothing new is acquired (the spend ceiling cannot be known, and a lease that cannot be
+  //    written is refused anyway).
+  // It is said at error level at boot and on every reconcile.
+  let leaseFileUnreadable = null;
+  function sayLeaseFileUnreadable() {
+    console.error(`[Compute] ${LEASES_PATH} cannot be read (${leaseFileUnreadable}). The rentals it recorded are unknown, so nothing is released or swept, no new rental or paid box is started, and the file is left as it is. Repair it (it is JSON) and restart the dispatcher. Remove it ONLY if no rental is running: with no lease file the next start treats every rental jail of this install as leftover and removes it.`);
+  }
+  // true when the lease file was written (I-1b).
+  function persist() {
+    if (leaseFileUnreadable) return false;
+    try { return persistLeases(leases) === true; } catch { return false; }
+  }
 
   // Point an agent's proxy upstream at a ready lease. A job-bound (rental) lease is NEVER
   // published — a rented bare-metal box is not an inference upstream (H6b). The agent's
@@ -124,11 +143,17 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
 
   // Record (or update) a lease + its binding and persist immediately (C4).
   function recordLease(lease, provider, agentId, extra = {}) {
+    return recordLeaseChecked(lease, provider, agentId, extra).lease;
+  }
+  // Round 4 (I-1b): the same, and whether the lease file was written. A rental start asks for
+  // its `ready` write: a lease that is `pending` (or absent) on disk is released by the next
+  // boot, so no credential may leave before the file says `ready`.
+  function recordLeaseChecked(lease, provider, agentId, extra = {}) {
     const l = { ...lease, boundAgentId: agentId ?? lease.boundAgentId ?? null, ...extra };
     leases.set(l.id, l);
     bound.set(l.id, { provider, agentId: l.boundAgentId, jobId: l.jobId });
-    persist();
-    return l;
+    const saved = persist();
+    return { lease: l, saved };
   }
 
   // Round 3 (P1): a rental's jail was just created: its container id goes to the lease file at
@@ -149,6 +174,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   // right now is left for the next tick: its new jail may not be on its lease yet.
   async function sweepOrphanJails() {
     const out = { removed: [], failed: [] };
+    // Round 4 (I-1a): with an unreadable lease file every jail is "a jail no lease knows".
+    if (leaseFileUnreadable) return out;
     for (const [name, pcfg] of Object.entries(provCfgs)) {
       if (!pcfg || pcfg.type !== 'home-gpu') continue;
       let provider;
@@ -164,6 +191,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         for (const id of r.removed) { out.removed.push(id); console.warn(`[Compute] removed a rental jail no lease knows (${name}: ${String(id).slice(0, 12)})`); }
         for (const f of r.failed) { out.failed.push(f); console.error(`[Compute] a rental jail no lease knows could NOT be removed (${name}: ${String(f.id).slice(0, 12)}: ${f.reason})`); }
       } catch (e) {
+        // Round 4 (I-2): no install id, no sweep. Said at error level every time: it needs the operator.
+        if (e && e.code === 'HOME_GPU_NO_INSTALL_ID') { console.error(`[Compute] leftover rental jails of "${name}" are NOT looked for: ${e.message}`); continue; }
         if (!sweepErrorLogged.has(name)) { sweepErrorLogged.add(name); console.warn(`[Compute] could not look for leftover rental jails of "${name}" (${(e && e.message) || e})`); }
       }
     }
@@ -417,6 +446,13 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   // concurrent acquires can't jointly exceed it (H3). Records the pending lease the
   // instant acquire returns (C4). max<=0 blocks all paid provisioning.
   async function acquireUnderCeiling(provider, candidate, opts = {}) {
+    // Round 4 (I-1a): with the lease file unreadable the committed spend is unknown and the new
+    // lease could not be written: nothing is acquired.
+    if (leaseFileUnreadable) {
+      const err = new Error(`LEASE_FILE_UNREADABLE: ${LEASES_PATH} cannot be read (${leaseFileUnreadable}); nothing is acquired until it is repaired and the dispatcher restarted`);
+      err.code = 'LEASE_FILE_UNREADABLE';
+      throw err;
+    }
     const max = opts.maxUsdPerHour != null ? Number(opts.maxUsdPerHour) : Number(compute.max_usd_per_hour) || 0;
     const add = Number(candidate.usdPerHour) || 0;
     if (committedUsdPerHour() + reserved + add > max) {
@@ -516,6 +552,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
     try {
+      if (leaseFileUnreadable) sayLeaseFileUnreadable(); // I-1a: every tick, until it is repaired
       for (const id of [...leases.keys()]) {
         // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
         // extension or a hold written meanwhile must be what expiry is decided on.
@@ -597,7 +634,15 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   async function releaseOrphansOnBoot(isJobActive) {
     const activeSet = typeof isJobActive === 'function' ? null : new Set(Object.keys(loadActiveJobs()));
     const active = isJobActive || ((jobId) => activeSet.has(jobId));
-    const persisted = loadLeases();
+    // Round 4 (I-1a): a MISSING file is a fresh install (no leases). An UNREADABLE one is not
+    // "no leases": nothing is released, nothing is swept and the file is not replaced.
+    const file = readLeaseFile();
+    if (file.unreadable) {
+      leaseFileUnreadable = file.error || 'unreadable';
+      sayLeaseFileUnreadable();
+      return;
+    }
+    const persisted = file.leases;
     const keep = new Map();
     for (const [id, lease] of Object.entries(persisted)) {
       if (!lease || !lease.state || lease.state === 'released') continue;
@@ -634,6 +679,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   }
 
   function getLeases() { return [...leases.values()]; }
+  // Round 4 (I-1a): why the lease file could not be read at boot, or null.
+  function leaseFileProblem() { return leaseFileUnreadable; }
 
   // Test/compat seams.
   function _injectBoundLease(lease, provider, agentId) {
@@ -646,8 +693,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   }
 
   return {
-    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases,
-    publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
+    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem,
+    publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
     releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
   };
 }
@@ -662,7 +709,8 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   try { await ctrl.releaseOrphansOnBoot(); } catch { /* boot best-effort */ }
   try {
     const { reclaimStaleHomeGpuLocks } = require('./providers/home-gpu');
-    reclaimStaleHomeGpuLocks(ctrl.getLeases());
+    // Round 4 (I-1a): with an unreadable lease file no card lock is known to be stale.
+    if (!ctrl.leaseFileProblem()) reclaimStaleHomeGpuLocks(ctrl.getLeases());
   } catch { /* lock reclaim is best-effort */ }
   await ctrl.attachLocalLeases();
   await ctrl.attachVastLeases();
