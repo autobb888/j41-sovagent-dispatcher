@@ -434,11 +434,18 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
       });
       active.edge = attached.edge;
       active.paymentHoldEdge = false;
+      delete active.edgeRetry;
+      delete active.edgeAttachError;
       const { postRentalSecret } = require('./rental-delivery');
       await postRentalSecret(opts.client, jobId, attached.deliverable);
     } catch (e) {
-      active.edgeAttachError = (e && e.message) || String(e);
-      console.error(`[Rental] re-issue after payment hold failed for ${jobId}: ${active.edgeAttachError}`);
+      if (active.edge) {
+        console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up)`);
+      } else {
+        // Fix round 1 (C2): the poll retries it on a bounded backoff (retryRentalEdge).
+        const delay = noteEdgeAttachFailed(active, e, now);
+        console.error(`[Rental] re-issue after payment hold failed for ${jobId}: ${active.edgeAttachError} — retrying in ${Math.round(delay / 60000)}m`);
+      }
     }
   }
   return true;
@@ -617,6 +624,8 @@ async function adoptLiveRentals({
     // as the poll would have, instead of re-granting or re-attaching anything.
     if (adoptJob && classifyJobPayment(adoptJob, { kind: 'gpu-rental' }) === 'hold') {
       console.log(`[Rental] ${lease.jobId} reads unpaid at restart — holding it (no access re-issued)`);
+      // Fix round 1 (C2): in edge mode its edge is attached by the poll once the hold lifts.
+      if (wantEdge) rec.edgeRetry = { failures: 0, nextAt: now };
       await holdRentalForPayment(state, lease.jobId, now, { kind: 'hire' });
       continue;
     }
@@ -656,10 +665,11 @@ async function adoptLiveRentals({
           );
         }
       } catch (e) {
-        rec.edgeAttachError = (e && e.message) || String(e);
+        // Fix round 1 (C2): retried from the poll on a bounded backoff (retryRentalEdge).
+        const delay = noteEdgeAttachFailed(rec, e, now);
         console.error(
           `[Rental] re-attach after restart failed for ${lease.jobId}: ${rec.edgeAttachError} `
-          + '(jail kept; public SSH is down until this process re-attaches)',
+          + `(jail kept; public SSH is down; retrying in ${Math.round(delay / 60000)}m)`,
         );
       }
     }
@@ -669,6 +679,56 @@ async function adoptLiveRentals({
     try { (persist || require('./config').persistActiveJobs)(state.active); } catch { /* best-effort */ }
   }
   return adopted;
+}
+
+// Fix round 1 (C2): a failed edge attach is retried from the poll: 1m, 2m, 4m, 8m, then every
+// 15m. Records the failure and the next try on the rental; returns the wait.
+const EDGE_RETRY_BASE_MS = 60_000;
+const EDGE_RETRY_MAX_MS = 15 * 60_000;
+function noteEdgeAttachFailed(rec, err, now = Date.now()) {
+  const failures = ((rec.edgeRetry && rec.edgeRetry.failures) || 0) + 1;
+  const delay = Math.min(EDGE_RETRY_BASE_MS * 2 ** (failures - 1), EDGE_RETRY_MAX_MS);
+  rec.edgeAttachError = (err && err.message) || String(err);
+  rec.edgeRetry = { failures, nextAt: now + delay };
+  return delay;
+}
+
+/**
+ * Fix round 1 (C2): the poll's retry of an edge attach that failed (at restart or in a payment-
+ * hold lift) or never ran (held at restart). Only a live, unheld rental with no edge, once its
+ * backoff is due. Success attaches, re-posts the endpoint to the buyer and clears the retry
+ * state; failure logs one line and doubles the wait (capped at 15m).
+ */
+async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, connect, now = Date.now() } = {}) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || !active.edgeRetry || active.edge || active.paymentHoldAt) return false;
+  if (now < Number(active.edgeRetry.nextAt || 0)) return false;
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (!lease) return false;
+  try {
+    if (!client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
+    const attached = await attachRentalOutbound({
+      client, jobId, deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
+    });
+    const attempt = active.edgeRetry.failures + 1;
+    active.edge = attached.edge;
+    delete active.edgeRetry;
+    delete active.edgeAttachError;
+    const ssh = attached.deliverable && attached.deliverable.ssh;
+    console.log(`[Rental] edge re-attached for ${jobId} at ${ssh && ssh.host}:${ssh && ssh.port} (attempt ${attempt})`);
+    const { postRentalSecret } = require('./rental-delivery');
+    try {
+      await postRentalSecret(client, jobId, attached.deliverable);
+    } catch (e) {
+      console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message}`);
+    }
+    return true;
+  } catch (e) {
+    const delay = noteEdgeAttachFailed(active, e, now);
+    console.error(`[Rental] edge re-attach for ${jobId} failed (attempt ${active.edgeRetry.failures}): ${active.edgeAttachError} — retrying in ${Math.round(delay / 60000)}m`);
+    return false;
+  }
 }
 
 // Task 4b item 6: re-revoke a held direct rental's access at restart; persist the outcome.
@@ -771,6 +831,8 @@ async function stopRentalJob(state, jobId, { skipReturnAgent = false } = {}) {
 }
 
 module.exports = {
+  noteEdgeAttachFailed,
+  retryRentalEdge,
   isGpuRentalJob,
   isApiEndpointJob,
   startRentalJob,

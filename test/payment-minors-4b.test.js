@@ -1165,3 +1165,118 @@ test('M5: a failed job with an open retry gets no hold and no late / mined emits
   t.watch.push(r2);
   assert.deepEqual(wire.sweepLateHire(t, r2).map((b) => b.event), ['job.payment.late']);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Fix round 1, C2: a failed edge re-attach is retried from the poll with a bounded backoff
+// (1m, 2m, 4m, 8m, then every 15m), one log line per failed attempt, until the edge is up.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function edgeHarness() {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  h.state.outboundSshV1 = true;
+  require('../src/config.js').persistRentalSshSecret(h.jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'K' });
+  h.edgeDown = true;
+  h.state._paymentDeps.attachEdge = async (opts) => {
+    h.attaches.push(opts.jobId);
+    if (h.edgeDown) throw new Error('EDGE_UNREACHABLE');
+    return { host: 'edge.example', port: 4022 };
+  };
+  return h;
+}
+const due = (h) => { h.state.active.get(h.jobId).edgeRetry.nextAt = 0; };
+
+test('C2: the backoff is 1m, 2m, 4m, 8m, then capped at 15m', () => {
+  const rec = {};
+  const delays = [];
+  for (let i = 0; i < 7; i++) delays.push(rw.noteEdgeAttachFailed(rec, new Error('x'), 1000));
+  assert.deepEqual(delays.map((d) => d / 60_000), [1, 2, 4, 8, 15, 15, 15]);
+  assert.equal(rec.edgeRetry.failures, 7);
+  assert.equal(rec.edgeRetry.nextAt, 1000 + 15 * 60_000);
+  assert.equal(rec.edgeAttachError, 'x');
+});
+
+test('C2: an edge re-attach that failed at restart is retried by the poll on its backoff, logged once per failed attempt, until it is up', async () => {
+  const h = edgeHarness();
+  await captureLogs(() => restart(h));
+  const a = h.state.active.get(h.jobId);
+  assert.equal(a.edge == null, true);
+  assert.equal(a.edgeRetry.failures, 1);
+  assert.ok(a.edgeRetry.nextAt > Date.now() + 50_000, 'next try in about a minute');
+  // Not due: the poll does not try, and says nothing.
+  const quiet = await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(h.attaches, [h.jobId]);
+  assert.equal(quiet.some((l) => /re-attach/i.test(l)), false, quiet.join('\n'));
+  // Due, still down: one attempt, one log line, the next wait doubles.
+  due(h);
+  const fail2 = await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(h.attaches, [h.jobId, h.jobId]);
+  assert.equal(a.edgeRetry.failures, 2);
+  const lines2 = fail2.filter((l) => /edge re-attach/i.test(l));
+  assert.equal(lines2.length, 1, fail2.join('\n'));
+  assert.match(lines2[0], /attempt 2/);
+  assert.match(lines2[0], /retrying in 2m/);
+  // Due, up: attached, re-posted, retry state cleared.
+  due(h);
+  h.edgeDown = false;
+  const posted = h.posted.length;
+  await pollForJobs(h.state);
+  assert.deepEqual(a.edge, { host: 'edge.example', port: 4022 });
+  assert.equal(a.edgeRetry, undefined);
+  assert.equal(a.edgeAttachError, undefined);
+  assert.equal(h.posted.length, posted + 1, 'the new endpoint is re-posted to the buyer');
+  await pollForJobs(h.state);
+  assert.equal(h.attaches.length, 3, 'no more attempts once it is up');
+});
+
+test('C2: a re-attach that failed in a payment-hold lift is retried by the poll; a held rental is never retried', async () => {
+  const h = edgeHarness();
+  h.edgeDown = false;
+  await restart(h);
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.edge);
+  a.edge = { remote: null, local: null, edgeSocket: null, stopWatch() {} };
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  assert.equal(a.edge, null);
+  // The lift's re-attach fails.
+  h.edgeDown = true;
+  await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge });
+  assert.equal(a.edgeRetry.failures, 1);
+  // Held again before it was due: the poll never re-attaches a held rental.
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  wire.sweepLateHire(h.be, row);
+  await pollForJobs(h.state);
+  assert.ok(a.paymentHoldAt);
+  due(h);
+  const n = h.attaches.length;
+  await pollForJobs(h.state);
+  assert.equal(h.attaches.length, n, 'held: no attempt');
+  // ...and retryRentalEdge itself refuses a held rental, whoever calls it.
+  assert.equal(await rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }), false);
+  assert.equal(h.attaches.length, n);
+  // Paid: the hold lifts, and the (due) edge retry runs in the same poll and comes up.
+  wire.sweepMinedHire(h.be, row);
+  h.edgeDown = false;
+  await pollForJobs(h.state);
+  assert.equal(a.paymentHoldAt, null);
+  assert.ok(a.edge && a.edge.host === 'edge.example', 'edge up again');
+  assert.equal(a.edgeRetry, undefined);
+});
+
+test('C2: a rental held at restart (M3) in edge mode gets its edge from the poll once the hold lifts', async () => {
+  const h = edgeHarness();
+  h.edgeDown = false;
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  wire.sweepLateHire(h.be, row);
+  await restart(h);
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.paymentHoldAt);
+  assert.deepEqual(h.attaches, []);
+  wire.sweepMinedHire(h.be, row);
+  await pollForJobs(h.state); // lifts (keys restored)
+  assert.equal(a.paymentHoldAt, null);
+  await pollForJobs(h.state); // the edge it never had at restart
+  assert.deepEqual(h.attaches, [h.jobId]);
+  assert.ok(a.edge);
+});

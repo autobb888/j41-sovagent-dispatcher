@@ -145,7 +145,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -10463,6 +10463,23 @@ async function holdJobForPayment(state, jobId, why = {}) {
   return moveJobToReactivationQueue(state, jobId, { paymentHold: true });
 }
 
+// The agent's signer for edge attaches (injectable in tests through _paymentDeps.signMessage).
+function rentalSignerFor(agentInfo, deps = {}) {
+  return deps.signMessage || ((message) => {
+    const { createLocalSigner } = require('./job-signer');
+    return createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK }).signMessage(message);
+  });
+}
+
+// Fix round 1 (C2): the poll's bounded-backoff retry of a failed edge attach (retryRentalEdge).
+async function retryRentalEdgeFromPoll(state, jobId, activeInfo, client) {
+  const deps = state._paymentDeps || {};
+  const agentInfo = activeInfo.agentInfo || state.agents.find(a => a.id === activeInfo.agentId);
+  return retryRentalEdge(state, jobId, {
+    client, signMessage: rentalSignerFor(agentInfo, deps), attachEdge: deps.attachEdge, connect: deps.connect, now: Date.now(),
+  });
+}
+
 async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
   const deps = { ...(state._paymentDeps || {}), ...depsIn }; // _paymentDeps: injected in tests
   const active = state.active.get(jobId);
@@ -10473,10 +10490,7 @@ async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
     try { client = (await getAgentSession(state, agentInfo)).client; } catch (e) {
       console.error(`[Payment] no session to re-issue rental access for ${jobId.substring(0, 8)}: ${e.message}`);
     }
-    const signMessage = deps.signMessage || ((message) => {
-      const { createLocalSigner } = require('./job-signer');
-      return createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK }).signMessage(message);
-    });
+    const signMessage = rentalSignerFor(agentInfo, deps);
     const ok = await (deps.releaseRentalPaymentHold || releaseRentalPaymentHold)(state, jobId, {
       client, signMessage, outboundSshV1: !!state.outboundSshV1, attachEdge: deps.attachEdge, connect: deps.connect,
     });
@@ -13556,6 +13570,11 @@ async function pollForJobs(state) {
       } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) {
         // Fix round 4 (#1c): held and still a hold on 'disputed' / 'rework': relabel by why.
         await settleRentalHold(state, jobId, currentJob);
+      }
+      // Fix round 1 (C2): an edge attach that failed (or never ran) is retried on its backoff;
+      // never while held (retryRentalEdge checks).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.edgeRetry) {
+        await retryRentalEdgeFromPoll(state, jobId, activeInfo, agentSession.client);
       }
       // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
       // missed or arrived out of order: hold as job.payment.late (kind rework) would have.
