@@ -293,14 +293,29 @@ test('item 2: a payment-queue entry older than 7 days is dropped with a log line
   assert.ok(lines.some((l) => /payment queue/i.test(l) && l.includes(h.jobId.substring(0, 8)) && /7 days/.test(l)), lines.join('\n'));
 });
 
-test('item 2: an expired entry is not restarted by a late job.started either', async () => {
+test('item 2 (M6): an expired entry leaves the payment queue for good; a later retry\'s job.started is then an ordinary job.started (it starts once the 7-day seen-dedup has pruned the job)', async () => {
   const h = harness();
   queueFailedJob(h, Date.now() - 8 * DAY);
-  h.be.db.status = 'in_progress';
-  await deliver(h, { event: 'job.started', data: { jobId: h.jobId } });
-  assert.deepEqual(h.starts, []);
-  assert.equal(h.state.active.has(h.jobId), false);
-  assert.equal(h.state.paymentQueue.has(h.jobId), false);
+  // The job was first seen when it was hired, before it failed: 9 days ago.
+  h.state.seen.set(h.jobId, Date.now() - 9 * DAY);
+  // A confirmed retry reopened it on day 8 (retry.ts completeRetryInTrx → accepted), and the
+  // watcher's promote pass emits job.started.
+  Object.assign(h.be.db, { status: 'accepted', failure_reason: null, payment_retry_used: true });
+  const started = wire.wrap('job.started', h.be, { jobId: h.jobId });
+  // Before the seen prune: the dropped entry no longer bypasses the seen-dedup, so nothing starts.
+  const before = await captureLogs(() => deliver(h, started));
+  assert.equal(h.state.paymentQueue.has(h.jobId), false, 'dropped');
+  assert.deepEqual(h.starts, [], 'not restarted through the payment queue');
+  assert.equal(before.some((l) => /live again after a confirmed retry/.test(l)), false, before.join('\n'));
+  // In production pruneSeenJobs (SEEN_JOBS_TTL_MS, 7 days, every minute) has dropped the job from
+  // `seen` long before day 8. job.started then takes the ordinary start path. (Every worker slot is
+  // taken here, so that path queues it for capacity instead of booting a real worker.)
+  cli.pruneSeenJobs(h.state.seen);
+  assert.equal(h.state.seen.has(h.jobId), false);
+  for (let i = 0; i < 1000; i++) h.state.active.set(`busy-${i}`, {});
+  await deliver(h, started);
+  assert.deepEqual(h.state.queue.map((j) => j.id), [h.jobId], 'the ordinary start path took it');
+  assert.deepEqual(h.starts, [], 'still not through the payment queue');
 });
 
 test('item 2: an entry inside 7 days is still restarted once the job is live again', async () => {
@@ -919,4 +934,100 @@ test('item 12: wiring — job.paused has no extension request, and shouldAutoExt
   assert.match(block, /await moveJobToReactivationQueue\(state, jobId\);/);
   assert.equal(require('../src/reactivation-poll.js').shouldAutoExtendPaused, undefined);
   assert.equal(/shouldAutoExtendPaused/.test(src), false);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Fix round 1, M5: the fixture behaves like the backend code it is ported from.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+test('M5: rework invoice rows are read newest first (rework-invoice.ts buildJobReworkRowsQuery, created_at desc)', () => {
+  const s = wire.backendState({});
+  s.db.status = 'rework';
+  // An older open row from a cycle the sweep never closed, then the current cycle's row.
+  s.exts.push({ id: 'rw-old', kind: 'rework', status: 'approved', amount: 2, created_at: '2026-12-01T10:00:00.000Z' });
+  s.exts.push({ id: 'rw-new', kind: 'rework', status: 'approved', amount: 3, created_at: '2026-12-05T10:00:00.000Z' });
+  assert.equal(wire.formatJob(s).reworkInvoice.extensionId, 'rw-new');
+  // Insertion order does not decide it: created_at does.
+  const t = wire.backendState({});
+  t.db.status = 'rework';
+  t.exts.push({ id: 'rw-new', kind: 'rework', status: 'approved', amount: 3, created_at: '2026-12-05T10:00:00.000Z' });
+  t.exts.push({ id: 'rw-old', kind: 'rework', status: 'approved', amount: 2, created_at: '2026-12-01T10:00:00.000Z' });
+  assert.equal(wire.formatJob(t).reworkInvoice.extensionId, 'rw-new');
+  // reworkAccept stamps created_at, so a later cycle is newer.
+  const u = wire.backendState({});
+  u.db.status = 'disputed';
+  wire.reworkAccept(u, { cost: 2, extensionId: 'c1' });
+  u.db.status = 'disputed';
+  wire.reworkAccept(u, { cost: 2, extensionId: 'c2' });
+  assert.ok(Date.parse(u.exts[1].created_at) > Date.parse(u.exts[0].created_at));
+});
+
+test('M5: the level pass releases a hold only when no hire/react row is unpaid (late, missing, or pending past the 5-block deadline), and only with paused_from_status', () => {
+  const s = wire.backendState({});
+  const labour = wire.hireRow(s, { legs: ['labour'] });
+  const fee = wire.hireRow(s, { txid: 'd'.repeat(64), legs: ['fee'] });
+  s.watch.push(labour, fee);
+  wire.sweepLateHire(s, labour);
+  wire.sweepLateHire(s, fee);
+  assert.equal(s.db.status, 'paused');
+  // labour mines; fee still late: no release, nothing emitted.
+  assert.deepEqual(wire.sweepRelease(s, labour), []);
+  assert.equal(s.db.status, 'paused');
+  // fee mines: released, job.resumed names the latest-mined leg.
+  const out = wire.sweepRelease(s, fee);
+  assert.deepEqual(out.map((b) => b.event), ['job.resumed']);
+  assert.equal(s.db.status, 'in_progress');
+  // a pending row past the deadline also keeps the hold
+  const p = wire.backendState({ tip: 1000 });
+  const a = wire.hireRow(p, { legs: ['labour'] });
+  const b = wire.hireRow(p, { txid: 'e'.repeat(64), legs: ['fee'], first_seen_height: 990 });
+  p.watch.push(a, b);
+  wire.sweepLateHire(p, a);
+  assert.deepEqual(wire.sweepRelease(p, a), [], 'fee pending since 990, deadline 995 < tip 1000');
+  // releasePaymentHold needs paused_from_status
+  const q = wire.backendState({});
+  Object.assign(q.db, { status: 'paused', pause_reason: wire.PAYMENT_HOLD_REASON, paused_from_status: null });
+  q.watch.push(wire.hireRow(q, { state: 'mined' }));
+  assert.deepEqual(wire.sweepRelease(q, q.watch[0]), []);
+  assert.equal(q.db.status, 'paused');
+});
+
+test('M5: a dead rework payment reverts the dispute to its pre-offer state (rework_accepted / rework_cost NULL), only with a rework dispute row', () => {
+  const s = wire.backendState({});
+  s.db.status = 'disputed';
+  s.dispute = { action: 'rework', rework_accepted: false, rework_cost: 2 };
+  wire.reworkAccept(s, { cost: 2, extensionId: 'rw-5' });
+  Object.assign(s.exts[0], { agent_txid: 'e'.repeat(64), fee_txid: 'e'.repeat(64) });
+  const row = { txid: 'e'.repeat(64), scope: 'ext:rw-5', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  s.watch.push(row);
+  const out = wire.sweepDeadExt(s, row, 'expired');
+  assert.equal(out[0].data.reworkReverted, true);
+  assert.equal(s.db.status, 'disputed');
+  assert.deepEqual([s.dispute.action, s.dispute.rework_accepted, s.dispute.rework_cost], ['pending', null, null]);
+  // no rework dispute row: the close stands, the dispute is not reverted
+  const t = wire.backendState({});
+  t.db.status = 'rework';
+  t.dispute = { action: 'refund' };
+  t.exts.push({ id: 'rw-6', kind: 'rework', status: 'approved', amount: 2, agent_txid: 'e'.repeat(64), fee_txid: 'e'.repeat(64) });
+  const r6 = { txid: 'e'.repeat(64), scope: 'ext:rw-6', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  t.watch.push(r6);
+  const o6 = wire.sweepDeadExt(t, r6, 'conflicted');
+  assert.equal(o6[0].data.reworkReverted, false);
+  assert.equal(t.db.status, 'rework');
+  assert.equal(t.exts[0].status, 'closed');
+});
+
+test('M5: a failed job with an open retry gets no hold and no late / mined emits from its hire rows', () => {
+  const s = wire.backendState({});
+  Object.assign(s.db, { status: 'failed', failure_reason: 'PAYMENT_EXPIRED', payment_retry_used: false });
+  const row = wire.hireRow(s, { txid: 'r'.repeat(64) });
+  s.watch.push(row);
+  assert.deepEqual(wire.sweepLateHire(s, row), []);
+  assert.equal(s.db.status, 'failed');
+  assert.deepEqual(wire.sweepMinedHire(s, row), []);
+  // retry spent: the rows emit as usual (the job is not held: failed is not holdable)
+  const t = wire.backendState({});
+  Object.assign(t.db, { status: 'failed', failure_reason: 'PAYMENT_EXPIRED', payment_retry_used: true });
+  const r2 = wire.hireRow(t);
+  t.watch.push(r2);
+  assert.deepEqual(wire.sweepLateHire(t, r2).map((b) => b.event), ['job.payment.late']);
 });

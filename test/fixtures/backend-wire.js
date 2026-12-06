@@ -126,13 +126,30 @@ function backendState(over = {}) {
   };
 }
 
+function newestFirst(rows) {
+  return rows.map((e, i) => ({ e, i })).sort((a, b) => {
+    const ta = Date.parse(a.e.created_at);
+    const tb = Date.parse(b.e.created_at);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+    return b.i - a.i;
+  }).map((x) => x.e);
+}
+let createdSeq = 0;
+/** A created_at later than every one handed out before (rows created by the fixture). */
+function nextCreatedAt() {
+  createdSeq++;
+  return new Date(Date.parse('2026-12-01T00:00:00.000Z') + createdSeq * 1000).toISOString();
+}
+
 /** src/api/routes/jobs.ts formatJob — the keys the dispatcher reads, computed the same way. */
 function formatJob(s) {
   const db = s.db;
   const hire = s.watch.filter((r) => r.scope === `hire:${db.id}`);
   const view = hire.length ? hireWatchState(hire) : { watchState: null, hireDead: false, firstSeenHeight: null };
   const lateScopes = new Set(s.watch.filter((r) => ['late', 'missing'].includes(r.state)).map((r) => r.scope));
-  const reworkRows = db.status === 'rework' || db.status === 'disputed' ? s.exts.filter((e) => e.kind === 'rework') : [];
+  // buildJobReworkRowsQuery: kind 'rework', newest first (created_at::timestamptz desc). A row a
+  // test pushed without created_at sorts by insertion (later = newer).
+  const reworkRows = db.status === 'rework' || db.status === 'disputed' ? newestFirst(s.exts.filter((e) => e.kind === 'rework')) : [];
   let reworkInvoice = reworkRows.length ? reworkInvoiceView(reworkRows, PLATFORM_FEE_RATE) : null;
   if (reworkInvoice) reworkInvoice = { ...reworkInvoice, paymentLate: lateScopes.has(`ext:${reworkInvoice.extensionId}`) };
   const lateExt = new Set([...lateScopes].filter((x) => x.startsWith('ext:')).map((x) => x.slice(4)));
@@ -251,8 +268,16 @@ function sweepDeadExt(s, row, next) {
   if (ext.status === 'paid') { ext.status = 'closed'; db.amount = Math.max(db.amount - amount, 0); closed = reversed = true; }
   else if (ext.status === 'unpaid' || ext.status === 'approved') { ext.status = 'closed'; closed = true; }
   const isRework = ext.kind === 'rework';
+  // revertReworkToDisputeInTrx → resetReworkOfferInTrx(trx, jobId, 'rework'): only a 'rework'
+  // job; the dispute must have action 'rework' (else ReworkRevertError, caught: the close stands,
+  // no revert). The dispute goes back to its pre-offer state: action 'pending',
+  // rework_accepted / rework_cost NULL.
   let reworkReverted = false;
-  if (closed && isRework && db.status === 'rework') { db.status = 'disputed'; reworkReverted = true; if (s.dispute) s.dispute.action = 'pending'; }
+  if (closed && isRework && db.status === 'rework' && s.dispute && s.dispute.action === 'rework') {
+    Object.assign(s.dispute, { action: 'pending', rework_accepted: null, rework_cost: null });
+    db.status = 'disputed';
+    reworkReverted = true;
+  }
   const out = [wrap(deadEvent, s, {
     jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs,
     state: next, reason, extensionId: extId, amount, reversed, grantedTokens: tokens,
@@ -262,13 +287,21 @@ function sweepDeadExt(s, row, next) {
   return out;
 }
 
-/** The sweep's level-triggered release (levelHoldPass): job.resumed reason PAYMENT_MINED. */
+/**
+ * `row` mines, then the sweep's level-triggered release (levelHoldPass, payment-release-pass):
+ * a job paused PAYMENT_NOT_MINED is released only when NO hire/react row of it is late, missing,
+ * or pending past DEADLINE_BLOCKS (5); releasePaymentHold needs paused_from_status. job.resumed
+ * reason PAYMENT_MINED names the latest-mined leg (`row`). No release → no webhook.
+ */
+const DEADLINE_BLOCKS = 5;
 function sweepRelease(s, row) {
   const db = s.db;
-  row.state = 'mined';
-  if (db.status === 'paused' && db.pause_reason === PAYMENT_HOLD_REASON) {
-    Object.assign(db, { status: db.paused_from_status || 'in_progress', pause_reason: null, paused_from_status: null });
-  }
+  if (row) row.state = 'mined';
+  const legRows = s.watch.filter((r) => r.scope === `hire:${db.id}` || r.scope === `react:${db.id}`);
+  const unpaid = legRows.some((r) => ['late', 'missing'].includes(r.state)
+    || (r.state === 'pending' && Number(r.first_seen_height) + DEADLINE_BLOCKS < s.tip));
+  if (!(db.status === 'paused' && db.pause_reason === PAYMENT_HOLD_REASON && db.paused_from_status != null) || unpaid) return [];
+  Object.assign(db, { status: db.paused_from_status, pause_reason: null, paused_from_status: null });
   return [wrap('job.resumed', s, { jobId: db.id, reason: 'PAYMENT_MINED', txid: row.txid, scope: row.scope, legs: row.legs })];
 }
 
@@ -301,6 +334,8 @@ module.exports.extensionList = extensionList;
 function sweepLateHire(s, row, next = 'late') {
   const db = s.db;
   row.state = next;
+  // A failed job's open-retry rows get no hold notice and no late/mined emits.
+  if (db.status === 'failed' && isRetryOpen(db)) return [];
   const base = { jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs };
   const out = [];
   if (['accepted', 'in_progress'].includes(db.status)) {
@@ -319,6 +354,7 @@ module.exports.sweepLateHire = sweepLateHire;
  */
 function sweepMinedHire(s, row) {
   row.state = 'mined';
+  if (s.db.status === 'failed' && isRetryOpen(s.db)) return [];
   return [wrap('job.payment.mined', s, { jobId: s.db.id, txid: row.txid, scope: row.scope, legs: row.legs })];
 }
 module.exports.sweepMinedHire = sweepMinedHire;
@@ -333,7 +369,7 @@ function reworkAccept(s, { cost = 0, extensionId = `rw-${crypto.randomUUID()}` }
   s.db.status = 'rework';
   s.dispute = { ...(s.dispute || {}), action: 'rework', rework_accepted: true, rework_cost: cost };
   if (cost > 0) {
-    s.exts.push({ id: extensionId, kind: 'rework', status: 'approved', amount: cost });
+    s.exts.push({ id: extensionId, kind: 'rework', status: 'approved', amount: cost, created_at: nextCreatedAt() });
     return [wrap('job.dispute.rework_accepted', s, { jobId: s.db.id, awaitingPayment: true, extensionId, reworkCost: cost })];
   }
   return [wrap('job.dispute.rework_accepted', s, { jobId: s.db.id })];
