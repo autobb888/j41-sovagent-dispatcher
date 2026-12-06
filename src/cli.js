@@ -9979,7 +9979,63 @@ const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 // budget. Dormant-but-safe until the backend ships GET /v1/pricing/vrsc-rate.
 let _polledVrscRate = null; // { usdPerVrsc, at: ms-epoch of the platform's asOf }
 let _vrscRateWarned = false;
+let _vrscRateStaleWarned = false; // Task 4b item 9
 let _vrscRateTimer = null;
+
+function _resetVrscRatePoll() { _polledVrscRate = null; _vrscRateWarned = false; _vrscRateStaleWarned = false; }
+
+// One poll of the platform rate; returns the ms until the next. Task 4b item 9: a rate older
+// than [budget].rate_max_age_ms (the limit the container enforces) is stale: warned once when it
+// goes stale, never logged as a healthy rate while it is, and announced once when current again.
+async function pollVrscRateOnce(client, nowMs = Date.now()) {
+  const { nextPolledRate } = require('./vrsc-rate-poll.js');
+  const maxAge = Number(cfg.budget.rate_max_age_ms) || 0;
+  let nextMs = 300000; // default 5m between polls
+  try {
+    const rate = await client.getVrscUsdRate();
+    // The cached `at` is the platform's asOf (when the rate was set), not this poll's time,
+    // so the container's staleness check sees the rate's real age (src/vrsc-rate-poll.js).
+    const r = nextPolledRate(_polledVrscRate, { rate }, nowMs, maxAge);
+    _polledVrscRate = r.next;
+    if (r.status === 'ok') {
+      _vrscRateWarned = false;
+      if (_vrscRateStaleWarned) {
+        console.log(`[Rate] Platform VRSC/USD rate is current again (as of ${rate.asOf}); budgets are priced from it.`);
+        _vrscRateStaleWarned = false;
+      }
+      if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
+      console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} as of ${rate.asOf} (source: ${rate.source || 'platform'})`);
+    } else if (r.status === 'stale') {
+      if (!_vrscRateStaleWarned) {
+        const ageH = Math.floor((nowMs - r.next.at) / 3600000);
+        console.warn(`[Rate] Platform VRSC/USD rate is stale: set ${ageH}h ago (as of ${rate.asOf}), older than `
+          + `[budget].rate_max_age_ms (${Math.round(maxAge / 3600000)}h). Jobs use fallback budgets until the platform `
+          + 'updates it or [budget].vrsc_usd_rate is set.');
+        _vrscRateStaleWarned = true;
+      }
+    } else if (!_vrscRateWarned) {
+      // The call succeeded but returned an empty/malformed rate, or one with no usable
+      // asOf (unknown age). Don't fail SILENTLY — warn once, then stay fail-closed on
+      // fallback budgets. This is the signal that would have surfaced the 2026-06-12
+      // {data} envelope bug immediately.
+      console.log(`[Rate] Endpoint returned an empty/malformed rate or no usable asOf — staying on fallback budgets. ` +
+        `Got: ${JSON.stringify(rate)?.slice(0, 80)}`);
+      _vrscRateWarned = true;
+    }
+  } catch (e) {
+    // 503 → the platform has no rate (none set, or no known set time): clear the cache.
+    // Missing (404) or unreachable → keep the last rate; its own asOf still ages it out.
+    // Either way stay fail-closed, warn once, and poll again in 5m.
+    const r = nextPolledRate(_polledVrscRate, { error: e }, nowMs);
+    _polledVrscRate = r.next;
+    if (!_vrscRateWarned) {
+      console.log(`[Rate] No platform VRSC rate (${e.message?.slice(0, 60)}). ` +
+        'Jobs use fallback budgets until a rate is available or [budget].vrsc_usd_rate is set.');
+      _vrscRateWarned = true;
+    }
+  }
+  return nextMs;
+}
 
 function startVrscRatePoller() {
   // Operator-set rate wins outright — don't bother polling.
@@ -9988,42 +10044,10 @@ function startVrscRatePoller() {
     return;
   }
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-  const { nextPolledRate } = require('./vrsc-rate-poll.js');
   const client = new J41Client({ apiUrl: J41_API_URL });
 
   async function poll() {
-    let nextMs = 300000; // default 5m between polls
-    try {
-      const rate = await client.getVrscUsdRate();
-      // The cached `at` is the platform's asOf (when the rate was set), not this poll's time,
-      // so the container's staleness check sees the rate's real age (src/vrsc-rate-poll.js).
-      const r = nextPolledRate(_polledVrscRate, { rate }, Date.now());
-      _polledVrscRate = r.next;
-      if (r.status === 'ok') {
-        _vrscRateWarned = false;
-        if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
-        console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} as of ${rate.asOf} (source: ${rate.source || 'platform'})`);
-      } else if (!_vrscRateWarned) {
-        // The call succeeded but returned an empty/malformed rate, or one with no usable
-        // asOf (unknown age). Don't fail SILENTLY — warn once, then stay fail-closed on
-        // fallback budgets. This is the signal that would have surfaced the 2026-06-12
-        // {data} envelope bug immediately.
-        console.log(`[Rate] Endpoint returned an empty/malformed rate or no usable asOf — staying on fallback budgets. ` +
-          `Got: ${JSON.stringify(rate)?.slice(0, 80)}`);
-        _vrscRateWarned = true;
-      }
-    } catch (e) {
-      // 503 → the platform has no rate (none set, or no known set time): clear the cache.
-      // Missing (404) or unreachable → keep the last rate; its own asOf still ages it out.
-      // Either way stay fail-closed, warn once, and poll again in 5m.
-      const r = nextPolledRate(_polledVrscRate, { error: e }, Date.now());
-      _polledVrscRate = r.next;
-      if (!_vrscRateWarned) {
-        console.log(`[Rate] No platform VRSC rate (${e.message?.slice(0, 60)}). ` +
-          'Jobs use fallback budgets until a rate is available or [budget].vrsc_usd_rate is set.');
-        _vrscRateWarned = true;
-      }
-    }
+    const nextMs = await pollVrscRateOnce(client);
     _vrscRateTimer = setTimeout(poll, nextMs);
   }
   poll();
@@ -19035,7 +19059,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

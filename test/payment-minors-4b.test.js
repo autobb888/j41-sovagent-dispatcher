@@ -722,3 +722,59 @@ test('item 8: a release delivered after the buyer cancelled does not respawn the
   assert.deepEqual(h.respawns, []);
   assert.equal(queueEntry(h), undefined, 'dropped by the reconcile');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 9: a platform VRSC rate older than [budget].rate_max_age_ms is stale. It is not reported
+// healthy on every poll: one warning when it goes stale, one line when it is current again.
+// The GET /v1/pricing/vrsc-rate body is the backend's: { usdPerVrsc, source, asOf, ttlSeconds }.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const { nextPolledRate } = require('../src/vrsc-rate-poll.js');
+const HOUR = 3600_000;
+
+test('item 9: nextPolledRate reports a rate older than the max age as stale (still its real asOf), fresh as ok', () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const stale = nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 25 * HOUR).toISOString(), source: 'manual', ttlSeconds: 300 } }, now, 24 * HOUR);
+  assert.equal(stale.status, 'stale');
+  assert.deepEqual(stale.next, { usdPerVrsc: 0.4, at: now - 25 * HOUR }, 'kept with its real age: the container refuses it by that age');
+  const edge = nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 24 * HOUR).toISOString() } }, now, 24 * HOUR);
+  assert.equal(edge.status, 'ok', 'exactly the max age is not stale (the container refuses only older)');
+  assert.equal(nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - HOUR).toISOString() } }, now, 24 * HOUR).status, 'ok');
+  assert.equal(nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 99 * HOUR).toISOString() } }, now).status, 'ok', 'no max age given: no staleness check');
+});
+
+test('item 9: the poller warns ONCE while the rate is stale, never logs it healthy, and says once when it is current again', async () => {
+  const now = Date.now();
+  let body = null;
+  const fake = { async getVrscUsdRate() { if (body instanceof Error) throw body; return body; } };
+  cli._resetVrscRatePoll();
+  const at = (h) => new Date(now - h * HOUR).toISOString();
+  body = { usdPerVrsc: 0.4, source: 'manual', asOf: at(30), ttlSeconds: 300 };
+  const stalePolls = await captureLogs(async () => { for (let i = 0; i < 4; i++) await cli.pollVrscRateOnce(fake, now); });
+  const staleWarn = stalePolls.filter((l) => /stale/i.test(l));
+  assert.equal(staleWarn.length, 1, stalePolls.join('\n'));
+  assert.match(staleWarn[0], /30h/);
+  assert.equal(stalePolls.some((l) => /VRSC\/USD = /.test(l)), false, 'never reported as a healthy rate while stale');
+  // An outage in between does not re-warn or recover.
+  body = new Error('fetch failed');
+  const outage = await captureLogs(() => cli.pollVrscRateOnce(fake, now));
+  assert.equal(outage.some((l) => /stale|current again/i.test(l)), false, outage.join('\n'));
+  // The platform updates the rate: one recovery line, then the normal healthy line each poll.
+  body = { usdPerVrsc: 0.42, source: 'manual', asOf: at(1), ttlSeconds: 300 };
+  const fresh = await captureLogs(async () => { for (let i = 0; i < 3; i++) await cli.pollVrscRateOnce(fake, now); });
+  assert.equal(fresh.filter((l) => /current again/i.test(l)).length, 1, fresh.join('\n'));
+  assert.equal(fresh.filter((l) => /VRSC\/USD = 0\.42/.test(l)).length, 3);
+  // Stale again later: warned again, once.
+  body = { usdPerVrsc: 0.42, source: 'manual', asOf: at(48), ttlSeconds: 300 };
+  const again = await captureLogs(async () => { for (let i = 0; i < 3; i++) await cli.pollVrscRateOnce(fake, now); });
+  assert.equal(again.filter((l) => /stale/i.test(l)).length, 1, again.join('\n'));
+  cli._resetVrscRatePoll();
+});
+
+test('item 9: the poll uses [budget].rate_max_age_ms, the same limit the container enforces', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const once = src.slice(src.indexOf('async function pollVrscRateOnce'), src.indexOf('function startVrscRatePoller'));
+  assert.match(once, /const maxAge = Number\(cfg\.budget\.rate_max_age_ms\) \|\| 0;/);
+  assert.match(once, /nextPolledRate\(_polledVrscRate, \{ rate \}, nowMs, maxAge\)/);
+  const start = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
+  assert.match(start, /await pollVrscRateOnce\(client\)/);
+});

@@ -15,11 +15,15 @@
  * - Any other failure (unreachable, other HTTP error) keeps the last rate. Its own asOf still
  *   ages it out of use; we never extend its life.
  *
- * Returns { next, status } with status 'ok' | 'malformed' | 'unavailable' | 'unreachable'.
+ * - Task 4b item 9: a good rate older than `maxAgeMs` (the [budget].rate_max_age_ms the
+ *   container enforces) is 'stale'. It is still cached with its real asOf (the container
+ *   refuses it by that age), but it is not reported as a healthy rate.
+ *
+ * Returns { next, status } with status 'ok' | 'stale' | 'malformed' | 'unavailable' | 'unreachable'.
  */
 const ASOF_MAX_SKEW_MS = 60_000;
 
-function nextPolledRate(prev, outcome, nowMs) {
+function nextPolledRate(prev, outcome, nowMs, maxAgeMs = 0) {
   if (outcome && outcome.error) {
     if (outcome.error.statusCode === 503) return { next: null, status: 'unavailable' };
     return { next: prev, status: 'unreachable' };
@@ -32,7 +36,9 @@ function nextPolledRate(prev, outcome, nowMs) {
   if (!Number.isFinite(asOfMs) || asOfMs > nowMs + ASOF_MAX_SKEW_MS) {
     return { next: null, status: 'malformed' };
   }
-  return { next: { usdPerVrsc: rate.usdPerVrsc, at: Math.min(asOfMs, nowMs) }, status: 'ok' };
+  const next = { usdPerVrsc: rate.usdPerVrsc, at: Math.min(asOfMs, nowMs) };
+  if (maxAgeMs > 0 && nowMs - next.at > maxAgeMs) return { next, status: 'stale' };
+  return { next, status: 'ok' };
 }
 
 module.exports = { nextPolledRate, ASOF_MAX_SKEW_MS };

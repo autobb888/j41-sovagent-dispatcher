@@ -68,8 +68,10 @@ test('wired to the container check: a rate set more than 24h ago prices nothing'
 
 test('cli.js polls through nextPolledRate and stamps the container from its result', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/cli.js'), 'utf8');
-  const poller = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
-  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ rate \}, Date\.now\(\)\)/);
-  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ error: e \}, Date\.now\(\)\)/);
+  // Task 4b item 9: one poll lives in pollVrscRateOnce (nowMs = Date.now() unless a test passes one).
+  const poller = src.slice(src.indexOf('async function pollVrscRateOnce'), src.indexOf('function stopVrscRatePoller'));
+  assert.match(poller, /async function pollVrscRateOnce\(client, nowMs = Date\.now\(\)\)/);
+  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ rate \}, nowMs, maxAge\)/);
+  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ error: e \}, nowMs\)/);
   assert.doesNotMatch(poller, /at: Date\.now\(\)/);
 });
