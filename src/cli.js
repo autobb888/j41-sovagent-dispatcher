@@ -16540,6 +16540,12 @@ async function startJob(state, job, agentInfo) {
     console.log(`⏳ Job ${job && job.id} — awaiting payment (refusing labour start)`);
     return;
   }
+  await spawnJobWorker(state, job, agentInfo);
+}
+
+// Follow-up 6: every labour worker spawn — startJob and the crash-retry respawns in the cleanup
+// loop — goes through here, so each new worker record gets its paidAtSpawn (M2).
+async function spawnJobWorker(state, job, agentInfo) {
   if (RUNTIME === 'docker') {
     await startJobContainer(state, job, agentInfo);
   } else {
@@ -16702,7 +16708,7 @@ async function _cleanupCompletedJobs(state) {
               continue;
             }
             await stopJobLocal(state, jobId, true);
-            await startJobLocal(state, job, agentInfo);
+            await spawnJobWorker(state, job, agentInfo);
             continue;
           }
           console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -16750,7 +16756,7 @@ async function _cleanupCompletedJobs(state) {
                 continue;
               }
               await stopJobContainer(state, jobId, true);
-              await startJobContainer(state, job, agentInfo);
+              await spawnJobWorker(state, job, agentInfo);
               continue;
             }
             console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -16825,7 +16831,7 @@ async function _cleanupCompletedJobs(state) {
             }
             if (job && !TERMINAL_STATUSES.includes(job.status)) {
               await stopJobContainer(state, jobId, true);
-              await startJobContainer(state, job, agentInfo);
+              await spawnJobWorker(state, job, agentInfo);
               continue;
             }
             // The re-fetch failed (network blip), so we cannot tell whether the job is

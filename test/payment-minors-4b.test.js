@@ -787,12 +787,25 @@ test('M2: end to end — an extension paid after the spawn, whose paid signal th
   assert.deepEqual(h.sent.filter((m) => m.type === 'budget_decreased'), [], 'never in its budget: nothing taken');
 });
 
-test('M2: wiring — a labour spawn records paidAtSpawn on the new worker record, after it is placed', () => {
+test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-retry respawns) goes through spawnJobWorker, which records paidAtSpawn after the worker is placed', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const start = src.indexOf('async function startJob(state, job, agentInfo) {');
-  const body = src.slice(start, src.indexOf('\n}\n', start));
-  assert.match(body, /await startJobLocal\(state, job, agentInfo\);\s*\}\s*await recordPaidAtSpawn\(state, job, agentInfo\);/);
-  const rec = src.slice(src.indexOf('async function recordPaidAtSpawn('), src.indexOf('\n}\n', src.indexOf('async function recordPaidAtSpawn(')));
+  const bodyOf = (sig) => {
+    const start = src.indexOf(sig);
+    assert.ok(start >= 0, `${sig} not found`);
+    return { start, end: src.indexOf('\n}\n', start), text: src.slice(start, src.indexOf('\n}\n', start)) };
+  };
+  const spawn = bodyOf('async function spawnJobWorker(state, job, agentInfo) {');
+  assert.match(spawn.text, /await startJobContainer\(state, job, agentInfo\);/);
+  assert.match(spawn.text, /await startJobLocal\(state, job, agentInfo\);/);
+  assert.match(spawn.text, /\}\s*await recordPaidAtSpawn\(state, job, agentInfo\);\s*$/, 'recorded after either runtime placed it');
+  // No other call site starts a labour worker directly.
+  const calls = [...src.matchAll(/(?<!function )\bstartJob(Container|Local)\(/g)].map((m) => m.index);
+  const outside = calls.filter((i) => i < spawn.start || i > spawn.end);
+  assert.deepEqual(outside.map((i) => src.slice(src.lastIndexOf('\n', i) + 1, src.indexOf('\n', i)).trim()), [], 'a spawn that skips spawnJobWorker');
+  // startJob and the three crash-retry respawns use it.
+  assert.match(bodyOf('async function startJob(state, job, agentInfo) {').text, /await spawnJobWorker\(state, job, agentInfo\);/);
+  assert.ok((src.match(/await spawnJobWorker\(state, job, agentInfo\);/g) || []).length >= 4, 'startJob + 3 crash retries');
+  const rec = bodyOf('async function recordPaidAtSpawn(').text;
   assert.match(rec, /const active = state\.active\.get\(job\.id\);/);
   assert.match(rec, /active\.job !== job/);
   assert.match(rec, /active\.paidAtSpawn = await paidExtensionsAtSpawn\(/);
