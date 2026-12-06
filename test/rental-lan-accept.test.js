@@ -120,11 +120,12 @@ test('job.completed / delivered gpu-rental does not sendToJobAgent', () => {
     CLI_SRC.indexOf("} else if (currentJob.status === 'disputed')"),
   );
   assert.match(pollCompleted, /kind === 'gpu-rental'/);
-  assert.match(pollCompleted, /credentials delivered; jail runs until expiresAt/);
+  // WS4 fix round 1: a completed rental is torn down now, not left running until expiresAt.
+  assert.match(pollCompleted, /stopRentalJob\(state, jobId\)/);
 
   const webhookCompleted = CLI_SRC.slice(CLI_SRC.indexOf("case 'job.completed':"), CLI_SRC.indexOf("case 'workspace.ready':"));
   assert.match(webhookCompleted, /kind === 'gpu-rental'/);
-  assert.match(webhookCompleted, /credentials delivered; jail runs until expiresAt/);
+  assert.match(webhookCompleted, /stopRentalJob\(state, jobId\)/);
 
   const webhookDelivered = CLI_SRC.slice(CLI_SRC.indexOf("case 'job.delivered':"), CLI_SRC.indexOf("case 'bounty.awarded':"));
   assert.match(webhookDelivered, /kind === 'gpu-rental'/);

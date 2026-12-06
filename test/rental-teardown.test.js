@@ -112,3 +112,21 @@ test('cleanup of a gpu-rental with an expired lease frees the slot', async () =>
   assert.equal(state.active.has('job-1'), false);
   assert.deepEqual(released, ['home:1']);
 });
+
+// WS4 fix round 1: an early complete ends access immediately (owner 12-05: no refund).
+test('handleWebhookEvent job.completed on a gpu-rental releases the box now', async () => {
+  const { state, released, stopped } = rentalState({ status: 'completed', expiresAt: Date.now() + 3 * 3600_000 });
+  await handleWebhookEvent(state, 'gpu-1', { event: 'job.completed', data: { jobId: 'job-1' } });
+  assert.deepEqual(released, ['home:1']);
+  assert.equal(stopped.length, 0);
+  assert.equal(state.active.has('job-1'), false);
+});
+
+test('the poll path tears a completed gpu-rental down too', () => {
+  const CLI = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const poll = CLI.slice(CLI.indexOf('async function pollForJobs'), CLI.indexOf('async function handleWebhookEvent'));
+  const completedBranch = poll.slice(poll.indexOf("if (currentJob.status === 'completed') {"), poll.indexOf("} else if (currentJob.status === 'disputed')"));
+  assert.match(completedBranch, /shouldTeardownRental\(/);
+  assert.match(completedBranch, /await stopRentalJob\(state, jobId\)/);
+  assert.doesNotMatch(completedBranch, /jail runs until expiresAt/);
+});

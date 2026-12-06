@@ -13209,9 +13209,13 @@ async function pollForJobs(state) {
       if (currentJob.status === lastStatus) continue; // Already sent this status
       if (currentJob.status === 'completed') {
         if (activeInfo.kind === 'gpu-rental') {
-          console.log('[Rental] credentials delivered; jail runs until expiresAt');
-          state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: activeInfo.expiresAt });
-          state._lastSentStatus.set(jobId, currentJob.status);
+          // WS4 fix round 1: the buyer completed (possibly early, owner 12-05: no refund).
+          // End access now instead of at the next cleanup pass.
+          if (shouldTeardownRental({ state, jobId, active: activeInfo, job: currentJob })) {
+            console.log(`[Rental] job ${jobId.substring(0, 8)} completed — releasing the box now`);
+            await stopRentalJob(state, jobId);
+            removeActiveJobFromAllowlist(jobId);
+          }
         } else if (sendToJobAgent(activeInfo, { type: 'job.completed', data: { jobId } })) {
           state.emitEvent?.('job.completed', { jobId, agentId: activeInfo.agentInfo?.id });
           state._lastSentStatus.set(jobId, currentJob.status);
@@ -13726,8 +13730,13 @@ async function handleWebhookEvent(state, agentId, payload) {
       console.log(`[Webhook] ✅ Job ${jobId?.substring(0, 8)} completed`);
       const completedJob = state.active.get(jobId);
       if (completedJob && completedJob.kind === 'gpu-rental') {
-        console.log('[Rental] credentials delivered; jail runs until expiresAt');
-        state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: completedJob.expiresAt });
+        // WS4 fix round 1: a completed rental (possibly ended early, no refund) loses access now,
+        // not at the next cleanup pass.
+        if (shouldTeardownRental({ state, jobId, active: completedJob, job: { status: 'completed' } })) {
+          console.log(`[Rental] job ${jobId?.substring(0, 8)} completed — releasing the box now`);
+          await stopRentalJob(state, jobId);
+          removeActiveJobFromAllowlist(jobId);
+        }
       } else if (completedJob) {
         sendToJobAgent(completedJob, { type: 'job.completed', data });
       } else {
