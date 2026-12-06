@@ -587,3 +587,138 @@ test('item 7: wiring — the worker routes both budget messages through budget-r
   const sig = src.split('async function handlePaymentSignal(')[1].split('\n}\n')[0];
   assert.match(sig, /reverseExtensionGrant\(state, jobId, data\.extensionId, \{ reversed: data\.reversed, grantedTokens: data\.grantedTokens \}\)/);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 8 (3.6): a hire hold is lifted only on a re-read job. job.resumed {reason PAYMENT_MINED}
+// re-reads first (a duplicate / late delivery after a re-hold must not lift), and an unreadable
+// job means no lift on either signal; the poll decides.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The body levelHoldPass emitted when it released an earlier hold (webhooks are at-least-once,
+// so it can arrive again, late): produced by the real emitter on the state as it was then.
+function earlierRelease(s, row) {
+  return wire.sweepRelease({ ...s, db: { ...s.db, status: 'paused', pause_reason: wire.PAYMENT_HOLD_REASON, paused_from_status: 'in_progress' } }, { ...row })[0];
+}
+const queueEntry = (h) => h.state.reactivationQueue.find((e) => e.job && e.job.id === h.jobId);
+
+test('item 8: a late duplicate job.resumed PAYMENT_MINED after a re-hold does not respawn a held labour job; the real release does', async () => {
+  const h = harness();
+  const labour = wire.hireRow(h.be, { legs: ['labour'] });
+  const fee = wire.hireRow(h.be, { txid: 'd'.repeat(64), legs: ['fee'] });
+  h.be.watch.push(labour, fee);
+  await deliverAll(h, wire.sweepLateHire(h.be, labour));
+  assert.equal(h.state.active.has(h.jobId), false, 'held: worker stopped');
+  assert.equal(queueEntry(h).paymentHold, true);
+  // labour mines, the hold is released (body R), then the fee leg goes late: held again.
+  wire.sweepMinedHire(h.be, labour);
+  const release = wire.sweepRelease(h.be, labour);
+  const rehold = wire.sweepLateHire(h.be, fee);
+  assert.equal(wire.formatJob(h.be).status, 'paused');
+  await deliverAll(h, rehold);
+  // R is delivered (late) now.
+  await deliverAll(h, release);
+  assert.deepEqual(h.respawns, [], 'not respawned: the job is held again');
+  assert.equal(queueEntry(h).readyToRespawn, false);
+  assert.equal(queueEntry(h).paymentHold, true);
+  // The fee mines and the backend releases: now it respawns.
+  const minedLines = await captureLogs(() => deliverAll(h, wire.sweepMinedHire(h.be, fee)));
+  assert.deepEqual(h.respawns, [], 'mined alone (job still reads held) does not lift');
+  assert.ok(minedLines.some((l) => /still reads held/.test(l) && /staying held/.test(l)), minedLines.join('\n'));
+  await deliverAll(h, wire.sweepRelease(h.be, fee));
+  assert.deepEqual(h.respawns, [h.jobId]);
+});
+
+test('item 8: job.resumed PAYMENT_MINED with the job unreadable does not lift a labour hold; the next readable poll does', async () => {
+  const h = harness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepLateHire(h.be, row));
+  wire.sweepMinedHire(h.be, row);
+  const release = wire.sweepRelease(h.be, row);
+  h.fail = true;
+  const lines = await captureLogs(() => deliverAll(h, release));
+  assert.deepEqual(h.respawns, []);
+  assert.equal(queueEntry(h).paymentHold, true);
+  assert.ok(lines.some((l) => /unreadable/.test(l) && /next poll/.test(l)), lines.join('\n'));
+  h.fail = false;
+  await pollForJobs(h.state);
+  assert.deepEqual(h.respawns, [h.jobId], 'the held-queue reconcile resumes it');
+});
+
+test('item 8: job.payment.mined with the job unreadable does not lift a held rental; the next readable signal / poll does', async () => {
+  for (const via of ['signal', 'poll']) {
+    const h = harness({ kind: 'gpu-rental' });
+    h.be.db.status = 'delivered';
+    const row = wire.hireRow(h.be);
+    h.be.watch.push(row);
+    await deliverAll(h, wire.sweepLateHire(h.be, row));
+    assert.deepEqual(holdOf(h), { kind: 'hire', ext: null }, 'the dispatcher holds a delivered rental');
+    const mined = wire.sweepMinedHire(h.be, row);
+    h.fail = true;
+    await deliverAll(h, mined);
+    assert.deepEqual(holdOf(h), { kind: 'hire', ext: null }, `${via}: not lifted on an unreadable job`);
+    assert.deepEqual(h.access, [['suspend', h.lease.id]]);
+    h.fail = false;
+    if (via === 'signal') await deliverAll(h, mined);
+    else await pollForJobs(h.state);
+    assert.equal(holdOf(h), null, `${via}: lifted on the readable job`);
+    assert.deepEqual(h.access, [['suspend', h.lease.id], ['restore', h.lease.id]]);
+  }
+});
+
+test('item 8: a duplicate job.resumed PAYMENT_MINED does not lift a delivered rental held for a late hire leg', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  const labour = wire.hireRow(h.be, { legs: ['labour'] });
+  const fee = wire.hireRow(h.be, { txid: 'd'.repeat(64), legs: ['fee'] });
+  h.be.watch.push(labour, fee);
+  // in_progress: the backend holds (paused) and releases it once the labour leg mines.
+  await deliverAll(h, wire.sweepLateHire(h.be, labour));
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+  wire.sweepMinedHire(h.be, labour);
+  const release = wire.sweepRelease(h.be, labour);
+  await deliverAll(h, release);
+  assert.equal(holdOf(h), null, 'the real release lifts it');
+  // Delivered; then the fee leg reads late: the dispatcher holds the delivered rental itself.
+  h.be.db.status = 'delivered';
+  await deliverAll(h, wire.sweepLateHire(h.be, fee));
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+  // The release body is delivered again (at-least-once).
+  await deliverAll(h, release);
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null }, 'still held: the fee leg is late');
+  assert.deepEqual(h.access.filter((a) => a[0] === 'restore').length, 1);
+});
+
+test('item 8: job.resumed PAYMENT_MINED on a held rental in rework goes through settleRentalHold: a late rework leg takes the hold over', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  const hire = wire.hireRow(h.be);
+  h.be.watch.push(hire);
+  h.be.db.status = 'disputed';
+  // The hire leg reads late on a disputed rental: held for the hire.
+  await deliverAll(h, wire.sweepLateHire(h.be, hire));
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+  // The seller offers a rework; the buyer accepts; its invoice leg is late. The hire then mines.
+  h.be.db.status = 'rework';
+  h.be.dispute = { action: 'rework', rework_accepted: true, rework_cost: 2 };
+  h.be.exts.push({ id: 'rw-8', kind: 'rework', status: 'approved', amount: 2, agent_txid: 'e'.repeat(64), fee_txid: 'e'.repeat(64) });
+  h.be.watch.push({ txid: 'e'.repeat(64), scope: 'ext:rw-8', legs: ['labour', 'fee'], state: 'late', first_seen_height: 995 });
+  wire.sweepMinedHire(h.be, hire);
+  assert.equal(wire.formatJob(h.be).reworkInvoice.paymentLate, true);
+  await deliver(h, earlierRelease(h.be, hire));
+  assert.deepEqual(holdOf(h), { kind: 'rework', ext: 'rw-8' }, 'relabelled, not lifted');
+  assert.equal(h.access.filter((a) => a[0] === 'restore').length, 0);
+});
+
+test('item 8: a release delivered after the buyer cancelled does not respawn the labour job; the held-queue reconcile drops it', async () => {
+  const h = harness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepLateHire(h.be, row));
+  wire.sweepMinedHire(h.be, row);
+  const release = wire.sweepRelease(h.be, row);
+  h.be.db.status = 'cancelled';
+  const lines = await captureLogs(() => deliverAll(h, release));
+  assert.deepEqual(h.respawns, []);
+  assert.ok(lines.some((l) => /job is cancelled/.test(l) && /reconcile decides/.test(l)), lines.join('\n'));
+  await pollForJobs(h.state);
+  assert.deepEqual(h.respawns, []);
+  assert.equal(queueEntry(h), undefined, 'dropped by the reconcile');
+});

@@ -10471,6 +10471,46 @@ async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
   return false;
 }
 
+// Task 4b item 8: the one rule for lifting a hire payment hold, on the job as the backend
+// shows it NOW. Used by job.payment.mined, job.resumed {reason PAYMENT_MINED} and the poll.
+// - unreadable: no lift (a duplicate or late signal must not lift a hold that came back; the
+//   poll / held-queue reconcile decides on the next readable read);
+// - still a hold (another leg unpaid, or the job was held again since): stays held;
+// - a held rental: lifts when the hire is settled and the job is live or delivered (unpaused),
+//   otherwise settleRentalHold decides on why it is held (disputed / rework);
+// - a held labour job (in the reactivation queue): respawns only on a live job; anything else
+//   is left to the held-queue reconcile.
+async function liftPaymentHoldOnJob(state, jobId, job, signal) {
+  const id8 = jobId.substring(0, 8);
+  if (!job) {
+    console.warn(`[Payment] Job ${id8} ${signal}, job unreadable — not lifting the hold; deciding on the next poll`);
+    return false;
+  }
+  const active = state.active.get(jobId);
+  const cls = paySig.classifyJobPayment(job, { kind: active?.kind });
+  if (cls === 'hold') {
+    console.log(`[Payment] Job ${id8} ${signal}, but the job still reads held (another payment unpaid) — staying held`);
+    return false;
+  }
+  if (active && active.kind === 'gpu-rental') {
+    if (!active.paymentHoldAt) return false;
+    if (!paySig.watchUnpaid(job) && (cls === 'live' || (job.status === 'delivered' && job.pauseReason == null))) {
+      return resumeJobFromPaymentHold(state, jobId);
+    }
+    // Fix round 2 (#3) / round 3 (#2) / round 4 (#1b): a rental held on a 'disputed' / 'rework'
+    // job. Decided by WHY it is held: a hire hold lifts only once the hire is settled (paid or
+    // free, and not late / missing / dead); a rework hold also needs the rework paid or cancelled.
+    return settleRentalHold(state, jobId, job);
+  }
+  if (cls !== 'live') {
+    if ((state.reactivationQueue || []).some((e) => e && e.job && e.job.id === jobId)) {
+      console.log(`[Payment] Job ${id8} ${signal}, job is ${job.status} — not respawning; the held-queue reconcile decides`);
+    }
+    return false;
+  }
+  return resumeJobFromPaymentHold(state, jobId);
+}
+
 // WS5 fix round 4 (#1b): the one place a held rental on a 'disputed' / 'rework' job is lifted.
 // Decided on the re-read job and on WHY it is held (rentalHoldDecision): every lift needs the
 // hire settled; a rework hold also needs its rework reason gone. When one reason ends and the
@@ -10689,20 +10729,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
       console.log(`[Payment] Job ${jobId.substring(0, 8)} reactivation payment mined, job not live (${cls === null ? 'unreadable' : job?.status}) — not resuming`);
       return;
     }
-    // Final review I3/I1: one leg mining does not lift the hold while another is still unpaid.
-    // An unreadable job resumes as before (the poll re-holds if the backend still says hold).
-    if (cls === 'hold') {
-      console.log(`[Payment] Job ${jobId.substring(0, 8)} one payment mined, another still unpaid — staying held`);
-      return;
-    }
-    // Fix round 4 (#1b): on a disputed / rework rental the lift is decided by why it is held
-    // (a hire leg mining does not lift a rework hold); a rework hold with the job unreadable
-    // waits for the poll.
-    if (active && active.kind === 'gpu-rental') {
-      if (job && ['disputed', 'rework'].includes(job.status)) { await settleRentalHold(state, jobId, job); return; }
-      if (!job && rentalPaymentHold(state, jobId)?.kind === 'rework') return;
-    }
-    await resumeJobFromPaymentHold(state, jobId);
+    await liftPaymentHoldOnJob(state, jobId, job, 'payment mined');
     return;
   }
   if (event === 'job.payment.late') {
@@ -13472,15 +13499,12 @@ async function pollForJobs(state) {
         if (!(activeInfo.kind === 'gpu-rental' && ['disputed', 'rework'].includes(currentJob.status))) continue;
       }
       if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
-      // Final review I1: never lift while the hire payment is still late or missing.
-      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && !paySig.watchUnpaid(currentJob)
-          && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null))) {
-        await resumeJobFromPaymentHold(state, jobId);
+      // Final review I1: never lift while the hire payment is still late or missing. Task 4b
+      // item 8: the same rule as the mined / PAYMENT_MINED signals (liftPaymentHoldOnJob).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && payClass !== 'hold') {
+        await liftPaymentHoldOnJob(state, jobId, currentJob, 'poll');
       } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) {
-        // Fix round 2 (#3) / round 3 (#2) / round 4 (#1b): the safety net for a rental held on a
-        // 'disputed' / 'rework' job. Decided by WHY it is held: a hire hold lifts only once the
-        // hire is settled (paid or free, and not late / missing / dead); a rework hold also
-        // needs the rework paid or cancelled.
+        // Fix round 4 (#1c): held and still a hold on 'disputed' / 'rework': relabel by why.
         await settleRentalHold(state, jobId, currentJob);
       }
       // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
@@ -14148,10 +14172,16 @@ async function handleWebhookEvent(state, agentId, payload) {
       // Final review I3: the backend releases a payment hold level-triggered (after the last
       // leg mines) with job.resumed reason PAYMENT_MINED. Lift it the same way as mined.
       if (data?.reason === 'PAYMENT_MINED' && jobId) {
-        // Fix round 4 (#1b): this is the HIRE payment mining; it does not lift a rental held
-        // for its rework payment (the poll decides that on the job).
-        if (rentalPaymentHold(state, jobId)?.kind === 'rework') break;
-        await resumeJobFromPaymentHold(state, jobId);
+        // Task 4b item 8: lifted only on a re-read job. Webhooks are at-least-once and retried
+        // out of order: this release can arrive after the job was held again (another leg went
+        // late), or for a rental the dispatcher holds itself. A rental's lift goes through
+        // settleRentalHold when it is disputed / rework (a hire leg mining does not lift a rework
+        // hold). An unreadable job is not lifted; the poll decides.
+        let resumedJob = null;
+        try { resumedJob = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch (e) {
+          console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message})`);
+        }
+        await liftPaymentHoldOnJob(state, jobId, resumedJob, 'PAYMENT_MINED release');
         break;
       }
       if (rq.markReady(state.reactivationQueue, jobId)) {

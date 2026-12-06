@@ -311,3 +311,14 @@ function sweepLateHire(s, row, next = 'late') {
   return out;
 }
 module.exports.sweepLateHire = sweepLateHire;
+
+/**
+ * The sweep, a hire / react row mining after it was late (payment-watch-sweep.ts cls 'lift'):
+ * job.payment.mined `{...base}` only. The hold itself is released by levelHoldPass (sweepRelease)
+ * once no hire/react row of the job is unpaid, so at this signal the job may still read held.
+ */
+function sweepMinedHire(s, row) {
+  row.state = 'mined';
+  return [wrap('job.payment.mined', s, { jobId: s.db.id, txid: row.txid, scope: row.scope, legs: row.legs })];
+}
+module.exports.sweepMinedHire = sweepMinedHire;
