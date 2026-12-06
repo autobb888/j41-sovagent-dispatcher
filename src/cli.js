@@ -144,7 +144,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, adoptLiveRentals } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, adoptLiveRentals } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -13732,8 +13732,25 @@ async function handleWebhookEvent(state, agentId, payload) {
       if (completedJob && completedJob.kind === 'gpu-rental') {
         // WS4 fix round 1: a completed rental (possibly ended early, no refund) loses access now,
         // not at the next cleanup pass.
-        if (shouldTeardownRental({ state, jobId, active: completedJob, job: { status: 'completed' } })) {
-          console.log(`[Rental] job ${jobId?.substring(0, 8)} completed — releasing the box now`);
+        // Fix round 2: same ownership bind as job.cancelled — a captured secret for another
+        // agent must not yank this agent's rental.
+        const ownsCompleted = completedJob.agentInfo?.id === agentInfo.id || completedJob.agentId === agentInfo.id;
+        if (!ownsCompleted) {
+          console.error(`[Webhook] ${agentInfo.id} sent job.completed for ${jobId.substring(0, 8)} not owned by this agent — refusing`);
+          return;
+        }
+        // Never trust the webhook's word for the status: re-fetch from J41 and tear down only
+        // on a real terminal status (YANK_RENTAL_STATUSES). A failed
+        // fetch tears nothing down; the cleanup pass retries.
+        let realJob = null;
+        try {
+          const sess = await getAgentSession(state, completedJob.agentInfo);
+          realJob = await sess.client.getJob(jobId);
+        } catch (e) {
+          console.warn(`[Rental] job.completed re-fetch failed for ${jobId.substring(0, 8)}: ${e && e.message} — leaving it to cleanup`);
+        }
+        if (realJob && YANK_RENTAL_STATUSES.includes(realJob.status)) {
+          console.log(`[Rental] job ${jobId.substring(0, 8)} ${realJob.status} — releasing the box now`);
           await stopRentalJob(state, jobId);
           removeActiveJobFromAllowlist(jobId);
         }

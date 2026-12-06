@@ -114,12 +114,36 @@ test('cleanup of a gpu-rental with an expired lease frees the slot', async () =>
 });
 
 // WS4 fix round 1: an early complete ends access immediately (owner 12-05: no refund).
-test('handleWebhookEvent job.completed on a gpu-rental releases the box now', async () => {
+test('handleWebhookEvent job.completed: owned + re-fetched completed → releases the box now', async () => {
   const { state, released, stopped } = rentalState({ status: 'completed', expiresAt: Date.now() + 3 * 3600_000 });
   await handleWebhookEvent(state, 'gpu-1', { event: 'job.completed', data: { jobId: 'job-1' } });
   assert.deepEqual(released, ['home:1']);
   assert.equal(stopped.length, 0);
   assert.equal(state.active.has('job-1'), false);
+});
+
+// Fix round 2: ownership bind + re-fetch.
+test('job.completed from a foreign agent → no teardown', async () => {
+  const { state, released } = rentalState({ status: 'completed', expiresAt: Date.now() + 3 * 3600_000 });
+  state.agents.push({ id: 'gpu-2', identity: 'gpu-2@', address: 'Rgpu2' });
+  await handleWebhookEvent(state, 'gpu-2', { event: 'job.completed', data: { jobId: 'job-1' } });
+  assert.deepEqual(released, []);
+  assert.equal(state.active.has('job-1'), true);
+});
+
+test('job.completed but J41 says delivered → no teardown', async () => {
+  const { state, released } = rentalState({ status: 'delivered', expiresAt: Date.now() + 3 * 3600_000 });
+  await handleWebhookEvent(state, 'gpu-1', { event: 'job.completed', data: { jobId: 'job-1' } });
+  assert.deepEqual(released, []);
+  assert.equal(state.active.has('job-1'), true);
+});
+
+test('job.completed with a failed re-fetch → no teardown', async () => {
+  const { state, released } = rentalState({ status: 'completed', expiresAt: Date.now() + 3 * 3600_000 });
+  state._testAgentSession.client.getJob = async () => { throw new Error('J41 down'); };
+  await handleWebhookEvent(state, 'gpu-1', { event: 'job.completed', data: { jobId: 'job-1' } });
+  assert.deepEqual(released, []);
+  assert.equal(state.active.has('job-1'), true);
 });
 
 test('the poll path tears a completed gpu-rental down too', () => {
