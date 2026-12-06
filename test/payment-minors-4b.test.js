@@ -482,3 +482,108 @@ test('item 4: after a restart a live, unheld rental gets its credentials re-gran
   const lines2 = await captureLogs(() => restart(e));
   assert.ok(lines2.some((l) => /NOT re-granted/.test(l) && l.includes(e.jobId)), lines2.join('\n'));
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 7 (3.6 roadmap): a reversed extension's tokens come back from the live budget, also when
+// they were granted at approval or the dispatcher lost its record; never below what is spent.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const { extensionReverseGrant } = require('../src/extension-grant.js');
+const { Executor } = require('../src/executors/base');
+
+test('item 7: approval-time grants (free extension) are reversible like paid ones', () => {
+  const job = {};
+  assert.equal(extensionGrantOnApproval(job, { extensionId: 'free-1', amount: 0 }, 300), 300);
+  assert.equal(extensionReverseGrant(job, { extensionId: 'free-1', reversed: true, grantedTokens: 300 }), 300);
+  assert.equal(extensionReverseGrant(job, { extensionId: 'free-1', reversed: true, grantedTokens: 300 }), 0, 'once');
+  // A paid grant, as before.
+  extensionGrantOnApproval(job, { extensionId: 'p-1', amount: 1 }, 400);
+  assert.equal(extensionGrantOnPaid(job, { extensionId: 'p-1' }), 400);
+  assert.equal(extensionReverseGrant(job, { extensionId: 'p-1', reversed: true, grantedTokens: 400 }), 400);
+});
+
+test('item 7: with no record of the extension on this worker (restart / respawn after it was paid), the platform grantedTokens is what is taken back — once', () => {
+  const job = {};
+  assert.equal(extensionReverseGrant(job, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 700);
+  assert.equal(extensionReverseGrant(job, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 0, 'a duplicate delivery takes nothing more');
+  // ...and a re-paid (reapplied) extension gives them back.
+  assert.equal(extensionGrantOnPaid(job, { extensionId: 'x-1' }), 700);
+  // Not reversed (a late leg of an unpaid extension), or no count: nothing.
+  assert.equal(extensionReverseGrant({}, { extensionId: 'x-2', reversed: false, grantedTokens: 700 }), 0);
+  assert.equal(extensionReverseGrant({}, { extensionId: 'x-3', reversed: true, grantedTokens: null }), 0);
+  assert.equal(extensionReverseGrant({}, { extensionId: 'x-4' }), 0, 'the poll (no reversed / grantedTokens) never guesses');
+  // Known to this worker but never granted to it: nothing to take back.
+  const held = {};
+  extensionGrantOnApproval(held, { extensionId: 'h-1', amount: 1 }, 500); // held, paid signal lost
+  assert.equal(extensionReverseGrant(held, { extensionId: 'h-1', reversed: true, grantedTokens: 500 }), 0);
+  const paidNothingHeld = {};
+  assert.equal(extensionGrantOnPaid(paidNothingHeld, { extensionId: 'n-1' }), 0); // approval reached another record
+  assert.equal(extensionReverseGrant(paidNothingHeld, { extensionId: 'n-1', reversed: true, grantedTokens: 500 }), 0);
+});
+
+test('item 7: the worker takes the tokens back but never below what it has spent; at the floor it reports it, and a re-pay gives back only what was taken', () => {
+  const { applyBudgetDecrease, applyBudgetIncrease } = require('../src/budget-reversal.js');
+  const usage = (n) => ({ prompt_tokens: n, completion_tokens: 0, total_tokens: n });
+  // Room to take it all back.
+  const a = new Executor();
+  a.setBudget(1000, 80, null);
+  a.increaseBudget(500);
+  a._trackUsage(usage(900));
+  const shortA = new Map();
+  const ra = applyBudgetDecrease(a, shortA, { tokens: 500, extensionId: 'e1' });
+  assert.deepEqual([ra.removed, ra.shortfall, a._budgetTokens], [500, 0, 1000]);
+  assert.equal(a.isBudgetExhausted(), false);
+  // At the floor: 1200 spent of 1500; only 300 can come back.
+  const b = new Executor();
+  b.setBudget(1000, 80, null);
+  b.increaseBudget(500);
+  b._trackUsage(usage(1200));
+  const shortB = new Map();
+  const rb = applyBudgetDecrease(b, shortB, { tokens: 500, extensionId: 'e2' });
+  assert.deepEqual([rb.removed, rb.shortfall, b._budgetTokens], [300, 200, 1200]);
+  assert.equal(b.isBudgetExhausted(), true, 'at its limit: it delivers the work done so far');
+  assert.ok(b.budgetExhaustedSince(), 'the exhaustion clock starts');
+  assert.match(rb.line, /took back 300 of 500 tokens/);
+  assert.match(rb.line, /200 were already used/);
+  // The extension is re-paid: only the 300 taken back return (the buyer paid 1500 in all and used 1200).
+  const inc = applyBudgetIncrease(b, shortB, { additionalTokens: 500, extensionId: 'e2' });
+  assert.equal(inc.added, 300);
+  assert.equal(b._budgetTokens, 1500);
+  assert.equal(shortB.has('e2'), false);
+  // Usage already past the budget: a reversal never RAISES the budget.
+  const c = new Executor();
+  c.setBudget(1000, 80, null);
+  c._trackUsage(usage(1100));
+  const rc = applyBudgetDecrease(c, new Map(), { tokens: 500, extensionId: 'e3' });
+  assert.deepEqual([rc.removed, rc.shortfall, c._budgetTokens], [0, 500, 1000]);
+  // An unrelated budget_increased is untouched.
+  const d = new Executor();
+  d.setBudget(1000, 80, null);
+  assert.equal(applyBudgetIncrease(d, new Map([['other', 50]]), { additionalTokens: 400 }).added, 400);
+  assert.equal(d._budgetTokens, 1400);
+});
+
+test('item 7: end to end — an expired extension on a respawned worker (no record) takes the platform grantedTokens back, once per reversal', async () => {
+  const h = harness();
+  h.be.exts.push({ id: 'ext-x7', kind: 'extension', status: 'paid', amount: 1, estimated_tokens: 700, granted_tokens: null, agent_txid: '7'.repeat(64), fee_txid: '7'.repeat(64) });
+  const row = { txid: '7'.repeat(64), scope: 'ext:ext-x7', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  h.be.watch.push(row);
+  const bodies = wire.sweepDeadExt(h.be, row, 'expired');
+  await deliverAll(h, bodies);
+  await deliverAll(h, bodies); // webhooks are at-least-once
+  const dec = h.sent.filter((m) => m.type === 'budget_decreased');
+  assert.deepEqual(dec, [{ type: 'budget_decreased', data: { tokens: 700, extensionId: 'ext-x7' } }]);
+});
+
+test('item 7: wiring — the worker routes both budget messages through budget-reversal; every re-grant names its extension', () => {
+  const agent = fs.readFileSync(path.join(__dirname, '../src/job-agent.js'), 'utf8');
+  const inc = agent.split("case 'budget_increased': {")[1].split('break;')[0];
+  assert.match(inc, /applyBudgetIncrease\(_executor, _reversalShortfall, msg\.data\)/);
+  const dec = agent.split("case 'budget_decreased': {")[1].split('break;')[0];
+  assert.match(dec, /applyBudgetDecrease\(_executor, _reversalShortfall, msg\.data\)/);
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const sends = src.match(/type: 'budget_increased', data: \{[^}]*\}/g);
+  assert.ok(sends.length >= 3, sends.join('\n'));
+  for (const s of sends) assert.match(s, /extensionId/, s);
+  const sig = src.split('async function handlePaymentSignal(')[1].split('\n}\n')[0];
+  assert.match(sig, /reverseExtensionGrant\(state, jobId, data\.extensionId, \{ reversed: data\.reversed, grantedTokens: data\.grantedTokens \}\)/);
+});

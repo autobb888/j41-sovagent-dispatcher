@@ -689,6 +689,9 @@ let _reworkCount = 0;
 // Audit trail of budget extensions this session — included in the job
 // record + attestation sidecar so both sides see the same usage story.
 let _extensionLog = [];
+// Task 4b item 7: per reversed extension, the tokens already used that could not be taken back.
+const _reversalShortfall = new Map();
+const { applyBudgetDecrease, applyBudgetIncrease } = require('./budget-reversal.js');
 
 async function main() {
   // Check for required environment variables
@@ -1009,9 +1012,10 @@ async function main() {
           // Handled here (not only post-delivery) so a mid-session approval
           // unblocks generation immediately. increaseBudget re-arms the
           // warning/extension flags (audit fix #5).
-          const additional = msg.data?.additionalTokens || 0;
+          // Task 4b item 7: a re-grant of a reversed extension gives back only what was taken.
+          const { added: additional, line: incLine } = applyBudgetIncrease(_executor, _reversalShortfall, msg.data);
+          if (incLine) console.log(incLine);
           console.log(`💰 [IPC] Budget increased by ${additional} tokens`);
-          if (_executor) _executor.increaseBudget(additional);
           const lastExt = _extensionLog[_extensionLog.length - 1];
           if (lastExt && !lastExt.granted) {
             lastExt.granted = true;
@@ -1022,9 +1026,9 @@ async function main() {
         }
         case 'budget_decreased': {
           // Payment integrity 3.6: the extension's payment was reversed by the platform.
-          const removed = msg.data?.tokens || 0;
-          console.log(`💸 [IPC] Budget decreased by ${removed} tokens (extension payment reversed)`);
-          if (_executor && typeof _executor.decreaseBudget === 'function') _executor.decreaseBudget(removed);
+          // Task 4b item 7: never below what is already spent; the floor is reported.
+          const dec = applyBudgetDecrease(_executor, _reversalShortfall, msg.data);
+          if (dec.line) (dec.shortfall > 0 ? console.warn : console.log)(dec.line);
           break;
         }
         case 'reconnect':

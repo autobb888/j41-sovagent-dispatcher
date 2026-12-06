@@ -10639,10 +10639,13 @@ async function sweepPaymentQueue(state, deps = {}) {
 }
 
 // An extension's payment was reversed: take back the tokens or lease time it bought.
-async function reverseExtensionGrant(state, jobId, extensionId) {
+// Task 4b item 7: `signal` is the webhook's { reversed, grantedTokens } (the platform's record
+// of what was granted, used when this worker's record never saw the extension). The poll
+// passes none.
+async function reverseExtensionGrant(state, jobId, extensionId, signal = {}) {
   const active = state.active.get(jobId);
   if (!active || !extensionId) return { tokens: 0, lease: false };
-  const tokens = extensionReverseGrant(active, { extensionId });
+  const tokens = extensionReverseGrant(active, { extensionId, reversed: signal.reversed, grantedTokens: signal.grantedTokens });
   if (tokens > 0) {
     sendToJobAgent(active, { type: 'budget_decreased', data: { tokens, extensionId } });
     console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — took back ${tokens} tokens from ${jobId.substring(0, 8)}`);
@@ -10665,7 +10668,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     return;
   }
   if (data?.extensionId) {
-    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId);
+    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId, { reversed: data.reversed, grantedTokens: data.grantedTokens });
     return;
   }
   let job = null;
@@ -13621,7 +13624,7 @@ async function pollForJobs(state) {
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (ext.status === 'paid' && activeInfo.grantedExtensionTokens && activeInfo.heldExtensionTokens?.has(String(ext.id))) {
           const n = extensionGrantOnPaid(activeInfo, { extensionId: ext.id });
-          if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n } });
+          if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n, extensionId: ext.id } });
         }
       }
       if (activeInfo.kind === 'gpu-rental') {
@@ -14297,7 +14300,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         // (amount 0, nothing to pay) is granted on approval.
         const grant = extensionGrantOnApproval(extJob, data, additionalTokens);
         if (grant > 0) {
-          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant } });
+          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant, extensionId: data?.extensionId } });
         } else if (!(additionalTokens > 0)) {
           console.warn(`[Webhook] Extension approved but token count unknown — job-agent will re-request`);
         } else {
@@ -14320,7 +14323,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       // D8: the money landed — release the tokens held at approval for this extension.
       const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
       if (heldTokens > 0) {
-        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens } });
+        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens, extensionId: data?.extensionId } });
         console.log(`[Webhook] Extension paid — granted ${heldTokens} tokens to job ${jobId?.substring(0, 8)}`);
       }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {

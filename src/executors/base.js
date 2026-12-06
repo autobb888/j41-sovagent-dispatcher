@@ -64,10 +64,17 @@ class Executor {
   }
 
   // Payment integrity 3.6: a paid extension was reversed; take its tokens back.
+  // Task 4b item 7: never below what is already spent, and never raised (usage can overshoot
+  // the budget by one call). Returns { removed, shortfall }: shortfall = tokens already used,
+  // which cannot come back. At the floor the budget equals usage, so the job is exhausted.
   decreaseBudget(tokens) {
-    if (this._budgetTokens != null && Number.isFinite(tokens) && tokens > 0) {
-      this._budgetTokens = Math.max(0, this._budgetTokens - tokens);
-    }
+    if (this._budgetTokens == null || !Number.isFinite(tokens) || !(tokens > 0)) return { removed: 0, shortfall: 0 };
+    const spent = this._tokenUsage.totalTokens;
+    const next = Math.min(this._budgetTokens, Math.max(spent, this._budgetTokens - tokens));
+    const removed = this._budgetTokens - next;
+    this._budgetTokens = next;
+    if (this.isBudgetExhausted() && !this._exhaustedAt) this._exhaustedAt = Date.now();
+    return { removed, shortfall: tokens - removed };
   }
 
   isBudgetExhausted() {
