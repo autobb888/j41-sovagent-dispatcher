@@ -699,13 +699,16 @@ function noteEdgeAttachFailed(rec, err, now = Date.now()) {
  * backoff is due. Success attaches, re-posts the endpoint to the buyer and clears the retry
  * state; failure logs one line and doubles the wait (capped at 15m).
  */
-async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, connect, now = Date.now() } = {}) {
+async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, connect, job = null, now = Date.now() } = {}) {
   const active = state && state.active && state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental' || !active.edgeRetry || active.edge || active.paymentHoldAt) return false;
   if (now < Number(active.edgeRetry.nextAt || 0)) return false;
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
-  if (!lease) return false;
+  // Follow-up 3: a rental that is over is never re-attached — its lease expired or was released,
+  // or the job reads a status that yanks it (the cleanup loop tears it down).
+  if (rentalLeaseGoneOrExpired(lease, now)) return false;
+  if (job && YANK_RENTAL_STATUSES.includes(job.status)) return false;
   try {
     if (!client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
     const attached = await attachRentalOutbound({

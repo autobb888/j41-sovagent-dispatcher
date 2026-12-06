@@ -10472,11 +10472,11 @@ function rentalSignerFor(agentInfo, deps = {}) {
 }
 
 // Fix round 1 (C2): the poll's bounded-backoff retry of a failed edge attach (retryRentalEdge).
-async function retryRentalEdgeFromPoll(state, jobId, activeInfo, client) {
+async function retryRentalEdgeFromPoll(state, jobId, activeInfo, client, job) {
   const deps = state._paymentDeps || {};
   const agentInfo = activeInfo.agentInfo || state.agents.find(a => a.id === activeInfo.agentId);
   return retryRentalEdge(state, jobId, {
-    client, signMessage: rentalSignerFor(agentInfo, deps), attachEdge: deps.attachEdge, connect: deps.connect, now: Date.now(),
+    client, signMessage: rentalSignerFor(agentInfo, deps), attachEdge: deps.attachEdge, connect: deps.connect, job, now: Date.now(),
   });
 }
 
@@ -13606,7 +13606,7 @@ async function pollForJobs(state) {
       // Fix round 1 (C2): an edge attach that failed (or never ran) is retried on its backoff;
       // never while held (retryRentalEdge checks).
       if (activeInfo.kind === 'gpu-rental' && activeInfo.edgeRetry) {
-        await retryRentalEdgeFromPoll(state, jobId, activeInfo, agentSession.client);
+        await retryRentalEdgeFromPoll(state, jobId, activeInfo, agentSession.client, currentJob);
       }
       // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
       // missed or arrived out of order: hold as job.payment.late (kind rework) would have.

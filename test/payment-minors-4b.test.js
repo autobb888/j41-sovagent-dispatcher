@@ -1472,3 +1472,36 @@ test('C2: a rental held at restart (M3) in edge mode gets its edge from the poll
   assert.deepEqual(h.attaches, [h.jobId]);
   assert.ok(a.edge);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-up 3: the edge retry never attaches a rental that is over: an expired or released
+// lease, or a job in a status that yanks the rental (completed, cancelled, failed, resolved…).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+test('follow-up 3: the poll does not re-attach the edge of a rental whose job is yanked or whose lease has expired or been released', async () => {
+  for (const status of ['cancelled', 'completed', 'failed', 'resolved', 'resolved_rejected']) {
+    const h = edgeHarness();
+    await captureLogs(() => restart(h));
+    h.edgeDown = false;
+    due(h);
+    h.be.db.status = status;
+    await captureLogs(() => pollForJobs(h.state));
+    assert.deepEqual(h.attaches, [h.jobId], `${status}: no re-attach (only the failed one at restart)`);
+  }
+  for (const over of [{ expiresAt: Date.now() - 1000 }, { state: 'released' }]) {
+    const h = edgeHarness();
+    await captureLogs(() => restart(h));
+    h.edgeDown = false;
+    h.leases.set(h.lease.id, { ...h.leases.get(h.lease.id), ...over });
+    due(h);
+    assert.equal(await rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge, job: wire.formatJob(h.be) }), false);
+    assert.deepEqual(h.attaches, [h.jobId], `${JSON.stringify(over)}: no re-attach`);
+  }
+  // live and delivered: it does re-attach (the checks are not a blanket refusal)
+  const ok = edgeHarness();
+  await captureLogs(() => restart(ok));
+  ok.edgeDown = false;
+  due(ok);
+  await pollForJobs(ok.state);
+  assert.deepEqual(ok.attaches, [ok.jobId, ok.jobId]);
+});
+
