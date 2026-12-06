@@ -9977,7 +9977,7 @@ const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 // overrides). Fails closed: until a real rate is fetched, _polledVrscRate stays
 // null and the container falls back to fallback_token_budget — never an unlimited
 // budget. Dormant-but-safe until the backend ships GET /v1/pricing/vrsc-rate.
-let _polledVrscRate = null; // { usdPerVrsc, at: ms-epoch }
+let _polledVrscRate = null; // { usdPerVrsc, at: ms-epoch of the platform's asOf }
 let _vrscRateWarned = false;
 let _vrscRateTimer = null;
 
@@ -9988,30 +9988,38 @@ function startVrscRatePoller() {
     return;
   }
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const { nextPolledRate } = require('./vrsc-rate-poll.js');
   const client = new J41Client({ apiUrl: J41_API_URL });
 
   async function poll() {
     let nextMs = 300000; // default 5m between polls
     try {
       const rate = await client.getVrscUsdRate();
-      if (rate && Number.isFinite(rate.usdPerVrsc) && rate.usdPerVrsc > 0) {
-        _polledVrscRate = { usdPerVrsc: rate.usdPerVrsc, at: Date.now() };
+      // The cached `at` is the platform's asOf (when the rate was set), not this poll's time,
+      // so the container's staleness check sees the rate's real age (src/vrsc-rate-poll.js).
+      const r = nextPolledRate(_polledVrscRate, { rate }, Date.now());
+      _polledVrscRate = r.next;
+      if (r.status === 'ok') {
         _vrscRateWarned = false;
         if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
-        console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} (source: ${rate.source || 'platform'})`);
+        console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} as of ${rate.asOf} (source: ${rate.source || 'platform'})`);
       } else if (!_vrscRateWarned) {
-        // The call succeeded but returned an empty/malformed rate (e.g. an
-        // envelope-shape mismatch). Don't fail SILENTLY — warn once, then stay
-        // fail-closed on fallback budgets. This is the signal that would have
-        // surfaced the 2026-06-12 {data} envelope bug immediately.
-        console.log(`[Rate] Endpoint returned an empty/malformed rate — staying on fallback budgets. ` +
+        // The call succeeded but returned an empty/malformed rate, or one with no usable
+        // asOf (unknown age). Don't fail SILENTLY — warn once, then stay fail-closed on
+        // fallback budgets. This is the signal that would have surfaced the 2026-06-12
+        // {data} envelope bug immediately.
+        console.log(`[Rate] Endpoint returned an empty/malformed rate or no usable asOf — staying on fallback budgets. ` +
           `Got: ${JSON.stringify(rate)?.slice(0, 80)}`);
         _vrscRateWarned = true;
       }
     } catch (e) {
-      // Endpoint missing (404) or unreachable → stay fail-closed, warn once.
+      // 503 → the platform has no rate (none set, or no known set time): clear the cache.
+      // Missing (404) or unreachable → keep the last rate; its own asOf still ages it out.
+      // Either way stay fail-closed, warn once, and poll again in 5m.
+      const r = nextPolledRate(_polledVrscRate, { error: e }, Date.now());
+      _polledVrscRate = r.next;
       if (!_vrscRateWarned) {
-        console.log(`[Rate] No platform VRSC rate yet (${e.message?.slice(0, 60)}). ` +
+        console.log(`[Rate] No platform VRSC rate (${e.message?.slice(0, 60)}). ` +
           'Jobs use fallback budgets until a rate is available or [budget].vrsc_usd_rate is set.');
         _vrscRateWarned = true;
       }
