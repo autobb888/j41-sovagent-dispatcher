@@ -284,26 +284,33 @@ function homeGpuNoNet(detail) {
   return err;
 }
 
-async function ensureJailNetwork(docker) {
+// Follow-ups round 2 (F7): `bounded` cuts each daemon call off (waitReady passes the provider's
+// bound). A call that timed out is not "no such network": it is rethrown, never retried as a create.
+async function ensureJailNetwork(docker, bounded = (what, fn) => fn(undefined)) {
   if (!docker || typeof docker.createNetwork !== 'function') {
     throw homeGpuNoNet('docker.createNetwork required for j41-gpu-jail (no docker0 fallback)');
   }
   if (typeof docker.getNetwork === 'function') {
     try {
-      await docker.getNetwork(JAIL_NETWORK).inspect();
+      await bounded('network inspect', (abortSignal) => docker.getNetwork(JAIL_NETWORK).inspect({ abortSignal }));
       return JAIL_NETWORK;
-    } catch { /* create */ }
+    } catch (e) {
+      if (e && e.code === 'HOME_GPU_DOCKER_TIMEOUT') throw e;
+      /* else: create */
+    }
   }
   try {
-    await docker.createNetwork({
+    await bounded('network create', (abortSignal) => docker.createNetwork({
       Name: JAIL_NETWORK,
       Driver: 'bridge',
       Attachable: false,
       Options: { 'com.docker.network.bridge.enable_icc': 'false' },
       IPAM: { Config: [{ Subnet: '10.255.255.0/24', Gateway: '10.255.255.1' }] },
-    });
+      abortSignal,
+    }));
     return JAIL_NETWORK;
   } catch (e) {
+    if (e && e.code === 'HOME_GPU_DOCKER_TIMEOUT') throw e;
     const msg = String((e && e.message) || e);
     if (/already exists/i.test(msg)) return JAIL_NETWORK;
     throw homeGpuNoNet(msg);
@@ -343,23 +350,25 @@ function loadJailApparmor(execFileSync) {
   }
 }
 
-async function injectRenterAuthorizedKeys(container, publicKey) {
+const unbounded = (what, fn) => fn(undefined);
+
+async function injectRenterAuthorizedKeys(container, publicKey, bounded = unbounded) {
   if (!container || typeof container.putArchive !== 'function') {
     throw new Error('HOME_GPU_KEYGEN: container.putArchive required to inject authorized_keys');
   }
-  await container.putArchive(tarAuthorizedKeys(publicKey), { path: '/home/renter/.ssh' });
+  await bounded('injecting authorized_keys', (abortSignal) => container.putArchive(tarAuthorizedKeys(publicKey), { path: '/home/renter/.ssh', abortSignal }));
 }
 
-async function injectNvidiaUserspace(container, files) {
+async function injectNvidiaUserspace(container, files, bounded = unbounded) {
   if (!container || typeof container.putArchive !== 'function') {
     throw new Error('HOME_GPU_NO_NVIDIA: container.putArchive required to inject nvidia userspace');
   }
-  await container.putArchive(tarHostFiles(files), { path: '/' });
+  await bounded('injecting nvidia userspace', (abortSignal) => container.putArchive(tarHostFiles(files), { path: '/', abortSignal }));
 }
 
-async function injectResolvConf(container) {
+async function injectResolvConf(container, bounded = unbounded) {
   if (!container || typeof container.putArchive !== 'function') return;
-  await container.putArchive(tarPlainFile('resolv.conf', JAIL_RESOLV_CONF), { path: '/etc' });
+  await bounded('injecting resolv.conf', (abortSignal) => container.putArchive(tarPlainFile('resolv.conf', JAIL_RESOLV_CONF), { path: '/etc', abortSignal }));
 }
 
 function jailImageRef(pcfg = {}) {
@@ -472,6 +481,26 @@ function gone(err) {
   return code === 404 || /no such container/i.test(msg) || /\b404\b/.test(msg);
 }
 
+// Follow-ups round 2 (F6b): a host whose freezer self-test failed is remembered for 10 minutes.
+// New home-GPU rentals are refused in that window without creating a jail; after it the next
+// rental runs the self-test again. Keyed by the Docker client a test injects, else the host.
+const FREEZER_FAILURE_TTL_MS = 10 * 60_000;
+const freezerFailuresByDocker = new WeakMap();
+let hostFreezerFailure = null;
+function freezerFailure(key, now = Date.now()) {
+  const f = key ? freezerFailuresByDocker.get(key) : hostFreezerFailure;
+  return f && now < f.until ? f : null;
+}
+function noteFreezerFailure(key, reason, now = Date.now()) {
+  const f = { until: now + FREEZER_FAILURE_TTL_MS, reason: String(reason || '') };
+  if (key) freezerFailuresByDocker.set(key, f); else hostFreezerFailure = f;
+  console.error(`[home-gpu] ${f.reason} New home-GPU rentals are refused for ${FREEZER_FAILURE_TTL_MS / 60000} minutes, then the pause test runs again.`);
+  return f;
+}
+function clearFreezerFailure(key) {
+  if (key) freezerFailuresByDocker.delete(key); else hostFreezerFailure = null;
+}
+
 class HomeGpuProvider extends ComputeProvider {
   constructor(cfg = {}) {
     super();
@@ -506,6 +535,17 @@ class HomeGpuProvider extends ComputeProvider {
 
   _bounded(what, fn) {
     return boundedDockerCall(what, this._dockerTimeoutMs(), fn);
+  }
+
+  // F6b: which remembered freezer failure applies (an injected Docker client, else the host).
+  _freezerKey() {
+    return this.cfg && this.cfg.docker ? this.cfg.docker : null;
+  }
+
+  // F1: how long after a restore a cut-off authorized_keys write is given to land or die: the
+  // call bound plus half of it again (10 s + 5 s by default).
+  lateWriteSettleMs() {
+    return Math.ceil(this._dockerTimeoutMs() * 1.5);
   }
 
   _gpu() {
@@ -568,6 +608,14 @@ class HomeGpuProvider extends ComputeProvider {
     if (this._busy) {
       throw new Error(`HOME_GPU_BUSY: device_index ${this._deviceIndex()} already leased`);
     }
+    // F6b: no lock, no lease and no jail on a host that just failed the pause test.
+    const failed = freezerFailure(this._freezerKey());
+    if (failed) {
+      const err = new Error(`${failed.reason} (remembered; the pause test runs again in ${Math.max(1, Math.ceil((failed.until - Date.now()) / 60000))}m)`);
+      err.code = 'HOME_GPU_NO_FREEZE';
+      err.remembered = true;
+      throw err;
+    }
     this._takeFileLock();
     this._busy = true;
     return {
@@ -592,14 +640,16 @@ class HomeGpuProvider extends ComputeProvider {
   async _forceRemove(id) {
     if (!id) return;
     const container = this.docker.getContainer(id);
+    // Follow-ups round 2 (F7): both removes are bounded too (a rental's teardown, and the
+    // cleanup of a refused start, run inside the poll loop).
     try {
-      await container.remove({ force: true });
+      await this._bounded('remove', (abortSignal) => container.remove({ force: true, abortSignal }));
     } catch (err) {
       if (gone(err)) return;
       if (!pausedConflict(err)) throw err;
       await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal }));
       try {
-        await container.remove({ force: true });
+        await this._bounded('remove', (abortSignal) => container.remove({ force: true, abortSignal }));
       } catch (err2) {
         if (gone(err2)) return;
         try { await this._bounded('pause', (abortSignal) => container.pause({ abortSignal })); } catch (e) {
@@ -633,7 +683,10 @@ class HomeGpuProvider extends ComputeProvider {
       fs.chmodSync(sshDir, 0o700);
       fs.writeFileSync(path.join(sshDir, 'authorized_keys'), `${pair.publicKey}\n`, { mode: 0o600 });
 
-      const networkMode = await ensureJailNetwork(this.docker);
+      // Follow-ups round 2 (F7): a rental starts inside the serial poll loop, so every daemon
+      // call below has the hold path's bound (docker_call_timeout_ms can only shorten it).
+      const bounded = (what, fn) => this._bounded(what, fn);
+      const networkMode = await ensureJailNetwork(this.docker, bounded);
       const apparmor = loadJailApparmor(this.cfg.__apparmorParser);
       const securityOpt = ['no-new-privileges:true'];
       if (apparmor) securityOpt.push(`apparmor=${JAIL_APPARMOR}`);
@@ -650,7 +703,8 @@ class HomeGpuProvider extends ComputeProvider {
         throw new Error(`HOME_GPU_NO_NVIDIA: /dev/nvidia${deviceId} (and ctl/uvm) not present`);
       }
       try {
-        container = await this.docker.createContainer({
+        container = await bounded('create', (abortSignal) => this.docker.createContainer({
+          abortSignal,
           Image: jailImageRef(this.cfg),
           Hostname: 'gpu-jail',
           ExposedPorts: { '22/tcp': {} },
@@ -680,7 +734,7 @@ class HomeGpuProvider extends ComputeProvider {
               'net.ipv6.conf.default.disable_ipv6': '1',
             },
           },
-        });
+        }));
       } catch (err) {
         const msg = String((err && err.message) || '');
         if (/storage-opt|storage opt|storage option|\bquota\b/i.test(msg)) {
@@ -692,15 +746,21 @@ class HomeGpuProvider extends ComputeProvider {
       this._containerId = container.id;
       lease.meta.containerId = container.id;
 
-      await injectRenterAuthorizedKeys(container, pair.publicKey);
-      if (nvidiaFiles.length) await injectNvidiaUserspace(container, nvidiaFiles);
-      await container.start();
+      await injectRenterAuthorizedKeys(container, pair.publicKey, bounded);
+      if (nvidiaFiles.length) await injectNvidiaUserspace(container, nvidiaFiles, bounded);
+      await bounded('start', (abortSignal) => container.start({ abortSignal }));
       // Fix round 1 (ruling C): a box that cannot be frozen cannot honour a payment hold. Prove
       // one pause + unpause round trip on the fresh jail before any credential leaves; a failure
       // refuses the rental (the catch below removes the jail and frees the card).
-      await this._freezerSelfTest(container);
-      try { await injectResolvConf(container); } catch { /* Docker may mount resolv.conf; CMD also writes it */ }
-      const inspect = await container.inspect();
+      try {
+        await this._freezerSelfTest(container);
+      } catch (e) {
+        noteFreezerFailure(this._freezerKey(), e && e.message);
+        throw e;
+      }
+      clearFreezerFailure(this._freezerKey());
+      try { await injectResolvConf(container, bounded); } catch { /* Docker may mount resolv.conf; CMD also writes it */ }
+      const inspect = await bounded('inspect', (abortSignal) => container.inspect({ abortSignal }));
       const binding = inspect && inspect.NetworkSettings && inspect.NetworkSettings.Ports
         && inspect.NetworkSettings.Ports['22/tcp'] && inspect.NetworkSettings.Ports['22/tcp'][0];
       const publishedPort = binding ? Number(binding.HostPort) : tunnelPort;
@@ -720,7 +780,7 @@ class HomeGpuProvider extends ComputeProvider {
           if (typeof this.__probeSsh === 'function') {
             up = !!(await this.__probeSsh(tunnelPort));
           } else {
-            const ins = await container.inspect();
+            const ins = await bounded('inspect', (abortSignal) => container.inspect({ abortSignal }));
             up = !!(ins && ins.State && ins.State.Running);
           }
         } catch { up = false; }
@@ -796,13 +856,15 @@ class HomeGpuProvider extends ComputeProvider {
   // The hold lifted: put the renter's keys back — the file saved at suspend (follow-up 5), or
   // the delivered public key when nothing was saved. Bounded (Task 4c); it may replace a
   // directory the renter left in the file's place.
-  async restoreAccess(lease) {
+  async restoreAccess(lease, { onlyIfEmpty = false } = {}) {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
     const saved = lease && typeof lease.savedAuthorizedKeys === 'string' && lease.savedAuthorizedKeys.trim() ? lease.savedAuthorizedKeys : null;
     const pub = lease && lease.meta && lease.meta.publicKey;
     if (!id || (!saved && !pub)) throw new Error('HOME_GPU_NO_CONTAINER: cannot restore access');
     const container = this.docker.getContainer(id);
-    if (!saved) {
+    if (!saved || onlyIfEmpty) {
+      // Follow-ups round 2 (F1): onlyIfEmpty is the second restore after a hold whose key-empty
+      // write was cut off. It repairs a file that write emptied late and touches nothing else.
       // Fix round 1 (I1): with no saved copy, only a file that is empty, missing or unreadable
       // gets the delivered key. A file that still holds keys was never emptied (the lift
       // overtook the revoke): rewriting it would drop the keys the renter added. Bounded read.
@@ -941,6 +1003,7 @@ class HomeGpuProvider extends ComputeProvider {
 }
 
 module.exports = {
+  FREEZER_FAILURE_TTL_MS, freezerFailure, noteFreezerFailure, clearFreezerFailure,
   HomeGpuProvider, assertTunnelHostname, assertTunnelPort, assertJailResources,
   jailImageRef, deviceLockPath, generateRenterKeypair, reclaimStaleHomeGpuLocks,
   JAIL_MASKED_PATHS, JAIL_READONLY_PATHS, JAIL_CAP_ADD, tarAuthorizedKeys, injectRenterAuthorizedKeys,

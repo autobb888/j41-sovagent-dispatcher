@@ -366,11 +366,21 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
 // Fix round 1 (I1): a revoke that finished after its hold was lifted. When it emptied the keys
 // (or may have: a write that failed or timed out can still land), the restore is owed again.
 // A write that timed out is given the Docker call bound to land or die before the retry.
+// Follow-ups round 2 (F3): the wait counts from the moment the restore is owed (the revoke has
+// just given up on its write), never from the hold's start: by then the hold's `now` is up to a
+// full call bound old. F1: the controller records the time on the lease (armLateWriteSettle), so
+// the restore that follows only repairs an emptied file and survives a restart.
 const LATE_WRITE_GRACE_MS = 10_000;
 function oweRestoreAfterLiftedRevoke(ctrl, lease, rec, r, now, jobId) {
   if (!(r && (r.ok || r.attempted))) return false;
   if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: true });
-  rec.restoreRetry = { failures: 0, nextAt: r.ok ? now : now + LATE_WRITE_GRACE_MS };
+  const owedAt = Date.now();
+  let nextAt = owedAt;
+  if (!r.ok) {
+    const settleAt = lease && ctrl && typeof ctrl.armLateWriteSettle === 'function' ? Number(ctrl.armLateWriteSettle(lease.id)) : NaN;
+    nextAt = Math.max(owedAt + LATE_WRITE_GRACE_MS, Number.isFinite(settleAt) ? settleAt : 0);
+  }
+  rec.restoreRetry = { failures: 0, nextAt };
   console.warn(`[Rental] ${jobId}: the payment hold lifted while access was being revoked — the renter's keys will be restored again`);
   return true;
 }
@@ -578,10 +588,9 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
     if (r.held) return false;
     if (!active.paymentHoldAt) active.paymentHoldAccessRevoked = false;
     if (r.ok) {
-      // Restored, and no new hold started meanwhile: nothing is owed any more.
-      if (setHold) ctrl.setLeasePaymentHold(lease.id, null);
-      delete active.restoreRetry;
-      delete active.restoreError;
+      // Restored, and no new hold started meanwhile: nothing is owed any more (F1: unless the
+      // hold's key-empty write was cut off; then one more restore is owed).
+      settleRestored(ctrl, lease, active, r);
     } else if (!r.held) {
       // Follow-up 4: the poll retries it on a bounded backoff (retryOwedRestore).
       const delay = noteRestoreFailed(active, r.reason, now);
@@ -914,6 +923,23 @@ function noteRestoreFailed(rec, err, now = Date.now()) {
   return delay;
 }
 
+// Follow-ups round 2 (F1): the ONE place a successful restore is settled (the lift, the poll's
+// retry, the restart re-grant). Normally nothing is owed any more. After a hold whose key-empty
+// write was cut off, the controller answers with `settleAt`: one more restore stays owed (on the
+// lease, so a restart keeps it) and is due then. Returns true when nothing is owed.
+function settleRestored(ctrl, lease, rec, r) {
+  const setHold = !!(lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function');
+  const settleAt = r && Number(r.settleAt);
+  if (Number.isFinite(settleAt) && settleAt > 0) {
+    if (setHold) ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: true });
+    if (rec) { rec.restoreRetry = { failures: 0, nextAt: settleAt }; delete rec.restoreError; }
+    return false;
+  }
+  if (setHold) ctrl.setLeasePaymentHold(lease.id, null);
+  if (rec) { delete rec.restoreRetry; delete rec.restoreError; }
+  return true;
+}
+
 /**
  * Restore the renter's access on the box. A provider with no access control has nothing to
  * restore (ok). Follow-up 4: a hold that started while the restore was in flight is revoked
@@ -959,9 +985,7 @@ async function retryOwedRestore(state, jobId, { job = null, now = Date.now() } =
   const r = await restoreRenterAccess(state, jobId, active, ctrl, lease);
   if (r.held) return false;
   if (r.ok) {
-    if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
-    delete active.restoreRetry;
-    delete active.restoreError;
+    if (!settleRestored(ctrl, lease, active, r)) return false; // F1: one more is owed, later
     console.log(`[Rental] renter access restored for ${jobId} (attempt ${attempt})`);
     return true;
   }
@@ -1052,7 +1076,7 @@ async function regrantLeaseAccess(ctrl, lease, rec, now = Date.now()) {
   if (r.ok) {
     if (!r.nothingToRestore) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart (its payment-hold lift was interrupted)`);
     // restored, or a provider with no access control (nothing was revoked, nothing to restore)
-    if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
+    settleRestored(ctrl, lease, rec, r);
     return r;
   }
   const delay = rec ? noteRestoreFailed(rec, r.reason, now) : null;

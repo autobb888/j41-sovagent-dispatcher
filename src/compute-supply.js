@@ -54,6 +54,14 @@ function resolveVastAgentSlotConfig(agentConfigs, agentId) {
 const NO_ACCESS_CONTROL = 'NO_ACCESS_CONTROL';
 
 // Task 4c: freezeLease's result code for a provider that cannot freeze a rental at all.
+// Follow-ups round 2 (F1): how long a cut-off authorized_keys write is given to land or die
+// before the last restore (the provider's call bound plus a margin; 15 s when it has none).
+const LATE_WRITE_SETTLE_MS = 15_000;
+function lateWriteSettleMs(provider) {
+  const n = provider && typeof provider.lateWriteSettleMs === 'function' ? Number(provider.lateWriteSettleMs()) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : LATE_WRITE_SETTLE_MS;
+}
+
 const NO_FREEZE_CONTROL = 'NO_FREEZE_CONTROL';
 // Fix round 1 (ruling C): consecutive failed freezes on one lease before the operator is alerted.
 const FREEZE_ALERT_AFTER = 3;
@@ -222,6 +230,18 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     }
     // Task 4c item 8: the provider tried to empty the keys and the write failed or timed out.
     // It may still have landed, so the caller records the revoke as done (its lift restores).
+    // Follow-ups round 2 (F1): that is recorded on the lease (persisted). A cut-off write can
+    // land after the lift's restore, so the lift owes one more restore once it has had time to
+    // land (lateWriteSettleAt, set by that restore); a new unsettled write starts that over.
+    if (out && out.emptied === false) {
+      const l = leases.get(lease.id);
+      if (l) {
+        const { lateWriteSettleAt, ...rest } = l;
+        void lateWriteSettleAt;
+        leases.set(lease.id, { ...rest, emptyWriteUnsettled: true });
+        persist();
+      }
+    }
     if (out && out.emptied === false) return { ok: false, attempted: true, reason: `authorized_keys not emptied (${out.reason || 'write failed'})` };
     return { ok: true };
   }
@@ -277,7 +297,30 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     // Fix round 3 (M3): callers match the code, never the reason text.
     if (!provider || typeof provider.restoreAccess !== 'function') return { ok: false, code: NO_ACCESS_CONTROL, reason: 'provider cannot restore access' };
     const cur = leases.get(lease.id) || lease;
-    await provider.restoreAccess(cur);
+    // Follow-ups round 2 (F1): the hold's key-empty write was cut off and may still land.
+    //  - the first restore after it puts the keys back as always, then records when the cut-off
+    //    write has had its time (lateWriteSettleAt) and keeps the saved copy: one more is owed;
+    //  - a restore after that only repairs an emptied file (a file with keys is left alone, so
+    //    keys the renter added since are kept); once the time has passed it is the last one.
+    const settling = !!(cur.emptyWriteUnsettled && cur.lateWriteSettleAt);
+    await provider.restoreAccess(cur, { onlyIfEmpty: settling });
+    const after = leases.get(lease.id);
+    if (after && after.emptyWriteUnsettled) {
+      const at = Date.now();
+      if (!after.lateWriteSettleAt) {
+        const settleAt = at + lateWriteSettleMs(provider);
+        leases.set(lease.id, { ...after, lateWriteSettleAt: settleAt });
+        persist();
+        return { ok: true, settleAt };
+      }
+      if (settling && at < Number(after.lateWriteSettleAt)) return { ok: true, settleAt: Number(after.lateWriteSettleAt) };
+      if (settling) {
+        const { emptyWriteUnsettled, lateWriteSettleAt, ...rest } = after;
+        void emptyWriteUnsettled; void lateWriteSettleAt;
+        leases.set(lease.id, rest);
+        persist();
+      }
+    }
     const now = leases.get(lease.id);
     // Fix round 3 (M1): a hold that started while the restore was in flight saved the restored
     // file for its own lift; that copy stays.
@@ -288,6 +331,17 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       persist();
     }
     return { ok: true };
+  }
+
+  // F1: a hold lifted while its revoke was still in flight, and the revoke's key-empty write was
+  // cut off: the lift's restore already ran, so the time the write is given counts from now.
+  function armLateWriteSettle(leaseId) {
+    const cur = leases.get(leaseId);
+    if (!cur) return null;
+    const settleAt = Date.now() + lateWriteSettleMs(reconstructProvider(cur));
+    leases.set(leaseId, { ...cur, emptyWriteUnsettled: true, lateWriteSettleAt: settleAt });
+    persist();
+    return settleAt;
   }
 
   // Payment integrity 3.6: undo a paid extension whose payment the backend reversed. Takes
@@ -443,6 +497,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
           // was in flight must not be overwritten by the copy read before it.
           const cur = leases.get(id);
           if (!cur || cur.state === 'released' || cur.state === 'release-pending') continue;
+          // Follow-ups round 2 (F2): a rental still being started (pending before the probe, or
+          // no expiry yet) belongs to its start: the freezer self-test pauses the fresh jail on
+          // purpose, and only the start (acquireRentalLease) makes the lease ready. No heal, no
+          // switch to ready, until then.
+          if (cur.jobId && (lease.state === 'pending' || !cur.expiresAt)) continue;
           const next = { ...cur, state: 'ready' };
           leases.set(id, next);
           publishUpstream(agentId, next);
@@ -539,7 +598,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   return {
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, getLeases,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
-    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
+    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
   };
 }
 

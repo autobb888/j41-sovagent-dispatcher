@@ -47,10 +47,20 @@ function assertPaidBeforePaidProvision({ job, provider, ackPostpayVastRisk, allo
   const outbound = !!(provider && provider.capabilities && provider.capabilities.canProvision && provider.capabilities.isElastic);
   const ready = jobPaymentReady(job, { allowUnpriced: !!allowUnpriced });
   if (outbound) {
-    if (!ready) throw new Error('VAST_PREPAY_REQUIRED: refusing Vast acquire before payment_verified');
+    // Follow-ups round 2 (F4, F5): both refusals carry a code, and `noPayment` when the hire has
+    // no payment to wait for (free, or no payment record): the caller skips the start without
+    // throwing and tells the seller what to do. A free Vast rental is the seller's explicit
+    // choice (ackPostpayVastRisk): the seller would be paying Vast for it.
+    const refuse = (code, message) => {
+      const err = new Error(`${code}: ${message}`);
+      err.code = code;
+      err.noPayment = !(job && job.payment) || !(Number(job && job.amount) > 0);
+      return err;
+    };
+    if (!ready) throw refuse('VAST_PREPAY_REQUIRED', 'refusing Vast acquire before payment_verified');
     if (!hirePaymentMined(job)) {
       const pay = (job && job.payment) || {};
-      throw new Error(`VAST_PAYMENT_NOT_MINED: refusing Vast acquire until the hire payment is mined (verified=${pay.verified === true}, watch=${pay.hireDead === true ? 'dead' : (pay.watchState || 'none')}); a Vast box cannot be paused on a payment hold`);
+      throw refuse('VAST_PAYMENT_NOT_MINED', `refusing Vast acquire until the hire payment is mined (verified=${pay.verified === true}, watch=${pay.hireDead === true ? 'dead' : (pay.watchState || 'none')}); a Vast box cannot be paused on a payment hold`);
     }
     return;
   }
@@ -130,7 +140,18 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // jobTimeoutMin is the listing PERIOD (extension pricing unit); leaseMin the bought length.
   const leaseLenMin = Number(leaseMin) > 0 ? Number(leaseMin) : jobTimeoutMin;
   const expiresAt = now + leaseLenMin * 60000;
-  const ready = await provider.waitReady(pending, { timeoutMs: 300000, readyFor: 'ssh', ...waitOpts });
+  // Follow-ups round 2 (F6a): a start that fails (the freezer self-test, a daemon error) releases
+  // its pending lease at once. Left for the reconcile, a dead pending lease counts against the
+  // spend ceiling until the next tick. A release that fails stays release-pending (retried).
+  let ready;
+  try {
+    ready = await provider.waitReady(pending, { timeoutMs: 300000, readyFor: 'ssh', ...waitOpts });
+  } catch (e) {
+    try { await controller.releaseLease(pending); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that failed could not be released (${(re && re.message) || re})`);
+    }
+    throw e;
+  }
   // rentalPeriodMin/rentalPeriodAmount travel ON THE LEASE (which is persisted), not in
   // process memory: a mid-session extension arriving after a dispatcher restart still needs
   // the exchange rate that was agreed at hire, and jobs.amount is mutated by every paid
