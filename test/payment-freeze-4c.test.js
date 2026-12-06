@@ -194,7 +194,7 @@ async function restart(h) {
   h.active = act(h);
   return n;
 }
-const SETTLE_MS = Math.ceil(TIMEOUT_MS * 1.5);
+const SETTLE_MS = 15_000; // max(15 s, 1.5 x the call bound): a shortened bound does not shorten it
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (ms, p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`still pending after ${ms} ms`)), ms))]);
 
@@ -1017,7 +1017,7 @@ test('I1: a key-empty write that times out and lands late, with the lift in betw
   assert.ok(onDisk(h).lateWriteSettleAt >= t0 + TIMEOUT_MS + SETTLE_MS - 5);
   // F3: the wait counts from the moment the hold gave up on the write (one call bound after its
   // start), not from the hold's start.
-  assert.ok(act(h).restoreRetry.nextAt >= t0 + TIMEOUT_MS + 10_000 - 5, `the wait starts when the write is given up on (got +${act(h).restoreRetry.nextAt - t0} ms from the hold's start)`);
+  assert.ok(act(h).restoreRetry.nextAt >= t0 + TIMEOUT_MS + SETTLE_MS - 5, `the wait starts when the write is given up on (got +${act(h).restoreRetry.nextAt - t0} ms from the hold's start)`);
   await new Promise((r) => setTimeout(r, TIMEOUT_MS * 2));
   assert.equal(keysIn(h).trim(), '', 'the late write emptied the file after the restore');
   act(h).restoreRetry.nextAt = 0;
@@ -1300,8 +1300,8 @@ test('F1: a hold whose key-empty write was cut off records it on the lease; its 
   assert.equal(onDisk(h).savedAuthorizedKeys, `${PLATFORM_KEY}\n${RENTER_KEY}\n`, 'the saved copy is kept for it');
   assert.ok(onDisk(h).lateWriteSettleAt >= tLift + SETTLE_MS, 'due no sooner than the call bound plus a margin after the restore');
   assert.equal(act(h).restoreRetry.nextAt, onDisk(h).lateWriteSettleAt);
-  assert.ok(SETTLE_MS > TIMEOUT_MS);
   assert.equal(new HomeGpuProvider({ docker: fakeDocker() }).lateWriteSettleMs(), 15_000, '10 s bound + 5 s by default');
+  assert.equal(new HomeGpuProvider(jailCfg(fakeDocker())).lateWriteSettleMs(), 15_000, 'never under 15 s, however short the bound is set');
 });
 
 test('F1 (RR-b): the cut-off write lands after the lift and empties the paid renter\'s keys — the next due poll gives them back and nothing stays owed', async () => {
@@ -1314,8 +1314,7 @@ test('F1 (RR-b): the cut-off write lands after the lift and empties the paid ren
   act(h).restoreRetry.nextAt = Date.now() + 60_000;
   await captureLogs(() => pollForJobs(h.state));
   assert.equal(h.docker.calls.filter((c) => c === 'putArchive').length, puts);
-  act(h).restoreRetry.nextAt = onDisk(h).lateWriteSettleAt;
-  await sleep(SETTLE_MS + 20);
+  settleNow(h);
   await captureLogs(() => pollForJobs(h.state));
   assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
   assert.equal(onDisk(h).accessRestorePending, false);
@@ -1330,7 +1329,7 @@ test('F1 (RR-b): the same, across a restart — the restore owed for a cut-off w
   const h = await heldWithCutOffWrite();
   await lift(h);
   await h.land();
-  await sleep(SETTLE_MS + 20);
+  settleNow(h);
   await captureLogs(() => restart(h));
   assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
   assert.equal(onDisk(h).accessRestorePending, false);
@@ -1351,10 +1350,14 @@ test('F1 (RR-b): the same, across a restart — the restore owed for a cut-off w
   assert.equal(keysIn(g), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
   assert.equal(onDisk(g).accessRestorePending, false);
 });
+// The cut-off write's time has passed (as if the clock had moved 15 s on).
+function settleNow(h) { onDiskSettleLater(h, -1); if (act(h) && act(h).restoreRetry) act(h).restoreRetry.nextAt = 0; }
 // Move a lease's recorded settle time (as if the clock had moved), through the controller.
 function onDiskSettleLater(h, ms) {
   const l = leaseOf(h);
   h.state.computeSupply._injectBoundLease({ ...l, lateWriteSettleAt: Date.now() + ms }, new HomeGpuProvider(h.cfg.compute.providers.home), h.agentInfo.id);
+  // …and onto disk (a clear that keeps what is owed rewrites the lease file)
+  if (!l.paymentHoldAt) h.state.computeSupply.setLeasePaymentHold(l.id, null, { accessRestorePending: !!l.accessRestorePending });
 }
 
 test('F1: the second restore is harmless — a file that still holds keys (the write never landed, the renter added a key since) is left exactly as it is', async () => {
@@ -1362,7 +1365,7 @@ test('F1: the second restore is harmless — a file that still holds keys (the w
   await lift(h);
   const NEW_KEY = 'ssh-ed25519 AAAAC3NzaADDEDAFTERLIFT renter@desktop';
   h.docker.files.set(AK, { type: 'file', body: `${PLATFORM_KEY}\n${RENTER_KEY}\n${NEW_KEY}\n`, mode: 0o600 });
-  await sleep(SETTLE_MS + 20);
+  settleNow(h);
   const puts = h.docker.calls.filter((c) => c === 'putArchive').length;
   await captureLogs(() => pollForJobs(h.state));
   assert.equal(h.docker.calls.filter((c) => c === 'putArchive').length, puts, 'nothing written');
@@ -1422,7 +1425,7 @@ function startingRental({ pauseError = null, hang = {} } = {}) {
     async createNetwork(spec) { await step('netCreate'); return { id: spec.Name }; },
   };
   seq++;
-  const pcfg = { type: 'home-gpu', ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 100 + seq, memory_mb: 8192, disk_gb: 40, usd_per_hour: 1, docker, docker_call_timeout_ms: TIMEOUT_MS, __probeSsh: async () => true, __nvidiaFiles: ['x'], __nvidiaDevices: [{ PathOnHost: '/dev/nvidia7', PathInContainer: '/dev/nvidia7', CgroupPermissions: 'rwm' }], __apparmorParser: () => {} };
+  const pcfg = { type: 'home-gpu', ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 100 + seq, memory_mb: 8192, disk_gb: 40, usd_per_hour: 1, docker, docker_call_timeout_ms: TIMEOUT_MS, nvidia_copy_timeout_ms: TIMEOUT_MS, __probeSsh: async () => true, __nvidiaFiles: ['x'], __nvidiaDevices: [{ PathOnHost: '/dev/nvidia7', PathInContainer: '/dev/nvidia7', CgroupPermissions: 'rwm' }], __apparmorParser: () => {} };
   const ctrl = supply.createSupplyController({ cfg: { compute: { max_usd_per_hour: 5, providers: { [`home${seq}`]: pcfg } } }, agentConfigs: new Map() });
   const provider = new HomeGpuProvider(pcfg);
   const { acquireRentalLease } = require('../src/rental-job.js');
@@ -1458,16 +1461,12 @@ test('F2: a rental lease with no expiry yet is left alone even if it reads "read
   const prov = { capabilities: { canProvision: true, canSsh: true, isElastic: false }, async probe() { return { healthy: true, paused: true }; }, async unfreeze() { unfrozen++; }, async freeze() {} };
   ctrl._injectBoundLease({ id: 'l-noexp', provider: 'home-gpu', state: 'ready', jobId: 'j1', expiresAt: null, usdPerHour: 0 }, prov, 'a');
   ctrl._injectBoundLease({ id: 'l-pend', provider: 'home-gpu', state: 'pending', jobId: 'j2', expiresAt: Date.now() + 60_000, usdPerHour: 0 }, prov, 'a');
-  // pending when its probe began; its start finished (ready, with an expiry) while the probe was in flight
-  const racing = { ...prov, async probe() { ctrl._injectBoundLease({ id: 'l-race', provider: 'home-gpu', state: 'ready', jobId: 'j4', expiresAt: Date.now() + 60_000, usdPerHour: 0 }, racing, 'a'); return { healthy: true, paused: true }; } };
-  ctrl._injectBoundLease({ id: 'l-race', provider: 'home-gpu', state: 'pending', jobId: 'j4', expiresAt: null, usdPerHour: 0 }, racing, 'a');
   ctrl._injectBoundLease({ id: 'l-supply', provider: 'x', state: 'pending', usdPerHour: 0 }, { ...prov, async probe() { return { healthy: true }; } }, 'a');
   ctrl._injectBoundLease({ id: 'l-live', provider: 'home-gpu', state: 'ready', jobId: 'j3', expiresAt: Date.now() + 60_000, usdPerHour: 0 }, prov, 'a');
   await captureLogs(() => ctrl.reconcileTick());
   const by = Object.fromEntries(ctrl.getLeases().map((l) => [l.id, l.state]));
   assert.equal(by['l-pend'], 'pending');
   assert.equal(by['l-noexp'], 'ready');
-  assert.equal(by['l-race'], 'ready', 'as its start left it');
   assert.equal(by['l-supply'], 'ready');
   assert.equal(unfrozen, 1, 'only the live rental (ready, with an expiry) is healed');
 });
@@ -1492,7 +1491,7 @@ test('F6b: after a failed self-test, new home-GPU rentals on that host are refus
   assert.equal(r.docker.created, 1);
   // within the window: refused before any lock, lease or jail
   const again = await captureLogs(async () => {
-    await assert.rejects(() => r.start('job-b'), (e) => e.code === 'HOME_GPU_NO_FREEZE' && e.remembered === true && /remembered/.test(e.message));
+    await assert.rejects(() => r.start('job-b'), (e) => e.code === 'HOME_GPU_NO_FREEZE' && e.remembered === true && e.definite === true && /remembered/.test(e.message));
     // …also for another provider object on the same Docker host
     await assert.rejects(() => new HomeGpuProvider({ ...r.pcfg, device_index: 999 }).acquire({}), (e) => e.code === 'HOME_GPU_NO_FREEZE');
   });
@@ -1656,6 +1655,7 @@ test('F5: a free or unpriced Vast hire is refused without ackPostpayVastRisk —
   assert.equal(said.length, 1, first.join('\n'));
   assert.match(said[0], /ackPostpayVastRisk/);
   assert.match(said[0], /--ack-postpay-vast-risk/);
+  assert.match(said[0], /also lets PAID Vast hires start before their payment is mined/);
   assert.match(said[0], new RegExp(h.agentInfo.id));
   assert.ok(!first.some((l) => /\[Poll\] Error for|awaiting confirmation|did not start/.test(l)), first.join('\n'));
   assert.ok(h.state.agentSessions.has(h.agentInfo.id));
@@ -1678,7 +1678,7 @@ test('F5: a free or unpriced Vast hire is refused without ackPostpayVastRisk —
 test('F6c: a rental refused because the host cannot pause a jail is a skip too; the backend is told once per job (the attach-failed report), and a failed report does not throw', async () => {
   const h = vastAgent([]);
   const cl = h.state._testAgentSession.client;
-  const err = Object.assign(new Error('HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (x).'), { code: 'HOME_GPU_NO_FREEZE' });
+  const err = Object.assign(new Error('HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (x).'), { code: 'HOME_GPU_NO_FREEZE', definite: true });
   const job = { id: 'job-nofreeze' };
   let out;
   const first = await captureLogs(async () => { out = await cli.skipRefusedRentalStart(h.state, job, h.agentInfo, cl, err); });
@@ -1731,9 +1731,410 @@ test('F1: when the lift\'s own restore fails first, the poll\'s retry does that 
   assert.equal(typeof onDisk(h).savedAuthorizedKeys, 'string');
   await h.land();
   assert.equal(keysIn(h).trim(), '');
-  await sleep(SETTLE_MS + 20);
+  settleNow(h);
   await captureLogs(() => pollForJobs(h.state));
   assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
   assert.equal(onDisk(h).accessRestorePending, false);
   assert.equal(act(h).restoreRetry, undefined);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-ups round 3
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const hg3 = require('../src/providers/home-gpu');
+const { persistLeases } = require('../src/config.js');
+
+// A Docker host that keeps its containers (id → { running, labels }), so a jail nobody removes
+// stays. hooks[name] runs once when that call is made; hang / delay as in startingRental.
+// listContainers IGNORES its filters on purpose (it returns every container): what the sweep
+// may touch must hold even against a daemon that filters nothing.
+function jailHost({ hooks = {}, hang = {}, createLandsLateMs = 0, pauseDoesNothing = false, delay = {}, listNetworks = false, notRunningUntilStarted = false } = {}) {
+  const st = { paused: false, containers: new Map(), listFilters: [], specs: [] };
+  const calls = [];
+  const step = async (name) => {
+    calls.push(name);
+    const n = calls.filter((c) => c === name).length;
+    if (hooks[name]) { const f = hooks[name]; delete hooks[name]; await f(); }
+    if (delay[name] && delay[name][0] === n) await sleep(delay[name][1]);
+    if (hang[name] === true || hang[name] === n) await new Promise(() => {});
+  };
+  const need = (id) => { if (!st.containers.has(id)) throw dockerErr(404, `no such container - No such container: ${id}`); return st.containers.get(id); };
+  const mkCtr = (id) => ({
+    id,
+    async putArchive() { await step('putArchive'); need(id); },
+    async start() { await step('start'); need(id).running = true; },
+    async pause() { await step('pause'); need(id); if (!pauseDoesNothing) st.paused = true; },
+    async unpause() { await step('unpause'); need(id); if (!st.paused) throw dockerErr(500, 'server error - Container is not paused'); st.paused = false; },
+    async inspect() { await step('inspect'); const c = need(id); return { State: { Running: notRunningUntilStarted ? !!c.running : true, Paused: st.paused }, NetworkSettings: { Ports: { '22/tcp': [{ HostIp: '127.0.0.1', HostPort: '2222' }] } } }; },
+    async remove() { await step('remove'); need(id); st.containers.delete(id); },
+  });
+  let n = 0;
+  const docker = {
+    async createContainer(spec) {
+      await step('create');
+      const id = `ctr-${++n}`;
+      st.specs.push(spec);
+      const land = () => st.containers.set(id, { running: false, labels: { ...(spec.Labels || {}) } });
+      if (createLandsLateMs) { setTimeout(land, createLandsLateMs); await new Promise(() => {}); }
+      land();
+      return mkCtr(id);
+    },
+    getContainer(id) { return mkCtr(id); },
+    async listContainers(opts) {
+      st.listFilters.push(opts && opts.filters);
+      await step('list');
+      return [...st.containers.entries()].map(([Id, c]) => ({ Id, Labels: c.labels }));
+    },
+    getNetwork(name) { return { async inspect() { await step('netInspect'); return { Name: name }; } }; },
+    async createNetwork(spec) { await step('netCreate'); return { id: spec.Name }; },
+  };
+  if (listNetworks) docker.listNetworks = async () => { await step('netList'); return [{ Name: hg3.JAIL_NETWORK }]; };
+  seq++;
+  const name = `home${seq}`;
+  const pcfg = { type: 'home-gpu', ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 300 + seq, memory_mb: 8192, disk_gb: 40, usd_per_hour: 1, docker, docker_call_timeout_ms: TIMEOUT_MS, nvidia_copy_timeout_ms: TIMEOUT_MS, __probeSsh: async () => true, __nvidiaFiles: ['x'], __nvidiaDevices: [{ PathOnHost: '/dev/nvidia7', PathInContainer: '/dev/nvidia7', CgroupPermissions: 'rwm' }], __apparmorParser: () => {} };
+  const cfg = { compute: { max_usd_per_hour: 5, providers: { [name]: pcfg } } };
+  const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map() });
+  // as resolveRentalProvider builds it: the provider's id (and so its lease id) is its config name
+  const provider = new HomeGpuProvider({ id: name, ...pcfg });
+  const { acquireRentalLease } = require('../src/rental-job.js');
+  const start = (jobId = `job-jail-${seq}`) => acquireRentalLease({ controller: ctrl, provider, jobId, agentId: 'a', providerName: name });
+  const labels = (leaseId = name) => hg3.jailLabels(leaseId);
+  return { st, calls, hooks, docker, pcfg, cfg, ctrl, provider, start, name, labels };
+}
+const liveLease = (r) => r.ctrl.getLeases().find((l) => l.state !== 'released');
+
+// ── N1 (probe Q): the capacity-queue drain ──
+test('N1 (probe Q): a rental queued at capacity whose start is refused in the queue drain gives its agent back and is left unseen — once the payment mines, the next poll starts it', async () => {
+  const a = vastJob({ status: 'in_progress' });
+  assert.equal(a.payment.watchState, 'pending');
+  const h = vastAgent([]);                 // this pass lists no jobs: only the queue runs
+  h.state.seen.set(a.id, Date.now());      // the poll marks a job seen before it queues it
+  h.state.queue.push({ ...a, assignedAgent: h.agentInfo });
+  h.state.available.push(h.agentInfo);
+  const l1 = await captureLogs(() => pollForJobs(h.state));
+  assert.ok(l1.some((l) => l.includes(a.id) && /awaiting confirmation/.test(l)), l1.join('\n'));
+  assert.equal(h.state.queue.length, 0, 'the stale copy is not re-queued');
+  assert.equal(h.state.available.filter((x) => x.id === h.agentInfo.id).length, 1, 'the agent is back in the pool');
+  assert.equal(h.state.seen.has(a.id), false, 'left unseen: the poll lists it again');
+  assert.equal(h.state.active.has(a.id), false);
+  // the payment mines; the job is listed again with fresh data, and it starts
+  a.payment = { ...a.payment, watchState: null };
+  h.jobs = [a];
+  const started = [];
+  h.state._testStartRentalJob = async (args) => { started.push(args.job.id); h.state.active.set(args.job.id, { kind: 'gpu-rental', agentInfo: h.agentInfo }); };
+  const l2 = await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(started, [a.id], l2.join('\n'));
+  assert.ok(h.state.active.has(a.id));
+  assert.equal(h.state.seen.has(a.id), true);
+  // nit: a start that went through after waiting says so, and is no longer a quiet retry
+  assert.equal(l2.filter((l) => l.includes(a.id) && /New job/.test(l) && /it was waiting: VAST_PAYMENT_NOT_MINED/.test(l)).length, 1, l2.join('\n'));
+  assert.equal(h.state._rentalStartSkips.has(a.id), false);
+});
+
+test('N1: a queued job that DID start keeps its agent out of the pool and stays seen', async () => {
+  const a = vastJob({ status: 'in_progress', payment: { verified: true, watchState: null, hireDead: false } });
+  const h = vastAgent([]);
+  h.state.seen.set(a.id, Date.now());
+  h.state.queue.push({ ...a, assignedAgent: h.agentInfo });
+  h.state.available.push(h.agentInfo);
+  h.state._testStartRentalJob = async (args) => { h.state.active.set(args.job.id, { kind: 'gpu-rental', agentInfo: h.agentInfo }); };
+  await captureLogs(() => pollForJobs(h.state));
+  assert.ok(h.state.active.has(a.id));
+  assert.equal(h.state.available.length, 0);
+  assert.equal(h.state.seen.has(a.id), true);
+});
+
+// ── P1 (probe C): a crash mid-start ──
+test('P1 (probe C): the jail\'s id is on the lease file from the moment the jail exists; after a crash mid-start the next boot removes the jail and the lease, even if the job reads active', async () => {
+  let snap = null;
+  const r = jailHost({ hooks: { start: async () => { snap = JSON.parse(JSON.stringify(loadLeases())); } } });
+  await captureLogs(() => r.start());
+  const id = liveLease(r).id;
+  assert.equal(snap[id].state, 'pending');
+  assert.equal(snap[id].meta.containerId, 'ctr-1', 'on disk before the jail is started');
+  // the crash: the process died at that point. A new one boots from that file; the jail is there.
+  persistLeases(new Map(Object.entries(snap)));
+  assert.ok(r.st.containers.has('ctr-1'));
+  const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => true)); // the job list says "active"
+  assert.equal(r.st.containers.has('ctr-1'), false, 'the jail (and the tunnel port it held) is gone');
+  assert.equal(boot.getLeases().filter((l) => l.state !== 'released').length, 0, 'a lease that was only being started is never kept as a live rental');
+  assert.equal((loadLeases()[id] || { state: 'released' }).state, 'released');
+});
+
+test('P1: a live rental (ready, paid time left) is still kept at boot, with its jail', async () => {
+  const r = jailHost();
+  await captureLogs(() => r.start());
+  const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+  assert.equal(boot.getLeases().filter((l) => l.state === 'ready').length, 1);
+  assert.ok(r.st.containers.has('ctr-1'));
+});
+
+// ── M1: the NVIDIA userspace copy has its own bound ──
+test('M1: the NVIDIA copy bound is the time its bytes take at 10 MB/s, at least 10 s, at most 120 s; config can only shorten it', async () => {
+  const MB = 1024 * 1024;
+  assert.equal(hg3.nvidiaCopyTimeoutMs(0), 10_000);
+  assert.equal(hg3.nvidiaCopyTimeoutMs(50 * MB), 10_000);
+  assert.equal(hg3.nvidiaCopyTimeoutMs(500 * MB), 50_000);
+  assert.equal(hg3.nvidiaCopyTimeoutMs(5000 * MB), 120_000);
+  assert.equal(hg3.NVIDIA_COPY_TIMEOUT_MAX_MS, 120_000);
+  assert.equal(hg3.nvidiaCopyTimeoutMs(500 * MB, 80), 80);
+  assert.equal(hg3.nvidiaCopyTimeoutMs(500 * MB, 999_999), 50_000, 'never lengthened by config');
+  assert.equal(hg3.nvidiaCopyTimeoutMs(NaN), 10_000);
+  // the provider sizes it from the files it will copy (a 300 MB sparse file here)
+  const f = path.join(TEST_HOME, 'libnvidia-fake.so');
+  fs.writeFileSync(f, '');
+  fs.truncateSync(f, 300 * MB);
+  const p = new HomeGpuProvider({ docker: fakeDocker() });
+  assert.equal(p._nvidiaCopyTimeoutMs([f, '/no/such/file']), 30_000);
+  assert.equal(new HomeGpuProvider({ docker: fakeDocker(), nvidia_copy_timeout_ms: 80 })._nvidiaCopyTimeoutMs([f]), 80);
+});
+
+test('M1: a copy slower than the 10 s call bound but inside its own bound does not fail the start', async () => {
+  // call bound 80 ms, copy bound 800 ms, the copy takes 250 ms
+  const r = jailHost({ delay: { putArchive: [2, 250] } });
+  r.provider.cfg.nvidia_copy_timeout_ms = 800;
+  let out = null;
+  await captureLogs(async () => { out = await r.start(); });
+  assert.equal(out.lease.state, 'ready');
+});
+
+// ── M2: labelled jails and the orphan sweep ──
+test('M2: a jail is created with labels naming its kind, its lease and this dispatcher install', async () => {
+  const r = jailHost();
+  await captureLogs(() => r.start());
+  const L = r.st.specs[0].Labels;
+  assert.equal(L['j41.kind'], 'gpu-jail');
+  assert.equal(L['j41.lease.id'], liveLease(r).id);
+  assert.equal(L['j41.dispatcher'], hg3.installLabel());
+  assert.equal(hg3.installLabel(), require('crypto').createHash('sha256').update(path.join(TEST_HOME, '.j41', 'dispatcher')).digest('hex').slice(0, 16), 'named after this install\'s own directory');
+  assert.match(hg3.installLabel(), /^[0-9a-f]{16}$/);
+});
+
+test('M2 (probe T): a create that times out and finishes later leaves a jail no lease knows — the reconcile removes it', async () => {
+  const r = jailHost({ createLandsLateMs: TIMEOUT_MS * 2 });
+  await captureLogs(() => assert.rejects(() => r.start(), /HOME_GPU_DOCKER_TIMEOUT/));
+  await sleep(TIMEOUT_MS * 3);
+  assert.deepEqual([...r.st.containers.keys()], ['ctr-1'], 'the late jail is there, on no lease');
+  const lines = await captureLogs(() => r.ctrl.reconcileTick());
+  assert.equal(r.st.containers.size, 0);
+  assert.ok(lines.some((l) => /removed a rental jail no lease knows/.test(l)), lines.join('\n'));
+  // the list asked the daemon for exactly this install's jails of this lease
+  assert.deepEqual(r.st.listFilters[0], { label: ['j41.kind=gpu-jail', `j41.dispatcher=${hg3.installLabel()}`, `j41.lease.id=${r.name}`] });
+});
+
+test('M2: the sweep never removes a live lease\'s jail, another lease\'s jail, another install\'s jail or an unlabelled container — even when the daemon filters nothing', async () => {
+  const r = jailHost();
+  await captureLogs(() => r.start());
+  r.st.containers.set('orphan', { running: true, labels: r.labels() });
+  r.st.containers.set('other-lease', { running: true, labels: r.labels('some-other-provider') });
+  r.st.containers.set('other-install', { running: true, labels: { ...r.labels(), 'j41.dispatcher': 'feedfacefeedface' } });
+  r.st.containers.set('not-a-jail', { running: true, labels: { ...r.labels(), 'j41.kind': 'worker' } });
+  r.st.containers.set('unlabelled', { running: true, labels: {} });
+  await captureLogs(() => r.ctrl.reconcileTick());
+  assert.deepEqual([...r.st.containers.keys()].sort(), ['ctr-1', 'not-a-jail', 'other-install', 'other-lease', 'unlabelled']);
+  // a held (paused) live rental's jail is kept too
+  r.ctrl.setLeasePaymentHold(liveLease(r).id, Date.now(), { paymentHoldKind: 'hire' });
+  r.st.paused = true;
+  await captureLogs(() => r.ctrl.reconcileTick());
+  assert.ok(r.st.containers.has('ctr-1'));
+});
+
+test('M2: nothing is swept while a rental of that provider is being started (its new jail may not be on its lease yet), nor a jail that became live while the list was in flight', async () => {
+  let during = null;
+  const r = jailHost({ hooks: { start: async () => { await r.ctrl.sweepOrphanJails(); during = [...r.st.containers.keys()]; } } });
+  r.st.containers.set('orphan', { running: false, labels: r.labels() });
+  await captureLogs(() => r.start());
+  assert.deepEqual(during.sort(), ['ctr-1', 'orphan'], 'left alone during the start');
+  await captureLogs(() => r.ctrl.sweepOrphanJails());
+  assert.deepEqual([...r.st.containers.keys()], ['ctr-1'], 'the orphan goes once the start is over');
+  // provider level: isLive is asked after the list came back
+  let listed = false;
+  r.st.containers.set('late-live', { running: true, labels: r.labels() });
+  r.hooks.list = async () => { listed = true; };
+  const out = await r.provider.sweepOrphanJails({ isLive: (id) => { assert.equal(listed, true); return id === 'late-live' || id === 'ctr-1'; } });
+  assert.deepEqual(out.removed, []);
+  assert.ok(r.st.containers.has('late-live'));
+  await assert.rejects(() => r.provider.sweepOrphanJails({}), /isLive is required/);
+});
+
+test('M2: the boot sweep removes a jail left by a crash before its id reached the lease file; a list that hangs is cut off and said once', async () => {
+  const r = jailHost();
+  r.st.containers.set('crashed', { running: true, labels: r.labels() });
+  const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+  assert.equal(r.st.containers.size, 0);
+  const q = jailHost({ hang: { list: true } });
+  const a = await captureLogs(() => within(TIMEOUT_MS * 6, q.ctrl.reconcileTick()));
+  const b = await captureLogs(() => within(TIMEOUT_MS * 6, q.ctrl.reconcileTick()));
+  assert.equal(a.filter((l) => /could not look for leftover rental jails/.test(l)).length, 1);
+  assert.equal(b.length, 0, 'not repeated every tick');
+  // a jail that cannot be removed is reported, and the tick goes on
+  const z = jailHost({ hang: { remove: true } });
+  z.st.containers.set('stuck', { running: true, labels: z.labels() });
+  const lines = await captureLogs(() => within(TIMEOUT_MS * 6, z.ctrl.reconcileTick()));
+  assert.ok(lines.some((l) => /could NOT be removed/.test(l)), lines.join('\n'));
+});
+
+// ── M3 (probe P): only a definite freezer error is "this host cannot pause" ──
+test('M3 (probe P): a self-test pause that TIMES OUT refuses this start but is not remembered — the next start tests again; an error or a state that disagrees is remembered', async () => {
+  const r = jailHost({ hang: { pause: 1 } });
+  let err = null;
+  await captureLogs(async () => { try { await r.start('job-p1'); } catch (e) { err = e; } });
+  assert.equal(err.code, 'HOME_GPU_NO_FREEZE', 'refused: fail closed');
+  assert.equal(err.definite, false);
+  assert.match(err.message, /did not finish/);
+  assert.equal(hg3.freezerFailure(r.docker), null, 'no 10-minute window');
+  assert.equal(r.st.containers.size, 0, 'the jail is removed');
+  let out = null;
+  await captureLogs(async () => { out = await r.start('job-p2'); });
+  assert.equal(out.lease.state, 'ready', 'the next start ran the test again and passed');
+  // a pause the daemon answers but that does not pause is definite
+  const d = jailHost({ pauseDoesNothing: true });
+  await captureLogs(async () => { try { await d.start(); } catch (e) { err = e; } });
+  assert.equal(err.definite, true);
+  assert.ok(hg3.freezerFailure(d.docker));
+  // an unpause that times out is not definite either
+  const u = jailHost({ hang: { unpause: 1 } });
+  await captureLogs(async () => { try { await u.start(); } catch (e) { err = e; } });
+  assert.equal(err.code, 'HOME_GPU_NO_FREEZE');
+  assert.equal(err.definite, false);
+  assert.equal(hg3.freezerFailure(u.docker), null);
+});
+
+test('M3: a pause test that only timed out is a skip the next poll retries, said once, and is NOT reported to the backend as "host cannot pause"', async () => {
+  const h = vastAgent([]);
+  const cl = h.state._testAgentSession.client;
+  const err = Object.assign(new Error('HOME_GPU_NO_FREEZE: the pause test on the rental jail did not finish (x).'), { code: 'HOME_GPU_NO_FREEZE', definite: false });
+  let out;
+  const lines = await captureLogs(async () => { out = await cli.skipRefusedRentalStart(h.state, { id: 'job-unproven' }, h.agentInfo, cl, err); await cli.skipRefusedRentalStart(h.state, { id: 'job-unproven' }, h.agentInfo, cl, err); });
+  assert.deepEqual(out, { skipped: 'HOME_GPU_FREEZE_UNPROVEN' });
+  assert.equal(lines.length, 1);
+  assert.equal(h.reports.length, 0);
+});
+
+// ── M4: the report goes once per job ever ──
+test('M4: the "rental could not start" report is on disk once it went through — a restart does not send it again; one that failed is tried again by the next process', async () => {
+  const err = Object.assign(new Error('HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (x).'), { code: 'HOME_GPU_NO_FREEZE', definite: true });
+  const h = vastAgent([]);
+  const cl = h.state._testAgentSession.client;
+  const job = { id: `job-m4-${Date.now()}` };
+  await captureLogs(() => cli.skipRefusedRentalStart(h.state, job, h.agentInfo, cl, err));
+  assert.equal(h.reports.length, 1);
+  assert.ok(cli.loadRentalStartReported()[job.id] > 0, 'on disk');
+  // a new process: fresh state, same disk
+  const h2 = vastAgent([]);
+  const lines = await captureLogs(() => cli.skipRefusedRentalStart(h2.state, job, h2.agentInfo, h2.state._testAgentSession.client, err));
+  assert.equal(h2.reports.length, 0, 'not sent again after a restart');
+  assert.ok(lines.some((l) => /rental NOT started/.test(l)), 'the skip itself is still said');
+  // a report that failed is not on disk, so the next process sends it
+  const job2 = { id: `job-m4b-${Date.now()}` };
+  const h3 = vastAgent([]);
+  await captureLogs(() => cli.skipRefusedRentalStart(h3.state, job2, h3.agentInfo, { async reportWorkerAttachFailed() { throw new Error('ECONNRESET'); } }, err));
+  assert.equal(cli.loadRentalStartReported()[job2.id], undefined);
+  const h4 = vastAgent([]);
+  await captureLogs(() => cli.skipRefusedRentalStart(h4.state, job2, h4.agentInfo, h4.state._testAgentSession.client, err));
+  assert.equal(h4.reports.length, 1);
+  // entries older than 30 days are dropped on load
+  const at = cli.loadRentalStartReported()[job.id];
+  assert.ok(cli.loadRentalStartReported(at + 29 * 86_400_000)[job.id]);
+  assert.equal(cli.loadRentalStartReported(at + 30 * 86_400_000)[job.id], undefined);
+});
+
+// ── M5: the network read is a list call (its abort reaches the request) ──
+test('M5: the jail network is looked up with listNetworks (exact name), and a read that hangs is aborted and not retried as a create', async () => {
+  const bounded = (what, fn) => hg3.boundedDockerCall(what, TIMEOUT_MS, fn);
+  const seen = [];
+  const mk = (nets) => ({
+    created: 0,
+    async listNetworks(opts) { seen.push(opts); return nets; },
+    getNetwork() { throw new Error('inspect must not be used when listNetworks exists'); },
+    async createNetwork() { this.created++; },
+  });
+  const have = mk([{ Name: hg3.JAIL_NETWORK }]);
+  assert.equal(await hg3.ensureJailNetwork(have, bounded), hg3.JAIL_NETWORK);
+  assert.equal(have.created, 0);
+  assert.deepEqual(seen[0].filters, { name: [hg3.JAIL_NETWORK] });
+  assert.ok(seen[0].abortSignal, 'the call carries the abort signal');
+  // the name filter matches substrings: a longer name is not the jail network
+  const near = mk([{ Name: `${hg3.JAIL_NETWORK}-old` }]);
+  await hg3.ensureJailNetwork(near, bounded);
+  assert.equal(near.created, 1);
+  // hung: cut off, the request aborted, no create
+  let signal = null;
+  const hung = { created: 0, async listNetworks(opts) { signal = opts.abortSignal; await new Promise(() => {}); }, async createNetwork() { this.created++; } };
+  await assert.rejects(() => within(TIMEOUT_MS * 4, hg3.ensureJailNetwork(hung, bounded)), (e) => e.code === 'HOME_GPU_DOCKER_TIMEOUT');
+  assert.equal(signal.aborted, true);
+  assert.equal(hung.created, 0);
+  // and a rental start uses it
+  const r = jailHost({ listNetworks: true });
+  await captureLogs(() => r.start());
+  assert.ok(r.calls.includes('netList'));
+  assert.ok(!r.calls.includes('netInspect'));
+});
+
+// ── M6 (probes R1, R2): the reconcile does not touch a rental that is still starting, healthy or not ──
+test('M6 (probe R1): a reconcile tick while the jail is being created (pending, no container yet) does not release the lease or the card lock', async () => {
+  let during = null;
+  const r = jailHost({ hooks: { create: async () => {
+    const before = r.calls.length;
+    const lines = await captureLogs(() => r.ctrl.reconcileTick());
+    during = { state: r.ctrl.getLeases()[0].state, lock: fs.existsSync(hg3.deviceLockPath(r.pcfg.device_index)), busy: r.provider._busy, lines, dockerCalls: r.calls.slice(before) };
+  } } });
+  let out = null;
+  await captureLogs(async () => { out = await r.start(); });
+  assert.equal(during.state, 'pending');
+  assert.equal(during.lock, true, 'the card lock is still held');
+  assert.equal(during.busy, true);
+  assert.deepEqual(during.dockerCalls, [], 'not probed, not swept');
+  assert.equal(out.lease.state, 'ready');
+  assert.equal(liveLease(r).state, 'ready');
+});
+
+test('M6 (probe R2): a reconcile tick while the jail is created but not started (it reads "not running") does not remove it under its own start', async () => {
+  let ticked = 0;
+  const r = jailHost({ notRunningUntilStarted: true, hooks: { putArchive: async () => { ticked++; await captureLogs(() => r.ctrl.reconcileTick()); } } });
+  let out = null;
+  await captureLogs(async () => { out = await r.start(); });
+  assert.equal(ticked, 1);
+  assert.equal(out.lease.state, 'ready');
+  assert.ok(r.st.containers.has('ctr-1'));
+  assert.equal(r.calls.filter((c) => c === 'remove').length, 0);
+  // once it is a live rental, a jail that died IS released as before
+  r.st.containers.get('ctr-1').running = false;
+  await captureLogs(() => r.ctrl.reconcileTick());
+  assert.equal(r.ctrl.getLeases()[0].state, 'released');
+});
+
+test('M2: a start that begins while the sweep\'s list is in flight protects every jail of that provider; a provider that is not a home-GPU one is never asked for its containers', async () => {
+  const r = jailHost();
+  r.st.containers.set('orphan', { running: true, labels: r.labels() });
+  // the list is on its way to the daemon when a rental start records its pending lease
+  r.hooks.list = async () => { r.ctrl._injectBoundLease({ id: r.name, provider: 'home-gpu', providerName: r.name, state: 'pending', jobId: 'job-just-begun', usdPerHour: 0, expiresAt: null, meta: {} }, r.provider, 'a'); };
+  await captureLogs(() => r.ctrl.sweepOrphanJails());
+  assert.ok(r.st.containers.has('orphan'), 'left for a later tick: it could be the jail that start is creating');
+  // a Vast table that happens to carry a docker client is not swept
+  let listed = 0;
+  const fake = { async listContainers() { listed++; return []; } };
+  const ctrl = supply.createSupplyController({ cfg: { compute: { providers: { v1: { type: 'vast', api_key: 'k', base: 'http://127.0.0.1:9', docker: fake } } } }, agentConfigs: new Map() });
+  await captureLogs(() => ctrl.sweepOrphanJails());
+  assert.equal(listed, 0);
+});
+
+test('F3: with a controller that cannot record the time, the owed restore still waits 15 s from the moment it is owed', async () => {
+  const h = jail();
+  const real = h.state.computeSupply;
+  h.state.computeSupply = new Proxy(real, { get: (t, p) => (p === 'armLateWriteSettle' ? undefined : t[p]) });
+  const realPut = h.docker.container.putArchive;
+  let first = true;
+  h.docker.container.putArchive = async (stream, opts) => {
+    if (!first) return realPut(stream, opts);
+    first = false;
+    await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+    await new Promise(() => {});
+  };
+  const t0 = Date.now();
+  await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, t0, { kind: 'hire' }));
+  assert.ok(act(h).restoreRetry.nextAt >= t0 + TIMEOUT_MS + 15_000 - 5, `got +${act(h).restoreRetry.nextAt - t0} ms`);
 });

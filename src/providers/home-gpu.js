@@ -290,7 +290,13 @@ async function ensureJailNetwork(docker, bounded = (what, fn) => fn(undefined)) 
   if (!docker || typeof docker.createNetwork !== 'function') {
     throw homeGpuNoNet('docker.createNetwork required for j41-gpu-jail (no docker0 fallback)');
   }
-  if (typeof docker.getNetwork === 'function') {
+  // Round 3 (M5): dockerode's Network.inspect does not pass an abortSignal on, so a cut-off
+  // read would keep its request open. listNetworks does (the name filter matches substrings:
+  // the exact name is checked here). A client with no listNetworks falls back to the inspect.
+  if (typeof docker.listNetworks === 'function') {
+    const nets = await bounded('network list', (abortSignal) => docker.listNetworks({ filters: { name: [JAIL_NETWORK] }, abortSignal }));
+    if (Array.isArray(nets) && nets.some((n) => n && n.Name === JAIL_NETWORK)) return JAIL_NETWORK;
+  } else if (typeof docker.getNetwork === 'function') {
     try {
       await bounded('network inspect', (abortSignal) => docker.getNetwork(JAIL_NETWORK).inspect({ abortSignal }));
       return JAIL_NETWORK;
@@ -359,7 +365,7 @@ async function injectRenterAuthorizedKeys(container, publicKey, bounded = unboun
   await bounded('injecting authorized_keys', (abortSignal) => container.putArchive(tarAuthorizedKeys(publicKey), { path: '/home/renter/.ssh', abortSignal }));
 }
 
-async function injectNvidiaUserspace(container, files, bounded = unbounded) {
+async function injectNvidiaUserspace(container, files, bounded = unbounded) { // bounded: the caller's own (longer) bound
   if (!container || typeof container.putArchive !== 'function') {
     throw new Error('HOME_GPU_NO_NVIDIA: container.putArchive required to inject nvidia userspace');
   }
@@ -501,6 +507,42 @@ function clearFreezerFailure(key) {
   if (key) freezerFailuresByDocker.delete(key); else hostFreezerFailure = null;
 }
 
+const LATE_WRITE_SETTLE_MIN_MS = 15_000;
+
+// Round 3 (M1): the NVIDIA userspace copy can be hundreds of MB, so it gets its own bound: the
+// time the bytes take at 10 MB/s, never under the 10 s call bound, never over 120 s. A config
+// value (nvidia_copy_timeout_ms) can only shorten it.
+const NVIDIA_COPY_MIN_BYTES_PER_S = 10 * 1024 * 1024;
+const NVIDIA_COPY_TIMEOUT_MAX_MS = 120_000;
+function nvidiaCopyTimeoutMs(bytes, cfgMs) {
+  const b = Number(bytes);
+  const bySize = Number.isFinite(b) && b > 0 ? Math.ceil((b / NVIDIA_COPY_MIN_BYTES_PER_S) * 1000) : 0;
+  const ms = Math.min(Math.max(DOCKER_CALL_TIMEOUT_MS, bySize), NVIDIA_COPY_TIMEOUT_MAX_MS);
+  const n = Number(cfgMs);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, ms) : ms;
+}
+function hostFilesBytes(files) {
+  let sum = 0;
+  for (const f of (files || [])) {
+    try { const st = fs.statSync(f); if (st.isFile()) sum += st.size; } catch { /* missing: not copied */ }
+  }
+  return sum;
+}
+
+// Round 3 (M2): every jail is labelled at create, so one that no lease knows can be found.
+// j41.dispatcher names the install (its config directory), so two dispatchers on one Docker
+// host, or a test run, never see each other's jails.
+const JAIL_LABEL_KIND = 'j41.kind';
+const JAIL_KIND = 'gpu-jail';
+const JAIL_LABEL_LEASE = 'j41.lease.id';
+const JAIL_LABEL_INSTALL = 'j41.dispatcher';
+function installLabel() {
+  return require('crypto').createHash('sha256').update(path.join(os.homedir(), '.j41', 'dispatcher')).digest('hex').slice(0, 16);
+}
+function jailLabels(leaseId) {
+  return { [JAIL_LABEL_KIND]: JAIL_KIND, [JAIL_LABEL_LEASE]: String(leaseId), [JAIL_LABEL_INSTALL]: installLabel() };
+}
+
 class HomeGpuProvider extends ComputeProvider {
   constructor(cfg = {}) {
     super();
@@ -542,10 +584,42 @@ class HomeGpuProvider extends ComputeProvider {
     return this.cfg && this.cfg.docker ? this.cfg.docker : null;
   }
 
-  // F1: how long after a restore a cut-off authorized_keys write is given to land or die: the
-  // call bound plus half of it again (10 s + 5 s by default).
+  // F1: how long after a restore a cut-off authorized_keys write is given to land or die: one
+  // and a half call bounds, and never under 15 s (a shortened bound does not shorten it).
   lateWriteSettleMs() {
-    return Math.ceil(this._dockerTimeoutMs() * 1.5);
+    return Math.max(LATE_WRITE_SETTLE_MIN_MS, Math.ceil(this._dockerTimeoutMs() * 1.5));
+  }
+
+  // Round 3 (M1): the bound on the NVIDIA userspace copy (config can only shorten it).
+  _nvidiaCopyTimeoutMs(files) {
+    return nvidiaCopyTimeoutMs(hostFilesBytes(files), this.cfg && this.cfg.nvidia_copy_timeout_ms);
+  }
+
+  // The id of the one lease this provider hands out (its jails carry it as a label).
+  _leaseId() {
+    return String((this.cfg && this.cfg.id) || `home-gpu:${this._deviceIndex()}`);
+  }
+
+  // Round 3 (M2): remove this provider's labelled jails that no live lease owns: a create that
+  // timed out and finished later, or a jail left by a crash before its id reached the lease
+  // file. `isLive(id)` says a jail is a live lease's (or may be one being started): it is asked
+  // per jail, after the list, and such a jail is never touched. Only
+  // jails made by THIS dispatcher install for THIS provider's lease are listed. Bounded calls.
+  async sweepOrphanJails({ isLive } = {}) {
+    if (typeof isLive !== 'function') throw new Error('HOME_GPU_SWEEP: isLive is required');
+    if (!this.docker || typeof this.docker.listContainers !== 'function') return { removed: [], failed: [] };
+    const filters = { label: [`${JAIL_LABEL_KIND}=${JAIL_KIND}`, `${JAIL_LABEL_INSTALL}=${installLabel()}`, `${JAIL_LABEL_LEASE}=${this._leaseId()}`] };
+    const list = await this._bounded('list jails', (abortSignal) => this.docker.listContainers({ all: true, filters, abortSignal }));
+    const removed = []; const failed = [];
+    for (const c of (Array.isArray(list) ? list : [])) {
+      const id = c && c.Id;
+      const labels = (c && c.Labels) || {};
+      // the daemon filtered; check again here (a filter the daemon ignored must never widen this)
+      if (!id || labels[JAIL_LABEL_KIND] !== JAIL_KIND || labels[JAIL_LABEL_INSTALL] !== installLabel() || labels[JAIL_LABEL_LEASE] !== this._leaseId()) continue;
+      if (isLive(id)) continue;
+      try { await this._forceRemove(id); removed.push(id); } catch (e) { failed.push({ id, reason: (e && e.message) || String(e) }); }
+    }
+    return { removed, failed };
   }
 
   _gpu() {
@@ -613,6 +687,7 @@ class HomeGpuProvider extends ComputeProvider {
     if (failed) {
       const err = new Error(`${failed.reason} (remembered; the pause test runs again in ${Math.max(1, Math.ceil((failed.until - Date.now()) / 60000))}m)`);
       err.code = 'HOME_GPU_NO_FREEZE';
+      err.definite = true;
       err.remembered = true;
       throw err;
     }
@@ -660,7 +735,7 @@ class HomeGpuProvider extends ComputeProvider {
     }
   }
 
-  async waitReady(lease, { timeoutMs = 60000 } = {}) {
+  async waitReady(lease, { timeoutMs = 60000, onContainerId = null } = {}) {
     let container = null;
     try {
       const hostname = assertTunnelHostname(this.cfg.ssh_hostname);
@@ -705,6 +780,7 @@ class HomeGpuProvider extends ComputeProvider {
       try {
         container = await bounded('create', (abortSignal) => this.docker.createContainer({
           abortSignal,
+          Labels: jailLabels(lease.id),
           Image: jailImageRef(this.cfg),
           Hostname: 'gpu-jail',
           ExposedPorts: { '22/tcp': {} },
@@ -745,9 +821,18 @@ class HomeGpuProvider extends ComputeProvider {
       // Record before start so a throw cannot orphan the jail or hide the id from release.
       this._containerId = container.id;
       lease.meta.containerId = container.id;
+      // Round 3 (P1): the id goes to the lease file NOW (the caller persists it). A crash from
+      // here on leaves a lease that names its jail, so the next boot removes it; before, the
+      // jail kept the tunnel port and every later rental on this card failed.
+      if (typeof onContainerId === 'function') {
+        try { onContainerId(container.id); } catch (e) { console.error(`[home-gpu] could not record the jail id of ${lease.id}: ${(e && e.message) || e}`); }
+      }
 
       await injectRenterAuthorizedKeys(container, pair.publicKey, bounded);
-      if (nvidiaFiles.length) await injectNvidiaUserspace(container, nvidiaFiles, bounded);
+      if (nvidiaFiles.length) {
+        const copyMs = this._nvidiaCopyTimeoutMs(nvidiaFiles); // M1: by size, not the 10 s bound
+        await injectNvidiaUserspace(container, nvidiaFiles, (what, fn) => boundedDockerCall(what, copyMs, fn));
+      }
       await bounded('start', (abortSignal) => container.start({ abortSignal }));
       // Fix round 1 (ruling C): a box that cannot be frozen cannot honour a payment hold. Prove
       // one pause + unpause round trip on the fresh jail before any credential leaves; a failure
@@ -755,7 +840,7 @@ class HomeGpuProvider extends ComputeProvider {
       try {
         await this._freezerSelfTest(container);
       } catch (e) {
-        noteFreezerFailure(this._freezerKey(), e && e.message);
+        if (e && e.definite) noteFreezerFailure(this._freezerKey(), e.message);
         throw e;
       }
       clearFreezerFailure(this._freezerKey());
@@ -880,9 +965,18 @@ class HomeGpuProvider extends ComputeProvider {
   }
 
   async _freezerSelfTest(container) {
-    const fail = (why) => {
-      const err = new Error(`HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (${why}). A payment hold could not stop it, so the rental is refused.`);
+    // Round 3 (M3): `definite` = the daemon answered with an error, or the jail's state
+    // disagrees after the call: this host cannot freeze. A call that only timed out proves
+    // nothing about the freezer: this start is refused all the same (fail closed), but it is
+    // not remembered and not reported.
+    const fail = (e) => {
+      const why = (e && e.message) || String(e);
+      const timedOut = !!(e && e.code === 'HOME_GPU_DOCKER_TIMEOUT');
+      const err = new Error(timedOut
+        ? `HOME_GPU_NO_FREEZE: the pause test on the rental jail did not finish (${why}). Without it a payment hold could not be trusted to stop the jail, so this start is refused; the next one tests again.`
+        : `HOME_GPU_NO_FREEZE: this host cannot pause the rental jail (${why}). A payment hold could not stop it, so the rental is refused.`);
       err.code = 'HOME_GPU_NO_FREEZE';
+      err.definite = !timedOut;
       return err;
     };
     let paused = false;
@@ -893,13 +987,13 @@ class HomeGpuProvider extends ComputeProvider {
       if (st.gone || !st.paused) throw new Error('the jail is not paused after a pause');
     } catch (e) {
       if (paused) { try { await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal })); } catch { /* removed by the caller */ } }
-      throw fail((e && e.message) || String(e));
+      throw fail(e);
     }
     try {
       await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal }));
       const st = await this._pauseState(container);
       if (st.gone || st.paused) throw new Error('the jail is still paused after an unpause');
-    } catch (e) { throw fail((e && e.message) || String(e)); }
+    } catch (e) { throw fail(e); }
   }
 
   // Task 4c: is the jail paused? Bounded. { gone } when there is no such container.
@@ -1004,6 +1098,7 @@ class HomeGpuProvider extends ComputeProvider {
 
 module.exports = {
   FREEZER_FAILURE_TTL_MS, freezerFailure, noteFreezerFailure, clearFreezerFailure,
+  nvidiaCopyTimeoutMs, NVIDIA_COPY_TIMEOUT_MAX_MS, jailLabels, installLabel, LATE_WRITE_SETTLE_MIN_MS,
   HomeGpuProvider, assertTunnelHostname, assertTunnelPort, assertJailResources,
   jailImageRef, deviceLockPath, generateRenterKeypair, reclaimStaleHomeGpuLocks,
   JAIL_MASKED_PATHS, JAIL_READONLY_PATHS, JAIL_CAP_ADD, tarAuthorizedKeys, injectRenterAuthorizedKeys,

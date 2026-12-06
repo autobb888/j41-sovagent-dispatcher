@@ -145,7 +145,13 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // spend ceiling until the next tick. A release that fails stays release-pending (retried).
   let ready;
   try {
-    ready = await provider.waitReady(pending, { timeoutMs: 300000, readyFor: 'ssh', ...waitOpts });
+    ready = await provider.waitReady(pending, {
+      timeoutMs: 300000,
+      readyFor: 'ssh',
+      // Round 3 (P1): the jail's id is written to the lease file the moment the jail exists.
+      onContainerId: (containerId) => { if (typeof controller.noteLeaseContainer === 'function') controller.noteLeaseContainer(pending.id, containerId); },
+      ...waitOpts,
+    });
   } catch (e) {
     try { await controller.releaseLease(pending); } catch (re) {
       console.error(`[Rental] ${jobId}: the lease of a start that failed could not be released (${(re && re.message) || re})`);

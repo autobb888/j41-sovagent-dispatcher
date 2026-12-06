@@ -85,6 +85,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   const compute = (cfg && cfg.compute) || {};
   const provCfgs = compute.providers || {};
 
+  const sweepErrorLogged = new Set();
   function persist() { try { persistLeases(leases); } catch { /* logged by writer */ } }
 
   // Point an agent's proxy upstream at a ready lease. A job-bound (rental) lease is NEVER
@@ -128,6 +129,45 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     bound.set(l.id, { provider, agentId: l.boundAgentId, jobId: l.jobId });
     persist();
     return l;
+  }
+
+  // Round 3 (P1): a rental's jail was just created: its container id goes to the lease file at
+  // once, so a crash during the rest of the start leaves a lease that names its jail (the next
+  // boot removes it). Before, the id lived in memory until the start finished.
+  function noteLeaseContainer(leaseId, containerId) {
+    const cur = leases.get(leaseId);
+    if (!cur || !containerId) return null;
+    const next = { ...cur, meta: { ...(cur.meta || {}), containerId } };
+    leases.set(leaseId, next);
+    persist();
+    return next;
+  }
+
+  // Round 3 (M2): the backstop for a jail no lease names (a create that timed out and finished
+  // later; a crash before the id was written). Each configured home-gpu provider removes its
+  // own labelled jails that are not a live lease's. A provider whose rental is being started
+  // right now is left for the next tick: its new jail may not be on its lease yet.
+  async function sweepOrphanJails() {
+    const out = { removed: [], failed: [] };
+    for (const [name, pcfg] of Object.entries(provCfgs)) {
+      if (!pcfg || pcfg.type !== 'home-gpu') continue;
+      let provider;
+      try { provider = createProvider('home-gpu', { id: name, ...pcfg }); } catch { continue; }
+      if (typeof provider.sweepOrphanJails !== 'function') continue;
+      // Both are asked again for every listed jail, AFTER the list came back: a start that began
+      // while the list was in flight is seen.
+      const starting = () => [...leases.values()].some((l) => l && l.providerName === name && l.state === 'pending');
+      const live = (id) => [...leases.values()].some((l) => l && l.meta && l.meta.containerId === id);
+      if (starting()) continue;
+      try {
+        const r = await provider.sweepOrphanJails({ isLive: (id) => starting() || live(id) });
+        for (const id of r.removed) { out.removed.push(id); console.warn(`[Compute] removed a rental jail no lease knows (${name}: ${String(id).slice(0, 12)})`); }
+        for (const f of r.failed) { out.failed.push(f); console.error(`[Compute] a rental jail no lease knows could NOT be removed (${name}: ${String(f.id).slice(0, 12)}: ${f.reason})`); }
+      } catch (e) {
+        if (!sweepErrorLogged.has(name)) { sweepErrorLogged.add(name); console.warn(`[Compute] could not look for leftover rental jails of "${name}" (${(e && e.message) || e})`); }
+      }
+    }
+    return out;
   }
 
   // Try to release; on success mark 'released', on failure keep 'release-pending' (C2).
@@ -491,17 +531,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
           continue;
         }
 
+        // Follow-ups round 2 (F2) / round 3 (M6): a rental still being started (pending, or no
+        // expiry yet) belongs to its start. It is not probed at all: a jail that is created but
+        // not running yet reads "unhealthy" and was released under its own start, and the
+        // freezer self-test pauses the fresh jail on purpose. Its start makes it ready or
+        // releases it; a start cut short by a crash is released at the next boot.
+        if (lease.jobId && (lease.state === 'pending' || !lease.expiresAt)) continue;
+
         const health = await provider.probe(lease);
         if (health.healthy) {
           // Task 4c: the lease as it is NOW — a hold (or a freeze mark) written while the probe
           // was in flight must not be overwritten by the copy read before it.
           const cur = leases.get(id);
           if (!cur || cur.state === 'released' || cur.state === 'release-pending') continue;
-          // Follow-ups round 2 (F2): a rental still being started (pending before the probe, or
-          // no expiry yet) belongs to its start: the freezer self-test pauses the fresh jail on
-          // purpose, and only the start (acquireRentalLease) makes the lease ready. No heal, no
-          // switch to ready, until then.
-          if (cur.jobId && (lease.state === 'pending' || !cur.expiresAt)) continue;
           const next = { ...cur, state: 'ready' };
           leases.set(id, next);
           publishUpstream(agentId, next);
@@ -541,6 +583,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         unpublishUpstream(agentId);
       }
       persist();
+      // Round 3 (M2): then the jails no lease names.
+      try { await sweepOrphanJails(); } catch { /* best-effort; the next tick tries again */ }
     } finally {
       reconcileInFlight = false;
     }
@@ -564,7 +608,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       // releases (the old orphan path).
       const expiresAt = Number(lease.expiresAt);
       const paidStill = !!(lease.jobId && Number.isFinite(expiresAt) && expiresAt > now());
-      if (lease.jobId && (active(lease.jobId) || paidStill)) {
+      // Round 3 (P1): a lease still `pending` was being started when the process died. No
+      // credential ever left for it, so it is never a live rental, whatever the job list says:
+      // release it (its jail id is on the lease since the create).
+      const starting = lease.state === 'pending';
+      if (lease.jobId && !starting && (active(lease.jobId) || paidStill)) {
         leases.set(id, lease);
         bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
         keep.set(id, lease);
@@ -581,6 +629,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       }
     }
     persistLeases(keep);
+    // Round 3 (M2): then the jails no lease names at all.
+    try { await sweepOrphanJails(); } catch { /* best-effort */ }
   }
 
   function getLeases() { return [...leases.values()]; }
@@ -596,7 +646,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   }
 
   return {
-    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, getLeases,
+    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
     releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
   };

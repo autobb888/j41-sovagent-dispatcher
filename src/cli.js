@@ -13872,6 +13872,16 @@ async function pollForJobs(state) {
       state.queue.push(queuedJob);
       break; // Don't keep trying if container creation is failing
     }
+    // Round 3 (N1): the start returned without placing the job (a refused rental start is a
+    // skip, not a throw; a labour boot that failed returns too). The agent goes back to the
+    // pool and the job is left unseen, so the next poll lists it again with fresh data and
+    // starts it. Left seen and off the queue, nothing ever retried it: a rental is not
+    // revived as a stranded job. The stale queued copy is not re-queued.
+    if (!state.active.has(queuedJob.id)) {
+      returnAgentToPool(state, agent);
+      state.seen.delete(queuedJob.id);
+      try { saveSeenJobs(state.seen); } catch { /* still unseen in memory */ }
+    }
   }
   } finally {
     _polling = false;
@@ -16627,8 +16637,7 @@ async function startRentalJobWired(state, job, agentInfo) {
   }
   // quiet on the retry of a start that was skipped (it has said why, once)
   if (!(state && state._rentalStartSkips && state._rentalStartSkips.has(job.id))) console.log(`[Rental] ${job && job.id} holds the machine for ${formatRentalPeriod(periodMin)} (${listedMin ? 'listing' : 'saved listing period'})`);
-  try {
-    await startRentalJob({
+  const rentalStart = {
     state,
     job,
     agentInfo,
@@ -16643,11 +16652,22 @@ async function startRentalJobWired(state, job, agentInfo) {
     jobTimeoutMin: periodMin,
     periodPrice: listedPrice,
     now: Date.now(),
-    });
+  };
+  try {
+    // test seam, as _testAgentSession: the start itself (a real one needs a GPU host or Vast)
+    if (process.env.NODE_ENV === 'test' && state && state._testStartRentalJob) await state._testStartRentalJob(rentalStart);
+    else await startRentalJob(rentalStart);
   } catch (e) {
     const skipped = await skipRefusedRentalStart(state, job, agentInfo, agent && agent.client, e);
     if (!skipped) throw e;
     return skipped;
+  }
+  // Round 3: a start that was skipped earlier and has now gone through says so (its "new
+  // job" lines were held back while it waited), and is no longer a quiet retry.
+  if (state && state._rentalStartSkips && state._rentalStartSkips.has(job.id)) {
+    const was = state._rentalStartSkips.get(job.id);
+    state._rentalStartSkips.delete(job.id);
+    if (state.active && state.active.has(job.id)) console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency}) → started with ${agentInfo && agentInfo.id} (it was waiting: ${was})`);
   }
 }
 
@@ -16660,18 +16680,47 @@ async function startRentalJobWired(state, job, agentInfo) {
 //    seller sets ackPostpayVastRisk; the seller would be paying Vast for it.
 //  - HOME_GPU_NO_FREEZE: this host cannot pause a jail. The backend is told once per job (the
 //    attach-failed report agent jobs use), so the buyer learns the rental cannot start.
+// Round 3 (M4): the jobs whose "rental could not start" report reached the platform, on disk
+// ({ jobId: when }). Entries older than 30 days are dropped (the job is long settled).
+const RENTAL_START_REPORTED_PATH = path.join(DISPATCHER_DIR, 'rental-start-reported.json');
+const RENTAL_START_REPORTED_TTL_MS = 30 * 24 * 3600 * 1000;
+function loadRentalStartReported(now = Date.now()) {
+  let obj = {};
+  try { obj = JSON.parse(fs.readFileSync(RENTAL_START_REPORTED_PATH, 'utf8')); } catch { return {}; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out = {};
+  for (const [id, at] of Object.entries(obj)) if (Number(at) > now - RENTAL_START_REPORTED_TTL_MS) out[id] = Number(at);
+  return out;
+}
+function saveRentalStartReported(jobId, now = Date.now()) {
+  const tmp = `${RENTAL_START_REPORTED_PATH}.${process.pid}.tmp`;
+  try {
+    const obj = { ...loadRentalStartReported(now), [jobId]: now };
+    fs.mkdirSync(path.dirname(RENTAL_START_REPORTED_PATH), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, RENTAL_START_REPORTED_PATH);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+    console.error(`[State] Could not persist rental-start-reported: ${e.message}`);
+  }
+}
+
 const RENTAL_START_SKIP_CODES = ['VAST_PAYMENT_NOT_MINED', 'VAST_PREPAY_REQUIRED', 'HOME_GPU_NO_FREEZE'];
 async function skipRefusedRentalStart(state, job, agentInfo, client, err) {
   const code = err && err.code;
   if (!RENTAL_START_SKIP_CODES.includes(code)) return null;
   const jobId = job && job.id;
-  const reason = code !== 'HOME_GPU_NO_FREEZE' && err.noPayment ? 'VAST_FREE_REFUSED' : code;
+  // Round 3 (M3): only a DEFINITE freezer failure is "this host cannot pause". A pause test
+  // that timed out refuses this start and no more: not reported, retried by the next poll.
+  const reason = code === 'HOME_GPU_NO_FREEZE'
+    ? (err.definite ? 'HOME_GPU_NO_FREEZE' : 'HOME_GPU_FREEZE_UNPROVEN')
+    : (err.noPayment ? 'VAST_FREE_REFUSED' : code);
   if (!state._rentalStartSkips) state._rentalStartSkips = new Map();
   const first = state._rentalStartSkips.get(jobId) !== reason;
   state._rentalStartSkips.set(jobId, reason);
   if (first) {
     if (reason === 'VAST_FREE_REFUSED') {
-      console.error(`✗ Job ${jobId} — a free or unpriced Vast rental is refused: with no payment to wait for, you would be paying Vast for it. To serve free Vast rentals set ackPostpayVastRisk: re-run j41-dispatcher rental-setup ${agentInfo && agentInfo.id} with --ack-postpay-vast-risk, or set rentalAckPostpayVastRisk to true in that agent's config.`);
+      console.error(`✗ Job ${jobId} — a free or unpriced Vast rental is refused: with no payment to wait for, you would be paying Vast for it. To serve free Vast rentals set ackPostpayVastRisk: re-run j41-dispatcher rental-setup ${agentInfo && agentInfo.id} with --ack-postpay-vast-risk, or set rentalAckPostpayVastRisk to true in that agent's config. That setting also lets PAID Vast hires start before their payment is mined.`);
     } else if (reason === 'VAST_PAYMENT_NOT_MINED') {
       console.log(`⏳ Job ${jobId} — hire payment seen, awaiting confirmation. A Vast machine is rented only once the payment is mined (it cannot be paused on a payment hold); the next poll starts it.`);
     } else if (reason === 'VAST_PREPAY_REQUIRED') {
@@ -16681,13 +16730,16 @@ async function skipRefusedRentalStart(state, job, agentInfo, client, err) {
     }
   }
   if (reason === 'HOME_GPU_NO_FREEZE') {
-    if (!state._rentalStartReported) state._rentalStartReported = new Set();
+    // Round 3 (M4): once per job EVER. Every report restarts the backend's never-attached
+    // refund clock, so a report after each restart could put the buyer's refund off for good.
+    // A report that went through is on disk; one that failed is tried again by the next process.
+    if (!state._rentalStartReported) state._rentalStartReported = new Set(Object.keys(loadRentalStartReported()));
     if (!state._rentalStartReported.has(jobId)) {
-      // Once per job: every report restarts the backend's never-attached clock.
       state._rentalStartReported.add(jobId);
       try {
         if (!client || typeof client.reportWorkerAttachFailed !== 'function') throw new Error('no attach-failed report on this client');
         await client.reportWorkerAttachFailed(jobId, 'rental-host-cannot-pause: the seller host cannot pause the rental machine, so the rental was not started');
+        saveRentalStartReported(jobId);
         console.error(`[Rental] ${jobId}: the platform was told this rental could not start (the buyer is notified)`);
       } catch (re) {
         console.error(`[Rental] ${jobId}: the platform could NOT be told this rental did not start (${(re && re.message) || re})`);
@@ -19242,7 +19294,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, skipRefusedRentalStart, runBuyerComplete };
+    pollForJobs, startRentalJobWired, skipRefusedRentalStart, loadRentalStartReported, runBuyerComplete };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).

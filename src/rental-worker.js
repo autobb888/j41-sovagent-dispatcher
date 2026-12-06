@@ -370,15 +370,14 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
 // just given up on its write), never from the hold's start: by then the hold's `now` is up to a
 // full call bound old. F1: the controller records the time on the lease (armLateWriteSettle), so
 // the restore that follows only repairs an emptied file and survives a restart.
-const LATE_WRITE_GRACE_MS = 10_000;
+const LATE_WRITE_GRACE_MS = 15_000; // only when the controller cannot record the time itself
 function oweRestoreAfterLiftedRevoke(ctrl, lease, rec, r, now, jobId) {
   if (!(r && (r.ok || r.attempted))) return false;
   if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: true });
-  const owedAt = Date.now();
-  let nextAt = owedAt;
+  let nextAt = Date.now();
   if (!r.ok) {
     const settleAt = lease && ctrl && typeof ctrl.armLateWriteSettle === 'function' ? Number(ctrl.armLateWriteSettle(lease.id)) : NaN;
-    nextAt = Math.max(owedAt + LATE_WRITE_GRACE_MS, Number.isFinite(settleAt) ? settleAt : 0);
+    nextAt = Number.isFinite(settleAt) ? settleAt : Date.now() + LATE_WRITE_GRACE_MS;
   }
   rec.restoreRetry = { failures: 0, nextAt };
   console.warn(`[Rental] ${jobId}: the payment hold lifted while access was being revoked — the renter's keys will be restored again`);
