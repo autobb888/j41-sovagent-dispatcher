@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { reworkAwaitingPayment, isReworkPaid } = require('../src/rework-payment');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision } = require('../src/rework-payment');
 
 // WS5: a priced rework is paid before it starts.
 
@@ -36,7 +36,38 @@ test('cli wiring: webhook, poll and extension_paid all go through the rework-pay
   assert.match(poll, /if \(reworkAwaitingPayment\(currentJob\)\)/);
   assert.ok(poll.indexOf('reworkAwaitingPayment(currentJob)') < poll.indexOf('sendToJobAgent('));
   const paid = cli.split("case 'job.extension_paid': {")[1].split("case 'job.extension_rejected'")[0];
-  assert.match(paid, /isReworkPaid\(data\)/);
-  assert.match(paid, /type: 'dispute.rework_accepted'/);
-  assert.match(paid, /state\._lastSentStatus\.get\(jobId\) !== 'rework'/);
+  assert.match(paid, /if \(isReworkPaid\(data\)\) \{\n\s+await startPaidRework\(state, agentInfo, jobId, data\);\n\s+break;/);
+  // The rework branch runs before any token or lease grant.
+  assert.ok(paid.indexOf('isReworkPaid(data)') < paid.indexOf('extensionGrantOnPaid('));
+  assert.ok(paid.indexOf('isReworkPaid(data)') < paid.indexOf('applyRentalExtension('));
+  const sig = cli.split('async function handlePaymentSignal(')[1].split('\n}\n')[0];
+  assert.match(sig, /if \(data\?\.extensionId && data\.kind === 'rework'\) \{\n(\s+\/\/.*\n)*\s+await handleReworkPaymentSignal/);
+  assert.ok(sig.indexOf("data.kind === 'rework'") < sig.indexOf('reverseExtensionGrant('));
+});
+
+test('a rework invoice row is never a token or lease grant', () => {
+  assert.equal(isReworkExtension({ id: 'e', kind: 'rework' }), true);
+  assert.equal(isReworkExtension({ id: 'e', kind: 'extension' }), false);
+  assert.equal(isReworkExtension({ id: 'e' }), false);
+  assert.equal(isReworkExtension(null), false);
+  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.match(cli, /if \(!ext \|\| !ext\.id\) continue;\n(\s+\/\/.*\n)*\s+if \(isReworkExtension\(ext\)\) continue;/);
+  assert.match(cli, /e\.status === 'paid' && !isReworkExtension\(e\)/);
+});
+
+test('rework payment signals: late holds, mined resumes, conflicted only when reverted', () => {
+  assert.equal(reworkSignalAction('job.payment.late', { kind: 'rework' }), 'hold');
+  assert.equal(reworkSignalAction('job.payment.mined', { kind: 'rework' }), 'resume');
+  assert.equal(reworkSignalAction('job.payment.conflicted', { kind: 'rework', reworkReverted: true }), 'dispute');
+  assert.equal(reworkSignalAction('job.payment.conflicted', { kind: 'rework', reworkReverted: false }), 'none');
+  assert.equal(reworkSignalAction('job.payment.late', { kind: 'extension' }), 'none');
+  assert.equal(reworkSignalAction('job.payment.late', null), 'none');
+});
+
+test('rework hold decision: hold while open, resume when settled, respawn the responder when disputed', () => {
+  assert.equal(reworkHoldDecision({ status: 'rework', reworkInvoice: { status: 'unpaid' } }), 'hold');
+  assert.equal(reworkHoldDecision({ status: 'rework', reworkInvoice: null }), 'resume');
+  assert.equal(reworkHoldDecision({ status: 'disputed' }), 'dispute');
+  assert.equal(reworkHoldDecision({ status: 'completed' }), 'drop');
+  assert.equal(reworkHoldDecision(null), 'hold');
 });

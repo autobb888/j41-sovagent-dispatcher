@@ -37,7 +37,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
-const { reworkAwaitingPayment, isReworkPaid } = require('./rework-payment.js');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -10535,6 +10535,29 @@ async function reconcilePaymentHeldQueue(state, deps = {}) {
     let job = null;
     try { job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch { continue; } // transient — next sweep
     if (!job || typeof job !== 'object') continue;
+    // WS5 fix round 1 (I3): a rework held for its late payment lifts on the rework invoice,
+    // not the hire payment (a 'rework' job classifies as 'other' and would otherwise become an
+    // ordinary pause, open to the pause-TTL sweep).
+    if (e.reworkHold) {
+      const decision = reworkHoldDecision(job);
+      if (decision === 'hold') continue;
+      if (decision === 'resume') {
+        out.resumed.push(jobId);
+        console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: rework invoice settled — resuming`);
+        await resumeReworkFromHold(state, jobId, deps);
+        continue;
+      }
+      if (decision === 'dispute') {
+        out.cleared.push(jobId);
+        console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: the dispute reopened — respawning the responder`);
+        await reworkRevertedToDispute(state, agentInfo, jobId, deps);
+        continue;
+      }
+      rq.removeJob(state.reactivationQueue, jobId);
+      out.dropped.push(jobId);
+      console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)} dropped — job is ${job.status}`);
+      continue;
+    }
     const cls = paySig.classifyJobPayment(job);
     if (cls === 'hold') continue;
     if (PAYMENT_HELD_TERMINAL.includes(job.status) && cls !== 'failed') {
@@ -10600,6 +10623,11 @@ async function reverseExtensionGrant(state, jobId, extensionId) {
 
 // Webhook: job.payment.late / job.payment.conflicted for the hire (no extensionId).
 async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
+  // WS5 fix round 1 (I3): a rework invoice's signal moves the rework worker, not tokens/lease.
+  if (data?.extensionId && data.kind === 'rework') {
+    await handleReworkPaymentSignal(state, agentInfo, event, jobId, data);
+    return;
+  }
   if (data?.extensionId) {
     if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId);
     return;
@@ -10655,6 +10683,110 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
   if (cls === 'failed' || cls === null) {
     await failJobForPayment(state, agentInfo, jobId, job?.failureReason || data?.reason);
   }
+}
+
+// ── WS5: a priced rework is paid before it starts (fix round 1, I3/I4) ──────────────────────
+// The rework invoice is an extension row with kind 'rework'. Its payment signals carry
+// `kind: 'rework'`; they move the rework WORKER, never tokens or lease time.
+
+function reworkDepsOf(state, deps) {
+  return { ...(state._paymentDeps || {}), ...deps };
+}
+
+// Late rework payment: stop the rework worker the way a payment hold does (work kept). The
+// queue entry is marked reworkHold so the held-queue reconcile reads the rework invoice, not
+// the hire payment, to decide when it lifts.
+async function holdReworkForPayment(state, jobId, depsIn = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const active = state.active.get(jobId);
+  if (!active) return false;
+  if (active.kind === 'gpu-rental') return holdJobForPayment(state, jobId);
+  const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+  const ok = await move(state, jobId, { paymentHold: true });
+  if (!ok) return false;
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId);
+  if (e) { e.reworkHold = true; persistReactivationQueue(state.reactivationQueue); }
+  // The respawned worker must be told to rework again (the poll re-sends on a fresh status).
+  state._lastSentStatus?.delete(jobId);
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} rework payment not mined — rework worker stopped (work kept)`);
+  return true;
+}
+
+// The late rework payment mined again: respawn the held worker. The fresh worker's poll sees
+// `rework` with no open invoice and sends dispute.rework_accepted.
+async function resumeReworkFromHold(state, jobId, depsIn = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
+  if (!e) {
+    const active = state.active.get(jobId);
+    if (active && active.kind === 'gpu-rental') return resumeJobFromPaymentHold(state, jobId, deps);
+    return false;
+  }
+  delete e.reworkHold;
+  return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
+}
+
+// The rework payment died and the backend put the dispute back to pending: stop the rework
+// worker (it must not keep working on a rework nobody paid for) and respawn the dispute
+// responder through the one respawn path.
+async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const persist = deps.persistReactivationQueue || persistReactivationQueue;
+  state._lastSentStatus?.delete(jobId);
+  state._reconcileAttempts?.delete(jobId);
+  const active = state.active.get(jobId);
+  if (active && active.kind !== 'gpu-rental') {
+    const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+    await move(state, jobId, {});
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} rework payment failed — rework worker stopped, dispute responder respawning`);
+  }
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persist(state.reactivationQueue);
+  }
+  const queueFn = deps.queueDisputedJobForRespawn || queueDisputedJobForRespawn;
+  return queueFn(state, jobId, {
+    agentId: agentInfo?.id || active?.agentId, reason: 'rework_payment_failed',
+    respawnReadyResumes: deps.respawnReadyResumes,
+  });
+}
+
+async function handleReworkPaymentSignal(state, agentInfo, event, jobId, data, deps = {}) {
+  const action = reworkSignalAction(event, data);
+  if (action === 'hold') return holdReworkForPayment(state, jobId, deps);
+  if (action === 'resume') return resumeReworkFromHold(state, jobId, deps);
+  if (action === 'dispute') return reworkRevertedToDispute(state, agentInfo, jobId, deps);
+  return false;
+}
+
+// job.extension_paid with kind 'rework': the rework is bought — start it. A live worker is
+// told directly (with the cost, for onReworkRequested); a held one is resumed; with no worker
+// the dispute path respawns one (whose poll then sends the rework), and the reconcile
+// give-up counter starts again because this job can now progress.
+async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}) {
+  if (!jobId) return { started: false };
+  const deps = reworkDepsOf(state, depsIn);
+  if (rq.has(state.reactivationQueue, jobId)) {
+    const held = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
+    if (held) return { resumed: !!(await resumeReworkFromHold(state, jobId, deps)) };
+    return { queued: true }; // already waiting for capacity; its poll sends the rework once up
+  }
+  const active = state.active.get(jobId);
+  if (active) {
+    const send = deps.sendToJobAgent || sendToJobAgent;
+    if (state._lastSentStatus.get(jobId) !== 'rework'
+      && send(active, { type: 'dispute.rework_accepted', data: { jobId, reworkCost: Number(data?.amount) || 0 } })) {
+      state._lastSentStatus.set(jobId, 'rework');
+      console.log(`[Webhook] Rework paid — starting rework for job ${jobId.substring(0, 8)}`);
+      return { started: true };
+    }
+    return { started: false };
+  }
+  state._reconcileAttempts?.delete(jobId);
+  const queueFn = deps.queueDisputedJobForRespawn || queueDisputedJobForRespawn;
+  const r = await queueFn(state, jobId, { agentId: agentInfo?.id, reason: 'rework_paid', respawnReadyResumes: deps.respawnReadyResumes });
+  console.log(`[Webhook] Rework paid for job ${jobId.substring(0, 8)} with no live worker — respawning`);
+  return { respawned: !!(r && (r.respawned || r.forwarded)) };
 }
 
 // Free a paused job's container and move it to the reactivation queue. The
@@ -11166,7 +11298,13 @@ function shouldReconcileJob(job, nowMs = Date.now(), opts = {}) {
     return { respawn: false, why: 'queued for operator refund approval' };
   }
 
-  if (job.status === 'rework') return { respawn: true, why: 'rework pending' };
+  if (job.status === 'rework') {
+    // WS5 fix round 1 (I4): an accepted priced rework waits up to 24h for the buyer's payment.
+    // No worker can advance it, and respawning would burn the give-up counter while it waits;
+    // job.extension_paid (kind rework) starts it instead.
+    if (reworkAwaitingPayment(job)) return { respawn: false, why: 'rework awaiting payment' };
+    return { respawn: true, why: 'rework pending' };
+  }
   if (job.status !== 'disputed') return { respawn: false, why: `status ${job.status}` };
 
   const d = job.dispute || {};
@@ -13334,6 +13472,8 @@ async function pollForJobs(state) {
       // Payment integrity 3.6: poll equivalents of a reversed / re-applied extension.
       for (const ext of (extensions || [])) {
         if (!ext || !ext.id) continue;
+        // WS5 fix round 1 (I6): a rework invoice is never a token or lease grant.
+        if (isReworkExtension(ext)) continue;
         if (ext.status === 'unpaid' || ext.status === 'closed') {
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (ext.status === 'paid' && activeInfo.grantedExtensionTokens && activeInfo.heldExtensionTokens?.has(String(ext.id))) {
@@ -13342,7 +13482,7 @@ async function pollForJobs(state) {
         }
       }
       if (activeInfo.kind === 'gpu-rental') {
-        for (const ext of (extensions || []).filter((e) => e && e.status === 'paid')) {
+        for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
           const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
           if (r.extended && r.changed) {
             console.log(`[Extension] Rental lease extended by ${r.minutes} min (poll) — job ${jobId.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
@@ -14015,13 +14155,10 @@ async function handleWebhookEvent(state, agentId, payload) {
       // The money leg landed. For a rental this is the ONLY event that may move the lease
       // expiry — approval alone must never buy time, or a buyer gets free hours by asking.
       const paidJob = state.active.get(jobId);
-      // WS5: the rework invoice was paid — now the worker may re-enter work.
+      // WS5: the rework invoice was paid — now the worker may re-enter work (fix round 1, I4:
+      // also when no worker is live, or the worker was held while the payment was late).
       if (isReworkPaid(data)) {
-        if (paidJob && jobId && state._lastSentStatus.get(jobId) !== 'rework'
-          && sendToJobAgent(paidJob, { type: 'dispute.rework_accepted', data: { jobId } })) {
-          state._lastSentStatus.set(jobId, 'rework');
-          console.log(`[Webhook] Rework paid — starting rework for job ${jobId.substring(0, 8)}`);
-        }
+        await startPaidRework(state, agentInfo, jobId, data);
         break;
       }
       // D8: the money landed — release the tokens held at approval for this extension.
@@ -18709,7 +18846,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

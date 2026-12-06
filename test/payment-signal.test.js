@@ -719,3 +719,140 @@ test('fix round C1: reconcile fails a held entry whose job reads payment-failed 
   const onDisk = JSON.parse(fs.readFileSync(paySig.paymentQueuePath(agentInfo.id, AGENTS_DIR), 'utf8'));
   assert.ok(onDisk.some((e) => e.jobId === jobId && e.reason === 'PAYMENT_DOUBLE_SPENT'));
 });
+
+// ── WS5 fix round 1: a priced rework is paid before it starts ──────────────────────────────
+const reworkOpen = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, fee: 0.1, status: 'unpaid' } };
+
+test('I3: job.payment.late for a rework invoice stops the rework worker (work kept, reworkHold) and takes no tokens', async () => {
+  const { state, jobId, agentInfo, current, stopped } = baseState();
+  current.job = reworkOpen;
+  state._lastSentStatus.set(jobId, 'rework');
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true, amount: 2 });
+  assert.equal(state.active.has(jobId), false);
+  assert.equal(stopped.length, 1);
+  const e = state.reactivationQueue.find((x) => x.job.id === jobId);
+  assert.equal(e.reworkHold, true);
+  assert.equal(e.paymentHold, true);
+  assert.equal(state._lastSentStatus.has(jobId), false, 'the respawned worker is told to rework again');
+});
+
+test('I3: the late rework payment mining again respawns the held worker (job.payment.mined kind rework)', async () => {
+  const { state, jobId, agentInfo, current, respawns } = baseState();
+  current.job = reworkOpen;
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  current.job = { status: 'rework', reworkInvoice: null };
+  await send(state, agentInfo, 'job.payment.mined', { jobId, extensionId: 'rx', kind: 'rework' });
+  assert.deepEqual(respawns, [jobId]);
+  const e = state.reactivationQueue.find((x) => x.job.id === jobId);
+  assert.equal(e.readyToRespawn, true);
+  assert.equal(e.reworkHold, undefined);
+});
+
+test('I3/I4: the reapplied job.extension_paid (kind rework) after a hold resumes the held worker, once', async () => {
+  const { state, jobId, agentInfo, current, respawns } = baseState();
+  current.job = reworkOpen;
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2, reapplied: true });
+  await send(state, agentInfo, 'job.payment.mined', { jobId, extensionId: 'rx', kind: 'rework' });
+  assert.deepEqual(respawns, [jobId], 'respawned once, not twice');
+});
+
+test('I3: a dead rework payment the backend reverted stops the rework worker and respawns the dispute responder', async () => {
+  const { state, jobId, agentInfo, current, stopped, respawns } = baseState();
+  current.job = { status: 'disputed' };
+  state._lastSentStatus.set(jobId, 'rework');
+  await send(state, agentInfo, 'job.payment.conflicted', { jobId, extensionId: 'rx', kind: 'rework', reworkReverted: true, reversed: false, reason: 'PAYMENT_DOUBLE_SPENT' });
+  assert.equal(stopped.length, 1, 'rework worker stopped');
+  const e = state.reactivationQueue.filter((x) => x.job.id === jobId);
+  assert.equal(e.length, 1, 'exactly one queue entry');
+  assert.equal(e[0].dispute, true);
+  assert.equal(e[0].readyToRespawn, true);
+  assert.deepEqual(respawns, [jobId]);
+  assert.equal(state._lastSentStatus.has(jobId), false);
+});
+
+test('I3: a dead rework payment the backend did NOT revert (job already left rework) leaves the worker alone', async () => {
+  const { state, jobId, agentInfo, current, stopped } = baseState();
+  current.job = { status: 'delivered' };
+  await send(state, agentInfo, 'job.payment.conflicted', { jobId, extensionId: 'rx', kind: 'rework', reworkReverted: false, reversed: false });
+  assert.equal(stopped.length, 0);
+  assert.equal(state.active.has(jobId), true);
+});
+
+test('I4/minor: a paid rework with a live worker sends dispute.rework_accepted with the rework cost', async () => {
+  const { state, jobId, agentInfo } = baseState();
+  const info = state.active.get(jobId);
+  const sent = [];
+  info.process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2 });
+  await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2 });
+  const starts = sent.filter((m) => m.type === 'dispute.rework_accepted');
+  assert.equal(starts.length, 1, 'deduped');
+  assert.deepEqual(starts[0].data, { jobId, reworkCost: 2 });
+});
+
+test('I4: a paid rework with NO live worker respawns one and resets the reconcile give-up counter', async () => {
+  const { state, jobId, agentInfo, current, respawns } = baseState();
+  state.active.delete(jobId);
+  current.job = { status: 'rework', reworkInvoice: null };
+  state._reconcileAttempts = new Map([[jobId, 3]]);
+  await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2 });
+  assert.deepEqual(respawns, [jobId]);
+  assert.equal(state.reactivationQueue.filter((x) => x.job.id === jobId).length, 1);
+  assert.equal(state._reconcileAttempts.has(jobId), false);
+});
+
+test('I3: the held-queue reconcile reads the rework invoice: hold while open, resume when settled, responder when disputed', async () => {
+  const a = baseState();
+  a.current.job = reworkOpen;
+  await send(a.state, a.agentInfo, 'job.payment.late', { jobId: a.jobId, extensionId: 'rx', kind: 'rework' });
+  const r0 = await cli.reconcilePaymentHeldQueue(a.state);
+  assert.deepEqual([r0.cleared, r0.resumed, r0.dropped], [[], [], []], 'still awaiting: untouched (never an ordinary pause)');
+  assert.equal(a.state.reactivationQueue.find((x) => x.job.id === a.jobId).paymentHold, true);
+  a.current.job = { status: 'rework', reworkInvoice: null };
+  const r1 = await cli.reconcilePaymentHeldQueue(a.state);
+  assert.deepEqual(r1.resumed, [a.jobId]);
+  assert.deepEqual(a.respawns, [a.jobId]);
+
+  const b = baseState();
+  b.current.job = reworkOpen;
+  await send(b.state, b.agentInfo, 'job.payment.late', { jobId: b.jobId, extensionId: 'rx', kind: 'rework' });
+  b.current.job = { status: 'disputed' };
+  await cli.reconcilePaymentHeldQueue(b.state);
+  const entries = b.state.reactivationQueue.filter((x) => x.job.id === b.jobId);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].dispute, true);
+  assert.equal(entries[0].reworkHold, undefined);
+});
+
+test('I6: poll on a gpu-rental: a paid rework row buys no lease time; a closed one takes none back', async () => {
+  const { state, jobId, leases, lease, current } = baseState({ kind: 'gpu-rental', extensions: [
+    { id: 'rx-paid', status: 'paid', amount: 2, kind: 'rework' },
+    { id: 'rx-closed', status: 'closed', amount: 2, kind: 'rework' },
+  ] });
+  current.job = { status: 'delivered' };
+  leases.set(lease.id, { ...leases.get(lease.id), rentalPeriodAmount: 1, rentalPeriodMin: 60 });
+  state.computeSupply.extendLease(lease.id, 3_600_000, 'rx-closed'); // would be reverted if treated as an extension
+  const before = leases.get(lease.id).expiresAt;
+  await pollForJobs(state);
+  assert.equal(leases.get(lease.id).expiresAt, before);
+  assert.deepEqual(leases.get(lease.id).appliedExtensions, ['rx-closed']);
+});
+
+test('I6 control: the same poll does extend for a paid extension row', async () => {
+  const { state, leases, lease, current } = baseState({ kind: 'gpu-rental', extensions: [{ id: 'ex-paid', status: 'paid', amount: 2, kind: 'extension' }] });
+  current.job = { status: 'delivered' };
+  leases.set(lease.id, { ...leases.get(lease.id), rentalPeriodAmount: 1, rentalPeriodMin: 60 });
+  const before = leases.get(lease.id).expiresAt;
+  await pollForJobs(state);
+  assert.equal(leases.get(lease.id).expiresAt, before + 2 * 3_600_000, 'control: 2 paid periods applied');
+});
+
+test('I4: the reapplied job.extension_paid alone (the mined webhook lost) resumes the held rework worker', async () => {
+  const { state, jobId, agentInfo, current, respawns } = baseState();
+  current.job = reworkOpen;
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2, reapplied: true });
+  assert.deepEqual(respawns, [jobId]);
+  assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).reworkHold, undefined);
+});

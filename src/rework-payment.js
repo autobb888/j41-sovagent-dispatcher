@@ -25,4 +25,39 @@ function isReworkPaid(data) {
   return !!(data && data.kind === 'rework');
 }
 
-module.exports = { reworkAwaitingPayment, isReworkPaid };
+/** Is this extension row (GET /extensions) a rework invoice? Never a token or lease grant. */
+function isReworkExtension(ext) {
+  return !!(ext && ext.kind === 'rework');
+}
+
+/**
+ * What a payment-watch signal for a rework invoice asks of the dispatcher (fix round 1, I3):
+ *  - job.payment.late       → 'hold'    stop the rework worker, keep the work, until it mines
+ *  - job.payment.mined      → 'resume'  the late payment mined: respawn the held worker
+ *  - job.payment.conflicted → 'dispute' only when the backend reverted the dispute
+ *    (reworkReverted): stop the rework worker and respawn the dispute responder
+ */
+function reworkSignalAction(event, data) {
+  if (!data || data.kind !== 'rework') return 'none';
+  if (event === 'job.payment.late') return 'hold';
+  if (event === 'job.payment.mined') return 'resume';
+  if (event === 'job.payment.conflicted') return data.reworkReverted === true ? 'dispute' : 'none';
+  return 'none';
+}
+
+/**
+ * Poll-side decision for a reactivation-queue entry held because its rework payment fell late
+ * (missed webhook safety net):
+ *  - still 'rework' with an open invoice → 'hold'
+ *  - 'rework', invoice settled           → 'resume'
+ *  - 'disputed' (the backend reverted)   → 'dispute'
+ *  - anything else                       → 'drop'
+ */
+function reworkHoldDecision(job) {
+  if (!job || typeof job !== 'object') return 'hold'; // unreadable: decide on the next sweep
+  if (job.status === 'rework') return reworkAwaitingPayment(job) ? 'hold' : 'resume';
+  if (job.status === 'disputed') return 'dispute';
+  return 'drop';
+}
+
+module.exports = { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision };
