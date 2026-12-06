@@ -161,8 +161,12 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     if (!cur) return null;
     // WS5 fix round 4 (#1b): paymentHoldKind ('hire' | 'rework') is WHY it is held, and
     // paymentHoldExt the rework invoice a rework hold is for; both survive a restart with it.
+    // Fix round 1 (I1): accessRestorePending marks a lift that cleared the hold but has not
+    // restored the renter's access yet. A clear keeps it only when asked (the lift, until its
+    // restore succeeds); a new hold resets it (access is revoked again). A restart re-grants
+    // access only for a lease that carries it.
     const next = at == null
-      ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null }
+      ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null, accessRestorePending: !!flags.accessRestorePending }
       : {
         ...cur,
         paymentHoldAt: Number(at),
@@ -170,6 +174,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked,
         paymentHoldKind: PAYMENT_HOLD_KINDS.includes(flags.paymentHoldKind) ? flags.paymentHoldKind : null,
         paymentHoldExt: flags.paymentHoldKind === 'rework' && flags.paymentHoldExt ? String(flags.paymentHoldExt) : null,
+        accessRestorePending: false,
       };
     leases.set(leaseId, next);
     persist();

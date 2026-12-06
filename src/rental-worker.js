@@ -4,6 +4,7 @@
 // Never calls startJob / startJobContainer / startJobLocal / JOB_IMAGE.
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
+const { classifyJobPayment } = require('./payment-signal');
 
 function isGpuRentalJob(job, services = []) {
   if (job && job.serviceType === 'gpu-rental') return true;
@@ -398,19 +399,27 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   if (lease && heldMs > 0 && ctrl && typeof ctrl.extendLease === 'function') {
     ctrl.extendLease(lease.id, heldMs, `payment-hold:${heldAt}`, now);
   }
-  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
+  // Fix round 1 (I1): the clear records that the renter's access is still owed, until the
+  // restore below succeeds, so a crash in between is re-granted at the next restart (and only
+  // then: a restart never rewrites a live rental's keys otherwise).
+  const setHold = lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function';
+  if (setHold) ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: revoked });
   active.paymentHoldAt = null;
   active.paymentHoldKind = null;
   active.paymentHoldExt = null;
 
   if (revoked && lease) {
+    let restored = false;
     try {
       const r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
+      restored = !!r.ok;
       if (!r.ok) console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason}`);
     } catch (e) {
       console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${e && e.message}`);
     }
     active.paymentHoldAccessRevoked = false;
+    // Restored, and no new hold started meanwhile: nothing is owed any more.
+    if (restored && setHold && !active.paymentHoldAt) ctrl.setLeasePaymentHold(lease.id, null);
   }
   if (hadEdge && lease) {
     try {
@@ -550,11 +559,12 @@ async function adoptLiveRentals({
     // teardown sweep — which re-checks the status every pass — correct it.
     let status = null;
     let session = null;
+    let adoptJob = null;
     if (typeof getSession === 'function') {
       try {
         session = await getSession(agentInfo);
-        const job = await session.client.getJob(lease.jobId);
-        status = job && job.status;
+        adoptJob = await session.client.getJob(lease.jobId);
+        status = adoptJob && adoptJob.status;
       } catch { /* adopt anyway; the sweep re-checks */ }
     }
     if (status && YANK_RENTAL_STATUSES.includes(status)) {
@@ -603,11 +613,18 @@ async function adoptLiveRentals({
       if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec);
       continue;
     }
-    // Task 4b item 4: a live, unheld rental gets its access back. A crash in a lift after it
-    // cleared the hold on the lease and before it restored the keys left the renter locked
-    // out of a box they paid for. restoreLeaseAccess is idempotent (it re-writes the renter's
-    // key); a provider with no access control has nothing to restore.
-    await regrantLeaseAccess(ctrl, lease);
+    // Fix round 1 (M3): the job reads unpaid now (a late signal lost with the process): hold it
+    // as the poll would have, instead of re-granting or re-attaching anything.
+    if (adoptJob && classifyJobPayment(adoptJob, { kind: 'gpu-rental' }) === 'hold') {
+      console.log(`[Rental] ${lease.jobId} reads unpaid at restart — holding it (no access re-issued)`);
+      await holdRentalForPayment(state, lease.jobId, now, { kind: 'hire' });
+      continue;
+    }
+    // Task 4b item 4 / fix round 1 (I1): a lift that cleared the hold and died before its
+    // restore left the renter locked out of a box they paid for. Re-grant ONLY that
+    // (lease.accessRestorePending): restoreLeaseAccess replaces authorized_keys with the platform
+    // key, so calling it on every live rental would wipe keys the renter added.
+    if (lease.accessRestorePending) await regrantLeaseAccess(ctrl, lease);
     if (wantEdge) {
       try {
         if (!session || !session.client) {
@@ -672,14 +689,18 @@ async function resuspendHeldLease(ctrl, lease, rec) {
   if (!r.ok) console.error(`[Rental] PAYMENT HOLD on ${lease.jobId} after restart: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
 }
 
-// Task 4b item 4: give a live, unheld rental its direct access back at restart.
+// Task 4b item 4 / fix round 1 (I1): give a rental the access its interrupted lift still owes
+// (lease.accessRestorePending), then clear the flag. A failure keeps it owed for the next restart.
 async function regrantLeaseAccess(ctrl, lease) {
   if (!ctrl || typeof ctrl.restoreLeaseAccess !== 'function') return;
+  const settle = () => { if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null); };
   try {
     const r = await ctrl.restoreLeaseAccess(lease);
-    if (r && r.ok) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart`);
+    if (r && r.ok) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart (its payment-hold lift was interrupted)`);
+    // ok, or a provider with no access control (nothing was revoked, nothing to restore)
+    settle();
   } catch (e) {
-    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box.`);
+    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box; retried at the next restart.`);
   }
 }
 

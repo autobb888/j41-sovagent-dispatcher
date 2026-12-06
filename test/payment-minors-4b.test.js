@@ -77,9 +77,11 @@ function harness({ kind = 'labour', be, edge = null } = {}) {
       getLeases() { return [...leases.values()]; },
       setLeasePaymentHold(id, at, flags = {}) {
         const cur = leases.get(id);
+        // Mirrors compute-supply.js setLeasePaymentHold (fix round 1, I1: accessRestorePending is
+        // kept by a clear that asks for it, and reset by a new hold).
         const next = at == null
-          ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null }
-          : { ...cur, paymentHoldAt: at, paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked, paymentHoldKind: flags.paymentHoldKind || null, paymentHoldExt: flags.paymentHoldExt || null };
+          ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null, accessRestorePending: !!flags.accessRestorePending }
+          : { ...cur, paymentHoldAt: at, paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked, paymentHoldKind: flags.paymentHoldKind || null, paymentHoldExt: flags.paymentHoldExt || null, accessRestorePending: false };
         leases.set(id, next);
         h.persists = (h.persists || []).concat([{ at, ...flags }]);
         return next;
@@ -517,37 +519,117 @@ test('item 6: a crash after the hold was persisted but before the revoke ran: th
   assert.deepEqual(c.access, []);
 });
 
-test('item 4: after a restart a live, unheld rental gets its credentials re-granted (direct access restored; edge re-attached and re-posted)', async () => {
-  // direct rental: the release cleared the hold on the lease, then the process died before the restore
+// Fix round 1, I1 (replaces the item-4 test): restoreLeaseAccess REPLACES authorized_keys with the
+// platform key (home-gpu restoreAccess → putArchive(tarAuthorizedKeys(pub))), so a restart must not
+// call it on every live rental: a renter who added a key would lose it, one who rotated off the
+// platform key would be locked out. It re-grants only the crash window it exists for: a lift that
+// cleared the hold and died before its restore (lease.accessRestorePending). M3: a lease whose job
+// reads unpaid at adopt is held instead.
+test('I1: a restart does not touch the access of a live, unheld rental (no restore: the renter\'s own keys stay), direct or edge', async () => {
   const a = harness({ kind: 'gpu-rental' });
   a.be.db.status = 'delivered';
-  a.leases.set(a.lease.id, { ...a.lease, paymentHoldAt: null, paymentHoldAccessRevoked: false });
   await restart(a);
-  assert.deepEqual(a.access, [['restore', a.lease.id]], 'access re-granted');
-  // edge mode: re-attached and re-posted as before, and direct access restored too
+  assert.deepEqual(a.access, [], 'authorized_keys not rewritten');
   const b = harness({ kind: 'gpu-rental' });
   b.be.db.status = 'delivered';
   b.state.outboundSshV1 = true;
   require('../src/config.js').persistRentalSshSecret(b.jobId, { host: 'h', port: 22, user: 'renter', privateKey: 'K' });
   await restart(b);
-  assert.deepEqual(b.access, [['restore', b.lease.id]]);
-  assert.deepEqual(b.attaches, [b.jobId]);
+  assert.deepEqual(b.access, []);
+  assert.deepEqual(b.attaches, [b.jobId], 'the edge is still re-attached');
   assert.equal(b.posted.length, 1);
-  // held: nothing re-granted
+  // After a normal lift (restore succeeded) a restart does not re-grant either.
   const c = harness({ kind: 'gpu-rental' });
-  c.leases.set(c.lease.id, { ...c.lease, paymentHoldAt: Date.now() - 1000, paymentHoldAccessRevoked: true, paymentHoldKind: 'hire' });
+  c.be.db.status = 'delivered';
+  await rw.holdRentalForPayment(c.state, c.jobId, Date.now(), { kind: 'hire' });
+  await rw.releaseRentalPaymentHold(c.state, c.jobId, { client: client(c), signMessage: () => 's' });
+  assert.deepEqual(c.access, [['suspend', c.lease.id], ['restore', c.lease.id]]);
+  assert.equal(!!c.leases.get(c.lease.id).accessRestorePending, false, 'pending cleared once restored');
   await restart(c);
-  assert.equal(c.access.filter((x) => x[0] === 'restore').length, 0);
-  // a provider with no access control: nothing to re-grant, and no noise
+  assert.deepEqual(c.access, [['suspend', c.lease.id], ['restore', c.lease.id]], 'no second restore');
+});
+
+test('I1: a crash between the lift clearing the hold and its restore is re-granted at the next restart, once', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  // The process dies inside the restore: what is on the lease at that moment is what a restart sees.
+  let atCrash = null;
+  h.state.computeSupply.restoreLeaseAccess = async (l) => { atCrash = { ...h.leases.get(l.id) }; throw new Error('CRASH'); };
+  await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  assert.equal(atCrash.paymentHoldAt, null, 'the hold was cleared on the lease');
+  assert.equal(atCrash.accessRestorePending, true, 'with the restore still owed');
+  // (Had the process lived, a restore that failed leaves it owed just the same.)
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, true, 'a failed restore stays owed');
+  h.leases.set(h.lease.id, atCrash);
+  h.state.computeSupply.restoreLeaseAccess = async (l) => { h.access.push(['restore', l.id]); return { ok: true }; };
+  h.access = [];
+  await restart(h);
+  assert.deepEqual(h.access, [['restore', h.lease.id]], 're-granted once');
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false);
+  await restart(h);
+  assert.deepEqual(h.access, [['restore', h.lease.id]], 'not again');
+  // A restore that fails at adopt stays owed (logged loudly) for the next restart.
+  const f = harness({ kind: 'gpu-rental' });
+  f.leases.set(f.lease.id, { ...f.lease, paymentHoldAt: null, accessRestorePending: true });
+  f.state.computeSupply.restoreLeaseAccess = async () => { throw new Error('HOME_GPU_NO_CONTAINER'); };
+  const lines = await captureLogs(() => restart(f));
+  assert.ok(lines.some((l) => /NOT re-granted/.test(l) && l.includes(f.jobId)), lines.join('\n'));
+  assert.equal(f.leases.get(f.lease.id).accessRestorePending, true);
+  // A provider with no access control has nothing to restore: the flag is dropped, quietly.
   const d = harness({ kind: 'gpu-rental' });
+  d.leases.set(d.lease.id, { ...d.lease, paymentHoldAt: null, accessRestorePending: true });
   d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, reason: 'provider cannot restore access' });
-  const lines = await captureLogs(() => restart(d));
-  assert.equal(lines.some((l) => /NOT re-granted/.test(l)), false, lines.join('\n'));
-  // a provider that fails to restore is logged loudly
+  const quiet = await captureLogs(() => restart(d));
+  assert.equal(quiet.some((l) => /NOT re-granted/.test(l)), false, quiet.join('\n'));
+  assert.equal(d.leases.get(d.lease.id).accessRestorePending, false);
+});
+
+test('I1 / M3: a rental whose job reads unpaid when it is adopted after a restart is held, not re-granted', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  wire.sweepLateHire(h.be, row); // the late webhook was lost with the process
+  h.leases.set(h.lease.id, { ...h.lease, paymentHoldAt: null, accessRestorePending: true });
+  await restart(h);
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+  assert.deepEqual(h.access, [['suspend', h.lease.id]], 'access revoked, not restored');
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, true);
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false, 'the hold supersedes the owed restore');
+  // the edge is not re-attached for a held rental
   const e = harness({ kind: 'gpu-rental' });
-  e.state.computeSupply.restoreLeaseAccess = async () => { throw new Error('HOME_GPU_NO_CONTAINER'); };
-  const lines2 = await captureLogs(() => restart(e));
-  assert.ok(lines2.some((l) => /NOT re-granted/.test(l) && l.includes(e.jobId)), lines2.join('\n'));
+  e.be.db.status = 'delivered';
+  e.state.outboundSshV1 = true;
+  const er = wire.hireRow(e.be);
+  e.be.watch.push(er);
+  wire.sweepLateHire(e.be, er);
+  await restart(e);
+  assert.deepEqual(holdOf(e), { kind: 'hire', ext: null });
+  assert.deepEqual(e.attaches, []);
+  // unreadable at adopt: adopted as before, nothing held or granted
+  const u = harness({ kind: 'gpu-rental' });
+  u.fail = true;
+  await restart(u);
+  assert.equal(holdOf(u), null);
+  assert.deepEqual(u.access, []);
+});
+
+test('I1: the real lease store keeps accessRestorePending through a clear that asks for it, and a new hold resets it', () => {
+  const { createSupplyController } = require('../src/compute-supply.js');
+  const { loadLeases } = require('../src/config.js');
+  const ctrl = createSupplyController({ cfg: {}, agentConfigs: new Map() });
+  const id = `home:i1-${Date.now()}`;
+  ctrl._injectBoundLease({ id, provider: 'home-gpu', state: 'ready', jobId: 'job-i1', boundAgentId: 'a1', expiresAt: Date.now() + 3_600_000, usdPerHour: 0, meta: {} }, {}, 'a1');
+  ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldAccessRevoked: true, paymentHoldKind: 'hire' });
+  ctrl.setLeasePaymentHold(id, null, { accessRestorePending: true });
+  assert.equal(loadLeases()[id].accessRestorePending, true);
+  assert.equal(loadLeases()[id].paymentHoldAt, null);
+  ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldAccessRevoked: true });
+  assert.equal(loadLeases()[id].accessRestorePending, false);
+  ctrl.setLeasePaymentHold(id, null, { accessRestorePending: true });
+  ctrl.setLeasePaymentHold(id, null);
+  assert.equal(loadLeases()[id].accessRestorePending, false);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
