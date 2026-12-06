@@ -49,6 +49,15 @@ function resolveVastAgentSlotConfig(agentConfigs, agentId) {
   };
 }
 
+// Fix round 3 (M2): a lease without the renter's saved authorized_keys copy (released leases,
+// and anything served outside this process, e.g. the control API's /v1/leases).
+function withoutSavedKeys(lease) {
+  if (!lease || typeof lease !== 'object' || !('savedAuthorizedKeys' in lease)) return lease;
+  const { savedAuthorizedKeys, ...rest } = lease;
+  void savedAuthorizedKeys;
+  return rest;
+}
+
 function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   const leases = new Map();        // leaseId -> lease
   const bound = new Map();         // leaseId -> { provider, agentId, jobId }
@@ -104,16 +113,18 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   }
 
   // Try to release; on success mark 'released', on failure keep 'release-pending' (C2).
+  // Fix round 3 (M2): the renter's saved authorized_keys copy (only ever for a lift) is dropped
+  // with the rental, either way.
   async function tryRelease(lease, provider) {
     try {
       await provider.release(lease);
       const cur = leases.get(lease.id) || lease;
-      leases.set(lease.id, { ...cur, state: 'released' });
+      leases.set(lease.id, { ...withoutSavedKeys(cur), state: 'released' });
       persist();
       return true;
     } catch (e) {
       const cur = leases.get(lease.id) || lease;
-      leases.set(lease.id, { ...cur, state: 'release-pending', lastReleaseError: e.message });
+      leases.set(lease.id, { ...withoutSavedKeys(cur), state: 'release-pending', lastReleaseError: e.message });
       persist();
       return false;
     }
@@ -396,7 +407,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       try {
         await provider.release(lease);
       } catch {
-        const pend = { ...lease, state: 'release-pending' };
+        const pend = { ...withoutSavedKeys(lease), state: 'release-pending' };
         leases.set(id, pend);
         bound.set(id, { provider, agentId: lease.boundAgentId || null, jobId: lease.jobId });
         keep.set(id, pend);
@@ -446,4 +457,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys };

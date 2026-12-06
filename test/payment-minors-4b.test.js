@@ -2158,3 +2158,59 @@ test('M1 (round 3): a restore that returns after a new hold started keeps the co
   assert.equal(lease().savedAuthorizedKeys, undefined);
 });
 
+// Fix round 3, M2: the saved authorized_keys copy is only for a lift. A released lease (or one
+// whose release failed and is pending) drops it — in memory and in leases.json — and the control
+// API's /v1/leases never returns it.
+test('M2 (round 3): releasing a lease drops the saved authorized_keys copy (released and release-pending); /v1/leases never returns it', async () => {
+  const supply = require('../src/compute-supply.js');
+  const { loadLeases } = require('../src/config.js');
+  for (const outcome of ['released', 'release-pending']) {
+    const ctrl = supply.createSupplyController({ cfg: {}, agentConfigs: new Map() });
+    const id = `home:r3m2-${outcome}-${Date.now()}`;
+    const provider = { async release() { if (outcome === 'release-pending') throw new Error('docker down'); } };
+    ctrl._injectBoundLease({ id, provider: 'home-gpu', state: 'ready', jobId: `j-${outcome}`, boundAgentId: 'a', expiresAt: Date.now() + 3600e3, usdPerHour: 0, meta: {}, savedAuthorizedKeys: `${RENTER_KEY}\n` }, provider, 'a');
+    await ctrl.releaseLease(ctrl.getLeases().find((l) => l.id === id));
+    const l = ctrl.getLeases().find((x) => x.id === id);
+    assert.equal(l.state, outcome);
+    assert.equal('savedAuthorizedKeys' in l, false, `${outcome}: dropped in memory`);
+    assert.equal('savedAuthorizedKeys' in (loadLeases()[id] || {}), false, `${outcome}: dropped on disk`);
+  }
+  // the control API strips it from a live lease too
+  const ctrl = supply.createSupplyController({ cfg: {}, agentConfigs: new Map() });
+  ctrl._injectBoundLease({ id: 'home:r3m2-live', provider: 'home-gpu', state: 'ready', jobId: 'j-live', boundAgentId: 'a', expiresAt: Date.now() + 3600e3, usdPerHour: 0, meta: {}, paymentHoldAt: Date.now(), savedAuthorizedKeys: `${RENTER_KEY}\n` }, {}, 'a');
+  const orig = supply.getCurrentController;
+  supply.getCurrentController = () => ctrl;
+  const { startControlApi } = require('../src/control-api');
+  const handle = startControlApi({}, {}, { port: 0 });
+  await new Promise((res) => handle.server.on('listening', res));
+  try {
+    const r = await fetch(`http://127.0.0.1:${handle.server.address().port}/v1/leases`, { headers: { authorization: `Bearer ${handle.token}` } });
+    const text = await r.text();
+    assert.equal(r.status, 200);
+    assert.equal(text.includes('RENTEROWNKEY'), false, text);
+    assert.equal(text.includes('savedAuthorizedKeys'), false);
+    assert.equal(JSON.parse(text).leases[0].id, 'home:r3m2-live', 'the lease itself is still listed');
+  } finally {
+    handle.server.close();
+    supply.getCurrentController = orig;
+  }
+});
+
+test('M2 (round 3): a lease whose release fails at boot becomes release-pending without the saved authorized_keys copy', async () => {
+  const supply = require('../src/compute-supply.js');
+  const { loadLeases, persistLeases } = require('../src/config.js');
+  const docker = fakeJailDocker();
+  docker.container.remove = async () => { const e = new Error('daemon busy'); e.statusCode = 500; throw e; };
+  const cfg = { compute: { providers: { home: jailCfg(docker) } } };
+  const id = `home:r3m2-boot-${Date.now()}`;
+  const all = loadLeases();
+  all[id] = { id, provider: 'home-gpu', providerName: 'home', state: 'ready', jobId: 'j-r3m2-boot', boundAgentId: 'a', expiresAt: Date.now() - 1000, usdPerHour: 0, meta: { containerId: 'ctr-jail' }, paymentHoldAt: Date.now() - 5000, savedAuthorizedKeys: `${RENTER_KEY}\n` };
+  persistLeases(new Map(Object.entries(all)));
+  const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map() });
+  await ctrl.releaseOrphansOnBoot(() => false);
+  const l = ctrl.getLeases().find((x) => x.id === id);
+  assert.equal(l.state, 'release-pending');
+  assert.equal('savedAuthorizedKeys' in l, false, 'dropped in memory');
+  assert.equal('savedAuthorizedKeys' in (loadLeases()[id] || {}), false, 'dropped on disk');
+});
+
