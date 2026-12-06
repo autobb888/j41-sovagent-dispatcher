@@ -82,10 +82,41 @@ test('R2 #5: reworkCostOf reads the polled job cost; a free rework or junk is 0'
   assert.equal(reworkCostOf({ reworkCost: -1 }), 0);
 });
 
-test('R2 #3: only the backend rework-cancellation reasons count as a cancelled rework', () => {
+test('R3 #1: only the backend systemReason counts as a cancelled rework; a buyer reason never does', () => {
   const { isReworkCancelledDispute } = require('../src/rework-payment.js');
-  assert.equal(isReworkCancelledDispute({ reason: 'rework_unpaid' }), true);
-  assert.equal(isReworkCancelledDispute({ reason: 'rework_payment_failed' }), true);
-  assert.equal(isReworkCancelledDispute({ reason: 'work was wrong' }), false);
+  assert.equal(isReworkCancelledDispute({ systemReason: 'REWORK_UNPAID' }), true);
+  assert.equal(isReworkCancelledDispute({ systemReason: 'REWORK_PAYMENT_DEAD' }), true);
+  // The exact probe's payload: a buyer-filed dispute whose free-text reason is "rework_unpaid".
+  assert.equal(isReworkCancelledDispute({ disputedBy: 'iBuyer', reason: 'rework_unpaid', deadlineOwner: 'seller' }), false);
+  assert.equal(isReworkCancelledDispute({ reason: 'rework_unpaid' }), false);
+  assert.equal(isReworkCancelledDispute({ reason: 'rework_payment_failed' }), false);
+  // disputedBy means a party filed it: ignored even with a systemReason.
+  assert.equal(isReworkCancelledDispute({ disputedBy: 'iBuyer', systemReason: 'REWORK_UNPAID' }), false);
+  assert.equal(isReworkCancelledDispute({ systemReason: 'REWORK_COST_BELOW_MINIMUM' }), false);
   assert.equal(isReworkCancelledDispute(null), false);
+});
+
+test('R3: decisions read the re-read job', () => {
+  const r = require('../src/rework-payment.js');
+  const open = { extensionId: 'rx', amount: 2, status: 'unpaid' };
+  assert.equal(r.reworkHoldAllowed({ status: 'rework', reworkInvoice: open }), true);
+  assert.equal(r.reworkHoldAllowed({ status: 'rework', reworkInvoice: null }), false);
+  assert.equal(r.reworkHoldAllowed({ status: 'disputed', reworkInvoice: open }), false);
+  assert.equal(r.reworkStartAllowed({ status: 'rework', reworkInvoice: null }), true);
+  assert.equal(r.reworkStartAllowed({ status: 'rework', reworkInvoice: open }), false);
+  assert.equal(r.reworkStartAllowed({ status: 'disputed', reworkInvoice: null }), false);
+  assert.equal(r.reworkStartAllowed(null), false);
+  assert.equal(r.reworkHoldDue({ status: 'rework', reworkInvoice: { ...open, paymentLate: true } }), true);
+  assert.equal(r.reworkHoldDue({ status: 'rework', reworkInvoice: { ...open, paymentLate: false } }), false);
+  const paid = { verified: true };
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed', payment: paid }), true);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed', payment: { verified: true, watchState: 'late' } }), false);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed', payment: { verified: true, watchState: 'missing' } }), false);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed', payment: { verified: false } }), false);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed' }), false);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'disputed', payment: paid, reworkInvoice: open }), false);
+  assert.equal(r.rentalRestoreAfterCancelAllowed({ status: 'delivered', payment: paid }), false);
+  assert.equal(r.rentalReworkLiftAllowed({ status: 'rework', reworkInvoice: null, payment: paid }), true);
+  assert.equal(r.rentalReworkLiftAllowed({ status: 'rework', reworkInvoice: open, payment: paid }), false);
+  assert.equal(r.rentalReworkLiftAllowed({ status: 'rework', reworkInvoice: null, payment: { verified: true, watchState: 'late' } }), false);
 });

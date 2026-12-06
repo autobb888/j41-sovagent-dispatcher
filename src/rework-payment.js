@@ -1,4 +1,6 @@
 'use strict';
+
+const { watchUnpaid } = require('./payment-signal.js');
 /**
  * WS5 (2026-12-05): a priced rework is paid before it starts.
  *
@@ -70,12 +72,49 @@ function reworkCostOf(job) {
 }
 
 /**
- * Fix round 2 (#3): the dispute reasons the backend sends when it cancels a rework for
- * non-payment (the payment died, or the 24h window passed with a leg missing).
+ * Fix round 3 (#1): the backend's own, server-only marker for a rework it cancelled for
+ * non-payment (`data.systemReason` on job.disputed). A buyer-filed dispute carries
+ * `disputedBy` and a free-text `reason`; neither is ever trusted for a hold/restore decision.
  */
-const REWORK_CANCELLED_REASONS = Object.freeze(['rework_payment_failed', 'rework_unpaid']);
+const REWORK_CANCELLED_SYSTEM_REASONS = Object.freeze(['REWORK_UNPAID', 'REWORK_PAYMENT_DEAD']);
 function isReworkCancelledDispute(data) {
-  return !!(data && REWORK_CANCELLED_REASONS.includes(data.reason));
+  return !!(data && !data.disputedBy && REWORK_CANCELLED_SYSTEM_REASONS.includes(data.systemReason));
 }
 
-module.exports = { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute };
+// Fix round 3 (#2): decisions on the RE-READ job, never on a webhook's claim alone.
+
+/** Hold a rework worker for its payment only while the job is in 'rework' with the invoice open. */
+function reworkHoldAllowed(job) {
+  return !!(job && typeof job === 'object' && job.status === 'rework' && reworkAwaitingPayment(job));
+}
+
+/** Start (or resume) a rework only while the job is in 'rework' with no open invoice. */
+function reworkStartAllowed(job) {
+  return !!(job && typeof job === 'object' && job.status === 'rework' && !reworkAwaitingPayment(job));
+}
+
+/** The poll's converse hold: in 'rework', invoice open, and a recorded leg reads late/missing. */
+function reworkHoldDue(job) {
+  return reworkHoldAllowed(job) && !!(job.reworkInvoice && job.reworkInvoice.paymentLate === true);
+}
+
+/** A rental's hire payment is verified and not late/missing (job.payment.watchState). */
+function rentalHireSettled(job) {
+  return !!(job && job.payment && job.payment.verified === true && !watchUnpaid(job));
+}
+
+/** A rental's rework hold may lift after the backend cancelled the rework ('disputed'). */
+function rentalRestoreAfterCancelAllowed(job) {
+  return !!(job && job.status === 'disputed' && !reworkAwaitingPayment(job) && rentalHireSettled(job));
+}
+
+/** A rental's rework hold may lift once the rework is paid ('rework', no open invoice). */
+function rentalReworkLiftAllowed(job) {
+  return reworkStartAllowed(job) && rentalHireSettled(job);
+}
+
+module.exports = {
+  reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf,
+  isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalHireSettled,
+  rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed, REWORK_CANCELLED_SYSTEM_REASONS,
+};

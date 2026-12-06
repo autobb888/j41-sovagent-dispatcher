@@ -37,7 +37,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
-const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute } = require('./rework-payment.js');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -10544,13 +10544,13 @@ async function reconcilePaymentHeldQueue(state, deps = {}) {
       if (decision === 'resume') {
         out.resumed.push(jobId);
         console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: rework invoice settled — resuming`);
-        await resumeReworkFromHold(state, jobId, deps);
+        await resumeReworkFromHold(state, jobId, deps, { agentInfo, job });
         continue;
       }
       if (decision === 'dispute') {
         out.cleared.push(jobId);
         console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: the dispute reopened — respawning the responder`);
-        await reworkRevertedToDispute(state, agentInfo, jobId, deps);
+        await reworkRevertedToDispute(state, agentInfo, jobId, deps, { job });
         continue;
       }
       rq.removeJob(state.reactivationQueue, jobId);
@@ -10688,18 +10688,45 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
 // ── WS5: a priced rework is paid before it starts (fix round 1, I3/I4) ──────────────────────
 // The rework invoice is an extension row with kind 'rework'. Its payment signals carry
 // `kind: 'rework'`; they move the rework WORKER, never tokens or lease time.
+//
+// Fix round 3 (#2): rework webhooks retry independently (2m/8m/32m/128m), so they can arrive
+// out of order. Every rework action re-reads the job first and acts only on what the job says
+// NOW; an unreadable job means do nothing (the poll / held-queue reconcile retries).
 
 function reworkDepsOf(state, deps) {
   return { ...(state._paymentDeps || {}), ...deps };
 }
 
+async function readReworkJob(state, jobId, deps, ctx = {}) {
+  if (ctx.job && typeof ctx.job === 'object') return ctx.job;
+  const active = state.active.get(jobId);
+  const queued = (state.reactivationQueue || []).find((x) => x && x.job && x.job.id === jobId);
+  const agentId = active?.agentId || queued?.agentId;
+  const agentInfo = ctx.agentInfo || active?.agentInfo || state.agents.find((a) => a.id === agentId);
+  try {
+    let job = null;
+    if (deps.getJob) job = await deps.getJob(jobId);
+    else if (agentInfo) job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
+    return job && typeof job === 'object' ? job : null;
+  } catch (e) {
+    console.warn(`[Payment] could not re-read job ${jobId.substring(0, 8)} before a rework action (${e.message}) — the poll decides`);
+    return null;
+  }
+}
+
 // Late rework payment: stop the rework worker the way a payment hold does (work kept). The
 // queue entry is marked reworkHold so the held-queue reconcile reads the rework invoice, not
-// the hire payment, to decide when it lifts.
-async function holdReworkForPayment(state, jobId, depsIn = {}) {
+// the hire payment, to decide when it lifts. Only while the job is still in 'rework' with its
+// invoice open (a late signal that arrives after the invoice was paid holds nothing).
+async function holdReworkForPayment(state, jobId, depsIn = {}, ctx = {}) {
   const deps = reworkDepsOf(state, depsIn);
   const active = state.active.get(jobId);
   if (!active) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (!reworkHoldAllowed(job)) {
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework late signal ignored — job is ${job.status}${job.status === 'rework' ? ' with no open rework invoice' : ''}`);
+    return false;
+  }
   if (active.kind === 'gpu-rental') return holdJobForPayment(state, jobId);
   const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
   const ok = await move(state, jobId, { paymentHold: true });
@@ -10712,30 +10739,42 @@ async function holdReworkForPayment(state, jobId, depsIn = {}) {
   return true;
 }
 
-// The late rework payment mined again: respawn the held worker. The fresh worker's poll sees
-// `rework` with no open invoice and sends dispute.rework_accepted.
-async function resumeReworkFromHold(state, jobId, depsIn = {}) {
+// The late rework payment mined again: respawn the held worker (or restore a held rental). The
+// fresh worker's poll sees `rework` with no open invoice and sends dispute.rework_accepted.
+// Only once the job reads 'rework' with its invoice settled (a stale mined signal after a
+// newer late one lifts nothing); a rental also needs its hire payment settled.
+async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
   const deps = reworkDepsOf(state, depsIn);
   const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
-  if (!e) {
-    const active = state.active.get(jobId);
-    if (active && active.kind === 'gpu-rental') return resumeJobFromPaymentHold(state, jobId, deps);
+  const active = state.active.get(jobId);
+  const rental = !e && active && active.kind === 'gpu-rental';
+  if (!e && !rental) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (rental ? !rentalReworkLiftAllowed(job) : !reworkStartAllowed(job)) {
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return false;
   }
+  if (rental) return resumeJobFromPaymentHold(state, jobId, deps);
   delete e.reworkHold;
   return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
 }
 
 // The rework payment died and the backend put the dispute back to pending: stop the rework
 // worker (it must not keep working on a rework nobody paid for) and respawn the dispute
-// responder through the one respawn path.
-async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}) {
+// responder through the one respawn path. Only while the job reads 'disputed' (a stale
+// conflicted signal from an earlier rework cycle must not stop a newer, paid rework).
+async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}, ctx = {}) {
   const deps = reworkDepsOf(state, depsIn);
+  const job = await readReworkJob(state, jobId, deps, { agentInfo, ...ctx });
+  if (!job || job.status !== 'disputed') {
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework-failed signal ignored — job is ${job.status}`);
+    return false;
+  }
   const persist = deps.persistReactivationQueue || persistReactivationQueue;
   state._lastSentStatus?.delete(jobId);
   state._reconcileAttempts?.delete(jobId);
   const active = state.active.get(jobId);
-  await restoreRentalAfterReworkCancelled(state, jobId, deps);
+  await restoreRentalAfterReworkCancelled(state, jobId, deps, { agentInfo, job });
   if (active && active.kind !== 'gpu-rental') {
     const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
     await move(state, jobId, {});
@@ -10752,15 +10791,20 @@ async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}) {
   });
 }
 
-// Fix round 2 (#3): a rental held for a late rework leg (holdReworkForPayment → access revoked,
-// lease clock frozen) whose rework was then cancelled for non-payment goes back to how it was
-// before the offer: the hire itself is paid, so access is restored while the dispute runs. A
-// 'disputed' job can only carry this hold from the rework (classifyJobPayment holds a rental's
-// hire payment only on 'delivered'/'paused').
-async function restoreRentalAfterReworkCancelled(state, jobId, depsIn = {}) {
+// Fix round 2 (#3) / round 3 (#1): a rental held for a late rework leg (holdReworkForPayment →
+// access revoked, lease clock frozen) whose rework was then cancelled for non-payment goes back
+// to how it was before the offer: access restored while the dispute runs. Decided ONLY on the
+// re-read job — 'disputed', no open rework invoice, and the hire payment verified and not
+// late/missing — never on a webhook's reason (a buyer-filed dispute's reason is free text).
+async function restoreRentalAfterReworkCancelled(state, jobId, depsIn = {}, ctx = {}) {
   const deps = reworkDepsOf(state, depsIn);
   const active = state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental' || !active.paymentHoldAt) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (!rentalRestoreAfterCancelAllowed(job)) {
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — ${job ? `job is ${job.status}, hire payment ${job.payment?.verified === true ? 'verified' : 'not verified'}${job.payment?.watchState ? ` (${job.payment.watchState})` : ''}` : 'job unreadable'}`);
+    return false;
+  }
   const ok = await (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
   console.log(`[Payment] Job ${jobId.substring(0, 8)} rework cancelled for non-payment — rental access ${ok ? 'restored' : 'NOT restored (the poll retries)'}`);
   return ok;
@@ -10768,8 +10812,8 @@ async function restoreRentalAfterReworkCancelled(state, jobId, depsIn = {}) {
 
 async function handleReworkPaymentSignal(state, agentInfo, event, jobId, data, deps = {}) {
   const action = reworkSignalAction(event, data);
-  if (action === 'hold') return holdReworkForPayment(state, jobId, deps);
-  if (action === 'resume') return resumeReworkFromHold(state, jobId, deps);
+  if (action === 'hold') return holdReworkForPayment(state, jobId, deps, { agentInfo });
+  if (action === 'resume') return resumeReworkFromHold(state, jobId, deps, { agentInfo });
   if (action === 'dispute') return reworkRevertedToDispute(state, agentInfo, jobId, deps);
   return false;
 }
@@ -10777,13 +10821,20 @@ async function handleReworkPaymentSignal(state, agentInfo, event, jobId, data, d
 // job.extension_paid with kind 'rework': the rework is bought — start it. A live worker is
 // told directly (with the cost, for onReworkRequested); a held one is resumed; with no worker
 // the dispute path respawns one (whose poll then sends the rework), and the reconcile
-// give-up counter starts again because this job can now progress.
-async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}) {
+// give-up counter starts again because this job can now progress. Only while the job reads
+// 'rework' with its invoice settled (a stale paid signal after a revert starts nothing).
+async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}, ctx = {}) {
   if (!jobId) return { started: false };
   const deps = reworkDepsOf(state, depsIn);
+  const job = await readReworkJob(state, jobId, deps, { agentInfo, ...ctx });
+  if (!job) return { started: false, deferred: true };
+  if (!reworkStartAllowed(job)) {
+    console.log(`[Webhook] Rework paid signal for job ${jobId.substring(0, 8)} ignored — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
+    return { started: false, stale: true };
+  }
   if (rq.has(state.reactivationQueue, jobId)) {
     const held = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
-    if (held) return { resumed: !!(await resumeReworkFromHold(state, jobId, deps)) };
+    if (held) return { resumed: !!(await resumeReworkFromHold(state, jobId, deps, { agentInfo, job })) };
     return { queued: true }; // already waiting for capacity; its poll sends the rework once up
   }
   const active = state.active.get(jobId);
@@ -13355,12 +13406,21 @@ async function pollForJobs(state) {
       if (payClass === 'hold') { await holdJobForPayment(state, jobId); continue; }
       if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
       // Final review I1: never lift while the hire payment is still late or missing.
-      // Fix round 2 (#3): a 'disputed' rental's hold can only be a cancelled rework's (the
-      // webhook restore's safety net).
       if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && !paySig.watchUnpaid(currentJob)
-          && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null)
-            || currentJob.status === 'disputed')) {
+          && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null))) {
         await resumeJobFromPaymentHold(state, jobId);
+      } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt
+          && (rentalRestoreAfterCancelAllowed(currentJob) || rentalReworkLiftAllowed(currentJob))) {
+        // Fix round 2 (#3) / round 3 (#2): the safety net for a rental's rework hold — lifted once
+        // the rework was cancelled ('disputed') or paid ('rework', no open invoice), and only with
+        // the hire payment verified and not late/missing.
+        await resumeJobFromPaymentHold(state, jobId);
+      }
+      // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
+      // missed or arrived out of order: hold as job.payment.late (kind rework) would have.
+      if (!activeInfo.paymentHoldAt && reworkHoldDue(currentJob)) {
+        await holdReworkForPayment(state, jobId, {}, { agentInfo: activeInfo.agentInfo, job: currentJob });
+        if (!state.active.has(jobId)) continue;
       }
       const lastStatus = state._lastSentStatus.get(jobId);
       if (currentJob.status === lastStatus) continue; // Already sent this status
@@ -13855,8 +13915,11 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'job.disputed':
     case 'job.dispute.filed': {
       console.log(`[Webhook] ⚠️  Dispute filed for job ${jobId?.substring(0, 8)} by ${data?.disputedBy || '?'}: ${data?.reason || '?'}`);
-      // Fix round 2 (#3): a rework cancelled for non-payment restores a rental's revoked access.
-      if (jobId && isReworkCancelledDispute(data)) await restoreRentalAfterReworkCancelled(state, jobId);
+      // Fix round 2 (#3) / round 3 (#1): a rework the BACKEND cancelled for non-payment
+      // (data.systemReason, never client-settable; a buyer-filed dispute carries disputedBy and
+      // free-text reason, both ignored here) may restore a rental's revoked access — and only if
+      // the re-read job allows it.
+      if (jobId && isReworkCancelledDispute(data)) await restoreRentalAfterReworkCancelled(state, jobId, {}, { agentInfo });
       await queueDisputedJobForRespawn(state, jobId, { agentId, reason: data?.reason });
       // Record that we've surfaced the dispute so the next pollForJobs cycle
       // sees the correct status and does NOT double-fire to the buyer.

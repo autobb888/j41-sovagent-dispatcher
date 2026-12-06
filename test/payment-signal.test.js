@@ -752,6 +752,7 @@ test('I3/I4: the reapplied job.extension_paid (kind rework) after a hold resumes
   const { state, jobId, agentInfo, current, respawns } = baseState();
   current.job = reworkOpen;
   await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  current.job = { status: 'rework', reworkInvoice: null }; // R3: the paid signal is acted on only once the job shows it paid
   await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2, reapplied: true });
   await send(state, agentInfo, 'job.payment.mined', { jobId, extensionId: 'rx', kind: 'rework' });
   assert.deepEqual(respawns, [jobId], 'respawned once, not twice');
@@ -780,7 +781,8 @@ test('I3: a dead rework payment the backend did NOT revert (job already left rew
 });
 
 test('I4/minor: a paid rework with a live worker sends dispute.rework_accepted with the rework cost', async () => {
-  const { state, jobId, agentInfo } = baseState();
+  const { state, jobId, agentInfo, current } = baseState();
+  current.job = { status: 'rework', reworkInvoice: null };
   const info = state.active.get(jobId);
   const sent = [];
   info.process = { connected: true, send: (m) => sent.push(m), kill() {} };
@@ -852,6 +854,7 @@ test('I4: the reapplied job.extension_paid alone (the mined webhook lost) resume
   const { state, jobId, agentInfo, current, respawns } = baseState();
   current.job = reworkOpen;
   await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  current.job = { status: 'rework', reworkInvoice: null };
   await send(state, agentInfo, 'job.extension_paid', { jobId, extensionId: 'rx', kind: 'rework', amount: 2, reapplied: true });
   assert.deepEqual(respawns, [jobId]);
   assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).reworkHold, undefined);
@@ -864,19 +867,19 @@ test('R2 #3: a gpu-rental held for a late rework leg gets access restored when t
   await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
   assert.ok(state.active.get(jobId).paymentHoldAt, 'held while the rework leg is late');
   assert.deepEqual(access, [['suspend', lease.id]]);
-  current.job = { status: 'disputed' };
+  current.job = { status: 'disputed', payment: { verified: true } };
   await send(state, agentInfo, 'job.payment.conflicted', { jobId, extensionId: 'rx', kind: 'rework', reworkReverted: true, reason: 'PAYMENT_DOUBLE_SPENT' });
   assert.equal(state.active.get(jobId).paymentHoldAt, null, 'hold lifted');
   assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]], 'access restored, once');
   assert.equal(state.active.has(jobId), true, 'the rental keeps running');
 });
 
-test('R2 #3: the 24h unpaid-rework revert (job.disputed reason rework_unpaid) restores a held rental too', async () => {
+test('R2 #3 / R3 #1: the 24h unpaid-rework revert (job.disputed systemReason REWORK_UNPAID) restores a held rental too', async () => {
   const { state, jobId, agentInfo, current, access, lease } = baseState({ kind: 'gpu-rental' });
   current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
   await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework' });
-  current.job = { status: 'disputed' };
-  await send(state, agentInfo, 'job.disputed', { jobId, reason: 'rework_unpaid' });
+  current.job = { status: 'disputed', payment: { verified: true } };
+  await send(state, agentInfo, 'job.disputed', { jobId, systemReason: 'REWORK_UNPAID', reason: 'The rework was not paid in time.' });
   assert.equal(state.active.get(jobId).paymentHoldAt, null);
   assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]]);
 });
@@ -897,10 +900,10 @@ test('R2 #3: the poll safety net restores a held rental the backend shows disput
   current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
   await pollForJobs(state);
   assert.ok(state.active.get(jobId).paymentHoldAt, 'still held while the rework invoice is open');
-  current.job = { status: 'disputed', payment: { watchState: 'late' } };
+  current.job = { status: 'disputed', payment: { verified: true, watchState: 'late' } };
   await pollForJobs(state);
   assert.ok(state.active.get(jobId).paymentHoldAt, 'not lifted while the hire payment is late');
-  current.job = { status: 'disputed' };
+  current.job = { status: 'disputed', payment: { verified: true } };
   await pollForJobs(state);
   assert.equal(state.active.get(jobId).paymentHoldAt, null, 'lifted');
   assert.equal(access.filter((a) => a[0] === 'restore').length, 1);
@@ -917,4 +920,131 @@ test('R2 #5: the poll starts a paid rework with its cost', async () => {
   const starts = sent.filter((m) => m.type === 'dispute.rework_accepted');
   assert.equal(starts.length, 1);
   assert.deepEqual(starts[0].data, { jobId, reworkCost: 2 });
+});
+
+// ── WS5 fix round 3 ─────────────────────────────────────────────────────────────────────────
+const disputedPaid = { status: 'disputed', payment: { verified: true } };
+
+test('R3 #1 (the reviewer\'s exact probe): a buyer dispute whose reason is "rework_unpaid" never lifts a HIRE payment hold, and the poll keeps it held', async () => {
+  const { state, jobId, agentInfo, current, access, lease } = baseState({ kind: 'gpu-rental' });
+  // A delivered gpu-rental held for a late HIRE payment.
+  current.job = lateRental();
+  await send(state, agentInfo, 'job.payment.late', { jobId, state: 'late' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'held for the late hire payment');
+  assert.deepEqual(access, [['suspend', lease.id]]);
+  // The buyer disputes, typing "rework_unpaid" as the reason (jobs.ts dispute route payload).
+  current.job = { status: 'disputed', serviceType: 'gpu-rental', payment: { verified: true, watchState: 'late' } };
+  await send(state, agentInfo, 'job.disputed', { jobId, disputedBy: 'iBuyer', reason: 'rework_unpaid', deadlineAt: 'x', deadlineOwner: 'seller' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'still held after the buyer-typed reason');
+  // A forged systemReason next to disputedBy is ignored too.
+  await send(state, agentInfo, 'job.disputed', { jobId, disputedBy: 'iBuyer', reason: 'x', systemReason: 'REWORK_UNPAID' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'still held with a forged systemReason');
+  // The poll: disputed classifies 'other', and the hire payment is still late.
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'the poll keeps it held while the hire payment is late');
+  // The hire payment then dies: not verified, no open watch row.
+  current.job = { status: 'disputed', serviceType: 'gpu-rental', payment: { verified: false, watchState: null } };
+  await pollForJobs(state);
+  await send(state, agentInfo, 'job.disputed', { jobId, systemReason: 'REWORK_UNPAID' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'never lifted for an unpaid rental');
+  assert.equal(access.filter((a) => a[0] === 'restore').length, 0, 'access never restored');
+});
+
+test('R3 #2(i): a late rework webhook that arrives after the rework was paid holds nothing (rental and worker)', async () => {
+  const a = baseState({ kind: 'gpu-rental' });
+  a.current.job = { status: 'rework', reworkInvoice: null, payment: { verified: true } };
+  await send(a.state, a.agentInfo, 'job.payment.late', { jobId: a.jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  assert.ok(!a.state.active.get(a.jobId).paymentHoldAt, 'rental not held');
+  assert.deepEqual(a.access, []);
+  const b = baseState();
+  b.current.job = { status: 'rework', reworkInvoice: null };
+  await send(b.state, b.agentInfo, 'job.payment.late', { jobId: b.jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  assert.equal(b.state.active.has(b.jobId), true, 'worker kept');
+  assert.equal(b.stopped.length, 0);
+});
+
+test('R3 #2(i): the poll lifts a rental held for its rework once the job reads rework with no open invoice', async () => {
+  const { state, jobId, agentInfo, current, access } = baseState({ kind: 'gpu-rental' });
+  current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework' });
+  assert.ok(state.active.get(jobId).paymentHoldAt);
+  // The mined webhook is lost; the invoice settles.
+  current.job = { status: 'rework', reworkInvoice: null, payment: { verified: true, watchState: 'late' } };
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'not while the hire payment reads late');
+  current.job = { status: 'rework', reworkInvoice: null, payment: { verified: true } };
+  await pollForJobs(state);
+  assert.equal(state.active.get(jobId).paymentHoldAt, null, 'lifted');
+  assert.equal(access.filter((x) => x[0] === 'restore').length, 1);
+});
+
+test('R3 #2(i): the converse poll hold — a rework leg reads late with its webhook missed (rental and worker); an unpaid-but-not-late invoice holds nothing', async () => {
+  const late = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'approved', paymentLate: true }, payment: { verified: true } };
+  const a = baseState({ kind: 'gpu-rental' });
+  a.current.job = { ...late, reworkInvoice: { ...late.reworkInvoice, paymentLate: false } };
+  await pollForJobs(a.state);
+  assert.ok(!a.state.active.get(a.jobId).paymentHoldAt, 'awaiting the first payment: not held');
+  a.current.job = late;
+  await pollForJobs(a.state);
+  assert.ok(a.state.active.get(a.jobId).paymentHoldAt, 'held once a leg reads late');
+  const b = baseState();
+  b.current.job = late;
+  await pollForJobs(b.state);
+  assert.equal(b.state.active.has(b.jobId), false, 'worker stopped');
+  const e = b.state.reactivationQueue.find((x) => x.job.id === b.jobId);
+  assert.equal(e.reworkHold, true);
+});
+
+test('R3 #2(ii): a stale job.extension_paid (kind rework) after the revert starts nothing (live worker or none)', async () => {
+  const a = baseState();
+  const sent = [];
+  a.state.active.get(a.jobId).process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  a.current.job = disputedPaid;
+  await send(a.state, a.agentInfo, 'job.extension_paid', { jobId: a.jobId, extensionId: 'rx', kind: 'rework', amount: 2 });
+  assert.equal(sent.filter((m) => m.type === 'dispute.rework_accepted').length, 0, 'no unpaid rework on a disputed job');
+  const b = baseState();
+  b.state.active.delete(b.jobId);
+  b.current.job = disputedPaid;
+  const r = await cli.startPaidRework(b.state, b.agentInfo, b.jobId, { amount: 2 });
+  assert.equal(r.stale, true);
+  assert.deepEqual(b.respawns, []);
+  assert.equal(b.state.reactivationQueue.length, 0);
+});
+
+test('R3 #2: a stale mined signal after a newer late one lifts nothing; a stale reverted signal does not stop a newer paid rework', async () => {
+  const a = baseState();
+  a.current.job = reworkOpen;
+  await send(a.state, a.agentInfo, 'job.payment.late', { jobId: a.jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  await send(a.state, a.agentInfo, 'job.payment.mined', { jobId: a.jobId, extensionId: 'rx', kind: 'rework' });
+  assert.deepEqual(a.respawns, [], 'still held: the invoice is still open');
+  assert.equal(a.state.reactivationQueue.find((x) => x.job.id === a.jobId).reworkHold, true);
+  const b = baseState();
+  b.current.job = { status: 'rework', reworkInvoice: null };
+  await send(b.state, b.agentInfo, 'job.payment.conflicted', { jobId: b.jobId, extensionId: 'rx-old', kind: 'rework', reworkReverted: true });
+  assert.equal(b.stopped.length, 0, 'the newer rework worker keeps running');
+  assert.equal(b.state.active.has(b.jobId), true);
+});
+
+test('R3 #2: an unreadable job → no hold, no start, no resume, no restore (the poll retries)', async () => {
+  const a = baseState();
+  a.current.fail = true;
+  await send(a.state, a.agentInfo, 'job.payment.late', { jobId: a.jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  assert.equal(a.state.active.has(a.jobId), true, 'not held');
+  const sent = [];
+  a.state.active.get(a.jobId).process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  const r = await cli.startPaidRework(a.state, a.agentInfo, a.jobId, { amount: 2 });
+  assert.equal(r.deferred, true);
+  assert.equal(sent.length, 0);
+  const b = baseState();
+  b.current.job = reworkOpen;
+  await send(b.state, b.agentInfo, 'job.payment.late', { jobId: b.jobId, extensionId: 'rx', kind: 'rework' });
+  b.current.fail = true;
+  await send(b.state, b.agentInfo, 'job.payment.mined', { jobId: b.jobId, extensionId: 'rx', kind: 'rework' });
+  assert.deepEqual(b.respawns, []);
+  const c = baseState({ kind: 'gpu-rental' });
+  c.current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await send(c.state, c.agentInfo, 'job.payment.late', { jobId: c.jobId, extensionId: 'rx', kind: 'rework' });
+  c.current.fail = true;
+  await send(c.state, c.agentInfo, 'job.disputed', { jobId: c.jobId, systemReason: 'REWORK_UNPAID' });
+  assert.ok(c.state.active.get(c.jobId).paymentHoldAt, 'rental still held');
 });
