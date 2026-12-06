@@ -5,7 +5,6 @@
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
 const { classifyJobPayment } = require('./payment-signal');
-const { NO_ACCESS_CONTROL } = require('./compute-supply');
 
 function isGpuRentalJob(job, services = []) {
   if (job && job.serviceType === 'gpu-rental') return true;
@@ -752,6 +751,8 @@ async function restoreRenterAccess(state, jobId, active, ctrl, lease) {
   } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
   // Fix round 3 (M3): the controller's code only; a provider error that happens to say
   // "cannot restore access" (HOME_GPU_NO_CONTAINER) is a failure.
+  // Lazy: compute-supply (and its providers) stays off the CLI's startup path.
+  const { NO_ACCESS_CONTROL } = require('./compute-supply');
   if (r && r.ok === false && r.code === NO_ACCESS_CONTROL) r = { ok: true, nothingToRestore: true };
   if (active.paymentHoldAt) {
     const cur = findRentalLease(ctrl, active, jobId) || lease;
