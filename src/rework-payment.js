@@ -60,4 +60,22 @@ function reworkHoldDecision(job) {
   return 'drop';
 }
 
-module.exports = { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision };
+/**
+ * Fix round 2 (#5): the rework cost of a polled job (the backend's `reworkCost`: the paid rework
+ * invoice's amount). A free rework has none → 0, the same as the webhook path.
+ */
+function reworkCostOf(job) {
+  const n = Number(job && job.reworkCost);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Fix round 2 (#3): the dispute reasons the backend sends when it cancels a rework for
+ * non-payment (the payment died, or the 24h window passed with a leg missing).
+ */
+const REWORK_CANCELLED_REASONS = Object.freeze(['rework_payment_failed', 'rework_unpaid']);
+function isReworkCancelledDispute(data) {
+  return !!(data && REWORK_CANCELLED_REASONS.includes(data.reason));
+}
+
+module.exports = { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute };

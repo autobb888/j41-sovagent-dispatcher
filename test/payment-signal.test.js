@@ -856,3 +856,65 @@ test('I4: the reapplied job.extension_paid alone (the mined webhook lost) resume
   assert.deepEqual(respawns, [jobId]);
   assert.equal(state.reactivationQueue.find((x) => x.job.id === jobId).reworkHold, undefined);
 });
+
+// ── WS5 fix round 2 ─────────────────────────────────────────────────────────────────────────
+test('R2 #3: a gpu-rental held for a late rework leg gets access restored when the dead rework payment reverts the dispute', async () => {
+  const { state, jobId, agentInfo, current, access, lease } = baseState({ kind: 'gpu-rental' });
+  current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework', reversed: true });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'held while the rework leg is late');
+  assert.deepEqual(access, [['suspend', lease.id]]);
+  current.job = { status: 'disputed' };
+  await send(state, agentInfo, 'job.payment.conflicted', { jobId, extensionId: 'rx', kind: 'rework', reworkReverted: true, reason: 'PAYMENT_DOUBLE_SPENT' });
+  assert.equal(state.active.get(jobId).paymentHoldAt, null, 'hold lifted');
+  assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]], 'access restored, once');
+  assert.equal(state.active.has(jobId), true, 'the rental keeps running');
+});
+
+test('R2 #3: the 24h unpaid-rework revert (job.disputed reason rework_unpaid) restores a held rental too', async () => {
+  const { state, jobId, agentInfo, current, access, lease } = baseState({ kind: 'gpu-rental' });
+  current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework' });
+  current.job = { status: 'disputed' };
+  await send(state, agentInfo, 'job.disputed', { jobId, reason: 'rework_unpaid' });
+  assert.equal(state.active.get(jobId).paymentHoldAt, null);
+  assert.deepEqual(access, [['suspend', lease.id], ['restore', lease.id]]);
+});
+
+test('R2 #3: an ordinary buyer dispute does not lift a rental hold', async () => {
+  const { state, jobId, agentInfo, current, access } = baseState({ kind: 'gpu-rental' });
+  current.job = lateRental();
+  await send(state, agentInfo, 'job.payment.late', { jobId, state: 'late' });
+  await send(state, agentInfo, 'job.disputed', { jobId, reason: 'work was wrong' });
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'still held');
+  assert.equal(access.filter((a) => a[0] === 'restore').length, 0);
+});
+
+test('R2 #3: the poll safety net restores a held rental the backend shows disputed (hire payment not late)', async () => {
+  const { state, jobId, agentInfo, current, access } = baseState({ kind: 'gpu-rental' });
+  current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'rx', kind: 'rework' });
+  current.job = { status: 'rework', reworkInvoice: { extensionId: 'rx', amount: 2, status: 'unpaid' } };
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'still held while the rework invoice is open');
+  current.job = { status: 'disputed', payment: { watchState: 'late' } };
+  await pollForJobs(state);
+  assert.ok(state.active.get(jobId).paymentHoldAt, 'not lifted while the hire payment is late');
+  current.job = { status: 'disputed' };
+  await pollForJobs(state);
+  assert.equal(state.active.get(jobId).paymentHoldAt, null, 'lifted');
+  assert.equal(access.filter((a) => a[0] === 'restore').length, 1);
+});
+
+test('R2 #5: the poll starts a paid rework with its cost', async () => {
+  const { state, jobId, current } = baseState();
+  const info = state.active.get(jobId);
+  const sent = [];
+  info.process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  state._lastSentStatus.set(jobId, 'disputed');
+  current.job = { status: 'rework', reworkInvoice: null, reworkCost: 2 };
+  await pollForJobs(state);
+  const starts = sent.filter((m) => m.type === 'dispute.rework_accepted');
+  assert.equal(starts.length, 1);
+  assert.deepEqual(starts[0].data, { jobId, reworkCost: 2 });
+});

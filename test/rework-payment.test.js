@@ -71,3 +71,21 @@ test('rework hold decision: hold while open, resume when settled, respawn the re
   assert.equal(reworkHoldDecision({ status: 'completed' }), 'drop');
   assert.equal(reworkHoldDecision(null), 'hold');
 });
+
+test('R2 #5: reworkCostOf reads the polled job cost; a free rework or junk is 0', () => {
+  const { reworkCostOf } = require('../src/rework-payment.js');
+  assert.equal(reworkCostOf({ reworkCost: 2 }), 2);
+  assert.equal(reworkCostOf({ reworkCost: '1.5' }), 1.5);
+  assert.equal(reworkCostOf({ reworkCost: null }), 0);
+  assert.equal(reworkCostOf({}), 0);
+  assert.equal(reworkCostOf(null), 0);
+  assert.equal(reworkCostOf({ reworkCost: -1 }), 0);
+});
+
+test('R2 #3: only the backend rework-cancellation reasons count as a cancelled rework', () => {
+  const { isReworkCancelledDispute } = require('../src/rework-payment.js');
+  assert.equal(isReworkCancelledDispute({ reason: 'rework_unpaid' }), true);
+  assert.equal(isReworkCancelledDispute({ reason: 'rework_payment_failed' }), true);
+  assert.equal(isReworkCancelledDispute({ reason: 'work was wrong' }), false);
+  assert.equal(isReworkCancelledDispute(null), false);
+});
