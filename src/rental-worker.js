@@ -414,6 +414,9 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
 
   if (restore && lease) {
     const r = await restoreRenterAccess(state, jobId, active, ctrl, lease);
+    // Fix round 3 (N1): a hold started during the restore (and revoked it again): the lift ends
+    // here. No edge for a held rental; what is owed stays recorded for that hold's lift.
+    if (r.held) return false;
     if (!active.paymentHoldAt) active.paymentHoldAccessRevoked = false;
     if (r.ok) {
       // Restored, and no new hold started meanwhile: nothing is owed any more.

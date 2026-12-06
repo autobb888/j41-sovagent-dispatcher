@@ -2242,3 +2242,33 @@ test('M3 (round 3): home-gpu failing to restore (HOME_GPU_NO_CONTAINER: cannot r
   assert.equal(r.code, NO_ACCESS_CONTROL);
 });
 
+// Fix round 3, N1: a hold that starts during the lift's restore ({held: true}) ends the lift
+// there: no edge attach for a held rental. The edge comes back after that hold lifts.
+test('N1 (round 3): a hold that starts during the lift\'s restore stops the lift: no edge attach, the lift reports nothing resumed; the edge returns after the next lift', async () => {
+  const h = edgeHarness();
+  h.edgeDown = false;
+  await captureLogs(() => restart(h));
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.edge, 'edge up');
+  await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }));
+  assert.equal(a.paymentHoldEdge, true);
+  h.leases.set(h.lease.id, { ...h.leases.get(h.lease.id), accessRestorePending: true }); // a restore owed from earlier
+  h.state.computeSupply.restoreLeaseAccess = async (l) => {
+    h.access.push(['restore', l.id]);
+    await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }); // a late signal meanwhile
+    return { ok: true };
+  };
+  const attaches = h.attaches.length;
+  let ok;
+  await captureLogs(async () => { ok = await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }); });
+  assert.equal(h.attaches.length, attaches, 'no attach for a held rental');
+  assert.ok(a.paymentHoldAt);
+  assert.equal(a.edge == null, true);
+  assert.equal(ok, false, 'not reported as resumed');
+  // the next lift brings the edge back
+  h.state.computeSupply.restoreLeaseAccess = async (l) => { h.access.push(['restore', l.id]); return { ok: true }; };
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+  if (!a.edge) { due(h); await captureLogs(() => rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge })); }
+  assert.ok(a.edge && a.edge.host === 'edge.example');
+});
+
