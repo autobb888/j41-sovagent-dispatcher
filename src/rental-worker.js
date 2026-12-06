@@ -5,6 +5,7 @@
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
 const { classifyJobPayment } = require('./payment-signal');
+const { NO_ACCESS_CONTROL } = require('./compute-supply');
 
 function isGpuRentalJob(job, services = []) {
   if (job && job.serviceType === 'gpu-rental') return true;
@@ -743,7 +744,9 @@ async function restoreRenterAccess(state, jobId, active, ctrl, lease) {
   try {
     r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
   } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
-  if (r && r.ok === false && /cannot restore access/.test(String(r.reason))) r = { ok: true, nothingToRestore: true };
+  // Fix round 3 (M3): the controller's code only; a provider error that happens to say
+  // "cannot restore access" (HOME_GPU_NO_CONTAINER) is a failure.
+  if (r && r.ok === false && r.code === NO_ACCESS_CONTROL) r = { ok: true, nothingToRestore: true };
   if (active.paymentHoldAt) {
     const cur = findRentalLease(ctrl, active, jobId) || lease;
     try {

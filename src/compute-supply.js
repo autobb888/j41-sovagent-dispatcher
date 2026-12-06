@@ -49,6 +49,10 @@ function resolveVastAgentSlotConfig(agentConfigs, agentId) {
   };
 }
 
+// Fix round 3 (M3): restoreLeaseAccess's result code for a provider with no access control
+// (nothing to restore). A provider's own error text is never matched.
+const NO_ACCESS_CONTROL = 'NO_ACCESS_CONTROL';
+
 // Fix round 3 (M2): a lease without the renter's saved authorized_keys copy (released leases,
 // and anything served outside this process, e.g. the control API's /v1/leases).
 function withoutSavedKeys(lease) {
@@ -214,7 +218,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   }
   async function restoreLeaseAccess(lease) {
     const provider = reconstructProvider(lease);
-    if (!provider || typeof provider.restoreAccess !== 'function') return { ok: false, reason: 'provider cannot restore access' };
+    // Fix round 3 (M3): callers match the code, never the reason text.
+    if (!provider || typeof provider.restoreAccess !== 'function') return { ok: false, code: NO_ACCESS_CONTROL, reason: 'provider cannot restore access' };
     const cur = leases.get(lease.id) || lease;
     await provider.restoreAccess(cur);
     const now = leases.get(lease.id);
@@ -457,4 +462,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL };

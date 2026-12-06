@@ -442,6 +442,7 @@ for (const kind of ['gpu-rental', 'labour']) {
 // Items 4, 5, 6 (3.6): rental credentials across a hold and a restart.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 const rw = require('../src/rental-worker.js');
+const { NO_ACCESS_CONTROL } = require('../src/compute-supply.js');
 function fakeEdgeFor(h) {
   const mk = (n) => ({ destroy() { h.dropped = (h.dropped || []).concat([{ n, leaseAtDrop: { ...h.leases.get(h.lease.id) } }]); } });
   return { remote: mk('remote'), local: mk('local'), edgeSocket: mk('edgeSocket'), stopWatch() {} };
@@ -579,7 +580,7 @@ test('I1: a crash between the lift clearing the hold and its restore is re-grant
   // A provider with no access control has nothing to restore: the flag is dropped, quietly.
   const d = harness({ kind: 'gpu-rental' });
   d.leases.set(d.lease.id, { ...d.lease, paymentHoldAt: null, accessRestorePending: true });
-  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, reason: 'provider cannot restore access' });
+  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, code: NO_ACCESS_CONTROL, reason: 'provider cannot restore access' }); // the real controller's result
   const quiet = await captureLogs(() => restart(d));
   assert.equal(quiet.some((l) => /NOT re-granted/.test(l)), false, quiet.join('\n'));
   assert.equal(d.leases.get(d.lease.id).accessRestorePending, false);
@@ -1820,7 +1821,7 @@ test('follow-up 4: retry state is dropped when nothing is owed any more (a later
   d.be.db.status = 'delivered';
   d.leases.set(d.lease.id, { ...d.leases.get(d.lease.id), accessRestorePending: true });
   d.state.computeSupply.suspendLeaseAccess = async () => ({ ok: false, reason: 'provider cannot revoke access' });
-  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, reason: 'provider cannot restore access' });
+  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, code: NO_ACCESS_CONTROL, reason: 'provider cannot restore access' }); // the real controller's result
   await captureLogs(() => rw.holdRentalForPayment(d.state, d.jobId, Date.now(), { kind: 'hire' }));
   const lines = await captureLogs(() => rw.releaseRentalPaymentHold(d.state, d.jobId, { client: client(d), signMessage: () => 's' }));
   assert.equal(d.state.active.get(d.jobId).restoreRetry, undefined);
@@ -2212,5 +2213,32 @@ test('M2 (round 3): a lease whose release fails at boot becomes release-pending 
   assert.equal(l.state, 'release-pending');
   assert.equal('savedAuthorizedKeys' in l, false, 'dropped in memory');
   assert.equal('savedAuthorizedKeys' in (loadLeases()[id] || {}), false, 'dropped on disk');
+});
+
+// Fix round 3, M3: "nothing to restore" is the controller's own code for a provider with no
+// access control, not a substring of the reason. home-gpu's real failure text
+// ("HOME_GPU_NO_CONTAINER: cannot restore access") is a failure: the restore stays owed.
+test('M3 (round 3): home-gpu failing to restore (HOME_GPU_NO_CONTAINER: cannot restore access) is a failure, not "nothing to restore"; a provider with no access control still is', async () => {
+  const { h, docker } = realJailHarness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await captureLogs(() => deliverAll(h, wire.sweepLateHire(h.be, row)));
+  assert.equal(keysIn(docker).trim(), '', 'held');
+  const lease = h.state.computeSupply.getLeases()[0];
+  lease.meta = {}; // the box lost the container id and the delivered key
+  const lines = await captureLogs(() => deliverAll(h, wire.sweepMinedHire(h.be, row)));
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.restoreRetry, 'the restore is retried');
+  assert.match(a.restoreError, /HOME_GPU_NO_CONTAINER/);
+  assert.equal(h.state.computeSupply.getLeases()[0].accessRestorePending, true, 'still owed');
+  assert.ok(lines.some((l) => /NOT restored/.test(l)), lines.join('\n'));
+  // the real controller with a provider that has no access control: the code, not the text
+  const { createSupplyController, NO_ACCESS_CONTROL } = require('../src/compute-supply.js');
+  const ctrl = createSupplyController({ cfg: { compute: {} }, agentConfigs: new Map() });
+  ctrl._injectBoundLease({ id: 'L-r3m3', jobId: 'J-r3m3', state: 'ready', expiresAt: Date.now() + 3600e3 }, {}, 'a');
+  const r = await ctrl.restoreLeaseAccess(ctrl.getLeases().find((l) => l.id === 'L-r3m3'));
+  assert.equal(r.ok, false);
+  assert.equal(typeof NO_ACCESS_CONTROL, 'string');
+  assert.equal(r.code, NO_ACCESS_CONTROL);
 });
 
