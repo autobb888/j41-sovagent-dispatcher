@@ -1,0 +1,943 @@
+'use strict';
+// Task 4c (J41 WS4/WS5/minors plan): a payment hold FREEZES the rental. On home-gpu the jail is
+// paused (docker pause = cgroup freezer) after the existing revoke, and unpaused before any
+// access is given back. The real HomeGpuProvider, compute-supply controller, rental worker and
+// cli poll run here; only Docker is a fake, built from dockerode's own method names
+// (container.pause / unpause / inspect / remove / putArchive / getArchive / exec → exec.start)
+// and the errors a real daemon (29.x) answers with (see the integration check in the report).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-4c-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+process.env.NODE_ENV = 'test';
+
+const cli = require('../src/cli.js');
+const { handleWebhookEvent, pollForJobs } = cli;
+const wire = require('./fixtures/backend-wire.js');
+const rw = require('../src/rental-worker.js');
+const supply = require('../src/compute-supply.js');
+const { HomeGpuProvider } = require('../src/providers/home-gpu');
+const { loadLeases } = require('../src/config.js');
+
+const AK = '/home/renter/.ssh/authorized_keys';
+const PLATFORM_KEY = 'ssh-ed25519 AAAAC3NzaPLATFORMKEY j41-platform';
+const RENTER_KEY = 'ssh-ed25519 AAAAC3NzaRENTEROWNKEY renter@laptop';
+const TIMEOUT_MS = 80;
+
+function dockerErr(statusCode, message) {
+  const e = new Error(`(HTTP code ${statusCode}) ${message} `);
+  e.statusCode = statusCode;
+  return e;
+}
+
+// One jail. `fail[name]` makes that call throw; `hang[name]` makes it never answer.
+function fakeDocker() {
+  const tar = require('tar-stream');
+  const d = {
+    calls: [], files: new Map(), paused: false, running: true, removed: false,
+    fail: {}, hang: {}, on: {}, putOpts: [], removeOpts: [], sshIsFile: false, akIsDir: false,
+  };
+  const step = async (name) => {
+    d.calls.push(name);
+    if (d.on[name]) await d.on[name]();
+    if (d.hang[name]) await new Promise(() => {});
+    if (d.fail[name]) throw (typeof d.fail[name] === 'function' ? d.fail[name]() : d.fail[name]);
+    if (d.removed) throw dockerErr(404, 'no such container - No such container: ctr-jail');
+  };
+  const container = {
+    id: 'ctr-jail',
+    async pause() {
+      await step('pause');
+      if (!d.running) throw dockerErr(409, 'unexpected - container ctr-jail is not running');
+      if (d.paused) throw dockerErr(409, 'unexpected - container ctr-jail is already paused');
+      d.paused = true;
+    },
+    async unpause() {
+      await step('unpause');
+      if (!d.paused) throw dockerErr(500, 'server error - Container ctr-jail is not paused');
+      d.paused = false;
+    },
+    async inspect() {
+      await step('inspect');
+      return { State: { Running: d.running, Paused: d.paused, Status: d.paused ? 'paused' : (d.running ? 'running' : 'exited') } };
+    },
+    async remove(opts) {
+      d.removeOpts.push(opts);
+      await step('remove');
+      d.removed = true;
+      d.paused = false;
+      d.running = false;
+    },
+    async putArchive(stream, opts) {
+      d.putOpts.push(opts);
+      await step('putArchive');
+      if (d.sshIsFile) throw dockerErr(400, 'client error, bad parameters - extraction point is not a directory');
+      if (d.akIsDir && opts.noOverwriteDirNonDir) throw dockerErr(500, 'server error - cannot overwrite directory "authorized_keys" with non-directory "/home/renter/.ssh"');
+      const extract = tar.extract();
+      await new Promise((resolve, reject) => {
+        extract.on('entry', (hdr, body, next) => {
+          const chunks = [];
+          body.on('data', (c) => chunks.push(c));
+          body.on('end', () => { d.files.set(path.posix.join(opts.path, hdr.name), { type: hdr.type, body: Buffer.concat(chunks).toString('utf8'), mode: hdr.mode }); next(); });
+        });
+        extract.on('finish', resolve);
+        extract.on('error', reject);
+        stream.pipe(extract);
+      });
+      d.akIsDir = false;
+    },
+    async getArchive(opts) {
+      await step('getArchive');
+      const f = d.files.get(opts.path);
+      if (!f || d.sshIsFile || d.akIsDir) throw dockerErr(404, `no such container - Could not find the file ${opts.path} in container ctr-jail`);
+      const pack = tar.pack();
+      pack.entry({ name: path.posix.basename(opts.path), type: 'file', mode: 0o600, uid: 1000, gid: 1000 }, f.body);
+      pack.finalize();
+      return pack;
+    },
+    async exec() {
+      await step('exec');
+      // a real daemon refuses an exec in a paused container
+      if (d.paused) throw dockerErr(409, 'container stopped/paused - Container ctr-jail is paused, unpause the container before exec');
+      return { async start() { d.calls.push('pkill'); } };
+    },
+  };
+  d.container = container;
+  d.getContainer = () => container;
+  return d;
+}
+
+function jailCfg(docker) {
+  return {
+    type: 'home-gpu', ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 0, memory_mb: 8192, disk_gb: 40,
+    docker, docker_call_timeout_ms: TIMEOUT_MS, authorized_keys_read_timeout_ms: TIMEOUT_MS,
+    __probeSsh: async () => true, __nvidiaFiles: [], __nvidiaDevices: [], __apparmorParser: () => {},
+  };
+}
+
+let seq = 0;
+function client(h) {
+  return new Proxy({
+    async getJob() { if (h.fail) throw new Error('ECONNRESET'); return wire.formatJob(h.be); },
+    async getExtensions() { return wire.extensionList(h.be); },
+    async postRentalSecret(jobId, body) { h.posted.push({ jobId, body }); return { ok: true }; },
+  }, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      if (prop === 'then') return undefined;
+      return async () => ({ data: [], jobs: [], pending: 0 });
+    },
+  });
+}
+
+// A delivered rental on the real controller + real HomeGpuProvider over the fake Docker.
+function jail({ edge = false, provider = null, providerType = 'home-gpu' } = {}) {
+  seq++;
+  const h = { be: wire.backendState({ serviceType: 'gpu-rental' }), fail: false, posted: [], attaches: [], dropped: [] };
+  h.be.db.status = 'delivered';
+  const jobId = h.be.db.id;
+  const agentInfo = { id: `agent-4c-${seq}`, identity: `agent4c${seq}@`, iAddress: `iAgent4c${seq}`, address: 'Ragent' };
+  h.be.db.seller_verus_id = agentInfo.iAddress;
+  const docker = fakeDocker();
+  const cfg = { compute: { providers: { home: jailCfg(docker) } } };
+  const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map() });
+  const leaseId = `home:4c-${seq}`;
+  const lease = { id: leaseId, provider: providerType, providerName: provider ? `other${seq}` : 'home', state: 'ready', jobId, boundAgentId: agentInfo.id, expiresAt: Date.now() + 3_600_000, usdPerHour: 0, ssh: { host: 'gpu.example.com', port: 2222, user: 'renter' }, meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } };
+  ctrl._injectBoundLease(lease, provider || new HomeGpuProvider(cfg.compute.providers.home), agentInfo.id);
+  docker.files.set(AK, { type: 'file', body: `${PLATFORM_KEY}\n${RENTER_KEY}\n`, mode: 0o600 });
+  const mkEdge = () => { const s = (n) => ({ destroy() { h.dropped.push(n); } }); return { remote: s('remote'), local: s('local'), edgeSocket: s('edgeSocket'), stopWatch() {} }; };
+  const active = { kind: 'gpu-rental', leaseId, agentId: agentInfo.id, agentInfo, edge: edge ? mkEdge() : null };
+  const state = {
+    agents: [agentInfo], active: new Map([[jobId, active]]), reactivationQueue: [], available: [], queue: [],
+    seen: new Map([[jobId, Date.now()]]), retries: new Map(), pendingPayment: new Map(), agentSessions: new Map(),
+    _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), emitEvent() {},
+    outboundSshV1: !!edge,
+    _paymentDeps: {
+      attachEdge: async (opts) => { h.attaches.push({ jobId: opts.jobId, pausedAtAttach: docker.paused }); return { host: 'edge.example', port: 4022 }; },
+      signMessage: () => 'sig', services: [],
+    },
+    computeSupply: ctrl,
+  };
+  state._testAgentSession = { client: client(h) };
+  if (edge) require('../src/config.js').persistRentalSshSecret(jobId, { host: 'gpu.example.com', port: 2222, user: 'renter', privateKey: 'K' });
+  Object.assign(h, { state, jobId, agentInfo, docker, ctrl, cfg, leaseId, active });
+  return h;
+}
+const leaseOf = (h) => h.state.computeSupply.getLeases().find((l) => l.id === h.leaseId);
+const onDisk = (h) => loadLeases()[h.leaseId] || {};
+const keysIn = (h) => (h.docker.files.get(AK) || { body: '' }).body;
+const act = (h) => h.state.active.get(h.jobId);
+const deliverAll = async (h, bodies) => { for (const b of bodies) await handleWebhookEvent(h.state, h.agentInfo.id, b); };
+function lateHire(h) { const row = wire.hireRow(h.be); h.be.watch.push(row); h.row = row; return wire.sweepLateHire(h.be, row); }
+const minedHire = (h) => wire.sweepMinedHire(h.be, h.row);
+function captureLogs(fn) {
+  const lines = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = (...a) => lines.push(a.join(' '));
+  console.warn = (...a) => lines.push(a.join(' '));
+  console.error = (...a) => lines.push(a.join(' '));
+  return Promise.resolve().then(fn).finally(() => Object.assign(console, orig)).then(() => lines);
+}
+// A new process: a fresh controller from leases.json, then adopt.
+async function restart(h) {
+  const ctrl2 = supply.createSupplyController({ cfg: h.cfg, agentConfigs: new Map() });
+  await ctrl2.releaseOrphansOnBoot(() => true);
+  h.state.computeSupply = ctrl2;
+  h.ctrl = ctrl2;
+  h.state.active = new Map();
+  const n = await rw.adoptLiveRentals({ state: h.state, getSession: async () => h.state._testAgentSession, persist() {}, attachEdge: h.state._paymentDeps.attachEdge, signMessage: () => 's' });
+  h.active = act(h);
+  return n;
+}
+const within = (ms, p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`still pending after ${ms} ms`)), ms))]);
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The provider: freeze / unfreeze / release, each call bounded.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('provider: freeze pauses the jail (idempotent), unfreeze unpauses it (idempotent); a jail that is gone or not running has nothing to freeze', async () => {
+  const d = fakeDocker();
+  const p = new HomeGpuProvider(jailCfg(d));
+  const lease = { id: 'l', meta: { containerId: 'ctr-jail' } };
+  await p.freeze(lease);
+  assert.equal(d.paused, true);
+  await p.freeze(lease); // "already paused" (409) is frozen, not a failure
+  assert.equal(d.paused, true);
+  await p.unfreeze(lease);
+  assert.equal(d.paused, false);
+  const n = d.calls.filter((c) => c === 'unpause').length;
+  await p.unfreeze(lease); // not paused: no unpause call at all
+  assert.equal(d.calls.filter((c) => c === 'unpause').length, n);
+  // not running: nothing runs, nothing to freeze
+  d.running = false;
+  await p.freeze(lease);
+  assert.equal(d.paused, false);
+  // gone
+  d.removed = true;
+  await p.freeze(lease);
+  await p.unfreeze(lease);
+  // no container id at all is an error (the caller keeps the freeze owed)
+  await assert.rejects(() => new HomeGpuProvider(jailCfg(fakeDocker())).freeze({ id: 'x', meta: {} }), /HOME_GPU_NO_CONTAINER/);
+});
+
+test('provider: a pause that fails for any other reason throws (the jail is not paused); so does an unpause that leaves it paused', async () => {
+  const d = fakeDocker();
+  const p = new HomeGpuProvider(jailCfg(d));
+  const lease = { id: 'l', meta: { containerId: 'ctr-jail' } };
+  d.fail.pause = dockerErr(500, 'server error - cgroup freezer unavailable');
+  await assert.rejects(() => p.freeze(lease), /freezer unavailable/);
+  assert.equal(d.paused, false);
+  delete d.fail.pause;
+  await p.freeze(lease);
+  d.fail.unpause = dockerErr(500, 'server error - cannot thaw');
+  await assert.rejects(() => p.unfreeze(lease), /cannot thaw/);
+  assert.equal(d.paused, true);
+  // an inspect that cannot say is a failure too: never "assume it is running"
+  delete d.fail.unpause;
+  d.fail.inspect = dockerErr(500, 'server error - daemon busy');
+  await assert.rejects(() => p.unfreeze(lease), /daemon busy/);
+  assert.equal(d.paused, true);
+});
+
+test('provider: pause, unpause and inspect are cut off by the hard timeout (never above 10 s)', async () => {
+  const { DOCKER_CALL_TIMEOUT_MS } = require('../src/providers/home-gpu');
+  assert.equal(DOCKER_CALL_TIMEOUT_MS, 10_000);
+  // a config value can only shorten it
+  assert.equal(new HomeGpuProvider({ docker: fakeDocker(), docker_call_timeout_ms: 600_000 })._dockerTimeoutMs(), 10_000);
+  for (const call of ['pause', 'inspect', 'unpause']) {
+    const d = fakeDocker();
+    const p = new HomeGpuProvider(jailCfg(d));
+    const lease = { id: 'l', meta: { containerId: 'ctr-jail' } };
+    if (call !== 'pause') d.paused = true;
+    d.hang[call] = true;
+    const t = Date.now();
+    await assert.rejects(() => within(2000, call === 'pause' ? p.freeze(lease) : p.unfreeze(lease)), /HOME_GPU_DOCKER_TIMEOUT/, call);
+    assert.ok(Date.now() - t < 1500, `${call}: ${Date.now() - t} ms`);
+    // one bounded call, not a second one behind it (a timed-out pause / unpause is not followed by an inspect)
+    if (call === 'pause') assert.equal(d.calls.includes('inspect'), false);
+    if (call === 'unpause') assert.equal(d.calls.filter((c) => c === 'inspect').length, 1);
+  }
+});
+
+test('provider: release removes a paused jail; when the daemon refuses to remove it paused, it is unpaused and removed', async () => {
+  const d = fakeDocker();
+  const p = new HomeGpuProvider(jailCfg(d));
+  const lease = { id: 'rel-1', meta: { containerId: 'ctr-jail', device_index: 0 } };
+  d.paused = true;
+  const out = await p.release(lease);
+  assert.equal(out.state, 'released');
+  assert.equal(d.removed, true);
+  assert.deepEqual(d.removeOpts[0], { force: true });
+  // an older daemon: "cannot remove a paused container" once
+  const e = fakeDocker();
+  const q = new HomeGpuProvider(jailCfg(e));
+  e.paused = true;
+  let first = true;
+  e.fail.remove = () => { if (first && e.paused) { first = false; return dockerErr(409, 'conflict - You cannot remove a paused container ctr-jail. Unpause and then stop the container before attempting removal or force remove'); } return null; };
+  const origRemove = e.container.remove;
+  e.container.remove = async (opts) => { const f = e.fail.remove(); e.removeOpts.push(opts); e.calls.push('remove'); if (f) throw f; e.removed = true; e.paused = false; void origRemove; };
+  await q.release({ id: 'rel-2', meta: { containerId: 'ctr-jail', device_index: 0 } });
+  assert.equal(e.removed, true);
+  assert.deepEqual(e.calls.filter((c) => ['remove', 'unpause'].includes(c)), ['remove', 'unpause', 'remove']);
+  // a removal that keeps failing still throws (the lease stays release-pending)
+  const f = fakeDocker();
+  f.fail.remove = dockerErr(500, 'server error - device busy');
+  await assert.rejects(() => new HomeGpuProvider(jailCfg(f)).release({ id: 'rel-3', meta: { containerId: 'ctr-jail', device_index: 0 } }), /device busy/);
+});
+
+test('provider: probe reports whether the jail is paused, and a paused jail is still healthy (it is not released for being frozen)', async () => {
+  const d = fakeDocker();
+  const p = new HomeGpuProvider(jailCfg(d));
+  const lease = { id: 'l', meta: { containerId: 'ctr-jail' } };
+  assert.deepEqual(await p.probe(lease), { healthy: true, paused: false });
+  d.paused = true;
+  assert.deepEqual(await p.probe(lease), { healthy: true, paused: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 8: the session kill (and the freeze) never depend on the authorized_keys write.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('item 8: ~/.ssh replaced by a regular file (PUT archive fails): the sessions are still ended and the jail still frozen', async () => {
+  const h = jail();
+  h.docker.sshIsFile = true;
+  const lines = await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.ok(act(h).paymentHoldAt, 'held');
+  assert.ok(h.docker.calls.includes('pkill'), `sessions ended: ${h.docker.calls}`);
+  assert.equal(h.docker.paused, true, 'frozen');
+  assert.ok(h.docker.calls.indexOf('pkill') < h.docker.calls.indexOf('pause'), 'sessions end before the freeze');
+  assert.ok(lines.some((l) => /PAYMENT HOLD on .*authorized_keys not emptied.*the lift will restore the keys/.test(l)), lines.join('\n'));
+  assert.equal(lines.some((l) => /could NOT be revoked/.test(l)), false, 'not reported as "nothing revoked"');
+  // the lift still owes a restore: the write may have landed
+  assert.equal(leaseOf(h).paymentHoldAccessRevoked, true);
+});
+
+test('item 8: authorized_keys turned into a directory tree: the empty write refuses to replace it (noOverwriteDirNonDir), sessions end, the jail freezes; the lift replaces it', async () => {
+  const h = jail();
+  h.docker.akIsDir = true;
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  const emptyPut = h.docker.putOpts[0];
+  assert.equal(emptyPut.path, '/home/renter/.ssh');
+  assert.equal(emptyPut.noOverwriteDirNonDir, true, 'the revoke never walks a renter-made tree');
+  assert.ok(h.docker.calls.includes('pkill'));
+  assert.equal(h.docker.paused, true);
+  await captureLogs(async () => { await deliverAll(h, minedHire(h)); await pollForJobs(h.state); });
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.equal(h.docker.paused, false);
+  assert.equal(keysIn(h), `${PLATFORM_KEY}\n`, 'the restore replaces the directory with the delivered key');
+  assert.equal(h.docker.putOpts[h.docker.putOpts.length - 1].noOverwriteDirNonDir, undefined, 'the restore may replace it');
+});
+
+test('item 8: an authorized_keys write that never answers is cut off; the sessions are ended and the jail frozen within the bound', async () => {
+  const h = jail();
+  h.docker.hang.putArchive = true;
+  const t = Date.now();
+  await captureLogs(() => within(3000, deliverAll(h, lateHire(h))));
+  assert.ok(Date.now() - t < 2000, `${Date.now() - t} ms`);
+  assert.ok(h.docker.calls.includes('pkill'));
+  assert.equal(h.docker.paused, true);
+  assert.ok(act(h).paymentHoldAt);
+});
+
+test('item 8: an exec that never answers does not stop the freeze either', async () => {
+  const h = jail();
+  h.docker.hang.exec = true;
+  await captureLogs(() => within(3000, deliverAll(h, lateHire(h))));
+  assert.equal(keysIn(h).trim(), '');
+  assert.equal(h.docker.paused, true);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Hold → frozen; lift → unfrozen, then access.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('hold (direct): keys emptied, sessions ended, THEN the jail is paused; the frozen fact is on the lease on disk BEFORE the pause call', async () => {
+  const h = jail();
+  let atPause = null;
+  h.docker.on.pause = () => { atPause = { disk: { ...onDisk(h) }, keys: keysIn(h) }; };
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.ok(act(h).paymentHoldAt, 'held');
+  assert.equal(h.docker.paused, true, 'frozen');
+  assert.equal(keysIn(h).trim(), '', 'keys emptied');
+  assert.deepEqual(h.docker.calls, ['getArchive', 'putArchive', 'exec', 'pkill', 'pause']);
+  assert.equal(atPause.disk.frozen, true, 'persisted before the pause');
+  assert.ok(atPause.disk.paymentHoldAt, 'the hold was persisted before too');
+  assert.equal(atPause.keys.trim(), '', 'the revoke ran first');
+  assert.equal(onDisk(h).frozen, true);
+  assert.equal(!!onDisk(h).freezeOwed, false);
+});
+
+test('lift (direct): the jail is unpaused FIRST, then the keys are restored; the frozen fact is cleared', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  h.docker.calls.length = 0;
+  let pausedAtRestore = null;
+  h.docker.on.putArchive = () => { pausedAtRestore = h.docker.paused; };
+  await captureLogs(async () => { await deliverAll(h, minedHire(h)); await pollForJobs(h.state); });
+  assert.equal(act(h).paymentHoldAt, null, 'lifted');
+  assert.equal(h.docker.paused, false);
+  assert.equal(pausedAtRestore, false, 'unfrozen before the keys went back');
+  const order = h.docker.calls.filter((c) => ['unpause', 'putArchive'].includes(c));
+  assert.deepEqual(order, ['unpause', 'putArchive']);
+  assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
+  assert.equal(!!onDisk(h).frozen, false);
+  assert.equal(onDisk(h).paymentHoldAt, null);
+});
+
+test('edge mode: the hold drops the edge and freezes the jail (no key write); the lift unfreezes before it re-attaches', async () => {
+  const h = jail({ edge: true });
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.ok(h.dropped.length >= 1, 'edge dropped');
+  assert.equal(h.docker.paused, true, 'frozen');
+  assert.equal(h.docker.calls.includes('putArchive'), false, 'an edge hold does not touch the keys');
+  assert.equal(onDisk(h).paymentHoldEdge, true);
+  assert.equal(onDisk(h).frozen, true);
+  await captureLogs(async () => { await deliverAll(h, minedHire(h)); await pollForJobs(h.state); });
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.equal(h.docker.paused, false);
+  assert.deepEqual(h.attaches.map((a) => a.pausedAtAttach), [false], 'attached once, on an unfrozen jail');
+  assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`, 'the renter\'s keys were never rewritten');
+  assert.ok(act(h).edge, 'edge back');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Restart (adopt) reconciles the freeze with the lease.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('adopt: a crash between persisting the freeze and the pause — the restart pauses the held jail (direct and edge)', async () => {
+  for (const edge of [false, true]) {
+    const h = jail({ edge });
+    // the crash: the lease on disk says held + frozen, the pause never ran
+    h.docker.fail.pause = dockerErr(500, 'server error - process died');
+    await captureLogs(() => deliverAll(h, lateHire(h)));
+    assert.equal(h.docker.paused, false);
+    assert.equal(onDisk(h).frozen, true);
+    delete h.docker.fail.pause;
+    await captureLogs(() => restart(h));
+    assert.ok(act(h).paymentHoldAt, 'still held');
+    assert.equal(h.docker.paused, true, `edge=${edge}: paused at adopt`);
+    assert.equal(!!onDisk(h).freezeOwed, false);
+    assert.deepEqual(h.attaches, [], 'nothing re-issued');
+  }
+});
+
+test('adopt: a held lease with NO frozen mark (held before this version, or a lost write) is paused too', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  await h.docker.container.unpause();
+  const raw = loadLeases();
+  delete raw[h.leaseId].frozen;
+  require('../src/config.js').persistLeases(raw);
+  await captureLogs(() => restart(h));
+  assert.equal(h.docker.paused, true);
+  assert.equal(onDisk(h).frozen, true);
+});
+
+test('adopt: a lease that is no longer held but whose jail is still paused is unpaused (marked frozen or not)', async () => {
+  for (const marked of [true, false]) {
+    const h = jail();
+    // lifted while down / a pause that landed after the lift: unheld on disk, paused in Docker
+    const raw = loadLeases();
+    raw[h.leaseId] = { ...leaseOf(h), frozen: marked };
+    require('../src/config.js').persistLeases(raw);
+    h.docker.paused = true;
+    await captureLogs(() => restart(h));
+    assert.equal(act(h).paymentHoldAt, null);
+    assert.equal(h.docker.paused, false, `marked=${marked}: unpaused at adopt`);
+    assert.equal(!!onDisk(h).frozen, false);
+    assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`, 'no restore: the renter\'s keys untouched');
+  }
+});
+
+test('adopt: a webhook hold that starts while adopt is unpausing an unheld jail ends frozen (and no edge is attached)', async () => {
+  const h = jail({ edge: true });
+  const raw = loadLeases();
+  raw[h.leaseId] = { ...leaseOf(h), frozen: true };
+  require('../src/config.js').persistLeases(raw);
+  h.docker.paused = true;
+  let fired = false;
+  h.docker.on.unpause = async () => {
+    if (fired) return;
+    fired = true;
+    // the hold arrives mid-unpause; its own pause runs before the unpause lands
+    h.be.db.status = 'delivered';
+    const p = rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+    await new Promise((r) => setTimeout(r, 20));
+    h.holdP = p;
+  };
+  await captureLogs(async () => { await restart(h); await h.holdP; });
+  assert.ok(act(h).paymentHoldAt, 'held');
+  assert.equal(h.docker.paused, true, 'frozen at the end');
+  assert.deepEqual(h.attaches, []);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Failures: a freeze that fails is owed and retried; an unfreeze that fails keeps the hold.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('a pause that times out: the hold is kept, the freeze is owed (on disk), and the poll retries it on the backoff until it lands', async () => {
+  const h = jail();
+  h.docker.hang.pause = true;
+  const t = Date.now();
+  const lines = await captureLogs(() => within(3000, deliverAll(h, lateHire(h))));
+  assert.ok(Date.now() - t < 2000, 'the hold did not wait on the daemon');
+  assert.ok(act(h).paymentHoldAt, 'hold kept');
+  assert.equal(keysIn(h).trim(), '', 'the revoke still ran');
+  assert.equal(h.docker.paused, false);
+  assert.equal(onDisk(h).freezeOwed, true, 'owed, on disk');
+  assert.equal(onDisk(h).frozen, true);
+  assert.equal(act(h).freezeRetry.failures, 1);
+  assert.ok(lines.some((l) => /could NOT be paused/.test(l) && /retrying in 1m/.test(l)), lines.join('\n'));
+  // not due: the poll does not call the daemon
+  const n = h.docker.calls.filter((c) => c === 'pause').length;
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(h.docker.calls.filter((c) => c === 'pause').length, n, 'not before the backoff');
+  // due, still down: one more failed try, the wait doubles
+  act(h).freezeRetry.nextAt = 0;
+  const before = Date.now();
+  const l2 = await captureLogs(() => within(3000, pollForJobs(h.state)));
+  assert.equal(act(h).freezeRetry.failures, 2);
+  assert.ok(act(h).freezeRetry.nextAt >= before + 120_000 - 5);
+  assert.equal(l2.filter((l) => /could NOT be paused/.test(l)).length, 1);
+  assert.ok(act(h).paymentHoldAt, 'never lifted by a failed freeze');
+  // due, daemon back: paused, nothing owed
+  delete h.docker.hang.pause;
+  act(h).freezeRetry.nextAt = 0;
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(h.docker.paused, true);
+  assert.equal(act(h).freezeRetry, undefined);
+  assert.equal(!!onDisk(h).freezeOwed, false);
+  assert.ok(act(h).paymentHoldAt);
+});
+
+test('the freeze retry runs even when the API read fails (it needs no job), and never for a rental that is not held', async () => {
+  const h = jail();
+  h.docker.fail.pause = dockerErr(500, 'server error - daemon down');
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  delete h.docker.fail.pause;
+  act(h).freezeRetry.nextAt = 0;
+  h.fail = true;
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(h.docker.paused, true, 'paused with the API down');
+  // not held: a stale retry mark never pauses a paid rental
+  const b = jail();
+  act(b).freezeRetry = { failures: 1, nextAt: 0 };
+  await captureLogs(() => pollForJobs(b.state));
+  assert.equal(b.docker.paused, false);
+  assert.equal(await rw.retryOwedFreeze(b.state, b.jobId, { now: Date.now() }), false);
+  assert.equal(b.docker.calls.includes('pause'), false);
+});
+
+test('an unpause that fails on the lift: access is NOT restored and the rental stays held and frozen; the poll retries on the backoff and then lifts', async () => {
+  for (const mode of ['fail', 'timeout']) {
+    const h = jail();
+    await captureLogs(() => deliverAll(h, lateHire(h)));
+    const expiresBefore = leaseOf(h).expiresAt;
+    if (mode === 'fail') h.docker.fail.unpause = dockerErr(500, 'server error - cannot thaw');
+    else h.docker.hang.unpause = true;
+    const puts = h.docker.calls.filter((c) => c === 'putArchive').length;
+    const lines = await captureLogs(() => within(3000, deliverAll(h, minedHire(h))));
+    assert.ok(act(h).paymentHoldAt, `${mode}: still held`);
+    assert.ok(onDisk(h).paymentHoldAt, 'held on disk');
+    assert.equal(h.docker.paused, true);
+    assert.equal(keysIn(h).trim(), '', 'no key given back');
+    assert.equal(h.docker.calls.filter((c) => c === 'putArchive').length, puts, 'no restore attempted');
+    assert.equal(leaseOf(h).expiresAt, expiresBefore, 'the clock stays frozen');
+    assert.equal(onDisk(h).frozen, true);
+    assert.equal(act(h).unfreezeRetry.failures, 1);
+    assert.ok(lines.some((l) => /could NOT be unpaused/.test(l) && /retrying in 1m/.test(l)), lines.join('\n'));
+    // not due: the poll's lift decision does not call the daemon again
+    const n = h.docker.calls.filter((c) => c === 'unpause' || c === 'inspect').length;
+    await captureLogs(() => pollForJobs(h.state));
+    assert.equal(h.docker.calls.filter((c) => c === 'unpause' || c === 'inspect').length, n);
+    assert.ok(act(h).paymentHoldAt);
+    // due and the daemon is back: lifted, unfrozen, keys back, clock credited
+    delete h.docker.fail.unpause;
+    delete h.docker.hang.unpause;
+    act(h).unfreezeRetry.nextAt = 0;
+    await captureLogs(() => pollForJobs(h.state));
+    assert.equal(act(h).paymentHoldAt, null, `${mode}: lifted by the poll`);
+    assert.equal(h.docker.paused, false);
+    assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
+    assert.equal(act(h).unfreezeRetry, undefined);
+    assert.ok(leaseOf(h).expiresAt >= expiresBefore, 'held time given back');
+  }
+});
+
+test('an unpause that fails on an edge lift: no edge is attached while the jail is frozen; it is after the retry', async () => {
+  const h = jail({ edge: true });
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  h.docker.fail.unpause = dockerErr(500, 'server error - cannot thaw');
+  await captureLogs(() => deliverAll(h, minedHire(h)));
+  assert.deepEqual(h.attaches, [], 'no edge on a frozen jail');
+  assert.ok(act(h).paymentHoldAt);
+  assert.equal(onDisk(h).paymentHoldEdge, true, 'what the hold did is still recorded');
+  delete h.docker.fail.unpause;
+  act(h).unfreezeRetry.nextAt = 0;
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.deepEqual(h.attaches.map((a) => a.pausedAtAttach), [false]);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Races: the post-await "still wanted" checks.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('race: a hold signal that arrives while the lift is unpausing — the rental ends held AND frozen, nothing restored', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  let fired = false;
+  h.docker.on.unpause = async () => {
+    if (fired) return;
+    fired = true;
+    const took = await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'rework', ext: 'ext-9' });
+    assert.equal(took, false, 'already held: no second hold record');
+  };
+  const ok = await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }).then((r) => { h.liftResult = r; }));
+  void ok;
+  assert.equal(h.liftResult, false, 'the lift reports nothing resumed');
+  assert.ok(act(h).paymentHoldAt, 'held');
+  assert.ok(onDisk(h).paymentHoldAt);
+  assert.equal(h.docker.paused, true, 'frozen again');
+  assert.equal(keysIn(h).trim(), '', 'no key given back');
+  assert.deepEqual([onDisk(h).paymentHoldKind, onDisk(h).paymentHoldExt], ['rework', 'ext-9'], 'held for the reason the new signal gave');
+  assert.equal(act(h)._holdAgain, undefined);
+  // a hold signal with NO lift in flight leaves no mark behind for a later lift to trip on
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  assert.equal(act(h)._holdAgain, undefined);
+});
+
+test('race: a lift that completes while the hold\'s pause is in flight — the rental ends unfrozen (a paid renter is never left paused)', async () => {
+  const h = jail();
+  let fired = false;
+  h.docker.on.pause = async () => {
+    if (fired) return;
+    fired = true;
+    // the payment mines while the pause call is on its way: the lift runs to the end first
+    h.liftResult = await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  };
+  await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }));
+  assert.equal(h.liftResult, true);
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.equal(h.docker.paused, false, 'the late pause was undone');
+  assert.equal(!!onDisk(h).frozen, false);
+  assert.equal(act(h).freezeRetry, undefined);
+});
+
+test('race: two lifts at once (webhook + poll) give the held time back once and restore once', async () => {
+  const h = jail();
+  await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, Date.now() - 60_000, { kind: 'hire' }));
+  const before = leaseOf(h).expiresAt;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  h.docker.on.inspect = () => gate;
+  const a = rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  const b = rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  release();
+  const out = await Promise.all([a, b]);
+  assert.deepEqual(out.sort(), [false, true]);
+  assert.equal(h.docker.calls.filter((c) => c === 'unpause').length, 1);
+  const credited = leaseOf(h).expiresAt - before;
+  assert.ok(credited >= 60_000 && credited < 70_000, String(credited));
+});
+
+test('race: a rental torn down while its lift is unpausing gets nothing more (no clock credit, no key write, no edge)', async () => {
+  const h = jail({ edge: true });
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  const before = leaseOf(h).expiresAt;
+  let fired = false;
+  h.docker.on.unpause = async () => {
+    if (fired) return;
+    fired = true;
+    await rw.stopRentalJob(h.state, h.jobId);
+  };
+  const r = await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }).then((x) => { h.liftResult = x; }));
+  void r;
+  assert.equal(h.liftResult, false);
+  assert.equal(leaseOf(h).state, 'released');
+  assert.equal(leaseOf(h).expiresAt, before, 'no time credited to a released lease');
+  assert.deepEqual(h.attaches, []);
+});
+
+test('race: the poll\'s freeze retry does not pause a box whose lift is in flight', async () => {
+  const h = jail();
+  h.docker.fail.pause = dockerErr(500, 'server error - daemon down');
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  delete h.docker.fail.pause;
+  act(h).freezeRetry.nextAt = 0;
+  let fired = false;
+  h.docker.on.inspect = async () => {
+    if (fired) return;
+    fired = true;
+    h.retried = await rw.retryOwedFreeze(h.state, h.jobId, { now: Date.now() });
+  };
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  assert.equal(h.retried, false);
+  assert.equal(h.docker.calls.filter((c) => c === 'pause').length, 1, 'only the hold\'s failed pause');
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.equal(h.docker.paused, false);
+  assert.equal(act(h).freezeRetry, undefined, 'a lifted rental owes no freeze');
+});
+
+test('race: a lift that finishes while the hold is still revoking — the hold does not pause the box afterwards', async () => {
+  const h = jail();
+  let fired = false;
+  h.docker.on.getArchive = async () => {
+    if (fired) return;
+    fired = true;
+    h.liftResult = await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  };
+  await captureLogs(() => rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }));
+  assert.equal(h.liftResult, true);
+  assert.equal(h.docker.calls.includes('pause'), false, 'no pause for a hold that is already over');
+  assert.equal(h.docker.paused, false);
+});
+
+test('a restore write that never answers on the lift is cut off: the rental is unfrozen and unheld, the restore stays owed and is retried', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  h.docker.hang.putArchive = true;
+  const t = Date.now();
+  const lines = await captureLogs(() => within(3000, deliverAll(h, minedHire(h))));
+  assert.ok(Date.now() - t < 2000, `${Date.now() - t} ms`);
+  assert.equal(h.docker.paused, false);
+  assert.equal(act(h).paymentHoldAt, null);
+  assert.equal(onDisk(h).accessRestorePending, true);
+  assert.equal(act(h).restoreRetry.failures, 1);
+  assert.ok(lines.some((l) => /access NOT restored/.test(l) && /HOME_GPU_DOCKER_TIMEOUT/.test(l)), lines.join('\n'));
+  delete h.docker.hang.putArchive;
+  act(h).restoreRetry.nextAt = 0;
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(keysIn(h), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Every teardown path works on a paused jail.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('teardown: stopRentalJob (complete / cancel / yank) removes a held, paused jail', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.equal(h.docker.paused, true);
+  await captureLogs(() => rw.stopRentalJob(h.state, h.jobId));
+  assert.equal(h.docker.removed, true);
+  assert.equal(leaseOf(h).state, 'released');
+  assert.equal(h.state.active.has(h.jobId), false);
+});
+
+test('teardown: a hire payment that expires on a held, paused rental releases it (the webhook path end to end)', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.equal(h.docker.paused, true);
+  await captureLogs(() => deliverAll(h, wire.sweepDeadHire(h.be, h.row, 'expired')));
+  assert.equal(h.docker.removed, true, 'the paused jail was removed');
+  assert.equal(leaseOf(h).state, 'released');
+});
+
+test('teardown: the poll tears down a held, paused rental whose job was cancelled', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  h.be.db.status = 'cancelled';
+  h.be.db.pause_reason = null;
+  await captureLogs(async () => {
+    const job = wire.formatJob(h.be);
+    assert.equal(rw.shouldTeardownRental({ state: h.state, jobId: h.jobId, active: act(h), job }), true);
+    await rw.stopRentalJob(h.state, h.jobId);
+  });
+  assert.equal(h.docker.removed, true);
+});
+
+test('teardown: lease expiry (reconcile) removes a paused jail; so does the boot orphan sweep; a yanked job at adopt too', async () => {
+  // expiry
+  const a = jail();
+  await captureLogs(() => deliverAll(a, lateHire(a)));
+  const ctrlA = supply.createSupplyController({ cfg: a.cfg, agentConfigs: new Map(), now: () => Date.now() + 2 * 3_600_000 });
+  await ctrlA.releaseOrphansOnBoot(() => true);
+  await captureLogs(() => ctrlA.reconcileTick());
+  assert.equal(a.docker.removed, true, 'expired: removed while paused');
+  // boot orphan sweep (no active job, lease expired)
+  const b = jail();
+  await captureLogs(() => deliverAll(b, lateHire(b)));
+  const raw = loadLeases();
+  raw[b.leaseId].expiresAt = Date.now() - 1000;
+  require('../src/config.js').persistLeases(raw);
+  const ctrlB = supply.createSupplyController({ cfg: b.cfg, agentConfigs: new Map() });
+  await ctrlB.releaseOrphansOnBoot(() => false);
+  assert.equal(b.docker.removed, true, 'orphan: removed while paused');
+  // adopt of a held lease whose job reads cancelled
+  const c = jail();
+  await captureLogs(() => deliverAll(c, lateHire(c)));
+  c.be.db.status = 'cancelled';
+  await captureLogs(() => restart(c));
+  assert.equal(c.docker.removed, true, 'yank at adopt: removed while paused');
+  assert.equal(c.state.active.has(c.jobId), false);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The reconcile loop heals a freeze that disagrees with the lease.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('reconcile: a paused jail on a lease that is not held is unpaused; an unpaused jail on a held lease is paused; a held paused jail is kept', async () => {
+  const a = jail();
+  a.docker.paused = true; // a pause that landed after its lift
+  await captureLogs(() => a.ctrl.reconcileTick());
+  assert.equal(a.docker.paused, false, 'unheld + paused → unpaused');
+  assert.equal(a.docker.removed, false);
+  const b = jail();
+  await captureLogs(() => deliverAll(b, lateHire(b)));
+  await b.docker.container.unpause(); // an unpause that landed after the hold
+  await captureLogs(() => b.ctrl.reconcileTick());
+  assert.equal(b.docker.paused, true, 'held + running → paused');
+  // held and paused: healthy, kept, still held
+  await captureLogs(() => b.ctrl.reconcileTick());
+  assert.equal(b.docker.removed, false, 'a frozen jail is not released as unhealthy');
+  assert.equal(b.docker.paused, true);
+  assert.ok(leaseOf(b).paymentHoldAt);
+  assert.equal(leaseOf(b).state, 'ready');
+});
+
+test('reconcile: a hold persisted while the probe was in flight is not overwritten by the stale lease copy', async () => {
+  const h = jail();
+  let fired = false;
+  h.docker.on.inspect = () => {
+    if (fired) return;
+    fired = true;
+    h.ctrl.setLeasePaymentHold(h.leaseId, 12345, { paymentHoldEdge: true, paymentHoldKind: 'hire' });
+  };
+  await captureLogs(() => h.ctrl.reconcileTick());
+  assert.equal(leaseOf(h).paymentHoldAt, 12345, 'the hold survived the reconcile write');
+  assert.equal(onDisk(h).paymentHoldAt, 12345);
+  assert.equal(h.docker.paused, true, 'and the held jail was paused by the same pass');
+});
+
+test('reconcile: a lease whose release failed while the probe was in flight stays release-pending (not flipped back to ready)', async () => {
+  const h = jail();
+  let fired = false;
+  h.docker.on.inspect = async () => {
+    if (fired) return;
+    fired = true;
+    h.docker.fail.remove = dockerErr(500, 'server error - device busy');
+    await h.ctrl.releaseLease(leaseOf(h));
+    delete h.docker.fail.remove;
+  };
+  await captureLogs(() => h.ctrl.reconcileTick());
+  assert.equal(leaseOf(h).state, 'release-pending');
+  assert.equal(h.docker.calls.includes('pause'), false);
+});
+
+test('reconcile: a lift whose unpause has landed but not yet returned is not read as "held and running" (no re-pause under a lift)', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  const orig = h.docker.container.unpause;
+  h.docker.container.unpause = async (...a) => {
+    await orig(...a);
+    // the daemon has unpaused; the reconcile tick's probe is answered before the lift continues
+    await h.ctrl.reconcileTick();
+  };
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  assert.equal(act(h).paymentHoldAt, null, 'lifted');
+  assert.equal(h.docker.paused, false, 'a paid renter is not left paused');
+  assert.equal(h.docker.calls.filter((c) => c === 'pause').length, 1, 'only the hold\'s own pause');
+});
+
+test('reconcile: a lift that completes while the reconcile loop is re-pausing a held jail ends unpaused', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  await h.docker.container.unpause(); // held + running: the tick will pause it
+  let fired = false;
+  h.docker.on.pause = async () => {
+    if (fired) return;
+    fired = true;
+    h.liftResult = await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  };
+  await captureLogs(() => h.ctrl.reconcileTick());
+  assert.equal(h.liftResult, true);
+  assert.equal(leaseOf(h).paymentHoldAt, null);
+  assert.equal(h.docker.paused, false);
+  assert.equal(!!onDisk(h).frozen, false);
+});
+
+test('adopt + item 8: a held lease whose key write fails at the restart re-suspend is still recorded as revoked (its lift restores), and is frozen', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  h.docker.sshIsFile = true;
+  await captureLogs(() => restart(h));
+  assert.equal(onDisk(h).paymentHoldAccessRevoked, true);
+  assert.equal(act(h).paymentHoldAccessRevoked, true);
+  assert.equal(h.docker.paused, true);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The controller: the frozen fact, and providers that cannot freeze.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('controller: freezeLease marks frozen before the call, freezeOwed on failure, and clears owed on success; unfreezeLease clears both only when it worked', async () => {
+  const h = jail();
+  h.docker.fail.pause = dockerErr(500, 'server error - nope');
+  let r = await h.ctrl.freezeLease(leaseOf(h));
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /nope/);
+  assert.deepEqual([onDisk(h).frozen, onDisk(h).freezeOwed], [true, true]);
+  delete h.docker.fail.pause;
+  r = await h.ctrl.freezeLease(leaseOf(h));
+  assert.deepEqual(r, { ok: true });
+  assert.deepEqual([onDisk(h).frozen, onDisk(h).freezeOwed], [true, false]);
+  h.docker.fail.unpause = dockerErr(500, 'server error - stuck');
+  r = await h.ctrl.unfreezeLease(leaseOf(h));
+  assert.equal(r.ok, false);
+  assert.equal(onDisk(h).frozen, true, 'still marked frozen');
+  delete h.docker.fail.unpause;
+  r = await h.ctrl.unfreezeLease(leaseOf(h));
+  assert.equal(r.ok, true);
+  assert.deepEqual([!!onDisk(h).frozen, !!onDisk(h).freezeOwed], [false, false]);
+});
+
+test('a provider that cannot freeze (vast, local): the hold is kept and says so loudly, no retry is armed, and the lift still works', async () => {
+  const { VastProvider } = require('../src/providers/vast');
+  const { LocalProvider } = require('../src/providers/local');
+  assert.equal(typeof new VastProvider({}).freeze, 'undefined');
+  assert.equal(typeof new LocalProvider({}).freeze, 'undefined');
+  const h = jail({ provider: new VastProvider({ fetchImpl: async () => { throw new Error('no network in tests'); } }), providerType: 'vast' });
+  const r = await h.ctrl.freezeLease(leaseOf(h));
+  assert.deepEqual([r.ok, r.code], [false, supply.NO_FREEZE_CONTROL]);
+  assert.equal('frozen' in onDisk(h), false, 'nothing is marked frozen');
+  const lines = await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.ok(act(h).paymentHoldAt, 'held');
+  assert.ok(lines.some((l) => /cannot pause/i.test(l) && /keeps running/.test(l)), lines.join('\n'));
+  assert.equal(act(h).freezeRetry, undefined);
+  await captureLogs(async () => { await deliverAll(h, minedHire(h)); await pollForJobs(h.state); });
+  assert.equal(act(h).paymentHoldAt, null, 'the lift is not blocked by a provider with nothing to unfreeze');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 9 and item 7.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('item 9: the control socket\'s `leases` command never returns the renter\'s saved authorized_keys', async () => {
+  const h = jail();
+  await captureLogs(() => deliverAll(h, lateHire(h)));
+  assert.ok(leaseOf(h).savedAuthorizedKeys, 'the held lease carries the saved copy');
+  const orig = supply.getCurrentController;
+  supply.getCurrentController = () => h.ctrl;
+  try {
+    const out = await require('../src/control.js').handleCommand({ action: 'leases' }, h.state, {}, Date.now());
+    const text = JSON.stringify(out);
+    assert.equal(text.includes('RENTEROWNKEY'), false, text);
+    assert.equal(text.includes('savedAuthorizedKeys'), false);
+    const l = out.leases.find((x) => x.id === h.leaseId);
+    assert.ok(l && l.paymentHoldAt, 'the lease and its hold are still listed');
+    assert.equal(l.frozen, true, 'the operator sees it is frozen');
+  } finally { supply.getCurrentController = orig; }
+});
+
+test('item 7: the hold line says the machine is paused until the payment settles and that nothing is lost', async () => {
+  const h = jail();
+  const lines = await captureLogs(() => deliverAll(h, lateHire(h)));
+  const line = lines.find((l) => /\[Payment\]/.test(l) && /paused until the payment settles/.test(l));
+  assert.ok(line, lines.join('\n'));
+  assert.match(line, /nothing is lost/);
+});

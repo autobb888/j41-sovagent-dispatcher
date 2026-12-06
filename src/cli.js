@@ -145,7 +145,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -10455,7 +10455,8 @@ async function holdJobForPayment(state, jobId, why = {}) {
   if (!active) return false;
   if (active.kind === 'gpu-rental') {
     const held = await holdRentalForPayment(state, jobId, Date.now(), why);
-    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} ${why && why.kind === 'rework' ? 'rework ' : ''}payment not mined — rental credentials revoked, lease clock frozen`);
+    // Task 4c: the hold freezes the machine too (state kept; the lift resumes it).
+    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} ${why && why.kind === 'rework' ? 'rework ' : ''}payment not mined — the rental machine is paused until the payment settles (access revoked, lease clock stopped); nothing is lost: it resumes where it was`);
     return held;
   }
   if (active.paused || active._pausing) return false;
@@ -13583,6 +13584,11 @@ async function pollForJobs(state) {
   // Check for post-delivery status transitions (poll mode fallback)
   // Track last-sent status per job to avoid duplicate IPC messages
   for (const [jobId, activeInfo] of state.active.entries()) {
+    // Task 4c: a held rental whose freeze failed is frozen again on its backoff. Before the job
+    // read: it needs none, and an API outage must not leave an unpaid renter's box running.
+    if (activeInfo.kind === 'gpu-rental' && activeInfo.freezeRetry) {
+      try { await retryOwedFreeze(state, jobId, { now: Date.now() }); } catch (e) { console.error(`[Rental] freeze retry for ${jobId} failed: ${e && e.message}`); }
+    }
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);

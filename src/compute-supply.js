@@ -53,6 +53,9 @@ function resolveVastAgentSlotConfig(agentConfigs, agentId) {
 // (nothing to restore). A provider's own error text is never matched.
 const NO_ACCESS_CONTROL = 'NO_ACCESS_CONTROL';
 
+// Task 4c: freezeLease's result code for a provider that cannot freeze a rental at all.
+const NO_FREEZE_CONTROL = 'NO_FREEZE_CONTROL';
+
 // Fix round 3 (M2): a lease without the renter's saved authorized_keys copy (released leases,
 // and anything served outside this process, e.g. the control API's /v1/leases).
 function withoutSavedKeys(lease) {
@@ -68,6 +71,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   const savedUpstream = new Map();  // agentId -> { endpointUrl, allowPrivate } captured before a lease published
   let reserved = 0;                // in-flight USD/hour reserved by acquires not yet in `leases`
   let reconcileInFlight = false;
+  const unfreezing = new Map();    // leaseId -> unfreezes in flight (Task 4c)
   const compute = (cfg && cfg.compute) || {};
   const provCfgs = compute.providers || {};
 
@@ -214,6 +218,50 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       leases.set(lease.id, { ...cur, savedAuthorizedKeys: saved });
       persist();
     }
+    // Task 4c item 8: the provider tried to empty the keys and the write failed or timed out.
+    // It may still have landed, so the caller records the revoke as done (its lift restores).
+    if (out && out.emptied === false) return { ok: false, attempted: true, reason: `authorized_keys not emptied (${out.reason || 'write failed'})` };
+    return { ok: true };
+  }
+
+  // Task 4c: a payment hold FREEZES the rental (home-gpu: docker pause). The frozen fact is
+  // written to the lease BEFORE the provider is called, so a crash in between leaves a lease
+  // that says "frozen" over a running box (adopt pauses a held lease again) and never a paused
+  // box nobody knows about. A failed freeze is recorded as owed (freezeOwed) for the retry.
+  async function freezeLease(lease) {
+    const provider = reconstructProvider(lease);
+    if (!provider || typeof provider.freeze !== 'function') return { ok: false, code: NO_FREEZE_CONTROL, reason: 'provider cannot freeze a rental' };
+    const cur = leases.get(lease.id);
+    if (!cur) return { ok: false, reason: 'no such lease' };
+    leases.set(lease.id, { ...cur, frozen: true });
+    persist();
+    let reason = null;
+    try { await provider.freeze(cur); } catch (e) { reason = (e && e.message) || String(e); }
+    const after = leases.get(lease.id);
+    if (after && after.state !== 'released') {
+      leases.set(lease.id, { ...after, freezeOwed: reason != null });
+      persist();
+    }
+    return reason == null ? { ok: true } : { ok: false, reason };
+  }
+
+  // Task 4c: undo freezeLease. ok only when the box is known not to be paused (unpaused now,
+  // was never paused, or is gone); the frozen fact is cleared only then. A provider that cannot
+  // freeze has nothing to unfreeze.
+  async function unfreezeLease(lease) {
+    const provider = reconstructProvider(lease);
+    if (!provider || typeof provider.unfreeze !== 'function') return { ok: true, nothingToUnfreeze: true };
+    // In flight: the reconcile loop must not read "held and running" as a freeze gone missing.
+    unfreezing.set(lease.id, (unfreezing.get(lease.id) || 0) + 1);
+    try { await provider.unfreeze(leases.get(lease.id) || lease); } catch (e) { return { ok: false, reason: (e && e.message) || String(e) }; } finally {
+      const n = (unfreezing.get(lease.id) || 1) - 1;
+      if (n > 0) unfreezing.set(lease.id, n); else unfreezing.delete(lease.id);
+    }
+    const after = leases.get(lease.id);
+    if (after && (after.frozen || after.freezeOwed)) {
+      leases.set(lease.id, { ...after, frozen: false, freezeOwed: false });
+      persist();
+    }
     return { ok: true };
   }
   async function restoreLeaseAccess(lease) {
@@ -323,6 +371,32 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     persist();
   }
 
+  // Task 4c: the reconcile loop's check that a rental's freeze agrees with its lease. A pause or
+  // unpause that timed out can still land later; this corrects it within one tick: a held lease
+  // whose box runs is frozen, and a lease that is not held whose box is paused is unfrozen (a
+  // paid renter is never left paused). Only for providers whose probe reports `paused`.
+  async function healFreeze(lease, health) {
+    if (!lease || !lease.jobId || !health || typeof health.paused !== 'boolean') return;
+    if (lease.paymentHoldAt && !health.paused) {
+      // A lift unpausing it right now is not a missing freeze (the hold is cleared the moment
+      // its unpause returns).
+      if (unfreezing.has(lease.id)) return;
+      const r = await freezeLease(lease);
+      const after = leases.get(lease.id);
+      if (after && !after.paymentHoldAt && after.state !== 'released') {
+        // lifted while the pause was in flight: a paid renter is never left paused
+        await unfreezeLease(after);
+        return;
+      }
+      if (r.ok) console.warn(`[Compute] ${lease.id} is on a payment hold but was running — paused`);
+      else console.error(`[Compute] ${lease.id} is on a payment hold but is running, and could NOT be paused (${r.reason})`);
+    } else if (!lease.paymentHoldAt && health.paused) {
+      const r = await unfreezeLease(lease);
+      if (r.ok) console.warn(`[Compute] ${lease.id} is not on a payment hold but was paused — unpaused`);
+      else console.error(`[Compute] ${lease.id} is not on a payment hold but is paused, and could NOT be unpaused (${r.reason})`);
+    }
+  }
+
   async function reconcileTick() {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
@@ -341,9 +415,14 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
 
         const health = await provider.probe(lease);
         if (health.healthy) {
-          const next = { ...lease, state: 'ready' };
+          // Task 4c: the lease as it is NOW — a hold (or a freeze mark) written while the probe
+          // was in flight must not be overwritten by the copy read before it.
+          const cur = leases.get(id);
+          if (!cur || cur.state === 'released' || cur.state === 'release-pending') continue;
+          const next = { ...cur, state: 'ready' };
           leases.set(id, next);
           publishUpstream(agentId, next);
+          await healFreeze(next, health);
           continue;
         }
 
@@ -436,7 +515,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   return {
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, getLeases,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease,
-    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, bindJobLease, _injectBoundLease,
+    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
   };
 }
 
@@ -462,4 +541,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL };

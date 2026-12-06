@@ -1878,6 +1878,11 @@ function fakeJailDocker() {
       return pack;
     },
     async exec() { return { async start() {} }; },
+    // Task 4c: a hold pauses the jail and its lift unpauses it (dockerode pause / unpause / inspect).
+    paused: false,
+    async pause() { container.paused = true; },
+    async unpause() { container.paused = false; },
+    async inspect() { return { State: { Running: true, Paused: container.paused } }; },
   };
   return { container, files, getContainer: () => container };
 }

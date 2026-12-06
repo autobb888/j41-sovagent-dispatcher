@@ -293,7 +293,13 @@ function revertRentalExtension({ state, jobId, extensionId } = {}) {
  */
 async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
   const active = state && state.active && state.active.get(jobId);
-  if (!active || active.kind !== 'gpu-rental' || active.paymentHoldAt) return false;
+  if (!active || active.kind !== 'gpu-rental') return false;
+  if (active.paymentHoldAt) {
+    // Task 4c: already held. A hold signal that lands while a lift is unpausing the box tells
+    // that lift to stop (it re-freezes and stays held).
+    if (active._lifting) active._holdAgain = { kind: why && why.kind === 'rework' ? 'rework' : 'hire', ext: (why && why.ext) || null };
+    return false;
+  }
   active.paymentHoldAt = now;
   // WS5 fix round 4 (#1b): why it is held ('hire' unless told 'rework'), and for a rework hold
   // the invoice it is for. Persisted on the lease with the hold.
@@ -333,13 +339,103 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
       if (lease && ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
       else r = { ok: false, reason: 'no compute controller' };
     } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
-    if (!r.ok) {
+    if (!r.ok && r.attempted) {
+      // Task 4c item 8: the key write failed or timed out but may still have landed; the revoke
+      // stays recorded so the lift restores the keys. Sessions were ended; the freeze follows.
+      console.error(`[Rental] PAYMENT HOLD on ${jobId}: ${r.reason}. Sessions were ended; the lift will restore the keys.`);
+    } else if (!r.ok) {
       active.paymentHoldAccessRevoked = false;
       persistHold();
       console.error(`[Rental] PAYMENT HOLD on ${jobId}: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
     }
   }
+  // Task 4c: every hold freezes the box, edge or direct, after the revoke above.
+  if (active.paymentHoldAt && state.active.get(jobId) === active) {
+    await freezeRental(state, jobId, active, ctrl, findRentalLease(ctrl, active, jobId) || lease, now);
+  }
   return true;
+}
+
+// ── Task 4c: a payment hold freezes the rental ──
+// The ONE place a held rental is frozen (hold, restart adopt, the poll's retry, a lift that a
+// new hold interrupted) and the one place it is unfrozen (lift, restart adopt). The controller
+// persists the frozen fact before the provider is called.
+function noteFreezeFailed(rec, err, now = Date.now()) {
+  const { retry, delay } = bumpBackoff(rec.freezeRetry, now);
+  rec.freezeError = (err && err.message) || String(err);
+  rec.freezeRetry = retry;
+  return delay;
+}
+function noteUnfreezeFailed(rec, err, now = Date.now()) {
+  const { retry, delay } = bumpBackoff(rec.unfreezeRetry, now);
+  rec.unfreezeError = (err && err.message) || String(err);
+  rec.unfreezeRetry = retry;
+  return delay;
+}
+
+/**
+ * Freeze a held rental's box. Never throws and never lifts the hold. A failure is logged, left
+ * owed on the lease by the controller, and retried by the poll on the bounded backoff
+ * (retryOwedFreeze). A provider that cannot freeze is logged loudly and not retried. A lift that
+ * finished while the freeze was in flight wins: the box is unfrozen again.
+ */
+async function freezeRental(state, jobId, active, ctrl, lease, now = Date.now()) {
+  // Lazy: compute-supply (and its providers) stays off the CLI's startup path.
+  const { NO_FREEZE_CONTROL } = require('./compute-supply');
+  if (!lease || !ctrl || typeof ctrl.freezeLease !== 'function') return { ok: false, code: NO_FREEZE_CONTROL, reason: 'no compute controller' };
+  let r;
+  try { r = await ctrl.freezeLease(lease); } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+  if (!r || typeof r !== 'object') r = { ok: false, reason: 'no result' };
+  if (r.code === NO_FREEZE_CONTROL) {
+    delete active.freezeRetry;
+    delete active.freezeError;
+    console.error(`[Rental] PAYMENT HOLD on ${jobId}: this provider (${lease.provider || 'unknown'}) cannot pause the machine. Anything the renter left running keeps running, and keeps its network, while the payment is unmined.`);
+    return r;
+  }
+  const current = state && state.active ? state.active.get(jobId) : active;
+  if (current === active && !active.paymentHoldAt) {
+    // Still wanted? No: the hold was lifted while the pause was in flight.
+    const u = await unfreezeRental(ctrl, findRentalLease(ctrl, active, jobId) || lease);
+    delete active.freezeRetry;
+    delete active.freezeError;
+    if (!u.ok) console.error(`[Rental] ${jobId}: the hold lifted while its machine was being paused, and it could NOT be unpaused (${u.reason}); the reconcile loop retries`);
+    return { ok: false, lifted: true };
+  }
+  if (r.ok) {
+    delete active.freezeRetry;
+    delete active.freezeError;
+    return r;
+  }
+  const delay = noteFreezeFailed(active, r.reason, now);
+  console.error(`[Rental] PAYMENT HOLD on ${jobId}: the machine could NOT be paused (attempt ${active.freezeRetry.failures}: ${active.freezeError}). The hold stays; what the renter left running keeps running until it is — retrying in ${Math.round(delay / 60000)}m`);
+  return r;
+}
+
+/** Unfreeze a rental's box. ok only when it is known not to be paused. Never throws. */
+async function unfreezeRental(ctrl, lease) {
+  if (!lease || !ctrl || typeof ctrl.unfreezeLease !== 'function') return { ok: true, nothingToUnfreeze: true };
+  let r;
+  try { r = await ctrl.unfreezeLease(lease); } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+  return r && typeof r === 'object' ? r : { ok: false, reason: 'no result' };
+}
+
+/**
+ * The poll's retry of a freeze still owed on a HELD rental (its pause failed or timed out).
+ * Needs no job read. Only once the backoff is due; never for a rental that is not held.
+ */
+async function retryOwedFreeze(state, jobId, { now = Date.now() } = {}) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || !active.freezeRetry) return false;
+  if (!active.paymentHoldAt) { delete active.freezeRetry; delete active.freezeError; return false; }
+  if (active._lifting) return false;
+  if (now < Number(active.freezeRetry.nextAt || 0)) return false;
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (rentalLeaseGoneOrExpired(lease, now)) return false;
+  const attempt = active.freezeRetry.failures + 1;
+  const r = await freezeRental(state, jobId, active, ctrl, lease, now);
+  if (r.ok) console.log(`[Rental] PAYMENT HOLD on ${jobId}: machine paused (attempt ${attempt})`);
+  return !!r.ok;
 }
 
 /**
@@ -392,6 +488,36 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   const lease = findRentalLease(ctrl, active, jobId);
   const heldAt = active.paymentHoldAt || (lease && lease.paymentHoldAt) || null;
   if (!heldAt) return false;
+  // Task 4c: unfreeze FIRST, while the rental is still held. Nothing below (the clock, the
+  // keys, the edge) happens on a box that is, or may be, still paused: a failed unpause leaves
+  // the hold exactly as it was, and the poll's lift decision tries again once the backoff is due.
+  if (active._lifting) return false;                       // one lift at a time (webhook + poll)
+  if (active.unfreezeRetry && now < Number(active.unfreezeRetry.nextAt || 0)) return false;
+  active._lifting = true;
+  delete active._holdAgain;
+  let unfrozen;
+  try { unfrozen = await unfreezeRental(ctrl, lease); } finally { active._lifting = false; }
+  if (state.active.get(jobId) !== active) return false;    // torn down or replaced meanwhile
+  if (!unfrozen.ok) {
+    delete active._holdAgain;
+    const delay = noteUnfreezeFailed(active, unfrozen.reason, now);
+    console.error(`[Rental] payment hold on ${jobId} NOT lifted: the machine could NOT be unpaused (attempt ${active.unfreezeRetry.failures}: ${active.unfreezeError}). Access stays revoked and the clock stays stopped — retrying in ${Math.round(delay / 60000)}m`);
+    return false;
+  }
+  delete active.unfreezeRetry;
+  delete active.unfreezeError;
+  if (active._holdAgain) {
+    // Still wanted? No: a hold signal arrived while the box was being unpaused. Stay held
+    // (for the reason that signal gave) and freeze it again.
+    const again = active._holdAgain;
+    delete active._holdAgain;
+    console.warn(`[Rental] payment hold on ${jobId} was signalled again during its lift — staying held, pausing the machine again`);
+    setRentalPaymentHoldKind(state, jobId, again.kind, again.ext);
+    await freezeRental(state, jobId, active, ctrl, findRentalLease(ctrl, active, jobId) || lease, now);
+    return false;
+  }
+  delete active.freezeRetry;
+  delete active.freezeError;
   // Undo what the hold did (persisted on the lease), never what config says now.
   const hadEdge = !!(active.paymentHoldEdge || (lease && lease.paymentHoldEdge));
   const revoked = !!(active.paymentHoldAccessRevoked || (lease && lease.paymentHoldAccessRevoked));
@@ -632,6 +758,9 @@ async function adoptLiveRentals({
       // keys on the box (or an earlier revoke failed). Revoke again: idempotent. An edge hold
       // has nothing left to revoke — the edge sockets died with the process.
       if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec);
+      // Task 4c: and freeze it — a crash between persisting the freeze and the pause (or a pause
+      // that failed) left the box running. Idempotent on a box that is already paused.
+      await freezeRental(state, lease.jobId, rec, ctrl, lease, now);
       // Follow-up 1: an edge-mode lease held while its edge was already down (a direct-branch
       // hold) owes an edge too; the poll attaches it once the hold lifts.
       if (wantEdge && !rec.paymentHoldEdge) rec.edgeRetry = { failures: 0, nextAt: now };
@@ -645,6 +774,18 @@ async function adoptLiveRentals({
       if (wantEdge) rec.edgeRetry = { failures: 0, nextAt: now };
       await holdRentalForPayment(state, lease.jobId, now, { kind: 'hire' });
       continue;
+    }
+    // Task 4c: a lease that is not held must not be paused (a pause that landed after its lift,
+    // or a lift that ran while we were down). Unpause before anything is re-issued. A failure is
+    // logged; the reconcile loop keeps trying.
+    {
+      const u = await unfreezeRental(ctrl, lease);
+      if (!u.ok) console.error(`[Rental] ${lease.jobId} is not on a payment hold but its machine could NOT be confirmed unpaused (${u.reason}); the reconcile loop retries`);
+      // Held by a webhook during the unpause: that hold's own pause may have landed first.
+      if (rec.paymentHoldAt) {
+        await freezeRental(state, lease.jobId, rec, ctrl, findRentalLease(ctrl, rec, lease.jobId) || lease, now);
+        continue;
+      }
     }
     // Task 4b item 4 / fix round 1 (I1): a lift that cleared the hold and died before its
     // restore left the renter locked out of a box they paid for. Re-grant ONLY that
@@ -844,11 +985,13 @@ async function resuspendHeldLease(ctrl, lease, rec) {
   try {
     if (ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
   } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
-  rec.paymentHoldAccessRevoked = !!r.ok;
+  // Task 4c item 8: a key write that failed but may have landed still counts (the lift restores).
+  const revoked = !!(r.ok || r.attempted);
+  rec.paymentHoldAccessRevoked = revoked;
   if (ctrl && typeof ctrl.setLeasePaymentHold === 'function') {
     ctrl.setLeasePaymentHold(lease.id, rec.paymentHoldAt, {
       paymentHoldEdge: !!rec.paymentHoldEdge,
-      paymentHoldAccessRevoked: !!r.ok,
+      paymentHoldAccessRevoked: revoked,
       paymentHoldKind: rec.paymentHoldKind,
       paymentHoldExt: rec.paymentHoldExt,
     });
@@ -947,6 +1090,7 @@ module.exports = {
   noteEdgeAttachFailed,
   retryRentalEdge,
   retryOwedRestore,
+  retryOwedFreeze,
   isGpuRentalJob,
   isApiEndpointJob,
   startRentalJob,

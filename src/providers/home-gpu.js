@@ -166,6 +166,37 @@ function readRenterAuthorizedKeys(container, { timeoutMs = AUTHORIZED_KEYS_READ_
   });
 }
 
+// Task 4c: every Docker call on the payment-hold path (pause, unpause, inspect, the
+// authorized_keys writes, the session kill) is cut off after this long, so one stuck daemon call
+// never stalls the serial job poll. The request is aborted too (dockerode's abortSignal).
+const DOCKER_CALL_TIMEOUT_MS = 10_000;
+
+function dockerTimeoutError(what, ms) {
+  const err = new Error(`HOME_GPU_DOCKER_TIMEOUT: ${what} did not answer within ${ms} ms`);
+  err.code = 'HOME_GPU_DOCKER_TIMEOUT';
+  return err;
+}
+
+/** Run `fn(abortSignal)` (a Docker call) with a hard timeout. A late answer is ignored. */
+function boundedDockerCall(what, ms, fn) {
+  const ac = new AbortController();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ac.abort(); } catch { /* ignore */ }
+      reject(dockerTimeoutError(what, ms));
+    }, ms);
+    Promise.resolve()
+      .then(() => fn(ac.signal))
+      .then(
+        (v) => { if (!settled) { settled = true; clearTimeout(timer); resolve(v); } },
+        (e) => { if (!settled) { settled = true; clearTimeout(timer); reject(e); } },
+      );
+  });
+}
+
 function tarPlainFile(name, body, mode = 0o644) {
   const tar = require('tar-stream');
   const pack = tar.pack();
@@ -461,6 +492,16 @@ class HomeGpuProvider extends ComputeProvider {
     return Number.isFinite(n) && n > 0 ? Math.min(n, AUTHORIZED_KEYS_READ_TIMEOUT_MS) : AUTHORIZED_KEYS_READ_TIMEOUT_MS;
   }
 
+  // Task 4c: the bound on each hold-path Docker call (ms; a config value can only shorten it).
+  _dockerTimeoutMs() {
+    const n = Number(this.cfg && this.cfg.docker_call_timeout_ms);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, DOCKER_CALL_TIMEOUT_MS) : DOCKER_CALL_TIMEOUT_MS;
+  }
+
+  _bounded(what, fn) {
+    return boundedDockerCall(what, this._dockerTimeoutMs(), fn);
+  }
+
   _gpu() {
     return {
       name: this.cfg.gpu || null,
@@ -538,12 +579,21 @@ class HomeGpuProvider extends ComputeProvider {
     };
   }
 
+  // Task 4c: a jail frozen by a payment hold is removed like any other. A current daemon
+  // force-removes a paused container; one that refuses is unpaused (bounded) and removed again.
   async _forceRemove(id) {
     if (!id) return;
+    const container = this.docker.getContainer(id);
     try {
-      await this.docker.getContainer(id).remove({ force: true });
+      await container.remove({ force: true });
     } catch (err) {
-      if (!gone(err)) throw err;
+      if (gone(err)) return;
+      try { await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal })); } catch { /* not paused, or the daemon is down: the retry below decides */ }
+      try {
+        await container.remove({ force: true });
+      } catch (err2) {
+        if (!gone(err2)) throw err2;
+      }
     }
   }
 
@@ -670,9 +720,14 @@ class HomeGpuProvider extends ComputeProvider {
   }
 
   // Payment integrity 3.6: a payment hold on a rental reached directly (no edge). Empty the
-  // renter's authorized_keys and end their SSH sessions only; the jail and its work are kept.
+  // renter's authorized_keys and end their SSH sessions; the jail and its work are kept (and
+  // frozen by freeze() below — Task 4c).
   // Follow-up 5: the file is read first and returned (savedAuthorizedKeys) so the lift can put
   // back the keys the renter added, not just the delivered one. Nothing usable → null.
+  // Task 4c item 8: the write is bounded and never replaces a directory the renter put in the
+  // file's place (noOverwriteDirNonDir: no walk of a renter-made tree); the session kill runs
+  // whatever the write did. Returns { savedAuthorizedKeys, emptied, reason }: emptied false
+  // means the write failed or timed out (it may still have landed).
   async suspendAccess(lease) {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
     if (!id) throw new Error('HOME_GPU_NO_CONTAINER: cannot revoke access');
@@ -683,26 +738,89 @@ class HomeGpuProvider extends ComputeProvider {
       read = await readRenterAuthorizedKeys(container, { timeoutMs: this._authorizedKeysReadTimeoutMs() });
     } catch (e) { read = { content: null, reason: (e && e.message) || String(e) }; }
     if (read.content == null) console.warn(`[home-gpu] renter authorized_keys on ${id} not saved before the hold (${read.reason}); the lift restores the delivered key`);
-    await container.putArchive(tarAuthorizedKeys(''), { path: '/home/renter/.ssh' });
+    let emptyError = null;
     try {
-      // Only the renter's sshd session processes ("sshd: renter@..."), never the buyer's own
-      // workloads: a hold is a mempool delay and the running work must survive it.
-      const exec = await container.exec({ Cmd: ['pkill', '-HUP', '-f', '^sshd: renter'], User: 'root' });
-      await exec.start({ Detach: true });
+      await this._bounded('emptying authorized_keys', (abortSignal) => container.putArchive(tarAuthorizedKeys(''), { path: '/home/renter/.ssh', noOverwriteDirNonDir: true, abortSignal }));
+    } catch (e) {
+      emptyError = (e && e.message) || String(e);
+      console.error(`[home-gpu] renter authorized_keys on ${id} could NOT be emptied (${emptyError}); ending the sessions anyway`);
+    }
+    try {
+      // Only the renter's sshd session processes ("sshd: renter@...").
+      await this._bounded('ending renter sessions', async (abortSignal) => {
+        const exec = await container.exec({ Cmd: ['pkill', '-HUP', '-f', '^sshd: renter'], User: 'root', abortSignal });
+        await exec.start({ Detach: true, abortSignal });
+      });
     } catch (e) { console.error(`[home-gpu] could not end renter sessions on ${id}: ${e && e.message}`); }
-    return { savedAuthorizedKeys: read.content };
+    return { savedAuthorizedKeys: read.content, emptied: emptyError == null, reason: emptyError };
   }
 
   // The hold lifted: put the renter's keys back — the file saved at suspend (follow-up 5), or
-  // the delivered public key when nothing was saved.
+  // the delivered public key when nothing was saved. Bounded (Task 4c); it may replace a
+  // directory the renter left in the file's place.
   async restoreAccess(lease) {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
     const saved = lease && typeof lease.savedAuthorizedKeys === 'string' && lease.savedAuthorizedKeys.trim() ? lease.savedAuthorizedKeys : null;
     const pub = lease && lease.meta && lease.meta.publicKey;
     if (!id || (!saved && !pub)) throw new Error('HOME_GPU_NO_CONTAINER: cannot restore access');
     const container = this.docker.getContainer(id);
-    if (saved) await container.putArchive(tarAuthorizedKeysFile(saved), { path: '/home/renter/.ssh' });
-    else await injectRenterAuthorizedKeys(container, pub);
+    const pack = saved ? tarAuthorizedKeysFile(saved) : tarAuthorizedKeys(pub);
+    await this._bounded('restoring authorized_keys', (abortSignal) => container.putArchive(pack, { path: '/home/renter/.ssh', abortSignal }));
+  }
+
+  // Task 4c: is the jail paused? Bounded. { gone } when there is no such container.
+  async _pauseState(container) {
+    try {
+      const info = await this._bounded('inspect', (abortSignal) => container.inspect({ abortSignal }));
+      const st = (info && info.State) || {};
+      return { gone: false, running: !!st.Running, paused: !!st.Paused };
+    } catch (err) {
+      if (gone(err)) return { gone: true, running: false, paused: false };
+      throw err;
+    }
+  }
+
+  // Task 4c: a payment hold FREEZES the rental — docker pause (the cgroup freezer): every
+  // process in the jail stops, so nothing the renter left running can re-add a key, hold a
+  // tunnel open or use the GPU while the lease clock is stopped. Memory and disk are kept: the
+  // lift resumes it where it was. Idempotent. Throws when the jail is (or may be) still running.
+  async freeze(lease) {
+    const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    if (!id) throw new Error('HOME_GPU_NO_CONTAINER: cannot pause the jail');
+    const container = this.docker.getContainer(id);
+    try {
+      await this._bounded('pause', (abortSignal) => container.pause({ abortSignal }));
+      return { paused: true };
+    } catch (err) {
+      if (gone(err)) return { paused: false, gone: true };
+      if (err && err.code === 'HOME_GPU_DOCKER_TIMEOUT') throw err;
+      // "already paused" and "not running" are answered as errors: ask the daemon which it is.
+      let st;
+      try { st = await this._pauseState(container); } catch { throw err; }
+      if (st.gone || st.paused || !st.running) return { paused: st.paused, gone: st.gone };
+      throw err;
+    }
+  }
+
+  // Task 4c: undo freeze(). Idempotent: a jail that is not paused (or gone) is left alone.
+  // Throws when the jail is (or may be) still paused — the caller must not give access back.
+  async unfreeze(lease) {
+    const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    if (!id) return { paused: false, gone: true };
+    const container = this.docker.getContainer(id);
+    const before = await this._pauseState(container);
+    if (before.gone || !before.paused) return { paused: false, gone: before.gone };
+    try {
+      await this._bounded('unpause', (abortSignal) => container.unpause({ abortSignal }));
+    } catch (err) {
+      if (gone(err)) return { paused: false, gone: true };
+      if (err && err.code === 'HOME_GPU_DOCKER_TIMEOUT') throw err;
+      let st;
+      try { st = await this._pauseState(container); } catch { throw err; }
+      if (st.gone || !st.paused) return { paused: false, gone: st.gone };
+      throw err;
+    }
+    return { paused: false };
   }
 
   async probe(lease) {
@@ -717,7 +835,8 @@ class HomeGpuProvider extends ComputeProvider {
         ? Number(this.cfg.ssh_tunnel_port)
         : ((lease.meta && lease.meta.publishedPort) || 0);
       void port;
-      return { healthy: true };
+      // Task 4c: a jail frozen by a payment hold is Running and Paused: healthy, and reported.
+      return { healthy: true, paused: !!info.State.Paused };
     } catch (err) {
       const status = err && (err.statusCode || err.status);
       const msg = (err && err.message) || '';
@@ -753,7 +872,7 @@ module.exports = {
   HomeGpuProvider, assertTunnelHostname, assertTunnelPort, assertJailResources,
   jailImageRef, deviceLockPath, generateRenterKeypair, reclaimStaleHomeGpuLocks,
   JAIL_MASKED_PATHS, JAIL_READONLY_PATHS, JAIL_CAP_ADD, tarAuthorizedKeys, injectRenterAuthorizedKeys,
-  AUTHORIZED_KEYS_READ_TIMEOUT_MS, readRenterAuthorizedKeys,
+  AUTHORIZED_KEYS_READ_TIMEOUT_MS, readRenterAuthorizedKeys, DOCKER_CALL_TIMEOUT_MS, boundedDockerCall,
   ensureJailNetwork, JAIL_NETWORK, collectNvidiaUserspace, nvidiaDeviceSpecs,
   tarHostFiles, injectNvidiaUserspace, injectResolvConf, JAIL_RESOLV_CONF,
   loadJailApparmor, JAIL_APPARMOR_PROFILE, JAIL_APPARMOR_DENIED_WARN, resetJailApparmorWarned,
