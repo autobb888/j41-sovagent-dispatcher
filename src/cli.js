@@ -10655,9 +10655,12 @@ async function reconcilePaymentHeldQueue(state, deps = {}) {
       const decision = reworkHoldDecision(job);
       if (decision === 'hold') continue;
       if (decision === 'resume') {
-        out.resumed.push(jobId);
-        console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: rework invoice settled — resuming`);
-        await resumeReworkFromHold(state, jobId, deps, { agentInfo, job });
+        // Follow-up 7: "resumed" only when it is. A rework that still waits on its hire is logged
+        // once by reworkWaitsOnHire (per state change), not on every sweep.
+        if (await resumeReworkFromHold(state, jobId, deps, { agentInfo, job })) {
+          out.resumed.push(jobId);
+          console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: rework invoice and hire settled — resumed`);
+        }
         continue;
       }
       if (decision === 'dispute') {
@@ -10916,6 +10919,7 @@ async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
     return false;
   }
   delete e.reworkHold;
+  state._reworkHireWait?.delete(jobId); // follow-up 7: a later wait is a new state, logged again
   return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
 }
 

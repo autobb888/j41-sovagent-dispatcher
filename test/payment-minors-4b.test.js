@@ -1150,6 +1150,26 @@ test('M1: a hire that dies (expired / double-spent) under a running rework stops
   }
 });
 
+test('follow-up 7: a rework held on a dead hire is not logged as "resuming" on every poll; the wait is logged once, and "resumed" only when it is', async () => {
+  const { h, row } = runningRework();
+  await startRework(h);
+  wire.sweepLateHire(h.be, row);
+  await deliverAll(h, wire.sweepDeadHire(h.be, row, 'conflicted'));
+  const lines = await captureLogs(async () => {
+    for (let i = 0; i < 4; i++) await pollForJobs(h.state);
+    assert.deepEqual((await cli.reconcilePaymentHeldQueue(h.state)).resumed, [], 'not reported as resumed');
+  });
+  assert.equal(lines.filter((l) => /resum/i.test(l)).length, 0, lines.join('\n'));
+  assert.equal(lines.filter((l) => /hire payment is dead/.test(l)).length, 1, `the wait, once:\n${lines.join('\n')}`);
+  // The hire is re-paid and mines (an operator re-records it): resumed, and logged as resumed once.
+  row.state = 'mined';
+  const after = await captureLogs(async () => { await pollForJobs(h.state); await pollForJobs(h.state); });
+  assert.ok(h.respawns.length >= 1);
+  assert.equal(after.filter((l) => /rework-held entry/.test(l) && /resumed/.test(l)).length, 1, after.join('\n'));
+  // A second death of the hire on the resumed rework is a new state: its wait is logged again.
+  assert.equal(h.state._reworkHireWait?.has(h.jobId) || false, false, 'the wait mark is cleared on resume');
+});
+
 test('M1: a hire signal never stops a worker that has not started its rework, nor one on a settled hire', async () => {
   // not started (item 10 waits with the worker alive; it is not a running rework)
   const { h, row } = disputedLabour({ hire: 'late' });
