@@ -88,7 +88,15 @@ function rentalExtensionGrant({ amount, periodAmount, periodMin } = {}) {
 // Acquire a rental lease for a job: canSsh-gated, on-demand pinned (a Cat-1 rental
 // must not be reclaimed mid-hour), job-bound with an expiry. Returns the lease plus
 // the credentials deliverable the (owner-reviewed) worker hook will hand to the buyer.
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, periodAmount = null, dataTerms = null, providerName, now = Date.now(), waitOpts = {} }) {
+// WS4: the lease length is the job's lease hours (J41 jobs.lease_hours: listing period x
+// periods, grown by paid extensions) when present, else the listing period. Never the amount.
+function rentalLeaseMinutes(job, periodMin) {
+  const h = Number(job && job.leaseHours);
+  if (job && job.leaseHours != null && Number.isFinite(h) && h > 0) return Math.round(h * 60);
+  return periodMin;
+}
+
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -99,7 +107,9 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   const pending = await controller.acquireUnderCeiling(provider, cand, {
     agentId, providerName, jobId, interruptible: false,
   });
-  const expiresAt = now + jobTimeoutMin * 60000;
+  // jobTimeoutMin is the listing PERIOD (extension pricing unit); leaseMin the bought length.
+  const leaseLenMin = Number(leaseMin) > 0 ? Number(leaseMin) : jobTimeoutMin;
+  const expiresAt = now + leaseLenMin * 60000;
   const ready = await provider.waitReady(pending, { timeoutMs: 300000, readyFor: 'ssh', ...waitOpts });
   // rentalPeriodMin/rentalPeriodAmount travel ON THE LEASE (which is persisted), not in
   // process memory: a mid-session extension arriving after a dispatcher restart still needs
@@ -118,7 +128,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     throw new Error('RENTAL_NOT_READY: the rental box did not come up in time (released; no charge should stand)');
   }
   try {
-    return { lease, deliverable: formatRentalDeliverable(lease, { jobTimeoutMin }) };
+    return { lease, deliverable: formatRentalDeliverable(lease, { jobTimeoutMin: leaseLenMin }) };
   } catch (e) {
     await controller.releaseLease(lease);
     throw e;
@@ -127,6 +137,6 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
 
 module.exports = {
   assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision,
-  hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease,
+  hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease, rentalLeaseMinutes,
   rentalExtensionGrant,
 };

@@ -2,7 +2,7 @@
 // Cat-1 gpu-rental worker. Accepted rental jobs acquire a lease, seal SSH via
 // POST /v1/jobs/:id/rental-secret, and deliverJob a notice with NO host/password.
 // Never calls startJob / startJobContainer / startJobLocal / JOB_IMAGE.
-const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant } = require('./rental-job');
+const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
 
 function isGpuRentalJob(job, services = []) {
@@ -118,6 +118,7 @@ async function startRentalJob(opts) {
     jobId: job.id,
     agentId: agentInfo.id,
     jobTimeoutMin: periodMin,
+    leaseMin: rentalLeaseMinutes(job, periodMin),
     periodAmount,
     dataTerms,
     providerName,
