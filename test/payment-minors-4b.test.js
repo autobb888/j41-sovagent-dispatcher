@@ -81,7 +81,7 @@ function harness({ kind = 'labour', be, edge = null } = {}) {
         // kept by a clear that asks for it, and reset by a new hold).
         const next = at == null
           ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null, accessRestorePending: !!flags.accessRestorePending }
-          : { ...cur, paymentHoldAt: at, paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked, paymentHoldKind: flags.paymentHoldKind || null, paymentHoldExt: flags.paymentHoldExt || null, accessRestorePending: false };
+          : { ...cur, paymentHoldAt: at, paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked, paymentHoldKind: flags.paymentHoldKind || null, paymentHoldExt: flags.paymentHoldExt || null, accessRestorePending: !!cur.accessRestorePending };
         leases.set(id, next);
         h.persists = (h.persists || []).concat([{ at, ...flags }]);
         return next;
@@ -596,7 +596,13 @@ test('I1 / M3: a rental whose job reads unpaid when it is adopted after a restar
   assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
   assert.deepEqual(h.access, [['suspend', h.lease.id]], 'access revoked, not restored');
   assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, true);
-  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false, 'the hold supersedes the owed restore');
+  // Follow-up 4: the hold keeps the owed restore (its lift restores either way).
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, true, 'the owed restore survives the hold');
+  wire.sweepMinedHire(h.be, row);
+  await pollForJobs(h.state);
+  assert.equal(holdOf(h), null);
+  assert.deepEqual(h.access, [['suspend', h.lease.id], ['restore', h.lease.id]], 'the lift restores');
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false, 'and nothing is owed after');
   // the edge is not re-attached for a held rental
   const e = harness({ kind: 'gpu-rental' });
   e.be.db.status = 'delivered';
@@ -615,7 +621,7 @@ test('I1 / M3: a rental whose job reads unpaid when it is adopted after a restar
   assert.deepEqual(u.access, []);
 });
 
-test('I1: the real lease store keeps accessRestorePending through a clear that asks for it, and a new hold resets it', () => {
+test('I1 / follow-up 4: the real lease store keeps accessRestorePending through a clear that asks for it AND through a new hold; only a clear without it drops it', () => {
   const { createSupplyController } = require('../src/compute-supply.js');
   const { loadLeases } = require('../src/config.js');
   const ctrl = createSupplyController({ cfg: {}, agentConfigs: new Map() });
@@ -625,11 +631,13 @@ test('I1: the real lease store keeps accessRestorePending through a clear that a
   ctrl.setLeasePaymentHold(id, null, { accessRestorePending: true });
   assert.equal(loadLeases()[id].accessRestorePending, true);
   assert.equal(loadLeases()[id].paymentHoldAt, null);
-  ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldAccessRevoked: true });
-  assert.equal(loadLeases()[id].accessRestorePending, false);
+  ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldEdge: true }); // a later hold (edge kind)
+  assert.equal(loadLeases()[id].accessRestorePending, true, 'a new hold keeps the owed restore');
   ctrl.setLeasePaymentHold(id, null, { accessRestorePending: true });
   ctrl.setLeasePaymentHold(id, null);
   assert.equal(loadLeases()[id].accessRestorePending, false);
+  ctrl.setLeasePaymentHold(id, Date.now(), {});
+  assert.equal(loadLeases()[id].accessRestorePending, false, 'a hold never invents one');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1648,5 +1656,175 @@ test('follow-up 1: a lift of an edge-mode rental whose hold had no edge arms the
   e.leases.set(e.lease.id, { ...e.lease, paymentHoldAt: Date.now() - 1000, paymentHoldAccessRevoked: true, paymentHoldKind: 'hire' });
   await restart(e);
   assert.equal(e.state.active.get(e.jobId).edgeRetry, undefined);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-up 4: a restore that fails while the process runs is retried from the poll on the
+// edge retry's bounded backoff (1m, 2m, 4m, 8m, then 15m), not only at the next restart; and a
+// later hold no longer drops the owed restore, so that hold's lift restores even when it revoked
+// nothing itself (an edge hold, or a suspend that failed).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function failingRestore(h) {
+  h.restoreDown = true;
+  h.state.computeSupply.restoreLeaseAccess = async (l) => {
+    h.access.push(['restore', l.id]);
+    if (h.restoreDown) throw new Error('HOME_GPU_NO_CONTAINER');
+    return { ok: true };
+  };
+}
+const restores = (h) => h.access.filter((x) => x[0] === 'restore').length;
+const dueRestore = (h) => { h.state.active.get(h.jobId).restoreRetry.nextAt = 0; };
+
+test('follow-up 4: a lift whose restore fails is retried by the poll on its backoff, one line per failed attempt, until it succeeds', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  failingRestore(h);
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  const a = h.state.active.get(h.jobId);
+  assert.equal(restores(h), 1);
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, true, 'owed');
+  assert.equal(a.restoreRetry.failures, 1);
+  assert.ok(a.restoreRetry.nextAt > Date.now() + 50_000, 'next try in about a minute');
+  const quiet = await captureLogs(() => pollForJobs(h.state));
+  assert.equal(restores(h), 1, 'not due: no attempt');
+  assert.equal(quiet.some((l) => /restore/i.test(l)), false, quiet.join('\n'));
+  dueRestore(h);
+  const fail2 = await captureLogs(() => pollForJobs(h.state));
+  assert.equal(restores(h), 2);
+  const l2 = fail2.filter((l) => /access restore/i.test(l));
+  assert.equal(l2.length, 1, fail2.join('\n'));
+  assert.match(l2[0], /attempt 2/);
+  assert.match(l2[0], /retrying in 2m/);
+  assert.equal(a.restoreRetry.failures, 2);
+  h.restoreDown = false;
+  dueRestore(h);
+  await pollForJobs(h.state);
+  assert.equal(restores(h), 3);
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false, 'restored: nothing owed');
+  assert.equal(a.restoreRetry, undefined);
+  await pollForJobs(h.state);
+  assert.equal(restores(h), 3, 'no more attempts');
+});
+
+test('follow-up 4: an owed restore is not retried while held, nor on a yanked job or an expired lease; a restart\'s failed re-grant is retried by the poll', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  failingRestore(h);
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  h.restoreDown = false;
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepLateHire(h.be, row)); // held again
+  dueRestore(h);
+  const n = restores(h);
+  assert.equal(await rw.retryOwedRestore(h.state, h.jobId, { job: wire.formatJob(h.be) }), false, 'held: no restore');
+  assert.equal(restores(h), n);
+  // yanked / expired
+  for (const over of [{ status: 'cancelled' }, { expired: true }]) {
+    const y = harness({ kind: 'gpu-rental' });
+    y.be.db.status = 'delivered';
+    failingRestore(y);
+    await rw.holdRentalForPayment(y.state, y.jobId, Date.now(), { kind: 'hire' });
+    await captureLogs(() => rw.releaseRentalPaymentHold(y.state, y.jobId, { client: client(y), signMessage: () => 's' }));
+    y.restoreDown = false;
+    if (over.status) y.be.db.status = over.status;
+    if (over.expired) y.leases.set(y.lease.id, { ...y.leases.get(y.lease.id), expiresAt: Date.now() - 1 });
+    dueRestore(y);
+    assert.equal(await rw.retryOwedRestore(y.state, y.jobId, { job: wire.formatJob(y.be) }), false, JSON.stringify(over));
+    assert.equal(restores(y), 1, JSON.stringify(over));
+  }
+  // restart with an owed restore whose re-grant fails: the poll retries it
+  const r = harness({ kind: 'gpu-rental' });
+  r.be.db.status = 'delivered';
+  r.leases.set(r.lease.id, { ...r.lease, paymentHoldAt: null, accessRestorePending: true });
+  failingRestore(r);
+  await captureLogs(() => restart(r));
+  assert.equal(r.state.active.get(r.jobId).restoreRetry.failures, 1);
+  r.restoreDown = false;
+  dueRestore(r);
+  await pollForJobs(r.state);
+  assert.equal(r.leases.get(r.lease.id).accessRestorePending, false);
+});
+
+test('follow-up 4: a later hold that revokes nothing itself (edge hold, or a failed suspend) keeps the owed restore, so its lift restores', async () => {
+  // edge hold over an owed restore
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  h.leases.set(h.lease.id, { ...h.leases.get(h.lease.id), accessRestorePending: true });
+  const a = h.state.active.get(h.jobId);
+  a.edge = { remote: null, local: null, edgeSocket: null, stopWatch() {} };
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, false, 'an edge hold revokes nothing');
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, true, 'still owed');
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: async () => ({ host: 'e', port: 1 }) }));
+  assert.equal(restores(h), 1, 'the lift restores the owed access');
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false);
+  // a hold whose suspend fails over an owed restore
+  const f = harness({ kind: 'gpu-rental' });
+  f.be.db.status = 'delivered';
+  f.leases.set(f.lease.id, { ...f.leases.get(f.lease.id), accessRestorePending: true });
+  f.state.computeSupply.suspendLeaseAccess = async () => ({ ok: false, reason: 'provider down' });
+  await captureLogs(() => rw.holdRentalForPayment(f.state, f.jobId, Date.now(), { kind: 'hire' }));
+  await rw.releaseRentalPaymentHold(f.state, f.jobId, { client: client(f), signMessage: () => 's' });
+  assert.equal(restores(f), 1);
+});
+
+test('follow-up 4: a hold that starts while the poll\'s restore is in flight is revoked again after it (no keys left on a held rental)', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  failingRestore(h);
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  h.state.computeSupply.restoreLeaseAccess = async (l) => {
+    h.access.push(['restore', l.id]);
+    await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }); // a late signal meanwhile
+    return { ok: true };
+  };
+  dueRestore(h);
+  await captureLogs(() => rw.retryOwedRestore(h.state, h.jobId, { job: wire.formatJob(h.be) }));
+  const tail = h.access.slice(-3).map((x) => x[0]);
+  assert.deepEqual(tail, ['restore', 'suspend', 'suspend'], 'the in-flight restore is followed by a second revoke');
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, true, 'still owed for the lift');
+});
+
+test('follow-up 4: retry state is dropped when nothing is owed any more (a later lift restored it, or the flag was cleared), and a provider with no access control never arms a retry', async () => {
+  // a later successful lift clears the retry state at once
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  failingRestore(h);
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' }));
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.restoreRetry);
+  h.restoreDown = false;
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's' });
+  assert.equal(a.restoreRetry, undefined, 'restored by the lift: no retry left');
+  // the owed flag cleared elsewhere: the due retry restores nothing (no keys rewritten) and stops
+  const c = harness({ kind: 'gpu-rental' });
+  c.be.db.status = 'delivered';
+  failingRestore(c);
+  await rw.holdRentalForPayment(c.state, c.jobId, Date.now(), { kind: 'hire' });
+  await captureLogs(() => rw.releaseRentalPaymentHold(c.state, c.jobId, { client: client(c), signMessage: () => 's' }));
+  c.restoreDown = false;
+  c.leases.set(c.lease.id, { ...c.leases.get(c.lease.id), accessRestorePending: false });
+  dueRestore(c);
+  const n = restores(c);
+  await pollForJobs(c.state);
+  assert.equal(restores(c), n, 'nothing owed: no restore');
+  assert.equal(c.state.active.get(c.jobId).restoreRetry, undefined);
+  // a provider with no access control: nothing to restore, nothing retried, nothing owed
+  const d = harness({ kind: 'gpu-rental' });
+  d.be.db.status = 'delivered';
+  d.leases.set(d.lease.id, { ...d.leases.get(d.lease.id), accessRestorePending: true });
+  d.state.computeSupply.suspendLeaseAccess = async () => ({ ok: false, reason: 'provider cannot revoke access' });
+  d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, reason: 'provider cannot restore access' });
+  await captureLogs(() => rw.holdRentalForPayment(d.state, d.jobId, Date.now(), { kind: 'hire' }));
+  const lines = await captureLogs(() => rw.releaseRentalPaymentHold(d.state, d.jobId, { client: client(d), signMessage: () => 's' }));
+  assert.equal(d.state.active.get(d.jobId).restoreRetry, undefined);
+  assert.equal(d.leases.get(d.lease.id).accessRestorePending, false);
+  assert.equal(lines.some((l) => /NOT restored/.test(l)), false, lines.join('\n'));
 });
 

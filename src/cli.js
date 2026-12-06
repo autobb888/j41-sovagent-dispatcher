@@ -145,7 +145,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -13602,6 +13602,11 @@ async function pollForJobs(state) {
       } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) {
         // Fix round 4 (#1c): held and still a hold on 'disputed' / 'rework': relabel by why.
         await settleRentalHold(state, jobId, currentJob);
+      }
+      // Follow-up 4: a restore of the renter's access that failed is retried on its backoff;
+      // never while held (retryOwedRestore checks).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.restoreRetry) {
+        await retryOwedRestore(state, jobId, { job: currentJob, now: Date.now() });
       }
       // Fix round 1 (C2): an edge attach that failed (or never ran) is retried on its backoff;
       // never while held (retryRentalEdge checks).

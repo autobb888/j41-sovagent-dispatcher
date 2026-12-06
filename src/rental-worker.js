@@ -401,25 +401,29 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   }
   // Fix round 1 (I1): the clear records that the renter's access is still owed, until the
   // restore below succeeds, so a crash in between is re-granted at the next restart (and only
-  // then: a restart never rewrites a live rental's keys otherwise).
+  // then: a restart never rewrites a live rental's keys otherwise). Follow-up 4: a restore still
+  // owed from an earlier lift is owed by this one too, even if this hold revoked nothing.
+  const owed = !!(lease && lease.accessRestorePending);
+  const restore = revoked || owed;
   const setHold = lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function';
-  if (setHold) ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: revoked });
+  if (setHold) ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: restore });
   active.paymentHoldAt = null;
   active.paymentHoldKind = null;
   active.paymentHoldExt = null;
 
-  if (revoked && lease) {
-    let restored = false;
-    try {
-      const r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
-      restored = !!r.ok;
-      if (!r.ok) console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason}`);
-    } catch (e) {
-      console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${e && e.message}`);
+  if (restore && lease) {
+    const r = await restoreRenterAccess(state, jobId, active, ctrl, lease);
+    if (!active.paymentHoldAt) active.paymentHoldAccessRevoked = false;
+    if (r.ok) {
+      // Restored, and no new hold started meanwhile: nothing is owed any more.
+      if (setHold) ctrl.setLeasePaymentHold(lease.id, null);
+      delete active.restoreRetry;
+      delete active.restoreError;
+    } else if (!r.held) {
+      // Follow-up 4: the poll retries it on a bounded backoff (retryOwedRestore).
+      const delay = noteRestoreFailed(active, r.reason, now);
+      console.error(`[Rental] access NOT restored for ${jobId} after payment hold: ${r.reason} — retrying in ${Math.round(delay / 60000)}m`);
     }
-    active.paymentHoldAccessRevoked = false;
-    // Restored, and no new hold started meanwhile: nothing is owed any more.
-    if (restored && setHold && !active.paymentHoldAt) ctrl.setLeasePaymentHold(lease.id, null);
   }
   // Follow-up 1: an edge-mode rental whose hold had no edge to drop (its edge was already down)
   // still owes one: arm the poll's retry (due now) unless one is armed already.
@@ -643,7 +647,7 @@ async function adoptLiveRentals({
     // restore left the renter locked out of a box they paid for. Re-grant ONLY that
     // (lease.accessRestorePending): restoreLeaseAccess replaces authorized_keys with the platform
     // key, so calling it on every live rental would wipe keys the renter added.
-    if (lease.accessRestorePending) await regrantLeaseAccess(ctrl, lease);
+    if (lease.accessRestorePending) await regrantLeaseAccess(ctrl, lease, rec, now);
     if (wantEdge) {
       try {
         if (!session || !session.client) {
@@ -710,12 +714,75 @@ function edgeAttachStillWanted(state, jobId, rec, attached, where) {
 // 15m. Records the failure and the next try on the rental; returns the wait.
 const EDGE_RETRY_BASE_MS = 60_000;
 const EDGE_RETRY_MAX_MS = 15 * 60_000;
-function noteEdgeAttachFailed(rec, err, now = Date.now()) {
-  const failures = ((rec.edgeRetry && rec.edgeRetry.failures) || 0) + 1;
+function bumpBackoff(prev, now) {
+  const failures = ((prev && prev.failures) || 0) + 1;
   const delay = Math.min(EDGE_RETRY_BASE_MS * 2 ** (failures - 1), EDGE_RETRY_MAX_MS);
+  return { retry: { failures, nextAt: now + delay }, delay };
+}
+function noteEdgeAttachFailed(rec, err, now = Date.now()) {
+  const { retry, delay } = bumpBackoff(rec.edgeRetry, now);
   rec.edgeAttachError = (err && err.message) || String(err);
-  rec.edgeRetry = { failures, nextAt: now + delay };
+  rec.edgeRetry = retry;
   return delay;
+}
+// Follow-up 4: the same backoff for a restore of the renter's access that failed.
+function noteRestoreFailed(rec, err, now = Date.now()) {
+  const { retry, delay } = bumpBackoff(rec.restoreRetry, now);
+  rec.restoreError = (err && err.message) || String(err);
+  rec.restoreRetry = retry;
+  return delay;
+}
+
+/**
+ * Restore the renter's access on the box. A provider with no access control has nothing to
+ * restore (ok). Follow-up 4: a hold that started while the restore was in flight is revoked
+ * again after it, so no key is left on a held rental ({held: true}; the restore stays owed).
+ */
+async function restoreRenterAccess(state, jobId, active, ctrl, lease) {
+  let r;
+  try {
+    r = ctrl && typeof ctrl.restoreLeaseAccess === 'function' ? await ctrl.restoreLeaseAccess(lease) : { ok: false, reason: 'no compute controller' };
+  } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+  if (r && r.ok === false && /cannot restore access/.test(String(r.reason))) r = { ok: true, nothingToRestore: true };
+  if (active.paymentHoldAt) {
+    const cur = findRentalLease(ctrl, active, jobId) || lease;
+    try {
+      const s = ctrl && typeof ctrl.suspendLeaseAccess === 'function' ? await ctrl.suspendLeaseAccess(cur) : { ok: false, reason: 'no compute controller' };
+      if (!s.ok) console.error(`[Rental] PAYMENT HOLD on ${jobId}: access restored by an in-flight restore could NOT be revoked again (${s.reason})`);
+    } catch (e) {
+      console.error(`[Rental] PAYMENT HOLD on ${jobId}: access restored by an in-flight restore could NOT be revoked again (${(e && e.message) || e})`);
+    }
+    return { ok: false, held: true };
+  }
+  return r && typeof r === 'object' ? r : { ok: false, reason: 'no result' };
+}
+
+/**
+ * Follow-up 4: the poll's retry of a restore still owed (lease.accessRestorePending) after a
+ * lift or a restart re-grant failed. Only a live, unheld rental that is not over, once due.
+ */
+async function retryOwedRestore(state, jobId, { job = null, now = Date.now() } = {}) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || !active.restoreRetry || active.paymentHoldAt) return false;
+  if (now < Number(active.restoreRetry.nextAt || 0)) return false;
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (rentalLeaseGoneOrExpired(lease, now)) return false;
+  if (job && YANK_RENTAL_STATUSES.includes(job.status)) return false;
+  if (!lease.accessRestorePending) { delete active.restoreRetry; delete active.restoreError; return false; }
+  const attempt = active.restoreRetry.failures + 1;
+  const r = await restoreRenterAccess(state, jobId, active, ctrl, lease);
+  if (r.held) return false;
+  if (r.ok) {
+    if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
+    delete active.restoreRetry;
+    delete active.restoreError;
+    console.log(`[Rental] renter access restored for ${jobId} (attempt ${attempt})`);
+    return true;
+  }
+  const delay = noteRestoreFailed(active, r.reason, now);
+  console.error(`[Rental] access restore for ${jobId} failed (attempt ${active.restoreRetry.failures}): ${active.restoreError} — retrying in ${Math.round(delay / 60000)}m`);
+  return false;
 }
 
 /**
@@ -780,8 +847,9 @@ async function resuspendHeldLease(ctrl, lease, rec) {
 }
 
 // Task 4b item 4 / fix round 1 (I1): give a rental the access its interrupted lift still owes
-// (lease.accessRestorePending), then clear the flag. A failure keeps it owed for the next restart.
-async function regrantLeaseAccess(ctrl, lease) {
+// (lease.accessRestorePending), then clear the flag. A failure keeps it owed; follow-up 4: the
+// poll retries it on a bounded backoff (retryOwedRestore).
+async function regrantLeaseAccess(ctrl, lease, rec, now = Date.now()) {
   if (!ctrl || typeof ctrl.restoreLeaseAccess !== 'function') return;
   const settle = () => { if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null); };
   try {
@@ -790,7 +858,8 @@ async function regrantLeaseAccess(ctrl, lease) {
     // ok, or a provider with no access control (nothing was revoked, nothing to restore)
     settle();
   } catch (e) {
-    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box; retried at the next restart.`);
+    const delay = rec ? noteRestoreFailed(rec, e, now) : null;
+    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box; retrying in ${delay != null ? Math.round(delay / 60000) : '?'}m.`);
   }
 }
 
@@ -863,6 +932,7 @@ async function stopRentalJob(state, jobId, { skipReturnAgent = false } = {}) {
 module.exports = {
   noteEdgeAttachFailed,
   retryRentalEdge,
+  retryOwedRestore,
   isGpuRentalJob,
   isApiEndpointJob,
   startRentalJob,
