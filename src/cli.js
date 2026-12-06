@@ -37,7 +37,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
-const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed } = require('./rework-payment.js');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -145,7 +145,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, adoptLiveRentals } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -10413,12 +10413,14 @@ function paymentQueueOf(state) {
   return state.paymentQueue;
 }
 
-async function holdJobForPayment(state, jobId) {
+// `why` (rentals only, fix round 4 #1b): { kind: 'hire' | 'rework', ext } — recorded on the
+// hold so the lift knows which payment has to settle. Default 'hire'.
+async function holdJobForPayment(state, jobId, why = {}) {
   const active = state.active.get(jobId);
   if (!active) return false;
   if (active.kind === 'gpu-rental') {
-    const held = await holdRentalForPayment(state, jobId);
-    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — rental credentials revoked, lease clock frozen`);
+    const held = await holdRentalForPayment(state, jobId, Date.now(), why);
+    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} ${why && why.kind === 'rework' ? 'rework ' : ''}payment not mined — rental credentials revoked, lease clock frozen`);
     return held;
   }
   if (active.paused || active._pausing) return false;
@@ -10454,6 +10456,28 @@ async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
     console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — respawning`);
     await (deps.respawnReadyResumes || respawnReadyResumes)(state);
     return true;
+  }
+  return false;
+}
+
+// WS5 fix round 4 (#1b): the one place a held rental on a 'disputed' / 'rework' job is lifted.
+// Decided on the re-read job and on WHY it is held (rentalHoldDecision): every lift needs the
+// hire settled; a rework hold also needs its rework reason gone. When one reason ends and the
+// other applies, the hold stays and is relabelled.
+async function settleRentalHold(state, jobId, job, depsIn = {}) {
+  const hold = rentalPaymentHold(state, jobId);
+  if (!hold) return false;
+  const decision = rentalHoldDecision(job, hold.kind, hold.ext);
+  if (decision === 'lift') {
+    const deps = { ...(state._paymentDeps || {}), ...depsIn };
+    return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
+  }
+  if (decision === 'hire' || decision === 'rework') {
+    const ext = decision === 'rework' ? ((job.reworkInvoice && job.reworkInvoice.extensionId) || null) : null;
+    if (hold.kind !== decision || (hold.ext || null) !== ext) {
+      setRentalPaymentHoldKind(state, jobId, decision, ext);
+      console.log(`[Payment] Job ${jobId.substring(0, 8)} rental stays held — now for its ${decision === 'hire' ? 'hire payment' : 'rework payment'} (was: ${hold.kind || 'unrecorded'})`);
+    }
   }
   return false;
 }
@@ -10656,6 +10680,13 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
       console.log(`[Payment] Job ${jobId.substring(0, 8)} one payment mined, another still unpaid — staying held`);
       return;
     }
+    // Fix round 4 (#1b): on a disputed / rework rental the lift is decided by why it is held
+    // (a hire leg mining does not lift a rework hold); a rework hold with the job unreadable
+    // waits for the poll.
+    if (active && active.kind === 'gpu-rental') {
+      if (job && ['disputed', 'rework'].includes(job.status)) { await settleRentalHold(state, jobId, job); return; }
+      if (!job && rentalPaymentHold(state, jobId)?.kind === 'rework') return;
+    }
     await resumeJobFromPaymentHold(state, jobId);
     return;
   }
@@ -10664,7 +10695,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     // dataset itself (classifyJobPayment). Final review I1: an unreadable job is NOT held on
     // this signal (a transient API error must not pause a delivered job); the next poll reads
     // the job again and holds it if the backend still says so.
-    if (cls === 'hold') await holdJobForPayment(state, jobId);
+    if (cls === 'hold') await holdJobForPayment(state, jobId, { kind: 'hire' });
     else if (cls === null) console.warn(`[Payment] Job ${jobId.substring(0, 8)} late signal, job unreadable — deciding on the next poll`);
     return;
   }
@@ -10682,6 +10713,10 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
   }
   if (cls === 'failed' || cls === null) {
     await failJobForPayment(state, agentInfo, jobId, job?.failureReason || data?.reason);
+  } else if (cls === 'hold') {
+    // Fix round 4 (#1c): the hire payment died on a rental the backend does not fail (disputed
+    // or rework: it reads watchState 'dead'). The renter must not keep the box unpaid.
+    await holdJobForPayment(state, jobId, { kind: 'hire' });
   }
 }
 
@@ -10727,7 +10762,7 @@ async function holdReworkForPayment(state, jobId, depsIn = {}, ctx = {}) {
     if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework late signal ignored — job is ${job.status}${job.status === 'rework' ? ' with no open rework invoice' : ''}`);
     return false;
   }
-  if (active.kind === 'gpu-rental') return holdJobForPayment(state, jobId);
+  if (active.kind === 'gpu-rental') return holdJobForPayment(state, jobId, { kind: 'rework', ext: job.reworkInvoice && job.reworkInvoice.extensionId });
   const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
   const ok = await move(state, jobId, { paymentHold: true });
   if (!ok) return false;
@@ -10750,11 +10785,18 @@ async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
   const rental = !e && active && active.kind === 'gpu-rental';
   if (!e && !rental) return false;
   const job = await readReworkJob(state, jobId, deps, ctx);
-  if (rental ? !rentalReworkLiftAllowed(job) : !reworkStartAllowed(job)) {
+  if (rental) {
+    // Fix round 4 (#1b): by why it is held — a rework hold lifts once the rework is paid and the
+    // hire is settled; a hire hold is not lifted by a rework signal while the hire is unpaid.
+    if (!job) return false; // unreadable: the poll decides
+    const lifted = await settleRentalHold(state, jobId, job, deps);
+    if (!lifted) console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
+    return lifted;
+  }
+  if (!reworkStartAllowed(job)) {
     if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return false;
   }
-  if (rental) return resumeJobFromPaymentHold(state, jobId, deps);
   delete e.reworkHold;
   return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
 }
@@ -10791,22 +10833,27 @@ async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}, ctx
   });
 }
 
-// Fix round 2 (#3) / round 3 (#1): a rental held for a late rework leg (holdReworkForPayment →
-// access revoked, lease clock frozen) whose rework was then cancelled for non-payment goes back
-// to how it was before the offer: access restored while the dispute runs. Decided ONLY on the
-// re-read job — 'disputed', no open rework invoice, and the hire payment verified and not
-// late/missing — never on a webhook's reason (a buyer-filed dispute's reason is free text).
+// Fix round 2 (#3) / round 3 (#1) / round 4 (#1b): a rental held for a late rework leg
+// (holdReworkForPayment → access revoked, lease clock frozen) whose rework was then cancelled
+// for non-payment goes back to how it was before the offer: access restored while the dispute
+// runs. Decided ONLY on the re-read job and on why the rental is held (settleRentalHold) —
+// 'disputed', the rework reason gone, and the hire settled (paid or free, and not late /
+// missing / dead) — never on a webhook's reason (a buyer-filed dispute's reason is free text).
+// A hold whose hire payment is unpaid stays, relabelled as a hire hold (nit #5: the cancelled
+// cycle's rework reason does not carry into the next cycle).
 async function restoreRentalAfterReworkCancelled(state, jobId, depsIn = {}, ctx = {}) {
   const deps = reworkDepsOf(state, depsIn);
   const active = state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental' || !active.paymentHoldAt) return false;
   const job = await readReworkJob(state, jobId, deps, ctx);
-  if (!rentalRestoreAfterCancelAllowed(job)) {
-    console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — ${job ? `job is ${job.status}, hire payment ${job.payment?.verified === true ? 'verified' : 'not verified'}${job.payment?.watchState ? ` (${job.payment.watchState})` : ''}` : 'job unreadable'}`);
+  if (!job) {
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job unreadable`);
     return false;
   }
-  const ok = await (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
-  console.log(`[Payment] Job ${jobId.substring(0, 8)} rework cancelled for non-payment — rental access ${ok ? 'restored' : 'NOT restored (the poll retries)'}`);
+  // The decision is on the job as it reads NOW (settleRentalHold), whatever this signal said.
+  const ok = await settleRentalHold(state, jobId, job, deps);
+  if (ok) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework cancelled for non-payment — rental access restored`);
+  else console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job is ${job.status}, hire payment ${job.payment?.verified === true ? 'verified' : 'not verified'}${job.payment?.watchState ? ` (${job.payment.watchState})` : ''}${job.payment?.hireDead === true ? ', dead' : ''}${reworkAwaitingPayment(job) ? ', rework invoice open' : ''}`);
   return ok;
 }
 
@@ -13403,18 +13450,23 @@ async function pollForJobs(state) {
       const currentJob = await agentSession.client.getJob(jobId);
       // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
       const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
-      if (payClass === 'hold') { await holdJobForPayment(state, jobId); continue; }
+      if (payClass === 'hold') {
+        await holdJobForPayment(state, jobId, { kind: 'hire' });
+        // Fix round 4 (#1c): a rental held in 'disputed' / 'rework' still gets its dispute and
+        // rework handling below (and its hold relabelled); every other hold ends the pass here.
+        if (!(activeInfo.kind === 'gpu-rental' && ['disputed', 'rework'].includes(currentJob.status))) continue;
+      }
       if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
       // Final review I1: never lift while the hire payment is still late or missing.
       if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && !paySig.watchUnpaid(currentJob)
           && (payClass === 'live' || (currentJob.status === 'delivered' && currentJob.pauseReason == null))) {
         await resumeJobFromPaymentHold(state, jobId);
-      } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt
-          && (rentalRestoreAfterCancelAllowed(currentJob) || rentalReworkLiftAllowed(currentJob))) {
-        // Fix round 2 (#3) / round 3 (#2): the safety net for a rental's rework hold — lifted once
-        // the rework was cancelled ('disputed') or paid ('rework', no open invoice), and only with
-        // the hire payment verified and not late/missing.
-        await resumeJobFromPaymentHold(state, jobId);
+      } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) {
+        // Fix round 2 (#3) / round 3 (#2) / round 4 (#1b): the safety net for a rental held on a
+        // 'disputed' / 'rework' job. Decided by WHY it is held: a hire hold lifts only once the
+        // hire is settled (paid or free, and not late / missing / dead); a rework hold also
+        // needs the rework paid or cancelled.
+        await settleRentalHold(state, jobId, currentJob);
       }
       // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
       // missed or arrived out of order: hold as job.payment.late (kind rework) would have.
@@ -14081,6 +14133,9 @@ async function handleWebhookEvent(state, agentId, payload) {
       // Final review I3: the backend releases a payment hold level-triggered (after the last
       // leg mines) with job.resumed reason PAYMENT_MINED. Lift it the same way as mined.
       if (data?.reason === 'PAYMENT_MINED' && jobId) {
+        // Fix round 4 (#1b): this is the HIRE payment mining; it does not lift a rental held
+        // for its rework payment (the poll decides that on the job).
+        if (rentalPaymentHold(state, jobId)?.kind === 'rework') break;
         await resumeJobFromPaymentHold(state, jobId);
         break;
       }
@@ -14110,7 +14165,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       if (data?.pauseReason === paySig.PAYMENT_HOLD_REASON) {
         // Payment hold: a rental keeps its box (credentials revoked), labour is paused.
         console.log(`[Webhook] Job ${jobId?.substring(0, 8)} paused (payment not mined)`);
-        if (jobId) await holdJobForPayment(state, jobId);
+        if (jobId) await holdJobForPayment(state, jobId, { kind: 'hire' });
         break;
       }
       const pauseReason = data?.auto ? ` (auto: ${data.reason || 'idle'})` : '';
@@ -18930,7 +18985,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

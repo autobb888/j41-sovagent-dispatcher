@@ -19,6 +19,8 @@ const { createProvider } = require('./providers');
 const { persistLeases, loadLeases, loadActiveJobs } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
 
+const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
+
 function looksLikeGpuRentalSlot(cfg) {
   return !!(cfg && (cfg.rental === true || cfg.serviceType === 'gpu-rental'));
 }
@@ -157,9 +159,18 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   function setLeasePaymentHold(leaseId, at, flags = {}) {
     const cur = leases.get(leaseId);
     if (!cur) return null;
+    // WS5 fix round 4 (#1b): paymentHoldKind ('hire' | 'rework') is WHY it is held, and
+    // paymentHoldExt the rework invoice a rework hold is for; both survive a restart with it.
     const next = at == null
-      ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false }
-      : { ...cur, paymentHoldAt: Number(at), paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked };
+      ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null }
+      : {
+        ...cur,
+        paymentHoldAt: Number(at),
+        paymentHoldEdge: !!flags.paymentHoldEdge,
+        paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked,
+        paymentHoldKind: PAYMENT_HOLD_KINDS.includes(flags.paymentHoldKind) ? flags.paymentHoldKind : null,
+        paymentHoldExt: flags.paymentHoldKind === 'rework' && flags.paymentHoldExt ? String(flags.paymentHoldExt) : null,
+      };
     leases.set(leaseId, next);
     persist();
     return next;

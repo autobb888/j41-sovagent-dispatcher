@@ -6,7 +6,7 @@ const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
 const { quoteDataset, paymentCoversQuote } = require('./dataset-price');
-const { classifyJobPayment } = require('./payment-signal');
+const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -239,6 +239,9 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     // Final review I1: a delivered dataset whose payment is late/missing is held here too.
     const pay = classifyJobPayment(job, { kind: 'dataset' });
     if (pay === 'hold' || pay === 'failed') return null;
+    // WS5 fix round 4 (#1): on a disputed / completed job the backend keeps payment.verified
+    // true after the hire payment died; it reports that as watchState 'dead' / hireDead.
+    if (watchUnpaid(job)) return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;
     const terms = termsFromJob(job);

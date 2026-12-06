@@ -29,18 +29,26 @@ function defaultAgentsDir() {
 // Final review I1: rentals and datasets are delivered within the 5-block deadline, so the
 // backend never holds them. The dispatcher holds them itself while the hire payment is
 // late or missing (job.payment.watchState).
-const UNPAID_WATCH_STATES = Object.freeze(['late', 'missing']);
+// WS5 fix round 4 (#1b): 'dead' too. The backend reports a hire leg whose payment died
+// (conflicted / expired, no later payment of it mined) as watchState 'dead' and
+// payment.hireDead — on EVERY status, because on a disputed, rework or completed job it does
+// not clear payment.verified.
+const UNPAID_WATCH_STATES = Object.freeze(['late', 'missing', 'dead']);
 const DELIVERED_HOLD_KINDS = Object.freeze(['gpu-rental', 'dataset']);
+// WS5 fix round 4 (#1c): a rental keeps running through a dispute and a rework, so its hire
+// payment is watched there too, not only while 'delivered'.
+const RENTAL_HIRE_HOLD_STATUSES = Object.freeze(['delivered', 'disputed', 'rework']);
 
-/** The job's hire payment is late or missing (not mined past its deadline). */
+/** The job's hire payment is late, missing or dead (not mined past its deadline, or never will be). */
 function watchUnpaid(job) {
-  return !!job && !!job.payment && UNPAID_WATCH_STATES.includes(job.payment.watchState);
+  return !!job && !!job.payment
+    && (UNPAID_WATCH_STATES.includes(job.payment.watchState) || job.payment.hireDead === true);
 }
 
 /**
  * The poll equivalent of the webhooks. Reads status, pauseReason, failureReason and
- * payment.watchState. `opts.kind` is the dispatcher's own kind for the job ('gpu-rental',
- * 'dataset'); job.serviceType is the fallback.
+ * payment.watchState / payment.hireDead. `opts.kind` is the dispatcher's own kind for the job
+ * ('gpu-rental', 'dataset'); job.serviceType is the fallback.
  * @returns {'hold'|'failed'|'live'|'other'}
  */
 function classifyJobPayment(job, opts = {}) {
@@ -49,6 +57,7 @@ function classifyJobPayment(job, opts = {}) {
   if (job.status === 'paused' && job.pauseReason === PAYMENT_HOLD_REASON) return 'hold';
   const kind = (opts && opts.kind) || job.serviceType;
   if (job.status === 'delivered' && DELIVERED_HOLD_KINDS.includes(kind) && watchUnpaid(job)) return 'hold';
+  if (kind === 'gpu-rental' && RENTAL_HIRE_HOLD_STATUSES.includes(job.status) && watchUnpaid(job)) return 'hold';
   if (job.status === 'failed' && PAYMENT_FAILURE_REASONS.includes(job.failureReason)) return 'failed';
   if (LIVE_STATUSES.includes(job.status)) return 'live';
   return 'other';
@@ -127,6 +136,7 @@ module.exports = {
   LIVE_STATUSES,
   UNPAID_WATCH_STATES,
   DELIVERED_HOLD_KINDS,
+  RENTAL_HIRE_HOLD_STATUSES,
   watchUnpaid,
   classifyJobPayment,
   paymentQueuePath,

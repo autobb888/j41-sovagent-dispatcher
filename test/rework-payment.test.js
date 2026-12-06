@@ -120,3 +120,57 @@ test('R3: decisions read the re-read job', () => {
   assert.equal(r.rentalReworkLiftAllowed({ status: 'rework', reworkInvoice: open, payment: paid }), false);
   assert.equal(r.rentalReworkLiftAllowed({ status: 'rework', reworkInvoice: null, payment: { verified: true, watchState: 'late' } }), false);
 });
+
+// ── WS5 fix round 4 ─────────────────────────────────────────────────────────────────────────
+test('R4: rentalHireSettled — paid or genuinely free, and the watch not late / missing / dead', () => {
+  const { rentalHireSettled } = require('../src/rework-payment.js');
+  const pay = (p) => ({ status: 'disputed', amount: 5, payment: { verified: true, watchState: null, hireDead: false, ...p } });
+  assert.equal(rentalHireSettled(pay()), true);
+  for (const ws of ['late', 'missing', 'dead']) assert.equal(rentalHireSettled(pay({ watchState: ws })), false, ws);
+  assert.equal(rentalHireSettled(pay({ hireDead: true })), false, 'hireDead with nothing open');
+  assert.equal(rentalHireSettled(pay({ watchState: 'pending', hireDead: true })), false);
+  assert.equal(rentalHireSettled(pay({ watchState: 'pending' })), true);
+  assert.equal(rentalHireSettled(pay({ verified: false })), false);
+  // #2: a free job is never "verified" (jobs.ts keeps payment_verified false on amount 0).
+  for (const amount of [0, '0', '0.00000000']) assert.equal(rentalHireSettled({ ...pay({ verified: false }), amount }), true, String(amount));
+  for (const amount of [null, undefined, '', 'abc', 0.5]) assert.equal(rentalHireSettled({ ...pay({ verified: false }), amount }), false, String(amount));
+  assert.equal(rentalHireSettled({ ...pay({ verified: false, watchState: 'dead', hireDead: true }), amount: 0 }), false);
+  assert.equal(rentalHireSettled({ status: 'disputed', amount: 0 }), false, 'no payment block: unreadable');
+  assert.equal(rentalHireSettled(null), false);
+});
+
+test('R4: rentalHoldDecision — what lifts a held rental depends on why it is held', () => {
+  const { rentalHoldDecision } = require('../src/rework-payment.js');
+  const job = (status, o = {}) => ({ status, amount: 5, reworkInvoice: null, ...o, payment: { verified: true, watchState: null, hireDead: false, ...(o.payment || {}) } });
+  const open = (ext, late) => ({ extensionId: ext, status: late ? 'unpaid' : 'approved', paymentLate: !!late });
+  const dead = { watchState: 'dead', hireDead: true };
+  // unreadable, or a status this decision is not for
+  assert.equal(rentalHoldDecision(null, 'hire'), 'keep');
+  for (const st of ['delivered', 'in_progress', 'completed', 'paused']) assert.equal(rentalHoldDecision(job(st), 'rework', 'rx'), 'keep', st);
+  for (const st of ['disputed', 'rework']) {
+    // hire hold
+    assert.equal(rentalHoldDecision(job(st), 'hire'), 'lift');
+    assert.equal(rentalHoldDecision(job(st, { payment: dead }), 'hire'), 'keep');
+    assert.equal(rentalHoldDecision(job(st, { payment: { watchState: 'late' } }), 'hire'), 'keep');
+    assert.equal(rentalHoldDecision(job(st, { payment: { verified: false } }), 'hire'), 'keep');
+    // rework hold, the rework reason gone
+    assert.equal(rentalHoldDecision(job(st), 'rework', 'rx'), 'lift');
+    assert.equal(rentalHoldDecision(job(st, { payment: dead }), 'rework', 'rx'), 'hire', 'relabelled: only the hire holds it now');
+    // rework hold, its own invoice still open
+    assert.equal(rentalHoldDecision(job(st, { reworkInvoice: open('rx', true) }), 'rework', 'rx'), 'keep');
+    assert.equal(rentalHoldDecision(job(st, { reworkInvoice: open('rx', false) }), 'rework', 'rx'), 'keep');
+    assert.equal(rentalHoldDecision(job(st, { reworkInvoice: open('rx', false) }), 'rework', null), 'keep', 'cannot tell the cycle: keep');
+    // unknown kind (legacy)
+    assert.equal(rentalHoldDecision(job(st), null), 'lift');
+    assert.equal(rentalHoldDecision(job(st, { payment: dead }), null), 'keep');
+    assert.equal(rentalHoldDecision(job(st, { reworkInvoice: open('rx', false) }), null), 'keep');
+  }
+  // 'rework' status only: a late rework leg takes a settled hire hold over
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx', true) }), 'hire'), 'rework');
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx', true), payment: dead }), 'hire'), 'keep');
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx', false) }), 'hire'), 'lift', 'awaiting a first payment is not a hold');
+  // nit 5: another cycle's invoice
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx2', false) }), 'rework', 'rx1'), 'lift');
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx2', false), payment: dead }), 'rework', 'rx1'), 'hire');
+  assert.equal(rentalHoldDecision(job('rework', { reworkInvoice: open('rx2', true) }), 'rework', 'rx1'), 'rework');
+});

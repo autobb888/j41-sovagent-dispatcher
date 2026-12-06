@@ -290,10 +290,14 @@ function revertRentalExtension({ state, jobId, extensionId } = {}) {
  * provider; a provider that cannot do that is logged loudly. The hold time is persisted on
  * the lease so it survives a restart.
  */
-async function holdRentalForPayment(state, jobId, now = Date.now()) {
+async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
   const active = state && state.active && state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental' || active.paymentHoldAt) return false;
   active.paymentHoldAt = now;
+  // WS5 fix round 4 (#1b): why it is held ('hire' unless told 'rework'), and for a rework hold
+  // the invoice it is for. Persisted on the lease with the hold.
+  active.paymentHoldKind = why && why.kind === 'rework' ? 'rework' : 'hire';
+  active.paymentHoldExt = active.paymentHoldKind === 'rework' && why.ext ? String(why.ext) : null;
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
   // Persist the hold first (crash-safe), then again with what it actually revoked.
@@ -302,6 +306,8 @@ async function holdRentalForPayment(state, jobId, now = Date.now()) {
       ctrl.setLeasePaymentHold(lease.id, now, {
         paymentHoldEdge: !!active.paymentHoldEdge,
         paymentHoldAccessRevoked: !!active.paymentHoldAccessRevoked,
+        paymentHoldKind: active.paymentHoldKind,
+        paymentHoldExt: active.paymentHoldExt,
       });
     }
   };
@@ -322,6 +328,43 @@ async function holdRentalForPayment(state, jobId, now = Date.now()) {
     }
   }
   persistHold();
+  return true;
+}
+
+/**
+ * WS5 fix round 4 (#1b): why a held rental is held — 'hire', 'rework', or null for a hold
+ * recorded before the kind was. Read from the lease when the in-memory mark is missing.
+ */
+function rentalPaymentHold(state, jobId) {
+  const active = state && state.active && state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental') return null;
+  const lease = findRentalLease(resolveComputeController(state), active, jobId);
+  const at = active.paymentHoldAt || (lease && lease.paymentHoldAt) || null;
+  if (!at) return null;
+  return {
+    at,
+    kind: active.paymentHoldKind || (lease && lease.paymentHoldKind) || null,
+    ext: active.paymentHoldExt || (lease && lease.paymentHoldExt) || null,
+  };
+}
+
+/** Relabel a held rental's hold (the hold itself, its time and what it revoked are kept). */
+function setRentalPaymentHoldKind(state, jobId, kind, ext = null) {
+  const hold = rentalPaymentHold(state, jobId);
+  if (!hold) return false;
+  const active = state.active.get(jobId);
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  active.paymentHoldKind = kind === 'rework' ? 'rework' : 'hire';
+  active.paymentHoldExt = active.paymentHoldKind === 'rework' && ext ? String(ext) : null;
+  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') {
+    ctrl.setLeasePaymentHold(lease.id, hold.at, {
+      paymentHoldEdge: !!(active.paymentHoldEdge || lease.paymentHoldEdge),
+      paymentHoldAccessRevoked: !!(active.paymentHoldAccessRevoked || lease.paymentHoldAccessRevoked),
+      paymentHoldKind: active.paymentHoldKind,
+      paymentHoldExt: active.paymentHoldExt,
+    });
+  }
   return true;
 }
 
@@ -347,6 +390,8 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   }
   if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
   active.paymentHoldAt = null;
+  active.paymentHoldKind = null;
+  active.paymentHoldExt = null;
 
   if (revoked && lease) {
     try {
@@ -527,6 +572,9 @@ async function adoptLiveRentals({
       paymentHoldAt: lease.paymentHoldAt || null,
       paymentHoldEdge: !!lease.paymentHoldEdge,
       paymentHoldAccessRevoked: !!lease.paymentHoldAccessRevoked,
+      // WS5 fix round 4 (#1b): why it was held survives the restart with the hold.
+      paymentHoldKind: lease.paymentHoldAt ? (lease.paymentHoldKind || null) : null,
+      paymentHoldExt: lease.paymentHoldAt ? (lease.paymentHoldExt || null) : null,
     };
     state.active.set(lease.jobId, rec);
     if (Array.isArray(state.available)) {
@@ -667,6 +715,8 @@ module.exports = {
   revertRentalExtension,
   holdRentalForPayment,
   releaseRentalPaymentHold,
+  rentalPaymentHold,
+  setRentalPaymentHoldKind,
   adoptLiveRentals,
   attachRentalOutbound,
 };

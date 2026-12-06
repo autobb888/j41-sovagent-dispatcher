@@ -98,9 +98,15 @@ function reworkHoldDue(job) {
   return reworkHoldAllowed(job) && !!(job.reworkInvoice && job.reworkInvoice.paymentLate === true);
 }
 
-/** A rental's hire payment is verified and not late/missing (job.payment.watchState). */
+/**
+ * A rental's hire is settled: paid in full (payment.verified), or the job is genuinely free
+ * (amount 0 — the backend never sets payment.verified on a free job), AND its payment watch
+ * does not read late / missing / dead (fix round 4 #1b, #2). A missing amount is not "free".
+ */
 function rentalHireSettled(job) {
-  return !!(job && job.payment && job.payment.verified === true && !watchUnpaid(job));
+  if (!job || typeof job !== 'object' || !job.payment) return false;
+  const free = job.amount != null && job.amount !== '' && Number(job.amount) === 0;
+  return (free || job.payment.verified === true) && !watchUnpaid(job);
 }
 
 /** A rental's rework hold may lift after the backend cancelled the rework ('disputed'). */
@@ -113,8 +119,47 @@ function rentalReworkLiftAllowed(job) {
   return reworkStartAllowed(job) && rentalHireSettled(job);
 }
 
+/**
+ * Fix round 4 (#1b): WHY a rental is on a payment hold decides what lifts it.
+ *   'hire'   — its hire payment is late / missing / dead
+ *   'rework' — a leg of its rework invoice (`holdExt`) is late
+ *   null     — a hold recorded before the kind was (treated as a hire hold, conservatively)
+ * Every lift needs the hire settled. A rework hold also needs its rework reason gone (the
+ * rework paid, or cancelled back to 'disputed', or the open invoice is another cycle's and
+ * not late). When one reason ends and the other applies, the hold is kept and RELABELLED,
+ * so a hold never carries a reason that no longer exists (nit #5).
+ *
+ * Only for a job the backend shows 'disputed' or 'rework'; the other statuses keep their own
+ * lift (live, or delivered and not held).
+ * @returns {'lift'|'keep'|'hire'|'rework'} 'hire' / 'rework' = keep the hold, relabel it.
+ */
+const HOLD_DECISION_STATUSES = Object.freeze(['disputed', 'rework']);
+function rentalHoldDecision(job, holdKind, holdExt) {
+  if (!job || typeof job !== 'object' || !HOLD_DECISION_STATUSES.includes(job.status)) return 'keep';
+  const settled = rentalHireSettled(job);
+  const invoiceOpen = reworkAwaitingPayment(job);
+  if (holdKind === 'rework') {
+    if (invoiceOpen) {
+      // Still this hold's own invoice (or we cannot tell): held until it settles or is cancelled.
+      const openExt = job.reworkInvoice && job.reworkInvoice.extensionId;
+      const otherCycle = !!holdExt && !!openExt && openExt !== holdExt;
+      if (!otherCycle) return 'keep';
+      if (reworkHoldDue(job)) return 'rework'; // the new cycle's leg is late: its hold now
+    }
+    // The rework reason is gone: paid, cancelled, or a new cycle merely awaiting its payment.
+    return settled ? 'lift' : 'hire';
+  }
+  if (!settled) return 'keep';
+  // The hire is settled. A late rework leg takes the hold over; otherwise it lifts.
+  if (reworkHoldDue(job)) return 'rework';
+  // A hold of unknown kind is not lifted over an open rework invoice (it may be a rework hold
+  // recorded before the kind was).
+  if (holdKind !== 'hire' && invoiceOpen) return 'keep';
+  return 'lift';
+}
+
 module.exports = {
   reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf,
   isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalHireSettled,
-  rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed, REWORK_CANCELLED_SYSTEM_REASONS,
+  rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed, rentalHoldDecision, REWORK_CANCELLED_SYSTEM_REASONS,
 };
