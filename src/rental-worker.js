@@ -432,6 +432,8 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
         attachEdge: opts.attachEdge,
         connect: opts.connect,
       });
+      // Follow-up 2: a new hold (or a teardown) during the attach: drop it, post nothing.
+      if (!edgeAttachStillWanted(state, jobId, active, attached, 'payment-hold lift')) return true;
       active.edge = attached.edge;
       active.paymentHoldEdge = false;
       delete active.edgeRetry;
@@ -652,6 +654,8 @@ async function adoptLiveRentals({
           attachEdge,
           connect,
         });
+        // Follow-up 2: held (a webhook) or replaced during the attach: drop it, post nothing.
+        if (!edgeAttachStillWanted(state, lease.jobId, rec, attached, 'restart')) continue;
         rec.edge = attached.edge;
         const ssh = attached.deliverable && attached.deliverable.ssh;
         console.log(`[Rental] Re-attached public SSH ${ssh && ssh.host}:${ssh && ssh.port} for ${lease.jobId}`);
@@ -679,6 +683,19 @@ async function adoptLiveRentals({
     try { (persist || require('./config').persistActiveJobs)(state.active); } catch { /* best-effort */ }
   }
   return adopted;
+}
+
+// Follow-up 2: an edge attach can take seconds. If the rental was held, or its record replaced
+// or torn down, while it was in flight, the finished attach is dropped (its sockets closed,
+// which also stops the auto-reattach) and nothing is posted to the buyer. Returns true when the
+// attach may be used.
+function edgeAttachStillWanted(state, jobId, rec, attached, where) {
+  const current = state && state.active && state.active.get(jobId);
+  if (current === rec && !rec.paymentHoldAt) return true;
+  try { require('./compute-edge').dropEdgeSockets(attached && attached.edge); } catch { /* ignore */ }
+  const why = current !== rec ? 'its record was replaced or removed' : 'it was held';
+  console.warn(`[Rental] edge attach for ${jobId} (${where}) finished after ${why} — dropped, not re-posted`);
+  return false;
 }
 
 // Fix round 1 (C2): a failed edge attach is retried from the poll: 1m, 2m, 4m, 8m, then every
@@ -714,6 +731,8 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
     const attached = await attachRentalOutbound({
       client, jobId, deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
     });
+    // Follow-up 2: held or replaced meanwhile — drop it; the retry state stays for after the lift.
+    if (!edgeAttachStillWanted(state, jobId, active, attached, 'retry')) return false;
     const attempt = active.edgeRetry.failures + 1;
     active.edge = attached.edge;
     delete active.edgeRetry;

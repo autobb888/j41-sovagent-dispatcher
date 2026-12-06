@@ -1505,3 +1505,90 @@ test('follow-up 3: the poll does not re-attach the edge of a rental whose job is
   assert.deepEqual(ok.attaches, [ok.jobId, ok.jobId]);
 });
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-up 2: an edge attach can take seconds. A hold that starts (or a record replaced or
+// torn down) while it is in flight must not end with an edge up on a held rental and its endpoint
+// re-posted to the buyer: the finished attach's sockets are dropped and nothing is posted. Same
+// check for the poll's retry, the payment-hold lift and the restart adopt.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function slowEdge(h, during) {
+  h.dropped = 0;
+  h.state._paymentDeps.attachEdge = async (opts) => {
+    h.attaches.push(opts.jobId);
+    if (during) await during();
+    // compute-edge dropEdgeSockets: stopHold() and destroy() on remote / local / edgeSocket
+    return { host: 'edge.example', port: 4022, stopHold() { h.dropped++; }, edgeSocket: { destroy() { h.dropped += 10; } } };
+  };
+}
+
+test('follow-up 2: a hold that starts while the poll\'s edge retry is attaching ends with no edge up and nothing re-posted; the edge comes back after the lift', async () => {
+  const h = edgeHarness();
+  await captureLogs(() => restart(h));
+  const a = h.state.active.get(h.jobId);
+  const posted = h.posted.length;
+  slowEdge(h, () => rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }));
+  due(h);
+  const lines = await captureLogs(() => rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+  assert.ok(a.paymentHoldAt, 'held during the attach');
+  assert.equal(a.edge == null, true, 'no edge on a held rental');
+  assert.equal(h.dropped, 11, 'the finished attach\'s sockets are dropped');
+  assert.equal(h.posted.length, posted, 'no endpoint re-posted');
+  assert.ok(lines.some((l) => /held/.test(l) && /dropped/.test(l)), lines.join('\n'));
+  assert.ok(a.edgeRetry, 'still owed: retried after the lift');
+  // lift; the next due retry attaches for real
+  slowEdge(h);
+  await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge });
+  due(h);
+  await rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge });
+  assert.ok(a.edge && a.edge.host === 'edge.example');
+  assert.equal(h.posted.length, posted + 1);
+});
+
+test('follow-up 2: a rental record replaced or torn down while the edge retry is attaching gets nothing (sockets dropped, nothing posted)', async () => {
+  for (const what of ['replaced', 'removed']) {
+    const h = edgeHarness();
+    await captureLogs(() => restart(h));
+    const a = h.state.active.get(h.jobId);
+    const posted = h.posted.length;
+    const fresh = { ...a, edge: null, edgeRetry: undefined };
+    slowEdge(h, async () => { if (what === 'replaced') h.state.active.set(h.jobId, fresh); else h.state.active.delete(h.jobId); });
+    due(h);
+    await captureLogs(() => rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+    assert.equal(h.dropped, 11, what);
+    assert.equal(h.posted.length, posted, what);
+    assert.equal(a.edge == null, true, `${what}: the old record got no edge`);
+    if (what === 'replaced') assert.equal(fresh.edge, null, 'the new record is not touched');
+  }
+});
+
+test('follow-up 2: a new hold that starts while the payment-hold lift is re-attaching the edge drops that attach and posts nothing', async () => {
+  const h = edgeHarness();
+  h.edgeDown = false;
+  await restart(h);
+  const a = h.state.active.get(h.jobId);
+  a.edge = { remote: null, local: null, edgeSocket: null, stopWatch() {} };
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  const posted = h.posted.length;
+  slowEdge(h, () => rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' }));
+  await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+  assert.ok(a.paymentHoldAt, 'held again during the lift\'s attach');
+  assert.equal(a.edge == null, true);
+  assert.equal(h.dropped, 11);
+  assert.equal(h.posted.length, posted);
+});
+
+test('follow-up 2: a rental held (or replaced) while the restart adopt is attaching its edge drops that attach and posts nothing', async () => {
+  for (const what of ['held', 'replaced']) {
+    const h = edgeHarness();
+    const posted = h.posted.length;
+    slowEdge(h, async () => {
+      if (what === 'held') await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+      else h.state.active.set(h.jobId, { ...h.state.active.get(h.jobId) });
+    });
+    await captureLogs(() => restart(h));
+    assert.equal(h.dropped, 11, what);
+    assert.equal(h.posted.length, posted, what);
+    assert.equal(h.state.active.get(h.jobId).edge == null, true, what);
+  }
+});
+
