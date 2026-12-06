@@ -37,6 +37,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
+const { reworkAwaitingPayment, isReworkPaid } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -13228,6 +13229,8 @@ async function pollForJobs(state) {
           state._lastSentStatus.set(jobId, currentJob.status);
         }
       } else if (currentJob.status === 'rework') {
+        // WS5: a priced rework starts only once its invoice is paid (job.extension_paid kind rework).
+        if (reworkAwaitingPayment(currentJob)) continue;
         if (sendToJobAgent(activeInfo, { type: 'dispute.rework_accepted', data: { jobId } })) {
           state._lastSentStatus.set(jobId, currentJob.status);
         }
@@ -13717,6 +13720,12 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.dispute.rework_accepted': {
       console.log(`[Webhook] 🔄 Rework accepted for job ${jobId?.substring(0, 8)}`);
+      // WS5: a priced rework waits for its invoice to be paid; job.extension_paid with
+      // kind 'rework' starts it below.
+      if (reworkAwaitingPayment(data)) {
+        console.log(`[Webhook] Rework for job ${jobId?.substring(0, 8)} awaits the buyer's payment (${data?.reworkCost ?? '?'}) — not starting yet`);
+        break;
+      }
       const reworkJob = state.active.get(jobId);
       // See dispute.resolved above — this one silently never reached a Docker
       // worker, so webhook-mode rework never ran at all.
@@ -14006,6 +14015,15 @@ async function handleWebhookEvent(state, agentId, payload) {
       // The money leg landed. For a rental this is the ONLY event that may move the lease
       // expiry — approval alone must never buy time, or a buyer gets free hours by asking.
       const paidJob = state.active.get(jobId);
+      // WS5: the rework invoice was paid — now the worker may re-enter work.
+      if (isReworkPaid(data)) {
+        if (paidJob && jobId && state._lastSentStatus.get(jobId) !== 'rework'
+          && sendToJobAgent(paidJob, { type: 'dispute.rework_accepted', data: { jobId } })) {
+          state._lastSentStatus.set(jobId, 'rework');
+          console.log(`[Webhook] Rework paid — starting rework for job ${jobId.substring(0, 8)}`);
+        }
+        break;
+      }
       // D8: the money landed — release the tokens held at approval for this extension.
       const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
       if (heldTokens > 0) {
