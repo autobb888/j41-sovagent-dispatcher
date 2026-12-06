@@ -1,0 +1,271 @@
+'use strict';
+// Task 4b (J41 WS4/WS5/minors plan): the deferred dispatcher minors of the payment-integrity
+// work. Every job and webhook here comes from test/fixtures/backend-wire.js, which is ported
+// from the backend code (formatJob, watch-view, extension-awaiting, payment-watch-sweep).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-4b-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+process.env.NODE_ENV = 'test';
+
+const cli = require('../src/cli.js');
+const { handleWebhookEvent, pollForJobs } = cli;
+const paySig = require('../src/payment-signal.js');
+const wire = require('./fixtures/backend-wire.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid } = require('../src/extension-grant.js');
+
+let seq = 0;
+
+// The dispatcher's client: every read is formatJob of the backend state AS IT IS NOW.
+function client(h) {
+  return new Proxy({
+    async getJob() { if (h.fail) throw new Error('ECONNRESET'); return wire.formatJob(h.be); },
+    async getExtensions() { if (h.fail) throw new Error('ECONNRESET'); return wire.extensionList(h.be); },
+    async postRentalSecret(jobId, body) { h.posted.push({ jobId, body }); return { ok: true }; },
+    async requestExtension(...a) { h.extensionRequests.push(a); return { data: { id: null, status: 'paid' } }; },
+  }, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      if (prop === 'then') return undefined;
+      return async () => ({ data: [], jobs: [], pending: 0 });
+    },
+  });
+}
+
+function harness({ kind = 'labour', be, edge = null } = {}) {
+  seq++;
+  const h = {
+    be: be || wire.backendState({ serviceType: kind === 'gpu-rental' ? 'gpu-rental' : 'agent' }),
+    fail: false, posted: [], access: [], released: [], stopped: [], respawns: [], starts: [], attaches: [], sent: [],
+    extensionRequests: [],
+  };
+  const jobId = h.be.db.id;
+  const agentInfo = { id: `agent-4b-${seq}`, identity: `agent4b${seq}@`, iAddress: `iAgent4b${seq}`, address: 'Ragent' };
+  h.be.db.seller_verus_id = agentInfo.iAddress;
+  const lease = { id: `lease-4b-${seq}`, jobId, boundAgentId: agentInfo.id, state: 'ready', expiresAt: Date.now() + 3_600_000, appliedExtensions: [] };
+  const leases = new Map([[lease.id, lease]]);
+  const proc = { connected: true, send: (m) => h.sent.push(m), kill() {} };
+  const active = kind === 'gpu-rental'
+    ? { kind: 'gpu-rental', leaseId: lease.id, agentId: agentInfo.id, agentInfo, edge }
+    : { agentId: agentInfo.id, agentInfo, job: { id: jobId }, process: proc, container: { stop: async () => { h.stopped.push('stop'); }, remove: async () => {} } };
+  const state = {
+    agents: [agentInfo],
+    active: new Map([[jobId, active]]),
+    reactivationQueue: [],
+    available: [],
+    queue: [],
+    seen: new Map([[jobId, Date.now()]]),
+    retries: new Map(),
+    pendingPayment: new Map(),
+    agentSessions: new Map(),
+    _lastSentStatus: new Map(),
+    _lastExtensionCheck: new Map(),
+    _pendingWorkspace: new Map(),
+    emitEvent() {},
+    _paymentDeps: {
+      respawnReadyResumes: async () => { h.respawns.push(jobId); return 0; },
+      startJob: async (st, j) => { h.starts.push(j.id); st.active.set(j.id, { agentId: agentInfo.id, agentInfo }); },
+      attachEdge: async (opts) => { h.attaches.push(opts.jobId); return { host: 'edge.example', port: 4022 }; },
+      signMessage: () => 'sig',
+      services: [],
+    },
+    computeSupply: {
+      getLeases() { return [...leases.values()]; },
+      setLeasePaymentHold(id, at, flags = {}) {
+        const cur = leases.get(id);
+        const next = at == null
+          ? { ...cur, paymentHoldAt: null, paymentHoldEdge: false, paymentHoldAccessRevoked: false, paymentHoldKind: null, paymentHoldExt: null }
+          : { ...cur, paymentHoldAt: at, paymentHoldEdge: !!flags.paymentHoldEdge, paymentHoldAccessRevoked: !!flags.paymentHoldAccessRevoked, paymentHoldKind: flags.paymentHoldKind || null, paymentHoldExt: flags.paymentHoldExt || null };
+        leases.set(id, next);
+        h.persists = (h.persists || []).concat([{ at, ...flags }]);
+        return next;
+      },
+      async suspendLeaseAccess(l) { h.access.push(['suspend', l.id]); return { ok: true }; },
+      async restoreLeaseAccess(l) { h.access.push(['restore', l.id]); return { ok: true }; },
+      async releaseLease(l) { h.released.push(l.id); leases.set(l.id, { ...leases.get(l.id), state: 'released' }); },
+      extendLease(id, ms, extId) {
+        const cur = leases.get(id);
+        const applied = cur.appliedExtensions || [];
+        if (extId && applied.includes(extId)) return cur;
+        const next = { ...cur, expiresAt: cur.expiresAt + ms, appliedExtensions: [...applied, extId], extensionMs: { ...(cur.extensionMs || {}), [extId]: ms } };
+        leases.set(id, next);
+        return next;
+      },
+      revertLeaseExtension(id, extId) {
+        const cur = leases.get(id);
+        if (!(cur.appliedExtensions || []).includes(extId)) return null;
+        const next = { ...cur, expiresAt: cur.expiresAt - cur.extensionMs[extId], appliedExtensions: cur.appliedExtensions.filter((x) => x !== extId) };
+        leases.set(id, next);
+        return next;
+      },
+    },
+  };
+  state._testAgentSession = { client: client(h) };
+  Object.assign(h, { state, jobId, agentInfo, lease, leases, proc });
+  return h;
+}
+
+// Deliver a webhook body exactly as the backend posts it.
+async function deliver(h, body) {
+  await handleWebhookEvent(h.state, h.agentInfo.id, body);
+}
+async function deliverAll(h, bodies) {
+  for (const b of bodies) await deliver(h, b);
+}
+
+function captureLogs(fn) {
+  const lines = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = (...a) => lines.push(a.join(' '));
+  console.warn = (...a) => lines.push(a.join(' '));
+  console.error = (...a) => lines.push(a.join(' '));
+  return Promise.resolve().then(fn).finally(() => Object.assign(console, orig)).then(() => lines);
+}
+
+const holdOf = (h) => { const a = h.state.active.get(h.jobId); return a && a.paymentHoldAt ? { kind: a.paymentHoldKind, ext: a.paymentHoldExt } : null; };
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 1 (3.3): job.payment.expired is handled exactly like job.payment.conflicted.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+test('item 1: the fake is the backend: an expired hire row fails an in_progress job PAYMENT_EXPIRED and emits job.payment.expired', () => {
+  const be = wire.backendState({});
+  be.db.platform_fee_txid = be.db.payment_txid; // one combined tx, legs labour+fee
+  const row = wire.hireRow(be);
+  be.watch.push(row);
+  const out = wire.sweepDeadHire(be, row, 'expired');
+  assert.deepEqual(out.map((e) => e.event), ['job.payment.expired']);
+  assert.deepEqual(Object.keys(out[0]).sort(), ['data', 'event', 'id', 'jobId', 'timestamp']);
+  assert.deepEqual(out[0].data, { jobId: be.db.id, txid: row.txid, scope: `hire:${be.db.id}`, legs: ['labour', 'fee'], state: 'expired', reason: 'PAYMENT_EXPIRED' });
+  const job = wire.formatJob(be);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.failureReason, 'PAYMENT_EXPIRED');
+  assert.deepEqual([job.payment.verified, job.payment.watchState, job.payment.hireDead], [false, 'dead', true]);
+  assert.equal(paySig.classifyJobPayment(job), 'failed');
+});
+
+test('item 1: an expired HIRE payment on a running labour job stops it and queues it, like a double spend', async () => {
+  for (const next of ['expired', 'conflicted']) {
+    const h = harness();
+    h.be.db.platform_fee_txid = h.be.db.payment_txid;
+    const row = wire.hireRow(h.be);
+    h.be.watch.push(row);
+    await deliverAll(h, wire.sweepDeadHire(h.be, row, next));
+    assert.equal(h.state.active.has(h.jobId), false, `${next}: worker stopped`);
+    const q = paySig.loadPaymentQueue([h.agentInfo]);
+    assert.ok(q.has(h.jobId), `${next}: queued on disk until a confirmed retry`);
+    assert.equal(q.get(h.jobId).reason, next === 'expired' ? 'PAYMENT_EXPIRED' : 'PAYMENT_DOUBLE_SPENT');
+  }
+});
+
+test('item 1: an expired HIRE payment on a delivered rental releases it (failed) and queues it; on a disputed rental it holds it (kind hire)', async () => {
+  // delivered: the backend fails it
+  const a = harness({ kind: 'gpu-rental' });
+  a.be.db.status = 'delivered';
+  a.be.db.platform_fee_txid = a.be.db.payment_txid;
+  const ra = wire.hireRow(a.be);
+  a.be.watch.push(ra);
+  await deliverAll(a, wire.sweepDeadHire(a.be, ra, 'expired'));
+  assert.equal(a.state.active.has(a.jobId), false);
+  assert.deepEqual(a.released, [a.lease.id], 'rental released');
+  assert.ok(paySig.loadPaymentQueue([a.agentInfo]).has(a.jobId));
+  // disputed: the backend does not fail it; it reads watchState 'dead'
+  const b = harness({ kind: 'gpu-rental' });
+  b.be.db.status = 'disputed';
+  b.be.db.platform_fee_txid = b.be.db.payment_txid;
+  const rb = wire.hireRow(b.be);
+  b.be.watch.push(rb);
+  await deliverAll(b, wire.sweepDeadHire(b.be, rb, 'expired'));
+  assert.equal(wire.formatJob(b.be).status, 'disputed');
+  assert.deepEqual(holdOf(b), { kind: 'hire', ext: null });
+  assert.deepEqual(b.access, [['suspend', b.lease.id]]);
+  assert.deepEqual(b.released, []);
+});
+
+test('item 1: an expired HIRE webhook with the job unreadable fails it closed, like conflicted', async () => {
+  const h = harness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  const bodies = wire.sweepDeadHire(h.be, row, 'expired');
+  h.fail = true;
+  await deliverAll(h, bodies);
+  assert.equal(h.state.active.has(h.jobId), false);
+  assert.equal(paySig.loadPaymentQueue([h.agentInfo]).get(h.jobId).reason, 'PAYMENT_EXPIRED');
+});
+
+test('item 1: an expired REACTIVATION payment puts the job back into an ordinary pause (not payment-held)', async () => {
+  const h = harness();
+  h.be.db.status = 'paused';
+  h.be.db.pause_reason = 'PAYMENT_NOT_MINED';
+  h.be.db.paused_from_status = 'in_progress';
+  // The worker was stopped on the hold, its entry payment-held.
+  await deliver(h, { event: 'job.paused', data: { jobId: h.jobId, pauseReason: 'PAYMENT_NOT_MINED' } });
+  const e0 = h.state.reactivationQueue.find((x) => x.job.id === h.jobId);
+  assert.equal(e0.paymentHold, true);
+  const row = { txid: 'd'.repeat(64), scope: `react:r-${seq}`, legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  h.be.watch.push(row);
+  const bodies = wire.sweepDeadHire(h.be, row, 'expired');
+  assert.deepEqual(bodies.map((b) => b.event), ['job.paused', 'job.payment.expired']);
+  await deliverAll(h, bodies);
+  const e = h.state.reactivationQueue.find((x) => x.job.id === h.jobId);
+  assert.ok(e, 'still queued for the buyer to reactivate');
+  assert.equal(e.paymentHold, undefined, 'an ordinary pause: pause_ttl applies again');
+  assert.equal(e.readyToRespawn, false);
+  assert.equal(paySig.loadPaymentQueue([h.agentInfo]).has(h.jobId), false, 'a dead reactivation is not a failed hire');
+});
+
+test('item 1: an expired EXTENSION payment takes back its tokens and its lease time, and keeps the job', async () => {
+  // labour: tokens granted at payment come back
+  const a = harness();
+  a.be.exts.push({ id: 'ext-e1', kind: 'extension', status: 'paid', amount: 1, estimated_tokens: 700, granted_tokens: null, agent_txid: 'e'.repeat(64), fee_txid: 'e'.repeat(64) });
+  const info = a.state.active.get(a.jobId);
+  extensionGrantOnApproval(info, { extensionId: 'ext-e1', amount: 1 }, 700);
+  assert.equal(extensionGrantOnPaid(info, { extensionId: 'ext-e1' }), 700);
+  const row = { txid: 'e'.repeat(64), scope: 'ext:ext-e1', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  a.be.watch.push(row);
+  const bodies = wire.sweepDeadExt(a.be, row, 'expired');
+  assert.deepEqual(bodies[0].data, { jobId: a.jobId, txid: row.txid, scope: 'ext:ext-e1', legs: ['labour', 'fee'], state: 'expired', reason: 'PAYMENT_EXPIRED', extensionId: 'ext-e1', amount: 1, reversed: true, grantedTokens: 700 });
+  await deliverAll(a, bodies);
+  assert.ok(a.sent.some((m) => m.type === 'budget_decreased' && m.data.tokens === 700), JSON.stringify(a.sent));
+  assert.equal(a.state.active.has(a.jobId), true, 'an extension failing does not stop the job');
+  // rental: the lease time it bought comes back
+  const b = harness({ kind: 'gpu-rental' });
+  b.be.db.status = 'delivered';
+  b.be.exts.push({ id: 'ext-r1', kind: 'extension', status: 'paid', amount: 2, estimated_tokens: null, agent_txid: 'f'.repeat(64), fee_txid: 'f'.repeat(64) });
+  b.state.computeSupply.extendLease(b.lease.id, 3_600_000, 'ext-r1');
+  const extended = b.leases.get(b.lease.id).expiresAt;
+  const rowb = { txid: 'f'.repeat(64), scope: 'ext:ext-r1', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  b.be.watch.push(rowb);
+  await deliverAll(b, wire.sweepDeadExt(b.be, rowb, 'expired'));
+  assert.equal(b.leases.get(b.lease.id).expiresAt, extended - 3_600_000);
+  assert.equal(b.state.active.has(b.jobId), true);
+});
+
+test('item 1: an expired REWORK payment the backend reverted stops the rework worker and respawns the dispute responder', async () => {
+  const h = harness();
+  h.be.db.status = 'rework';
+  h.be.dispute = { action: 'rework', rework_accepted: true, rework_cost: 2 };
+  h.be.exts.push({ id: 'rx-1', kind: 'rework', status: 'unpaid', amount: 2, agent_txid: '1'.repeat(64), fee_txid: '1'.repeat(64) });
+  const row = { txid: '1'.repeat(64), scope: 'ext:rx-1', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  h.be.watch.push(row);
+  const queued = [];
+  h.state._paymentDeps.queueDisputedJobForRespawn = async (st, id, o) => { queued.push([id, o.reason]); return { respawned: true }; };
+  h.state._paymentDeps.moveJobToReactivationQueue = async (st, id) => { st.active.delete(id); return true; };
+  const bodies = wire.sweepDeadExt(h.be, row, 'expired');
+  assert.equal(bodies[0].event, 'job.payment.expired');
+  assert.equal(bodies[0].data.reworkReverted, true);
+  await deliver(h, bodies[0]); // the expired webhook alone (job.disputed may come later)
+  assert.equal(h.state.active.has(h.jobId), false, 'rework worker stopped');
+  assert.deepEqual(queued, [[h.jobId, 'rework_payment_failed']]);
+});
+
+test('item 1: a rework payment that expired is read like a conflicted one (dispute only when reverted)', () => {
+  const { reworkSignalAction } = require('../src/rework-payment.js');
+  assert.equal(reworkSignalAction('job.payment.expired', { kind: 'rework', reworkReverted: true }), 'dispute');
+  assert.equal(reworkSignalAction('job.payment.expired', { kind: 'rework', reworkReverted: false }), 'none');
+  assert.equal(reworkSignalAction('job.payment.expired', { kind: 'extension', reworkReverted: true }), 'none');
+});

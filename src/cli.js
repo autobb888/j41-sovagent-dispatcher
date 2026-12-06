@@ -10653,7 +10653,8 @@ async function reverseExtensionGrant(state, jobId, extensionId) {
   return { tokens, lease };
 }
 
-// Webhook: job.payment.late / job.payment.conflicted for the hire (no extensionId).
+// Webhook: job.payment.late / mined / conflicted / expired. job.payment.expired takes every
+// conflicted branch below (Task 4b item 1): `event` is only compared to 'late' and 'mined'.
 async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
   // WS5 fix round 1 (I3): a rework invoice's signal moves the rework worker, not tokens/lease.
   if (data?.extensionId && data.kind === 'rework') {
@@ -14163,7 +14164,12 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.payment.late':
     case 'job.payment.mined':
-    case 'job.payment.conflicted': {
+    case 'job.payment.conflicted':
+    // Task 4b item 1: an expired payment (never mined, no double spend) has its own event with
+    // the conflicted payload (state 'expired', reason PAYMENT_EXPIRED). The job-side effects
+    // are the same, so it takes the conflicted path for every scope (hire, react, ext). The
+    // dispatcher does no buyer-flag handling for either event.
+    case 'job.payment.expired': {
       if (!jobId) return;
       await handlePaymentSignal(state, agentInfo, event, jobId, data);
       break;

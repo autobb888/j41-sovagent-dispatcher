@@ -1,0 +1,294 @@
+'use strict';
+/**
+ * Task 4b: what the J41 backend really sends the dispatcher, ported from the backend code
+ * (wt-j41-pi, branch feat/payment-integrity) so a dispatcher guard is tested against the real
+ * shape and not against a fake that happens to agree with it.
+ *
+ *  - formatJob()       src/api/routes/jobs.ts formatJob (the GET /v1/jobs/:id body's `data`)
+ *  - hireWatchState()  src/payments/watch-view.ts (payment.watchState / payment.hireDead)
+ *  - reworkInvoice     src/payments/rework-invoice.ts reworkInvoiceView + hasLateReworkLeg
+ *  - extensionsAwait.  src/jobs/extension-awaiting.ts extensionsAwaitingView
+ *  - sweep*()          src/worker/payment-watch-sweep.ts: the job-row change and the webhook a
+ *                      dead / late / mined watch row produces, wrapped the way
+ *                      src/notifications/webhook-engine.ts posts it ({ id, event, timestamp,
+ *                      data, jobId })
+ *
+ * A "db" object stands for the jobs row (snake_case columns as the backend reads them).
+ */
+const crypto = require('crypto');
+
+const PLATFORM_FEE_RATE = 0.05;
+const PAYMENT_HOLD_REASON = 'PAYMENT_NOT_MINED';
+const RETRY_REASONS = ['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED'];
+const BUDGET_APPROVABLE_STATUSES = ['in_progress', 'paused', 'rework', 'delivered'];
+
+// ── src/payments/watch-view.ts ──
+const SEVERITY = ['pending', 'late', 'missing'];
+const DEAD_STATES = ['conflicted', 'expired'];
+const legsOf = (l) => (Array.isArray(l) ? l : typeof l === 'string' ? l.replace(/[{}]/g, '').split(',').filter(Boolean) : []);
+function hireWatchState(rows) {
+  let firstSeen = Infinity;
+  let worst = -1;
+  const mined = new Set();
+  for (const r of rows) if (r.state === 'mined') for (const leg of legsOf(r.legs)) mined.add(leg);
+  let hireDead = false;
+  for (const r of rows) {
+    if (SEVERITY.includes(r.state)) {
+      firstSeen = Math.min(firstSeen, Number(r.first_seen_height));
+      worst = Math.max(worst, SEVERITY.indexOf(r.state));
+    } else if (DEAD_STATES.includes(r.state)) {
+      const legs = legsOf(r.legs);
+      if (legs.length === 0 ? !(mined.has('labour') && mined.has('fee')) : legs.some((leg) => !mined.has(leg))) hireDead = true;
+    }
+  }
+  return {
+    watchState: worst >= 0 ? SEVERITY[worst] : hireDead ? 'dead' : null,
+    hireDead,
+    firstSeenHeight: Number.isFinite(firstSeen) ? firstSeen : null,
+  };
+}
+
+// ── src/payments/retry.ts / src/jobs/payment-settled.ts ──
+const isRetryOpen = (db) => db.status === 'failed' && RETRY_REASONS.includes(db.failure_reason ?? '') && db.payment_retry_used !== true;
+const jobFullyPaid = (db) => db.payment_verified === true && db.platform_fee_verified === true;
+const retryAwaitingConfirmation = (db) => isRetryOpen(db) && !!db.payment_txid && !!db.platform_fee_txid;
+
+// ── src/payments/rework-invoice.ts ──
+function reworkInvoiceView(exts, feeRate, opts = {}) {
+  const open = exts.find((e) => e.kind === 'rework' && (e.status === 'approved' || e.status === 'unpaid'));
+  if (!open) return null;
+  const amount = Number(open.amount);
+  const legsRecorded = { agent: !!open.agent_txid, fee: !!open.fee_txid };
+  return {
+    extensionId: open.id,
+    amount,
+    fee: +(amount * feeRate).toFixed(8),
+    status: open.status,
+    legsRecorded,
+    awaitingConfirmation: open.status === 'unpaid' || legsRecorded.agent || legsRecorded.fee,
+    paymentLate: opts.paymentLate === true,
+  };
+}
+function currentReworkCost(dispute) {
+  if (!dispute || dispute.action !== 'rework' || dispute.rework_accepted !== true) return 0;
+  const n = Number(dispute.rework_cost);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// ── src/jobs/extension-awaiting.ts ──
+function extensionsAwaitingView(rows, lateExtIds) {
+  return rows
+    .filter((r) => r.kind === 'extension' && ['approved', 'unpaid'].includes(r.status) && (!!r.agent_txid || !!r.fee_txid))
+    .map((r) => ({
+      extensionId: r.id,
+      amount: Number(r.amount),
+      status: r.status,
+      legsRecorded: { agent: !!r.agent_txid, fee: !!r.fee_txid },
+      legsVerified: { agent: r.agent_txid_verified === true, fee: r.fee_txid_verified === true },
+      paymentLate: lateExtIds.has(r.id),
+    }));
+}
+
+/**
+ * The backend's state for one job. `watch` holds every payment_watch row of the job (scope
+ * hire:/ext:/react:), `exts` every job_extensions row, `dispute` the disputes row.
+ */
+function backendState(over = {}) {
+  const id = over.id || `job-${crypto.randomUUID()}`;
+  return {
+    id,
+    db: {
+      id,
+      status: 'in_progress',
+      amount: 5,
+      currency: 'VRSCTEST',
+      job_hash: 'h'.repeat(64),
+      seller_verus_id: 'iSeller',
+      buyer_verus_id: 'iBuyer',
+      service_id: 'svc-1',
+      payment_txid: 'a'.repeat(64),
+      payment_verified: true,
+      platform_fee_txid: 'b'.repeat(64),
+      platform_fee_verified: true,
+      payment_retry_used: false,
+      pause_reason: null,
+      paused_from_status: null,
+      failure_reason: null,
+      lease_hours: null,
+      ...(over.db || {}),
+    },
+    serviceType: over.serviceType || 'agent',
+    lifecycle: over.lifecycle || { reactivationFee: 0, idleTimeout: 10, pauseTTL: 60 },
+    tip: over.tip ?? 1000,
+    watch: over.watch || [],
+    exts: over.exts || [],
+    dispute: over.dispute || null,
+  };
+}
+
+/** src/api/routes/jobs.ts formatJob — the keys the dispatcher reads, computed the same way. */
+function formatJob(s) {
+  const db = s.db;
+  const hire = s.watch.filter((r) => r.scope === `hire:${db.id}`);
+  const view = hire.length ? hireWatchState(hire) : { watchState: null, hireDead: false, firstSeenHeight: null };
+  const lateScopes = new Set(s.watch.filter((r) => ['late', 'missing'].includes(r.state)).map((r) => r.scope));
+  const reworkRows = db.status === 'rework' || db.status === 'disputed' ? s.exts.filter((e) => e.kind === 'rework') : [];
+  let reworkInvoice = reworkRows.length ? reworkInvoiceView(reworkRows, PLATFORM_FEE_RATE) : null;
+  if (reworkInvoice) reworkInvoice = { ...reworkInvoice, paymentLate: lateScopes.has(`ext:${reworkInvoice.extensionId}`) };
+  const lateExt = new Set([...lateScopes].filter((x) => x.startsWith('ext:')).map((x) => x.slice(4)));
+  return {
+    id: db.id,
+    jobHash: db.job_hash,
+    reworkInvoice,
+    reworkCost: db.status === 'rework' ? currentReworkCost(s.dispute) : null,
+    extensionsAwaitingConfirmation: BUDGET_APPROVABLE_STATUSES.includes(String(db.status)) ? extensionsAwaitingView(s.exts, lateExt) : [],
+    buyerVerusId: db.buyer_verus_id,
+    sellerVerusId: db.seller_verus_id,
+    serviceId: db.service_id,
+    serviceType: s.serviceType,
+    datasetTerms: null,
+    description: 'd',
+    amount: db.amount,
+    currency: db.currency,
+    deadline: null,
+    status: db.status,
+    sovguardEnabled: false,
+    payment: {
+      address: 'RSeller',
+      txid: db.payment_txid,
+      verified: jobFullyPaid(db),
+      platformFeeTxid: db.platform_fee_txid,
+      platformFeeVerified: !!db.platform_fee_verified,
+      platformFeeAddress: 'RFee',
+      paymentTag: null,
+      kind: 'transparent',
+      awaitingConfirmation: retryAwaitingConfirmation(db),
+      firstSeenHeight: view.firstSeenHeight,
+      tipHeight: view.firstSeenHeight != null ? s.tip : null,
+      watchState: view.watchState,
+      hireDead: view.hireDead,
+      retryUsed: db.payment_retry_used === true,
+      feeRate: PLATFORM_FEE_RATE,
+      feeAmount: db.amount * PLATFORM_FEE_RATE,
+    },
+    signatures: { request: 's', acceptance: 's', delivery: null, completion: null },
+    delivery: null,
+    reviewWindowExpiresAt: null,
+    resolutionWindow: null,
+    leaseHours: db.lease_hours != null ? Number(db.lease_hours) : null,
+    timestamps: {},
+    seller: { lastSeenAt: null, workspaceCapable: false },
+    bountyId: null,
+    workerAttachedAt: null,
+    workerAttachFailedAt: null,
+    workerAttachFailedReason: null,
+    pausedAt: null,
+    pauseCount: 0,
+    pauseReason: db.pause_reason ?? null,
+    pausedFromStatus: db.paused_from_status ?? null,
+    failureReason: db.failure_reason ?? null,
+    lifecycle: s.lifecycle,
+    pricing: null,
+    minAcceptableAmount: null,
+    dataTerms: null,
+    tokenUsage: null,
+  };
+}
+
+function wrap(type, s, data) {
+  // src/notifications/webhook-engine.ts emitWebhookEvent body
+  return { id: crypto.randomUUID(), event: type, timestamp: new Date().toISOString(), data, jobId: s.db.id };
+}
+
+/**
+ * src/worker/payment-watch-sweep.ts, a hire / react watch row going dead (next = 'expired' or
+ * 'conflicted'). Mutates the backend state like the sweep's transaction and returns the
+ * webhooks it emits, in order.
+ */
+function sweepDeadHire(s, row, next) {
+  const db = s.db;
+  row.state = next;
+  const reason = next === 'expired' ? 'PAYMENT_EXPIRED' : 'PAYMENT_DOUBLE_SPENT';
+  const deadEvent = next === 'expired' ? 'job.payment.expired' : 'job.payment.conflicted';
+  const base = { jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs };
+  const out = [];
+  if (row.scope.startsWith('hire:')) {
+    const failable = ['accepted', 'in_progress', 'delivered', 'paused'];
+    const deadRetry = isRetryOpen(db);
+    const requested = db.status === 'requested';
+    if (failable.includes(db.status) || deadRetry || requested) {
+      if (!(deadRetry || requested)) {
+        Object.assign(db, { status: 'failed', failure_reason: reason, pause_reason: null, paused_from_status: null });
+      }
+      if (row.legs.includes('labour') && db.payment_txid === row.txid) Object.assign(db, { payment_txid: null, payment_verified: false });
+      if (row.legs.includes('fee') && db.platform_fee_txid === row.txid) Object.assign(db, { platform_fee_txid: null, platform_fee_verified: false });
+    }
+  } else if (row.scope.startsWith('react:')) {
+    if (db.status === 'paused' && db.pause_reason === PAYMENT_HOLD_REASON) {
+      Object.assign(db, { pause_reason: null, paused_from_status: null });
+      out.push(wrap('job.paused', s, { ...base, pauseReason: reason }));
+    } else if (db.status === 'in_progress') {
+      db.status = 'paused';
+      out.push(wrap('job.paused', s, { ...base, pauseReason: reason }));
+    }
+  }
+  out.push(wrap(deadEvent, s, { ...base, state: next, reason }));
+  return out;
+}
+
+/** The sweep, an extension (or rework invoice) watch row going dead. */
+function sweepDeadExt(s, row, next) {
+  const db = s.db;
+  row.state = next;
+  const reason = next === 'expired' ? 'PAYMENT_EXPIRED' : 'PAYMENT_DOUBLE_SPENT';
+  const deadEvent = next === 'expired' ? 'job.payment.expired' : 'job.payment.conflicted';
+  const extId = row.scope.slice('ext:'.length);
+  const ext = s.exts.find((e) => e.id === extId);
+  const amount = Number(ext.amount) || 0;
+  const tokens = ext.granted_tokens ?? ext.estimated_tokens ?? null;
+  let reversed = false;
+  let closed = false;
+  if (ext.status === 'paid') { ext.status = 'closed'; db.amount = Math.max(db.amount - amount, 0); closed = reversed = true; }
+  else if (ext.status === 'unpaid' || ext.status === 'approved') { ext.status = 'closed'; closed = true; }
+  const isRework = ext.kind === 'rework';
+  let reworkReverted = false;
+  if (closed && isRework && db.status === 'rework') { db.status = 'disputed'; reworkReverted = true; if (s.dispute) s.dispute.action = 'pending'; }
+  const out = [wrap(deadEvent, s, {
+    jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs,
+    state: next, reason, extensionId: extId, amount, reversed, grantedTokens: tokens,
+    ...(isRework ? { kind: 'rework', reworkReverted } : {}),
+  })];
+  if (reworkReverted) out.push(wrap('job.disputed', s, { jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs, systemReason: 'REWORK_PAYMENT_DEAD', reason: 'The rework payment failed.' }));
+  return out;
+}
+
+/** The sweep's level-triggered release (levelHoldPass): job.resumed reason PAYMENT_MINED. */
+function sweepRelease(s, row) {
+  const db = s.db;
+  row.state = 'mined';
+  if (db.status === 'paused' && db.pause_reason === PAYMENT_HOLD_REASON) {
+    Object.assign(db, { status: db.paused_from_status || 'in_progress', pause_reason: null, paused_from_status: null });
+  }
+  return [wrap('job.resumed', s, { jobId: db.id, reason: 'PAYMENT_MINED', txid: row.txid, scope: row.scope, legs: row.legs })];
+}
+
+/** A hire watch row (as payment_watch stores it). */
+function hireRow(s, over = {}) {
+  return { txid: s.db.payment_txid || 'c'.repeat(64), scope: `hire:${s.db.id}`, legs: ['labour', 'fee'], state: 'pending', first_seen_height: s.tip - 1, ...over };
+}
+
+module.exports = {
+  backendState, formatJob, hireWatchState, sweepDeadHire, sweepDeadExt, sweepRelease, hireRow,
+  reworkInvoiceView, extensionsAwaitingView, PAYMENT_HOLD_REASON,
+};
+
+/** GET /v1/jobs/:id/extensions `data` (jobs.ts), for the poll path. */
+function extensionList(s) {
+  return s.exts.map((e) => ({
+    id: e.id, jobId: s.db.id, requester: e.requester_verus_id || 'iSeller', amount: e.amount, reason: e.reason || null,
+    status: e.status, agentTxid: e.agent_txid || null, feeTxid: e.fee_txid || null,
+    estimatedTokens: e.estimated_tokens ?? null, grantedTokens: e.granted_tokens ?? null,
+    kind: e.kind ?? 'extension', createdAt: e.created_at || new Date().toISOString(),
+  }));
+}
+module.exports.extensionList = extensionList;

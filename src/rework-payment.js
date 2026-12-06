@@ -38,12 +38,13 @@ function isReworkExtension(ext) {
  *  - job.payment.mined      → 'resume'  the late payment mined: respawn the held worker
  *  - job.payment.conflicted → 'dispute' only when the backend reverted the dispute
  *    (reworkReverted): stop the rework worker and respawn the dispute responder
+ *  - job.payment.expired    → the same as conflicted (Task 4b item 1: its own event, same payload)
  */
 function reworkSignalAction(event, data) {
   if (!data || data.kind !== 'rework') return 'none';
   if (event === 'job.payment.late') return 'hold';
   if (event === 'job.payment.mined') return 'resume';
-  if (event === 'job.payment.conflicted') return data.reworkReverted === true ? 'dispute' : 'none';
+  if (event === 'job.payment.conflicted' || event === 'job.payment.expired') return data.reworkReverted === true ? 'dispute' : 'none';
   return 'none';
 }
 
