@@ -2127,3 +2127,34 @@ test('C1: a hold, a dispatcher restart (adopt re-suspends) and the lift all comp
   assert.equal(keysIn(docker), `${PLATFORM_KEY}\n`);
 });
 
+// Fix round 3, M1 (probe-race.js shape): a hold that starts while a restore is in flight saves
+// the restored file; the restore returning afterwards must not delete that copy.
+test('M1 (round 3): a restore that returns after a new hold started keeps the copy that hold saved', async () => {
+  const { createSupplyController } = require('../src/compute-supply.js');
+  let file = '';
+  let releaseRestore;
+  const provider = {
+    async suspendAccess() { const c = file; file = ''; return { savedAuthorizedKeys: c }; },
+    async restoreAccess(l) { file = l.savedAuthorizedKeys || 'PLATFORM\n'; await new Promise((r) => { releaseRestore = r; }); },
+  };
+  const ctrl = createSupplyController({ cfg: { compute: {} }, agentConfigs: new Map() });
+  const id = `L-r3m1-${Date.now()}`;
+  ctrl._injectBoundLease({ id, jobId: 'J-r3m1', state: 'ready', expiresAt: Date.now() + 3600e3, accessRestorePending: true, savedAuthorizedKeys: `${RENTER_KEY}\n${PLATFORM_KEY}\n` }, provider, 'a1');
+  const lease = () => ctrl.getLeases().find((l) => l.id === id);
+  const restoring = ctrl.restoreLeaseAccess(lease());
+  await new Promise((r) => setImmediate(r));
+  ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldAccessRevoked: true }); // a late webhook: held
+  await ctrl.suspendLeaseAccess(lease()); // reads the restored file, saves it
+  releaseRestore();
+  await restoring;
+  assert.equal(lease().savedAuthorizedKeys, `${RENTER_KEY}\n${PLATFORM_KEY}\n`, 'kept for this hold\'s lift');
+  assert.equal(require('../src/config.js').loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n${PLATFORM_KEY}\n`);
+  // not held: dropped as before
+  ctrl.setLeasePaymentHold(id, null);
+  const again = ctrl.restoreLeaseAccess(lease());
+  await new Promise((r) => setImmediate(r));
+  releaseRestore();
+  await again;
+  assert.equal(lease().savedAuthorizedKeys, undefined);
+});
+

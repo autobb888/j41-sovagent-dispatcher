@@ -207,7 +207,9 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     const cur = leases.get(lease.id) || lease;
     await provider.restoreAccess(cur);
     const now = leases.get(lease.id);
-    if (now && now.savedAuthorizedKeys != null) {
+    // Fix round 3 (M1): a hold that started while the restore was in flight saved the restored
+    // file for its own lift; that copy stays.
+    if (now && now.savedAuthorizedKeys != null && !now.paymentHoldAt) {
       const { savedAuthorizedKeys, ...rest } = now;
       void savedAuthorizedKeys;
       leases.set(lease.id, rest);
