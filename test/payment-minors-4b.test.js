@@ -1828,3 +1828,178 @@ test('follow-up 4: retry state is dropped when nothing is owed any more (a later
   assert.equal(lines.some((l) => /NOT restored/.test(l)), false, lines.join('\n'));
 });
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-up 5: on home-gpu a hold emptied authorized_keys and its lift wrote back only the
+// delivered platform key, so any key the renter had added was lost on every hold → lift. Suspend
+// now saves the current file on the lease (persisted) before emptying it; restore writes the saved
+// file back (the delivered key when nothing was saved). Key contents are never logged.
+//
+// The Docker fake keeps the jail's files in memory and speaks real tar both ways (putArchive
+// extracts the provider's tar-stream pack; getArchive packs the file as the Docker archive API
+// does, 404 when it is missing), so the real HomeGpuProvider and compute-supply code run.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const AK = '/home/renter/.ssh/authorized_keys';
+const PLATFORM_KEY = 'ssh-ed25519 AAAAC3NzaPLATFORMKEY j41-platform';
+const RENTER_KEY = 'ssh-ed25519 AAAAC3NzaRENTEROWNKEY renter@laptop';
+function fakeJailDocker() {
+  const tar = require('tar-stream');
+  const files = new Map();
+  const container = {
+    id: 'ctr-jail',
+    files,
+    async putArchive(stream, opts) {
+      const extract = tar.extract();
+      await new Promise((resolve, reject) => {
+        extract.on('entry', (hdr, body, next) => {
+          const chunks = [];
+          body.on('data', (c) => chunks.push(c));
+          body.on('end', () => {
+            files.set(path.posix.join(opts.path, hdr.name), { type: hdr.type, body: Buffer.concat(chunks).toString('utf8'), mode: hdr.mode, uid: hdr.uid, linkname: hdr.linkname });
+            next();
+          });
+        });
+        extract.on('finish', resolve);
+        extract.on('error', reject);
+        stream.pipe(extract);
+      });
+    },
+    async getArchive(opts) {
+      const f = files.get(opts.path);
+      if (!f) {
+        const e = new Error(`(HTTP code 404) no such container - Could not find the file ${opts.path} in container ctr-jail`);
+        e.statusCode = 404;
+        throw e;
+      }
+      const pack = tar.pack();
+      if (f.type === 'symlink') pack.entry({ name: path.posix.basename(opts.path), type: 'symlink', linkname: f.linkname });
+      else pack.entry({ name: path.posix.basename(opts.path), type: 'file', mode: f.mode || 0o600, uid: 1000, gid: 1000 }, f.body);
+      pack.finalize();
+      return pack;
+    },
+    async exec() { return { async start() {} }; },
+  };
+  return { container, files, getContainer: () => container };
+}
+function jailCfg(docker) {
+  return { ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 0, memory_mb: 8192, disk_gb: 40, docker, __probeSsh: async () => true, __nvidiaFiles: [], __nvidiaDevices: [], __apparmorParser: () => {} };
+}
+// A harness whose rental runs on the real compute-supply controller and the real HomeGpuProvider.
+function realJailHarness() {
+  const { createSupplyController } = require('../src/compute-supply.js');
+  const { HomeGpuProvider } = require('../src/providers/home-gpu');
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
+  const docker = fakeJailDocker();
+  const cfg = { compute: { providers: { home: jailCfg(docker) } } };
+  const ctrl = createSupplyController({ cfg, agentConfigs: new Map() });
+  const leaseId = `home:f5-${h.jobId}`;
+  ctrl._injectBoundLease({ id: leaseId, provider: 'home-gpu', providerName: 'home', state: 'ready', jobId: h.jobId, boundAgentId: h.agentInfo.id, expiresAt: Date.now() + 3_600_000, usdPerHour: 0, meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } }, new HomeGpuProvider(jailCfg(docker)), h.agentInfo.id);
+  h.state.computeSupply = ctrl;
+  h.state.active.get(h.jobId).leaseId = leaseId;
+  // delivered: the platform key is in the jail, and the renter added their own
+  docker.files.set(AK, { type: 'file', body: `${PLATFORM_KEY}\n${RENTER_KEY}\n`, mode: 0o600, uid: 1000 });
+  return { h, docker, ctrl, cfg, leaseId };
+}
+const keysIn = (docker) => (docker.files.get(AK) || { body: '' }).body;
+
+test('follow-up 5: a key the renter added survives hold → lift on home-gpu (and the hold really empties the file)', async () => {
+  const { h, docker, leaseId } = realJailHarness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  const lines = await captureLogs(async () => {
+    await deliverAll(h, wire.sweepLateHire(h.be, row));
+    assert.equal(keysIn(docker).trim(), '', 'held: no key works');
+    assert.ok(require('../src/config.js').loadLeases()[leaseId].savedAuthorizedKeys, 'saved on the lease, on disk');
+    await deliverAll(h, wire.sweepMinedHire(h.be, row));
+    await pollForJobs(h.state);
+  });
+  assert.equal(h.state.active.get(h.jobId).paymentHoldAt, null, 'lifted');
+  assert.equal(keysIn(docker), `${PLATFORM_KEY}\n${RENTER_KEY}\n`, 'both keys back, exactly');
+  assert.equal(docker.files.get(AK).mode, 0o600);
+  assert.equal(require('../src/config.js').loadLeases()[leaseId].savedAuthorizedKeys, undefined, 'the copy is dropped once restored');
+  assert.equal(lines.some((l) => l.includes('RENTEROWNKEY') || l.includes('PLATFORMKEY')), false, 'key contents never logged');
+});
+
+test('follow-up 5: a key the renter added survives hold → dispatcher restart (re-suspend) → lift', async () => {
+  const { h, docker, cfg, leaseId } = realJailHarness();
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepLateHire(h.be, row));
+  // the process restarts: a new controller from leases.json; adopt re-suspends the held lease
+  const { createSupplyController } = require('../src/compute-supply.js');
+  const ctrl2 = createSupplyController({ cfg, agentConfigs: new Map() });
+  await ctrl2.releaseOrphansOnBoot(() => true);
+  h.state.computeSupply = ctrl2;
+  await captureLogs(() => restart(h));
+  assert.ok(h.state.active.get(h.jobId).paymentHoldAt, 'still held');
+  assert.equal(keysIn(docker).trim(), '');
+  assert.ok(ctrl2.getLeases().find((l) => l.id === leaseId).savedAuthorizedKeys, 're-suspending an empty file keeps the saved copy');
+  await deliverAll(h, wire.sweepMinedHire(h.be, row));
+  await pollForJobs(h.state);
+  assert.equal(keysIn(docker), `${PLATFORM_KEY}\n${RENTER_KEY}\n`);
+});
+
+test('follow-up 5: with nothing saved (no file, a symlink, an oversized file), the lift writes the delivered key; the hold still empties the file; nothing is logged in clear', async () => {
+  const { HomeGpuProvider } = require('../src/providers/home-gpu');
+  for (const kind of ['missing', 'symlink', 'huge']) {
+    const docker = fakeJailDocker();
+    const p = new HomeGpuProvider(jailCfg(docker));
+    const lease = { id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } };
+    if (kind === 'symlink') docker.files.set(AK, { type: 'symlink', linkname: '/etc/shadow' });
+    if (kind === 'huge') docker.files.set(AK, { type: 'file', body: `${RENTER_KEY}\n`.repeat(3000), mode: 0o600 });
+    const lines = await captureLogs(async () => {
+      const out = await p.suspendAccess(lease);
+      assert.equal(out && out.savedAuthorizedKeys, null, kind);
+    });
+    assert.equal(keysIn(docker).trim(), '', `${kind}: emptied`);
+    assert.equal(lines.some((l) => l.includes('RENTEROWNKEY')), false);
+    await p.restoreAccess(lease);
+    assert.equal(keysIn(docker), `${PLATFORM_KEY}\n`, `${kind}: the delivered key`);
+  }
+  // saved content is written back as it was
+  const docker = fakeJailDocker();
+  const p = new HomeGpuProvider(jailCfg(docker));
+  docker.files.set(AK, { type: 'file', body: `${RENTER_KEY}\n`, mode: 0o600 });
+  const out = await p.suspendAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } });
+  assert.equal(out.savedAuthorizedKeys, `${RENTER_KEY}\n`, 'a renter who rotated off the platform key');
+  await p.restoreAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY }, savedAuthorizedKeys: out.savedAuthorizedKeys });
+  assert.equal(keysIn(docker), `${RENTER_KEY}\n`, 'is not handed the platform key back');
+  assert.equal(docker.files.get(AK).uid, 1000);
+  // a blank saved copy never writes an empty file: the delivered key instead
+  await p.restoreAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY }, savedAuthorizedKeys: ' \n' });
+  assert.equal(keysIn(docker), `${PLATFORM_KEY}\n`);
+});
+
+test('follow-up 5: the lease store keeps the saved copy until a restore succeeds; a fresh non-empty read replaces it, an empty one keeps it', async () => {
+  const { createSupplyController } = require('../src/compute-supply.js');
+  const { loadLeases } = require('../src/config.js');
+  const ctrl = createSupplyController({ cfg: {}, agentConfigs: new Map() });
+  const id = `home:f5s-${Date.now()}`;
+  let next = `${RENTER_KEY}\n`;
+  let failRestore = false;
+  const restored = [];
+  const provider = {
+    async suspendAccess() { return { savedAuthorizedKeys: next }; },
+    async restoreAccess(l) { if (failRestore) throw new Error('HOME_GPU_NO_CONTAINER'); restored.push(l.savedAuthorizedKeys); },
+  };
+  ctrl._injectBoundLease({ id, provider: 'home-gpu', state: 'ready', jobId: 'j-f5s', boundAgentId: 'a', expiresAt: Date.now() + 3_600_000, usdPerHour: 0, meta: {} }, provider, 'a');
+  const lease = () => ctrl.getLeases().find((l) => l.id === id);
+  await ctrl.suspendLeaseAccess(lease());
+  assert.equal(loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n`);
+  next = '\n';
+  await ctrl.suspendLeaseAccess(lease()); // re-suspend of an emptied file
+  assert.equal(loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n`, 'kept');
+  failRestore = true;
+  await assert.rejects(ctrl.restoreLeaseAccess(lease()));
+  assert.equal(loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n`, 'a failed restore keeps it');
+  failRestore = false;
+  await ctrl.restoreLeaseAccess({ id }); // a stale lease object: the store's copy is used
+  assert.deepEqual(restored, [`${RENTER_KEY}\n`]);
+  assert.equal(loadLeases()[id].savedAuthorizedKeys, undefined, 'dropped once restored');
+  next = `${PLATFORM_KEY}\n${RENTER_KEY}\n`;
+  await ctrl.suspendLeaseAccess(lease());
+  next = `${RENTER_KEY}\n`;
+  await ctrl.suspendLeaseAccess(lease());
+  assert.equal(loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n`, 'a fresh non-empty read wins');
+});
+

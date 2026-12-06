@@ -76,6 +76,62 @@ function tarAuthorizedKeys(publicKey) {
   return pack;
 }
 
+// Follow-up 5: authorized_keys exactly as saved (the renter's own keys included).
+function tarAuthorizedKeysFile(content) {
+  const tar = require('tar-stream');
+  const pack = tar.pack();
+  const body = String(content);
+  pack.entry({ name: 'authorized_keys', mode: 0o600, uid: 1000, gid: 1000, type: 'file' }, body.endsWith('\n') ? body : `${body}\n`);
+  pack.finalize();
+  return pack;
+}
+
+const RENTER_AUTHORIZED_KEYS = '/home/renter/.ssh/authorized_keys';
+const MAX_SAVED_AUTHORIZED_KEYS_BYTES = 64 * 1024;
+
+/**
+ * Follow-up 5: read the renter's authorized_keys out of the jail (Docker archive API: a tar
+ * holding the one file). Returns its text, or null with the reason when there is nothing usable
+ * to save: no file, not a regular file (a symlink is never followed), or over the size cap. The
+ * content is never logged.
+ */
+async function readRenterAuthorizedKeys(container) {
+  if (!container || typeof container.getArchive !== 'function') return { content: null, reason: 'container cannot read files' };
+  let stream;
+  try {
+    stream = await container.getArchive({ path: RENTER_AUTHORIZED_KEYS });
+  } catch (e) {
+    const status = e && (e.statusCode || e.status);
+    return { content: null, reason: status === 404 ? 'no authorized_keys file' : ((e && e.message) || String(e)) };
+  }
+  const tar = require('tar-stream');
+  const extract = tar.extract();
+  return new Promise((resolve) => {
+    let out = { content: null, reason: 'no authorized_keys entry' };
+    extract.on('entry', (hdr, body, next) => {
+      if (hdr.name.replace(/^\.\//, '') !== 'authorized_keys' || hdr.type !== 'file') {
+        if (hdr.name.replace(/^\.\//, '') === 'authorized_keys') out = { content: null, reason: `authorized_keys is a ${hdr.type}, not a file` };
+        body.on('end', next);
+        body.resume();
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      body.on('data', (c) => { size += c.length; if (size <= MAX_SAVED_AUTHORIZED_KEYS_BYTES) chunks.push(c); });
+      body.on('end', () => {
+        out = size > MAX_SAVED_AUTHORIZED_KEYS_BYTES
+          ? { content: null, reason: `authorized_keys is ${size} bytes, over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` }
+          : { content: Buffer.concat(chunks).toString('utf8'), reason: null };
+        next();
+      });
+    });
+    extract.on('finish', () => resolve(out));
+    extract.on('error', (e) => resolve({ content: null, reason: `unreadable archive (${e && e.message})` }));
+    if (stream && typeof stream.pipe === 'function') stream.pipe(extract);
+    else { extract.end(Buffer.isBuffer(stream) ? stream : Buffer.alloc(0)); }
+  });
+}
+
 function tarPlainFile(name, body, mode = 0o644) {
   const tar = require('tar-stream');
   const pack = tar.pack();
@@ -575,10 +631,14 @@ class HomeGpuProvider extends ComputeProvider {
 
   // Payment integrity 3.6: a payment hold on a rental reached directly (no edge). Empty the
   // renter's authorized_keys and end their SSH sessions only; the jail and its work are kept.
+  // Follow-up 5: the file is read first and returned (savedAuthorizedKeys) so the lift can put
+  // back the keys the renter added, not just the delivered one. Nothing usable → null.
   async suspendAccess(lease) {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
     if (!id) throw new Error('HOME_GPU_NO_CONTAINER: cannot revoke access');
     const container = this.docker.getContainer(id);
+    const read = await readRenterAuthorizedKeys(container);
+    if (read.content == null) console.warn(`[home-gpu] renter authorized_keys on ${id} not saved before the hold (${read.reason}); the lift restores the delivered key`);
     await container.putArchive(tarAuthorizedKeys(''), { path: '/home/renter/.ssh' });
     try {
       // Only the renter's sshd session processes ("sshd: renter@..."), never the buyer's own
@@ -586,14 +646,19 @@ class HomeGpuProvider extends ComputeProvider {
       const exec = await container.exec({ Cmd: ['pkill', '-HUP', '-f', '^sshd: renter'], User: 'root' });
       await exec.start({ Detach: true });
     } catch (e) { console.error(`[home-gpu] could not end renter sessions on ${id}: ${e && e.message}`); }
+    return { savedAuthorizedKeys: read.content };
   }
 
-  // The hold lifted: put the renter's public key back.
+  // The hold lifted: put the renter's keys back — the file saved at suspend (follow-up 5), or
+  // the delivered public key when nothing was saved.
   async restoreAccess(lease) {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    const saved = lease && typeof lease.savedAuthorizedKeys === 'string' && lease.savedAuthorizedKeys.trim() ? lease.savedAuthorizedKeys : null;
     const pub = lease && lease.meta && lease.meta.publicKey;
-    if (!id || !pub) throw new Error('HOME_GPU_NO_CONTAINER: cannot restore access');
-    await injectRenterAuthorizedKeys(this.docker.getContainer(id), pub);
+    if (!id || (!saved && !pub)) throw new Error('HOME_GPU_NO_CONTAINER: cannot restore access');
+    const container = this.docker.getContainer(id);
+    if (saved) await container.putArchive(tarAuthorizedKeysFile(saved), { path: '/home/renter/.ssh' });
+    else await injectRenterAuthorizedKeys(container, pub);
   }
 
   async probe(lease) {

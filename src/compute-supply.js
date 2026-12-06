@@ -185,16 +185,34 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
 
   // Payment integrity 3.6: revoke / restore a buyer's direct access on the box, for rentals
   // that are not reached through the edge. Only providers that implement it can.
+  // Follow-up 5: suspend saves the renter's authorized_keys on the lease (persisted, so it
+  // survives a restart) for the lift to put back. A non-empty read replaces the saved copy (the
+  // box had access, so it is current); an empty one (re-suspending an emptied file at restart)
+  // keeps it. Restore uses the store's copy and drops it once the restore succeeded.
   async function suspendLeaseAccess(lease) {
     const provider = reconstructProvider(lease);
     if (!provider || typeof provider.suspendAccess !== 'function') return { ok: false, reason: 'provider cannot revoke access' };
-    await provider.suspendAccess(lease);
+    const out = await provider.suspendAccess(lease);
+    const saved = out && typeof out.savedAuthorizedKeys === 'string' && out.savedAuthorizedKeys.trim() ? out.savedAuthorizedKeys : null;
+    const cur = leases.get(lease.id);
+    if (saved != null && cur) {
+      leases.set(lease.id, { ...cur, savedAuthorizedKeys: saved });
+      persist();
+    }
     return { ok: true };
   }
   async function restoreLeaseAccess(lease) {
     const provider = reconstructProvider(lease);
     if (!provider || typeof provider.restoreAccess !== 'function') return { ok: false, reason: 'provider cannot restore access' };
-    await provider.restoreAccess(lease);
+    const cur = leases.get(lease.id) || lease;
+    await provider.restoreAccess(cur);
+    const now = leases.get(lease.id);
+    if (now && now.savedAuthorizedKeys != null) {
+      const { savedAuthorizedKeys, ...rest } = now;
+      void savedAuthorizedKeys;
+      leases.set(lease.id, rest);
+      persist();
+    }
     return { ok: true };
   }
 
