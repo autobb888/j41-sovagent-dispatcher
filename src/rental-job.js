@@ -27,14 +27,34 @@ function assertProviderCanSsh(provider) {
 // Vast (canProvision && isElastic) starts billing Alice on acquire. Refuse until
 // the buyer payment is verified, unless she persisted rentalAckPostpayVastRisk.
 // home-gpu is canProvision true, isElastic false → skip (no outbound USD).
+//
+// Task 4c fix round 1 (ruling M7): a box that costs the seller money by the hour cannot be
+// frozen on a payment hold (Vast has no freeze and no access revoke here), so it is acquired
+// only once the hire payment is MINED: payment.verified, and the backend's payment watch no
+// longer shows it pending / late / missing / dead (payment.watchState, payment.hireDead). A
+// verified payment that is still unconfirmed waits; the poll starts the job once it is mined.
+// ackPostpayVastRisk is the seller's explicit acceptance of that risk.
+function hirePaymentMined(job) {
+  const pay = job && job.payment;
+  if (!pay || pay.verified !== true) return false;
+  if (pay.hireDead === true) return false;
+  return pay.watchState == null;
+}
+
 function assertPaidBeforePaidProvision({ job, provider, ackPostpayVastRisk, allowUnpriced }) {
   const { jobPaymentReady } = require('./job-payment');
-  if (jobPaymentReady(job, { allowUnpriced: !!allowUnpriced })) return;
   if (ackPostpayVastRisk) return;
   const outbound = !!(provider && provider.capabilities && provider.capabilities.canProvision && provider.capabilities.isElastic);
+  const ready = jobPaymentReady(job, { allowUnpriced: !!allowUnpriced });
   if (outbound) {
-    throw new Error('VAST_PREPAY_REQUIRED: refusing Vast acquire before payment_verified');
+    if (!ready) throw new Error('VAST_PREPAY_REQUIRED: refusing Vast acquire before payment_verified');
+    if (!hirePaymentMined(job)) {
+      const pay = (job && job.payment) || {};
+      throw new Error(`VAST_PAYMENT_NOT_MINED: refusing Vast acquire until the hire payment is mined (verified=${pay.verified === true}, watch=${pay.hireDead === true ? 'dead' : (pay.watchState || 'none')}); a Vast box cannot be paused on a payment hold`);
+    }
+    return;
   }
+  if (ready) return;
   throw new Error('PREPAY_REQUIRED: refusing rental acquire before payment_verified');
 }
 
@@ -136,7 +156,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
 }
 
 module.exports = {
-  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision,
+  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision, hirePaymentMined,
   hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease, rentalLeaseMinutes,
   rentalExtensionGrant,
 };
