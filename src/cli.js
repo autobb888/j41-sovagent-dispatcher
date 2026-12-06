@@ -10777,7 +10777,16 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     if (e) { e.readyToRespawn = false; delete e.paymentHold; persistReactivationQueue(state.reactivationQueue); }
     return;
   }
-  if (cls === 'failed' || cls === null) {
+  if (cls === null) {
+    // Fix round 1 (I2): an unreadable job never tears anything down on this signal. A stale,
+    // retried webhook can land after a confirmed retry reopened the job; releasing the box (or
+    // stopping the worker) then could not be undone. A rental is held (no access while it cannot
+    // be read); a labour worker is left as it is. The next readable poll fails it (the job reads
+    // failed) or lifts / keeps it (it reads paid).
+    const active = state.active.get(jobId);
+    if (active && active.kind === 'gpu-rental') await holdJobForPayment(state, jobId, { kind: 'hire' });
+    console.warn(`[Payment] Job ${jobId.substring(0, 8)} payment ${event === 'job.payment.expired' ? 'expired' : 'double-spent'} signal, job unreadable — ${active && active.kind === 'gpu-rental' ? 'rental held' : 'nothing torn down'}; deciding on the next poll`);
+  } else if (cls === 'failed') {
     await failJobForPayment(state, agentInfo, jobId, job?.failureReason || data?.reason);
   } else if (cls === 'hold') {
     // Fix round 4 (#1c): the hire payment died on a rental the backend does not fail (disputed

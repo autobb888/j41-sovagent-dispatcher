@@ -186,15 +186,67 @@ test('item 1: an expired HIRE payment on a delivered rental releases it (failed)
   assert.deepEqual(b.released, []);
 });
 
-test('item 1: an expired HIRE webhook with the job unreadable fails it closed, like conflicted', async () => {
-  const h = harness();
+// Fix round 1, I2 (replaces the item-1 test that pinned "unreadable → fail closed"): an
+// unreadable job on a hire expired / conflicted signal never tears anything down. A rental is
+// held (kind hire); a labour worker is left alone. The next readable poll fails it (the job reads
+// failed) or lifts / keeps it (a confirmed retry reopened it).
+for (const next of ['expired', 'conflicted']) {
+  test(`I2: a stale ${next} webhook arriving while the API read fails does not release a rental a confirmed retry reopened; it holds it, and the next readable poll lifts it`, async () => {
+    const h = harness({ kind: 'gpu-rental' });
+    h.be.db.status = 'delivered';
+    const row = wire.hireRow(h.be);
+    h.be.watch.push(row);
+    const dead = wire.sweepDeadHire(h.be, row, next); // its delivery is retried later
+    wire.retryReopen(h.be); // the first death of a hire leaves the single retry open
+    h.fail = true;
+    const lines = await captureLogs(() => deliverAll(h, dead));
+    assert.deepEqual(h.released, [], 'the box is not released');
+    assert.equal(h.state.active.has(h.jobId), true);
+    assert.equal(paySig.loadPaymentQueue([h.agentInfo]).has(h.jobId), false, 'not failed into the payment queue');
+    assert.deepEqual(holdOf(h), { kind: 'hire', ext: null }, 'held: no access while it cannot be read');
+    assert.deepEqual(h.access, [['suspend', h.lease.id]]);
+    assert.ok(lines.some((l) => /unreadable/.test(l) && /next poll/.test(l)), lines.join('\n'));
+    h.fail = false;
+    await pollForJobs(h.state);
+    assert.equal(holdOf(h), null, 'reopened and paid: lifted');
+    assert.deepEqual(h.access, [['suspend', h.lease.id], ['restore', h.lease.id]]);
+    assert.deepEqual(h.released, []);
+  });
+}
+
+test('I2: an unreadable job on an expired webhook holds a rental; when the next readable poll shows it failed, it is released and queued then', async () => {
+  const h = harness({ kind: 'gpu-rental' });
+  h.be.db.status = 'delivered';
   const row = wire.hireRow(h.be);
   h.be.watch.push(row);
-  const bodies = wire.sweepDeadHire(h.be, row, 'expired');
+  const dead = wire.sweepDeadHire(h.be, row, 'expired');
   h.fail = true;
-  await deliverAll(h, bodies);
-  assert.equal(h.state.active.has(h.jobId), false);
+  await deliverAll(h, dead);
+  assert.deepEqual(h.released, []);
+  assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+  h.fail = false;
+  await pollForJobs(h.state);
+  assert.deepEqual(h.released, [h.lease.id], 'the readable job says failed: released');
   assert.equal(paySig.loadPaymentQueue([h.agentInfo]).get(h.jobId).reason, 'PAYMENT_EXPIRED');
+});
+
+test('I2: an unreadable job on an expired / conflicted webhook leaves a labour worker running; the next readable poll fails it into the queue', async () => {
+  for (const next of ['expired', 'conflicted']) {
+    const h = harness();
+    const row = wire.hireRow(h.be);
+    h.be.watch.push(row);
+    const dead = wire.sweepDeadHire(h.be, row, next);
+    h.fail = true;
+    const lines = await captureLogs(() => deliverAll(h, dead));
+    assert.equal(h.state.active.has(h.jobId), true, `${next}: worker kept`);
+    assert.deepEqual(h.stopped, []);
+    assert.equal(paySig.loadPaymentQueue([h.agentInfo]).has(h.jobId), false);
+    assert.ok(lines.some((l) => /unreadable/.test(l) && /next poll/.test(l)), lines.join('\n'));
+    h.fail = false;
+    await pollForJobs(h.state);
+    assert.equal(h.state.active.has(h.jobId), false, `${next}: failed by the readable poll`);
+    assert.equal(paySig.loadPaymentQueue([h.agentInfo]).get(h.jobId).reason, next === 'expired' ? 'PAYMENT_EXPIRED' : 'PAYMENT_DOUBLE_SPENT');
+  }
 });
 
 test('item 1: an expired REACTIVATION payment puts the job back into an ordinary pause (not payment-held)', async () => {

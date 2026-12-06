@@ -384,3 +384,17 @@ function reworkPaid(s, extensionId) {
 module.exports.reworkAccept = reworkAccept;
 module.exports.reworkPaid = reworkPaid;
 module.exports.wrap = wrap;
+
+/**
+ * A confirmed retry on a failed (retry-open) hire: POST payment records the new txid on the dead
+ * legs and verifies it; its watch row mines; retry.ts completeRetryInTrx reopens the job
+ * (status 'accepted', failure_reason NULL, payment_retry_used true, worker_attached_at NULL).
+ */
+function retryReopen(s, txid = 'r'.repeat(64)) {
+  const db = s.db;
+  if (!isRetryOpen(db)) throw new Error('retryReopen: the retry is not open');
+  Object.assign(db, { payment_txid: txid, payment_verified: true, platform_fee_txid: txid, platform_fee_verified: true });
+  s.watch.push({ txid, scope: `hire:${db.id}`, legs: ['labour', 'fee'], state: 'mined', first_seen_height: s.tip - 1 });
+  Object.assign(db, { status: 'accepted', failure_reason: null, payment_retry_used: true });
+}
+module.exports.retryReopen = retryReopen;
