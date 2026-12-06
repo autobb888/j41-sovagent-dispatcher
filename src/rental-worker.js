@@ -339,6 +339,14 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
       if (lease && ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
       else r = { ok: false, reason: 'no compute controller' };
     } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+    // Fix round 1 (I1): the hold was lifted while its revoke was in flight. The lift's restore
+    // ran first and this revoke's key-empty write landed after it: a PAID renter with an empty
+    // authorized_keys and nothing owed. Owe the restore again (on the lease, so it survives a
+    // restart) and let the poll give the keys back. Never re-persist the finished hold.
+    if (!active.paymentHoldAt) {
+      if (state.active.get(jobId) === active) oweRestoreAfterLiftedRevoke(ctrl, lease, active, r, now, jobId);
+      return true;
+    }
     if (!r.ok && r.attempted) {
       // Task 4c item 8: the key write failed or timed out but may still have landed; the revoke
       // stays recorded so the lift restores the keys. Sessions were ended; the freeze follows.
@@ -349,10 +357,21 @@ async function holdRentalForPayment(state, jobId, now = Date.now(), why = {}) {
       console.error(`[Rental] PAYMENT HOLD on ${jobId}: buyer access could NOT be revoked (${r.reason}). The buyer can still reach the box while the payment is unmined.`);
     }
   }
-  // Task 4c: every hold freezes the box, edge or direct, after the revoke above.
-  if (active.paymentHoldAt && state.active.get(jobId) === active) {
-    await freezeRental(state, jobId, active, ctrl, findRentalLease(ctrl, active, jobId) || lease, now);
-  }
+  // Task 4c: every hold freezes the box, edge or direct, after the revoke above (freezeRental
+  // itself does nothing for a rental that is no longer held, or was replaced).
+  await freezeRental(state, jobId, active, ctrl, findRentalLease(ctrl, active, jobId) || lease, now);
+  return true;
+}
+
+// Fix round 1 (I1): a revoke that finished after its hold was lifted. When it emptied the keys
+// (or may have: a write that failed or timed out can still land), the restore is owed again.
+// A write that timed out is given the Docker call bound to land or die before the retry.
+const LATE_WRITE_GRACE_MS = 10_000;
+function oweRestoreAfterLiftedRevoke(ctrl, lease, rec, r, now, jobId) {
+  if (!(r && (r.ok || r.attempted))) return false;
+  if (lease && ctrl && typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null, { accessRestorePending: true });
+  rec.restoreRetry = { failures: 0, nextAt: r.ok ? now : now + LATE_WRITE_GRACE_MS };
+  console.warn(`[Rental] ${jobId}: the payment hold lifted while access was being revoked — the renter's keys will be restored again`);
   return true;
 }
 
@@ -366,10 +385,13 @@ function noteFreezeFailed(rec, err, now = Date.now()) {
   rec.freezeRetry = retry;
   return delay;
 }
+// Fix round 1 (M4): a paid renter is waiting on this one: 1m, then every 2m.
+const UNFREEZE_RETRY_MAX_MS = 2 * 60_000;
 function noteUnfreezeFailed(rec, err, now = Date.now()) {
-  const { retry, delay } = bumpBackoff(rec.unfreezeRetry, now);
+  const failures = ((rec.unfreezeRetry && rec.unfreezeRetry.failures) || 0) + 1;
+  const delay = Math.min(EDGE_RETRY_BASE_MS * 2 ** (failures - 1), UNFREEZE_RETRY_MAX_MS);
   rec.unfreezeError = (err && err.message) || String(err);
-  rec.unfreezeRetry = retry;
+  rec.unfreezeRetry = { failures, nextAt: now + delay };
   return delay;
 }
 
@@ -383,6 +405,8 @@ async function freezeRental(state, jobId, active, ctrl, lease, now = Date.now())
   // Lazy: compute-supply (and its providers) stays off the CLI's startup path.
   const { NO_FREEZE_CONTROL } = require('./compute-supply');
   if (!lease || !ctrl || typeof ctrl.freezeLease !== 'function') return { ok: false, code: NO_FREEZE_CONTROL, reason: 'no compute controller' };
+  // Fix round 1 (M2): only a rental that is held, and still this record, is ever paused.
+  if (!active.paymentHoldAt || (state && state.active && state.active.get(jobId) !== active)) return { ok: false, lifted: true };
   let r;
   try { r = await ctrl.freezeLease(lease); } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
   if (!r || typeof r !== 'object') r = { ok: false, reason: 'no result' };
@@ -408,6 +432,12 @@ async function freezeRental(state, jobId, active, ctrl, lease, now = Date.now())
   }
   const delay = noteFreezeFailed(active, r.reason, now);
   console.error(`[Rental] PAYMENT HOLD on ${jobId}: the machine could NOT be paused (attempt ${active.freezeRetry.failures}: ${active.freezeError}). The hold stays; what the renter left running keeps running until it is — retrying in ${Math.round(delay / 60000)}m`);
+  // Fix round 1 (ruling C): from the third failed freeze in a row the operator is alerted (the
+  // lease carries freezeAlert; an event goes out for the dashboard).
+  if (r.alert) {
+    console.error(`[Rental] ALERT: the machine for ${jobId} could not be paused ${r.failures} times in a row while its payment is unmined (${active.freezeError}). The renter's processes are still running. Check the Docker daemon on this host; stop the jail by hand if needed.`);
+    try { state && state.emitEvent && state.emitEvent('rental.freeze_failed', { jobId, leaseId: lease.id, failures: r.failures, reason: active.freezeError }); } catch { /* the log line stands */ }
+  }
   return r;
 }
 
@@ -501,6 +531,10 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   if (!unfrozen.ok) {
     delete active._holdAgain;
     const delay = noteUnfreezeFailed(active, unfrozen.reason, now);
+    // Fix round 1 (M4): an unpause that was cut off can still land. The rental is still held,
+    // so a freeze is owed, due now: the next poll pauses it again if it did.
+    if (!active.freezeRetry) active.freezeRetry = { failures: 0, nextAt: now };
+    else active.freezeRetry.nextAt = Math.min(Number(active.freezeRetry.nextAt) || 0, now);
     console.error(`[Rental] payment hold on ${jobId} NOT lifted: the machine could NOT be unpaused (attempt ${active.unfreezeRetry.failures}: ${active.unfreezeError}). Access stays revoked and the clock stays stopped — retrying in ${Math.round(delay / 60000)}m`);
     return false;
   }
@@ -757,7 +791,7 @@ async function adoptLiveRentals({
       // Task 4b item 6: a crash between persisting the hold and revoking leaves the renter's
       // keys on the box (or an earlier revoke failed). Revoke again: idempotent. An edge hold
       // has nothing left to revoke — the edge sockets died with the process.
-      if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec);
+      if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec, now);
       // Task 4c: and freeze it — a crash between persisting the freeze and the pause (or a pause
       // that failed) left the box running. Idempotent on a box that is already paused.
       await freezeRental(state, lease.jobId, rec, ctrl, lease, now);
@@ -980,11 +1014,17 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
 }
 
 // Task 4b item 6: re-revoke a held direct rental's access at restart; persist the outcome.
-async function resuspendHeldLease(ctrl, lease, rec) {
+async function resuspendHeldLease(ctrl, lease, rec, now = Date.now()) {
   let r = { ok: false, reason: 'no compute controller' };
   try {
     if (ctrl && typeof ctrl.suspendLeaseAccess === 'function') r = await ctrl.suspendLeaseAccess(lease);
   } catch (e) { r = { ok: false, reason: (e && e.message) || String(e) }; }
+  // Fix round 1 (I1): lifted (a webhook) while the re-revoke was in flight — as in the hold.
+  // Never write the finished hold back, and never clear what the lift still owes.
+  if (!rec.paymentHoldAt) {
+    oweRestoreAfterLiftedRevoke(ctrl, lease, rec, r, now, lease.jobId);
+    return;
+  }
   // Task 4c item 8: a key write that failed but may have landed still counts (the lift restores).
   const revoked = !!(r.ok || r.attempted);
   rec.paymentHoldAccessRevoked = revoked;
@@ -1091,6 +1131,7 @@ module.exports = {
   retryRentalEdge,
   retryOwedRestore,
   retryOwedFreeze,
+  UNFREEZE_RETRY_MAX_MS,
   isGpuRentalJob,
   isApiEndpointJob,
   startRentalJob,

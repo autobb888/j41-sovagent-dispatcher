@@ -1971,7 +1971,11 @@ test('follow-up 5: with nothing saved (no file, a symlink, an oversized file), t
   await p.restoreAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY }, savedAuthorizedKeys: out.savedAuthorizedKeys });
   assert.equal(keysIn(docker), `${RENTER_KEY}\n`, 'is not handed the platform key back');
   assert.equal(docker.files.get(AK).uid, 1000);
-  // a blank saved copy never writes an empty file: the delivered key instead
+  // a blank saved copy never writes an empty file. Task 4c fix round 1 (I1): with nothing saved, a
+  // file that still holds keys is left as it is; an emptied one gets the delivered key.
+  await p.restoreAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY }, savedAuthorizedKeys: ' \n' });
+  assert.equal(keysIn(docker), `${RENTER_KEY}\n`);
+  docker.files.set(AK, { type: 'file', body: '\n', mode: 0o600, uid: 1000 });
   await p.restoreAccess({ id: 'l', meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY }, savedAuthorizedKeys: ' \n' });
   assert.equal(keysIn(docker), `${PLATFORM_KEY}\n`);
 });

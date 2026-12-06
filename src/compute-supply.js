@@ -55,6 +55,8 @@ const NO_ACCESS_CONTROL = 'NO_ACCESS_CONTROL';
 
 // Task 4c: freezeLease's result code for a provider that cannot freeze a rental at all.
 const NO_FREEZE_CONTROL = 'NO_FREEZE_CONTROL';
+// Fix round 1 (ruling C): consecutive failed freezes on one lease before the operator is alerted.
+const FREEZE_ALERT_AFTER = 3;
 
 // Fix round 3 (M2): a lease without the renter's saved authorized_keys copy (released leases,
 // and anything served outside this process, e.g. the control API's /v1/leases).
@@ -233,16 +235,22 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     if (!provider || typeof provider.freeze !== 'function') return { ok: false, code: NO_FREEZE_CONTROL, reason: 'provider cannot freeze a rental' };
     const cur = leases.get(lease.id);
     if (!cur) return { ok: false, reason: 'no such lease' };
+    // A rental that is over is being torn down, not frozen.
+    if (cur.state === 'released' || cur.state === 'release-pending') return { ok: false, reason: `lease is ${cur.state}` };
     leases.set(lease.id, { ...cur, frozen: true });
     persist();
     let reason = null;
     try { await provider.freeze(cur); } catch (e) { reason = (e && e.message) || String(e); }
     const after = leases.get(lease.id);
+    let failures = 0;
     if (after && after.state !== 'released') {
-      leases.set(lease.id, { ...after, freezeOwed: reason != null });
+      // Fix round 1 (ruling C): consecutive failed freezes are counted on the lease; from the
+      // third on it carries freezeAlert (shown by the leases command and /v1/leases).
+      failures = reason == null ? 0 : (Number(after.freezeFailures) || 0) + 1;
+      leases.set(lease.id, { ...after, freezeOwed: reason != null, freezeFailures: failures, freezeAlert: failures >= FREEZE_ALERT_AFTER });
       persist();
     }
-    return reason == null ? { ok: true } : { ok: false, reason };
+    return reason == null ? { ok: true } : { ok: false, reason, failures, alert: failures >= FREEZE_ALERT_AFTER };
   }
 
   // Task 4c: undo freezeLease. ok only when the box is known not to be paused (unpaused now,
@@ -259,7 +267,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     }
     const after = leases.get(lease.id);
     if (after && (after.frozen || after.freezeOwed)) {
-      leases.set(lease.id, { ...after, frozen: false, freezeOwed: false });
+      leases.set(lease.id, { ...after, frozen: false, freezeOwed: false, freezeFailures: 0, freezeAlert: false });
       persist();
     }
     return { ok: true };
@@ -392,6 +400,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       else console.error(`[Compute] ${lease.id} is on a payment hold but is running, and could NOT be paused (${r.reason})`);
     } else if (!lease.paymentHoldAt && health.paused) {
       const r = await unfreezeLease(lease);
+      // Fix round 1 (M1): held meanwhile. That hold's own pause landed before this unpause, and
+      // its session kill was refused on the paused box: end the sessions (when the hold revoked
+      // direct access) and freeze it again.
+      const held = leases.get(lease.id);
+      if (held && held.paymentHoldAt && held.state !== 'released') {
+        const provider = reconstructProvider(held);
+        if (held.paymentHoldAccessRevoked && provider && typeof provider.endSessions === 'function') {
+          try { await provider.endSessions(held); } catch { /* the freeze below still runs */ }
+        }
+        const f = await freezeLease(held);
+        if (!f.ok) console.error(`[Compute] ${lease.id} was held while it was being unpaused, and could NOT be paused again (${f.reason})`);
+        return;
+      }
       if (r.ok) console.warn(`[Compute] ${lease.id} is not on a payment hold but was paused — unpaused`);
       else console.error(`[Compute] ${lease.id} is not on a payment hold but is paused, and could NOT be unpaused (${r.reason})`);
     }
@@ -401,8 +422,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
     try {
-      for (const [id, lease] of [...leases.entries()]) {
-        if (lease.state === 'released') continue;
+      for (const id of [...leases.keys()]) {
+        // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
+        // extension or a hold written meanwhile must be what expiry is decided on.
+        const lease = leases.get(id);
+        if (!lease || lease.state === 'released') continue;
         const provider = reconstructProvider(lease);
         const agentId = (bound.get(id) || {}).agentId ?? lease.boundAgentId ?? null;
 
@@ -541,4 +565,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
