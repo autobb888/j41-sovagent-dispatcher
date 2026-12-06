@@ -36,7 +36,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
@@ -16541,6 +16541,21 @@ async function startJob(state, job, agentInfo) {
   } else {
     await startJobLocal(state, job, agentInfo);
   }
+  await recordPaidAtSpawn(state, job, agentInfo);
+}
+
+// Fix round 1 (M2): record on the new worker record the extensions its budget includes, so a
+// reversal with no record of its own takes back only those (extensionReverseGrant). Until it is
+// set, a reversal takes back nothing it did not grant itself.
+async function recordPaidAtSpawn(state, job, agentInfo) {
+  const active = state.active.get(job.id);
+  if (!active || active.job !== job) return; // not placed (boot failed), or not this spawn
+  let client = null;
+  try { client = (await getAgentSession(state, agentInfo)).client; } catch (e) {
+    console.warn(`[Extension] ${job.id.substring(0, 8)}: paid extensions not recorded at spawn (${e.message})`);
+    return;
+  }
+  active.paidAtSpawn = await paidExtensionsAtSpawn(client, job);
 }
 
 async function startRentalJobWired(state, job, agentInfo) {

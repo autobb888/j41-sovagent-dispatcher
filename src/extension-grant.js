@@ -67,7 +67,9 @@ function extensionReverseGrant(job, data) {
   let n = (job.grantedExtensionTokens && job.grantedExtensionTokens.get(key)) || 0;
   if (n > 0) {
     job.grantedExtensionTokens.delete(key);
-  } else if (data.reversed === true && !(job.seenExtensions && job.seenExtensions.has(key))) {
+  } else if (data.reversed === true && !(job.seenExtensions && job.seenExtensions.has(key))
+    && job.paidAtSpawn instanceof Set && job.paidAtSpawn.has(key)) {
+    // Fix round 1 (M2): only an extension that was paid when this worker spawned is in its budget.
     const g = Number(data.grantedTokens);
     n = Number.isInteger(g) && g > 0 ? g : 0;
     if (n > 0 && !job.grantedExtensionTokens) job.grantedExtensionTokens = new Map(); // the poll's re-grant reads it
@@ -79,4 +81,32 @@ function extensionReverseGrant(job, data) {
   return n;
 }
 
-module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant };
+/**
+ * Fix round 1 (M2): the extensions a labour worker's budget was built on. The budget comes from
+ * job.amount at spawn, and the backend raises job.amount in the same transaction that flips an
+ * extension to 'paid' (extension-settle.ts), so the spawn amount includes exactly the extensions
+ * paid when that job object was read. Read the list, then the job again: only if the job's amount
+ * still equals the spawn amount are the listed paid extensions known to be in the budget. A stale
+ * spawn job (a reactivation-queue copy from pause time, an extension paid since) or an unreadable
+ * API records none: the fallback then never takes back tokens the worker might not have had.
+ * Rework invoices buy no tokens (and their signals never reach the token reversal).
+ */
+async function paidExtensionsAtSpawn(client, job) {
+  const id8 = String(job && job.id).substring(0, 8);
+  try {
+    const list = await client.getExtensions(job.id);
+    const now = await client.getJob(job.id);
+    if (!now || Number(now.amount) !== Number(job.amount)) {
+      console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn — the job amount moved since it was read (${job.amount} → ${now && now.amount}); a reversed extension's tokens are taken back only from this worker's own grants`);
+      return new Set();
+    }
+    return new Set((list || [])
+      .filter((e) => e && e.status === 'paid' && e.kind !== 'rework' && e.id)
+      .map((e) => String(e.id)));
+  } catch (e) {
+    console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn (${(e && e.message) || e}); a reversed extension's tokens are taken back only from this worker's own grants`);
+    return new Set();
+  }
+}
+
+module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant, paidExtensionsAtSpawn };

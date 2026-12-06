@@ -636,7 +636,7 @@ test('I1: the real lease store keeps accessRestorePending through a clear that a
 // Item 7 (3.6 roadmap): a reversed extension's tokens come back from the live budget, also when
 // they were granted at approval or the dispatcher lost its record; never below what is spent.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-const { extensionReverseGrant } = require('../src/extension-grant.js');
+const { extensionReverseGrant, paidExtensionsAtSpawn } = require('../src/extension-grant.js');
 const { Executor } = require('../src/executors/base');
 
 test('item 7: approval-time grants (free extension) are reversible like paid ones', () => {
@@ -651,7 +651,8 @@ test('item 7: approval-time grants (free extension) are reversible like paid one
 });
 
 test('item 7: with no record of the extension on this worker (restart / respawn after it was paid), the platform grantedTokens is what is taken back — once', () => {
-  const job = {};
+  // Fix round 1 (M2): only for an extension recorded as paid when this worker spawned.
+  const job = { paidAtSpawn: new Set(['x-1']) };
   assert.equal(extensionReverseGrant(job, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 700);
   assert.equal(extensionReverseGrant(job, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 0, 'a duplicate delivery takes nothing more');
   // ...and a re-paid (reapplied) extension gives them back.
@@ -714,6 +715,10 @@ test('item 7: the worker takes the tokens back but never below what it has spent
 test('item 7: end to end — an expired extension on a respawned worker (no record) takes the platform grantedTokens back, once per reversal', async () => {
   const h = harness();
   h.be.exts.push({ id: 'ext-x7', kind: 'extension', status: 'paid', amount: 1, estimated_tokens: 700, granted_tokens: null, agent_txid: '7'.repeat(64), fee_txid: '7'.repeat(64) });
+  h.be.db.amount += 1; // extension-settle.ts: the paid flip and amount += ext.amount, one transaction
+  // The worker spawned after it was paid: its budget (job.amount) includes it (M2: recorded at spawn).
+  const a = h.state.active.get(h.jobId);
+  a.paidAtSpawn = await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be));
   const row = { txid: '7'.repeat(64), scope: 'ext:ext-x7', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
   h.be.watch.push(row);
   const bodies = wire.sweepDeadExt(h.be, row, 'expired');
@@ -721,6 +726,76 @@ test('item 7: end to end — an expired extension on a respawned worker (no reco
   await deliverAll(h, bodies); // webhooks are at-least-once
   const dec = h.sent.filter((m) => m.type === 'budget_decreased');
   assert.deepEqual(dec, [{ type: 'budget_decreased', data: { tokens: 700, extensionId: 'ext-x7' } }]);
+});
+
+// Fix round 1, M2: the platform-count fallback may take back only tokens the worker's budget
+// was built on: extensions already paid when it spawned (job.amount includes them: the settle
+// raises amount in the same transaction as the paid flip). One paid after the spawn whose paid
+// signal never reached this record was never in its budget, so it is not taken back.
+function settleExtension(s, id, amount, tokens) {
+  s.exts.push({ id, kind: 'extension', status: 'paid', amount, estimated_tokens: tokens, granted_tokens: null, agent_txid: 'a'.repeat(64), fee_txid: 'a'.repeat(64), created_at: new Date().toISOString() });
+  s.db.amount += amount;
+}
+
+test('M2: the fallback takes back only an extension recorded as paid at spawn', () => {
+  assert.equal(extensionReverseGrant({}, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 0, 'no spawn record: nothing guessed');
+  assert.equal(extensionReverseGrant({ paidAtSpawn: new Set(['other']) }, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 0, 'paid after the spawn');
+  assert.equal(extensionReverseGrant({ paidAtSpawn: new Set(['x-1']) }, { extensionId: 'x-1', reversed: true, grantedTokens: 700 }), 700);
+  // a record of its own still wins over the spawn record
+  const job = { paidAtSpawn: new Set(['x-2']) };
+  extensionGrantOnApproval(job, { extensionId: 'x-2', amount: 1 }, 500); // held again, never re-granted
+  assert.equal(extensionReverseGrant(job, { extensionId: 'x-2', reversed: true, grantedTokens: 500 }), 0);
+});
+
+test('M2: paidExtensionsAtSpawn records the paid extensions the spawn amount includes (not unpaid, closed or rework rows)', async () => {
+  const h = harness();
+  settleExtension(h.be, 'ext-a', 1, 700);
+  h.be.exts.push({ id: 'ext-b', kind: 'extension', status: 'approved', amount: 2, estimated_tokens: 900 });
+  h.be.exts.push({ id: 'ext-c', kind: 'extension', status: 'closed', amount: 3, estimated_tokens: 900 });
+  wire.reworkAccept(h.be, { cost: 2, extensionId: 'rw-m2' });
+  wire.reworkPaid(h.be, 'rw-m2');
+  h.be.db.amount += 2;
+  h.be.db.status = 'in_progress';
+  const set = await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be));
+  assert.deepEqual([...set], ['ext-a']);
+});
+
+test('M2: a stale spawn job (an extension was paid after it was read) or an unreadable API records nothing, and says so', async () => {
+  const h = harness();
+  const spawnJob = wire.formatJob(h.be); // e.g. the reactivation-queue copy from pause time
+  settleExtension(h.be, 'ext-late', 1, 700); // the buyer extended while paused: amount moved on
+  const lines = await captureLogs(async () => {
+    const set = await paidExtensionsAtSpawn(client(h), spawnJob);
+    assert.deepEqual([...set], [], 'the budget (spawnJob.amount) does not include ext-late');
+  });
+  assert.ok(lines.some((l) => /paid extensions/i.test(l) && l.includes(h.jobId.substring(0, 8))), lines.join('\n'));
+  h.fail = true;
+  const lines2 = await captureLogs(async () => {
+    assert.deepEqual([...(await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be)))], []);
+  });
+  assert.ok(lines2.some((l) => /paid extensions/i.test(l)), lines2.join('\n'));
+});
+
+test('M2: end to end — an extension paid after the spawn, whose paid signal this worker never got, is not taken from its budget when it expires', async () => {
+  const h = harness();
+  const a = h.state.active.get(h.jobId);
+  a.paidAtSpawn = await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be)); // spawned first
+  settleExtension(h.be, 'ext-after', 1, 700); // its job.extension_paid was lost
+  const row = { txid: 'a'.repeat(64), scope: 'ext:ext-after', legs: ['labour', 'fee'], state: 'late', first_seen_height: 990 };
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepDeadExt(h.be, row, 'expired'));
+  assert.deepEqual(h.sent.filter((m) => m.type === 'budget_decreased'), [], 'never in its budget: nothing taken');
+});
+
+test('M2: wiring — a labour spawn records paidAtSpawn on the new worker record, after it is placed', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const start = src.indexOf('async function startJob(state, job, agentInfo) {');
+  const body = src.slice(start, src.indexOf('\n}\n', start));
+  assert.match(body, /await startJobLocal\(state, job, agentInfo\);\s*\}\s*await recordPaidAtSpawn\(state, job, agentInfo\);/);
+  const rec = src.slice(src.indexOf('async function recordPaidAtSpawn('), src.indexOf('\n}\n', src.indexOf('async function recordPaidAtSpawn(')));
+  assert.match(rec, /const active = state\.active\.get\(job\.id\);/);
+  assert.match(rec, /active\.job !== job/);
+  assert.match(rec, /active\.paidAtSpawn = await paidExtensionsAtSpawn\(/);
 });
 
 test('item 7: wiring — the worker routes both budget messages through budget-reversal; every re-grant names its extension', () => {
