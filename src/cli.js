@@ -37,7 +37,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant } = require('./extension-grant.js');
-const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -10860,6 +10860,7 @@ async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
     return lifted;
   }
   if (!reworkStartAllowed(job)) {
+    if (job && job.status === 'rework' && !reworkAwaitingPayment(job) && reworkWaitsOnHire(state, jobId, job, 'rework hold')) return false;
     if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return false;
   }
@@ -10931,6 +10932,19 @@ async function handleReworkPaymentSignal(state, agentInfo, event, jobId, data, d
   return false;
 }
 
+// Task 4b item 10: a rework whose hire payment is dead / late / missing waits. Logged once per
+// job until it clears (the poll re-checks every pass); returns true when it must wait.
+function reworkWaitsOnHire(state, jobId, job, where) {
+  const why = reworkHireUnpaid(job);
+  if (!why) { state._reworkHireWait?.delete(jobId); return false; }
+  if (!state._reworkHireWait) state._reworkHireWait = new Set();
+  if (!state._reworkHireWait.has(jobId)) {
+    state._reworkHireWait.add(jobId);
+    console.warn(`[Payment] Job ${jobId.substring(0, 8)} rework not started (${where}) — its hire payment is ${why}. Waiting; re-checked each poll.`);
+  }
+  return true;
+}
+
 // job.extension_paid with kind 'rework': the rework is bought — start it. A live worker is
 // told directly (with the cost, for onReworkRequested); a held one is resumed; with no worker
 // the dispute path respawns one (whose poll then sends the rework), and the reconcile
@@ -10942,6 +10956,9 @@ async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}, ctx =
   const job = await readReworkJob(state, jobId, deps, { agentInfo, ...ctx });
   if (!job) return { started: false, deferred: true };
   if (!reworkStartAllowed(job)) {
+    if (job.status === 'rework' && !reworkAwaitingPayment(job) && reworkWaitsOnHire(state, jobId, job, 'rework paid')) {
+      return { started: false, hireUnpaid: true };
+    }
     console.log(`[Webhook] Rework paid signal for job ${jobId.substring(0, 8)} ignored — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return { started: false, stale: true };
   }
@@ -13562,6 +13579,9 @@ async function pollForJobs(state) {
       } else if (currentJob.status === 'rework') {
         // WS5: a priced rework starts only once its invoice is paid (job.extension_paid kind rework).
         if (reworkAwaitingPayment(currentJob)) continue;
+        // Task 4b item 10: nor while its hire payment is dead / late / missing (re-checked here
+        // every poll; _lastSentStatus stays unset so the next pass decides again).
+        if (reworkWaitsOnHire(state, jobId, currentJob, 'poll')) continue;
         // Fix round 2 (#5): the worker's onReworkRequested gets the cost here too.
         if (sendToJobAgent(activeInfo, { type: 'dispute.rework_accepted', data: { jobId, reworkCost: reworkCostOf(currentJob) } })) {
           state._lastSentStatus.set(jobId, currentJob.status);
@@ -14066,9 +14086,23 @@ async function handleWebhookEvent(state, agentId, payload) {
         break;
       }
       const reworkJob = state.active.get(jobId);
+      if (!reworkJob || !jobId) break;
+      // Task 4b item 10: decided on the re-read job (fix round 3 #2): a rework whose hire payment
+      // is dead / late / missing waits; an unreadable job starts nothing here (the poll does).
+      let acceptedJob = null;
+      try { acceptedJob = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch (e) {
+        console.warn(`[Webhook] Rework accepted for job ${jobId.substring(0, 8)}, job unreadable (${e.message}) — the poll starts it`);
+        break;
+      }
+      if (!reworkStartAllowed(acceptedJob)) {
+        if (!reworkWaitsOnHire(state, jobId, acceptedJob, 'rework accepted')) {
+          console.log(`[Webhook] Rework accepted for job ${jobId.substring(0, 8)} not started — job is ${acceptedJob?.status}`);
+        }
+        break;
+      }
       // See dispute.resolved above — this one silently never reached a Docker
       // worker, so webhook-mode rework never ran at all.
-      if (reworkJob && sendToJobAgent(reworkJob, { type: 'dispute.rework_accepted', data }) && jobId) {
+      if (sendToJobAgent(reworkJob, { type: 'dispute.rework_accepted', data })) {
         state._lastSentStatus.set(jobId, 'rework');
       }
       break;

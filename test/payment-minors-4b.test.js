@@ -778,3 +778,91 @@ test('item 9: the poll uses [budget].rate_max_age_ms, the same limit the contain
   const start = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
   assert.match(start, /await pollVrscRateOnce\(client\)/);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 10: a labour job in rework whose hire is dead or unpaid (payment.hireDead, or watchState
+// late / missing / dead) does not start or resume its rework: logged, and re-checked each poll.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const { reworkStartAllowed } = require('../src/rework-payment.js');
+const reworkSends = (h) => h.sent.filter((m) => m.type === 'dispute.rework_accepted');
+
+function disputedLabour({ hire = 'conflicted' } = {}) {
+  const h = harness();
+  h.be.db.status = 'disputed';
+  h.be.dispute = { action: 'rework', rework_accepted: false, rework_cost: 0 };
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  if (hire === 'conflicted' || hire === 'expired') wire.sweepDeadHire(h.be, row, hire);
+  else row.state = hire; // late / missing (the sweep's job.payment.late does not hold a disputed job)
+  return { h, row };
+}
+
+test('item 10: reworkStartAllowed refuses a rework whose hire is dead, late or missing (the backend still reads it verified)', () => {
+  for (const hire of ['conflicted', 'expired', 'late', 'missing']) {
+    const { h } = disputedLabour({ hire });
+    wire.reworkAccept(h.be);
+    const job = wire.formatJob(h.be);
+    assert.equal(job.status, 'rework', `${hire}: the backend accepted the rework`);
+    assert.equal(job.payment.verified, true, `${hire}: verified stays true on a disputed / rework job`);
+    assert.equal(reworkStartAllowed(job), false, hire);
+  }
+  const ok = harness();
+  ok.be.db.status = 'disputed';
+  ok.be.watch.push({ ...wire.hireRow(ok.be), state: 'mined' });
+  wire.reworkAccept(ok.be);
+  assert.equal(reworkStartAllowed(wire.formatJob(ok.be)), true, 'a settled hire starts');
+});
+
+test('item 10: a free rework accepted on a dead hire is not started by the webhook or the poll; it starts once the hire reads settled', async () => {
+  const { h, row } = disputedLabour({ hire: 'conflicted' });
+  const lines = await captureLogs(async () => {
+    await deliverAll(h, wire.reworkAccept(h.be));
+    await pollForJobs(h.state);
+    await pollForJobs(h.state);
+  });
+  assert.deepEqual(reworkSends(h), [], 'no rework started');
+  const waits = lines.filter((l) => /rework/i.test(l) && /hire payment/i.test(l) && /dead/.test(l));
+  assert.ok(waits.length >= 1, lines.join('\n'));
+  assert.ok(waits.length <= 2, `logged on the webhook and once by the poll, not every poll:\n${waits.join('\n')}`);
+  // The hire is re-paid and its watch row mines (an operator re-records it): the next poll starts the rework.
+  row.state = 'mined';
+  h.be.db.payment_verified = true;
+  await pollForJobs(h.state);
+  assert.equal(reworkSends(h).length, 1);
+});
+
+test('item 10: a late hire leg also waits; an unreadable job on the webhook starts nothing (the poll decides)', async () => {
+  const { h, row } = disputedLabour({ hire: 'late' });
+  const bodies = wire.reworkAccept(h.be);
+  h.fail = true;
+  await deliverAll(h, bodies);
+  assert.deepEqual(reworkSends(h), [], 'unreadable: not started');
+  h.fail = false;
+  await pollForJobs(h.state);
+  assert.deepEqual(reworkSends(h), [], 'late hire: not started');
+  row.state = 'mined';
+  await pollForJobs(h.state);
+  assert.equal(reworkSends(h).length, 1);
+});
+
+test('item 10: a PAID rework on a dead hire is not started by job.extension_paid, and a rework-held worker is not resumed', async () => {
+  // extension_paid with a live worker
+  const { h } = disputedLabour({ hire: 'expired' });
+  await deliverAll(h, wire.reworkAccept(h.be, { cost: 2, extensionId: 'rw-10' }));
+  const lines = await captureLogs(() => deliverAll(h, wire.reworkPaid(h.be, 'rw-10')));
+  assert.deepEqual(reworkSends(h), []);
+  assert.ok(lines.some((l) => /hire payment/i.test(l) && /dead/.test(l)), lines.join('\n'));
+  // a worker held for its rework payment: the invoice settles but the hire is dead: kept held
+  const b = disputedLabour({ hire: 'conflicted' }).h;
+  await deliverAll(b, wire.reworkAccept(b.be, { cost: 2, extensionId: 'rw-10b' }));
+  b.be.exts[0].agent_txid = 'e'.repeat(64);
+  b.be.exts[0].fee_txid = 'e'.repeat(64);
+  b.be.watch.push({ txid: 'e'.repeat(64), scope: 'ext:rw-10b', legs: ['labour', 'fee'], state: 'late', first_seen_height: 995 });
+  await deliverAll(b, [wire.wrap('job.payment.late', b.be, { jobId: b.be.db.id, txid: 'e'.repeat(64), scope: 'ext:rw-10b', legs: ['labour', 'fee'], state: 'late', extensionId: 'rw-10b', amount: 2, reversed: false, grantedTokens: null, kind: 'rework' })]);
+  assert.equal(queueEntry(b)?.reworkHold, true, 'held for the late rework leg');
+  b.be.watch.find((r) => r.scope === 'ext:rw-10b').state = 'mined';
+  await deliverAll(b, wire.reworkPaid(b.be, 'rw-10b'));
+  await pollForJobs(b.state);
+  assert.deepEqual(b.respawns, [], 'not resumed: the hire is dead');
+  assert.equal(queueEntry(b)?.reworkHold, true, 'still waiting, re-checked each poll');
+});

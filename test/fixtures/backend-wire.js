@@ -322,3 +322,29 @@ function sweepMinedHire(s, row) {
   return [wrap('job.payment.mined', s, { jobId: s.db.id, txid: row.txid, scope: row.scope, legs: row.legs })];
 }
 module.exports.sweepMinedHire = sweepMinedHire;
+
+/**
+ * POST /v1/jobs/:id/dispute/rework-accept (jobs.ts): disputed → rework, rework_accepted, and a
+ * priced rework opens its invoice (an 'approved' kind 'rework' extension row). The route does
+ * not look at the hire payment. Emits job.dispute.rework_accepted: `{jobId}` for a free rework,
+ * `{jobId, awaitingPayment: true, extensionId, reworkCost}` for a priced one.
+ */
+function reworkAccept(s, { cost = 0, extensionId = `rw-${crypto.randomUUID()}` } = {}) {
+  s.db.status = 'rework';
+  s.dispute = { ...(s.dispute || {}), action: 'rework', rework_accepted: true, rework_cost: cost };
+  if (cost > 0) {
+    s.exts.push({ id: extensionId, kind: 'rework', status: 'approved', amount: cost });
+    return [wrap('job.dispute.rework_accepted', s, { jobId: s.db.id, awaitingPayment: true, extensionId, reworkCost: cost })];
+  }
+  return [wrap('job.dispute.rework_accepted', s, { jobId: s.db.id })];
+}
+
+/** The rework invoice is paid and settles (extension-settle.ts): status paid, job.extension_paid kind 'rework'. */
+function reworkPaid(s, extensionId) {
+  const e = s.exts.find((x) => x.id === extensionId);
+  Object.assign(e, { status: 'paid', agent_txid: e.agent_txid || 'f'.repeat(64), fee_txid: e.fee_txid || 'f'.repeat(64) });
+  return [wrap('job.extension_paid', s, { jobId: s.db.id, extensionId, amount: e.amount, currency: s.db.currency, kind: 'rework' })];
+}
+module.exports.reworkAccept = reworkAccept;
+module.exports.reworkPaid = reworkPaid;
+module.exports.wrap = wrap;

@@ -89,9 +89,21 @@ function reworkHoldAllowed(job) {
   return !!(job && typeof job === 'object' && job.status === 'rework' && reworkAwaitingPayment(job));
 }
 
-/** Start (or resume) a rework only while the job is in 'rework' with no open invoice. */
+/**
+ * Start (or resume) a rework only while the job is in 'rework' with no open invoice, and its
+ * hire is not unpaid. Task 4b item 10: the backend accepts a rework on a disputed job whose hire
+ * payment died (it reads payment.verified true, watchState 'dead', hireDead true) or is late /
+ * missing; the seller must not redo work nobody has paid for. The caller logs and waits; the
+ * poll re-checks.
+ */
 function reworkStartAllowed(job) {
-  return !!(job && typeof job === 'object' && job.status === 'rework' && !reworkAwaitingPayment(job));
+  return !!(job && typeof job === 'object' && job.status === 'rework' && !reworkAwaitingPayment(job) && !watchUnpaid(job));
+}
+
+/** Task 4b item 10: why a rework waits on its hire: 'dead' | 'late' | 'missing', or null. */
+function reworkHireUnpaid(job) {
+  if (!job || typeof job !== 'object' || !watchUnpaid(job)) return null;
+  return job.payment && job.payment.hireDead === true ? 'dead' : String((job.payment && job.payment.watchState) || 'unpaid');
 }
 
 /** The poll's converse hold: in 'rework', invoice open, and a recorded leg reads late/missing. */
@@ -161,6 +173,6 @@ function rentalHoldDecision(job, holdKind, holdExt) {
 
 module.exports = {
   reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf,
-  isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHoldDue, rentalHireSettled,
+  isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHireSettled,
   rentalRestoreAfterCancelAllowed, rentalReworkLiftAllowed, rentalHoldDecision, REWORK_CANCELLED_SYSTEM_REASONS,
 };
