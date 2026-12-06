@@ -14281,19 +14281,10 @@ async function handleWebhookEvent(state, agentId, payload) {
       const pauseInfo = state.active.get(jobId);
       if (pauseInfo && !pauseInfo.paused && !pauseInfo._pausing) {
         pauseInfo._pausing = true;   // synchronous guard — survives the await yields below
-        // For free-lifecycle agents, auto-extend to resume before tearing down
-        // ...but never on a payment hold (pauseReason PAYMENT_NOT_MINED, payment integrity 3.1).
-        const { shouldAutoExtendPaused } = require('./reactivation-poll.js');
-        if (shouldAutoExtendPaused(data, pauseInfo, data?.job)) {
-          try {
-            const agentSession = await getAgentSession(state, pauseInfo.agentInfo);
-            // SDK signature is (jobId, amount, reason) — an object here sent NaN to the platform
-            await agentSession.client.requestExtension(jobId, 0, 'Auto-resume (free lifecycle)');
-            console.log(`[Webhook] Auto-extended paused job ${jobId?.substring(0, 8)} (free lifecycle)`);
-          } catch (extErr) {
-            console.warn(`[Webhook] Auto-extend failed: ${extErr.message}`);
-          }
-        }
+        // Task 4b item 12: an idle auto-pause is not undone by an automatic free extension (it
+        // resumed every idle free-lifecycle job at once, so idle pause never freed anything).
+        // The worker waits in the reactivation queue; the buyer resumes it (a free extension
+        // or reactivation → job.resumed → respawn) or pause_ttl ends it.
         await moveJobToReactivationQueue(state, jobId);
       }
       break;

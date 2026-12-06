@@ -866,3 +866,57 @@ test('item 10: a PAID rework on a dead hire is not started by job.extension_paid
   assert.deepEqual(b.respawns, [], 'not resumed: the hire is dead');
   assert.equal(queueEntry(b)?.reworkHold, true, 'still waiting, re-checked each poll');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 12: an idle auto-pause is not undone by an automatic free extension. The worker goes to
+// the reactivation queue; the BUYER resumes it (a free extension → job.resumed), which respawns.
+// Bodies: worker/index.ts idle pause, jobs.ts free-extension resume.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+function idlePause(s) {
+  Object.assign(s.db, { status: 'paused', paused_from_status: null, pause_reason: null });
+  return [wrapIdle(s)];
+}
+function wrapIdle(s) { return wire.wrap('job.paused', s, { jobId: s.db.id, auto: true, reason: 'idle_timeout', pauseReason: null }); }
+function buyerFreeExtension(s) {
+  // POST /v1/jobs/:id/extensions amount 0: paused → in_progress, then job.resumed.
+  Object.assign(s.db, { status: 'in_progress' });
+  return [wire.wrap('job.resumed', s, { jobId: s.db.id, resumedBy: s.db.buyer_verus_id, jailboxUid: null, method: 'free-extension' })];
+}
+
+test('item 12: an idle auto-pause of a free-lifecycle job sends no extension request; the worker waits in the reactivation queue', async () => {
+  const h = harness();
+  h.state.active.get(h.jobId).reactivationFee = 0;
+  h.state.active.get(h.jobId).pauseTtlMin = 60;
+  await deliverAll(h, idlePause(h.be));
+  assert.deepEqual(h.extensionRequests, [], 'no automatic free extension');
+  assert.equal(h.state.active.has(h.jobId), false, 'worker stopped');
+  const e = queueEntry(h);
+  assert.ok(e, 'queued for reactivation');
+  assert.equal(e.readyToRespawn, false);
+  assert.equal(e.paymentHold, undefined);
+  assert.deepEqual(h.respawns, []);
+});
+
+test('item 12: the buyer\'s free extension (job.resumed) respawns the paused worker', async () => {
+  const h = harness();
+  h.state.active.get(h.jobId).reactivationFee = 0;
+  await deliverAll(h, idlePause(h.be));
+  assert.equal(queueEntry(h).readyToRespawn, false);
+  // job.resumed (not PAYMENT_MINED) marks the entry ready and runs the real respawn pass, which
+  // picks this job and starts it (in this test process the start cannot place a worker, so the
+  // pass re-queues it, still ready, and says so).
+  const lines = await captureLogs(() => deliverAll(h, buyerFreeExtension(h.be)));
+  assert.ok(lines.some((l) => /\[Reactivation\] Respawn/.test(l) && l.includes(h.jobId.substring(0, 8))), lines.join('\n'));
+  assert.equal(queueEntry(h).readyToRespawn, true);
+  assert.deepEqual(h.extensionRequests, []);
+});
+
+test('item 12: wiring — job.paused has no extension request, and shouldAutoExtendPaused is gone', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const s = src.indexOf("case 'job.paused':");
+  const block = src.slice(s, src.indexOf("case 'job.delivered':", s));
+  assert.doesNotMatch(block, /requestExtension/);
+  assert.match(block, /await moveJobToReactivationQueue\(state, jobId\);/);
+  assert.equal(require('../src/reactivation-poll.js').shouldAutoExtendPaused, undefined);
+  assert.equal(/shouldAutoExtendPaused/.test(src), false);
+});
