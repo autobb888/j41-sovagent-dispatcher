@@ -1592,3 +1592,61 @@ test('follow-up 2: a rental held (or replaced) while the restart adopt is attach
   }
 });
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-up 1: an edge-mode rental held while its edge was already down takes the direct branch
+// (paymentHoldEdge false). Across a restart its retry state was lost: adopt's held branch set
+// none and the lift (hadEdge false) armed none, so the renter had no public SSH until another
+// restart. Adopt's held branch now arms the retry for an edge-mode lease whose hold has no edge,
+// and so does the lift.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+test('follow-up 1: an edge-mode rental held with its edge already down, then restarted while held, gets its edge back once the hold lifts', async () => {
+  const h = edgeHarness();
+  await captureLogs(() => restart(h)); // the edge attach fails: edge down, retry armed
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  await deliverAll(h, wire.sweepLateHire(h.be, row)); // held: direct branch (no edge to drop)
+  assert.equal(h.leases.get(h.lease.id).paymentHoldEdge, false);
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAccessRevoked, true);
+  await captureLogs(() => restart(h)); // the process dies while held
+  const a = h.state.active.get(h.jobId);
+  assert.ok(a.paymentHoldAt, 'still held after the restart');
+  assert.ok(a.edgeRetry, 'the edge is still owed');
+  h.edgeDown = false;
+  wire.sweepMinedHire(h.be, row);
+  await pollForJobs(h.state); // lifts (keys restored), then the due retry attaches
+  assert.equal(a.paymentHoldAt, null);
+  assert.ok(a.edge && a.edge.host === 'edge.example', 'public SSH back without another restart');
+});
+
+test('follow-up 1: a lift of an edge-mode rental whose hold had no edge arms the edge retry itself (and a direct-mode lift does not)', async () => {
+  const h = edgeHarness();
+  await captureLogs(() => restart(h));
+  const a = h.state.active.get(h.jobId);
+  delete a.edgeRetry; // e.g. a lease adopted held by an older dispatcher
+  await rw.holdRentalForPayment(h.state, h.jobId, Date.now(), { kind: 'hire' });
+  h.edgeDown = false;
+  await rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge });
+  assert.deepEqual(a.edgeRetry && a.edgeRetry.failures, 0, 'armed, due now');
+  await pollForJobs(h.state);
+  assert.ok(a.edge);
+  // an edge retry already backing off keeps its backoff through a hold and lift (no hammering)
+  const b = edgeHarness();
+  await captureLogs(() => restart(b));
+  const ba = b.state.active.get(b.jobId);
+  ba.edgeRetry = { failures: 3, nextAt: Date.now() + 8 * 60_000 };
+  await rw.holdRentalForPayment(b.state, b.jobId, Date.now(), { kind: 'hire' });
+  await rw.releaseRentalPaymentHold(b.state, b.jobId, { client: client(b), signMessage: () => 's', attachEdge: b.state._paymentDeps.attachEdge });
+  assert.equal(ba.edgeRetry.failures, 3, 'backoff kept');
+  // direct mode: nothing to arm
+  const d = harness({ kind: 'gpu-rental' });
+  d.be.db.status = 'delivered';
+  await rw.holdRentalForPayment(d.state, d.jobId, Date.now(), { kind: 'hire' });
+  await rw.releaseRentalPaymentHold(d.state, d.jobId, { client: client(d), signMessage: () => 's' });
+  assert.equal(d.state.active.get(d.jobId).edgeRetry, undefined);
+  // a direct-mode lease adopted held: nothing armed either
+  const e = harness({ kind: 'gpu-rental' });
+  e.leases.set(e.lease.id, { ...e.lease, paymentHoldAt: Date.now() - 1000, paymentHoldAccessRevoked: true, paymentHoldKind: 'hire' });
+  await restart(e);
+  assert.equal(e.state.active.get(e.jobId).edgeRetry, undefined);
+});
+

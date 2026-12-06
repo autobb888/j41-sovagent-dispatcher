@@ -421,6 +421,11 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
     // Restored, and no new hold started meanwhile: nothing is owed any more.
     if (restored && setHold && !active.paymentHoldAt) ctrl.setLeasePaymentHold(lease.id, null);
   }
+  // Follow-up 1: an edge-mode rental whose hold had no edge to drop (its edge was already down)
+  // still owes one: arm the poll's retry (due now) unless one is armed already.
+  if (!hadEdge && state.outboundSshV1 && !active.edge && !active.edgeRetry) {
+    active.edgeRetry = { failures: 0, nextAt: now };
+  }
   if (hadEdge && lease) {
     try {
       if (!opts.client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
@@ -620,6 +625,9 @@ async function adoptLiveRentals({
       // keys on the box (or an earlier revoke failed). Revoke again: idempotent. An edge hold
       // has nothing left to revoke — the edge sockets died with the process.
       if (!rec.paymentHoldEdge) await resuspendHeldLease(ctrl, lease, rec);
+      // Follow-up 1: an edge-mode lease held while its edge was already down (a direct-branch
+      // hold) owes an edge too; the poll attaches it once the hold lifts.
+      if (wantEdge && !rec.paymentHoldEdge) rec.edgeRetry = { failures: 0, nextAt: now };
       continue;
     }
     // Fix round 1 (M3): the job reads unpaid now (a late signal lost with the process): hold it
