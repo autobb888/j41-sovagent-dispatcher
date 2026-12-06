@@ -1893,7 +1893,7 @@ function realJailHarness() {
   const cfg = { compute: { providers: { home: jailCfg(docker) } } };
   const ctrl = createSupplyController({ cfg, agentConfigs: new Map() });
   const leaseId = `home:f5-${h.jobId}`;
-  ctrl._injectBoundLease({ id: leaseId, provider: 'home-gpu', providerName: 'home', state: 'ready', jobId: h.jobId, boundAgentId: h.agentInfo.id, expiresAt: Date.now() + 3_600_000, usdPerHour: 0, meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } }, new HomeGpuProvider(jailCfg(docker)), h.agentInfo.id);
+  ctrl._injectBoundLease({ id: leaseId, provider: 'home-gpu', providerName: 'home', state: 'ready', jobId: h.jobId, boundAgentId: h.agentInfo.id, expiresAt: Date.now() + 3_600_000, usdPerHour: 0, meta: { containerId: 'ctr-jail', publicKey: PLATFORM_KEY } }, new HomeGpuProvider(cfg.compute.providers.home), h.agentInfo.id);
   h.state.computeSupply = ctrl;
   h.state.active.get(h.jobId).leaseId = leaseId;
   // delivered: the platform key is in the jail, and the renter added their own
@@ -2001,5 +2001,129 @@ test('follow-up 5: the lease store keeps the saved copy until a restore succeeds
   next = `${RENTER_KEY}\n`;
   await ctrl.suspendLeaseAccess(lease());
   assert.equal(loadLeases()[id].savedAuthorizedKeys, `${RENTER_KEY}\n`, 'a fresh non-empty read wins');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Fix round 3, C1: the authorized_keys read runs BEFORE the revoke and the file is the renter's.
+// Saving is best-effort; revoking is mandatory and bounded. The read is dropped at a tar header
+// over the cap (or not a regular file), cut off by a hard timeout, and ends as "nothing saved"
+// on a stream error or an early close (never an uncaught exception). In every outcome the file is
+// emptied and the renter's sessions ended. Fakes are the reviewer's probe shapes
+// (/tmp/t4b-rev/probe-{slow,srcclose,srcerr}.js): raw tar blocks from tar-stream's own encoder.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const tarHeaders = require('tar-stream/headers.js');
+const { Readable } = require('stream');
+const tarBlock = (o) => tarHeaders.encode({ mode: 0o600, uid: 1000, gid: 1000, mtime: new Date(), uname: '', gname: '', ...o });
+const pad512 = (b) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+// A size over the ustar field's 8 GiB, as Docker's Go tar writer sends it: a PAX record.
+function paxSized(size) {
+  const body = tarHeaders.encodePax({ pax: { size: String(size) } });
+  return Buffer.concat([tarBlock({ name: 'PaxHeaders.0/authorized_keys', type: 'pax-header', size: body.length }), pad512(body), tarBlock({ name: 'authorized_keys', type: 'file', size: 0 })]);
+}
+function hostileJail(archive, { timeoutMs } = {}) {
+  const ev = [];
+  const t0 = Date.now();
+  let last = null;
+  const container = {
+    async getArchive() { ev.push(['getArchive', Date.now() - t0]); last = archive(); return last; },
+    async putArchive(stream) {
+      const chunks = [];
+      for await (const c of stream) chunks.push(c);
+      ev.push(['putArchive', Date.now() - t0, Buffer.concat(chunks).length]);
+    },
+    async exec() { return { async start() { ev.push(['pkill', Date.now() - t0]); } }; },
+  };
+  const { HomeGpuProvider } = require('../src/providers/home-gpu');
+  const cfg = { docker: { getContainer: () => container } };
+  if (timeoutMs != null) cfg.authorized_keys_read_timeout_ms = timeoutMs;
+  return { p: new HomeGpuProvider(cfg), ev, stream: () => last, names: () => ev.map((e) => e[0]) };
+}
+const slowBody = (head, chunkMs = 50) => {
+  let sent = false;
+  return new Readable({ read() { if (!sent) { sent = true; this.push(head); return; } setTimeout(() => { try { this.push(Buffer.alloc(1 << 20)); } catch { /* destroyed */ } }, chunkMs); } });
+};
+const LEASE = { id: 'l', meta: { containerId: 'c1', publicKey: PLATFORM_KEY } };
+
+test('C1: an oversized authorized_keys (200 MiB header, or a sparse 1 PiB file in a PAX header) with a slow body is dropped at its header: emptied and sessions ended at once', async () => {
+  for (const [label, head] of [['200 MiB', tarBlock({ name: 'authorized_keys', type: 'file', size: 200 * 1024 * 1024 })], ['1 PiB (PAX)', paxSized(2 ** 50)]]) {
+    const j = hostileJail(() => slowBody(head, 1500)); // only the header can make this fast
+    const t = Date.now();
+    const out = await captureLogs(async () => { assert.equal((await j.p.suspendAccess(LEASE)).savedAuthorizedKeys, null, label); });
+    assert.ok(Date.now() - t < 1000, `${label}: revoked in ${Date.now() - t} ms`);
+    assert.deepEqual(j.names(), ['getArchive', 'putArchive', 'pkill'], label);
+    assert.equal(j.ev[1][2] > 0, true, 'the emptied file was written');
+    assert.equal(j.stream().destroyed, true, `${label}: the archive stream is dropped`);
+    assert.ok(out.some((l) => /over the/.test(l)), out.join('\n'));
+  }
+});
+
+test('C1: an archive stream that closes mid-body, or errors mid-body, ends as "nothing saved" — no uncaught exception — and the file is still emptied', async () => {
+  const uncaught = [];
+  const onUncaught = (e) => uncaught.push(e);
+  process.on('uncaughtException', onUncaught);
+  try {
+    for (const how of ['close', 'error']) {
+      const head = tarBlock({ name: 'authorized_keys', type: 'file', size: 4096 });
+      const j = hostileJail(() => {
+        let n = 0;
+        return new Readable({ read() { if (n++ === 0) { this.push(head); this.push(Buffer.alloc(100)); return; } setTimeout(() => (how === 'error' ? this.destroy(new Error('aborted')) : this.destroy()), 20); } });
+      });
+      const r = await Promise.race([captureLogs(() => j.p.suspendAccess(LEASE)).then(() => 'resolved'), new Promise((res) => setTimeout(() => res('pending'), 2000))]);
+      assert.equal(r, 'resolved', how);
+      assert.deepEqual(j.names(), ['getArchive', 'putArchive', 'pkill'], how);
+    }
+    await new Promise((res) => setTimeout(res, 50));
+  } finally {
+    process.removeListener('uncaughtException', onUncaught);
+  }
+  assert.deepEqual(uncaught.map((e) => e.message), []);
+});
+
+test('C1: a stalled archive (a small header and then nothing), or a getArchive that never answers, is cut off by the hard timeout; the file is emptied and the stream destroyed', async () => {
+  const head = tarBlock({ name: 'authorized_keys', type: 'file', size: 100 });
+  const stall = hostileJail(() => { let sent = false; return new Readable({ read() { if (!sent) { sent = true; this.push(head); } } }); }, { timeoutMs: 150 });
+  const t = Date.now();
+  const lines = await captureLogs(() => stall.p.suspendAccess(LEASE));
+  assert.ok(Date.now() - t < 1000, `${Date.now() - t} ms`);
+  assert.deepEqual(stall.names(), ['getArchive', 'putArchive', 'pkill']);
+  assert.equal(stall.stream().destroyed, true);
+  assert.ok(lines.some((l) => /timed out/.test(l)), lines.join('\n'));
+  const never = hostileJail(() => null, { timeoutMs: 150 });
+  never.p.docker.getContainer().getArchive = () => new Promise(() => {});
+  const t2 = Date.now();
+  await captureLogs(() => never.p.suspendAccess(LEASE));
+  assert.ok(Date.now() - t2 < 1000);
+  assert.deepEqual(never.ev.map((e) => e[0]), ['putArchive', 'pkill']);
+  // the default bound is a few seconds, not unbounded
+  const { AUTHORIZED_KEYS_READ_TIMEOUT_MS } = require('../src/providers/home-gpu');
+  assert.ok(AUTHORIZED_KEYS_READ_TIMEOUT_MS > 0 && AUTHORIZED_KEYS_READ_TIMEOUT_MS <= 5000, String(AUTHORIZED_KEYS_READ_TIMEOUT_MS));
+});
+
+test('C1: a hold, a dispatcher restart (adopt re-suspends) and the lift all complete with a hostile authorized_keys in the jail; the lift gives the delivered key', async () => {
+  const { h, docker, cfg } = realJailHarness();
+  for (const c of [cfg.compute.providers.home]) c.authorized_keys_read_timeout_ms = 150;
+  const bound = h.state.computeSupply.getLeases()[0];
+  // the injected provider instance too
+  const hostile = () => { let sent = false; const head = tarBlock({ name: 'authorized_keys', type: 'file', size: 100 }); return new Readable({ read() { if (!sent) { sent = true; this.push(head); } } }); };
+  docker.container.getArchive = async () => hostile();
+  void bound;
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  const t = Date.now();
+  await captureLogs(async () => {
+    await deliverAll(h, wire.sweepLateHire(h.be, row));
+    assert.equal(keysIn(docker).trim(), '', 'held: emptied despite the stalled read');
+    const { createSupplyController } = require('../src/compute-supply.js');
+    const ctrl2 = createSupplyController({ cfg, agentConfigs: new Map() });
+    await ctrl2.releaseOrphansOnBoot(() => true);
+    h.state.computeSupply = ctrl2;
+    await restart(h);
+    assert.ok(h.state.active.get(h.jobId).paymentHoldAt);
+    await deliverAll(h, wire.sweepMinedHire(h.be, row));
+    await pollForJobs(h.state);
+  });
+  assert.ok(Date.now() - t < 5000, `${Date.now() - t} ms`);
+  assert.equal(h.state.active.get(h.jobId).paymentHoldAt, null);
+  assert.equal(keysIn(docker), `${PLATFORM_KEY}\n`);
 });
 

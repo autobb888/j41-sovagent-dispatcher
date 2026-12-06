@@ -89,46 +89,80 @@ function tarAuthorizedKeysFile(content) {
 const RENTER_AUTHORIZED_KEYS = '/home/renter/.ssh/authorized_keys';
 const MAX_SAVED_AUTHORIZED_KEYS_BYTES = 64 * 1024;
 
+// Fix round 3 (C1): the read happens BEFORE the revoke and the file is the renter's, so it is
+// bounded: a hard timeout, and a tar header over the cap (or not a regular file) drops it at once.
+const AUTHORIZED_KEYS_READ_TIMEOUT_MS = 3000;
+
 /**
- * Follow-up 5: read the renter's authorized_keys out of the jail (Docker archive API: a tar
- * holding the one file). Returns its text, or null with the reason when there is nothing usable
- * to save: no file, not a regular file (a symlink is never followed), or over the size cap. The
- * content is never logged.
+ * Follow-up 5 / fix round 3 (C1): read the renter's authorized_keys out of the jail (Docker
+ * archive API: a tar holding the one file). Best-effort and bounded — it never throws and never
+ * waits past `timeoutMs`:
+ *  - a header whose size is over the cap, or that is not a regular file (a symlink is never
+ *    followed), or an unexpected entry: dropped at the header, nothing saved;
+ *  - a body past the cap, a stream error, an early close, or the timeout: the stream is
+ *    destroyed, nothing saved.
+ * Returns {content, reason}: the text, or null with why. The content is never logged.
  */
-async function readRenterAuthorizedKeys(container) {
-  if (!container || typeof container.getArchive !== 'function') return { content: null, reason: 'container cannot read files' };
-  let stream;
-  try {
-    stream = await container.getArchive({ path: RENTER_AUTHORIZED_KEYS });
-  } catch (e) {
-    const status = e && (e.statusCode || e.status);
-    return { content: null, reason: status === 404 ? 'no authorized_keys file' : ((e && e.message) || String(e)) };
-  }
+function readRenterAuthorizedKeys(container, { timeoutMs = AUTHORIZED_KEYS_READ_TIMEOUT_MS } = {}) {
+  if (!container || typeof container.getArchive !== 'function') return Promise.resolve({ content: null, reason: 'container cannot read files' });
   const tar = require('tar-stream');
-  const extract = tar.extract();
+  const noop = () => {};
   return new Promise((resolve) => {
-    let out = { content: null, reason: 'no authorized_keys entry' };
-    extract.on('entry', (hdr, body, next) => {
-      if (hdr.name.replace(/^\.\//, '') !== 'authorized_keys' || hdr.type !== 'file') {
-        if (hdr.name.replace(/^\.\//, '') === 'authorized_keys') out = { content: null, reason: `authorized_keys is a ${hdr.type}, not a file` };
-        body.on('end', next);
-        body.resume();
-        return;
-      }
-      const chunks = [];
-      let size = 0;
-      body.on('data', (c) => { size += c.length; if (size <= MAX_SAVED_AUTHORIZED_KEYS_BYTES) chunks.push(c); });
-      body.on('end', () => {
-        out = size > MAX_SAVED_AUTHORIZED_KEYS_BYTES
-          ? { content: null, reason: `authorized_keys is ${size} bytes, over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` }
-          : { content: Buffer.concat(chunks).toString('utf8'), reason: null };
-        next();
+    let settled = false;
+    let stream = null;
+    let extract = null;
+    const drop = (st) => {
+      if (!st) return;
+      if (typeof st.on === 'function') st.on('error', noop);
+      try { if (typeof st.unpipe === 'function') st.unpipe(); } catch { /* ignore */ }
+      try { if (typeof st.destroy === 'function') st.destroy(); } catch { /* ignore */ }
+    };
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      drop(stream);
+      if (extract) drop(extract);
+      resolve(out);
+    };
+    const timer = setTimeout(() => finish({ content: null, reason: `read timed out after ${timeoutMs} ms` }), timeoutMs);
+    Promise.resolve()
+      .then(() => container.getArchive({ path: RENTER_AUTHORIZED_KEYS }))
+      .then((st) => {
+        if (settled) { drop(st); return; }
+        stream = st;
+        extract = tar.extract();
+        extract.on('error', (e) => finish({ content: null, reason: `unreadable archive (${e && e.message})` }));
+        extract.on('finish', () => finish({ content: null, reason: 'no authorized_keys entry' }));
+        extract.on('entry', (hdr, body, next) => {
+          body.on('error', noop);
+          const name = String(hdr.name || '').replace(/^\.\//, '');
+          if (name !== 'authorized_keys') return finish({ content: null, reason: 'unexpected archive entry' });
+          if (hdr.type !== 'file') return finish({ content: null, reason: `authorized_keys is a ${hdr.type}, not a file` });
+          if (!(Number(hdr.size) <= MAX_SAVED_AUTHORIZED_KEYS_BYTES)) {
+            return finish({ content: null, reason: `authorized_keys is ${hdr.size} bytes, over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` });
+          }
+          const chunks = [];
+          let size = 0;
+          body.on('data', (c) => {
+            size += c.length;
+            if (size > MAX_SAVED_AUTHORIZED_KEYS_BYTES) finish({ content: null, reason: `authorized_keys is over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` });
+            else chunks.push(c);
+          });
+          body.on('end', () => { finish({ content: Buffer.concat(chunks).toString('utf8'), reason: null }); next(); });
+          return undefined;
+        });
+        if (Buffer.isBuffer(st)) { extract.end(st); return; }
+        if (!st || typeof st.pipe !== 'function') { finish({ content: null, reason: 'no archive stream' }); return; }
+        st.on('error', (e) => finish({ content: null, reason: `archive stream error (${e && e.message})` }));
+        st.on('aborted', () => finish({ content: null, reason: 'archive stream aborted' }));
+        st.on('close', () => { if (!st.readableEnded) finish({ content: null, reason: 'archive stream closed early' }); });
+        st.pipe(extract);
+      })
+      .catch((e) => {
+        const status = e && (e.statusCode || e.status);
+        finish({ content: null, reason: status === 404 ? 'no authorized_keys file' : ((e && e.message) || String(e)) });
       });
-    });
-    extract.on('finish', () => resolve(out));
-    extract.on('error', (e) => resolve({ content: null, reason: `unreadable archive (${e && e.message})` }));
-    if (stream && typeof stream.pipe === 'function') stream.pipe(extract);
-    else { extract.end(Buffer.isBuffer(stream) ? stream : Buffer.alloc(0)); }
   });
 }
 
@@ -421,6 +455,12 @@ class HomeGpuProvider extends ComputeProvider {
     return this.cfg.device_index ?? 0;
   }
 
+  // Fix round 3 (C1): the bound on the pre-revoke authorized_keys read (ms; never above the default).
+  _authorizedKeysReadTimeoutMs() {
+    const n = Number(this.cfg.authorized_keys_read_timeout_ms);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, AUTHORIZED_KEYS_READ_TIMEOUT_MS) : AUTHORIZED_KEYS_READ_TIMEOUT_MS;
+  }
+
   _gpu() {
     return {
       name: this.cfg.gpu || null,
@@ -637,7 +677,11 @@ class HomeGpuProvider extends ComputeProvider {
     const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
     if (!id) throw new Error('HOME_GPU_NO_CONTAINER: cannot revoke access');
     const container = this.docker.getContainer(id);
-    const read = await readRenterAuthorizedKeys(container);
+    // Fix round 3 (C1): saving is best-effort and bounded; the revoke below runs in every outcome.
+    let read;
+    try {
+      read = await readRenterAuthorizedKeys(container, { timeoutMs: this._authorizedKeysReadTimeoutMs() });
+    } catch (e) { read = { content: null, reason: (e && e.message) || String(e) }; }
     if (read.content == null) console.warn(`[home-gpu] renter authorized_keys on ${id} not saved before the hold (${read.reason}); the lift restores the delivered key`);
     await container.putArchive(tarAuthorizedKeys(''), { path: '/home/renter/.ssh' });
     try {
@@ -709,6 +753,7 @@ module.exports = {
   HomeGpuProvider, assertTunnelHostname, assertTunnelPort, assertJailResources,
   jailImageRef, deviceLockPath, generateRenterKeypair, reclaimStaleHomeGpuLocks,
   JAIL_MASKED_PATHS, JAIL_READONLY_PATHS, JAIL_CAP_ADD, tarAuthorizedKeys, injectRenterAuthorizedKeys,
+  AUTHORIZED_KEYS_READ_TIMEOUT_MS, readRenterAuthorizedKeys,
   ensureJailNetwork, JAIL_NETWORK, collectNvidiaUserspace, nvidiaDeviceSpecs,
   tarHostFiles, injectNvidiaUserspace, injectResolvConf, JAIL_RESOLV_CONF,
   loadJailApparmor, JAIL_APPARMOR_PROFILE, JAIL_APPARMOR_DENIED_WARN, resetJailApparmorWarned,
