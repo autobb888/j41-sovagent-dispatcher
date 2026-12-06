@@ -1016,6 +1016,90 @@ test('item 10: a PAID rework on a dead hire is not started by job.extension_paid
   assert.equal(queueEntry(b)?.reworkHold, true, 'still waiting, re-checked each poll');
 });
 
+// Fix round 1, M1: a rework ALREADY RUNNING stops when its hire payment goes unpaid (late /
+// missing / dead), on the hire signal or the poll, whichever comes first (the poll's item-10
+// check sat behind the already-sent-status check, so it never reached a running rework). The
+// worker goes to the reactivation queue rework-held (work kept); the held-queue reconcile
+// resumes it through resumeReworkFromHold once the hire reads settled.
+function runningRework() {
+  const h = harness();
+  h.be.db.status = 'disputed';
+  h.be.dispute = { action: 'rework', rework_accepted: false, rework_cost: 0 };
+  const row = wire.hireRow(h.be); // pending, within its deadline: not unpaid
+  h.be.watch.push(row);
+  return { h, row };
+}
+async function startRework(h) {
+  await deliverAll(h, wire.reworkAccept(h.be));
+  assert.equal(reworkSends(h).length, 1, 'the rework is running');
+}
+
+test('M1: a running rework whose hire goes late is stopped by the late webhook (work kept), and resumed once the hire mines', async () => {
+  const { h, row } = runningRework();
+  await startRework(h);
+  const lines = await captureLogs(() => deliverAll(h, wire.sweepLateHire(h.be, row)));
+  assert.equal(h.state.active.has(h.jobId), false, 'the rework worker is stopped');
+  assert.equal(queueEntry(h)?.reworkHold, true, 'held in the reactivation queue');
+  assert.equal(queueEntry(h)?.paymentHold, true, 'payment-held: no pause-TTL drop');
+  assert.ok(lines.some((l) => /rework stopped/.test(l) && /hire payment is late/.test(l)), lines.join('\n'));
+  await pollForJobs(h.state);
+  assert.deepEqual(h.respawns, [], 'still late: not resumed');
+  await deliverAll(h, wire.sweepMinedHire(h.be, row));
+  await pollForJobs(h.state);
+  assert.equal(h.respawns.length >= 1, true, 'resumed once the hire mined');
+  assert.equal(queueEntry(h)?.reworkHold, undefined);
+});
+
+test('M1: when the late webhook is lost, the poll stops the running rework (the already-sent rework status no longer hides it)', async () => {
+  const { h, row } = runningRework();
+  await startRework(h);
+  wire.sweepLateHire(h.be, row); // not delivered
+  await pollForJobs(h.state);
+  assert.equal(h.state.active.has(h.jobId), false);
+  assert.equal(queueEntry(h)?.reworkHold, true);
+});
+
+test('M1: a hire that dies (expired / double-spent) under a running rework stops it; it is not resumed while the hire is dead', async () => {
+  for (const next of ['expired', 'conflicted']) {
+    const { h, row } = runningRework();
+    await startRework(h);
+    wire.sweepLateHire(h.be, row);
+    await deliverAll(h, wire.sweepDeadHire(h.be, row, next));
+    assert.equal(h.be.db.status, 'rework', `${next}: the backend leaves a rework job as it is`);
+    assert.equal(h.state.active.has(h.jobId), false, `${next}: stopped`);
+    assert.equal(queueEntry(h)?.reworkHold, true);
+    await pollForJobs(h.state);
+    await pollForJobs(h.state);
+    assert.deepEqual(h.respawns, [], `${next}: never resumed on a dead hire`);
+    assert.equal(queueEntry(h)?.reworkHold, true);
+  }
+});
+
+test('M1: a hire signal never stops a worker that has not started its rework, nor one on a settled hire', async () => {
+  // not started (item 10 waits with the worker alive; it is not a running rework)
+  const { h, row } = disputedLabour({ hire: 'late' });
+  await deliverAll(h, wire.reworkAccept(h.be));
+  assert.deepEqual(reworkSends(h), []);
+  await deliverAll(h, [wire.wrap('job.payment.late', h.be, { jobId: h.be.db.id, txid: row.txid, scope: row.scope, legs: row.legs, state: 'late' })]);
+  await pollForJobs(h.state);
+  assert.equal(h.state.active.has(h.jobId), true, 'not started: not stopped');
+  // running, hire settled: a stale late signal stops nothing
+  const r = runningRework();
+  await startRework(r.h);
+  r.row.state = 'mined';
+  await deliverAll(r.h, [wire.wrap('job.payment.late', r.h.be, { jobId: r.h.be.db.id, txid: r.row.txid, scope: r.row.scope, legs: r.row.legs, state: 'late' })]);
+  await pollForJobs(r.h.state);
+  assert.equal(r.h.state.active.has(r.h.jobId), true, 'settled: kept');
+  // the rework was re-delivered (jobs.ts setDelivered, previousStatus 'rework': status 'delivered')
+  // before the poll saw it: a late hire signal then is not a running rework (and a delivered
+  // labour job is not held)
+  const d = runningRework();
+  await startRework(d.h);
+  d.h.be.db.status = 'delivered';
+  await deliverAll(d.h, wire.sweepLateHire(d.h.be, d.row));
+  assert.equal(d.h.state.active.has(d.h.jobId), true, 're-delivered: kept');
+});
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Item 12: an idle auto-pause is not undone by an automatic free extension. The worker goes to
 // the reactivation queue; the BUYER resumes it (a free extension → job.resumed), which respawns.

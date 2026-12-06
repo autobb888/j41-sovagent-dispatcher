@@ -10777,6 +10777,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     // the job again and holds it if the backend still says so.
     if (cls === 'hold') await holdJobForPayment(state, jobId, { kind: 'hire' });
     else if (cls === null) console.warn(`[Payment] Job ${jobId.substring(0, 8)} late signal, job unreadable — deciding on the next poll`);
+    else if (cls === 'other') await holdReworkForHire(state, jobId, job, 'payment late');
     return;
   }
   // conflicted
@@ -10806,6 +10807,9 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     // Fix round 4 (#1c): the hire payment died on a rental the backend does not fail (disputed
     // or rework: it reads watchState 'dead'). The renter must not keep the box unpaid.
     await holdJobForPayment(state, jobId, { kind: 'hire' });
+  } else if (cls === 'other') {
+    // Fix round 1 (M1): the backend does not fail a rework job; a running rework stops.
+    await holdReworkForHire(state, jobId, job, event === 'job.payment.expired' ? 'payment expired' : 'payment double-spent');
   }
 }
 
@@ -10860,6 +10864,30 @@ async function holdReworkForPayment(state, jobId, depsIn = {}, ctx = {}) {
   // The respawned worker must be told to rework again (the poll re-sends on a fresh status).
   state._lastSentStatus?.delete(jobId);
   console.log(`[Payment] Job ${jobId.substring(0, 8)} rework payment not mined — rework worker stopped (work kept)`);
+  return true;
+}
+
+// Fix round 1 (M1): a rework ALREADY RUNNING (its rework status was sent to the worker) whose
+// hire payment now reads late / missing / dead stops: the seller must not keep redoing work
+// nobody has paid for (item 10 only gated the start). The worker goes to the reactivation queue
+// rework-held, work kept; the held-queue reconcile resumes it through resumeReworkFromHold once
+// the hire reads settled. A rental is held through classifyJobPayment instead.
+async function holdReworkForHire(state, jobId, job, where, depsIn = {}) {
+  const active = state.active.get(jobId);
+  if (!active || active.kind === 'gpu-rental') return false;
+  if (state._lastSentStatus?.get(jobId) !== 'rework') return false; // not running: item 10 waits
+  if (!job || typeof job !== 'object' || job.status !== 'rework') return false;
+  const why = reworkHireUnpaid(job);
+  if (!why) return false;
+  const deps = reworkDepsOf(state, depsIn);
+  const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+  const ok = await move(state, jobId, { paymentHold: true });
+  if (!ok) return false;
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId);
+  if (e) { e.reworkHold = true; persistReactivationQueue(state.reactivationQueue); }
+  // The respawned worker must be told to rework again (the poll re-sends on a fresh status).
+  state._lastSentStatus?.delete(jobId);
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} rework stopped (${where}) — its hire payment is ${why}; work kept, resumes once the hire is settled`);
   return true;
 }
 
@@ -13582,6 +13610,8 @@ async function pollForJobs(state) {
         await holdReworkForPayment(state, jobId, {}, { agentInfo: activeInfo.agentInfo, job: currentJob });
         if (!state.active.has(jobId)) continue;
       }
+      // Fix round 1 (M1): checked before the already-sent-status skip, which hides a running rework.
+      if (activeInfo.kind !== 'gpu-rental' && await holdReworkForHire(state, jobId, currentJob, 'poll')) continue;
       const lastStatus = state._lastSentStatus.get(jobId);
       if (currentJob.status === lastStatus) continue; // Already sent this status
       if (currentJob.status === 'completed') {
