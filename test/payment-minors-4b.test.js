@@ -582,7 +582,7 @@ test('I1: a crash between the lift clearing the hold and its restore is re-grant
   d.leases.set(d.lease.id, { ...d.lease, paymentHoldAt: null, accessRestorePending: true });
   d.state.computeSupply.restoreLeaseAccess = async () => ({ ok: false, code: NO_ACCESS_CONTROL, reason: 'provider cannot restore access' }); // the real controller's result
   const quiet = await captureLogs(() => restart(d));
-  assert.equal(quiet.some((l) => /NOT re-granted/.test(l)), false, quiet.join('\n'));
+  assert.equal(quiet.some((l) => /re-granted/.test(l)), false, quiet.join('\n')); // neither "re-granted" nor "NOT re-granted"
   assert.equal(d.leases.get(d.lease.id).accessRestorePending, false);
 });
 
@@ -2270,5 +2270,39 @@ test('N1 (round 3): a hold that starts during the lift\'s restore stops the lift
   await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
   if (!a.edge) { due(h); await captureLogs(() => rw.retryRentalEdge(h.state, h.jobId, { client: client(h), signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge })); }
   assert.ok(a.edge && a.edge.host === 'edge.example');
+});
+
+// Fix round 3, P1: webhooks are live before adopt. A hold that a webhook starts while the boot
+// re-grant (an interrupted lift's owed restore) is in flight is kept: the restore is revoked
+// again, the hold is never cleared, the restore stays owed, and no edge is attached.
+test('P1 (round 3): a webhook hold during the boot re-grant is kept (not cleared), its access revoked again after the restore, the restore still owed, no edge attached', async () => {
+  const h = edgeHarness();
+  h.edgeDown = false;
+  const row = wire.hireRow(h.be);
+  h.be.watch.push(row);
+  h.leases.set(h.lease.id, { ...h.leases.get(h.lease.id), paymentHoldAt: null, accessRestorePending: true }); // a lift died before its restore
+  h.state.computeSupply.restoreLeaseAccess = async (l) => {
+    h.access.push(['restore', l.id]);
+    await deliverAll(h, wire.sweepLateHire(h.be, row)); // the late webhook, while the restore is in flight
+    return { ok: true };
+  };
+  const attaches = h.attaches.length;
+  const lines = await captureLogs(() => restart(h));
+  const lease = h.leases.get(h.lease.id);
+  assert.ok(lease.paymentHoldAt, `the hold is kept on the lease: ${lines.join('\n')}`);
+  assert.ok(h.state.active.get(h.jobId).paymentHoldAt, 'and on the rental');
+  assert.equal(lease.accessRestorePending, true, 'the restore is still owed for the lift');
+  assert.equal(h.access.at(-1)[0], 'suspend', 'revoked again after the restore landed');
+  assert.ok(h.access.findIndex((x) => x[0] === 'restore') < h.access.length - 1);
+  assert.equal(h.attaches.length, attaches, 'no edge attached for a held rental');
+  assert.equal(lines.some((l) => /re-granted after restart/.test(l)), false, lines.join('\n'));
+  // the lift restores and the edge comes back
+  h.state.computeSupply.restoreLeaseAccess = async (l) => { h.access.push(['restore', l.id]); return { ok: true }; };
+  await captureLogs(async () => { await deliverAll(h, wire.sweepMinedHire(h.be, row)); await pollForJobs(h.state); });
+  assert.equal(h.leases.get(h.lease.id).paymentHoldAt, null);
+  assert.equal(h.leases.get(h.lease.id).accessRestorePending, false);
+  const a = h.state.active.get(h.jobId);
+  if (!a.edge && a.edgeRetry) { due(h); await captureLogs(() => pollForJobs(h.state)); }
+  assert.ok(a.edge, 'edge back after the lift');
 });
 

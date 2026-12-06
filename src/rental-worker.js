@@ -652,6 +652,9 @@ async function adoptLiveRentals({
     // (lease.accessRestorePending): restoreLeaseAccess replaces authorized_keys with the platform
     // key, so calling it on every live rental would wipe keys the renter added.
     if (lease.accessRestorePending) await regrantLeaseAccess(ctrl, lease, rec, now);
+    // Fix round 3 (P1): held by a webhook during the re-grant: nothing re-issued. The hold
+    // recorded no edge, so its lift arms the edge retry (follow-up 1).
+    if (rec.paymentHoldAt) continue;
     if (wantEdge) {
       try {
         if (!session || !session.client) {
@@ -856,17 +859,21 @@ async function resuspendHeldLease(ctrl, lease, rec) {
 // (lease.accessRestorePending), then clear the flag. A failure keeps it owed; follow-up 4: the
 // poll retries it on a bounded backoff (retryOwedRestore).
 async function regrantLeaseAccess(ctrl, lease, rec, now = Date.now()) {
-  if (!ctrl || typeof ctrl.restoreLeaseAccess !== 'function') return;
-  const settle = () => { if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null); };
-  try {
-    const r = await ctrl.restoreLeaseAccess(lease);
-    if (r && r.ok) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart (its payment-hold lift was interrupted)`);
-    // ok, or a provider with no access control (nothing was revoked, nothing to restore)
-    settle();
-  } catch (e) {
-    const delay = rec ? noteRestoreFailed(rec, e, now) : null;
-    console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${(e && e.message) || e}). The renter may be locked out of a paid box; retrying in ${delay != null ? Math.round(delay / 60000) : '?'}m.`);
+  if (!ctrl || typeof ctrl.restoreLeaseAccess !== 'function') return { ok: false };
+  // Fix round 3 (P1): webhooks are live before adopt. restoreRenterAccess revokes again when a
+  // hold started during the restore ({held: true}); that hold is kept (never cleared here) and
+  // the restore stays owed for its lift.
+  const r = await restoreRenterAccess(null, lease.jobId, rec, ctrl, lease);
+  if (r.held) return r;
+  if (r.ok) {
+    if (!r.nothingToRestore) console.log(`[Rental] ${lease.jobId}: renter access re-granted after restart (its payment-hold lift was interrupted)`);
+    // restored, or a provider with no access control (nothing was revoked, nothing to restore)
+    if (typeof ctrl.setLeasePaymentHold === 'function') ctrl.setLeasePaymentHold(lease.id, null);
+    return r;
   }
+  const delay = rec ? noteRestoreFailed(rec, r.reason, now) : null;
+  console.error(`[Rental] ${lease.jobId}: renter access NOT re-granted after restart (${r.reason}). The renter may be locked out of a paid box; retrying in ${delay != null ? Math.round(delay / 60000) : '?'}m.`);
+  return r;
 }
 
 function resolveComputeController(state) {
