@@ -21,6 +21,10 @@ const path = require('path');
 const PAYMENT_HOLD_REASON = 'PAYMENT_NOT_MINED';
 const PAYMENT_FAILURE_REASONS = Object.freeze(['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED']);
 const LIVE_STATUSES = Object.freeze(['accepted', 'in_progress']);
+// Task 4b item 2: a failed job waits at most 7 days for its confirmed retry. Past that the
+// entry is dropped (with a log line) and never acted on, so a retry window the backend closed
+// without changing the status no longer keeps an entry polled forever.
+const PAYMENT_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function defaultAgentsDir() {
   return path.join(os.homedir(), '.j41', 'dispatcher', 'agents');
@@ -94,9 +98,42 @@ function loadPaymentQueue(agents, agentsDir = defaultAgentsDir()) {
   const q = new Map();
   for (const a of agents || []) {
     if (!a || !a.id) continue;
-    for (const e of readQueueFile(paymentQueuePath(a.id, agentsDir))) q.set(e.jobId, { ...e, agentId: a.id });
+    let undated = false;
+    for (const e of readQueueFile(paymentQueuePath(a.id, agentsDir))) {
+      // Task 4b item 2: an entry with no usable queuedAt is aged from now, and that is written
+      // back, so a restart does not renew it.
+      const at = Number(e.queuedAt);
+      if (!Number.isFinite(at) || at <= 0) undated = true;
+      q.set(e.jobId, { ...e, agentId: a.id, queuedAt: Number.isFinite(at) && at > 0 ? at : Date.now() });
+    }
+    if (undated) savePaymentQueueFor(q, a.id, agentsDir);
   }
   return q;
+}
+
+/** Task 4b item 2: has this queue entry outlived the 7-day TTL? */
+function paymentQueueEntryExpired(entry, now = Date.now()) {
+  const at = Number(entry && entry.queuedAt);
+  return Number.isFinite(at) && now - at > PAYMENT_QUEUE_TTL_MS;
+}
+
+/**
+ * Task 4b item 2: drop every entry past the TTL, log each one, and persist the agents whose
+ * slice changed. Returns the dropped entries. Run before the queue is read for any decision.
+ */
+function dropExpiredPaymentQueue(q, now = Date.now(), agentsDir) {
+  const dropped = [];
+  for (const e of [...q.values()]) {
+    if (!paymentQueueEntryExpired(e, now)) continue;
+    q.delete(e.jobId);
+    dropped.push(e);
+  }
+  for (const agentId of new Set(dropped.map((e) => e.agentId))) savePaymentQueueFor(q, agentId, agentsDir);
+  for (const e of dropped) {
+    const days = Math.floor((now - Number(e.queuedAt)) / (24 * 60 * 60 * 1000));
+    console.warn(`[Payment] Job ${String(e.jobId).substring(0, 8)} dropped from the payment queue: queued ${days} days ago (${e.reason || 'payment failed'}) with no confirmed retry within 7 days. It will not be restarted.`);
+  }
+  return dropped;
 }
 
 /** Write one agent's slice of the queue, atomically (tmp + rename). */
@@ -117,7 +154,9 @@ function savePaymentQueueFor(q, agentId, agentsDir = defaultAgentsDir()) {
 
 function enqueuePaymentFailure(q, entry, agentsDir) {
   if (!entry || !entry.jobId || !entry.agentId) return false;
-  q.set(entry.jobId, { queuedAt: Date.now(), ...entry });
+  // Task 4b item 2: the TTL counts from the first failure; a repeated signal does not renew it.
+  const prev = q.get(entry.jobId);
+  q.set(entry.jobId, { queuedAt: (prev && prev.queuedAt) || Date.now(), ...entry });
   savePaymentQueueFor(q, entry.agentId, agentsDir);
   return true;
 }
@@ -134,6 +173,9 @@ module.exports = {
   PAYMENT_HOLD_REASON,
   PAYMENT_FAILURE_REASONS,
   LIVE_STATUSES,
+  PAYMENT_QUEUE_TTL_MS,
+  paymentQueueEntryExpired,
+  dropExpiredPaymentQueue,
   UNPAID_WATCH_STATES,
   DELIVERED_HOLD_KINDS,
   RENTAL_HIRE_HOLD_STATUSES,

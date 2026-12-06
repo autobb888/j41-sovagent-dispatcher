@@ -10418,6 +10418,9 @@ function sendToJobAgent(activeInfo, msg) {
 
 function paymentQueueOf(state) {
   if (!state.paymentQueue) state.paymentQueue = paySig.loadPaymentQueue(state.agents);
+  // Task 4b item 2: every reader sees the queue with the entries past the 7-day TTL dropped
+  // (logged once each), so an expired entry is never acted on by any path.
+  paySig.dropExpiredPaymentQueue(state.paymentQueue);
   return state.paymentQueue;
 }
 

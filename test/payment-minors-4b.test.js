@@ -269,3 +269,65 @@ test('item 1: a rework payment that expired is read like a conflicted one (dispu
   assert.equal(reworkSignalAction('job.payment.expired', { kind: 'rework', reworkReverted: false }), 'none');
   assert.equal(reworkSignalAction('job.payment.expired', { kind: 'extension', reworkReverted: true }), 'none');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 2 (3.6): payment-queue entries live 7 days; an expired one is dropped with a log line and
+// never acted on.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const DAY = 24 * 3600_000;
+function queueFailedJob(h, queuedAt) {
+  paySig.enqueuePaymentFailure((h.state.paymentQueue = h.state.paymentQueue || paySig.loadPaymentQueue(h.state.agents)),
+    { jobId: h.jobId, agentId: h.agentInfo.id, reason: 'PAYMENT_EXPIRED', kind: null, queuedAt });
+  h.state.active.delete(h.jobId);
+}
+
+test('item 2: a payment-queue entry older than 7 days is dropped with a log line and never restarted (poll sweep)', async () => {
+  const h = harness();
+  queueFailedJob(h, Date.now() - 7 * DAY - 60_000);
+  // The backend shows the job live again (a confirmed retry): an expired entry still never starts.
+  h.be.db.status = 'in_progress';
+  const lines = await captureLogs(() => cli.sweepPaymentQueue(h.state));
+  assert.deepEqual(h.starts, [], 'never acted on');
+  assert.equal(h.state.paymentQueue.has(h.jobId), false, 'dropped from memory');
+  assert.equal(paySig.loadPaymentQueue([h.agentInfo]).has(h.jobId), false, 'dropped on disk');
+  assert.ok(lines.some((l) => /payment queue/i.test(l) && l.includes(h.jobId.substring(0, 8)) && /7 days/.test(l)), lines.join('\n'));
+});
+
+test('item 2: an expired entry is not restarted by a late job.started either', async () => {
+  const h = harness();
+  queueFailedJob(h, Date.now() - 8 * DAY);
+  h.be.db.status = 'in_progress';
+  await deliver(h, { event: 'job.started', data: { jobId: h.jobId } });
+  assert.deepEqual(h.starts, []);
+  assert.equal(h.state.active.has(h.jobId), false);
+  assert.equal(h.state.paymentQueue.has(h.jobId), false);
+});
+
+test('item 2: an entry inside 7 days is still restarted once the job is live again', async () => {
+  const h = harness();
+  queueFailedJob(h, Date.now() - 6 * DAY);
+  h.be.db.status = 'in_progress';
+  await cli.sweepPaymentQueue(h.state);
+  assert.deepEqual(h.starts, [h.jobId]);
+});
+
+test('item 2: the TTL counts from the first failure (a repeated failure signal does not renew it); a legacy entry with no time gets one', async () => {
+  const h = harness();
+  const t0 = Date.now() - 6 * DAY;
+  queueFailedJob(h, t0);
+  // A second failure signal for the same queued job.
+  h.state.active.set(h.jobId, { agentId: h.agentInfo.id, agentInfo: h.agentInfo });
+  await cli.failJobForPayment(h.state, h.agentInfo, h.jobId, 'PAYMENT_DOUBLE_SPENT', { stopJob: async () => {} });
+  assert.equal(h.state.paymentQueue.get(h.jobId).queuedAt, t0);
+  assert.equal(h.state.paymentQueue.get(h.jobId).reason, 'PAYMENT_DOUBLE_SPENT');
+  // Legacy file entry with no queuedAt: aged from when it is first read, and that is persisted.
+  const file = paySig.paymentQueuePath(h.agentInfo.id);
+  fs.writeFileSync(file, JSON.stringify([{ jobId: 'legacy-1', agentId: h.agentInfo.id, reason: 'PAYMENT_EXPIRED' }]));
+  const before = Date.now();
+  const q = paySig.loadPaymentQueue([h.agentInfo]);
+  assert.ok(q.get('legacy-1').queuedAt >= before);
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8'))[0].queuedAt >= before, 'persisted, so a restart does not renew it');
+  assert.equal(paySig.paymentQueueEntryExpired({ queuedAt: Date.now() - 7 * DAY - 1 }), true);
+  assert.equal(paySig.paymentQueueEntryExpired({ queuedAt: Date.now() - 7 * DAY + 60_000 }), false);
+  assert.equal(paySig.PAYMENT_QUEUE_TTL_MS, 7 * DAY);
+});
