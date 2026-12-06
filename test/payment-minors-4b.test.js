@@ -331,3 +331,40 @@ test('item 2: the TTL counts from the first failure (a repeated failure signal d
   assert.equal(paySig.paymentQueueEntryExpired({ queuedAt: Date.now() - 7 * DAY + 60_000 }), false);
   assert.equal(paySig.PAYMENT_QUEUE_TTL_MS, 7 * DAY);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Item 3 (3.6): a transient API read error on the late path never pauses a delivered job.
+// Already fixed (fba2d3c, final review I1: handlePaymentSignal holds only on cls 'hold'); these
+// tests pin it with the backend's real late webhook and a delivered job, webhook and poll.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+for (const kind of ['gpu-rental', 'labour']) {
+  test(`item 3: a delivered ${kind} job is not paused when the late webhook arrives while the API read fails; the next readable poll decides`, async () => {
+    const h = harness({ kind });
+    h.be.db.status = 'delivered';
+    const row = wire.hireRow(h.be);
+    h.be.watch.push(row);
+    const bodies = wire.sweepLateHire(h.be, row, 'late');
+    assert.deepEqual(bodies.map((b) => b.event), ['job.payment.late'], 'the backend does not hold a delivered job');
+    h.fail = true;
+    const lines = await captureLogs(() => deliverAll(h, bodies));
+    assert.equal(h.state.active.has(h.jobId), true, 'worker / box kept');
+    assert.equal(holdOf(h), null, 'not held on an unreadable job');
+    assert.deepEqual(h.access, []);
+    assert.equal(h.state.reactivationQueue.length, 0);
+    assert.ok(lines.some((l) => /unreadable/.test(l)), lines.join('\n'));
+    // A poll while the API still fails changes nothing either.
+    await pollForJobs(h.state);
+    assert.equal(h.state.active.has(h.jobId), true);
+    assert.equal(holdOf(h), null);
+    assert.equal(h.state.reactivationQueue.length, 0);
+    // The API is back: the poll decides on what the backend says. A delivered rental whose hire
+    // payment is late is held by the dispatcher; a delivered labour job is left running.
+    h.fail = false;
+    await pollForJobs(h.state);
+    if (kind === 'gpu-rental') assert.deepEqual(holdOf(h), { kind: 'hire', ext: null });
+    else {
+      assert.equal(h.state.active.has(h.jobId), true);
+      assert.equal(h.state.reactivationQueue.length, 0);
+    }
+  });
+}

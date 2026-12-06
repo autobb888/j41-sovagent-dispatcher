@@ -292,3 +292,22 @@ function extensionList(s) {
   }));
 }
 module.exports.extensionList = extensionList;
+
+/**
+ * The sweep, a hire watch row falling late / missing (payment-watch-sweep.ts cls 'unpaid'):
+ * accepted / in_progress jobs are held (status paused, PAYMENT_NOT_MINED, job.paused); every
+ * status gets job.payment.late.
+ */
+function sweepLateHire(s, row, next = 'late') {
+  const db = s.db;
+  row.state = next;
+  const base = { jobId: db.id, txid: row.txid, scope: row.scope, legs: row.legs };
+  const out = [];
+  if (['accepted', 'in_progress'].includes(db.status)) {
+    Object.assign(db, { paused_from_status: db.status, status: 'paused', pause_reason: PAYMENT_HOLD_REASON });
+    out.push(wrap('job.paused', s, { ...base, pauseReason: PAYMENT_HOLD_REASON }));
+  }
+  out.push(wrap('job.payment.late', s, { ...base, state: next }));
+  return out;
+}
+module.exports.sweepLateHire = sweepLateHire;
