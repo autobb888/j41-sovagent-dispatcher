@@ -666,9 +666,10 @@ async function handleCommand(cmd, state, handlers, startedAt) {
 
     case 'leases': {
       // S5 — compute-supply leases. Empty when [compute] is disabled.
-      const { getCurrentController } = require('./compute-supply');
+      // Task 4c item 9: never the renter's saved authorized_keys copy (as /v1/leases).
+      const { getCurrentController, withoutSavedKeys } = require('./compute-supply');
       const c = getCurrentController();
-      return { leases: c ? c.getLeases() : [] };
+      return { leases: c ? c.getLeases().map(withoutSavedKeys) : [] };
     }
 
     case 'inbox-redrive': {
