@@ -172,14 +172,9 @@ function persistLeases(leaseMap) {
     // actions only (see compute-supply). A copy that cannot be written does not fail the lease
     // write. It is not written again while it already holds exactly these bytes (the reconcile
     // tick writes an unchanged lease map every minute, and a sync to disk is not free).
-    try {
-      let same = false;
-      try { same = fs.readFileSync(LEASES_PREV_PATH, 'utf8') === body; } catch { /* none yet, or unreadable: write it */ }
-      if (!same) writeSyncedThenRename(LEASES_PREV_PATH + '.tmp', LEASES_PREV_PATH, body);
-      leasePrevFailureSaid = false;
-    } catch (e) {
-      if (!leasePrevFailureSaid) { leasePrevFailureSaid = true; console.error(`[config] the last-good copy ${LEASES_PREV_PATH} could not be written (${e.message}). Said once until it works again.`); }
-    }
+    // Item 22: handed to the async copy writer below, only now that leases.json holds `body`.
+    // The caller does not wait for it.
+    scheduleLeasePrev(body);
     return true;
   } catch (e) {
     console.error(`[config] Failed to persist leases: ${e.message}`);
@@ -189,11 +184,65 @@ function persistLeases(leaseMap) {
 let leaseChmodFailureSaid = false;
 let leasePrevFailureSaid = false;
 
-// tmp file, written and synced to disk, then renamed over the target (atomic replace).
-function writeSyncedThenRename(tmp, target, body) {
-  const fd = fs.openSync(tmp, 'w', 0o600);
-  try { fs.writeSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, target);
+// Item 22 (Task 4c review): the last-good copy is written OFF the caller's path. It used to be
+// written and fsynced synchronously inside persistLeases: every lease change blocked the whole
+// dispatcher (its poll loop, its proxy, its webhooks) for one fsync, measured at p99 450–711 ms
+// on a disk under writeback, and forever on a hanging one.
+//
+// One serialized writer: one copy write in flight, at most one pending, the latest wins. A copy
+// is only ever handed over after leases.json was written with exactly those bytes, and copies
+// land in the order they were handed over, so the copy is never older than one it replaced and
+// never holds bytes leases.json did not hold. A copy that has not landed when the process exits
+// is lost; leases.json itself is unaffected, and the copy is only a fallback for reversible
+// actions when leases.json cannot be read.
+let leasePrevPending = null;   // the latest body waiting to be copied (bodies before it are dropped)
+let leasePrevInflight = null;  // the drain's promise while a copy is being written
+
+function scheduleLeasePrev(body) {
+  leasePrevPending = body;
+  if (!leasePrevInflight) leasePrevInflight = drainLeasePrev();
+}
+
+async function drainLeasePrev() {
+  try {
+    while (leasePrevPending !== null) {
+      const body = leasePrevPending;
+      leasePrevPending = null;
+      try {
+        let same = false;
+        try { same = (await fsCall('readFile', LEASES_PREV_PATH, 'utf8')) === body; } catch { /* none yet, or unreadable: write it */ }
+        if (!same) await writeSyncedThenRenameAsync(LEASES_PREV_PATH + '.tmp', LEASES_PREV_PATH, body);
+        leasePrevFailureSaid = false;
+      } catch (e) {
+        if (!leasePrevFailureSaid) { leasePrevFailureSaid = true; console.error(`[config] the last-good copy ${LEASES_PREV_PATH} could not be written (${e.message}). Said once until it works again.`); }
+      }
+    }
+  } finally {
+    leasePrevInflight = null;
+  }
+}
+
+/** Resolves once no copy write is in flight or pending (tests; an orderly shutdown). */
+function flushLeasePrev() {
+  return leasePrevInflight || Promise.resolve();
+}
+
+// fs's callback API, looked up at call time (so a test can stand in for one call).
+function fsCall(name, ...args) {
+  return new Promise((resolve, reject) => fs[name](...args, (err, v) => (err ? reject(err) : resolve(v))));
+}
+
+// tmp file, written and synced to disk, then renamed over the target (atomic replace). Async:
+// the sync runs on libuv's thread pool, not on the event loop.
+async function writeSyncedThenRenameAsync(tmp, target, body) {
+  const fd = await fsCall('open', tmp, 'w', 0o600);
+  try {
+    await fsCall('writeFile', fd, body);
+    await fsCall('fsync', fd);
+  } finally {
+    try { await fsCall('close', fd); } catch { /* the write's own error, if any, is the one said */ }
+  }
+  await fsCall('rename', tmp, target);
 }
 
 // Round 4 (I-1a): the lease file, and whether it could be read at all.
@@ -296,6 +345,7 @@ module.exports = {
   persistReactivationQueue,
   loadReactivationQueue,
   persistLeases,
+  flushLeasePrev,
   loadLeases,
   readLeaseFile,
   redactLeaseSecrets,

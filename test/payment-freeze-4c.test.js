@@ -27,6 +27,14 @@ const AK = '/home/renter/.ssh/authorized_keys';
 const PLATFORM_KEY = 'ssh-ed25519 AAAAC3NzaPLATFORMKEY j41-platform';
 const RENTER_KEY = 'ssh-ed25519 AAAAC3NzaRENTEROWNKEY renter@laptop';
 const TIMEOUT_MS = 80;
+// A hang guard around work that does real things before its Docker calls (a rental start spawns
+// ssh-keygen twice and writes lease and lock files; a reconcile tick reads and writes the lease
+// file). It only stops a test from hanging when a bound is missing: that a call was cut off by its
+// bound is shown by the error the bound itself raises ("did not answer within 80 ms"), never by
+// wall-clock time. The guards here used to be 6–12 × TIMEOUT_MS (480–960 ms); on a loaded box the
+// time before a start's first Docker call alone was measured at 50–1080 ms, and the F7 start tests
+// failed with "still pending after 960 ms" while every bound had fired as it should.
+const GUARD_MS = 10_000;
 
 function dockerErr(statusCode, message) {
   const e = new Error(`(HTTP code ${statusCode}) ${message} `);
@@ -1530,13 +1538,14 @@ for (const [call, nth, what] of [
   test(`F7: a rental start whose Docker "${call}" (${what}) never answers is cut off by the call bound, and the pending lease does not stay live`, async () => {
     // the cleanup's own remove hangs only when something failed first (here: the self-test)
     const r = startingRental({ hang: { [call]: nth }, pauseError: call === 'remove' ? dockerErr(500, 'server error - no freezer') : null });
-    const t0 = Date.now();
     let err = null;
-    await captureLogs(async () => { try { await within(TIMEOUT_MS * 12, r.start()); } catch (e) { err = e; } });
+    await captureLogs(async () => { try { await within(GUARD_MS, r.start()); } catch (e) { err = e; } });
     assert.ok(err && !/still pending/.test(err.message), `the start returned (${err && err.message})`);
     assert.match(err.message, /HOME_GPU_DOCKER_TIMEOUT|HOME_GPU_NO_FREEZE/);
+    // the hung call was cut off by its own bound (the cleanup remove's timeout is swallowed: the
+    // start reports the self-test failure that caused the cleanup, and the lease is left to retry)
     if (call === 'remove') assert.equal(r.ctrl.getLeases()[0].state, 'release-pending', 'a jail that could not be removed is retried by the reconcile');
-    assert.ok(Date.now() - t0 < TIMEOUT_MS * 12);
+    else assert.match(err.message, new RegExp(`did not answer within ${TIMEOUT_MS} ms`), 'cut off by the call bound');
     const l = r.ctrl.getLeases()[0];
     assert.ok(l && ['released', 'release-pending'].includes(l.state), `lease is ${l && l.state}`);
   });
@@ -1561,14 +1570,18 @@ test('F7: the resolv.conf copy and the readiness inspect are bounded too (a hung
   // resolv.conf is best-effort: cut off, then the start goes on
   const r = startingRental({ hang: { putArchive: 3 } });
   let out = null;
-  await captureLogs(async () => { out = await within(TIMEOUT_MS * 6, r.start()); });
+  await captureLogs(async () => { out = await within(GUARD_MS, r.start()); });
   assert.equal(out.lease.state, 'ready');
+  assert.equal(r.calls.filter((c) => c === 'putArchive').length, 3, 'the resolv.conf copy was made (and hung)');
   // the readiness loop's inspect (a host with no SSH probe configured)
   const q = startingRental({ hang: { inspect: 4 } });
   q.provider.__probeSsh = null;
   let lease = null;
-  await captureLogs(async () => { lease = await within(TIMEOUT_MS * 12, q.provider.waitReady(await q.provider.acquire({}), { timeoutMs: TIMEOUT_MS * 2 })); });
+  // (the readiness deadline is generous: under load a 2 × TIMEOUT_MS deadline could pass while the
+  // cut-off inspect was being timed out, and the start would read "degraded")
+  await captureLogs(async () => { lease = await within(GUARD_MS, q.provider.waitReady(await q.provider.acquire({}), { timeoutMs: GUARD_MS / 2 })); });
   assert.equal(lease.state, 'ready', 'the cut-off inspect counted as "not up yet"; the next one answered');
+  assert.equal(q.calls.filter((c) => c === 'inspect').length, 5, 'the 4th inspect hung and was cut off; the 5th answered');
   await q.provider.release(lease);
   // _forceRemove: the daemon refuses to remove a paused jail, it is unpaused, the second remove hangs
   const d = fakeDocker();
@@ -1965,14 +1978,14 @@ test('M2: the boot sweep removes a jail left by a crash before its id reached th
   await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
   assert.equal(r.st.containers.size, 0);
   const q = jailHost({ hang: { list: true } });
-  const a = await captureLogs(() => within(TIMEOUT_MS * 6, q.ctrl.reconcileTick()));
-  const b = await captureLogs(() => within(TIMEOUT_MS * 6, q.ctrl.reconcileTick()));
+  const a = await captureLogs(() => within(GUARD_MS, q.ctrl.reconcileTick()));
+  const b = await captureLogs(() => within(GUARD_MS, q.ctrl.reconcileTick()));
   assert.equal(a.filter((l) => /could not look for leftover rental jails/.test(l)).length, 1);
   assert.equal(b.length, 0, 'not repeated every tick');
   // a jail that cannot be removed is reported, and the tick goes on
   const z = jailHost({ hang: { remove: true } });
   z.st.containers.set('stuck', { running: true, labels: z.labels() });
-  const lines = await captureLogs(() => within(TIMEOUT_MS * 6, z.ctrl.reconcileTick()));
+  const lines = await captureLogs(() => within(GUARD_MS, z.ctrl.reconcileTick()));
   assert.ok(lines.some((l) => /could NOT be removed/.test(l)), lines.join('\n'));
 });
 
@@ -2191,6 +2204,7 @@ test('I-1a (probe U): boot with an unreadable leases.json while a paid rental is
     assert.ok(fs.existsSync(lock));
     try {
       corrupt();
+      await cfg4.flushLeasePrev();
       rmrf(cfg4.LEASES_PREV_PATH); // round 5 keeps a last-good copy; this test is the case without one
       const before = leaseFileNow();
       const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
@@ -2959,37 +2973,103 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
 });
 
 // ── R2 (probe C1): a last-good copy, for reversible actions only ──
-test('R2: every successful lease write is followed by a last-good copy (synced, then renamed); an unchanged map is not copied again; a copy that cannot be written does not fail the write (said once)', async () => {
+// Item 22 (Task 4c review): the copy is written OFF the caller's path. It used to be written and
+// fsynced synchronously inside persistLeases, on every lease write whose bytes changed: every lease
+// change blocked the whole dispatcher for one fsync (p99 450–711 ms measured on this box under
+// writeback), without bound on a hanging disk. Now one serialized async writer: one write in
+// flight, at most one pending, the latest wins; the caller never waits for it. The rules stay:
+// written after leases.json, with leases.json's bytes, synced, then renamed.
+test('R2: every successful lease write is followed by a last-good copy (synced, then renamed) written off the caller\'s path; an unchanged map is not copied again; a copy that cannot be written does not fail the write (said once)', async () => {
+  await cfg4.flushLeasePrev();
   rmrf(PREV);
   const order = [];
-  const real = { fsync: fs.fsyncSync, rename: fs.renameSync };
-  fs.fsyncSync = (fd) => { order.push('fsync'); return real.fsync(fd); };
-  fs.renameSync = (from, to) => { order.push(to === PREV ? 'rename-prev' : (to === LEASES ? 'rename-main' : 'rename-other')); return real.rename(from, to); };
+  const real = { fsyncSync: fs.fsyncSync, renameSync: fs.renameSync, fsync: fs.fsync, rename: fs.rename };
+  fs.fsyncSync = (fd) => { order.push('fsyncSync'); return real.fsyncSync(fd); };
+  fs.fsync = (fd, cb) => { order.push('fsync'); return real.fsync(fd, cb); };
+  const tag = (to) => (to === PREV ? 'rename-prev' : (to === LEASES ? 'rename-main' : 'rename-other'));
+  fs.renameSync = (from, to) => { order.push(`${tag(to)}(sync)`); return real.renameSync(from, to); };
+  fs.rename = (from, to, cb) => { order.push(tag(to)); return real.rename(from, to, cb); };
   const mask = process.umask(0o022); // so the copy's own mode shows, whatever this shell's umask is
   try {
     try { assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'ready', ssh: { privateKey: 'SECRET' } } }), true); } finally { process.umask(mask); }
-    assert.deepEqual(order, ['rename-main', 'fsync', 'rename-prev']);
+    assert.deepEqual(order, ['rename-main(sync)'], 'the caller waits for leases.json only: no copy, no sync to disk on its path');
+    await cfg4.flushLeasePrev();
+    assert.deepEqual(order, ['rename-main(sync)', 'fsync', 'rename-prev'], 'then the copy: synced, then renamed');
     assert.equal(bytesOf(PREV), bytesOf(LEASES));
     assert.ok(!bytesOf(PREV).includes('SECRET'), 'redacted like the lease file');
     assert.equal(fs.statSync(PREV).mode & 0o077, 0, 'not readable by others');
     order.length = 0;
     assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'ready', ssh: { privateKey: 'SECRET' } } }), true);
-    assert.deepEqual(order, ['rename-main'], 'same bytes: the copy is not written again');
+    await cfg4.flushLeasePrev();
+    assert.deepEqual(order, ['rename-main(sync)'], 'same bytes: the copy is not written again');
     assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'degraded' } }), true);
+    await cfg4.flushLeasePrev();
     assert.equal(bytesOf(PREV), bytesOf(LEASES));
-  } finally { Object.assign(fs, { fsyncSync: real.fsync, renameSync: real.rename }); }
+    // the copy is checked against the FILE, not a memory of it: one changed by hand is rewritten
+    fs.writeFileSync(PREV, '{}');
+    order.length = 0;
+    assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'degraded' } }), true);
+    await cfg4.flushLeasePrev();
+    assert.deepEqual(order, ['rename-main(sync)', 'fsync', 'rename-prev']);
+    assert.equal(bytesOf(PREV), bytesOf(LEASES));
+  } finally { Object.assign(fs, real); }
   // a failed lease write leaves the copy as it was
   const before = bytesOf(PREV);
-  await leaseWritesFailing(() => captureErrors(() => assert.equal(cfg4.persistLeases({ b: { id: 'b', state: 'ready' } }), false)));
+  await leaseWritesFailing(() => captureErrors(async () => { assert.equal(cfg4.persistLeases({ b: { id: 'b', state: 'ready' } }), false); await cfg4.flushLeasePrev(); }));
   assert.equal(bytesOf(PREV), before);
   // the copy cannot be written: the lease write still counts
   fs.mkdirSync(`${PREV}.tmp`, { recursive: true });
   try {
-    const errs = await captureErrors(() => { assert.equal(cfg4.persistLeases({ c: { id: 'c', state: 'ready' } }), true); assert.equal(cfg4.persistLeases({ d: { id: 'd', state: 'ready' } }), true); });
+    const errs = await captureErrors(async () => {
+      assert.equal(cfg4.persistLeases({ c: { id: 'c', state: 'ready' } }), true);
+      await cfg4.flushLeasePrev();
+      assert.equal(cfg4.persistLeases({ d: { id: 'd', state: 'ready' } }), true);
+      await cfg4.flushLeasePrev();
+    });
     assert.equal(errs.filter((l) => /last-good copy/.test(l)).length, 1, errs.join('\n'));
     assert.deepEqual(Object.keys(loadLeases()), ['d']);
     assert.equal(bytesOf(PREV), before);
   } finally { rmrf(`${PREV}.tmp`); }
+  // it works again: written, and a later failure is said again
+  assert.equal(cfg4.persistLeases({ e: { id: 'e', state: 'ready' } }), true);
+  await cfg4.flushLeasePrev();
+  assert.equal(bytesOf(PREV), bytesOf(LEASES));
+  fs.mkdirSync(`${PREV}.tmp`, { recursive: true });
+  try {
+    const again = await captureErrors(async () => { cfg4.persistLeases({ f: { id: 'f', state: 'ready' } }); await cfg4.flushLeasePrev(); });
+    assert.equal(again.filter((l) => /last-good copy/.test(l)).length, 1, 'said again once it had worked in between');
+  } finally { rmrf(`${PREV}.tmp`); }
+});
+
+test('item 22: a copy whose sync to disk hangs never blocks a lease write — one copy write in flight, at most one pending, the latest wins; once the disk answers, the copy is the latest leases.json', async () => {
+  await cfg4.flushLeasePrev();
+  rmrf(PREV);
+  const real = { fsync: fs.fsync, open: fs.open };
+  const held = [];
+  let opens = 0;
+  fs.fsync = (fd, cb) => { held.push(() => real.fsync(fd, cb)); }; // the disk does not answer
+  fs.open = (...args) => { if (String(args[0]).startsWith(`${PREV}.tmp`)) opens++; return real.open(...args); };
+  try {
+    const t0 = Date.now();
+    assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'ready' } }), true);
+    await until(() => held.length === 1);
+    for (const st of ['b1', 'b2', 'b3']) assert.equal(cfg4.persistLeases({ a: { id: 'a', state: st } }), true);
+    assert.ok(Date.now() - t0 < GUARD_MS);
+    assert.equal(JSON.parse(bytesOf(LEASES)).a.state, 'b3', 'every lease write went through');
+    await sleep(50);
+    assert.equal(opens, 1, 'one copy write in flight, never two');
+    assert.equal(held.length, 1);
+    assert.equal(bytesOf(PREV), '<none>', 'nothing renamed while the sync hangs');
+    // the disk answers: the in-flight copy lands, then the latest pending one (b1 and b2 are dropped)
+    held.shift()();
+    await until(() => held.length === 1);
+    assert.equal(JSON.parse(bytesOf(PREV)).a.state, 'ready', 'the first copy, after leases.json, never an older one after a newer');
+    held.shift()();
+    await cfg4.flushLeasePrev();
+    assert.equal(opens, 2, 'the latest wins: two copy writes for four lease writes');
+    assert.equal(bytesOf(PREV), bytesOf(LEASES));
+    assert.equal(JSON.parse(bytesOf(PREV)).a.state, 'b3');
+  } finally { Object.assign(fs, real); while (held.length) held.shift()(); await cfg4.flushLeasePrev(); }
 });
 
 // A delivered rental on a jailHost, then leases.json made unreadable. `prevEdit` changes the
@@ -2997,6 +3077,7 @@ test('R2: every successful lease write is followed by a last-good copy (synced, 
 async function unreadableWithCopy(jobId, prevEdit = null) {
   const r = jailHost();
   const { out } = await startOf(r, jobId);
+  await cfg4.flushLeasePrev(); // the copy is written off the start's path
   if (prevEdit) {
     const copy = JSON.parse(fs.readFileSync(PREV, 'utf8'));
     copy[out.lease.id] = prevEdit(copy[out.lease.id]);
@@ -3094,6 +3175,7 @@ test('R2: with leases.json unreadable the reconcile tick still pauses a held ren
   // a readable leases.json never looks at the copy
   const e = jailHost();
   await startOf(e, 'job-readable');
+  await cfg4.flushLeasePrev();
   fs.writeFileSync(PREV, JSON.stringify({ ghost: { id: 'ghost', provider: 'home-gpu', providerName: e.name, state: 'ready', jobId: 'job-ghost', expiresAt: Date.now() + 3_600_000, meta: {} } }));
   const boot = supply.createSupplyController({ cfg: e.cfg, agentConfigs: new Map() });
   await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
