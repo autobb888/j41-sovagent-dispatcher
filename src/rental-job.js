@@ -126,13 +126,24 @@ function rentalLeaseMinutes(job, periodMin) {
   return periodMin;
 }
 
+// Item 23: the paid extensions the lease length (job.leaseHours) already counts, recorded as
+// applied, so extendLease (idempotent by id) never adds them again, and a reversal of one takes
+// its time back. [{ extensionId, ms }] → { appliedExtensions, extensionMs }; nothing → nothing.
+function countedExtensions(paid) {
+  const list = Array.isArray(paid) ? paid.filter((x) => x && x.extensionId) : [];
+  if (!list.length) return {};
+  const extensionMs = {};
+  for (const x of list) extensionMs[String(x.extensionId)] = Number(x.ms);
+  return { appliedExtensions: list.map((x) => String(x.extensionId)), extensionMs };
+}
+
 function leaseNotSaved() {
   const err = new Error('RENTAL_LEASE_NOT_SAVED: the rental\'s lease could not be written to disk, so the rental was not started (a restart would have removed the box under the renter). No credential was sent; the box is released. Check the dispatcher directory (disk space, file ownership).');
   err.code = 'RENTAL_LEASE_NOT_SAVED';
   return err;
 }
 
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, providerName, now = Date.now(), waitOpts = {} }) {
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -181,7 +192,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
     // after a restart). They are recorded only: the dispatcher has no confidential compute or
     // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null },
+    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions) },
     provider, agentId, { providerName },
   );
   const lease = recorded.lease;

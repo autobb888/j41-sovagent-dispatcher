@@ -112,6 +112,8 @@ async function startRentalJob(opts) {
       ? agreedPeriod
       : (Number(job.amount) > 0 ? Number(job.amount) : null);
   const dataTerms = job.dataTerms && typeof job.dataTerms === 'object' ? { ...job.dataTerms } : null;
+  // Item 23: the paid extensions the lease hours already count start on the lease as applied.
+  const counted = await paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin });
   let { lease, deliverable } = await acquireRentalLease({
     controller,
     provider,
@@ -119,9 +121,10 @@ async function startRentalJob(opts) {
     jobId: job.id,
     agentId: agentInfo.id,
     jobTimeoutMin: periodMin,
-    leaseMin: rentalLeaseMinutes(job, periodMin),
+    leaseMin: rentalLeaseMinutes({ ...job, leaseHours: counted.leaseHours }, periodMin),
     periodAmount,
     dataTerms,
+    paidExtensions: counted.paid,
     providerName,
     now,
   });
@@ -196,6 +199,67 @@ async function startRentalJob(opts) {
   try { require('./config').persistActiveJobs(state.active); } catch { /* crash-recovery best-effort */ }
   state.emitEvent?.('job.started', { jobId: job.id, agentId: agentInfo.id, kind: 'gpu-rental', leaseId: lease.id });
   return { lease, deliverable };
+}
+
+/**
+ * Item 23 (Task 4c review, probe DC): the paid extensions a rental's lease hours already count.
+ *
+ * The lease length is job.leaseHours (J41 jobs.lease_hours), which the platform grows in the
+ * same write that marks an extension paid. A lease (re)created from it already holds that time,
+ * but it used to start with no appliedExtensions, so after a restart of a rental whose extension
+ * was paid (a payment-queued restart, a re-created lease) the poll fallback and the R3b expiry
+ * check each added that extension again: free time for the renter, lost by the seller. Labour
+ * jobs solved the same problem with paidAtSpawn.
+ *
+ * Read the extension list, then the job: if the job's hours are still the hours the list is
+ * compared with, the paid extensions in that list are exactly the ones those hours count (an
+ * extension paid in between would have moved them). If they moved, read both again against the
+ * newer hours, and use those hours and that list together. Three tries.
+ *
+ * Returns { leaseHours, paid: [{ extensionId, ms }] }. When the list cannot be read, or the hours
+ * never settle, the lease starts from job.leaseHours with nothing recorded as applied (as before
+ * this fix) and that is said: a paid extension may then be added to it a second time. A job with
+ * no lease hours is leased for the listed period, which counts no extension: nothing is read.
+ */
+async function paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin }) {
+  const asBefore = { leaseHours: job && job.leaseHours, paid: [] };
+  const hours = (h) => (h != null && Number.isFinite(Number(h)) && Number(h) > 0 ? Number(h) : null);
+  let base = hours(job && job.leaseHours);
+  if (base == null) return asBefore;
+  const id8 = String(job.id).substring(0, 8);
+  const said = (why) => console.warn(`[Rental] ${job.id}: the paid extensions its ${job.leaseHours} lease hours already count ${why}; the lease starts without them recorded, so the poll or the expiry check may add one of them a second time (job ${id8})`);
+  if (!client || typeof client.getExtensions !== 'function' || typeof client.getJob !== 'function') {
+    said('could not be read (this client has no extension list)');
+    return asBefore;
+  }
+  const { isReworkExtension } = require('./rework-payment');
+  for (let i = 0; i < 3; i++) {
+    let list;
+    let fresh;
+    try {
+      list = await client.getExtensions(job.id);
+      fresh = await client.getJob(job.id);
+    } catch (e) {
+      said(`could not be read (${(e && e.message) || e})`);
+      return asBefore;
+    }
+    if (!Array.isArray(list)) { said('could not be read (the platform did not answer with a list)'); return asBefore; }
+    const now = hours(fresh && fresh.leaseHours);
+    if (now == null) { said('could not be read (the job read back has no lease hours)'); return asBefore; }
+    if (now === base) {
+      const paid = [];
+      for (const ext of list) {
+        if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
+        // (one that buys no whole period was never lease time: no path adds it, so none is recorded)
+        const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount, periodMin });
+        if (grant) paid.push({ extensionId: String(ext.id), ms: grant.ms });
+      }
+      return { leaseHours: base, paid };
+    }
+    base = now; // an extension was paid (or reversed) meanwhile: read again against the new hours
+  }
+  said('could not be settled (the job\'s lease hours kept moving while they were read)');
+  return asBefore;
 }
 
 /**
@@ -1171,6 +1235,7 @@ module.exports = {
   YANK_RENTAL_STATUSES,
   decideRentalExtension,
   applyRentalExtension,
+  paidExtensionsInLeaseHours,
   revertRentalExtension,
   holdRentalForPayment,
   releaseRentalPaymentHold,

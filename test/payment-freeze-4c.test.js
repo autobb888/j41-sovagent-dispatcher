@@ -2972,6 +2972,119 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
   assert.ok(src.indexOf('maybeStartComputeSupply({ cfg: cfgForHealth') > firstBoot && src.indexOf('await ensureComputeController(state, cfg);') > firstBoot, 'and every other controller is created after it');
 });
 
+// ── Item 23 (Task 4c review, probe DC): a re-created rental lease starts with the paid extensions
+// its length already counts. The lease length is job.leaseHours, which the platform grows with
+// every paid extension; the new lease used to start with no appliedExtensions, so after a restart
+// of a rental whose extension was paid (a payment-queued restart, say) the poll fallback and the
+// R3b expiry check both added that extension again: free time for the renter, lost by the seller.
+const EXT1 = { id: 'ext-1', status: 'paid', amount: 5 };
+function restartedRental({ leaseHours = 2, list = [EXT1], jobAt = null } = {}) {
+  const r = jailHost();
+  const agentInfo = { id: `agent-23-${seq}`, identity: `agent23x${seq}@`, iAddress: `iAgent23x${seq}`, address: 'Ragent' };
+  const jobId = `job-23-${seq}`;
+  // 1 h hire at 5 per hour + ext-1 (5, paid) = lease_hours 2
+  const job = { id: jobId, jobHash: 'a'.repeat(64), serviceType: 'gpu-rental', status: 'delivered', amount: 10, pricing: { servicePrice: 5 }, payment: { verified: true }, ...(leaseHours == null ? {} : { leaseHours }) };
+  const be = { list, job, gets: 0, extReads: 0 };
+  const cl = new Proxy({
+    async getJob() { be.gets++; return jobAt ? jobAt(be) : { ...be.job }; },
+    async getExtensions() { be.extReads++; if (be.list instanceof Error) throw be.list; return be.list; },
+    async postRentalSecret() { return { ok: true }; },
+    async deliverJob() { return {}; },
+  }, { get(t, p) { if (p in t) return t[p]; if (p === 'then') return undefined; return async () => ({ data: [], jobs: [], pending: 0 }); } });
+  const state = {
+    agents: [agentInfo], active: new Map(), reactivationQueue: [], available: [], queue: [],
+    seen: new Map(), retries: new Map(), pendingPayment: new Map(), agentSessions: new Map(),
+    _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), emitEvent() {},
+    computeSupply: r.ctrl, _testAgentSession: { client: cl },
+  };
+  const start = async () => {
+    let out = null;
+    const lines = await captureLogs(async () => {
+      out = await rw.startRentalJob({ state, job: { ...job }, agentInfo, controller: r.ctrl, provider: r.provider, client: cl, signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }), jobTimeoutMin: 60, periodPrice: 5, providerName: r.name });
+    });
+    return { lease: out.lease, lines };
+  };
+  return { r, state, be, job, jobId, agentInfo, start, now: () => r.ctrl.getLeases().find((l) => l.jobId === jobId) };
+}
+
+test('item 23: a rental started from lease hours that already count a paid extension records that extension as applied (on disk too); a rework invoice or an unpaid one is not', async () => {
+  const x = restartedRental({ list: [EXT1, { id: 'ext-rw', status: 'paid', amount: 5, kind: 'rework' }, { id: 'ext-p', status: 'pending', amount: 5 }, { id: 'ext-u', status: 'unpaid', amount: 5 }, { id: 'ext-small', status: 'paid', amount: 1 }] });
+  const t0 = Date.now();
+  const { lease } = await x.start();
+  assert.ok(Math.abs(lease.expiresAt - (t0 + 120 * 60_000)) < 5_000, 'two hours: the hire and the paid extension');
+  assert.deepEqual(lease.appliedExtensions, ['ext-1']);
+  assert.deepEqual(lease.extensionMs, { 'ext-1': 3_600_000 });
+  assert.deepEqual(loadLeases()[lease.id].appliedExtensions, ['ext-1']);
+  // a later reversal of that extension takes its hour back off this lease
+  const back = x.r.ctrl.revertLeaseExtension(lease.id, 'ext-1');
+  assert.equal(back.expiresAt, lease.expiresAt - 3_600_000);
+});
+
+test('item 23: the poll fallback does not add an extension the re-created lease already counts; one paid after the start is still added', async () => {
+  const x = restartedRental();
+  const { lease } = await x.start();
+  const exp = lease.expiresAt;
+  await captureLogs(() => pollForJobs(x.state));
+  assert.ok(x.be.extReads >= 2, 'the poll read the extension list (the start read it once)');
+  assert.equal(x.now().expiresAt, exp, 'ext-1 is not added a second time');
+  // the path is live: an extension paid after the start is added once
+  x.be.list = [EXT1, { id: 'ext-2', status: 'paid', amount: 5 }];
+  await captureLogs(() => pollForJobs(x.state));
+  assert.equal(x.now().expiresAt, exp + 3_600_000);
+  assert.deepEqual(x.now().appliedExtensions, ['ext-1', 'ext-2']);
+});
+
+test('item 23: the boot\'s expiry check does not keep a re-created lease for an extension it already counts; one it does not carry still keeps it', async () => {
+  const x = restartedRental();
+  const { lease } = await x.start();
+  const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => lease.expiresAt + 30_000, paidExtensionsOf: async () => [{ extensionId: 'ext-1', ms: 3_600_000 }] });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+  assert.equal(x.r.st.containers.size, 0, 'expired with nothing more paid: released, its jail removed');
+  assert.ok(!boot.getLeases().some((l) => l.id === lease.id && l.state !== 'released'), 'no live lease left');
+  const y = restartedRental();
+  const { lease: l2 } = await y.start();
+  const boot2 = supply.createSupplyController({ cfg: y.r.cfg, agentConfigs: new Map(), now: () => l2.expiresAt + 30_000, paidExtensionsOf: async () => [{ extensionId: 'ext-1', ms: 3_600_000 }, { extensionId: 'ext-2', ms: 3_600_000 }] });
+  await captureLogs(() => boot2.releaseOrphansOnBoot(() => false));
+  const kept = boot2.getLeases().find((l) => l.id === l2.id);
+  assert.equal(kept.state, 'ready');
+  assert.equal(kept.expiresAt, l2.expiresAt + 3_600_000, 'only ext-2 is added');
+});
+
+test('item 23: the paid list and the lease hours come from one reading — a job whose hours move while they are read is read again, and its newer hours and list are used together; an unreadable list starts the lease as before and says so', async () => {
+  // ext-2 is paid between the start's job read and its extension read
+  const x = restartedRental({ list: [EXT1, { id: 'ext-2', status: 'paid', amount: 5 }], jobAt: (be) => ({ ...be.job, leaseHours: 3 }) });
+  const t0 = Date.now();
+  const { lease } = await x.start();
+  assert.ok(Math.abs(lease.expiresAt - (t0 + 180 * 60_000)) < 5_000, 'three hours');
+  assert.deepEqual(lease.appliedExtensions, ['ext-1', 'ext-2']);
+  assert.ok(x.be.gets >= 2 && x.be.extReads >= 2, 'read again after the hours moved');
+  // the list cannot be read: the lease is the job's hours, nothing recorded as applied, said once
+  const y = restartedRental({ list: new Error('ECONNRESET') });
+  const t1 = Date.now();
+  const { lease: l2, lines } = await y.start();
+  assert.ok(Math.abs(l2.expiresAt - (t1 + 120 * 60_000)) < 5_000);
+  assert.ok(!(l2.appliedExtensions || []).length);
+  assert.equal(lines.filter((l) => /could not be read/.test(l) && l.includes(y.jobId)).length, 1, lines.join('\n'));
+  // hours that never settle: as before, said
+  let n = 0;
+  const z = restartedRental({ jobAt: (be) => ({ ...be.job, leaseHours: 3 + (n++) }) });
+  const { lease: l3, lines: zl } = await z.start();
+  assert.ok(!(l3.appliedExtensions || []).length);
+  assert.equal(z.be.gets, 3, 'three tries, then the start goes on');
+  assert.ok(zl.some((l) => /kept moving/.test(l)), zl.join('\n'));
+});
+
+test('item 23: a job with no lease hours (the listed period is the whole lease) reads nothing at its start, and a paid extension is added by the poll as before', async () => {
+  const x = restartedRental({ leaseHours: null });
+  const t0 = Date.now();
+  const { lease } = await x.start();
+  assert.ok(Math.abs(lease.expiresAt - (t0 + 60 * 60_000)) < 5_000);
+  assert.equal(x.be.extReads, 0);
+  assert.ok(!(lease.appliedExtensions || []).length);
+  await captureLogs(() => pollForJobs(x.state));
+  assert.equal(x.now().expiresAt, lease.expiresAt + 3_600_000);
+});
+
 // ── R2 (probe C1): a last-good copy, for reversible actions only ──
 // Item 22 (Task 4c review): the copy is written OFF the caller's path. It used to be written and
 // fsynced synchronously inside persistLeases, on every lease write whose bytes changed: every lease

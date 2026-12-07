@@ -46,7 +46,35 @@ test('a missing leaseHours falls back to the listing period lease', async () => 
   assert.equal(lease.expiresAt, 1000 + 60 * 60000);
 });
 
-test('startRentalJob passes the job lease minutes into acquireRentalLease', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/rental-worker.js'), 'utf8');
-  assert.match(src, /leaseMin: rentalLeaseMinutes\(job, periodMin\)/);
+// Through startRentalJob itself (this was a scan of its source for the call).
+function homeProvider() {
+  return {
+    get capabilities() { return { canSsh: true, canProvision: true, canScaleToZero: true, isElastic: false }; },
+    async discover() { return [{ provider: 'home-gpu', usdPerHour: 0, meta: {} }]; },
+    async acquire() { return { id: 'home:1', provider: 'home-gpu', state: 'pending', usdPerHour: 0, ssh: null, meta: {} }; },
+    async waitReady(l) { return { ...l, state: 'ready', ssh: { host: 'gpu.example.com', port: 2222, user: 'renter', password: 'pw' } }; },
+    async release(l) { return { ...l, state: 'released' }; },
+  };
+}
+async function startWith(job) {
+  const { startRentalJob } = require('../src/rental-worker');
+  const ctrl = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 0, providers: {} } }, agentConfigs: new Map(), now: () => 1000 });
+  const client = {
+    async postRentalSecret() {}, async deliverJob() { return {}; }, async confirmWorkerAttached() {},
+    async getExtensions() { return []; }, async getJob() { return { ...job }; },
+  };
+  await startRentalJob({
+    state: { active: new Map(), emitEvent() {} }, job: { jobHash: 'h', serviceType: 'gpu-rental', amount: 8, payment: { verified: true }, ...job },
+    agentInfo: { id: 'a' }, controller: ctrl, provider: homeProvider(), client,
+    signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }), jobTimeoutMin: 60, periodPrice: 2, now: 1000,
+  });
+  return ctrl.getLeases().find((l) => l.jobId === job.id);
+}
+
+test('startRentalJob leases for the job\'s lease hours (4 h); the listing period stays the extension unit; no lease hours is one listing period', async () => {
+  const lease = await startWith({ id: 'j-lh4', leaseHours: 4 });
+  assert.equal(lease.expiresAt, 1000 + 240 * 60000);
+  assert.equal(lease.rentalPeriodMin, 60);
+  const plain = await startWith({ id: 'j-nolh' });
+  assert.equal(plain.expiresAt, 1000 + 60 * 60000);
 });
