@@ -5395,10 +5395,11 @@ async function buyerDepositReportAndWait({
 program
   .command('deposit <buyer-id> <seller>')
   .description('Send VRSC to the seller i-address and POST /j41/deposit/report (API credit)')
-  .requiredOption('--amount <n>', 'Positive decimal VRSC (no silent top-up default)')
+  .option('--amount <n>', 'Positive decimal VRSC, required to send (no silent top-up default)')
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--wait', 'POST once, poll local getTxStatus, then POST a freshly signed report (max 180s)')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--force', 'Ignore wallet-pending.json and broadcast anyway; also replaces a deposit on file whose txid is not known and whose sender is gone (only once you have checked the wallet)')
+  .option('--clear-unreported', 'Remove the deposit to this seller that is on file unreported (asks at a terminal; sends nothing)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(async (buyerAgentId, seller, options) => {
     const fail = (code, message, extra = {}) => {
@@ -5406,11 +5407,32 @@ program
       buyerCliFail(options, code, message, extra);
     };
     const say = (line) => { if (!options.json) console.log(line); };
+    if (options.clearUnreported) {
+      await clearUnreportedDeposit({ buyerAgentId, seller, options });
+      return;
+    }
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const {
       parseDepositAmount, resolveDepositDestination, planBuyerDeposit,
-      resolveDepositReportUrl,
+      resolveDepositReportUrl, depKey, depositOnFileRefusal, sendDepositWithIntent,
     } = require('./buyer-deposit');
+    // Final review I4: a deposit to this seller on file decides first (before any prompt): with a
+    // txid it is reported again, never paid again; without one a sender still running refuses, and a
+    // gone one may have paid, so it refuses unless --force says it never left.
+    let store;
+    try { store = unrecordedPayments(buyerAgentId); } catch (e) { fail('BUYER_NOT_FOUND', e.message); }
+    let replaceDeposit = null;
+    {
+      let onFile = null;
+      try { onFile = store.get(depKey(seller)); } catch (e) {
+        fail('DEPOSIT_PENDING', `${UNRECORDED_FILE} is unreadable (${e.message}). Refusing to deposit (fail closed): it may name a deposit to this seller.`);
+      }
+      if (onFile) {
+        const refusal = depositOnFileRefusal(onFile, { seller, buyer: buyerAgentId });
+        if (refusal.code !== 'DEPOSIT_AMBIGUOUS' || !options.force) fail(refusal.code, refusal.message, { txid: refusal.txid || null });
+        replaceDeposit = onFile;
+      }
+    }
     const parsed = parseDepositAmount(options.amount);
     if (!parsed.ok) fail(parsed.code, parsed.reason);
     const amount = parsed.amount;
@@ -5478,26 +5500,38 @@ program
       });
       if (!g.allowed) fail('SPEND_DENIED', g.reason, { retryable: !!g.retryable });
     }
-    const txid = await agent.sendMultiPayment([{ address: dest.toAddress, amount: amountNumber }]);
-    saveWalletPending(buyerAgentId, { txid, at: Date.now(), kind: 'deposit', amount: amountNumber });
-    if (autonomous) {
-      recordSendOutcome({
-        kind: 'deposit', jobId: seller, toAddress: dest.toAddress, amount: amountNumber, txid,
-      });
-    }
-    say(`✅ Deposit broadcast ${String(txid).substring(0, 16)}…`);
-    const result = await buyerDepositReportAndWait({
-      options, keys, agent, seller, amount, txid, reportUrl: urlRes.url,
+    // Final review I4: intent before the send, the outcome judged as for `pay`, and the entry kept
+    // until the seller accepts the report (sendDepositWithIntent).
+    let result = null;
+    const sent = await sendDepositWithIntent({
+      store,
+      seller,
+      buyer: buyerAgentId,
+      amount: amountNumber,
+      toAddress: dest.toAddress,
+      outputs: [{ address: dest.toAddress, amount: amountNumber }],
+      send: (o) => agent.sendMultiPayment(o),
+      replace: replaceDeposit,
+      savePending: (stamp) => saveWalletPending(buyerAgentId, stamp),
+      recordSpend: recordSendOutcome,
+      report: async (sentTxid) => {
+        say(`✅ Deposit broadcast ${String(sentTxid).substring(0, 16)}…`);
+        result = await buyerDepositReportAndWait({
+          options, keys, agent, seller, amount, txid: sentTxid, reportUrl: urlRes.url,
+        });
+        return result;
+      },
     });
+    const txid = sent.txid || null;
     // Same as hire/pay --wait: unlink wallet-pending once confirmations > 0 so a
     // SENDER_MISMATCH (or any report outcome) does not leave a blocking stamp.
-    if (options.wait) {
+    if (options.wait && txid) {
       await waitWalletPendingUnlink(agent.client, buyerAgentId, {
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       });
     }
-    if (!result.ok) {
-      fail(result.code || 'DEPOSIT_REPLAY', result.message, { txid, credited: false });
+    if (!sent.ok) {
+      fail(sent.code || 'DEPOSIT_REPLAY', sent.message, { txid, credited: false, ...(sent.broadcast === false ? { broadcast: false } : {}) });
     }
     if (result.code === 'DEPOSIT_WAIT_TIMEOUT') {
       console.warn('DEPOSIT_WAIT_TIMEOUT: deposit broadcast but seller has not credited yet.');
@@ -5552,6 +5586,20 @@ program
       options, keys, agent, seller, amount, txid, reportUrl: urlRes.url,
     });
     if (!result.ok) fail(result.code || 'DEPOSIT_REPLAY', result.message, { txid });
+    // Final review I4: the seller accepted this txid's report. A deposit to this seller on file under
+    // this txid (its report failed), or under no known txid (an ambiguous send, found in the wallet),
+    // is resolved: it no longer blocks the next deposit. Only exactly the entry read is removed.
+    try {
+      const { depKey } = require('./buyer-deposit');
+      const store = unrecordedPayments(buyerAgentId);
+      const key = depKey(seller);
+      const onFile = store.get(key);
+      if (onFile && (onFile.txid == null || String(onFile.txid).toLowerCase() === txid.toLowerCase())) {
+        if (store.cas(key, onFile, null).ok) say(`   The deposit on file for ${seller} is cleared.`);
+      }
+    } catch (e) {
+      console.warn(`⚠️  The deposit on file for ${seller} could not be cleared (${e.message}); the next deposit to this seller refuses until it is.`);
+    }
     if (result.code === 'DEPOSIT_WAIT_TIMEOUT') {
       console.warn('DEPOSIT_WAIT_TIMEOUT: seller has not credited the deposit yet.');
       if (options.json) {
@@ -18770,6 +18818,42 @@ function askTypedYes(question, { input = process.stdin, output = process.stdout 
     rl.on('close', () => { if (!answered) resolve(false); });
     rl.question(question, (a) => { answered = true; rl.close(); resolve(String(a).trim() === 'yes'); });
   });
+}
+
+/**
+ * Final review I4: `deposit <buyer> <seller> --clear-unreported`. Removes the deposit to `seller`
+ * on file (its report was never accepted, or its txid is not known), by hand, so a later deposit
+ * may go out. Sends nothing. Asks at a terminal: no --yes, no --json (like --clear-refused).
+ */
+async function clearUnreportedDeposit({ buyerAgentId, seller, options }) {
+  if (options.json) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--clear-unreported takes no --json: it asks you to confirm at a terminal. Nothing was cleared.');
+  if (options.yes) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--yes is not accepted for --clear-unreported: clearing lets a later deposit go out, so confirm it at a terminal. Nothing was cleared.');
+  if (!process.stdin.isTTY) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--clear-unreported needs a terminal to confirm (stdin is not a TTY). Nothing was cleared.');
+  const { depKey } = require('./buyer-deposit');
+  let store;
+  try { store = unrecordedPayments(buyerAgentId); } catch (e) { buyerCliFail(options, 'BUYER_NOT_FOUND', e.message); }
+  const key = depKey(seller);
+  let entry;
+  try { entry = store.get(key); } catch (e) {
+    buyerCliFail(options, 'DEPOSIT_PENDING', `${UNRECORDED_FILE} cannot be read (${e.message}). Nothing was cleared.`);
+  }
+  if (!entry) buyerCliFail(options, 'NOTHING_ON_FILE', `No deposit to ${seller} is on file. Nothing was cleared.`);
+  if (entry.txid == null && unrecordedOwnerRunning(entry)) {
+    buyerCliFail(options, 'DEPOSIT_IN_PROGRESS', `A deposit to ${seller} is being sent right now (process ${String(entry.owner).split(':')[0]}). Nothing was cleared.`);
+  }
+  console.log(`\n[deposit] Deposit to ${seller} on file, not accepted by the seller`);
+  console.log(`  txid:   ${entry.txid || 'not known (the send may have left)'}`);
+  console.log(`  amount: ${entry.amount}`);
+  console.log('  Clearing it lets the next `deposit` to this seller send again. Check the buyer wallet first:');
+  console.log('  a deposit that left and is cleared here is not reported by anything.');
+  const ok = await askTypedYes('  Type "yes" to clear it: ');
+  if (!ok) buyerCliFail(options, 'CLEAR_NOT_CONFIRMED', `Not confirmed. Nothing was cleared: the deposit stays on file.`);
+  let r;
+  try { r = store.cas(key, entry, null); } catch (e) {
+    buyerCliFail(options, 'DEPOSIT_PENDING', `${UNRECORDED_FILE} cannot be written (${e.message}). Nothing was cleared.`);
+  }
+  if (!r.ok) buyerCliFail(options, 'CLEAR_CHANGED', 'The deposit on file changed meanwhile. Nothing was cleared; run this again.');
+  console.log(`✅ Cleared the deposit on file for ${seller}${entry.txid ? ` (${entry.txid})` : ''}.`);
 }
 
 /**

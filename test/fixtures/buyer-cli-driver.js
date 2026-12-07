@@ -30,6 +30,9 @@
 //                Default: one chain behind both platform calls. A txid is missing when the next
 //                planned record (recordPaymentCombined, or payExtension) is a TX_NOT_FOUND, the
 //                answer the platform gives for a transaction its node does not have; else found.
+//   depositReport  outcomes of the seller's POST /j41/deposit/report (deposit, report-deposit), in
+//                order; each { status, body } or { throws: message }. Past the end: 200 { credited: true }.
+//                Logged as { call: 'depositReport', url, txid }. Final review I4.
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -143,6 +146,22 @@ class FakeAgent {
     return s.txid;
   }
 }
+
+// Final review I4: the seller's deposit-report endpoint (a plain fetch, not the SDK).
+const depositPlan = Array.isArray(scenario.depositReport) ? scenario.depositReport.slice() : [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  if (String(url).endsWith('/j41/deposit/report')) {
+    let body = {};
+    try { body = JSON.parse(init.body || '{}'); } catch { body = {}; }
+    log({ call: 'depositReport', url: String(url), txid: body.txid });
+    const step = depositPlan.length ? depositPlan.shift() : { status: 200, body: { credited: true } };
+    if (step.throws) throw new Error(step.throws);
+    return { status: step.status, ok: step.status >= 200 && step.status < 300, json: async () => step.body || {} };
+  }
+  log({ call: 'fetch', url: String(url) });
+  return realFetch(url, init);
+};
 
 const sdkPath = require.resolve('@junction41/sovagent-sdk/dist/index.js');
 const real = require(sdkPath);

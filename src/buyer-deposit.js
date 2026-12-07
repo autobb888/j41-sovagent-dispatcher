@@ -285,7 +285,149 @@ async function waitForDepositCredit({
   };
 }
 
+// ── Final review I4: a deposit sends with the discipline of a job payment ──
+//
+// `deposit` awaited sendMultiPayment bare: a throw left no intent, no spend-ledger line and no
+// stamp (the next SDK's err.txid of an ambiguous broadcast was dropped), a 2xx without a txid was
+// saved as a txid (JSON.stringify(body)), and an autonomous caller that reran after a timeout sent
+// a second deposit. Now, like buyer-pay.payJobAndRecord:
+//  - an intent is written to the buyer's unrecorded-payments store BEFORE the send, exclusively
+//    per seller (key dep:<seller>): a kill during the send leaves it, and two concurrent deposits
+//    to one seller make one send;
+//  - a send that threw is judged by money-outcome.sendFailure: nothing left (the intent goes) or
+//    ambiguous (kept, with err.txid when the SDK knows it); a non-txid return is ambiguous;
+//  - the store, wallet-pending and the spend ledger are each written whatever happens to the
+//    others, the spend line in every mode (an uncertain send counts against the caps);
+//  - the entry is dropped only once the seller ACCEPTED the report of that txid. Otherwise it stays
+//    and blocks the next deposit to that seller: `report-deposit --txid` reports it again (and drops
+//    it once accepted), `deposit --clear-unreported` removes it by hand at a terminal.
+// Deposits are repeat-by-design (402 top-ups): one reported deposit never blocks the next.
+
+const { isTxid, sendFailure } = require('./money-outcome');
+const { ownerRunning, FILENAME: UNRECORDED_FILENAME } = require('./unrecorded-payments');
+
+/** The unrecorded-payments key of a deposit to `seller` (one open deposit per seller). */
+function depKey(seller) {
+  return `dep:${String(seller == null ? '' : seller).trim().toLowerCase()}`;
+}
+
+/** A deposit to this seller is on file: the refusal that says what it is. */
+function depositOnFileRefusal(entry, { seller = '<seller>', buyer = '<buyer>' } = {}) {
+  const amount = entry && entry.amount != null ? entry.amount : '<amount>';
+  const clear = `\`j41-dispatcher deposit ${buyer} ${seller} --clear-unreported\` at a terminal`;
+  if (entry && isTxid(entry.txid)) {
+    return {
+      ok: false, code: 'DEPOSIT_UNREPORTED', txid: entry.txid, retryable: true, broadcast: false,
+      message: `Deposit ${entry.txid} to ${seller} is on file and the seller has not accepted its report. Not depositing again: run \`j41-dispatcher report-deposit ${buyer} ${seller} --txid ${entry.txid} --amount ${amount}\` (it clears this once the seller accepts it). If the seller will never accept it, check the wallet, then remove it with ${clear}.`,
+    };
+  }
+  if (ownerRunning(entry)) {
+    const pid = String(entry.owner).split(':')[0];
+    return {
+      ok: false, code: 'DEPOSIT_IN_PROGRESS', txid: null, retryable: true, broadcast: false,
+      message: `Another deposit to ${seller} is being sent right now (process ${pid}). Not depositing again.`,
+    };
+  }
+  return {
+    ok: false, code: 'DEPOSIT_AMBIGUOUS', txid: null, broadcast: false,
+    message: `A deposit to ${seller} may already have been broadcast, and its txid is not known. Not depositing again: check the buyer wallet for it. Found it: \`j41-dispatcher report-deposit ${buyer} ${seller} --txid <txid> --amount ${amount}\` reports it (and clears this once accepted). Sure it never left: run deposit with --force.`,
+  };
+}
+
+/**
+ * Send a deposit and report it. Returns
+ *  { ok: true, txid, report }                          sent, and the seller accepted the report
+ *  { ok: false, code: 'DEPOSIT_PENDING', broadcast: false }        the store cannot be used: nothing sent
+ *  { ok: false, code: 'DEPOSIT_UNREPORTED'|'DEPOSIT_IN_PROGRESS'|'DEPOSIT_AMBIGUOUS', broadcast: false }
+ *                                                      a deposit to this seller is on file: nothing sent
+ *  { ok: false, code: 'DEPOSIT_FAILED', broadcast: false }         nothing left (a pre-broadcast failure)
+ *  { ok: false, code: 'DEPOSIT_AMBIGUOUS', txid: null }            may have left, txid unknown (kept)
+ *  { ok: false, code: <report code>, txid, report }                left; the seller did not accept the report (kept)
+ *  { ok: false, code: 'DEPOSIT_LOCAL_WRITE_FAILED', txid, reported } left; a local record of it failed
+ * `report(txid)` resolves a waitForDepositCredit result ({ ok, code, credited, pending, message }).
+ */
+async function sendDepositWithIntent({
+  store, seller, buyer, amount, toAddress, outputs, send, replace = null, savePending = null,
+  recordSpend = null, report, now = Date.now, sdkFlagged,
+} = {}) {
+  const hints = { seller, buyer };
+  if (!store || typeof store.begin !== 'function') {
+    return { ok: false, code: 'DEPOSIT_PENDING', broadcast: false, message: 'Nothing was sent: no store for the deposit intent (a deposit is never sent without one).' };
+  }
+  const key = depKey(seller);
+  let claim;
+  try {
+    claim = store.begin(key, { kind: 'deposit', amount, seller, toAddress, at: now() }, replace);
+  } catch (e) {
+    return { ok: false, code: 'DEPOSIT_PENDING', broadcast: false, message: `Nothing was sent: ${UNRECORDED_FILENAME} cannot be used (${e.message}). Refusing to deposit (fail closed): it may name a deposit to this seller.` };
+  }
+  if (!claim.ok) return depositOnFileRefusal(claim.current, hints);
+
+  let txid = null;
+  let ambiguous = false;
+  let sendError = null;
+  try {
+    txid = await send(outputs);
+  } catch (e) {
+    const f = sendFailure(e, sdkFlagged === undefined ? {} : { flagged: sdkFlagged });
+    if (!f.ambiguous) {
+      let kept = '';
+      try { store.drop(key); } catch (de) { kept = ` (its intent stays in ${UNRECORDED_FILENAME}: ${de.message}; once you have checked the wallet, run with --force)`; }
+      return { ok: false, code: 'DEPOSIT_FAILED', broadcast: false, message: `${(e && e.message) || String(e)}${kept}` };
+    }
+    ambiguous = true;
+    txid = f.txid;
+    sendError = (e && e.message) || String(e);
+  }
+  // Today's SDK hands back JSON.stringify(body) for a 2xx without a txid: not a txid.
+  if (!ambiguous && !isTxid(txid)) { ambiguous = true; txid = null; }
+
+  const writeErrors = [];
+  const amb = ambiguous ? { ambiguous: true } : {};
+  try { store.update(key, { txid, inflight: false, sentAt: now(), ...amb }); } catch (e) {
+    writeErrors.push(`${UNRECORDED_FILENAME} could not be updated (${e.message}); its entry still blocks a second deposit`);
+  }
+  if (typeof savePending === 'function') {
+    try { savePending({ txid, at: now(), kind: 'deposit', amount, ...amb }); } catch (e) { writeErrors.push(`wallet-pending.json could not be written (${e.message})`); }
+  }
+  if (typeof recordSpend === 'function') {
+    try { recordSpend({ kind: 'deposit', jobId: seller, toAddress, amount, txid }); } catch (e) { writeErrors.push(`the spend ledger could not be written (${e.message})`); }
+  }
+  const writeNote = writeErrors.length ? ` Also: ${writeErrors.join('; ')}.` : '';
+  if (!txid) {
+    return {
+      ok: false, code: 'DEPOSIT_AMBIGUOUS', txid: null,
+      message: `The deposit may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT deposit again: check the buyer wallet for it. Found it: \`j41-dispatcher report-deposit ${buyer || '<buyer>'} ${seller} --txid <txid> --amount ${amount}\`.${writeNote}`,
+    };
+  }
+
+  let result;
+  try { result = await report(txid); } catch (e) {
+    result = { ok: false, code: 'DEPOSIT_REPORT_FAILED', credited: false, pending: false, message: (e && e.message) || String(e) };
+  }
+  if (result && result.ok) {
+    try { store.drop(key); } catch { /* a leftover entry with a txid only makes the next deposit refuse until reported */ }
+  }
+  const rerun = `Do NOT deposit again: \`j41-dispatcher report-deposit ${buyer || '<buyer>'} ${seller} --txid ${txid} --amount ${amount}\` reports this same txid.`;
+  if (writeErrors.length) {
+    return {
+      ok: false, code: 'DEPOSIT_LOCAL_WRITE_FAILED', txid, ambiguous, reported: !!(result && result.ok), report: result,
+      message: `Deposit ${txid} was broadcast${result && result.ok ? ' and reported' : ''}, but ${writeErrors.join('; ')}. Keep this txid.${result && result.ok ? '' : ` ${rerun}`}`,
+    };
+  }
+  if (!result || !result.ok) {
+    return {
+      ok: false, code: (result && result.code) || 'DEPOSIT_REPORT_FAILED', txid, ambiguous, report: result,
+      message: `Deposit ${txid} was broadcast, and the seller has not accepted its report (${(result && result.message) || 'no answer'}). It stays on file. ${rerun}`,
+    };
+  }
+  return { ok: true, txid, ambiguous, report: result };
+}
+
 module.exports = {
+  depKey,
+  depositOnFileRefusal,
+  sendDepositWithIntent,
   depositNoPublicUrlMessage,
   parseDepositAmount,
   resolveDepositDestination,

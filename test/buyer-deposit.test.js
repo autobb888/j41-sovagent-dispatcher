@@ -488,7 +488,9 @@ test('deposit broadcasts sendMultiPayment single i-address output, not wallet se
   assert.match(dep, /sendMultiPayment\(/);
   assert.doesNotMatch(dep, /executeSend\(/);
   assert.doesNotMatch(dep, /walletSend\(/);
-  assert.match(dep, /saveWalletPending\([\s\S]*kind:\s*'deposit'/);
+  // Final review I4: the stamp is written by sendDepositWithIntent (savePending), kind 'deposit'.
+  assert.match(dep, /savePending:\s*\(stamp\)\s*=>\s*saveWalletPending\(/);
+  assert.match(BUYER_DEPOSIT_SRC, /savePending\(\{[^}]*kind:\s*'deposit'/);
   const send = dep.indexOf('sendMultiPayment(');
   const gate = dep.indexOf('gateExternalSend(');
   const plan = dep.indexOf('planHirePayment(') !== -1 ? dep.indexOf('planHirePayment(') : dep.indexOf('planBuyerDeposit(');
@@ -545,14 +547,14 @@ test('deposit --wait calls waitWalletPendingUnlink after saveWalletPending (clea
   const waitAfter = dep.indexOf('waitWalletPendingUnlink(', save);
   assert.ok(waitAfter > save, 'deposit --wait must poll the NEW tx after saveWalletPending');
   // Unlink must run even when the seller report fails (SENDER_MISMATCH), before fail().
-  const failAfterReport = dep.indexOf('if (!result.ok)', save);
+  const failAfterReport = dep.indexOf('if (!sent.ok)', save);
   assert.ok(failAfterReport > waitAfter, 'waitWalletPendingUnlink must run before fail(result)');
 });
 
 test('SENDER_MISMATCH fail JSON keeps txid and credited:false (exit 1, no second send)', () => {
   const dep = depositSrc();
   // Fail after broadcast must pass credited:false with the txid — never pretend ok:true credited:true.
-  const failAt = dep.indexOf('if (!result.ok)');
+  const failAt = dep.indexOf('if (!sent.ok)');
   assert.ok(failAt > -1, 'deposit must fail when report is not ok');
   const failBlock = dep.slice(failAt, failAt + 220);
   assert.match(failBlock, /fail\(/);
