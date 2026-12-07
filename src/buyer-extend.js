@@ -4,9 +4,11 @@
  * proven 400). GPU Cat-1 also extends delivered leases — payment is what
  * grows the lease; the buyer does not need the seller process online.
  */
-const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob } = require('./hire-pay');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
+const { extKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
+const { recordFailureText } = require('./buyer-pay');
 
 /** Has the platform recorded `txid` as extension `extensionId`'s payment? (GET .../extensions) */
 function extensionPaidWith(list, extensionId, txid) {
@@ -84,6 +86,64 @@ function fail(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
 }
 
+/** Ask the platform to record `txid` as extension `extensionId`'s payment: same txid every try. */
+function recordExtensionTxid({ client, jobId, extensionId, txid, dual, attempts, delayMs, sleep }) {
+  const agentTxid = txid;
+  const feeTxid = dual ? txid : undefined;
+  if (typeof client.payExtension !== 'function') {
+    return Promise.resolve({ ok: false, error: new Error('Client cannot payExtension.'), retryable: false, agentTxid, feeTxid });
+  }
+  return submitSameTxid({
+    submit: () => client.payExtension(jobId, extensionId, agentTxid, feeTxid),
+    confirm: typeof client.getExtensions === 'function'
+      ? async () => extensionPaidWith(await client.getExtensions(jobId), extensionId, txid)
+      : null,
+    attempts, delayMs, sleep,
+  }).then((r) => ({ ...r, agentTxid, feeTxid }));
+}
+
+/** EXTEND_RECORD_FAILED, with a retryable flag that is true only when a rerun can help. */
+function recordFailed(rec, { jobId, extensionId, txid, resubmitHint }) {
+  const rerun = rec.retryable || rec.later;
+  const what = rerun
+    ? `Run extend again${rec.later ? ' later' : ''} to resubmit this same txid (nothing is paid twice)${resubmitHint ? `: ${resubmitHint}` : '.'}`
+    : `Give the platform this txid. It stays on file, so extend resubmits it instead of paying this job's extension again.`;
+  return fail('EXTEND_RECORD_FAILED',
+    `Extension payment ${txid} was broadcast, and ${recordFailureText(rec)}. Do NOT pay again. ${what}`,
+    { jobId, extensionId, txid, retryable: !!rerun, ...(rec.later ? { later: true } : {}) });
+}
+
+/**
+ * Fix round 1, I7: an extension payment on file with a txid (its record failed, or `--txid` named
+ * it): resubmit that txid for its extension. Never requests a new extension, never sends.
+ */
+async function resubmitOpenExtension({ client, store, key, job, open, gpu, attempts, delayMs, sleep, resubmitHint }) {
+  const txid = open.txid;
+  const rec = await recordExtensionTxid({
+    client, jobId: job.id, extensionId: open.extensionId, txid, dual: !!open.dual, attempts, delayMs, sleep,
+  });
+  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: open.extensionId, txid, resubmitHint });
+  try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
+  return {
+    ok: true, jobId: job.id, extensionId: open.extensionId, amount: open.amount, gpu: !!gpu,
+    paid: true, resubmitted: true, txid, outputs: [], pending: false,
+    agentTxid: rec.agentTxid, feeTxid: rec.feeTxid || null,
+  };
+}
+
+function inProgress(open, jobId) {
+  const pid = String(open.owner || '').split(':')[0];
+  return fail('EXTEND_IN_PROGRESS',
+    `Another extension payment for this job is being sent right now (process ${pid}). Not paying again.`,
+    { jobId, extensionId: open.extensionId });
+}
+
+function ambiguousOnFile(open, jobId, ambiguousHint) {
+  return fail('EXTEND_PAY_AMBIGUOUS',
+    `An extension payment for this job (extension ${open.extensionId}) may already have been broadcast, and its txid is not known. Not paying again: check the buyer wallet for it.${ambiguousHint ? ` ${ambiguousHint}` : ''}`,
+    { jobId, extensionId: open.extensionId, txid: null });
+}
+
 async function defaultSleep(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return;
@@ -154,11 +214,21 @@ async function runBuyerExtend({
   recordSendOutcome,
   recordAttempts = 3,
   recordDelayMs = 2000,
+  store = null,
+  txid: foundTxid = null,
+  ambiguousHint = '',
+  resubmitHint = '',
+  sdkFlagged,
 } = {}) {
   const amt = Number(amount);
-  if (!Number.isFinite(amt) || amt <= 0) {
+  if (foundTxid != null && !isTxid(foundTxid)) {
+    return fail('BAD_TXID', '--txid must be a transaction id (64 hex characters)');
+  }
+  if (foundTxid == null && (!Number.isFinite(amt) || amt <= 0)) {
     return fail('BAD_AMOUNT', '--amount must be a positive number');
   }
+  const nowMs = () => (typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now()));
+  const sleepFn = typeof sleep === 'function' ? sleep : undefined;
   if (!client || typeof client.getJob !== 'function') {
     return fail('EXTEND_FAILED', 'Authenticated client is required.');
   }
@@ -177,6 +247,58 @@ async function runBuyerExtend({
   }
 
   const gpu = await jobIsGpuRental(job, client);
+
+  // Fix round 1 (I5, I7, M4b, M4c): an extension payment of this job on file decides first. With
+  // a txid it is resubmitted (whatever the job's state now); without one it blocks a second
+  // payment until it is resolved: `--txid` (found in the wallet) or `--force` (sure it never left).
+  const key = extKey(job.id);
+  let replace = null;
+  if (pay || foundTxid != null) {
+    if (!store || typeof store.get !== 'function') {
+      return fail('EXTEND_FAILED', 'Nothing was sent: no store for the extension payment intent (a payment is never sent without one).', { jobId: job.id });
+    }
+    let onFile;
+    try {
+      onFile = store.get(key);
+    } catch (e) {
+      return fail('EXTEND_PENDING', `Nothing was sent: ${FILENAME} cannot be read (${e.message}). Refusing to pay an extension (fail closed): it may name one for this job.`, { jobId: job.id });
+    }
+    const resubmit = (entry) => resubmitOpenExtension({
+      client, store, key, job, open: entry, gpu, attempts: recordAttempts, delayMs: recordDelayMs, sleep: sleepFn, resubmitHint,
+    });
+    if (foundTxid != null) {
+      const txid = String(foundTxid).toLowerCase();
+      if (!onFile) {
+        return fail('EXTEND_NOTHING_OPEN',
+          `No extension payment of this job is on file, so the extension ${txid} pays is not known. Nothing was recorded: give the platform this txid.`,
+          { jobId: job.id, txid });
+      }
+      if (isTxid(onFile.txid)) {
+        if (onFile.txid.toLowerCase() !== txid) {
+          return fail('EXTEND_TXID_CONFLICT',
+            `The extension payment on file for this job is ${onFile.txid}, not ${txid}. Nothing was recorded.`,
+            { jobId: job.id, extensionId: onFile.extensionId, txid: onFile.txid });
+        }
+        return resubmit(onFile);
+      }
+      if (ownerRunning(onFile)) return inProgress(onFile, job.id);
+      const { owner, ...rest } = onFile;
+      const named = { ...rest, txid, inflight: false, userSupplied: true, at: nowMs() };
+      let set;
+      try { set = store.cas(key, onFile, named); } catch (e) {
+        return fail('EXTEND_PENDING', `Nothing was recorded: ${FILENAME} cannot be used (${e.message}).`, { jobId: job.id, txid });
+      }
+      if (!set.ok) return fail('EXTEND_IN_PROGRESS', 'The extension payment on file changed meanwhile. Nothing was recorded; run this again.', { jobId: job.id, txid });
+      return resubmit(named);
+    }
+    if (onFile) {
+      if (isTxid(onFile.txid)) return resubmit(onFile);
+      if (ownerRunning(onFile)) return inProgress(onFile, job.id);
+      if (!force) return ambiguousOnFile(onFile, job.id, ambiguousHint);
+      replace = onFile;
+    }
+  }
+
   const open = assertExtendOpen(job, { gpu });
   if (!open.ok) {
     return fail(open.code, open.message, { jobId: job.id, status: job.status, gpu: open.gpu });
@@ -277,6 +399,29 @@ async function runBuyerExtend({
     }
   }
 
+  // Fix round 1, I5: the intent goes on file before the send, and only if nothing for this job's
+  // extension is on file (or it is still the entry `--force` replaces). Of two extends racing
+  // here, one sends.
+  let claim;
+  try {
+    claim = store.begin(key, {
+      kind: 'extension', amount: amt, jobId: job.id, extensionId: extension.id, dual: outputs.length > 1, at: nowMs(),
+    }, replace);
+  } catch (e) {
+    return fail('EXTEND_PENDING', `Nothing was sent: ${FILENAME} cannot be used (${e.message}). Refusing to pay (fail closed).`, {
+      jobId: job.id, extensionId: extension.id,
+    });
+  }
+  if (!claim.ok) {
+    const c = claim.current || {};
+    if (isTxid(c.txid)) {
+      return fail('EXTEND_UNRECORDED', `Extension payment ${c.txid} for this job is on file and not recorded yet. Nothing was sent; run extend again to resubmit it.`, {
+        jobId: job.id, extensionId: c.extensionId, txid: c.txid, retryable: true,
+      });
+    }
+    return ownerRunning(c) ? inProgress(c, job.id) : ambiguousOnFile(c, job.id, ambiguousHint);
+  }
+
   // Item 20 (Task 5b): the stamp and the ledger line are written as soon as the money may have
   // left; payExtension is retried with the SAME txid and checked against the job's extensions;
   // an ambiguous send of the next SDK is recorded by err.txid (src/money-outcome.js).
@@ -286,9 +431,11 @@ async function runBuyerExtend({
   try {
     txid = await send(outputs);
   } catch (e) {
-    const f = sendFailure(e);
+    const f = sendFailure(e, sdkFlagged === undefined ? {} : { flagged: sdkFlagged });
     if (!f.ambiguous) {
-      return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
+      let kept = '';
+      try { store.drop(key); } catch (de) { kept = ` (its intent stays in ${FILENAME}: ${de.message}; once you have checked the wallet, run with --force)`; }
+      return fail('EXTEND_FAILED', `${e.message || String(e)}${kept}`, { jobId: job.id, extensionId: extension.id });
     }
     ambiguous = true;
     txid = f.txid;
@@ -297,49 +444,47 @@ async function runBuyerExtend({
   // Today's SDK hands back JSON.stringify(body) for a 2xx without a txid: not a txid.
   if (!ambiguous && !isTxid(txid)) { ambiguous = true; txid = null; }
 
+  // Fix round 1 (I4, I7): every local record is attempted whatever happens to the others, and the
+  // spend ledger line is written in every mode (it was autonomous-only, so an interactive
+  // extension payment left no line once wallet-pending.json was unlinked).
+  const writeErrors = [];
+  const amb = ambiguous ? { ambiguous: true } : {};
+  try {
+    store.update(key, { txid, inflight: false, sentAt: nowMs(), ...amb });
+  } catch (e) {
+    writeErrors.push(`${FILENAME} could not be updated (${e.message}); its entry still blocks a second payment`);
+  }
   if (typeof savePending === 'function') {
-    const at = typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now());
-    savePending({
-      txid, at, kind: 'extension', amount, jobId: job.id, extensionId: extension.id,
-      ...(ambiguous ? { ambiguous: true } : {}),
-    });
+    try {
+      savePending({ txid, at: nowMs(), kind: 'extension', amount, jobId: job.id, extensionId: extension.id, ...amb });
+    } catch (e) { writeErrors.push(`wallet-pending.json could not be written (${e.message})`); }
   }
-  if (autonomous && typeof recordSendOutcome === 'function') {
-    recordSendOutcome({
-      kind: 'payment',
-      jobId: job.id,
-      toAddress: outputs[0] && outputs[0].address,
-      amount: amt,
-      txid,
-    });
+  if (typeof recordSendOutcome === 'function') {
+    try {
+      recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: amt, txid });
+    } catch (e) { writeErrors.push(`the spend ledger could not be written (${e.message})`); }
   }
+  const writeNote = writeErrors.length ? ` Also: ${writeErrors.join('; ')}.` : '';
   if (!txid) {
     return fail('EXTEND_PAY_AMBIGUOUS',
-      `The extension payment may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT pay again: check the buyer wallet for it.`,
+      `The extension payment may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT pay again: check the buyer wallet for it.${ambiguousHint ? ` ${ambiguousHint}` : ''}${writeNote}`,
       { jobId: job.id, extensionId: extension.id, txid: null });
   }
-  const { agentTxid, feeTxid } = dualPayTxids(outputs, txid);
 
-  if (typeof client.payExtension !== 'function') {
-    return fail('EXTEND_FAILED', 'Client cannot payExtension.', {
-      jobId: job.id, extensionId: extension.id, txid,
-    });
-  }
-  const rec = await submitSameTxid({
-    submit: () => client.payExtension(job.id, extension.id, agentTxid, feeTxid),
-    confirm: typeof client.getExtensions === 'function'
-      ? async () => extensionPaidWith(await client.getExtensions(job.id), extension.id, txid)
-      : null,
-    attempts: recordAttempts,
-    delayMs: recordDelayMs,
-    sleep: typeof sleep === 'function' ? sleep : undefined,
+  const rec = await recordExtensionTxid({
+    client, jobId: job.id, extensionId: extension.id, txid, dual: outputs.length > 1,
+    attempts: recordAttempts, delayMs: recordDelayMs, sleep: sleepFn,
   });
-  if (!rec.ok) {
-    const why = (rec.error && rec.error.message) || String(rec.error);
-    return fail('EXTEND_RECORD_FAILED',
-      `Extension payment ${txid} was broadcast but the platform has not recorded it (${why}). Do NOT pay again: give the platform this txid.`,
-      { jobId: job.id, extensionId: extension.id, txid, retryable: rec.retryable });
+  if (rec.ok) {
+    try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
   }
+  if (writeErrors.length) {
+    return fail('EXTEND_LOCAL_WRITE_FAILED',
+      `Extension payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.`,
+      { jobId: job.id, extensionId: extension.id, txid, recorded: !!rec.ok, retryable: false });
+  }
+  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: extension.id, txid, resubmitHint });
+  const { agentTxid, feeTxid } = rec;
 
   result.paid = true;
   result.txid = txid;

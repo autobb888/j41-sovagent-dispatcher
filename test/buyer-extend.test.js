@@ -2,12 +2,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   isGpuRentalJob,
   assertExtendOpen,
-  runBuyerExtend,
+  runBuyerExtend: runBuyerExtendRaw,
 } = require('../src/buyer-extend');
+const { unrecordedStore } = require('../src/unrecorded-payments');
+
+// Fix round 1: an extension payment's intent goes into the unrecorded-payments store before the
+// send, so runBuyerExtend needs one. Each call here gets a fresh one unless the test passes its own.
+const freshStore = () => unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-ext-store-')));
+const runBuyerExtend = (opts) => runBuyerExtendRaw({ store: freshStore(), ...opts });
 const { dualPayTxids } = require('../src/hire-pay');
 
 const BUYER = {
@@ -295,7 +302,8 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   const extendSrc = cli.slice(start, next > -1 ? next : start + 2500);
   assert.match(extendSrc, /require\('\.\/buyer-extend'\)/);
   assert.match(extendSrc, /runBuyerExtend/);
-  assert.match(extendSrc, /\.requiredOption\('--amount/);
+  assert.match(extendSrc, /\.option\('--amount/);
+  assert.match(extendSrc, /\.option\('--txid/);
   assert.match(extendSrc, /\.option\('--reason/);
   assert.match(extendSrc, /\.option\('--pay', 'Broadcast dual payment after request \(default on\)', true\)/);
   assert.match(extendSrc, /\.option\('--no-pay', 'Request the extension without broadcasting payment'\)/);
@@ -338,7 +346,10 @@ function extendWith(client, over = {}) {
   const stamps = [];
   const spends = [];
   let sends = 0;
+  const store = over.store || freshStore();
   return runBuyerExtend({
+    store,
+    ...(over.opts || {}),
     client,
     keys: BUYER,
     jobId: GPU.id,
@@ -353,7 +364,7 @@ function extendWith(client, over = {}) {
     sendMultiPayment: async () => { sends += 1; if (over.sendThrows) throw over.sendThrows; return over.sendReturns !== undefined ? over.sendReturns : EXT_TX; },
     savePending: (s) => stamps.push(s),
     recordSendOutcome: (l) => spends.push(l),
-  }).then((r) => ({ r, stamps, spends, sends: () => sends }));
+  }).then((r) => ({ r, stamps, spends, sends: () => sends, store }));
 }
 
 const httpErr = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });

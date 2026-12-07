@@ -12,6 +12,9 @@
 //   service      what getService returns (hire --service)
 //   payInfo      what getAgentPaymentAddress returns
 //   send         { txid } | { returns } | { throws: { message, code, statusCode, broadcastAmbiguous, txid } }
+//                plus { kill: true }: SIGKILL this process inside the send (a kill mid-send), or
+//                { waitFor: path }: hold the send until that file exists (max 30 s)
+//   sdkFlagged   true: the SDK exports BROADCAST_OUTCOME_FLAGGED (fix round 1, M4a)
 //   record       outcomes of recordPaymentCombined, in order; each 'ok' or
 //                { throws: { message, code, statusCode }, lands: bool }. Past the end: 'ok'.
 //   payExtension outcomes of payExtension, in order; 'ok' or { throws }. Past the end: 'ok'.
@@ -78,6 +81,11 @@ class FakeAgent {
   async sendMultiPayment(outputs) {
     log({ call: 'sendMultiPayment', outputs });
     const s = scenario.send || {};
+    if (s.kill) process.kill(process.pid, 'SIGKILL');
+    if (s.waitFor) {
+      const until = Date.now() + 30_000;
+      while (!fs.existsSync(s.waitFor) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    }
     if (s.throws) throw thrown(s.throws);
     if (s.returns !== undefined) return s.returns;
     return s.txid;
@@ -88,6 +96,7 @@ const sdkPath = require.resolve('@junction41/sovagent-sdk/dist/index.js');
 const real = require(sdkPath);
 const fake = Object.create(real);
 Object.defineProperty(fake, 'J41Agent', { value: FakeAgent, enumerable: true });
+if (scenario.sdkFlagged) Object.defineProperty(fake, 'BROADCAST_OUTCOME_FLAGGED', { value: true, enumerable: true });
 require.cache[sdkPath].exports = fake;
 
 const cli = require('../../src/cli.js');

@@ -120,6 +120,29 @@ function addToRefundAllowlist(address, jobId) {
 // The file is the shared state; the in-memory object is only a scratch buffer.
 const SEND_HISTORY_PATH = path.join(DISPATCHER_DIR, 'send-history.json');
 
+/**
+ * Fix round 1, M1: can the send history be read? { ok: true } when it is absent or parses;
+ * { ok: false, error } otherwise. loadSendHistory starts from empty on a corrupt file (right for the
+ * daemon, which must not strand owed refunds); a caller whose only rerun guard is the per-job cap
+ * (scripts/pay-jobs.js) refuses instead.
+ */
+function sendHistoryReadable() {
+  let raw;
+  try {
+    raw = fs.readFileSync(SEND_HISTORY_PATH, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true };
+    return { ok: false, error: e.message };
+  }
+  try {
+    const v = JSON.parse(raw);
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'not an object' };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 function loadSendHistory() {
   try {
     const raw = JSON.parse(fs.readFileSync(SEND_HISTORY_PATH, 'utf8'));
@@ -732,7 +755,7 @@ module.exports = {
   ALLOWLIST_PATH, loadFinancialAllowlist, isAddressInAllowlist,
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
-  SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock,
+  SEND_HISTORY_PATH, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock,
   dispatcherRateLimits, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch

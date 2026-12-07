@@ -7,16 +7,30 @@
 // written only after that record, so a failed record also left the spend out of the ledger; and a
 // send that threw was taken as "nothing left", although the broadcast may have landed.
 //
-// Now: the wallet-pending stamp (with the job id) and the ledger line are written as soon as the
-// send returns, or throws in a way that means it may have gone out (money-outcome.sendFailure);
-// the record is retried with the SAME txid and confirmed with getJob; and `pay` for a job whose
-// stamp holds a txid resubmits that txid instead of paying again.
+// Now: the record is retried with the SAME txid and confirmed with getJob, and `pay` for a job
+// whose payment is on file resubmits that txid instead of paying again.
+//
+// Fix round 1:
+//  - I5: an intent is written to the unrecorded-payments store BEFORE the send, exclusively per
+//    job (src/unrecorded-payments.js). A kill during the send leaves it, so a rerun refuses; two
+//    concurrent payments for one job make one send. The intent gets the txid once the send returns.
+//  - I4: a local write that fails after the send (the store, wallet-pending, the spend ledger) does
+//    not skip the rest: the platform record is still attempted (it is the durable dedup), the txid
+//    is always reported, and the result is a failure (PAY_LOCAL_WRITE_FAILED).
+//  - I3: "record it once it confirms" (money-outcome.confirmLaterError) keeps the entry and says so.
 
 const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
+const { payKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
 
 function paymentTxidOf(job) {
   const t = job && job.payment && job.payment.txid;
   return typeof t === 'string' ? t.toLowerCase() : null;
+}
+
+/** The txids the platform already holds for this job's payment (payment and platform fee), lowercase. */
+function platformPaymentTxids(job) {
+  const p = (job && job.payment) || {};
+  return [p.txid, p.platformFeeTxid].filter((t) => typeof t === 'string' && t).map((t) => t.toLowerCase());
 }
 
 /** Record `txid` as job `jobId`'s payment: same-txid retries, each failure checked with getJob. */
@@ -37,62 +51,154 @@ function pendingPaymentFor(stamp, jobId) {
   return stamp;
 }
 
+/** Why a record failed, and what to do, in words. */
+function recordFailureText(rec) {
+  const why = (rec.error && rec.error.message) || String(rec.error);
+  if (rec.later) return `the platform records it once it confirms (${why})`;
+  return `the platform has not recorded it (${why})`;
+}
+
+/**
+ * A payment for this job is on file (`entry`, from the store): the refusal that says what it is.
+ *  - with a txid: PAY_UNRECORDED (resubmit that txid; `pay` does)
+ *  - no txid, its sender still running: PAY_IN_PROGRESS
+ *  - no txid, its sender gone: PAY_AMBIGUOUS (it may have left; check the wallet)
+ */
+function onFileRefusal(entry, { ambiguousHint = '', resubmitHint = '' } = {}) {
+  if (entry && isTxid(entry.txid)) {
+    return {
+      ok: false, code: 'PAY_UNRECORDED', txid: entry.txid, retryable: true,
+      message: `Payment ${entry.txid} for this job is on file and not recorded by the platform yet. Not paying again${resubmitHint ? `: ${resubmitHint}` : '.'}`,
+    };
+  }
+  if (ownerRunning(entry)) {
+    const pid = String(entry.owner).split(':')[0];
+    return {
+      ok: false, code: 'PAY_IN_PROGRESS', txid: null, retryable: true,
+      message: `Another payment for this job is being sent right now (process ${pid}). Not paying again.`,
+    };
+  }
+  return {
+    ok: false, code: 'PAY_AMBIGUOUS', txid: null,
+    message: `A payment for this job may already have been broadcast, and its txid is not known. Not paying again: check the buyer wallet for it.${ambiguousHint ? ` ${ambiguousHint}` : ''}`,
+  };
+}
+
 /**
  * Send `outputs` and record them as job `jobId`'s payment.
+ *  - store: the unrecorded-payments store (src/unrecorded-payments.js). Required: the intent is
+ *    written there before the send.
+ *  - replace: the store entry `--force` replaces (one with no txid whose sender is gone), or null
  *  - send(outputs) → txid
- *  - savePending(stamp): the wallet-pending stamp, written before anything else is asked
+ *  - savePending(stamp) | null: the wallet-pending stamp
  *  - recordSpend(line) | null: the spend ledger (recordSendOutcome), written right after the send
  *  - onRecorded() | null: called once the platform has recorded the txid
+ *  - ambiguousHint / resubmitHint: what to tell the user (commands differ per caller)
  * Returns
- *  { ok: true, txid, ambiguous }                              recorded
- *  { ok: false, code: 'PAY_FAILED', broadcast: false, message } nothing left (a pre-broadcast failure)
- *  { ok: false, code: 'PAY_AMBIGUOUS', txid: null, message }   may have left, txid unknown
- *  { ok: false, code: 'PAY_RECORD_FAILED', txid, message, retryable } left; the platform has not recorded it
+ *  { ok: true, txid, ambiguous }                                   recorded
+ *  { ok: false, code: 'PAY_PENDING', broadcast: false, message }    the store cannot be used: nothing sent
+ *  { ok: false, code: 'PAY_UNRECORDED'|'PAY_IN_PROGRESS'|'PAY_AMBIGUOUS', ... }  a payment is on file: nothing sent
+ *  { ok: false, code: 'PAY_FAILED', broadcast: false, message }     nothing left (a pre-broadcast failure)
+ *  { ok: false, code: 'PAY_AMBIGUOUS', txid: null, message }        may have left, txid unknown
+ *  { ok: false, code: 'PAY_RECORD_FAILED', txid, message, retryable, later } left; not recorded yet
+ *  { ok: false, code: 'PAY_LOCAL_WRITE_FAILED', txid, recorded, message } left; a local record of it failed
  */
 async function payJobAndRecord({
-  client, jobId, outputs, amount, toAddress, send, savePending, recordSpend = null,
-  onRecorded = null, kind = 'hire-pay', now = Date.now, attempts, delayMs, sleep, payAgainHint = null,
+  client, jobId, outputs, amount, toAddress, send, store, replace = null, savePending = null,
+  recordSpend = null, onRecorded = null, kind = 'hire-pay', now = Date.now, attempts, delayMs, sleep,
+  ambiguousHint = '', resubmitHint = '', payAgainHint = null, sdkFlagged,
 } = {}) {
+  if (!store || typeof store.begin !== 'function') {
+    return { ok: false, code: 'PAY_PENDING', broadcast: false, message: 'Nothing was sent: no store for the payment intent (a payment is never sent without one).' };
+  }
+  const key = payKey(jobId);
+  let claim;
+  try {
+    claim = store.begin(key, { kind, amount, jobId, at: now() }, replace);
+  } catch (e) {
+    return {
+      ok: false, code: 'PAY_PENDING', broadcast: false,
+      message: `Nothing was sent: ${FILENAME} cannot be used (${e.message}). Refusing to pay (fail closed): it may name a payment for this job.`,
+    };
+  }
+  if (!claim.ok) return onFileRefusal(claim.current, { ambiguousHint, resubmitHint });
+
   let txid = null;
   let ambiguous = false;
   let sendError = null;
   try {
     txid = await send(outputs);
   } catch (e) {
-    const f = sendFailure(e);
-    if (!f.ambiguous) return { ok: false, code: 'PAY_FAILED', broadcast: false, message: (e && e.message) || String(e) };
+    const f = sendFailure(e, sdkFlagged === undefined ? {} : { flagged: sdkFlagged });
+    if (!f.ambiguous) {
+      // Nothing left: the intent goes, or every later payment of this job is refused.
+      let kept = '';
+      try { store.drop(key); } catch (de) { kept = ` (its intent stays in ${FILENAME}: ${de.message}; once you have checked the wallet, run with --force)`; }
+      return { ok: false, code: 'PAY_FAILED', broadcast: false, message: `${(e && e.message) || String(e)}${kept}` };
+    }
     ambiguous = true;
     txid = f.txid;
     sendError = (e && e.message) || String(e);
   }
   // Today's SDK hands back JSON.stringify(body) for a 2xx without a txid: not a txid.
   if (!ambiguous && !isTxid(txid)) { ambiguous = true; txid = null; }
-  savePending({ txid, at: now(), kind, amount, jobId, ...(ambiguous ? { ambiguous: true } : {}) });
-  if (typeof recordSpend === 'function') {
-    recordSpend({ kind: 'payment', jobId, toAddress, amount, txid });
+
+  // Each local write is attempted whatever happens to the others (I4).
+  const writeErrors = [];
+  const amb = ambiguous ? { ambiguous: true } : {};
+  try {
+    store.update(key, { txid, inflight: false, sentAt: now(), ...amb });
+  } catch (e) {
+    writeErrors.push(`${FILENAME} could not be updated (${e.message}); its entry still blocks a second payment`);
   }
+  if (typeof savePending === 'function') {
+    try { savePending({ txid, at: now(), kind, amount, jobId, ...amb }); } catch (e) { writeErrors.push(`wallet-pending.json could not be written (${e.message})`); }
+  }
+  if (typeof recordSpend === 'function') {
+    try { recordSpend({ kind: 'payment', jobId, toAddress, amount, txid }); } catch (e) { writeErrors.push(`the spend ledger could not be written (${e.message})`); }
+  }
+  const writeNote = writeErrors.length ? ` Also: ${writeErrors.join('; ')}.` : '';
+
   if (!txid) {
     return {
       ok: false,
       code: 'PAY_AMBIGUOUS',
       txid: null,
-      message: `The payment may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT pay again: check the buyer wallet for it. A payment for this job is refused until it shows, or you are sure it did not leave (then --force).`,
+      message: `The payment may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT pay again: check the buyer wallet for it.${ambiguousHint ? ` ${ambiguousHint}` : ''}${writeNote}`,
     };
   }
   const rec = await recordPayment({ client, jobId, txid, attempts, delayMs, sleep });
+  if (rec.ok) {
+    try { store.drop(key); } catch { /* a leftover entry with a txid only makes `pay` resubmit it */ }
+    if (typeof onRecorded === 'function') onRecorded({ txid });
+  }
+  if (writeErrors.length) {
+    return {
+      ok: false,
+      code: 'PAY_LOCAL_WRITE_FAILED',
+      txid,
+      ambiguous,
+      recorded: !!rec.ok,
+      retryable: false,
+      message: `Payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.`,
+    };
+  }
   if (!rec.ok) {
-    const why = (rec.error && rec.error.message) || String(rec.error);
+    const hint = resubmitHint || payAgainHint;
     return {
       ok: false,
       code: 'PAY_RECORD_FAILED',
       txid,
       ambiguous,
       retryable: rec.retryable,
-      message: `Payment ${txid} was broadcast but the platform has not recorded it (${why}). Do NOT pay again${payAgainHint ? `: ${payAgainHint}` : '.'}`,
+      ...(rec.later ? { later: true } : {}),
+      message: `Payment ${txid} was broadcast, and ${recordFailureText(rec)}. Do NOT pay again${hint ? `: ${hint}` : '.'}`,
     };
   }
-  if (typeof onRecorded === 'function') onRecorded({ txid });
   return { ok: true, txid, ambiguous };
 }
 
-module.exports = { payJobAndRecord, recordPayment, pendingPaymentFor, paymentTxidOf };
+module.exports = {
+  payJobAndRecord, recordPayment, pendingPaymentFor, paymentTxidOf, platformPaymentTxids, onFileRefusal,
+  recordFailureText,
+};

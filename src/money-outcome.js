@@ -36,19 +36,38 @@ function isPreBroadcastFailure(err) {
 }
 
 /**
+ * Fix round 1, M4a: does the installed SDK flag every send that may have broadcast? An SDK that
+ * exports BROADCAST_OUTCOME_FLAGGED === true throws broadcastAmbiguous (with the txid) for any
+ * outcome it cannot know, and nothing after a successful broadcast throws; so an error without the
+ * flag means nothing was broadcast. 2.16.1 exports nothing of the kind: false. Read at call time.
+ */
+function sdkFlagsBroadcastOutcome() {
+  try {
+    return require('@junction41/sovagent-sdk/dist/index.js').BROADCAST_OUTCOME_FLAGGED === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A send (sendMultiPayment / sendCurrency) threw. Did the transaction maybe go out, and as what?
  * Returns { ambiguous, txid }:
  *  - err.broadcastAmbiguous (next SDK): ambiguous; txid = err.txid when it is a txid.
  *  - a failure from before any broadcast (see PRE_BROADCAST): not ambiguous, nothing left.
- *  - anything else: ambiguous, txid unknown. Today's SDK cannot say more, and a 4xx is not proof
+ *  - an SDK that flags every unknown outcome (`flagged`, default sdkFlagsBroadcastOutcome()):
+ *    an unflagged error is definite, nothing left.
+ *  - anything else: ambiguous, txid unknown. 2.16.1 cannot say more, and a 4xx is not proof
  *    either (it retries a broadcast after a 5xx, and the retry is refused when the first copy
  *    landed). Fail closed.
+ * Only for an error thrown by the SDK send itself: a wrapper that can throw after the send returned
+ * must not be judged by this.
  */
-function sendFailure(err) {
+function sendFailure(err, { flagged = sdkFlagsBroadcastOutcome() } = {}) {
   if (err && err.broadcastAmbiguous === true) {
     return { ambiguous: true, txid: isTxid(err.txid) ? err.txid : null };
   }
   if (isPreBroadcastFailure(err)) return { ambiguous: false, txid: null };
+  if (flagged === true) return { ambiguous: false, txid: null };
   return { ambiguous: true, txid: null };
 }
 
@@ -137,4 +156,4 @@ function withDeadline(promise, ms) {
   });
 }
 
-module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, confirmLaterError, submitSameTxid, withDeadline };
+module.exports = { isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, submitSameTxid, withDeadline };

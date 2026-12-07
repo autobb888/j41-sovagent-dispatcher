@@ -94,7 +94,10 @@ test('extend source plans hire payment BEFORE sendMultiPayment', () => {
   assert.match(ext, /kind:\s*'extension'/);
   assert.match(ext, /payExtension\(/);
   assert.match(ext, /requestExtension\(/);
-  const req = ext.indexOf('requestExtension(');
-  const pay = ext.indexOf('payExtension(');
+  // In runBuyerExtend a NEW extension is requested before its payment is recorded (the resubmit
+  // path for one already on file comes earlier and requests nothing).
+  const body = ext.slice(ext.indexOf('async function runBuyerExtend('));
+  const req = body.indexOf('requestExtension(');
+  const pay = body.indexOf('recordExtensionTxid({', req);
   assert.ok(req > -1 && pay > -1 && req < pay, 'requestExtension then payExtension');
 });

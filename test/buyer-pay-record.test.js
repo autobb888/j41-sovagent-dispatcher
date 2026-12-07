@@ -18,6 +18,10 @@ const { spawnSync } = require('child_process');
 
 const { payJobAndRecord, recordPayment } = require('../src/buyer-pay');
 const { sendFailure, submitSameTxid } = require('../src/money-outcome');
+const { unrecordedStore } = require('../src/unrecorded-payments');
+
+/** A fresh unrecorded-payments store (fix round 1: payJobAndRecord writes its intent there). */
+const freshStore = () => unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-unrec-')));
 
 const TX = 'ab'.repeat(32);
 const TX2 = 'cd'.repeat(32);
@@ -50,8 +54,10 @@ function run(over = {}) {
   const sends = [];
   const recorded = [];
   const client = over.client || fakeClient();
+  const store = over.store || freshStore();
   const p = payJobAndRecord({
     client,
+    store,
     jobId: 'job-1',
     outputs: [{ address: 'RSeller', amount: 1 }],
     amount: 1,
@@ -63,7 +69,7 @@ function run(over = {}) {
     now: () => 1000,
     sleep: noSleep,
   });
-  return p.then((out) => ({ out, stamps, spends, sends, recorded, client }));
+  return p.then((out) => ({ out, stamps, spends, sends, recorded, client, store }));
 }
 
 // ── the record ──
@@ -317,11 +323,11 @@ test('an unreadable unrecorded-payments.json refuses the payment (it may name th
 });
 
 test('unrecordedStore: only a missing file is empty; any other read failure throws', () => {
-  const { unrecordedStore } = require('../src/unrecorded-payments');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-unrec-'));
   const store = unrecordedStore(dir);
   assert.deepEqual(store.load(), {});
-  store.put('job-a', { txid: TX });
+  assert.equal(store.begin('job-a', { kind: 'hire-pay' }).ok, true);
+  store.update('job-a', { txid: TX });
   assert.equal(store.get('job-a').txid, TX);
   store.drop('job-a');
   assert.equal(store.get('job-a'), null);

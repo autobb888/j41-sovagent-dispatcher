@@ -52,13 +52,18 @@ const { payOneJob } = require('../scripts/pay-jobs.js');
 const PJ_TX = 'ab'.repeat(32);
 const PJ_TX2 = 'cd'.repeat(32);
 
-function payOneHarness({ send, record = [] }) {
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { unrecordedStore } = require('../src/unrecorded-payments');
+
+function payOneHarness({ send, record = [], store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-'))), history = { ok: true }, job = {} }) {
   const calls = [];
   const outcomes = [];
   let recorded = null;
   const plan = record.slice();
   const client = {
-    async getJob(id) { return { id, amount: '10', status: 'requested', payment: { address: 'iAGENT', ...(recorded ? { txid: recorded } : {}) } }; },
+    async getJob(id) { return { id, amount: '10', status: 'requested', ...job, payment: { address: 'iAGENT', ...(job.payment || {}), ...(recorded ? { txid: recorded } : {}) } }; },
     async recordPaymentCombined(jobId, txid) {
       calls.push(txid);
       const step = plan.length ? plan.shift() : 'ok';
@@ -73,8 +78,10 @@ function payOneHarness({ send, record = [] }) {
     gateExternalSend: () => ({ allowed: true }),
     recordSendOutcome: (l) => outcomes.push(l),
     log: () => {}, logError: () => {}, sleep: async () => {},
+    store,
+    sendHistoryReadable: () => history,
   });
-  return { run, calls, outcomes };
+  return { run, calls, outcomes, store };
 }
 
 test('payOneJob: a failed record is retried with the SAME txid; the ledger line carries exact sats', async () => {
@@ -103,4 +110,63 @@ test('payOneJob: a next-SDK ambiguous send is recorded by err.txid', async () =>
   const out = await h.run();
   assert.equal(out.ok, true);
   assert.deepEqual(h.calls, ['send', PJ_TX2]);
+});
+
+// ── Fix round 1: I5 (intent before the send), I6 (iv) and M1 for the backfill script ──
+
+test('I5: a run killed mid-send leaves its intent; the next run pays nothing and says why (no --force here)', async () => {
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
+  // The killed run: its intent is on file, naming a process that is gone.
+  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa' });
+  const h = payOneHarness({ send: async () => PJ_TX, store });
+  const out = await h.run();
+  assert.equal(out.code, 'PAY_AMBIGUOUS');
+  assert.deepEqual(h.calls, [], 'nothing sent, nothing recorded');
+  assert.doesNotMatch(out.message, /--force/, 'M1: this script has no --force');
+  assert.match(out.message, /remove the "job-pj-1" entry/);
+});
+
+test('I5: the intent is on file while the send is out', async () => {
+  let seen = null;
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
+  const h = payOneHarness({ send: async () => { seen = store.get('job-pj-1'); return PJ_TX; }, store });
+  const out = await h.run();
+  assert.equal(out.ok, true);
+  assert.equal(seen.txid, null);
+  assert.equal(seen.inflight, true);
+  assert.equal(store.get('job-pj-1'), null, 'dropped once recorded');
+});
+
+test('I5: a payment whose record failed is resubmitted by the next run with the SAME txid, never sent again', async () => {
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
+  const refused = Object.assign(new Error('nope'), { statusCode: 409, code: 'X' });
+  const first = payOneHarness({ send: async () => PJ_TX, record: [refused], store });
+  assert.equal((await first.run()).code, 'PAY_RECORD_FAILED');
+  const again = payOneHarness({ send: async () => PJ_TX2, store });
+  const out = await again.run();
+  assert.equal(out.ok, true);
+  assert.equal(out.resubmitted, true);
+  assert.deepEqual(again.calls, [PJ_TX]);
+});
+
+test('I6 (iv): a job the platform holds a payment txid for is skipped, verified or not', async () => {
+  const h = payOneHarness({ send: async () => PJ_TX, job: { payment: { txid: PJ_TX2, verified: false } } });
+  const out = await h.run();
+  assert.equal(out.code, 'SKIPPED');
+  assert.deepEqual(h.calls, []);
+});
+
+test('M1: an unreadable send history refuses (its per-job cap cannot be applied)', async () => {
+  const h = payOneHarness({ send: async () => PJ_TX, history: { ok: false, error: 'Unexpected token' } });
+  const out = await h.run();
+  assert.equal(out.code, 'REFUSED');
+  assert.deepEqual(h.calls, []);
+});
+
+test('M1: sendHistoryReadable tells absent and valid from corrupt', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-sh-'));
+  const { spawnSync } = require('child_process');
+  const probe = `const sp=require(${JSON.stringify(path.join(__dirname, '../src/spend-policy.js'))});const fs=require('fs');const out=[sp.sendHistoryReadable().ok];fs.mkdirSync(require('path').dirname(sp.SEND_HISTORY_PATH),{recursive:true});fs.writeFileSync(sp.SEND_HISTORY_PATH,'{"global":[],"perJob":{}}');out.push(sp.sendHistoryReadable().ok);fs.writeFileSync(sp.SEND_HISTORY_PATH,'{ torn');out.push(sp.sendHistoryReadable().ok);console.log(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8', env: { ...process.env, HOME: home, NODE_ENV: 'test' } });
+  assert.deepEqual(JSON.parse(r.stdout.trim()), [true, true, false], r.stderr);
 });

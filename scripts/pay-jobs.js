@@ -65,23 +65,69 @@ function planPayJob(job, opts = {}) {
   return { outputs, gate: { allowed: true, reason: null } };
 }
 
+/** This script's payments the platform has not recorded yet (~/.j41/dispatcher/pay-jobs/). */
+function defaultPayJobsStore() {
+  const os = require('os');
+  const path = require('path');
+  const { unrecordedStore } = require('../src/unrecorded-payments.js');
+  return unrecordedStore(path.join(os.homedir(), '.j41', 'dispatcher', 'pay-jobs'));
+}
+
 /**
  * Pay one job and record it on the platform (item 18, Task 5b).
- * The spend is written to the ledger as soon as the money may have left (so the gate's per-job cap
- * refuses a second payment on a rerun), and the platform record is retried with the SAME txid and
- * confirmed with getJob (src/buyer-pay.js). Returns the payJobAndRecord result, or
+ * Fix round 1: an intent goes into this script's unrecorded-payments store before the send (I5),
+ * so a rerun after a kill mid-send refuses, and a payment whose record failed is resubmitted by the
+ * next run with the SAME txid (src/buyer-pay.js). A job the platform already holds a txid for is
+ * skipped (I6 iv), and an unreadable send history refuses: its per-job cap is this script's other
+ * rerun guard (M1). Returns the payJobAndRecord result, or
  * { ok: false, code: 'SKIPPED' | 'REFUSED' | 'DENIED', reason }.
  */
 async function payOneJob({
   client, send, jobId, platformFeeAddress = null, gateExternalSend, recordSendOutcome,
-  log = console.log, logError = console.error, sleep, delayMs,
+  log = console.log, logError = console.error, sleep, delayMs, store = null, sendHistoryReadable = null,
 }) {
-  const { payJobAndRecord } = require('../src/buyer-pay.js');
+  const { payJobAndRecord, recordPayment, platformPaymentTxids, onFileRefusal, recordFailureText } = require('../src/buyer-pay.js');
   const short = String(jobId).slice(0, 8);
   try {
+    const history = (sendHistoryReadable || require('../src/spend-policy.js').sendHistoryReadable)();
+    if (!history.ok) {
+      const reason = `the send history is unreadable (${history.error}); its per-job cap cannot be applied, so nothing is paid (fail closed)`;
+      logError(`  ${short}: refused — ${reason}`);
+      return { ok: false, code: 'REFUSED', reason };
+    }
+    const payments = store || defaultPayJobsStore();
     const job = await client.getJob(jobId);
     if (job.payment?.verified) { log(`  ${short}: already paid — skip`); return { ok: false, code: 'SKIPPED', reason: 'already paid' }; }
+    const onPlatform = platformPaymentTxids(job);
+    if (onPlatform.length) {
+      try { const e = payments.get(String(jobId)); if (e && e.txid && onPlatform.includes(String(e.txid).toLowerCase())) payments.drop(String(jobId)); } catch { /* left as is */ }
+      log(`  ${short}: the platform already has payment ${onPlatform[0]} — skip`);
+      return { ok: false, code: 'SKIPPED', reason: 'payment already submitted' };
+    }
     if (job.status === 'in_progress') { log(`  ${short}: in_progress — skip`); return { ok: false, code: 'SKIPPED', reason: 'in_progress' }; }
+
+    let onFile;
+    try { onFile = payments.get(String(jobId)); } catch (e) {
+      const reason = `${payments.file} is unreadable (${e.message}); it may name a payment for this job (fail closed)`;
+      logError(`  ${short}: refused — ${reason}`);
+      return { ok: false, code: 'REFUSED', reason };
+    }
+    if (onFile && onFile.txid) {
+      const rec = await recordPayment({ client, jobId, txid: onFile.txid, sleep, delayMs });
+      if (!rec.ok) {
+        const message = `payment ${onFile.txid} is on file and ${recordFailureText(rec)}; nothing paid again, a rerun resubmits it`;
+        logError(`  ${short}: ❌ PAY_RECORD_FAILED: ${message}`);
+        return { ok: false, code: 'PAY_RECORD_FAILED', txid: onFile.txid, retryable: !!(rec.retryable || rec.later), message };
+      }
+      try { payments.drop(String(jobId)); } catch { /* resubmitted again next run: harmless */ }
+      log(`  ${short}: ✅ ${onFile.txid} (the same txid resubmitted; nothing paid again)`);
+      return { ok: true, txid: onFile.txid, resubmitted: true };
+    }
+    if (onFile) {
+      const r = onFileRefusal(onFile, { ambiguousHint: payJobsAmbiguousHint(payments.file, jobId) });
+      logError(`  ${short}: ❌ ${r.code}: ${r.message}`);
+      return r;
+    }
 
     const expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
     const plan = planPayJob(job, { platformFeeAddress, expected });
@@ -104,10 +150,11 @@ async function payOneJob({
     log(`  ${short}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
     const paid = await payJobAndRecord({
       client, jobId, outputs, amount: totalVrsc, toAddress: job.payment.address, send,
-      savePending: () => {}, // no buyer folder here: the ledger line is what stops a rerun paying twice
+      store: payments,
       recordSpend: (line) => recordSendOutcome({ ...line, amountSats: totalSats }),
       sleep, delayMs,
-      payAgainHint: 'the spend is in the ledger, so a rerun of this script is refused by the per-job cap; record the txid on the platform instead.',
+      ambiguousHint: payJobsAmbiguousHint(payments.file, jobId),
+      resubmitHint: 'a rerun of this script resubmits this same txid (it is kept on file).',
     });
     if (paid.ok) log(`  ${short}: ✅ ${paid.txid}`);
     else logError(`  ${short}: ❌ ${paid.code}: ${paid.message}`);
@@ -116,6 +163,11 @@ async function payOneJob({
     logError(`  ${short}: ❌ ${e.message}`);
     return { ok: false, code: 'ERROR', reason: e.message };
   }
+}
+
+/** M1: this script has no --force; what to do with a payment whose txid is not known. */
+function payJobsAmbiguousHint(file, jobId) {
+  return `This script refuses this job until it is resolved. Found it in the wallet: record that txid on the platform. Then, or once you are sure it never left, remove the "${jobId}" entry from ${file}.`;
 }
 
 async function main() {
