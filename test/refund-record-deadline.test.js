@@ -814,6 +814,9 @@ for (const [name, during] of [
   ['refunded-jobs.json lists it meanwhile', () => fs.writeFileSync(REFUNDED, JSON.stringify(['job-dd']))],
   ['its ledger entry names a refund txid meanwhile', () => { const m = ledger(); m['job-dd'].refundTxid = TX2; fs.writeFileSync(LEDGER, JSON.stringify(m)); }],
   ['the ledger became unreadable meanwhile', () => fs.writeFileSync(LEDGER, '{ torn')],
+  // loadRefundedJobs reads a corrupt file as empty; this check does not: it may list the job.
+  ['refunded-jobs.json became unreadable meanwhile', () => fs.writeFileSync(REFUNDED, '[ torn')],
+  ['refunded-jobs.json holds no list meanwhile', () => fs.writeFileSync(REFUNDED, '{"job-dd": true}')],
 ]) {
   test(`N-R2-2 (defence in depth): no send when ${name}`, async () => {
     reset({ 'job-dd': entry({ disputeId: undefined }) });

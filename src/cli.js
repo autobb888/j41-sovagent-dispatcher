@@ -12218,9 +12218,9 @@ function createRefundInflight(jobId, meta) {
 
 /**
  * Fix round 3, N-R2-2 (defence in depth): has this refund been settled by someone else since the
- * drain listed it? Reads pending-refunds.json afresh (strictly) and refunded-jobs.json. Returns
+ * drain listed it? Reads pending-refunds.json and refunded-jobs.json afresh, both strictly. Returns
  * null when it may be sent, or why not: its entry is gone (recorded, rejected), names a refund
- * txid, refunded-jobs.json lists it, or the ledger cannot be read.
+ * txid, refunded-jobs.json lists it, or either file cannot be read.
  */
 function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
   let map;
@@ -12233,7 +12233,16 @@ function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
   const cur = map[jobId];
   if (!cur) return 'its entry is no longer in the refund ledger (another run recorded or rejected it)';
   if (isTxid(cur.refundTxid)) return `the refund ledger already names its refund ${cur.refundTxid}`;
-  if (loadRefundedJobs().has(jobId)) return 'refunded-jobs.json already lists it as refunded';
+  // Read strictly: loadRefundedJobs() reads a corrupt file as empty, and a file that cannot be read
+  // may list this job.
+  let done;
+  try {
+    done = fs.existsSync(REFUNDED_JOBS_PATH) ? JSON.parse(fs.readFileSync(REFUNDED_JOBS_PATH, 'utf8')) : [];
+    if (!Array.isArray(done)) throw new Error('not a list');
+  } catch (e) {
+    return `refunded-jobs.json cannot be read (${e.message}); it may list this job`;
+  }
+  if (done.includes(jobId)) return 'refunded-jobs.json already lists it as refunded';
   return null;
 }
 
