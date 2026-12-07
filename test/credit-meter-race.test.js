@@ -34,7 +34,7 @@ test('concurrent processes crediting one buyer do not lose a balance update', as
     spawn(process.execPath, [RACER, agentId, buyer, '1', String(startAt)],
       { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] }));
 
-  const { balance, ok, errs } = await new Promise((resolve) => {
+  const { balance, ok, errs, outs } = await new Promise((resolve) => {
     let exited = 0; // 'close' (not 'exit'): stdout is fully drained, so a CREDITED line is never lost under load
     const outs = new Array(N).fill('');
     const errsArr = new Array(N).fill('');
@@ -49,12 +49,12 @@ test('concurrent processes crediting one buyer do not lose a balance update', as
           b = m.buyers[buyer].balance;
         } catch {}
         fs.rmSync(home, { recursive: true, force: true });
-        resolve({ balance: b, ok: outs.filter((o) => o.includes('CREDITED')).length, errs: errsArr });
+        resolve({ balance: b, ok: outs.filter((o) => o.includes('CREDITED')).length, errs: errsArr, outs });
       });
     });
   });
 
-  assert.equal(ok, N, `every contender should have credited; stderr: ${JSON.stringify(errs)}`);
+  assert.equal(ok, N, `every contender should have credited; stdout: ${JSON.stringify(outs)}; stderr: ${JSON.stringify(errs)}`);
   assert.equal(balance, N,
     `${N} credits of 1 VRSC must leave a balance of ${N}, found ${balance} — a lost ` +
     `read-modify-write on a real buyer balance. stderr: ${JSON.stringify(errs)}`);

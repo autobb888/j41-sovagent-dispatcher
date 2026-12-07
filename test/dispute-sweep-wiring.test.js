@@ -53,13 +53,17 @@ function makeUndeliveredJob(overrides = {}) {
   };
 }
 
+// The sweep answers only a dispute the PLATFORM opened (reason_signature 'platform-auto' or
+// 'system:attach-failed'); a buyer's own filing is left for the seller (951ef46, "leave a buyer
+// dispute pending"). These fixtures predate that gate and carried no signature, so the sweep
+// rightly skipped them and five tests failed.
 function makeConfidentDispute() {
-  return { id: 'dispute-d1', raised_by: BUYER_I, action: 'pending' };
+  return { id: 'dispute-d1', raised_by: BUYER_I, action: 'pending', reason_signature: 'platform-auto' };
 }
 
 function makeUnverifiedDispute() {
   // raised_by = SELF_I but job.buyerVerusId = BUYER_I → disputeSigner check fails → not confident
-  return { id: 'dispute-d2', raised_by: SELF_I, action: 'pending' };
+  return { id: 'dispute-d2', raised_by: SELF_I, action: 'pending', reason_signature: 'platform-auto' };
 }
 
 function makeState({ job, dispute, respondCalls, events, resolveNames }) {
@@ -223,6 +227,22 @@ test('sweepDisputesForRefund: job in refunded-set is skipped', async () => {
   assert.deepEqual(readLedger(), {}, 'must NOT enqueue an already-refunded job');
   // cleanup so other tests are unaffected
   fs.unlinkSync(path.join(dispDir, 'refunded-jobs.json'));
+});
+
+// ── The gate through the orchestrator: a buyer-signed dispute is not answered or queued ──
+test('sweepDisputesForRefund: a buyer-signed pending dispute is left for the seller (no response, no ledger entry, no event)', async () => {
+  clearLedger();
+  const respondCalls = [];
+  const events = [];
+  const job = makeUndeliveredJob({ id: 'job-buyer-filed' });
+  const dispute = { id: 'dispute-b1', raised_by: BUYER_I, action: 'pending', reason_signature: 'buyer-signature' };
+  const state = makeState({ job, dispute, respondCalls, events });
+
+  await sweepDisputesForRefund(state);
+
+  assert.equal(respondCalls.length, 0, 'the seller answers a buyer filing, not the sweep');
+  assert.equal(readLedger()['job-buyer-filed'], undefined);
+  assert.equal(events.length, 0);
 });
 
 // ── Test 6 (FIX 3): per-item ledger save — entry persisted immediately after enqueue ──

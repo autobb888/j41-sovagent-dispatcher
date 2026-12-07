@@ -124,6 +124,11 @@ class SignChannelHost {
     // filename → ino of placeholders *we* created. Names that appear only
     // from the container are not in this map and are never processed.
     this._ours = new Map();
+    // filename → fd held open on each of those placeholders until the slot is released. While
+    // an fd holds it, an unlinked slot's inode stays allocated, so a file put in its place can
+    // never be given the same inode number (ext4 reuses a freed one at once), and the inode
+    // check in _tryProcess cannot be passed by a replacement.
+    this._oursFd = new Map();
     this._ignored = new Set();
     this._seenSize = new Map();
     this._reqPrefix = crypto.randomBytes(8).toString('hex');
@@ -190,6 +195,9 @@ class SignChannelHost {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+    // Nothing is processed once stopped: let go of the slots.
+    for (const fd of this._oursFd.values()) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    this._oursFd.clear();
   }
 
   /**
@@ -249,9 +257,12 @@ class SignChannelHost {
     let st;
     try {
       st = fs.fstatSync(fd);
-    } finally {
-      fs.closeSync(fd);
+    } catch (e) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      throw e;
     }
+    // Held open until _releaseSlot / stop (see _oursFd).
+    this._oursFd.set(filename, fd);
     this._ours.set(filename, st.ino);
   }
 
@@ -264,6 +275,11 @@ class SignChannelHost {
 
   /** Drop a consumed / replaced slot and mint a replacement. */
   _releaseSlot(filename) {
+    const fd = this._oursFd.get(filename);
+    if (fd !== undefined) {
+      this._oursFd.delete(filename);
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
     this._ours.delete(filename);
     this._seenSize.delete(filename);
     try { this._ensurePool(); }
