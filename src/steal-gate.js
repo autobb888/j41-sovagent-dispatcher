@@ -10,15 +10,32 @@
  *    forever; with it, "our pid, not our nonce" is a previous run, so dead.
  *  - pidns: the pid namespace (Linux /proc/self/ns/pid). A pid means nothing outside its
  *    namespace: a host CLI and a container daemon sharing ~/.j41 cannot test each other's pids.
- *    A token from another namespace is never judged dead (fail closed; clear it by hand).
+ *    A token from another namespace is not judged dead (fail closed), with one exception below.
  * Older tokens (<pid>:<ms>[:...]) still parse; they carry no nonce, so our own pid in one reads
- * as alive, as before.
+ * as alive, as before (one exception below).
  *
- * Manual clear: stop every dispatcher process that uses this ~/.j41, then delete the stuck
- * *.lock / *.steal* files (never while a dispatcher runs).
+ * Fix round 2, M3: every container start is a new pid namespace, so the locks, gates and
+ * "running" refund markers of a daemon whose container exited read as alive forever. The daemon
+ * records each boot (namespace, nonce, pid, time) in ~/.j41/dispatcher/daemon-boots.json, keeping
+ * the last DAEMON_BOOTS_KEPT (recordDaemonBoot, called once by `start`). Then:
+ *  - A token whose namespace an EARLIER recorded boot ran in as PID 1, and which is neither this
+ *    process's namespace nor the latest boot's, is dead: when PID 1 of a namespace exits, the
+ *    kernel ends every process in it, and the later boot is its successor (one daemon per ~/.j41).
+ *    A boot that was not PID 1 (a daemon on the host) never qualifies: that namespace lives on.
+ *  - A token from any other namespace (a host CLI, another container) stays alive (fail closed).
+ *  - A legacy "<pid>:<ms>" token naming pid 1, older than this boot, is dead when THIS process is
+ *    the daemon: only a pre-upgrade daemon running as PID 1 writes one.
+ *
+ * Manual clear (any lock, gate or marker still reported as held by a process in another pid
+ * namespace, or a legacy pid-1 token met by a CLI): stop every dispatcher and CLI process that
+ * uses this ~/.j41, then delete the stuck files: refund-locks/<jobId>.lock and its
+ * <jobId>.lock.steal* gates, refund-locks/<jobId>.inflight.json only once the chain shows the
+ * refund did NOT arrive, <file>.lock / <file>.lock.steal* of other locked files (never while a
+ * dispatcher runs).
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -50,13 +67,88 @@ function parseOwner(raw) {
   return out;
 }
 
+const DAEMON_BOOTS_FILENAME = 'daemon-boots.json';
+const DAEMON_BOOTS_KEPT = 16;
+let daemonBootTime = null; // set by recordDaemonBoot: this process is the daemon
+
+/** ~/.j41/dispatcher/daemon-boots.json (read at call time: tests move HOME). */
+function daemonBootsPath() {
+  return path.join(os.homedir(), '.j41', 'dispatcher', DAEMON_BOOTS_FILENAME);
+}
+
+/** The recorded boots, oldest first. Throws when the file exists and cannot be read. */
+function readDaemonBoots(file = daemonBootsPath()) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return [];
+    throw e;
+  }
+  const v = JSON.parse(raw);
+  if (!v || !Array.isArray(v.boots)) throw new Error(`${DAEMON_BOOTS_FILENAME} has no boots list`);
+  return v.boots.filter((b) => b && typeof b === 'object');
+}
+
+/**
+ * M3 (fix round 2): the daemon records this boot. Called once by `start`, before any lock is
+ * taken. Returns the list written. An unreadable file is replaced by a fresh list (its earlier
+ * boots are then unknown, so their namespaces stay fail-closed: never the unsafe direction).
+ */
+function recordDaemonBoot({ file = daemonBootsPath(), now = Date.now(), warn = console.warn } = {}) {
+  daemonBootTime = now;
+  let boots;
+  try {
+    boots = readDaemonBoots(file);
+  } catch (e) {
+    warn(`  [lock] ${file} is unreadable (${e.message}); starting it afresh. Locks from earlier daemon boots stay held until cleared by hand.`);
+    boots = [];
+  }
+  boots.push({ ns: PID_NS, nonce: BOOT_NONCE, pid: process.pid, bootTime: now });
+  boots = boots.slice(-DAEMON_BOOTS_KEPT);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ boots }, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return boots;
+}
+
+/** Test hook: forget that this process recorded a daemon boot. */
+function _resetDaemonBoot() { daemonBootTime = null; }
+
+/**
+ * Is namespace `ns` (not ours) one that an earlier daemon boot ran in as PID 1, and not the latest
+ * boot's? Then that daemon's container exited and every process in it is gone. Any doubt (no
+ * file, unreadable, not recorded) answers false: the caller stays fail-closed.
+ */
+function earlierDaemonNamespace(ns) {
+  if (!ns || ns === PID_NS) return false;
+  let boots;
+  try { boots = readDaemonBoots(); } catch { return false; }
+  if (boots.length < 2) return false;
+  const latest = boots[boots.length - 1];
+  if (String(latest.ns) === ns) return false;
+  return boots.slice(0, -1).some((b) => String(b.ns) === ns && b.pid === 1);
+}
+
+/** M3 (fix round 2): a legacy "<pid>:<ms>" token of a pre-upgrade daemon running as PID 1, judged by its successor daemon. */
+function legacyDaemonPredecessor(owner) {
+  return daemonBootTime !== null && owner.pid === 1 && !owner.nonce && owner.ns == null
+    && Number.isFinite(owner.ts) && owner.ts < daemonBootTime;
+}
+
 /**
  * Is this owner still running? true, false, or null when the token names no pid.
  * Liveness, never age: a slow holder (a long send, an interactive prompt) must not be robbed.
  */
 function ownerAlive(owner) {
   if (!owner || !owner.pid) return null;
-  if (owner.ns && PID_NS && owner.ns !== PID_NS) return true; // another namespace: cannot tell
+  if (owner.ns && PID_NS && owner.ns !== PID_NS) {
+    // Another namespace: its pids are not ours to test. Dead only when an earlier daemon boot
+    // owned that namespace as PID 1 (M3, fix round 2); otherwise fail closed.
+    return !earlierDaemonNamespace(owner.ns);
+  }
+  if (legacyDaemonPredecessor(owner)) return false;
   if (owner.pid === process.pid) return owner.nonce ? owner.nonce === BOOT_NONCE : true;
   try {
     process.kill(owner.pid, 0);
@@ -64,6 +156,15 @@ function ownerAlive(owner) {
   } catch (e) {
     return e.code === 'EPERM'; // exists, another user's
   }
+}
+
+/**
+ * In words, for a message: where the owner is, when it is somewhere this process cannot check.
+ * '' for an owner in this namespace.
+ */
+function foreignOwnerNote(owner) {
+  if (!owner || !owner.ns || !PID_NS || owner.ns === PID_NS) return '';
+  return `It was written in another pid namespace (${owner.ns}): a host CLI or another container, whose processes this one cannot check, so it counts as running (fail closed).`;
 }
 
 /** Does this token name THIS process (pid and nonce)? */
@@ -239,6 +340,7 @@ function takeOverStaleLock(lockPath, token, isStale, gateOpts = {}) {
 }
 
 module.exports = {
-  BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe,
+  BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe, foreignOwnerNote,
   publishExclusive, enterStealGate, leaveStealGate, replaceIfUnchanged, takeOverStaleLock, successorOf,
+  recordDaemonBoot, readDaemonBoots, daemonBootsPath, DAEMON_BOOTS_KEPT, _resetDaemonBoot,
 };

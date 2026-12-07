@@ -187,3 +187,121 @@ test('takeOverStaleLock reports success only when the lock reads back as ours', 
   assert.equal(sg.takeOverStaleLock(lockPath, t, () => true), true);
   assert.equal(fs.readFileSync(lockPath, 'utf8'), t);
 });
+
+// ── Fix round 2, M3: a Docker restart is a new pid namespace ──
+// Every container start gets a new pid namespace, so a crashed daemon's lock, gate or "running"
+// marker (written in the old container's namespace) read as alive forever. The daemon now records
+// each boot (namespace + nonce + pid + time) in ~/.j41/dispatcher/daemon-boots.json. A namespace
+// that an EARLIER daemon boot ran in as PID 1, and that is neither ours nor the latest boot's, is
+// gone (PID 1 of a namespace exiting ends every process in it); its tokens are dead. Any other
+// namespace (a host CLI, another container) stays fail-closed.
+
+const BOOTS = path.join(TEST_HOME, '.j41', 'dispatcher', 'daemon-boots.json');
+const OLD_NS = '4026599001';
+const NEWER_NS = '4026599002';
+const writeBoots = (boots) => { fs.mkdirSync(path.dirname(BOOTS), { recursive: true }); fs.writeFileSync(BOOTS, JSON.stringify({ boots })); };
+const boot = (ns, pid = 1, bootTime = 1) => ({ ns, nonce: OTHER_NONCE, pid, bootTime });
+const NS_SKIP = { skip: sg.PID_NS ? false : 'no /proc/self/ns/pid here' };
+
+test('M3 r2: a token from an earlier daemon boot\'s namespace (a container that exited) is dead', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS }), false);
+    assert.equal(sg.ownerAlive({ pid: 77, nonce: OTHER_NONCE, ns: OLD_NS }), false, 'any process of that namespace: it is gone');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: an unknown namespace (a host CLI, another container) stays alive', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 999999, nonce: OTHER_NONCE, ns: '4026599999' }), true);
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+  assert.equal(sg.ownerAlive({ pid: 999999, nonce: OTHER_NONCE, ns: OLD_NS }), true, 'no boots file: nothing is known, fail closed');
+});
+
+test('M3 r2: the latest boot\'s namespace stays alive (it may be the running daemon)', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: NEWER_NS }), true);
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: a namespace an earlier boot shares with the latest one (a reused id) stays alive', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2), boot(OLD_NS, 1, 3)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS }), true);
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: an earlier boot that was not PID 1 (a daemon on the host, whose namespace lives on) is not judged by namespace', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 4242, 1), boot(NEWER_NS, 1, 2)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 999999, nonce: OTHER_NONCE, ns: OLD_NS }), true);
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: an unreadable boots file judges nothing dead', NS_SKIP, () => {
+  fs.mkdirSync(path.dirname(BOOTS), { recursive: true });
+  fs.writeFileSync(BOOTS, '{ torn');
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS }), true);
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: a send lock left in an earlier daemon boot\'s namespace is taken over', NS_SKIP, () => {
+  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  fs.mkdirSync(LOCKS, { recursive: true });
+  fs.writeFileSync(lockFile('job-oldns'), `1:${Date.now()}:b${OTHER_NONCE}:s${OLD_NS}:aaaaaaaaaaaa`);
+  try {
+    assert.equal(acquireSendLock('job-oldns'), true);
+    releaseSendLock('job-oldns');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('M3 r2: recordDaemonBoot appends this boot and keeps the last 16; an unreadable file starts afresh', () => {
+  try {
+    writeBoots(Array.from({ length: 20 }, (_, i) => boot(String(4026500000 + i), 1, i)));
+    const kept = sg.recordDaemonBoot({ now: 1000 });
+    assert.equal(kept.length, 16);
+    const last = kept[kept.length - 1];
+    assert.deepEqual(last, { ns: sg.PID_NS, nonce: sg.BOOT_NONCE, pid: process.pid, bootTime: 1000 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(BOOTS, 'utf8')).boots, kept, 'written');
+    assert.equal(kept[0].ns, String(4026500000 + 5), 'the oldest went');
+    fs.writeFileSync(BOOTS, '{ torn');
+    const warn = console.warn;
+    const said = [];
+    console.warn = (...a) => said.push(a.join(' '));
+    let fresh;
+    try { fresh = sg.recordDaemonBoot({ now: 2000 }); } finally { console.warn = warn; }
+    assert.deepEqual(fresh, [{ ns: sg.PID_NS, nonce: sg.BOOT_NONCE, pid: process.pid, bootTime: 2000 }]);
+    assert.ok(said.some((l) => /daemon-boots\.json/.test(l)), said.join('\n'));
+  } finally {
+    fs.rmSync(BOOTS, { force: true });
+    sg._resetDaemonBoot();
+  }
+});
+
+test('M3 r2: a legacy "<pid>:<ms>" token naming pid 1 from before this boot is dead to the daemon only', () => {
+  sg._resetDaemonBoot();
+  const legacy = { pid: 1, ts: 500, nonce: null, ns: null };
+  assert.equal(sg.ownerAlive(legacy), true, 'not the daemon: as before (pid 1 exists)');
+  try {
+    sg.recordDaemonBoot({ now: 1000 });
+    assert.equal(sg.ownerAlive(legacy), false, 'the daemon: a pre-upgrade daemon running as PID 1 is gone');
+    assert.equal(sg.ownerAlive({ ...legacy, ts: 1500 }), true, 'written after this boot: not a predecessor');
+    assert.equal(sg.ownerAlive({ ...legacy, ts: null }), true, 'no time: cannot tell');
+    assert.equal(sg.ownerAlive({ pid: 1, ts: 500, nonce: OTHER_NONCE, ns: sg.PID_NS }), process.pid === 1 ? false : true, 'a token with a nonce is not legacy');
+  } finally {
+    fs.rmSync(BOOTS, { force: true });
+    sg._resetDaemonBoot();
+  }
+});
+
+test('M3 r2: `start` records its boot right after the pid file, before the crash recovery and the boot refund drain', () => {
+  const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const pidFile = CLI.indexOf('fs.writeFileSync(PID_FILE, String(process.pid));');
+  const rec = CLI.indexOf("require('./steal-gate').recordDaemonBoot();");
+  assert.ok(pidFile > 0 && rec > pidFile, 'after the pid file');
+  assert.ok(rec < CLI.indexOf('await bootRefundDrain(state);'), 'before the boot drain takes refund locks');
+  assert.ok(rec < CLI.indexOf('await handleCrashRecovery(state);'), 'before crash recovery');
+});

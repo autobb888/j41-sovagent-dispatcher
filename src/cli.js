@@ -7238,6 +7238,14 @@ program
       }
     } catch {}
     fs.writeFileSync(PID_FILE, String(process.pid));
+    // M3 (fix round 2): record this boot (pid namespace + nonce) before any lock is taken. A Docker
+    // restart is a new pid namespace; with this record, locks and markers left in an earlier
+    // boot's namespace are known dead instead of held forever (src/steal-gate.js).
+    try {
+      require('./steal-gate').recordDaemonBoot();
+    } catch (e) {
+      console.warn(`⚠️  Could not record this boot in daemon-boots.json (${e.message}); locks from an earlier container stay held until cleared by hand.`);
+    }
     // Only remove the pid file if it is still OURS. An unconditional unlink meant a
     // departing dispatcher deleted its successor's pid file, after which `ctl` and
     // the dashboard both reported "not running" and the next `start` found no pid
@@ -12101,7 +12109,27 @@ function createRefundInflight(jobId, meta) {
 /** Is the send that wrote this marker still running in a live process? (I1) */
 function inflightSendRunning(m) {
   if (!m || m.unreadable || m.running !== true) return false;
-  return require('./steal-gate').ownerAlive({ pid: Number(m.pid) || null, nonce: m.nonce || null, ns: m.ns || null }) === true;
+  return require('./steal-gate').ownerAlive(markerOwner(m)) === true;
+}
+
+function markerOwner(m) {
+  return { pid: Number(m && m.pid) || null, nonce: (m && m.nonce) || null, ns: (m && m.ns) || null };
+}
+
+/**
+ * M3 (fix round 2): what to tell the owner when a refund's marker or send lock is held by a process
+ * in another pid namespace (a host CLI, or a container this daemon cannot see into). It counts as
+ * running (fail closed), so it is cleared by hand: these are the exact files. [] for an owner here.
+ */
+function foreignHolderAdvice(jobId, owner) {
+  const note = require('./steal-gate').foreignOwnerNote(owner);
+  if (!note) return [];
+  return [
+    note,
+    'If nothing runs there any more (that container exited, or the CLI was killed): stop every dispatcher and CLI using this ~/.j41, check on-chain whether the refund arrived, then delete by hand:',
+    `  ${path.join(REFUND_LOCKS_DIR, `${jobId}.lock`)}  (and any ${jobId}.lock.steal* beside it)`,
+    `  ${refundInflightPath(jobId)}  (only once the chain shows the refund did NOT arrive)`,
+  ];
 }
 
 /**
@@ -12206,6 +12234,7 @@ function acquireSendLock(jobId) {
   }
   if (raw !== null && !holderStale(raw)) {
     console.log(`  [refund] Lock held by another process for ${jobId.substring(0, 8)} — skipping (will retry next drain)`);
+    for (const line of foreignHolderAdvice(jobId, sg.parseOwner(raw))) console.log(`           ${line}`);
     return false;
   }
 
@@ -12668,6 +12697,7 @@ async function drainPendingRefundsOnce(state, opts = {}) {
     const m = readRefundInflight(id) || {};
     if (inflightSendRunning(m)) {
       console.log(`  [refund] ⏳ ${id.substring(0, 8)}: a send of this refund is still running (process ${m.pid}); its outcome is recorded when it settles.`);
+      for (const line of foreignHolderAdvice(id, markerOwner(m))) console.log(`           ${line}`);
       continue;
     }
     const why = m.unreadable ? `has an UNREADABLE marker (${m.error || 'parse failed'})`
@@ -19455,6 +19485,7 @@ program
       if (inflightSendRunning(m)) {
         console.error(`❌ ${jobId.substring(0, 8)}: the send that wrote this marker is still running (process ${m.pid}, started ${new Date(m.at).toISOString()}).`);
         console.error('   Its outcome is recorded when it settles. If you are sure it is stuck, stop that dispatcher, check the chain, then run this again.');
+        for (const line of foreignHolderAdvice(jobId, markerOwner(m))) console.error(`   ${line}`);
         process.exit(1);
       }
       console.log(`\n[refunds] Blocked refund for ${jobId}`);

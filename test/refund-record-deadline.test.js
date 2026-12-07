@@ -679,3 +679,80 @@ test('M2: what the boot drain leaves when its budget runs out is sent by the per
   assert.equal(sess.calls.send, 1, 'the boot drain started no second send after its budget');
   assert.equal(Object.values(ledger()).filter((e) => e.status === 'approved').length, 1);
 });
+
+// ── Fix round 2, M3: a crashed daemon's "running" marker after a Docker restart ──
+
+const sgM3 = require('../src/steal-gate');
+const NS_SKIP_M3 = { skip: sgM3.PID_NS ? false : 'no /proc/self/ns/pid here' };
+const BOOTS_FILE = path.join(dispDir, 'daemon-boots.json');
+const OLD_NS_M3 = '4026599101';
+const otherNonce = sgM3.BOOT_NONCE === '0123456789abcdef' ? 'fedcba9876543210' : '0123456789abcdef';
+function captureLogs() {
+  const lines = [];
+  const prev = { log: console.log, error: console.error, warn: console.warn };
+  console.log = (...a) => lines.push(a.join(' '));
+  console.error = (...a) => lines.push(a.join(' '));
+  console.warn = (...a) => lines.push(a.join(' '));
+  return { lines, restore: () => Object.assign(console, prev) };
+}
+function runUnblock(jobId) {
+  const { spawnSync } = require('child_process');
+  return spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'unblock', jobId], {
+    env: { ...process.env, HOME: TEST_HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 30000, input: '',
+  });
+}
+
+test('M3 r2: a "running" marker from an unknown pid namespace: the drain names that case and the files to delete', NS_SKIP_M3, async () => {
+  const { refundInflightPath } = require('../src/cli.js');
+  reset({ 'job-ns1': entry({ disputeId: undefined }) });
+  markRefundInflight('job-ns1', { running: true, pid: 4242, nonce: otherNonce, ns: '4026599777', amount: 1, buyerAddress: 'iBuyerTest' });
+  const sess = session();
+  const cap = captureLogs();
+  try { await drainPendingRefunds(stateWith(sess)); } finally { cap.restore(); }
+  assert.equal(sess.calls.send, 0);
+  const text = cap.lines.join('\n');
+  assert.match(text, /still running/);
+  assert.match(text, /another pid namespace \(4026599777\)/);
+  assert.ok(text.includes(refundInflightPath('job-ns1')), text);
+  assert.ok(text.includes(path.join(LOCKS, 'job-ns1.lock')), text);
+  clearRefundInflight('job-ns1');
+});
+
+test('M3 r2: a "running" marker from an earlier daemon boot\'s namespace is not running: the drain blocks it as interrupted', NS_SKIP_M3, async () => {
+  reset({ 'job-ns2': entry({ disputeId: undefined }) });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1 }, { ns: sgM3.PID_NS, nonce: sgM3.BOOT_NONCE, pid: process.pid, bootTime: 2 }] }));
+  markRefundInflight('job-ns2', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, amount: 1, buyerAddress: 'iBuyerTest' });
+  const sess = session();
+  const cap = captureLogs();
+  try { await drainPendingRefunds(stateWith(sess)); } finally { cap.restore(); fs.rmSync(BOOTS_FILE, { force: true }); }
+  assert.equal(sess.calls.send, 0, 'never re-sent: it may have left');
+  const text = cap.lines.join('\n');
+  assert.doesNotMatch(text, /still running/);
+  assert.match(text, /NOT re-sending/);
+  assert.ok(readRefundInflight('job-ns2'), 'the marker stays for the owner');
+  clearRefundInflight('job-ns2');
+});
+
+test('M3 r2: `refunds unblock` on a marker from an unknown pid namespace names that case and the files to delete', NS_SKIP_M3, () => {
+  const { refundInflightPath } = require('../src/cli.js');
+  reset({ 'job-ns3': entry({ disputeId: undefined }) });
+  markRefundInflight('job-ns3', { running: true, pid: 4242, nonce: otherNonce, ns: '4026599777', amount: 1, buyerAddress: 'iBuyerTest' });
+  const r = runUnblock('job-ns3');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /another pid namespace \(4026599777\)/);
+  assert.ok(r.stderr.includes(refundInflightPath('job-ns3')), r.stderr);
+  assert.ok(r.stderr.includes(path.join(LOCKS, 'job-ns3.lock')), r.stderr);
+  assert.ok(readRefundInflight('job-ns3'));
+  clearRefundInflight('job-ns3');
+});
+
+test('M3 r2: `refunds unblock` on a marker from an earlier daemon boot\'s namespace goes on to the on-chain confirmation', NS_SKIP_M3, () => {
+  reset({ 'job-ns4': entry({ disputeId: undefined }) });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1 }, { ns: '4026599102', nonce: otherNonce, pid: 1, bootTime: 2 }] }));
+  markRefundInflight('job-ns4', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, amount: 1, buyerAddress: 'iBuyerTest' });
+  let r;
+  try { r = runUnblock('job-ns4'); } finally { fs.rmSync(BOOTS_FILE, { force: true }); }
+  assert.doesNotMatch(r.stderr, /still running/);
+  assert.match(r.stdout + r.stderr, /Blocked refund for job-ns4/);
+  clearRefundInflight('job-ns4');
+});
