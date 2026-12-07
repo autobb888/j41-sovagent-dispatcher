@@ -676,19 +676,20 @@ function extRecheck(list) {
   return { opts: { client: { ...extClient([]), getExtensions: typeof list === 'function' ? list : async () => list } } };
 }
 
-for (const [name, list] of [
-  ['already paid', [{ id: 'ext-1', status: 'paid', agentTxid: TX2 }]],
-  ['carrying a txid', [{ id: 'ext-1', status: 'approved', agentTxid: TX2 }]],
-  ['rejected', [{ id: 'ext-1', status: 'rejected', agentTxid: null }]],
-  ['missing from the list', [{ id: 'ext-0', status: 'approved', agentTxid: null }]],
-  ['unreadable (getExtensions throws)', async () => { throw new Error('ECONNRESET'); }],
+for (const [name, list, code] of [
+  ['already paid', [{ id: 'ext-1', status: 'paid', agentTxid: TX2 }], 'EXTEND_ALREADY_PAID'],
+  ['paid, no txid shown', [{ id: 'ext-1', status: 'paid', agentTxid: null }], 'EXTEND_ALREADY_PAID'],
+  ['carrying a txid', [{ id: 'ext-1', status: 'approved', agentTxid: TX2 }], 'EXTEND_ALREADY_PAID'],
+  ['rejected', [{ id: 'ext-1', status: 'rejected', agentTxid: null }], 'EXTEND_NOT_PAYABLE'],
+  ['missing from the list', [{ id: 'ext-0', status: 'approved', agentTxid: null }], 'EXTEND_RECHECK_FAILED'],
+  ['unreadable (getExtensions throws)', async () => { throw new Error('ECONNRESET'); }, 'EXTEND_RECHECK_FAILED'],
 ]) {
   test(`I6 (iii) extend: the extension re-read after the claim is ${name}: nothing sent, the intent goes`, async () => {
     const store = freshStore();
     let sent = 0;
     const { r } = await extendUnit(store, { send: async () => { sent += 1; return TX; }, ...extRecheck(list) });
     assert.equal(r.ok, false);
-    assert.match(r.code, /^EXTEND_(ALREADY_PAID|NOT_PAYABLE|RECHECK_FAILED)$/);
+    assert.equal(r.code, code);
     assert.equal(r.broadcast, false);
     assert.equal(sent, 0);
     assert.equal(store.get('ext:job-1'), null);
