@@ -225,6 +225,27 @@ function foreignOwnerNote(owner) {
   return `It was written in another pid namespace (${owner.ns || 'unknown'}): a host CLI or another container, whose processes this one cannot check, so it counts as running (fail closed).`;
 }
 
+/**
+ * Final review lane B, M6: the holder of a lock with a microsecond critical section, in another
+ * pid namespace, that has held it for over `minAgeMs`. Its pid cannot be tested from here, so it
+ * reads alive for ever (fail closed), and every sync acquire then spun its full timeout on the
+ * event loop. Such a holder almost surely died inside the section: callers fail fast with
+ * stuckForeignMessage (clear it by hand) instead of spinning. Returns the parsed owner, or null.
+ */
+function stuckForeignOwner(raw, { now = Date.now(), minAgeMs = 60_000 } = {}) {
+  if (typeof raw !== 'string' || !raw) return null;
+  const owner = parseOwner(raw);
+  if (!foreignNamespace(owner) || !Number.isFinite(owner.ts)) return null;
+  if (ownerAlive(owner) !== true) return null;
+  return now - owner.ts > minAgeMs ? owner : null;
+}
+
+function stuckForeignMessage(lockPath, owner, now = Date.now()) {
+  return `${lockPath} has been held for ${Math.round((now - owner.ts) / 1000)}s by process ${owner.pid} of another pid namespace (${owner.ns || 'unknown'}): a host CLI or another container, whose processes this one cannot check. `
+    + 'This lock is held for microseconds, so that process most likely died holding it. '
+    + `If no dispatcher or j41-dispatcher command is running in that container or on that host, delete ${lockPath} and try again.`;
+}
+
 /** Does this token name THIS process (pid and nonce)? */
 function ownedByMe(raw) {
   const o = parseOwner(raw);
@@ -380,6 +401,7 @@ function takeOverStaleLock(lockPath, token, isStale, gateOpts = {}) {
 
 module.exports = {
   BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe, foreignOwnerNote, touchDaemonBoot, DAEMON_HEARTBEAT_MS,
+  stuckForeignOwner, stuckForeignMessage,
   publishExclusive, enterStealGate, leaveStealGate, takeOverStaleLock, successorOf,
   recordDaemonBoot, readDaemonBoots, daemonBootsPath, DAEMON_BOOTS_KEPT, _resetDaemonBoot,
 };

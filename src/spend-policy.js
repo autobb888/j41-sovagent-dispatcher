@@ -257,6 +257,14 @@ function withSendHistoryLock(fn) {
       held = true;
       break;
     }
+    // Final review M6: a holder of another pid namespace, older than a minute, died holding this
+    // sub-millisecond lock. Do not spin 5 s on the event loop for it on every call: say how to
+    // clear it, and record unserialized at once (below).
+    const stuck = sg.stuckForeignOwner(holderRaw);
+    if (stuck) {
+      console.error(`[refund] ${sg.stuckForeignMessage(lockPath, stuck)}`);
+      break;
+    }
     // Spin briefly. This is a sub-millisecond critical section in practice.
     const until = Date.now() + 25;
     while (Date.now() < until) { /* busy-wait */ }

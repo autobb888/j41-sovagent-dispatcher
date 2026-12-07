@@ -39,6 +39,9 @@ const path = require('path');
 const DEFAULT_STALE_MS = 2000;
 const DEFAULT_TIMEOUT_MS = 5000;
 const GATE_STALE_MS = 2000;
+// Final review M6: a sync holder from another pid namespace older than this fails the acquire at
+// once (steal-gate.stuckForeignOwner) instead of spinning the full timeout on the event loop.
+const FOREIGN_STUCK_MS = 60_000;
 
 const sg = require('./steal-gate');
 
@@ -92,6 +95,7 @@ function _stealStale(lockPath, token, staleMs) {
 function acquireFileLockSync(lockPath, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const staleMs = opts.staleMs ?? DEFAULT_STALE_MS;
+  const foreignStuckMs = opts.foreignStuckMs === undefined ? FOREIGN_STUCK_MS : opts.foreignStuckMs;
   if (staleMs >= timeoutMs) {
     throw new Error(`file-lock: staleMs (${staleMs}) must be below timeoutMs (${timeoutMs}), ` +
       'or a stale lock can never be reclaimed and every contender falls through unserialised');
@@ -108,6 +112,10 @@ function acquireFileLockSync(lockPath, opts = {}) {
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
     if (_isStale(raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs)) {
       return token;
+    }
+    if (foreignStuckMs !== null) {
+      const stuck = sg.stuckForeignOwner(raw, { minAgeMs: foreignStuckMs });
+      if (stuck) throw new Error(sg.stuckForeignMessage(lockPath, stuck));
     }
 
     if (Date.now() >= deadline) return null;
