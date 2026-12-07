@@ -7263,13 +7263,18 @@ program
     // Fix round 3, (d): one dispatcher per ~/.j41 (src/daemon-guard.js). A dispatcher this process
     // cannot signal (EPERM, or pid 1 written inside a container) is alive and cannot be stopped:
     // refuse. It used to fall through: the SIGTERM below threw EPERM into a catch that ignored it.
-    const { probeControlSocket, previousDaemon } = require('./daemon-guard');
+    const { previousDaemon } = require('./daemon-guard');
     let oldPid = null;
     try {
       if (fs.existsSync(PID_FILE)) oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
     } catch { /* unreadable: the control-socket check below still guards */ }
     const prevDaemon = previousDaemon(oldPid);
-    if (prevDaemon.state === 'foreign') {
+    // Fix round 4, F1.6: pid 1 in the pid file was written by a dispatcher running as PID 1 of a
+    // container. Its pid cannot be tested from here, but its control socket can: a daemon binds it
+    // before it writes its pid. So that case is decided by the bind below (a live socket refuses,
+    // a stale one means that daemon is gone), and no file has to be deleted by hand.
+    const pidFileNamesContainerInit = prevDaemon.state === 'foreign' && prevDaemon.containerInit === true;
+    if (prevDaemon.state === 'foreign' && !pidFileNamesContainerInit) {
       console.error(`\n❌ ${PID_FILE} names a dispatcher this process cannot stop: ${prevDaemon.reason}.`);
       console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
       console.error('   Stop that dispatcher first. If none is running (its container is gone), delete the pid file and start again:');
@@ -7327,21 +7332,40 @@ program
       console.error('   Refusing to start a second dispatcher against the same agents.');
       process.exit(1);
     }
-    // Fix round 3, (d): a dispatcher answering on control.sock is running: a container, or a host
-    // daemon of another pid namespace, that the pid file cannot show. Checked before this process
-    // writes its pid, records its boot (an earlier boot's namespace reads as dead once a later boot
-    // exists) or replaces control.sock. Only "no socket" and "nobody listening" are stale; no answer
-    // within 2 s or any other error counts as live.
-    const { SOCKET_PATH: CONTROL_SOCKET } = require('./control');
-    const ctlProbe = await probeControlSocket(CONTROL_SOCKET, { timeoutMs: 2000 });
-    if (ctlProbe.live) {
-      console.error(`\n❌ Another dispatcher answers on ${CONTROL_SOCKET} (${ctlProbe.code}).`);
-      console.error('   Refusing to start a second dispatcher against the same ~/.j41: stop that one first.');
-      if (ctlProbe.code !== 'CONNECTED') {
-        console.error('   If you are sure no dispatcher uses this ~/.j41 (no container, no host process), delete the socket and start again:');
-        console.error(`     rm ${CONTROL_SOCKET}`);
+    // Fix round 4, F1 (was round 3, (d): probe here, bind minutes later): bind control.sock NOW. A
+    // dispatcher is found by connecting to its control socket (a container, or a host daemon of
+    // another pid namespace, that the pid file cannot show), so this one has to answer there before
+    // it writes its pid, records its boot (an earlier boot's namespace reads as dead once a later
+    // boot exists) or sends a refund. The bind takes a short exclusive lock, probes the socket again
+    // under it, and replaces only a stale socket ("no socket", "nobody listening"); no answer within
+    // 2 s or any other doubt counts as live. Until the handlers are attached (far below, once the
+    // state exists) the socket answers "dispatcher is starting". A daemon that cannot bind exits.
+    const { SOCKET_PATH: CONTROL_SOCKET, bindControlSocket } = require('./control');
+    const boundControl = await bindControlSocket();
+    if (!boundControl.ok) {
+      if (boundControl.code === 'LIVE') {
+        console.error(`\n❌ Another dispatcher answers on ${CONTROL_SOCKET} (${boundControl.probe}).`);
+        console.error('   Refusing to start a second dispatcher against the same ~/.j41: stop that one first.');
+        if (pidFileNamesContainerInit) {
+          console.error(`   ${PID_FILE} names pid 1: that dispatcher runs as PID 1 of a container. Stop the container.`);
+        }
+        if (boundControl.probe !== 'CONNECTED') {
+          console.error('   If you are sure no dispatcher uses this ~/.j41 (no container, no host process), delete the socket and start again:');
+          console.error(`     rm ${CONTROL_SOCKET}`);
+        }
+      } else if (boundControl.code === 'STARTING') {
+        console.error(`\n❌ Another dispatcher is starting on this ~/.j41: ${boundControl.reason}.`);
+        console.error('   Refusing to start a second one. If none is starting, try again in 30 seconds: a lock left by a start that died is replaced by then.');
+        console.error(`   If it still refuses and no dispatcher or \`start\` runs against this ~/.j41, delete ${boundControl.lockPath} and any ${path.basename(String(boundControl.lockPath))}.steal* beside it.`);
+      } else {
+        console.error(`\n❌ Could not bind the control socket: ${boundControl.reason}.`);
+        console.error('   A dispatcher that is not listening there cannot be seen by a second `start`, so this one will not run.');
       }
       process.exit(1);
+    }
+    const earlyControlServer = boundControl.server;
+    if (pidFileNamesContainerInit) {
+      console.log(`  ${PID_FILE} named pid 1 (a dispatcher that ran as PID 1 of a container); nothing answers on its control socket, so it is gone.`);
     }
     fs.writeFileSync(PID_FILE, String(process.pid));
     // M3 (fix round 2): record this boot (pid namespace + nonce) before any lock is taken. A Docker
@@ -8888,8 +8912,9 @@ program
     }
 
     // ── Start control plane ──
-    const { startControlServer, stopControlServer } = require('./control');
-    const controlServer = startControlServer(state, {
+    // The socket itself was bound at the top of `start` (F1): from here it serves commands.
+    const { attachControlHandlers, stopControlServer } = require('./control');
+    const controlServer = attachControlHandlers(earlyControlServer, state, {
       onShutdown: (source) => requestShutdown(`control-plane (${source})`),
       getAgentSession,
       stopRentalJob: (jobId) => stopRentalJob(state, jobId),
@@ -17830,9 +17855,16 @@ program
 
       const result = await sendCommand(cmd);
 
+      // Fix round 4, F1: a daemon binds its control socket first and serves it once it has loaded.
+      const stillStarting = !!result && result.error === require('./control').STARTING_ERROR;
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
+        if (stillStarting) process.exit(1);
         return;
+      }
+      if (stillStarting) {
+        console.error('⏳ The dispatcher is starting and does not take commands yet. Try again in a moment.');
+        process.exit(1);
       }
 
       // Pretty-print based on command
@@ -18736,6 +18768,9 @@ async function walletPendingWrites() {
   try {
     const { sendCommand } = require('./control');
     const surface = await sendCommand({ action: 'inbox' });
+    // A daemon that is still starting (fix round 4, F1: its socket is bound first) answers with an
+    // error and no surface: that is "did not answer", not "nothing in flight".
+    if (surface && surface.error) throw new Error(surface.error);
     const byAgent = new Map();
     for (const w of (surface && surface.pendingWrites) || []) {
       if (!w || !w.agentId) continue;

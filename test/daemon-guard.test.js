@@ -70,6 +70,41 @@ test('(d) previousDaemon: EPERM is alive and cannot be stopped; pid 1 from outsi
   assert.equal(signalled, false, 'pid 1 here is init, not a dispatcher this process can stop');
 });
 
+test('F1.6 previousDaemon: pid 1 is left to the control socket only on Linux; every other foreign pid is refused outright', () => {
+  const never = () => { throw new Error('never signalled'); };
+  assert.equal(previousDaemon(1, { selfPid: 50, kill: never, platform: 'linux' }).containerInit, true);
+  // Docker on macOS / Windows: the container lives in a VM, and its socket does not connect from the host.
+  for (const platform of ['darwin', 'win32', 'freebsd']) {
+    const r = previousDaemon(1, { selfPid: 50, kill: never, platform });
+    assert.equal(r.state, 'foreign');
+    assert.equal(r.containerInit, false, platform);
+  }
+  const eperm = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  assert.equal(previousDaemon(4242, { selfPid: 50, kill: eperm, platform: 'linux' }).containerInit, undefined);
+  assert.equal(previousDaemon(1, { selfPid: 1, kill: never, platform: 'linux' }).state, 'none', 'inside the container, pid 1 is this process');
+});
+
+test('F1.6: on a host that is not Linux, a pid file naming pid 1 still refuses, with the file to delete (the socket cannot say)', { skip: process.pid === 1 ? 'this test runs as PID 1' : false }, async () => {
+  let pidFile = null;
+  const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => {
+      pidFile = path.join(home, '.j41', 'dispatcher', 'dispatcher.pid');
+      fs.writeFileSync(pidFile, '1');
+      Object.defineProperty(process, 'platform', { ...real, value: 'darwin' });
+    },
+  });
+  try {
+    Object.defineProperty(process, 'platform', real);
+    assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
+    assert.ok(r.stderr.includes(`rm ${pidFile}`), r.stderr);
+    assert.equal(fs.readFileSync(pidFile, 'utf8'), '1', 'left as it was');
+    assert.equal(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'daemon-boots.json')), false);
+    assert.equal(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'control.sock')), false);
+  } finally { Object.defineProperty(process, 'platform', real); await r.teardown(); }
+});
+
 const { runStart } = require('./helpers/dispatcher-harness');
 const AGENTS = [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active' }];
 
@@ -117,21 +152,121 @@ test('(d) `start` goes on when control.sock is a dead daemon\'s socket (nobody l
   } finally { await r.teardown(); }
 });
 
-test('(d) `start` refuses a pid file naming a process it cannot signal (pid 1 of a container), and says which file to delete', { skip: process.pid === 1 ? 'this test runs as PID 1' : false }, async () => {
+// Fix round 4, F1.6: pid 1 in the pid file cannot be tested from here, but its daemon's control socket
+// can: it is bound from that daemon's first second. Live → refuse. Stale → that daemon is gone.
+test('F1.6: a pid file naming pid 1 with a LIVE control socket: `start` refuses and leaves both alone', { skip: process.pid === 1 ? 'this test runs as PID 1' : false }, async () => {
   let pidFile = null;
+  let server = null;
+  let sock = null;
   const r = await runStart({
     agents: AGENTS,
-    beforeStart: (home) => {
+    beforeStart: async (home) => {
       pidFile = path.join(home, '.j41', 'dispatcher', 'dispatcher.pid');
       fs.writeFileSync(pidFile, '1');
+      sock = path.join(home, '.j41', 'dispatcher', 'control.sock');
+      server = net.createServer((c) => c.end()).listen(sock);
+      await new Promise((res) => server.once('listening', res));
     },
   });
   try {
     assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
-    assert.ok(r.stderr.includes(pidFile), r.stderr);
+    assert.match(r.stderr, /another dispatcher answers/i);
+    assert.ok(r.stderr.includes(pidFile), 'names the pid file: ' + r.stderr);
     assert.equal(fs.readFileSync(pidFile, 'utf8'), '1', 'left as it was');
+    assert.ok(fs.existsSync(sock));
     assert.equal(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'daemon-boots.json')), false);
+  } finally {
+    await r.teardown();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+for (const [name, lay] of [
+  ['no control socket', async () => {}],
+  ['a dead daemon\'s leftover socket', async (sock) => {
+    const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(sock)}, () => console.log('up'))`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise((res) => child.stdout.once('data', res));
+    child.kill('SIGKILL');
+    await new Promise((res) => child.once('exit', res));
+  }],
+]) {
+  test(`F1.6: a pid file naming pid 1 with ${name}: no previous daemon, \`start\` goes on without a manual delete`, { skip: process.pid === 1 ? 'this test runs as PID 1' : false }, async () => {
+    let pidFile = null;
+    let signalled = false;
+    const realKill = process.kill;
+    const r = await runStart({
+      agents: AGENTS,
+      beforeStart: async (home) => {
+        pidFile = path.join(home, '.j41', 'dispatcher', 'dispatcher.pid');
+        fs.writeFileSync(pidFile, '1');
+        await lay(path.join(home, '.j41', 'dispatcher', 'control.sock'));
+        process.kill = function (p, sig) { if (p === 1) { signalled = true; return true; } return realKill.call(process, p, sig); };
+      },
+    });
+    try {
+      assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+      assert.equal(r.timedOut, false);
+      assert.equal(signalled, false, 'pid 1 here is init: never signalled');
+      assert.equal(fs.readFileSync(pidFile, 'utf8'), String(process.pid), 'the pid file is ours now');
+      assert.ok(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'daemon-boots.json')), 'the boot is recorded');
+    } finally { process.kill = realKill; await r.teardown(); }
+  });
+}
+
+test('F1: `start` refuses while another dispatcher holds the bind lock (it is starting): no pid file, no boot, no socket', async () => {
+  let lock = null;
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => {
+      lock = path.join(home, '.j41', 'dispatcher', 'control.sock.lock');
+      fs.writeFileSync(lock, '4242:1:b0123456789abcdef:s-:aaaaaaaaaaaa');
+      // The harness clock is virtual: put the lock's time in its future, so it reads as fresh.
+      const far = Date.now() / 1000 + 10 * 365 * 24 * 3600;
+      fs.utimesSync(lock, far, far);
+    },
+  });
+  try {
+    assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
+    assert.match(r.stderr, /another dispatcher is starting/i);
+    assert.ok(r.stderr.includes(lock), r.stderr);
+    const dir = path.join(r.home, '.j41', 'dispatcher');
+    assert.equal(fs.existsSync(path.join(dir, 'dispatcher.pid')), false, 'no pid file written');
+    assert.equal(fs.existsSync(path.join(dir, 'daemon-boots.json')), false, 'no boot recorded');
+    assert.equal(fs.existsSync(path.join(dir, 'control.sock')), false, 'no socket bound');
   } finally { await r.teardown(); }
+});
+
+test('F1: a started daemon serves its control socket (handlers attached), and teardown leaves no socket', async () => {
+  const r = await runStart({ agents: AGENTS });
+  const sock = path.join(r.home, '.j41', 'dispatcher', 'control.sock');
+  try {
+    assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+    assert.equal(fs.statSync(sock).mode & 0o777, 0o600);
+    assert.equal(fs.existsSync(`${sock}.lock`), false, 'the bind lock is released');
+    const answer = await new Promise((resolve, reject) => {
+      const c = net.createConnection(sock, () => c.write('{"action":"status"}\n'));
+      let buf = '';
+      c.on('data', (d) => { buf += d; const i = buf.indexOf('\n'); if (i !== -1) { c.destroy(); resolve(JSON.parse(buf.slice(0, i))); } });
+      c.on('error', reject);
+    });
+    assert.equal(answer.error, undefined, JSON.stringify(answer));
+    assert.equal(answer.agents.total, 1, JSON.stringify(answer));
+  } finally { await r.teardown(); }
+  assert.equal(fs.existsSync(sock), false);
+});
+
+test('F1: a `start` that exits after binding (a refusal later in startup) leaves no listener behind in the harness', async () => {
+  // runtime "local" without --dev-unsafe is refused right after the bind and the pid write.
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime: 'local' })),
+  });
+  const sock = path.join(r.home, '.j41', 'dispatcher', 'control.sock');
+  try {
+    assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
+    assert.match(r.stderr, /runtime is "local"/);
+  } finally { await r.teardown(); }
+  assert.equal(fs.existsSync(sock), false, 'teardown closed the early-bound socket');
 });
 
 test('(d) `start` still stops a previous dispatcher it can signal, waits for it, then starts', async () => {
@@ -186,6 +321,29 @@ test('(d) `start` refuses when the previous dispatcher cannot be signalled after
   } finally { restore(); await r.teardown(); }
 });
 
+test('(d) `start` refuses a pid file naming a live process it cannot signal (EPERM), and says which file to delete', async () => {
+  const FAKE = 3999997;
+  let restore = () => {};
+  let pidFile = null;
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => {
+      pidFile = path.join(home, '.j41', 'dispatcher', 'dispatcher.pid');
+      fs.writeFileSync(pidFile, String(FAKE));
+      restore = fakeKill(FAKE, () => { throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' }); });
+    },
+  });
+  try {
+    assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
+    assert.match(r.stderr, /names a dispatcher this process cannot stop/);
+    assert.ok(r.stderr.includes(`rm ${pidFile}`), r.stderr);
+    assert.equal(fs.readFileSync(pidFile, 'utf8'), String(FAKE), 'left as it was');
+    const dir = path.join(r.home, '.j41', 'dispatcher');
+    assert.equal(fs.existsSync(path.join(dir, 'daemon-boots.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'control.sock')), false, 'refused before the bind');
+  } finally { restore(); await r.teardown(); }
+});
+
 test('(d) `start` refuses when the previous dispatcher does not exit within the wait', async () => {
   const FAKE = 3999998;
   let restore = () => {};
@@ -217,11 +375,40 @@ test('N-R2-2: a started daemon refreshes its boot\'s lastSeen every minute', asy
   } finally { await r.teardown(); }
 });
 
-test('(d) `start` checks for a second daemon before the pid file, the boot record and the control socket', () => {
+test('F1: `start` binds the control socket before the pid file and the boot record, and attaches its handlers last', () => {
   const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const probe = CLI.indexOf('await probeControlSocket(');
+  const stopWait = CLI.indexOf('if (stillRunning) {');
+  const bind = CLI.indexOf('await bindControlSocket(');
   const pidWrite = CLI.indexOf('fs.writeFileSync(PID_FILE, String(process.pid));');
   const boot = CLI.indexOf("require('./steal-gate').recordDaemonBoot();");
-  const control = CLI.indexOf('startControlServer(state, {');
-  assert.ok(probe > 0 && probe < pidWrite && pidWrite < boot && boot < control, `${probe} ${pidWrite} ${boot} ${control}`);
+  const heartbeat = CLI.indexOf("require('./steal-gate').touchDaemonBoot();");
+  const drain = CLI.indexOf('await bootRefundDrain(state);');
+  const recovery = CLI.indexOf('await handleCrashRecovery(state);');
+  const attach = CLI.indexOf('attachControlHandlers(');
+  const order = [stopWait, bind, pidWrite, boot, heartbeat, drain, recovery, attach];
+  assert.ok(order.every((n) => n > 0), String(order));
+  assert.deepEqual(order.slice().sort((x, y) => x - y), order, String(order));
+  assert.equal(CLI.includes('startControlServer'), false, 'nothing binds late any more');
+  assert.equal(CLI.split('await bindControlSocket(').length, 2, 'one bind');
+});
+
+test('F1: in a harnessed start, the socket is bound before the pid file is written and before the boot is recorded', async () => {
+  // Watch the real files: at the moment each one first appears, the socket must already answer.
+  const seen = [];
+  const realWrite = fs.writeFileSync;
+  const realRename = fs.renameSync;
+  let dir = null;
+  const note = (what) => { if (dir) seen.push({ what, socket: fs.existsSync(path.join(dir, 'control.sock')), lock: fs.existsSync(path.join(dir, 'control.sock.lock')) }); };
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => {
+      dir = path.join(home, '.j41', 'dispatcher');
+      fs.writeFileSync = function (p, ...rest) { if (String(p) === path.join(dir, 'dispatcher.pid')) note('pid'); return realWrite.call(fs, p, ...rest); };
+      fs.renameSync = function (from, to) { if (String(to) === path.join(dir, 'daemon-boots.json')) note('boot'); return realRename.call(fs, from, to); };
+    },
+  });
+  try {
+    assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+    assert.deepEqual(seen.slice(0, 2), [{ what: 'pid', socket: true, lock: false }, { what: 'boot', socket: true, lock: false }], JSON.stringify(seen));
+  } finally { fs.writeFileSync = realWrite; fs.renameSync = realRename; await r.teardown(); }
 });

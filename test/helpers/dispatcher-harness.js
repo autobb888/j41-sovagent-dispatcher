@@ -224,6 +224,8 @@ async function runStart(scenario = {}) {
   let tornDown = false;
   // Set once the state sweep below exists; see the './daemon-guard' interception.
   let kickSweep = () => {};
+  // The control server `start` bound before its state existed; see the './control' interception.
+  let earlyControlServer = null;
 
   function restoreConsole() {
     console.log = realConsole.log;
@@ -384,6 +386,24 @@ async function runStart(scenario = {}) {
           ...real,
           probeControlSocket: async (...args) => {
             const result = await real.probeControlSocket(...args);
+            kickSweep();
+            return result;
+          },
+        };
+      }
+      if (request === './control' || request === './control.js') {
+        // NOT A STUB EITHER: the real bind runs (fix round 4, F1): its lock, the real probe above,
+        // and a real listening socket in this scenario's home. Wrapped for two reasons. The bind
+        // waits on real I/O after the probe ('listening'), so the sweep is restarted when it
+        // resolves, as for the probe. And `start` now holds a listening server before its state
+        // exists: a scenario that exits in between could not close it through state._controlServer,
+        // and one leaked listener keeps the test process alive.
+        const real = realLoad.call(this, rawRequest, parent, isMain);
+        return {
+          ...real,
+          bindControlSocket: async (...args) => {
+            const result = await real.bindControlSocket(...args);
+            if (result && result.ok) earlyControlServer = result.server;
             kickSweep();
             return result;
           },
@@ -556,7 +576,8 @@ async function runStart(scenario = {}) {
         tornDown = true;
         try {
           const control = require(path.join(REPO_SRC, 'control.js'));
-          if (state && state._controlServer) control.stopControlServer(state._controlServer);
+          const bound = (state && state._controlServer) || earlyControlServer;
+          if (bound) control.stopControlServer(bound);
         } catch { /* nothing bound */ }
         try {
           const api = require(path.join(REPO_SRC, 'control-api.js'));
@@ -570,6 +591,7 @@ async function runStart(scenario = {}) {
       },
     };
   } catch (e) {
+    try { if (earlyControlServer) earlyControlServer.close(); } catch { /* not listening */ }
     restore();
     try { fs.rmSync(home, { recursive: true, force: true }); } catch {}
     throw e;
