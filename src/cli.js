@@ -60,7 +60,11 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid } = require('./hire-pay');
-const { payJobAndRecord, recordPayment, pendingPaymentFor, platformPaymentTxids, recordFailureText } = require('./buyer-pay');
+const {
+  payJobAndRecord, recordPayment, pendingPaymentFor, platformPaymentTxids, recordFailureText,
+  isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain,
+} = require('./buyer-pay');
+const { refusedForGood } = require('./money-outcome');
 const { ownerRunning: unrecordedOwnerRunning, FILENAME: UNRECORDED_FILE } = require('./unrecorded-payments');
 const { isTxid, submitSameTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
@@ -3506,6 +3510,7 @@ program
           delayMs: RECORD_RETRY_DELAY_MS,
           ambiguousHint: payAmbiguousHint(buyerAgentId, job.id),
           resubmitHint: `run \`j41-dispatcher pay ${buyerAgentId} ${job.id}\` to resubmit this same txid.`,
+          clearHint: clearRefusedHint('pay', buyerAgentId, job.id),
         });
         if (!paid.ok) {
           fail(paid.code, paid.message, {
@@ -3691,11 +3696,18 @@ program
   .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
   .option('--force', 'Ignore wallet-pending.json, and replace a payment on file whose txid is not known (only once you are sure it never left)')
   .option('--txid <txid>', 'Record a payment of this job you found in the wallet (sends nothing)')
+  .option('--clear-refused', 'Remove this job\'s payment the platform refused, so a later pay may pay again (prints its txid; needs --yes; sends nothing)')
   .action(async (buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
+    if (options.clearRefused) {
+      if (options.txid !== undefined || options.force) fail('BAD_OPTIONS', '--clear-refused takes no --txid or --force.');
+      clearRefusedPayment({ buyerAgentId, jobId, key: jobId, what: 'payment', options });
+      return;
+    }
     if (options.json && !options.yes && !options.txid) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    const clearHint = clearRefusedHint('pay', buyerAgentId, jobId);
     const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
     if (IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
       fail('MAINNET_TTY_REQUIRED',
@@ -3728,13 +3740,22 @@ program
       try { entry = store.get(job.id); } catch (e) {
         fail('PAY_PENDING', `${UNRECORDED_FILE} cannot be read (${e.message}). Nothing was recorded.`, { jobId: job.id });
       }
-      if (entry && isTxid(entry.txid) && entry.txid.toLowerCase() !== txid) {
-        fail('PAY_TXID_CONFLICT', `The payment on file for this job is ${entry.txid}, not ${txid}. Nothing was recorded.`, { jobId: job.id, txid: entry.txid });
+      const onFileTxid = entry && isTxid(entry.txid) ? entry.txid.toLowerCase() : null;
+      // Fix round 2, N1 (b): a txid the user named earlier (and the platform has not accepted: it
+      // holds no txid for this job) may be replaced by a new --txid. A txid this dispatcher sent
+      // never is: that is money that left.
+      if (onFileTxid && onFileTxid !== txid && entry.userSupplied !== true) {
+        fail('PAY_TXID_CONFLICT', `The payment on file for this job is ${entry.txid} (sent by this dispatcher), not ${txid}. Nothing was recorded.${isRefused(entry) ? ` ${refusedText(entry.txid, { code: entry.refusedCode || '?', reason: entry.refusedReason || '' }, clearHint)}` : ''}`, { jobId: job.id, txid: entry.txid });
       }
-      if (entry && !isTxid(entry.txid) && unrecordedOwnerRunning(entry)) {
+      if (entry && !onFileTxid && unrecordedOwnerRunning(entry)) {
         fail('PAY_IN_PROGRESS', 'A payment for this job is being sent right now. Nothing was recorded.', { jobId: job.id });
       }
-      if (!entry || !isTxid(entry.txid)) {
+      if (onFileTxid !== txid) {
+        // N1 (a): checked on chain before it is stored. A typo stored here used to wedge the job.
+        const onChain = await checkTxidOnChain(agent.client, txid);
+        if (!onChain.ok) {
+          fail(onChain.found === false ? 'PAY_TXID_NOT_FOUND' : 'PAY_TXID_UNCHECKED', onChain.message, { jobId: job.id, txid, retryable: onChain.found !== false });
+        }
         let set;
         try {
           set = store.cas(job.id, entry, { txid, at: Date.now(), amount: job.amount, kind: 'hire-pay', jobId: job.id, inflight: false, userSupplied: true });
@@ -3742,9 +3763,15 @@ program
           fail('PAY_PENDING', `${UNRECORDED_FILE} cannot be written (${e.message}). Nothing was recorded.`, { jobId: job.id });
         }
         if (!set.ok) fail('PAY_IN_PROGRESS', 'The payment on file for this job changed meanwhile. Nothing was recorded; run this again.', { jobId: job.id });
+        if (onFileTxid) say(`   (replaces ${onFileTxid}, which you named earlier and the platform has not recorded)`);
       }
       const rec = await recordPayment({ client: agent.client, jobId: job.id, txid, delayMs: RECORD_RETRY_DELAY_MS });
       if (!rec.ok) {
+        if (refusedForGood(rec)) {
+          let note = '';
+          try { markRefused(store, job.id, txid, rec, { kind: 'hire-pay', amount: job.amount, jobId: job.id, userSupplied: true }); } catch (e) { note = ` (${UNRECORDED_FILE} could not mark it refused: ${e.message})`; }
+          fail('PAY_REFUSED', `Nothing was sent. ${refusedText(txid, refusalOf(rec), clearHint)} A new --txid replaces it.${note}`, { jobId: job.id, txid, retryable: false });
+        }
         fail('PAY_RECORD_FAILED', `Payment ${txid} is on file for this job, and ${recordFailureText(rec)}. Nothing was sent. Run pay again later to resubmit it.`, { jobId: job.id, txid, retryable: !!(rec.retryable || rec.later) });
       }
       dropMine();
@@ -3763,6 +3790,19 @@ program
     if (['cancelled', 'failed', 'refunded', 'disputed'].includes(st)) {
       fail('PAY_NOT_PAYABLE', `Job status ${st} is not payable.`, { jobId: job.id, status: st });
     }
+    // Fix round 2 (minor): scripts/pay-jobs.js keeps a payment it makes as an identity that is not a
+    // local agent in its own store (~/.j41/dispatcher/pay-jobs/). A payment of this job on file
+    // there is a payment of this job all the same: never paid again from here.
+    {
+      const pj = require('./unrecorded-payments').unrecordedStore(path.join(DISPATCHER_DIR, 'pay-jobs'));
+      let other;
+      try { other = pj.get(job.id); } catch (e) {
+        fail('PAY_PENDING', `${pj.file} is unreadable (${e.message}). Refusing to pay (fail closed): it may name a payment of this job made by scripts/pay-jobs.js.`, { jobId: job.id });
+      }
+      if (other) {
+        fail('PAY_ON_FILE_ELSEWHERE', `A payment of this job made by scripts/pay-jobs.js is on file in ${pj.file} (txid ${other.txid || 'not known'}${other.status === 'refused' ? ', refused by the platform' : ''}). Not paying again: resolve it with that script (a rerun resubmits a known txid; \`node scripts/pay-jobs.js --clear-refused ${job.id} --yes\` clears a refused one).`, { jobId: job.id, txid: other.txid || null });
+      }
+    }
     // Item 18 and fix round 1 (I5, I6): a payment of this job on file. With a txid, send the SAME
     // txid again, never a second payment (--force does not change that). Without one: a sender
     // still running refuses; a gone one may have paid, so it refuses unless --force says it never
@@ -3780,6 +3820,15 @@ program
       if (mine) {
         if (isTxid(mine.txid)) {
           const rec = await recordPayment({ client: agent.client, jobId: job.id, txid: mine.txid, delayMs: RECORD_RETRY_DELAY_MS });
+          if (!rec.ok && refusedForGood(rec)) {
+            // Fix round 2, N1 (c): refused for good. Kept as refused (txid kept); never paid again by
+            // itself, and --clear-refused can now release the job.
+            let note = '';
+            try {
+              markRefused(store, job.id, mine.txid, rec, { kind: 'hire-pay', amount: job.amount, jobId: job.id });
+            } catch (e) { note = ` (${UNRECORDED_FILE} could not mark it refused: ${e.message})`; }
+            fail('PAY_REFUSED', `Not paying again. ${refusedText(mine.txid, refusalOf(rec), clearHint)}${note}`, { jobId: job.id, txid: mine.txid, retryable: false });
+          }
           if (!rec.ok) {
             fail('PAY_RECORD_FAILED', `Payment ${mine.txid} for this job is not recorded by the platform yet: ${recordFailureText(rec)}. Not paying again; run this again later to resubmit the same txid.`, { jobId: job.id, txid: mine.txid, retryable: !!(rec.retryable || rec.later), ...(rec.later ? { later: true } : {}) });
           }
@@ -3850,6 +3899,7 @@ program
       delayMs: RECORD_RETRY_DELAY_MS,
       ambiguousHint: payAmbiguousHint(buyerAgentId, job.id),
       resubmitHint: `run \`j41-dispatcher pay ${buyerAgentId} ${job.id}\` again to resubmit this same txid.`,
+      clearHint,
     });
     if (!paid.ok) {
       fail(paid.code, paid.message, {
@@ -4769,11 +4819,18 @@ program
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
   .option('--force', 'Ignore wallet-pending.json, and replace an extension payment on file whose txid is not known (only once you are sure it never left)')
   .option('--txid <txid>', 'Record the extension payment on file as this txid, found in the wallet (sends nothing)')
+  .option('--clear-refused', 'Remove this job\'s extension payment the platform refused, so a later extend may pay again (prints its txid; needs --yes; sends nothing)')
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(async (buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
+    if (options.clearRefused) {
+      if (options.txid !== undefined || options.force) fail('BAD_OPTIONS', '--clear-refused takes no --txid or --force.');
+      const { extKey } = require('./unrecorded-payments');
+      clearRefusedPayment({ buyerAgentId, jobId, key: extKey(jobId), what: 'extension payment', options });
+      return;
+    }
     if (options.json && !options.yes && !options.txid) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const amount = Number(options.amount);
     if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
@@ -4814,6 +4871,7 @@ program
       txid: options.txid === undefined ? null : options.txid,
       ambiguousHint: `Found it in the wallet: \`j41-dispatcher extend ${buyerAgentId} ${jobId} --txid <txid>\` records it (sends nothing). Sure it never left: run extend with --force.`,
       resubmitHint: `\`j41-dispatcher extend ${buyerAgentId} ${jobId} --amount <n>\` resubmits it.`,
+      clearHint: clearRefusedHint('extend', buyerAgentId, jobId),
     });
     if (!result.ok) fail(result.code, result.message, {
       jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu,
@@ -18478,6 +18536,28 @@ function saveJobPaymentStamp(agentId, stamp) {
 /** What to tell a buyer whose job payment may have left with no known txid. */
 function payAmbiguousHint(buyerAgentId, jobId) {
   return `Found it in the wallet: \`j41-dispatcher pay ${buyerAgentId} ${jobId} --txid <txid>\` records it (sends nothing). Sure it never left: run pay with --force.`;
+}
+
+/** Fix round 2, N1 (c): the command that clears a refused payment (or extension payment) of a job. */
+function clearRefusedHint(command, buyerAgentId, jobId) {
+  return `j41-dispatcher ${command} ${buyerAgentId} ${jobId} --clear-refused --yes`;
+}
+
+/**
+ * Fix round 2, N1 (c): `pay|extend <buyer> <job> --clear-refused [--yes]`. Removes a payment entry
+ * the platform refused (status `refused`), by hand, so a later run may pay again. Prints the txid
+ * and why it was refused; without --yes it clears nothing. Asks nothing of the platform and sends
+ * nothing. Only a refused entry is cleared: one in flight, unrecorded or of unknown txid is not.
+ */
+function clearRefusedPayment({ buyerAgentId, jobId, key, what, options }) {
+  let store;
+  try { store = unrecordedPayments(buyerAgentId); } catch (e) {
+    buyerCliFail(options, 'BUYER_NOT_FOUND', e.message, { jobId });
+  }
+  const r = require('./buyer-pay').clearRefusedEntry(store, key, { yes: !!options.yes, what, jobId });
+  if (!r.ok) buyerCliFail(options, r.code, r.message, { jobId, txid: r.txid });
+  if (options.json) console.log(JSON.stringify({ ok: true, jobId, cleared: r.cleared, refusedCode: r.refusedCode }, null, 2));
+  else console.log(`✅ ${r.message}`);
 }
 
 // Same-txid retries of a platform record wait 2 s, then 4 s. Not in tests.

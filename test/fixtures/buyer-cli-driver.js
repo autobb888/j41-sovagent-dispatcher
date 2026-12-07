@@ -23,6 +23,11 @@
 //   extensions   what getExtensions returns. Default: the extension this process requested (its
 //                agentTxid once a payExtension of it succeeded).
 //   services     what getMyServices returns (apply-bounty); session: what getSession returns
+//   txStatus     what getTxStatus answers (fix round 2, N1 (a)): 'missing' (404 TX_NOT_FOUND),
+//                'unavailable' (a 502), an object answer, or a map { [txid]: one of those }.
+//                Default: one chain behind both platform calls. A txid is missing when the next
+//                planned record (recordPaymentCombined, or payExtension) is a TX_NOT_FOUND, the
+//                answer the platform gives for a transaction its node does not have; else found.
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -93,7 +98,19 @@ const client = {
   async getService(id) { log({ call: 'getService', id }); return scenario.service; },
   async getAgentPaymentAddress(id) { log({ call: 'getAgentPaymentAddress', id }); return scenario.payInfo; },
   async getIdentityKeys() { throw new Error('no identity keys in this fake'); },
-  async getTxStatus(txid) { log({ call: 'getTxStatus', txid }); throw new Error('tx status unavailable'); },
+  async getTxStatus(txid) {
+    log({ call: 'getTxStatus', txid });
+    const t = scenario.txStatus;
+    let a = t && typeof t === 'object' && !Array.isArray(t) && Object.prototype.hasOwnProperty.call(t, txid) ? t[txid] : t;
+    if (a && typeof a === 'object' && !a.txid && !a.confirmations) a = undefined; // a map without this txid
+    if (a === undefined || a === null) {
+      const next = [recordPlan[0], extPlan[0]].find((st) => st && st !== 'ok');
+      a = next && next.throws && next.throws.code === 'TX_NOT_FOUND' ? 'missing' : { txid, confirmations: 1, confirmed: true };
+    }
+    if (a === 'missing') throw thrown({ message: 'Transaction not found', statusCode: 404, code: 'TX_NOT_FOUND' });
+    if (a === 'unavailable') throw thrown({ message: 'tx status unavailable', statusCode: 502, code: 'RPC_UNAVAILABLE' });
+    return a;
+  },
   async recordPaymentCombined(jobId, txid) {
     log({ call: 'recordPaymentCombined', jobId, txid });
     const step = recordPlan.length ? recordPlan.shift() : 'ok';

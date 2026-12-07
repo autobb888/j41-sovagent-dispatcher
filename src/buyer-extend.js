@@ -6,9 +6,13 @@
  */
 const { planHirePayment, buyerOwnsJob } = require('./hire-pay');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
-const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
+const { isTxid, sendFailure, submitSameTxid, refusedForGood } = require('./money-outcome');
 const { extKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
-const { recordFailureText } = require('./buyer-pay');
+const {
+  recordFailureText, isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain,
+} = require('./buyer-pay');
+
+const DEFAULT_EXT_CLEAR_HINT = 'j41-dispatcher extend <buyer> <job-id> --clear-refused --yes';
 
 /** Has the platform recorded `txid` as extension `extensionId`'s payment? (GET .../extensions) */
 function extensionPaidWith(list, extensionId, txid) {
@@ -102,8 +106,23 @@ function recordExtensionTxid({ client, jobId, extensionId, txid, dual, attempts,
   }).then((r) => ({ ...r, agentTxid, feeTxid }));
 }
 
-/** EXTEND_RECORD_FAILED, with a retryable flag that is true only when a rerun can help. */
-function recordFailed(rec, { jobId, extensionId, txid, resubmitHint }) {
+/**
+ * A failed extension record. Refused for good (fix round 2, N1 (c)): the entry is kept as refused
+ * (txid kept) and EXTEND_REFUSED names the clear command. Otherwise EXTEND_RECORD_FAILED, with a
+ * retryable flag that is true only when a rerun can help.
+ */
+function recordFailed(rec, { jobId, extensionId, txid, resubmitHint, store = null, key = null, base = {}, clearHint = DEFAULT_EXT_CLEAR_HINT }) {
+  if (refusedForGood(rec)) {
+    let note = '';
+    if (store && key) {
+      try { markRefused(store, key, txid, rec, { kind: 'extension', jobId, extensionId, ...base }); } catch (e) {
+        note = ` (${FILENAME} could not mark it refused: ${e.message}; its entry still blocks a second payment)`;
+      }
+    }
+    return fail('EXTEND_REFUSED',
+      `Do NOT pay again. ${refusedText(txid, refusalOf(rec), clearHint, 'Extension payment')}${note}`,
+      { jobId, extensionId, txid, retryable: false, refused: true });
+  }
   const rerun = rec.retryable || rec.later;
   const what = rerun
     ? `Run extend again${rec.later ? ' later' : ''} to resubmit this same txid (nothing is paid twice)${resubmitHint ? `: ${resubmitHint}` : '.'}`
@@ -117,12 +136,12 @@ function recordFailed(rec, { jobId, extensionId, txid, resubmitHint }) {
  * Fix round 1, I7: an extension payment on file with a txid (its record failed, or `--txid` named
  * it): resubmit that txid for its extension. Never requests a new extension, never sends.
  */
-async function resubmitOpenExtension({ client, store, key, job, open, gpu, attempts, delayMs, sleep, resubmitHint }) {
+async function resubmitOpenExtension({ client, store, key, job, open, gpu, attempts, delayMs, sleep, resubmitHint, clearHint }) {
   const txid = open.txid;
   const rec = await recordExtensionTxid({
     client, jobId: job.id, extensionId: open.extensionId, txid, dual: !!open.dual, attempts, delayMs, sleep,
   });
-  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: open.extensionId, txid, resubmitHint });
+  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: open.extensionId, txid, resubmitHint, store, key, clearHint });
   try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
   return {
     ok: true, jobId: job.id, extensionId: open.extensionId, amount: open.amount, gpu: !!gpu,
@@ -264,6 +283,7 @@ async function runBuyerExtend({
   txid: foundTxid = null,
   ambiguousHint = '',
   resubmitHint = '',
+  clearHint = DEFAULT_EXT_CLEAR_HINT,
   sdkFlagged,
 } = {}) {
   const amt = Number(amount);
@@ -310,7 +330,7 @@ async function runBuyerExtend({
       return fail('EXTEND_PENDING', `Nothing was sent: ${FILENAME} cannot be read (${e.message}). Refusing to pay an extension (fail closed): it may name one for this job.`, { jobId: job.id });
     }
     const resubmit = (entry) => resubmitOpenExtension({
-      client, store, key, job, open: entry, gpu, attempts: recordAttempts, delayMs: recordDelayMs, sleep: sleepFn, resubmitHint,
+      client, store, key, job, open: entry, gpu, attempts: recordAttempts, delayMs: recordDelayMs, sleep: sleepFn, resubmitHint, clearHint,
     });
     if (foundTxid != null) {
       const txid = String(foundTxid).toLowerCase();
@@ -319,16 +339,25 @@ async function runBuyerExtend({
           `No extension payment of this job is on file, so the extension ${txid} pays is not known. Nothing was recorded: give the platform this txid.`,
           { jobId: job.id, txid });
       }
-      if (isTxid(onFile.txid)) {
-        if (onFile.txid.toLowerCase() !== txid) {
-          return fail('EXTEND_TXID_CONFLICT',
-            `The extension payment on file for this job is ${onFile.txid}, not ${txid}. Nothing was recorded.`,
-            { jobId: job.id, extensionId: onFile.extensionId, txid: onFile.txid });
-        }
-        return resubmit(onFile);
+      const onFileTxid = isTxid(onFile.txid) ? onFile.txid.toLowerCase() : null;
+      if (onFileTxid === txid) return resubmit(onFile);
+      // Fix round 2, N1 (b): a txid the user named earlier may be replaced; one this dispatcher sent
+      // never is (money that left).
+      if (onFileTxid && onFile.userSupplied !== true) {
+        return fail('EXTEND_TXID_CONFLICT',
+          `The extension payment on file for this job is ${onFile.txid} (sent by this dispatcher), not ${txid}. Nothing was recorded.${isRefused(onFile) ? ` ${refusedText(onFile.txid, { code: onFile.refusedCode || '?', reason: onFile.refusedReason || '' }, clearHint, 'Extension payment')}` : ''}`,
+          { jobId: job.id, extensionId: onFile.extensionId, txid: onFile.txid });
       }
-      if (ownerRunning(onFile)) return inProgress(onFile, job.id);
-      const { owner, ...rest } = onFile;
+      if (!onFileTxid && ownerRunning(onFile)) return inProgress(onFile, job.id);
+      // N1 (a): checked on chain before it is stored.
+      const onChain = await checkTxidOnChain(client, txid);
+      if (!onChain.ok) {
+        return fail(onChain.found === false ? 'EXTEND_TXID_NOT_FOUND' : 'EXTEND_TXID_UNCHECKED', onChain.message,
+          { jobId: job.id, extensionId: onFile.extensionId, txid, retryable: onChain.found !== false });
+      }
+      const {
+        owner, status, refusedAt, refusedCode, refusedReason, ...rest
+      } = onFile;
       const named = { ...rest, txid, inflight: false, userSupplied: true, at: nowMs() };
       let set;
       try { set = store.cas(key, onFile, named); } catch (e) {
@@ -460,6 +489,11 @@ async function runBuyerExtend({
   }
   if (!claim.ok) {
     const c = claim.current || {};
+    if (isRefused(c)) {
+      return fail('EXTEND_REFUSED',
+        `Nothing was sent: an extension payment of this job is on file. ${refusedText(c.txid, { code: c.refusedCode || '?', reason: c.refusedReason || '' }, clearHint, 'Extension payment')}`,
+        { jobId: job.id, extensionId: c.extensionId, txid: c.txid, retryable: false, refused: true });
+    }
     if (isTxid(c.txid)) {
       return fail('EXTEND_UNRECORDED', `Extension payment ${c.txid} for this job is on file and not recorded yet. Nothing was sent; run extend again to resubmit it.`, {
         jobId: job.id, extensionId: c.extensionId, txid: c.txid, retryable: true,
@@ -537,11 +571,20 @@ async function runBuyerExtend({
     try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
   }
   if (writeErrors.length) {
+    const refusedNote = !rec.ok && refusedForGood(rec) ? ` ${refusedText(txid, refusalOf(rec), clearHint, 'Extension payment')}` : '';
+    if (refusedNote) {
+      try { markRefused(store, key, txid, rec, { kind: 'extension', jobId: job.id, extensionId: extension.id }); } catch { /* the entry still blocks */ }
+    }
     return fail('EXTEND_LOCAL_WRITE_FAILED',
-      `Extension payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.`,
+      `Extension payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.${refusedNote}`,
       { jobId: job.id, extensionId: extension.id, txid, recorded: !!rec.ok, retryable: false });
   }
-  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: extension.id, txid, resubmitHint });
+  if (!rec.ok) {
+    return recordFailed(rec, {
+      jobId: job.id, extensionId: extension.id, txid, resubmitHint, store, key, clearHint,
+      base: { amount: amt, dual: outputs.length > 1 },
+    });
+  }
   const { agentTxid, feeTxid } = rec;
 
   result.paid = true;

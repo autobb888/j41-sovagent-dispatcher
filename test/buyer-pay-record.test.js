@@ -99,7 +99,7 @@ test('TX_NOT_FOUND (the platform cannot see it yet) is retried; a 409 is final',
   const c2 = fakeClient({ record: [httpError(409, 'PAYMENT_ALREADY_RECORDED')] });
   const r2 = await run({ client: c2 });
   assert.equal(r2.out.ok, false);
-  assert.equal(r2.out.code, 'PAY_RECORD_FAILED');
+  assert.equal(r2.out.code, 'PAY_REFUSED', 'fix round 2, N1 (c): the platform\'s final answer is kept as refused');
   assert.equal(r2.out.txid, TX);
   assert.equal(r2.out.retryable, false);
   assert.equal(c2.calls.filter((c) => c.call === 'record').length, 1, 'a 409 is the platform\'s answer: no retry');
@@ -260,7 +260,7 @@ test('pay again resubmits the unrecorded txid and pays nothing, even after walle
     send: { txid: TX },
     record: [{ throws: { message: 'x', statusCode: 409, code: 'TXID_ALREADY_USED' } }],
   });
-  assert.equal(first.out && first.out.code, 'PAY_RECORD_FAILED', first.stdout);
+  assert.equal(first.out && first.out.code, 'PAY_REFUSED', first.stdout); // fix round 2, N1 (c): kept, as refused
   // The stamp is unlinked once the tx confirms (resolveWalletPending) or overwritten by the next spend.
   fs.rmSync(walletPendingFile(home), { force: true });
 
@@ -345,7 +345,7 @@ test('extend --json: an unrecorded extension payment reports its txid (item 20)'
     payExtension: [{ throws: { message: 'used', statusCode: 409, code: 'TXID_ALREADY_USED' } }],
   });
   assert.equal(r.status, 1, r.stderr);
-  assert.equal(r.out && r.out.code, 'EXTEND_RECORD_FAILED', r.stdout);
+  assert.equal(r.out && r.out.code, 'EXTEND_REFUSED', r.stdout); // fix round 2, N1 (c)
   assert.equal(r.out.txid, TX);
   assert.equal(r.out.retryable, false);
   assert.equal(r.calls.filter((c) => c.call === 'sendMultiPayment').length, 1);

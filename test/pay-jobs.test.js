@@ -141,7 +141,8 @@ test('I5: a payment whose record failed is resubmitted by the next run with the 
   const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
   const refused = Object.assign(new Error('nope'), { statusCode: 409, code: 'X' });
   const first = payOneHarness({ send: async () => PJ_TX, record: [refused], store });
-  assert.equal((await first.run()).code, 'PAY_RECORD_FAILED');
+  assert.equal((await first.run()).code, 'PAY_REFUSED'); // fix round 2, N1 (c): a 409 is kept as refused
+  assert.equal(store.get('job-pj-1').status, 'refused');
   const again = payOneHarness({ send: async () => PJ_TX2, store });
   const out = await again.run();
   assert.equal(out.ok, true);
@@ -169,4 +170,73 @@ test('M1: sendHistoryReadable tells absent and valid from corrupt', () => {
   const probe = `const sp=require(${JSON.stringify(path.join(__dirname, '../src/spend-policy.js'))});const fs=require('fs');const out=[sp.sendHistoryReadable().ok];fs.mkdirSync(require('path').dirname(sp.SEND_HISTORY_PATH),{recursive:true});fs.writeFileSync(sp.SEND_HISTORY_PATH,'{"global":[],"perJob":{}}');out.push(sp.sendHistoryReadable().ok);fs.writeFileSync(sp.SEND_HISTORY_PATH,'{ torn');out.push(sp.sendHistoryReadable().ok);console.log(JSON.stringify(out));`;
   const r = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8', env: { ...process.env, HOME: home, NODE_ENV: 'test' } });
   assert.deepEqual(JSON.parse(r.stdout.trim()), [true, true, false], r.stderr);
+});
+
+// ── Fix round 2 ──
+
+test('mutant 3: a job with a payment on file is refused before the gate and before any "sending" line', async () => {
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
+  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa' });
+  const gate = [];
+  const lines = [];
+  const out = await payOneJob({
+    client: { async getJob(id) { return { id, amount: '10', status: 'requested', payment: { address: 'iAGENT' } }; } },
+    send: async () => { throw new Error('must not send'); },
+    jobId: 'job-pj-1',
+    gateExternalSend: (a) => { gate.push(a); return { allowed: true }; },
+    recordSendOutcome: () => { throw new Error('must not ledger'); },
+    log: (l) => lines.push(l), logError: (l) => lines.push(l), sleep: async () => {},
+    store, sendHistoryReadable: () => ({ ok: true }),
+  });
+  assert.equal(out.code, 'PAY_AMBIGUOUS');
+  assert.deepEqual(gate, [], 'no gate_decision: the gate is never asked');
+  assert.ok(!lines.some((l) => /sending/.test(l)), lines.join('\n'));
+});
+
+test('N1 (c): a refused payment on file is resubmitted, and refused again names the clear command; nothing is sent', async () => {
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
+  store.cas('job-pj-1', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
+  const h = payOneHarness({ send: async () => PJ_TX2, store, record: [Object.assign(new Error('no'), { statusCode: 400, code: 'INVALID_PAYMENT' })] });
+  const out = await h.run();
+  assert.equal(out.code, 'PAY_REFUSED');
+  assert.match(out.message, /--clear-refused/);
+  assert.deepEqual(h.calls, [PJ_TX], 'the same txid resubmitted, never sent');
+  assert.equal(store.get('job-pj-1').status, 'refused');
+});
+
+test('minor: pay-jobs uses the local agent\'s store when it pays as that identity (one store, so `pay` sees it)', () => {
+  const { payJobsStoreFor } = require('../scripts/pay-jobs.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-home-'));
+  const agents = path.join(home, '.j41', 'dispatcher', 'agents');
+  fs.mkdirSync(path.join(agents, 'buyer7'), { recursive: true });
+  fs.writeFileSync(path.join(agents, 'buyer7', 'keys.json'), JSON.stringify({ identity: 'buyer7@', iAddress: 'iBuyer7' }));
+  fs.mkdirSync(path.join(agents, 'other'), { recursive: true });
+  fs.writeFileSync(path.join(agents, 'other', 'keys.json'), '{ torn');
+  const mine = payJobsStoreFor('iBuyer7', { home });
+  assert.equal(path.dirname(mine.store.file), path.join(agents, 'buyer7'));
+  assert.equal(mine.clearHint('job-9'), 'j41-dispatcher pay buyer7 job-9 --clear-refused --yes');
+  const elsewhere = payJobsStoreFor('iNotLocal', { home });
+  assert.equal(path.dirname(elsewhere.store.file), path.join(home, '.j41', 'dispatcher', 'pay-jobs'));
+  assert.equal(elsewhere.clearHint('job-9'), 'node scripts/pay-jobs.js --clear-refused job-9 --yes');
+});
+
+test('N1 (c): node scripts/pay-jobs.js --clear-refused <job> needs --yes, prints the txid, and clears only a refused entry', () => {
+  const { spawnSync } = require('child_process');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-home-'));
+  const dir = path.join(home, '.j41', 'dispatcher', 'pay-jobs');
+  const store = unrecordedStore(dir);
+  store.cas('job-pj-9', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
+  const script = path.join(__dirname, '..', 'scripts', 'pay-jobs.js');
+  const env = { ...process.env, HOME: home, J41_WIF: '', J41_IDENTITY: '', J41_IADDRESS: '' };
+  const ask = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9'], { env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(ask.status, 1);
+  assert.ok((ask.stdout + ask.stderr).includes(PJ_TX));
+  assert.equal(store.get('job-pj-9').status, 'refused');
+  const yes = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9', '--yes'], { env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+  assert.equal(store.get('job-pj-9'), null);
+  store.cas('job-pj-8', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10 });
+  const not = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-8', '--yes'], { env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(not.status, 1);
+  assert.equal(store.get('job-pj-8').txid, PJ_TX);
 });

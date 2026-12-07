@@ -106,6 +106,19 @@ function retryableRecordError(e) {
 }
 
 /**
+ * Fix round 2, N1 (c): a record that failed with the platform's own definite answer about this
+ * txid: a 4xx that is neither retryable (TX_NOT_FOUND, TX_VERIFICATION_FAILED, 408, 429) nor "once it
+ * confirms". Asking again with the same txid gets the same answer (INVALID_PAYMENT,
+ * SENDER_MISMATCH, TXID_ALREADY_USED, INSUFFICIENT_*, an extension's INVALID_STATE, ...). A failure
+ * with no platform status (a client that cannot make the call) is not one.
+ */
+function refusedForGood(rec) {
+  if (!rec || rec.ok !== false || rec.retryable || rec.later || !rec.error) return false;
+  const s = statusOf(rec.error);
+  return s != null && s >= 400 && s < 500 && !retryableRecordError(rec.error);
+}
+
+/**
  * Send one txid to the platform until it is recorded: the SAME txid every time (never a new
  * payment). After each failure, ask the platform whether it recorded it anyway (the answer may
  * have been lost after the write): `confirm()` resolving true is success.
@@ -156,4 +169,4 @@ function withDeadline(promise, ms) {
   });
 }
 
-module.exports = { isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, submitSameTxid, withDeadline };
+module.exports = { isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, refusedForGood, submitSameTxid, withDeadline };

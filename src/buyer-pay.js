@@ -19,7 +19,7 @@
 //    is always reported, and the result is a failure (PAY_LOCAL_WRITE_FAILED).
 //  - I3: "record it once it confirms" (money-outcome.confirmLaterError) keeps the entry and says so.
 
-const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
+const { isTxid, sendFailure, submitSameTxid, refusedForGood } = require('./money-outcome');
 const { payKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
 const { jobAlreadyPaid } = require('./hire-pay');
 
@@ -59,13 +59,131 @@ function recordFailureText(rec) {
   return `the platform has not recorded it (${why})`;
 }
 
+// Fix round 2, N1 (c): an entry whose txid the platform refused (a non-retryable answer). The txid
+// is kept: it may be money that left. A refused entry blocks a new payment like any other entry;
+// a rerun resubmits its txid (never a new payment); only an explicit `--clear-refused --yes`
+// removes it.
+const REFUSED = 'refused';
+const DEFAULT_CLEAR_HINT = 'j41-dispatcher pay <buyer> <job-id> --clear-refused --yes';
+
+function isRefused(entry) {
+  return !!entry && entry.status === REFUSED && isTxid(entry.txid);
+}
+
+/** { code, reason } of a refused record, short, for the entry and the message. */
+function refusalOf(rec) {
+  const e = (rec && rec.error) || {};
+  const s = e.statusCode != null ? e.statusCode : e.status;
+  return {
+    code: typeof e.code === 'string' && e.code ? e.code : `HTTP ${s == null ? '?' : s}`,
+    reason: String(e.message || e).slice(0, 300),
+  };
+}
+
+/**
+ * N1 (c): the platform refused `txid` for good. The entry for `key` becomes `refused`, txid kept,
+ * if it names that txid; with no entry, a refused entry is written from `base`. An entry naming
+ * another txid (or none) is left alone. Returns true when the entry now says refused. Throws when
+ * the store cannot be used.
+ */
+function markRefused(store, key, txid, rec, base = {}, now = Date.now) {
+  const t = String(txid).toLowerCase();
+  const { code, reason } = refusalOf(rec);
+  const mark = { inflight: false, status: REFUSED, refusedAt: now(), refusedCode: code, refusedReason: reason };
+  for (let i = 0; i < 3; i++) {
+    const cur = store.get(key);
+    let next;
+    if (cur && isTxid(cur.txid) && cur.txid.toLowerCase() === t) next = { ...cur, ...mark };
+    else if (!cur) next = { at: now(), ...base, txid: t, ...mark };
+    else return false;
+    if (store.cas(key, cur, next).ok) return true;
+  }
+  return false;
+}
+
+/** The words for a refused txid: what it means, and the clear command. */
+function refusedText(txid, { code, reason }, clearHint = DEFAULT_CLEAR_HINT, what = 'Payment') {
+  return `${what} ${txid} was refused by the platform (${code}${reason && reason !== code ? `: ${reason}` : ''}). `
+    + 'It stays on file as refused, so no new payment is sent for it by itself; a rerun resubmits this same txid. '
+    + `If the platform will never record it, check the wallet, then clear it with \`${clearHint}\` (only then can a later run pay again).`;
+}
+
+/**
+ * N1 (c): the `--clear-refused` step, shared by `pay`, `extend` and scripts/pay-jobs.js. Removes the
+ * entry for `key` only if it is refused (exactly the entry read), and only with `yes`. Sends
+ * nothing and asks nothing of the platform. Returns { ok: true, cleared: txid, refusedCode, message }
+ * or { ok: false, code, message, txid }: NOT_REFUSED, CLEAR_NEEDS_YES (it says what it would clear),
+ * CLEAR_CHANGED, PAY_PENDING (the store cannot be used).
+ */
+function clearRefusedEntry(store, key, { yes = false, what = 'payment', jobId = key } = {}) {
+  let entry;
+  try { entry = store.get(key); } catch (e) {
+    return { ok: false, code: 'PAY_PENDING', txid: null, message: `${FILENAME} cannot be read (${e.message}). Nothing was cleared.` };
+  }
+  if (!isRefused(entry)) {
+    return {
+      ok: false, code: 'NOT_REFUSED', txid: entry ? entry.txid || null : null,
+      message: entry
+        ? `The ${what} on file for job ${jobId} is not refused by the platform (txid ${entry.txid || 'not known'}). --clear-refused clears only a payment the platform refused. Nothing was cleared.`
+        : `No ${what} of job ${jobId} is on file. Nothing was cleared.`,
+    };
+  }
+  const why = `${entry.refusedCode || '?'}${entry.refusedReason ? `: ${entry.refusedReason}` : ''}`;
+  if (!yes) {
+    return {
+      ok: false, code: 'CLEAR_NEEDS_YES', txid: entry.txid,
+      message: `The ${what} on file for job ${jobId} is ${entry.txid}, refused by the platform (${why}). Clearing it lets a later run send a NEW payment; clear it only once you are sure the platform will never record ${entry.txid}. Nothing was cleared: run this again with --yes to clear it.`,
+    };
+  }
+  let r;
+  try { r = store.cas(key, entry, null); } catch (e) {
+    return { ok: false, code: 'PAY_PENDING', txid: entry.txid, message: `${FILENAME} cannot be written (${e.message}). Nothing was cleared.` };
+  }
+  if (!r.ok) return { ok: false, code: 'CLEAR_CHANGED', txid: entry.txid, message: `The ${what} on file for job ${jobId} changed meanwhile. Nothing was cleared; run this again.` };
+  return {
+    ok: true, cleared: entry.txid, refusedCode: entry.refusedCode || null,
+    message: `Cleared the refused ${what} ${entry.txid} of job ${jobId} (${why}). A later run may pay again.`,
+  };
+}
+
+/**
+ * N1 (a): is `txid` a transaction the chain knows (mempool or block)? A txid the user names is
+ * checked before it is stored. Returns { ok: true }, or { ok: false, found: false } (the platform's
+ * node does not have it) or { ok: false, found: null } (it could not be checked: fail closed),
+ * each with a message saying nothing was stored.
+ */
+async function checkTxidOnChain(client, txid) {
+  const t = String(txid).toLowerCase();
+  let st;
+  try {
+    if (!client || typeof client.getTxStatus !== 'function') throw new Error('this client cannot read transaction status');
+    st = await client.getTxStatus(t);
+  } catch (e) {
+    const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
+    if (s === 404 || (e && e.code === 'TX_NOT_FOUND')) {
+      return { ok: false, found: false, message: `Transaction ${t} is not on chain or in the mempool (the platform's node does not have it). Nothing was stored: check the txid for a typo; if you sent it just now, wait a minute and run this again.` };
+    }
+    return { ok: false, found: null, message: `Transaction ${t} could not be checked on chain (${(e && e.message) || String(e)}). Nothing was stored (a txid you name is kept only once the chain shows it); run this again.` };
+  }
+  if (!st || typeof st.txid !== 'string' || st.txid.toLowerCase() !== t) {
+    return { ok: false, found: null, message: `The chain status returned for ${t} does not name that transaction. Nothing was stored; run this again.` };
+  }
+  return { ok: true };
+}
+
 /**
  * A payment for this job is on file (`entry`, from the store): the refusal that says what it is.
  *  - with a txid: PAY_UNRECORDED (resubmit that txid; `pay` does)
  *  - no txid, its sender still running: PAY_IN_PROGRESS
  *  - no txid, its sender gone: PAY_AMBIGUOUS (it may have left; check the wallet)
  */
-function onFileRefusal(entry, { ambiguousHint = '', resubmitHint = '' } = {}) {
+function onFileRefusal(entry, { ambiguousHint = '', resubmitHint = '', clearHint = DEFAULT_CLEAR_HINT } = {}) {
+  if (isRefused(entry)) {
+    return {
+      ok: false, code: 'PAY_REFUSED', txid: entry.txid, retryable: false, refused: true,
+      message: `Not paying again: a payment of this job is on file. ${refusedText(entry.txid, { code: entry.refusedCode || '?', reason: entry.refusedReason || '' }, clearHint)}`,
+    };
+  }
   if (entry && isTxid(entry.txid)) {
     return {
       ok: false, code: 'PAY_UNRECORDED', txid: entry.txid, retryable: true,
@@ -134,12 +252,14 @@ async function recheckJobUnpaid(client, jobId) {
  *  { ok: false, code: 'PAY_FAILED', broadcast: false, message }     nothing left (a pre-broadcast failure)
  *  { ok: false, code: 'PAY_AMBIGUOUS', txid: null, message }        may have left, txid unknown
  *  { ok: false, code: 'PAY_RECORD_FAILED', txid, message, retryable, later } left; not recorded yet
+ *  { ok: false, code: 'PAY_REFUSED', txid, refused: true, message } left; the platform refused the txid
+ *                                    (non-retryable): kept on file as refused, the message names clearHint
  *  { ok: false, code: 'PAY_LOCAL_WRITE_FAILED', txid, recorded, message } left; a local record of it failed
  */
 async function payJobAndRecord({
   client, jobId, outputs, amount, toAddress, send, store, replace = null, savePending = null,
   recordSpend = null, onRecorded = null, kind = 'hire-pay', now = Date.now, attempts, delayMs, sleep,
-  ambiguousHint = '', resubmitHint = '', payAgainHint = null, sdkFlagged,
+  ambiguousHint = '', resubmitHint = '', payAgainHint = null, sdkFlagged, clearHint = DEFAULT_CLEAR_HINT,
 } = {}) {
   if (!store || typeof store.begin !== 'function') {
     return { ok: false, code: 'PAY_PENDING', broadcast: false, message: 'Nothing was sent: no store for the payment intent (a payment is never sent without one).' };
@@ -154,7 +274,7 @@ async function payJobAndRecord({
       message: `Nothing was sent: ${FILENAME} cannot be used (${e.message}). Refusing to pay (fail closed): it may name a payment for this job.`,
     };
   }
-  if (!claim.ok) return onFileRefusal(claim.current, { ambiguousHint, resubmitHint });
+  if (!claim.ok) return onFileRefusal(claim.current, { ambiguousHint, resubmitHint, clearHint });
 
   // Fix round 2, I6 (iii): the caller's checks read the job before its prompt (and its --wait). A
   // run that waited there while another paid, recorded and dropped its entry would pay again. The
@@ -213,9 +333,17 @@ async function payJobAndRecord({
     };
   }
   const rec = await recordPayment({ client, jobId, txid, attempts, delayMs, sleep });
+  const refused = !rec.ok && refusedForGood(rec);
   if (rec.ok) {
     try { store.drop(key); } catch { /* a leftover entry with a txid only makes `pay` resubmit it */ }
     if (typeof onRecorded === 'function') onRecorded({ txid });
+  } else if (refused) {
+    // N1 (c): kept as refused (txid kept), so the job is not wedged: `--clear-refused` exists for it.
+    try {
+      markRefused(store, key, txid, rec, { kind, amount, jobId }, now);
+    } catch (e) {
+      writeErrors.push(`${FILENAME} could not mark it refused (${e.message}); its entry still blocks a second payment`);
+    }
   }
   if (writeErrors.length) {
     return {
@@ -225,7 +353,14 @@ async function payJobAndRecord({
       ambiguous,
       recorded: !!rec.ok,
       retryable: false,
-      message: `Payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.`,
+      ...(refused ? { refused: true } : {}),
+      message: `Payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.${refused ? ` ${refusedText(txid, refusalOf(rec), clearHint)}` : ''}`,
+    };
+  }
+  if (refused) {
+    return {
+      ok: false, code: 'PAY_REFUSED', txid, ambiguous, retryable: false, refused: true,
+      message: `Payment ${txid} was broadcast. ${refusedText(txid, refusalOf(rec), clearHint)}`,
     };
   }
   if (!rec.ok) {
@@ -245,5 +380,6 @@ async function payJobAndRecord({
 
 module.exports = {
   payJobAndRecord, recordPayment, pendingPaymentFor, paymentTxidOf, platformPaymentTxids, onFileRefusal,
-  recordFailureText, recheckJobUnpaid,
+  recordFailureText, recheckJobUnpaid, isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain,
+  clearRefusedEntry, REFUSED, DEFAULT_CLEAR_HINT,
 };

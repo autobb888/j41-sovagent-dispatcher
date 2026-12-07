@@ -394,7 +394,8 @@ test('item 20: a record that fails for good keeps the ledger line and reports th
   const client = recordingClient(GPU, { pay: [httpErr(409, 'TXID_ALREADY_USED')] });
   const { r, spends, stamps } = await extendWith(client);
   assert.equal(r.ok, false);
-  assert.equal(r.code, 'EXTEND_RECORD_FAILED');
+  assert.equal(r.code, 'EXTEND_REFUSED', 'fix round 2, N1 (c): a non-retryable answer is a refusal, kept on file');
+  assert.equal(r.refused, true);
   assert.equal(r.txid, EXT_TX);
   assert.equal(r.retryable, false);
   assert.equal(client.calls.length, 1);

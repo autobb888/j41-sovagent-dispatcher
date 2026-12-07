@@ -162,7 +162,7 @@ test('I5: of 8 processes claiming one job at once, exactly one gets the intent',
 test('I6 (i): --force never pays a job whose payment on file has a txid: it resubmits that txid', () => {
   const home = buyerHome();
   const first = drive(home, PAY, { send: { txid: TX }, record: [{ throws: { message: 'refused', statusCode: 409, code: 'TXID_ALREADY_USED' } }] });
-  assert.equal(first.out && first.out.code, 'PAY_RECORD_FAILED', first.stdout);
+  assert.equal(first.out && first.out.code, 'PAY_REFUSED', first.stdout); // fix round 2, N1 (c): kept, as refused
   const forced = drive(home, [...PAY, '--force'], { send: { txid: TX2 } });
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(forced.out && forced.out.resubmitted, true, forced.stdout);
@@ -242,7 +242,7 @@ test('I7: a refused extension record is not retryable, and the rerun still resub
   const first = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX }, payExtension: [{ throws: { message: 'used', statusCode: 409, code: 'TXID_ALREADY_USED' } }] });
   assert.equal(first.out && first.out.retryable, false);
   const again = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX2 }, payExtension: [{ throws: { message: 'used', statusCode: 409, code: 'TXID_ALREADY_USED' } }] });
-  assert.equal(again.out && again.out.code, 'EXTEND_RECORD_FAILED');
+  assert.equal(again.out && again.out.code, 'EXTEND_REFUSED'); // fix round 2, N1 (c)
   assert.equal(sends(again), 0);
   assert.equal(of(again, 'requestExtension').length, 0);
 });
@@ -405,6 +405,7 @@ function extClient(calls) {
     },
     payExtension: async (jobId, extensionId, agentTxid) => { calls.push(`payExtension:${agentTxid}`); return {}; },
     getExtensions: async () => requested.map((x) => ({ ...x })),
+    getTxStatus: async (txid) => ({ txid, confirmations: 1 }), // fix round 2, N1 (a): a named txid is on chain
   };
 }
 function extendUnit(store, over = {}) {
@@ -702,4 +703,258 @@ test('I6 (iii) extend: a pending or approved, unpaid extension is paid once', as
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(sent, 1);
   }
+});
+
+// ── Fix round 2, N1 (+ concern 2): a wrong or refused txid must not wedge the job ──
+// (a) a txid the user names is checked with getTxStatus before it is stored: not on chain (or not
+//     checkable) refuses and stores nothing. (b) `--txid <new>` replaces a txid the user named
+//     earlier that the platform has not accepted. (c) a txid the platform refuses (a non-retryable
+//     answer) stays on file as `refused`, txid kept: `pay`/`extend` resubmit that same txid and
+//     never send a new payment by themselves, until `--clear-refused --yes` removes it. Every such
+//     message names that command. `--force` still never overrides a txid.
+
+const TYPO = 'ef'.repeat(32);
+const RIGHT = '12'.repeat(32);
+const NF = { throws: { message: 'Transaction not found on chain', statusCode: 400, code: 'TX_NOT_FOUND' } };
+const REFUSE = (code = 'INSUFFICIENT_PAYMENT', statusCode = 400) => ({ throws: { message: `refused: ${code}`, statusCode, code } });
+const CLEAR_PAY = /j41-dispatcher pay buyer1 job-1 --clear-refused --yes/;
+const CLEAR_EXT = /j41-dispatcher extend buyer1 job-1 --clear-refused --yes/;
+
+test('N1 (a): pay --txid naming a txid the chain does not know is refused and stores nothing; the right one then records', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { kill: true, txid: TX } });
+  const intent = storeOf(home).get('job-1');
+  const typo = drive(home, [...PAY, '--txid', TYPO], { txStatus: { [TYPO]: 'missing' } });
+  assert.equal(typo.status, 1);
+  assert.equal(typo.out && typo.out.code, 'PAY_TXID_NOT_FOUND', typo.stdout);
+  assert.deepEqual(of(typo, 'getTxStatus').map((c) => c.txid), [TYPO]);
+  assert.equal(of(typo, 'recordPaymentCombined').length, 0);
+  assert.deepEqual(storeOf(home).get('job-1'), intent, 'nothing stored: the intent is as it was');
+  const right = drive(home, [...PAY, '--txid', RIGHT], {});
+  assert.equal(right.status, 0, `${right.stdout}\n${right.stderr}`);
+  assert.deepEqual(of(right, 'recordPaymentCombined').map((c) => c.txid), [RIGHT]);
+  assert.equal(storeOf(home).get('job-1'), null);
+  assert.equal(sends(typo) + sends(right), 0);
+});
+
+test('N1 (a): pay --txid whose chain status cannot be read stores nothing (fail closed)', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { kill: true, txid: TX } });
+  const intent = storeOf(home).get('job-1');
+  for (const txStatus of ['unavailable', { [TYPO]: { txid: RIGHT, confirmations: 3 } }]) {
+    const r = drive(home, [...PAY, '--txid', TYPO], { txStatus });
+    assert.equal(r.out && r.out.code, 'PAY_TXID_UNCHECKED', r.stdout);
+    assert.equal(r.out.retryable, true);
+    assert.equal(of(r, 'recordPaymentCombined').length, 0);
+    assert.deepEqual(storeOf(home).get('job-1'), intent);
+  }
+});
+
+test('N1 (a): extend --txid naming a txid the chain does not know stores nothing', async () => {
+  const store = freshStore();
+  const open = { txid: null, inflight: false, owner: deadOwner, extensionId: 'ext-0', dual: false, amount: 1 };
+  store.cas('ext:job-1', null, open);
+  const client = { ...extClient([]), getTxStatus: async () => { throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TX_NOT_FOUND' }); } };
+  const { r, calls } = await extendUnit(store, { opts: { txid: TYPO, client } });
+  assert.equal(r.code, 'EXTEND_TXID_NOT_FOUND');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(store.get('ext:job-1'), open);
+});
+
+test('N1 (b): pay --txid replaces an earlier user-named txid the platform has not accepted', () => {
+  const home = buyerHome();
+  storeOf(home).cas('job-1', null, { txid: TYPO, inflight: false, userSupplied: true, kind: 'hire-pay', jobId: 'job-1', amount: 1, at: 1 });
+  const r = drive(home, [...PAY, '--txid', RIGHT], {});
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.deepEqual(of(r, 'recordPaymentCombined').map((c) => c.txid), [RIGHT]);
+  assert.equal(storeOf(home).get('job-1'), null);
+});
+
+test('N1 (b): pay --txid never replaces a txid this dispatcher sent (PAY_TXID_CONFLICT)', () => {
+  const home = buyerHome();
+  storeOf(home).cas('job-1', null, { txid: TX, inflight: false, kind: 'hire-pay', jobId: 'job-1', amount: 1, at: 1 });
+  const r = drive(home, [...PAY, '--txid', RIGHT], {});
+  assert.equal(r.out && r.out.code, 'PAY_TXID_CONFLICT', r.stdout);
+  assert.equal(of(r, 'recordPaymentCombined').length, 0);
+  assert.equal(storeOf(home).get('job-1').txid, TX);
+});
+
+test('N1 (b): extend --txid replaces an earlier user-named txid, for the same extension', async () => {
+  const store = freshStore();
+  store.cas('ext:job-1', null, { txid: TYPO, inflight: false, userSupplied: true, extensionId: 'ext-0', dual: false, amount: 1 });
+  const { r, calls } = await extendUnit(store, { opts: { txid: RIGHT } });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.extensionId, 'ext-0');
+  assert.deepEqual(calls, [`payExtension:${RIGHT}`]);
+  assert.equal(store.get('ext:job-1'), null);
+});
+
+test('N1 (c): a payment the platform refuses stays on file as refused; pay resubmits it, --force sends nothing; both name the clear command', () => {
+  const home = buyerHome();
+  const first = drive(home, PAY, { send: { txid: TX }, record: [REFUSE()] });
+  assert.equal(first.out && first.out.code, 'PAY_REFUSED', first.stdout);
+  assert.equal(first.out.retryable, false);
+  assert.equal(first.out.txid, TX);
+  assert.match(first.out.message, CLEAR_PAY);
+  const e = storeOf(home).get('job-1');
+  assert.equal(e.status, 'refused');
+  assert.equal(e.txid, TX, 'txid kept');
+  assert.equal(e.refusedCode, 'INSUFFICIENT_PAYMENT');
+  fs.rmSync(walletPendingFile(home), { force: true });
+
+  const again = drive(home, PAY, { send: { txid: TX2 }, record: [REFUSE()] });
+  assert.equal(again.out && again.out.code, 'PAY_REFUSED', again.stdout);
+  assert.match(again.out.message, CLEAR_PAY);
+  assert.equal(sends(again), 0, 'never a new payment by itself');
+  assert.deepEqual(of(again, 'recordPaymentCombined').map((c) => c.txid), [TX], 'the same txid resubmitted');
+
+  const forced = drive(home, [...PAY, '--force'], { send: { txid: TX2 }, record: [REFUSE()] });
+  assert.equal(forced.out && forced.out.code, 'PAY_REFUSED', forced.stdout);
+  assert.equal(sends(forced), 0, '--force never overrides a txid');
+  assert.equal(storeOf(home).get('job-1').txid, TX);
+});
+
+test('N1 (c): a refused txid the platform later accepts is recorded and dropped', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { txid: TX }, record: [REFUSE('FORBIDDEN', 403)] });
+  assert.equal(storeOf(home).get('job-1').status, 'refused');
+  fs.rmSync(walletPendingFile(home), { force: true });
+  const r = drive(home, PAY, { send: { txid: TX2 } });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.equal(r.out.resubmitted, true);
+  assert.equal(sends(r), 0);
+  assert.equal(storeOf(home).get('job-1'), null);
+});
+
+test('N1 (c): a retryable answer (TX_NOT_FOUND, 502) is not a refusal', () => {
+  const home = buyerHome();
+  const r = drive(home, PAY, { send: { txid: TX }, record: [NF, NF, NF] });
+  assert.equal(r.out && r.out.code, 'PAY_RECORD_FAILED', r.stdout);
+  assert.equal(r.out.retryable, true);
+  assert.equal(storeOf(home).get('job-1').status, undefined);
+});
+
+test('N1 (c): pay --clear-refused prints the txid and needs --yes; with it the refused entry goes and the next pay sends', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { txid: TX }, record: [REFUSE('SENDER_MISMATCH', 403)] });
+  fs.rmSync(walletPendingFile(home), { force: true });
+  const ask = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused'], {});
+  assert.equal(ask.status, 1);
+  assert.ok((ask.stdout + ask.stderr).includes(TX), 'prints the txid');
+  assert.match(ask.stdout + ask.stderr, /--yes/);
+  assert.equal(storeOf(home).get('job-1').status, 'refused', 'kept without --yes');
+  assert.equal(ask.calls.filter((c) => c.call !== 'authenticate').length, 0, 'asks nothing of the platform');
+
+  const clear = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
+  assert.equal(clear.status, 0, `${clear.stdout}\n${clear.stderr}`);
+  assert.equal(clear.out.cleared, TX);
+  assert.equal(storeOf(home).get('job-1'), null);
+  assert.equal(sends(clear), 0);
+
+  // Interactive (--yes, no --json): the autonomous spend gate would also refuse a second payment of
+  // this job's price, from its own ledger.
+  const pay = drive(home, ['pay', 'buyer1', 'job-1', '--yes'], { send: { txid: TX2 } });
+  assert.equal(pay.status, 0, `${pay.stdout}\n${pay.stderr}`);
+  assert.equal(sends(pay), 1, 'a fresh payment only after the explicit clear');
+});
+
+test('N1 (c): --clear-refused clears nothing that is not refused', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { txid: TX }, record: [NF, NF, NF] });
+  const r = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
+  assert.equal(r.out && r.out.code, 'NOT_REFUSED', r.stdout);
+  assert.equal(storeOf(home).get('job-1').txid, TX);
+  const none = drive(buyerHome(), ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
+  assert.equal(none.out && none.out.code, 'NOT_REFUSED', none.stdout);
+});
+
+test('N1 (c): pay --txid whose record is refused stays refused; a new --txid replaces it (it was user-named)', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { kill: true, txid: TX } });
+  const first = drive(home, [...PAY, '--txid', TYPO], { record: [REFUSE('TXID_ALREADY_USED', 409)] });
+  assert.equal(first.out && first.out.code, 'PAY_REFUSED', first.stdout);
+  assert.match(first.out.message, CLEAR_PAY);
+  assert.equal(storeOf(home).get('job-1').status, 'refused');
+  const right = drive(home, [...PAY, '--txid', RIGHT], {});
+  assert.equal(right.status, 0, `${right.stdout}\n${right.stderr}`);
+  assert.deepEqual(of(right, 'recordPaymentCombined').map((c) => c.txid), [RIGHT]);
+  assert.equal(storeOf(home).get('job-1'), null);
+});
+
+test('N1 (c): hire --pay whose record is refused names the clear command', () => {
+  const home = buyerHome();
+  const r = drive(home, ['hire', 'buyer1', 'seller1@', '--amount', '1', '--service', 'svc-1', '--pay', '--yes', '--json', '--description', 'x'], {
+    listing: { id: 'seller1@', kind: 'agent' },
+    service: { id: 'svc-1', serviceType: 'labour', price: 1, currency: 'VRSCTEST', sellerVerusId: 'seller1@' },
+    send: { txid: TX }, record: [REFUSE()],
+  });
+  assert.equal(r.out && r.out.code, 'PAY_REFUSED', r.stdout);
+  assert.match(r.out.message, CLEAR_PAY);
+  assert.equal(storeOf(home).get('job-1').status, 'refused');
+});
+
+test('N1 (c): an extension payment refused with INVALID_STATE stays refused; extend resubmits; --clear-refused --yes lets the next extension pay', () => {
+  const home = buyerHome();
+  const first = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX }, payExtension: [REFUSE('INVALID_STATE', 400)] });
+  assert.equal(first.out && first.out.code, 'EXTEND_REFUSED', first.stdout);
+  assert.match(first.out.message, CLEAR_EXT);
+  assert.equal(storeOf(home).get('ext:job-1').status, 'refused');
+  fs.rmSync(walletPendingFile(home), { force: true });
+
+  const again = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX2 }, payExtension: [REFUSE('INVALID_STATE', 400)] });
+  assert.equal(again.out && again.out.code, 'EXTEND_REFUSED', again.stdout);
+  assert.match(again.out.message, CLEAR_EXT);
+  assert.equal(sends(again), 0);
+  assert.equal(of(again, 'requestExtension').length, 0);
+
+  const ask = drive(home, ['extend', 'buyer1', 'job-1', '--clear-refused'], { job: EXT_JOB });
+  assert.equal(ask.status, 1);
+  assert.ok((ask.stdout + ask.stderr).includes(TX));
+  assert.equal(storeOf(home).get('ext:job-1').status, 'refused');
+  const clear = drive(home, ['extend', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], { job: EXT_JOB });
+  assert.equal(clear.status, 0, `${clear.stdout}\n${clear.stderr}`);
+  assert.equal(clear.out.cleared, TX);
+  assert.equal(storeOf(home).get('ext:job-1'), null);
+
+  // Interactive: the autonomous spend gate would also refuse a second payment of this price.
+  const next = drive(home, ['extend', 'buyer1', 'job-1', '--amount', '1', '--yes'], { job: EXT_JOB, send: { txid: TX2 } });
+  assert.equal(next.status, 0, `${next.stdout}\n${next.stderr}`);
+  assert.equal(sends(next), 1);
+});
+
+test('N1 (c): pay-jobs marks a refused record refused and names its clear command; a rerun sends nothing', async () => {
+  const { payOneJob } = require('../scripts/pay-jobs.js');
+  const store = freshStore();
+  let sent = 0;
+  const client = {
+    getJob: async (id) => ({ id, amount: '1', status: 'requested', payment: { address: SELLER_R } }),
+    recordPaymentCombined: async () => { throw Object.assign(new Error('underpaid'), { statusCode: 400, code: 'INSUFFICIENT_PAYMENT' }); },
+  };
+  const run = () => payOneJob({
+    client, send: async () => { sent += 1; return TX; }, jobId: 'job-1', gateExternalSend: () => ({ allowed: true }),
+    recordSendOutcome: () => {}, log: () => {}, logError: () => {}, store, sendHistoryReadable: () => ({ ok: true }),
+    sleep: async () => {}, clearHint: 'node scripts/pay-jobs.js --clear-refused job-1 --yes',
+  });
+  const first = await run();
+  assert.equal(first.code, 'PAY_REFUSED');
+  assert.match(first.message, /--clear-refused job-1 --yes/);
+  assert.equal(store.get('job-1').status, 'refused');
+  const again = await run();
+  assert.equal(again.code, 'PAY_REFUSED');
+  assert.match(again.message, /--clear-refused job-1 --yes/);
+  assert.equal(sent, 1, 'the rerun resubmitted, never sent');
+});
+
+test('minor: `pay` refuses a job whose payment pay-jobs has on file in its own store', () => {
+  const home = buyerHome();
+  const pj = unrecordedStore(path.join(home, '.j41', 'dispatcher', 'pay-jobs'));
+  pj.cas('job-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 1, owner: deadOwner });
+  const r = drive(home, PAY, { send: { txid: TX } });
+  assert.equal(r.out && r.out.code, 'PAY_ON_FILE_ELSEWHERE', r.stdout);
+  assert.ok(r.out.message.includes(pj.file), r.out.message);
+  assert.equal(sends(r), 0);
+  fs.writeFileSync(pj.file, '{ torn');
+  const torn = drive(home, PAY, { send: { txid: TX } });
+  assert.equal(torn.out && torn.out.code, 'PAY_PENDING', torn.stdout);
+  assert.equal(sends(torn), 0);
 });
