@@ -665,3 +665,17 @@ test('M2: boot waits for the drain no longer than its budget; a send still out f
   assert.equal(sess.calls.send, 1);
   assert.ok(refunded().includes('job-b4'));
 });
+
+test('M2: what the boot drain leaves when its budget runs out is sent by the periodic drain, not the boot one', async () => {
+  const { bootRefundDrain } = require('../src/cli.js');
+  reset({ 'job-b5': entry({ disputeId: undefined }), 'job-b6': entry({ disputeId: undefined }) });
+  let n = 0;
+  const sess = session({ send: async () => { n += 1; await new Promise((r) => setTimeout(r, 300)); return String(n).padStart(2, '0').repeat(32); } });
+  const state = stateWith(sess);
+  const warn = console.warn;
+  console.warn = () => {};
+  try { await bootRefundDrain(state, { budgetMs: 150 }); } finally { console.warn = warn; }
+  for (let i = 0; i < 300 && state._refundDrainRunning; i++) await new Promise((res) => setTimeout(res, 10));
+  assert.equal(sess.calls.send, 1, 'the boot drain started no second send after its budget');
+  assert.equal(Object.values(ledger()).filter((e) => e.status === 'approved').length, 1);
+});
