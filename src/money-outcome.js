@@ -109,7 +109,7 @@ function retryableRecordError(e) {
  * Fix round 2, N1 (c): a record that failed with the platform's own definite answer about this
  * txid: a 4xx that is neither retryable (TX_NOT_FOUND, TX_VERIFICATION_FAILED, 408, 429) nor "once it
  * confirms". Asking again with the same txid gets the same answer (INVALID_PAYMENT,
- * SENDER_MISMATCH, TXID_ALREADY_USED, INSUFFICIENT_*, an extension's INVALID_STATE, ...). A failure
+ * SENDER_MISMATCH, TXID_ALREADY_USED, INSUFFICIENT_*, an extension's INVALID_STATE or INVALID_STATUS, ...). A failure
  * with no platform status (a client that cannot make the call) is not one.
  */
 function refusedForGood(rec) {
@@ -137,9 +137,16 @@ function sessionRefusal(rec) {
  * payment routes, src/api/routes/jobs.ts). Every other refusal (the status races INVALID_STATE,
  * INVALID_STATUS, EXTENSION_NOT_PAYABLE, PAYMENT_HOLD, PAYMENT_ALREADY_RECORDED, and any code not
  * listed here) is judged by the platform's state: refused only once the platform cannot record it.
+ * Final review lane C M7, two spellings, one rule each:
+ *  - TXID_REUSED (refund-txid) and TXID_ALREADY_USED (the pay routes) both say "this transaction
+ *    already paid for something else": both are definite. The refund-txid route sends it only after
+ *    its ALREADY_SUBMITTED check (a dispute holding OUR txid answers that, not this).
+ *  - INVALID_STATE (the extension is not approved) and INVALID_STATUS (the job cannot take an
+ *    extension payment) are both sent by the extension payment route: both are status races, so
+ *    neither is listed here; both are judged by the platform's state (judgeRefusal).
  */
 const DEFINITE_REFUSAL_CODES = new Set([
-  'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'SENDER_MISMATCH', 'TXID_ALREADY_USED',
+  'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'SENDER_MISMATCH', 'TXID_ALREADY_USED', 'TXID_REUSED',
   'TX_PREDATES_JOB', 'VALIDATION_ERROR', 'AMOUNT_BELOW_MINIMUM', 'UNSUPPORTED_CURRENCY',
   'JOB_NOT_PAYABLE', 'JOB_FAILED', 'PAYMENT_RETRY_USED', 'REWORK_EXPIRED',
 ]);
