@@ -267,13 +267,16 @@ function refundEntry(over = {}) {
 /** Run one refund attempt whose send throws `err`; return the marker afterwards. */
 async function attemptWithSendError(jobId, err) {
   clearRefundInflight(jobId);
+  let sends = 0;
   const session = {
-    sendCurrency: async () => { throw err; },
+    sendCurrency: async () => { sends += 1; throw err; },
     client: { submitRefundTxid: async () => {}, sendChatMessage: async () => {} },
   };
   const state = makeState({ _testAgentSession: session });
+  // A refund is sent only while its entry is in the ledger (fix round 3: re-checked before the send).
+  fs.writeFileSync(PENDING_REFUNDS_PATH, JSON.stringify({ [jobId]: refundEntry() }, null, 2));
   const ok = await attemptPendingRefund(state, jobId, refundEntry(), PENDING_REFUNDS_PATH);
-  return { ok, marker: readRefundInflight(jobId) };
+  return { ok, sends, marker: readRefundInflight(jobId) };
 }
 
 test('PRE-BROADCAST failure clears the marker, so the refund is retried', async () => {
@@ -284,7 +287,8 @@ test('PRE-BROADCAST failure clears the marker, so the refund is retried', async 
     'Insufficient funds: need 310000000 sat, have 0 sat',
     'No UTXOs available — wallet is empty',
   ]) {
-    const { ok, marker } = await attemptWithSendError('job-pre-' + msg.length, new Error(msg));
+    const { ok, sends, marker } = await attemptWithSendError('job-pre-' + msg.length, new Error(msg));
+    assert.equal(sends, 1, 'the send was attempted');
     assert.equal(ok, false, 'the attempt failed');
     assert.equal(marker, null, `marker must be CLEARED for a pre-broadcast failure: ${msg}`);
   }
@@ -299,7 +303,8 @@ test('AMBIGUOUS failure keeps the marker, so the refund is never paid twice', as
     Object.assign(new Error('gateway timeout'), { statusCode: 504 }),
   ]) {
     const jobId = 'job-amb-' + err.message.length;
-    const { ok, marker } = await attemptWithSendError(jobId, err);
+    const { ok, sends, marker } = await attemptWithSendError(jobId, err);
+    assert.equal(sends, 1, 'the send was attempted');
     assert.equal(ok, false);
     assert.ok(marker, `marker must be KEPT for an ambiguous failure: ${err.message}`);
     assert.equal(marker.lastError, err.message, 'and annotated with why');
@@ -316,6 +321,7 @@ test('a successful send leaves no marker behind', async () => {
     client: { submitRefundTxid: async () => {}, sendChatMessage: async () => {} },
   };
   const state = makeState({ _testAgentSession: session });
+  fs.writeFileSync(PENDING_REFUNDS_PATH, JSON.stringify({ 'job-ok': refundEntry() }, null, 2));
   const ok = await attemptPendingRefund(state, 'job-ok', refundEntry(), PENDING_REFUNDS_PATH);
   assert.equal(ok, true);
   assert.equal(readRefundInflight('job-ok'), null, 'the marker must not outlive a successful send');

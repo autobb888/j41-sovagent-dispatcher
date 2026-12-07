@@ -26,6 +26,17 @@
  *  - A legacy "<pid>:<ms>" token naming pid 1, older than this boot, is dead when THIS process is
  *    the daemon: only a pre-upgrade daemon running as PID 1 writes one.
  *
+ * Fix round 3, N-R2-2: Linux reuses pid-namespace inode numbers, so a later container (`docker
+ * compose run`, `docker run -v ~/.j41...`) can be born in an earlier boot's freed namespace number
+ * while its processes live. A token of that namespace is therefore dead only when it is OLDER than
+ * the bootTime of the boot that followed the matching earlier boot, AND it was either written by
+ * that boot's daemon itself (its pid and nonce), or written no later than that boot's last
+ * heartbeat (lastSeen, which the daemon refreshes every minute: touchDaemonBoot). Either way the
+ * namespace was still that daemon's when the token was written, or an earlier holder's that had
+ * ended before the daemon was given the number, so its writer ended with it. A token written after
+ * the last heartbeat could be a reused namespace's: it stays alive (fail closed). This relies on
+ * one daemon per ~/.j41, which `start` enforces (src/daemon-guard.js).
+ *
  * Manual clear (any lock, gate or marker still reported as held by a process in another pid
  * namespace, or a legacy pid-1 token met by a CLI): stop every dispatcher and CLI process that
  * uses this ~/.j41, then delete the stuck files: refund-locks/<jobId>.lock and its
@@ -116,19 +127,55 @@ function recordDaemonBoot({ file = daemonBootsPath(), now = Date.now(), warn = c
 /** Test hook: forget that this process recorded a daemon boot. */
 function _resetDaemonBoot() { daemonBootTime = null; }
 
+const DAEMON_HEARTBEAT_MS = 60_000;
+
 /**
- * Is namespace `ns` (not ours) one that an earlier daemon boot ran in as PID 1, and not the latest
- * boot's? Then that daemon's container exited and every process in it is gone. Any doubt (no
- * file, unreadable, not recorded) answers false: the caller stays fail-closed.
+ * Fix round 3, N-R2-2: the daemon's heartbeat. Sets lastSeen on THIS process's boot record (its
+ * namespace and nonce) and rewrites the file atomically. Returns true when written; false when this
+ * process has no boot on file (it writes nothing then) or the file cannot be used.
  */
-function earlierDaemonNamespace(ns) {
+function touchDaemonBoot({ file = daemonBootsPath(), now = Date.now() } = {}) {
+  let boots;
+  try { boots = readDaemonBoots(file); } catch { return false; }
+  const mine = boots.find((b) => String(b.ns) === String(PID_NS) && b.nonce === BOOT_NONCE && b.pid === process.pid);
+  if (!mine) return false;
+  mine.lastSeen = now;
+  try {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ boots }, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { return false; }
+  return true;
+}
+
+/**
+ * Did `owner` (a token from namespace owner.ns, not ours) die with an earlier daemon boot? True only
+ * when an earlier boot (not the latest) ran in that namespace as PID 1, the token is older than the
+ * boot that followed it (N-R2-2), and the token is that daemon's own (pid and nonce) or no later
+ * than its last heartbeat. Any doubt (no file, unreadable, no time, not recorded) answers false: the
+ * caller stays fail-closed.
+ */
+function diedWithEarlierBoot(owner) {
+  const ns = owner && owner.ns;
   if (!ns || ns === PID_NS) return false;
+  const ts = Number(owner.ts);
+  if (owner.ts == null || !Number.isFinite(ts)) return false;
   let boots;
   try { boots = readDaemonBoots(); } catch { return false; }
   if (boots.length < 2) return false;
   const latest = boots[boots.length - 1];
   if (String(latest.ns) === ns) return false;
-  return boots.slice(0, -1).some((b) => String(b.ns) === ns && b.pid === 1);
+  for (let i = 0; i < boots.length - 1; i++) {
+    const b = boots[i];
+    if (String(b.ns) !== ns || b.pid !== 1) continue;
+    const next = Number(boots[i + 1].bootTime);
+    if (!Number.isFinite(next) || !(ts < next)) continue;
+    const itself = owner.pid === b.pid && !!owner.nonce && owner.nonce === b.nonce;
+    const lastSeen = Number(b.lastSeen);
+    const beforeHeartbeat = b.lastSeen != null && Number.isFinite(lastSeen) && ts <= lastSeen;
+    if (itself || beforeHeartbeat) return true;
+  }
+  return false;
 }
 
 /** M3 (fix round 2): a legacy "<pid>:<ms>" token of a pre-upgrade daemon running as PID 1, judged by its successor daemon. */
@@ -144,9 +191,9 @@ function legacyDaemonPredecessor(owner) {
 function ownerAlive(owner) {
   if (!owner || !owner.pid) return null;
   if (owner.ns && PID_NS && owner.ns !== PID_NS) {
-    // Another namespace: its pids are not ours to test. Dead only when an earlier daemon boot
-    // owned that namespace as PID 1 (M3, fix round 2); otherwise fail closed.
-    return !earlierDaemonNamespace(owner.ns);
+    // Another namespace: its pids are not ours to test. Dead only when it died with an earlier
+    // daemon boot (M3, fix round 2; bounded by time, N-R2-2); otherwise fail closed.
+    return !diedWithEarlierBoot(owner);
   }
   if (legacyDaemonPredecessor(owner)) return false;
   if (owner.pid === process.pid) return owner.nonce ? owner.nonce === BOOT_NONCE : true;
@@ -314,7 +361,7 @@ function takeOverStaleLock(lockPath, token, isStale, gateOpts = {}) {
 }
 
 module.exports = {
-  BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe, foreignOwnerNote,
+  BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe, foreignOwnerNote, touchDaemonBoot, DAEMON_HEARTBEAT_MS,
   publishExclusive, enterStealGate, leaveStealGate, takeOverStaleLock, successorOf,
   recordDaemonBoot, readDaemonBoots, daemonBootsPath, DAEMON_BOOTS_KEPT, _resetDaemonBoot,
 };

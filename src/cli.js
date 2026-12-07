@@ -7316,6 +7316,10 @@ program
     } catch (e) {
       console.warn(`⚠️  Could not record this boot in daemon-boots.json (${e.message}); locks from an earlier container stay held until cleared by hand.`);
     }
+    // Fix round 3, N-R2-2: a heartbeat on this boot's record. A token of this namespace written no
+    // later than the last beat is known to be this daemon's era once a later boot replaces it.
+    setInterval(() => { try { require('./steal-gate').touchDaemonBoot(); } catch { /* the next beat retries */ } },
+      require('./steal-gate').DAEMON_HEARTBEAT_MS).unref();
     // Only remove the pid file if it is still OURS. An unconditional unlink meant a
     // departing dispatcher deleted its successor's pid file, after which `ctl` and
     // the dashboard both reported "not running" and the next `start` found no pid
@@ -12176,6 +12180,27 @@ function createRefundInflight(jobId, meta) {
   return require('./steal-gate').publishExclusive(refundInflightPath(jobId), inflightRecord(jobId, meta));
 }
 
+/**
+ * Fix round 3, N-R2-2 (defence in depth): has this refund been settled by someone else since the
+ * drain listed it? Reads pending-refunds.json afresh (strictly) and refunded-jobs.json. Returns
+ * null when it may be sent, or why not: its entry is gone (recorded, rejected), names a refund
+ * txid, refunded-jobs.json lists it, or the ledger cannot be read.
+ */
+function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
+  let map;
+  try {
+    map = fs.existsSync(ledgerPath) ? JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) : {};
+    if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
+  } catch (e) {
+    return `the refund ledger cannot be read (${e.message})`;
+  }
+  const cur = map[jobId];
+  if (!cur) return 'its entry is no longer in the refund ledger (another run recorded or rejected it)';
+  if (isTxid(cur.refundTxid)) return `the refund ledger already names its refund ${cur.refundTxid}`;
+  if (loadRefundedJobs().has(jobId)) return 'refunded-jobs.json already lists it as refunded';
+  return null;
+}
+
 /** Is the send that wrote this marker still running in a live process? (I1) */
 function inflightSendRunning(m) {
   if (!m || m.unreadable || m.running !== true) return false;
@@ -12183,7 +12208,10 @@ function inflightSendRunning(m) {
 }
 
 function markerOwner(m) {
-  return { pid: Number(m && m.pid) || null, nonce: (m && m.nonce) || null, ns: (m && m.ns) || null };
+  // Fix round 3, N-R2-2: the marker's time is part of its owner: a namespace number is reused, and
+  // only a marker older than the next daemon boot can be judged by an earlier boot.
+  const at = Number(m && m.at);
+  return { pid: Number(m && m.pid) || null, nonce: (m && m.nonce) || null, ns: (m && m.ns) || null, ts: Number.isFinite(at) && at > 0 ? at : null };
 }
 
 /**
@@ -12590,6 +12618,14 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       return false;
     }
 
+    // Fix round 3, N-R2-2 (defence in depth): the "already refunded" check is redone here, after the
+    // awaits above (getAgentSession), from a fresh read: another process may have sent, recorded or
+    // rejected this refund meanwhile. An unreadable ledger sends nothing (fail closed).
+    const left = refundAlreadySettled(jobId, ledgerPath);
+    if (left) {
+      console.error(`  [refund] ⛔ ${short}: not sending: ${left} (re-checked right before the send).`);
+      return false;
+    }
     console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay

@@ -202,10 +202,10 @@ const boot = (ns, pid = 1, bootTime = 1) => ({ ns, nonce: OTHER_NONCE, pid, boot
 const NS_SKIP = { skip: sg.PID_NS ? false : 'no /proc/self/ns/pid here' };
 
 test('M3 r2: a token from an earlier daemon boot\'s namespace (a container that exited) is dead', NS_SKIP, () => {
-  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  // Fix round 3, N-R2-2: written by that boot's daemon (its pid and nonce), before the next boot.
+  writeBoots([boot(OLD_NS, 1, 1000), boot(NEWER_NS, 1, 2000)]);
   try {
-    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS }), false);
-    assert.equal(sg.ownerAlive({ pid: 77, nonce: OTHER_NONCE, ns: OLD_NS }), false, 'any process of that namespace: it is gone');
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1500 }), false);
   } finally { fs.rmSync(BOOTS, { force: true }); }
 });
 
@@ -247,9 +247,10 @@ test('M3 r2: an unreadable boots file judges nothing dead', NS_SKIP, () => {
 });
 
 test('M3 r2: a send lock left in an earlier daemon boot\'s namespace is taken over', NS_SKIP, () => {
-  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2)]);
+  const t = Date.now();
+  writeBoots([boot(OLD_NS, 1, t - 5000), boot(NEWER_NS, 1, t)]);
   fs.mkdirSync(LOCKS, { recursive: true });
-  fs.writeFileSync(lockFile('job-oldns'), `1:${Date.now()}:b${OTHER_NONCE}:s${OLD_NS}:aaaaaaaaaaaa`);
+  fs.writeFileSync(lockFile('job-oldns'), `1:${t - 1000}:b${OTHER_NONCE}:s${OLD_NS}:aaaaaaaaaaaa`);
   try {
     assert.equal(acquireSendLock('job-oldns'), true);
     releaseSendLock('job-oldns');
@@ -303,4 +304,82 @@ test('M3 r2: `start` records its boot right after the pid file, before the crash
   assert.ok(pidFile > 0 && rec > pidFile, 'after the pid file');
   assert.ok(rec < CLI.indexOf('await bootRefundDrain(state);'), 'before the boot drain takes refund locks');
   assert.ok(rec < CLI.indexOf('await handleCrashRecovery(state);'), 'before crash recovery');
+});
+
+// ── Fix round 3, N-R2-2: Linux reuses pid-namespace inode numbers ──
+// A later container (`docker compose run`, `docker run -v ~/.j41...`) can be born in an earlier
+// boot's freed namespace inode, and its live tokens read as that dead boot's. A token counts as dead
+// under the earlier-boot rule only when it is OLDER than the bootTime of the boot that followed the
+// matching earlier boot, and it was written by that boot's daemon itself (its pid and nonce) or no
+// later than that boot's last heartbeat (lastSeen): either way it was written while the namespace
+// was still that daemon's, and so by a process that ended with it.
+
+const NX = 'aaaaaaaaaaaaaaaa';
+const NW = 'bbbbbbbbbbbbbbbb';
+const bootN = (ns, bootTime, nonce = NX, extra = {}) => ({ ns, nonce, pid: 1, bootTime, ...extra });
+
+test('N-R2-2: the reviewer\'s case: a token written now in an earlier boot\'s (reused) namespace is alive', NS_SKIP, () => {
+  writeBoots([bootN(OLD_NS, 1000), bootN(NEWER_NS, 2000, NW)]);
+  try {
+    const now = Date.now();
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS, ts: now }), true, 'a new container in the reused inode');
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: now }), true, 'newer than the next boot: never judged by the old boot');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('N-R2-2: the daemon\'s own token is dead only if older than the next boot, and only with a time', NS_SKIP, () => {
+  writeBoots([bootN(OLD_NS, 1000), bootN(NEWER_NS, 2000, NW)]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: 1500 }), false);
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: 2500 }), true);
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: null }), true, 'no time: cannot tell');
+    assert.equal(sg.ownerAlive({ pid: 7, nonce: NX, ns: OLD_NS, ts: 1500 }), true, 'another pid with that nonce is not the daemon');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('N-R2-2: another process of the dead boot\'s namespace is dead only if written no later than that boot\'s last heartbeat', NS_SKIP, () => {
+  try {
+    writeBoots([bootN(OLD_NS, 1000, NX, { lastSeen: 1800 }), bootN(NEWER_NS, 2000, NW)]);
+    assert.equal(sg.ownerAlive({ pid: 77, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1500 }), false, 'a `docker exec` CLI of that container');
+    assert.equal(sg.ownerAlive({ pid: 77, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1900 }), true, 'after the last heartbeat: maybe a reused namespace');
+    writeBoots([bootN(OLD_NS, 1000), bootN(NEWER_NS, 2000, NW)]);
+    assert.equal(sg.ownerAlive({ pid: 77, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1500 }), true, 'no heartbeat recorded: cannot tell');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('N-R2-2: with a namespace two earlier boots shared, each boot is judged by the boot after it', NS_SKIP, () => {
+  writeBoots([bootN(OLD_NS, 1000, NX, { lastSeen: 1500 }), bootN(NEWER_NS, 2000, NW), bootN(OLD_NS, 3000, 'cccccccccccccccc', { lastSeen: 3800 }), bootN('4026599003', 4000, 'dddddddddddddddd')]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: 'cccccccccccccccc', ns: OLD_NS, ts: 3500 }), false, 'the second boot\'s daemon');
+    assert.equal(sg.ownerAlive({ pid: 9, nonce: OTHER_NONCE, ns: OLD_NS, ts: 2500 }), false, 'before the second boot took the inode: its holder was gone');
+    assert.equal(sg.ownerAlive({ pid: 9, nonce: OTHER_NONCE, ns: OLD_NS, ts: 3900 }), true, 'after the second boot\'s last heartbeat');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('N-R2-2: touchDaemonBoot sets lastSeen on this process\'s boot only, and writes nothing without one', () => {
+  try {
+    sg._resetDaemonBoot();
+    writeBoots([bootN(OLD_NS, 1000)]);
+    assert.equal(sg.touchDaemonBoot({ now: 5000 }), false, 'this process has no boot on file');
+    assert.deepEqual(JSON.parse(fs.readFileSync(BOOTS, 'utf8')).boots, [bootN(OLD_NS, 1000)]);
+    sg.recordDaemonBoot({ now: 6000 });
+    assert.equal(sg.touchDaemonBoot({ now: 7000 }), true);
+    const boots = JSON.parse(fs.readFileSync(BOOTS, 'utf8')).boots;
+    assert.equal(boots[0].lastSeen, undefined, 'another boot is left alone');
+    assert.equal(boots[1].lastSeen, 7000);
+    assert.equal(boots[1].nonce, sg.BOOT_NONCE);
+  } finally {
+    fs.rmSync(BOOTS, { force: true });
+    sg._resetDaemonBoot();
+  }
+});
+
+test('N-R2-2: `start` beats its boot\'s heartbeat on an unref\'d timer, after recording the boot', () => {
+  const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const rec = CLI.indexOf("require('./steal-gate').recordDaemonBoot();");
+  const beat = CLI.indexOf("require('./steal-gate').touchDaemonBoot()");
+  assert.ok(rec > 0 && beat > rec, 'the heartbeat follows the boot record');
+  const around = CLI.slice(beat - 300, beat + 300);
+  assert.match(around, /setInterval\(/);
+  assert.match(around, /\.unref\(\)/);
 });

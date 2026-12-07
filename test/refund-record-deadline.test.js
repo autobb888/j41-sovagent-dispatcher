@@ -720,8 +720,8 @@ test('M3 r2: a "running" marker from an unknown pid namespace: the drain names t
 
 test('M3 r2: a "running" marker from an earlier daemon boot\'s namespace is not running: the drain blocks it as interrupted', NS_SKIP_M3, async () => {
   reset({ 'job-ns2': entry({ disputeId: undefined }) });
-  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1 }, { ns: sgM3.PID_NS, nonce: sgM3.BOOT_NONCE, pid: process.pid, bootTime: 2 }] }));
-  markRefundInflight('job-ns2', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, amount: 1, buyerAddress: 'iBuyerTest' });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1000 }, { ns: sgM3.PID_NS, nonce: sgM3.BOOT_NONCE, pid: process.pid, bootTime: 2000 }] }));
+  markRefundInflight('job-ns2', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, at: 1500, amount: 1, buyerAddress: 'iBuyerTest' });
   const sess = session();
   const cap = captureLogs();
   try { await drainPendingRefunds(stateWith(sess)); } finally { cap.restore(); fs.rmSync(BOOTS_FILE, { force: true }); }
@@ -748,8 +748,8 @@ test('M3 r2: `refunds unblock` on a marker from an unknown pid namespace names t
 
 test('M3 r2: `refunds unblock` on a marker from an earlier daemon boot\'s namespace goes on to the on-chain confirmation', NS_SKIP_M3, () => {
   reset({ 'job-ns4': entry({ disputeId: undefined }) });
-  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1 }, { ns: '4026599102', nonce: otherNonce, pid: 1, bootTime: 2 }] }));
-  markRefundInflight('job-ns4', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, amount: 1, buyerAddress: 'iBuyerTest' });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1000 }, { ns: '4026599102', nonce: otherNonce, pid: 1, bootTime: 2000 }] }));
+  markRefundInflight('job-ns4', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, at: 1500, amount: 1, buyerAddress: 'iBuyerTest' });
   let r;
   try { r = runUnblock('job-ns4'); } finally { fs.rmSync(BOOTS_FILE, { force: true }); }
   assert.doesNotMatch(r.stderr, /still running/);
@@ -785,4 +785,55 @@ test('minor: `refunds unblock` refuses a marker whose ambiguous send named a txi
   assert.doesNotMatch(r.stdout + r.stderr, /Type "yes" to unblock/);
   assert.ok(readRefundInflight('job-tx2'));
   clearRefundInflight('job-tx2');
+});
+
+// ── Fix round 3, N-R2-2: the marker's time decides; a send re-checks "already refunded" ──
+
+test('N-R2-2: a "running" marker in an earlier boot\'s namespace written after the next boot (a reused namespace) is still running', NS_SKIP_M3, async () => {
+  reset({ 'job-ns5': entry({ disputeId: undefined }) });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [{ ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1000 }, { ns: sgM3.PID_NS, nonce: sgM3.BOOT_NONCE, pid: process.pid, bootTime: 2000 }] }));
+  markRefundInflight('job-ns5', { running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, at: 2500, amount: 1, buyerAddress: 'iBuyerTest' });
+  const sess = session();
+  const cap = captureLogs();
+  try { await drainPendingRefunds(stateWith(sess)); } finally { cap.restore(); fs.rmSync(BOOTS_FILE, { force: true }); }
+  assert.equal(sess.calls.send, 0);
+  assert.match(cap.lines.join('\n'), /still running/);
+  clearRefundInflight('job-ns5');
+});
+
+/** A state whose getAgentSession runs `during()` first: another run acting while this one logs in. */
+function stateDuringSession(sess, during) {
+  const st = stateWith(sess);
+  let ran = false;
+  Object.defineProperty(st, '_testAgentSession', { get() { if (!ran) { ran = true; during(); } return sess; } });
+  return st;
+}
+
+for (const [name, during] of [
+  ['its ledger entry was finished meanwhile (gone from pending-refunds.json)', () => fs.writeFileSync(LEDGER, '{}')],
+  ['refunded-jobs.json lists it meanwhile', () => fs.writeFileSync(REFUNDED, JSON.stringify(['job-dd']))],
+  ['its ledger entry names a refund txid meanwhile', () => { const m = ledger(); m['job-dd'].refundTxid = TX2; fs.writeFileSync(LEDGER, JSON.stringify(m)); }],
+  ['the ledger became unreadable meanwhile', () => fs.writeFileSync(LEDGER, '{ torn')],
+]) {
+  test(`N-R2-2 (defence in depth): no send when ${name}`, async () => {
+    reset({ 'job-dd': entry({ disputeId: undefined }) });
+    const sess = session();
+    const cap = captureLogs();
+    let ok;
+    try { ok = await attemptPendingRefund(stateDuringSession(sess, during), 'job-dd', entry({ disputeId: undefined }), LEDGER); } finally { cap.restore(); }
+    assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
+    assert.equal(ok, false);
+    assert.equal(readRefundInflight('job-dd'), null, 'no in-flight marker either');
+    assert.match(cap.lines.join('\n'), /re-checked right before the send/);
+  });
+}
+
+test('N-R2-2 (defence in depth): with nothing changed meanwhile, the refund is sent once', async () => {
+  reset({ 'job-dd2': entry({ disputeId: undefined }) });
+  const sess = session();
+  const cap = captureLogs();
+  let ok;
+  try { ok = await attemptPendingRefund(stateDuringSession(sess, () => {}), 'job-dd2', entry({ disputeId: undefined }), LEDGER); } finally { cap.restore(); }
+  assert.equal(sess.calls.send, 1, cap.lines.join('\n'));
+  assert.equal(ok, true);
 });
