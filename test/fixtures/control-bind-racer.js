@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 
 const [, , srcDir, socketPath, barrier] = process.argv;
+// Run with no arguments (a bare `node --test` picks this file up): nothing to do.
+if (!srcDir || !socketPath || !barrier) process.exit(0);
 const control = require(path.join(srcDir, 'control.js'));
 console.log = () => {};
 
