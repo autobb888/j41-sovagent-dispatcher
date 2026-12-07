@@ -32,6 +32,8 @@ const { refundsList, refundsApprove, refundsReject, refundsApproveAll, acquireSe
 const BUYER_I = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
 const SELF_I  = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D'; // agent's iAddress → always in selfAddresses
 const BUYER_R = 'RBUYER000000000000000000000000000000'; // R-address for crash-recovery test (non-self)
+// Real txids are 64 hex. Since items 19/21 a send that returns anything else is not a txid.
+const hexTx = (tag) => require('crypto').createHash('sha256').update(String(tag)).digest('hex');
 
 function makeLedgerPath(suffix) {
   return path.join(dispDir, `test-ledger-${suffix}.json`);
@@ -53,7 +55,7 @@ function makeState(sessionOverrides = {}) {
     }],
     agentSessions: new Map(),
     _testAgentSession: {
-      sendCurrency: sessionOverrides.sendCurrency || (async () => 'TXID'),
+      sendCurrency: sessionOverrides.sendCurrency || (async () => hexTx('TXID')),
       client: {
         getJob: sessionOverrides.getJob ||
           (async (jid) => ({ id: jid, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST' })),
@@ -102,7 +104,7 @@ function makeCrashEntry(buyerAddress, overrides = {}) {
 test('refundsApprove refuses needs_review entry — sendCurrency NOT called', async () => {
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
   });
   const ledgerPath = makeLedgerPath('t1');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -121,7 +123,7 @@ test('refundsApprove approves dispute entry with confident re-verified target �
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return 'TXID-T2'; },
+    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return hexTx('TXID-T2'); },
     getJob: async (jid) => ({ id: jid, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST' }),
     getDispute: async () => ({ id: 'dispute-1', raised_by: BUYER_I, action: 'pending' }),
     resolveNames: async () => [],
@@ -143,7 +145,7 @@ test('refundsApprove approves dispute entry with confident re-verified target �
 test('refundsApprove aborts when re-resolved target is not confident — no send, status=needs_review', async () => {
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
     // Re-fetch returns SELF_I as buyerVerusId — isIAddress passes but notSelf fails
     // (SELF_I is the agent's own iAddress → in selfAddresses → not confident)
     getJob: async (jid) => ({ id: jid, buyerVerusId: SELF_I, amount: 1.0, currency: 'VRSCTEST' }),
@@ -167,7 +169,7 @@ test('refundsApprove approves crash-recovery entry with R-address buyer — no i
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async (addr) => { sendCalls.push(addr); return 'TXID-T4'; },
+    sendCurrency: async (addr) => { sendCalls.push(addr); return hexTx('TXID-T4'); },
   });
   const ledgerPath = makeLedgerPath('t4');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -186,7 +188,7 @@ test('refundsApprove approves crash-recovery entry with R-address buyer — no i
 test('refundsApprove aborts crash-recovery entry whose buyerAddress is a self-address — no send', async () => {
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
   });
   const ledgerPath = makeLedgerPath('t5');
   // buyerAddress = SELF_I (the agent's own iAddress — in selfAddresses)
@@ -206,7 +208,7 @@ test('refundsApprove aborts crash-recovery entry whose buyerAddress is a self-ad
 test('refundsReject sets status:rejected — no send, reason persisted', () => {
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
   });
   const ledgerPath = makeLedgerPath('t6');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -256,7 +258,7 @@ const OTHER_I = 'iDP6VUHKfd5NwLgFuvdNc8PmRkZT6ayGJN';
 test('refundsApprove aborts when re-resolved target is confident but address changed', async () => {
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
     // getJob now returns OTHER_I; dispute signed by OTHER_I ⇒ resolveRefundTarget
     // is CONFIDENT for OTHER_I, but the ledger stored BUYER_I → address mismatch.
     getJob: async (jid) => ({ id: jid, buyerVerusId: OTHER_I, amount: 1.0, currency: 'VRSCTEST' }),
@@ -279,7 +281,7 @@ test('refundsApproveAll approves only pending_approval entries, skips needs_revi
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async (addr) => { sendCalls.push(addr); return 'TXID-ALL'; },
+    sendCurrency: async (addr) => { sendCalls.push(addr); return hexTx('TXID-ALL'); },
   });
   const ledgerPath = makeLedgerPath('t9');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -305,7 +307,7 @@ test('refundsApprove: confirmFn returning false aborts send, status stays pendin
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID'); },
   });
   const ledgerPath = makeLedgerPath('t10');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -325,7 +327,7 @@ test('refundsApprove: confirmFn returning true proceeds with send, status=refund
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async (addr) => { sendCalls.push(addr); return 'TXID-T11'; },
+    sendCurrency: async (addr) => { sendCalls.push(addr); return hexTx('TXID-T11'); },
   });
   const ledgerPath = makeLedgerPath('t11');
   fs.writeFileSync(ledgerPath, JSON.stringify({
@@ -346,7 +348,7 @@ test('refundsApprove: yes=true with no confirmFn skips confirmation and sends', 
   resetAllowlist();
   const sendCalls = [];
   const state = makeState({
-    sendCurrency: async (addr) => { sendCalls.push(addr); return 'TXID-T12'; },
+    sendCurrency: async (addr) => { sendCalls.push(addr); return hexTx('TXID-T12'); },
   });
   const ledgerPath = makeLedgerPath('t12');
   fs.writeFileSync(ledgerPath, JSON.stringify({

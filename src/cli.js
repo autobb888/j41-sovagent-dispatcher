@@ -61,6 +61,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
 }
 const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid } = require('./hire-pay');
 const { payJobAndRecord, recordPayment, pendingPaymentFor } = require('./buyer-pay');
+const { isTxid, submitSameTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -11957,11 +11958,15 @@ function markRefundInflight(jobId, meta) {
  * — but it now carries why, so the operator sees a diagnosable blocked refund
  * rather than a bare "in flight" for a process that never died.
  */
-function noteRefundInflightFailure(jobId, message) {
+function noteRefundInflightFailure(jobId, message, txid = null) {
   const cur = readRefundInflight(jobId);
   if (!cur) return;
   try {
-    markRefundInflight(jobId, { ...cur, failedAt: Date.now(), lastError: String(message || '').slice(0, 300) });
+    markRefundInflight(jobId, {
+      ...cur, failedAt: Date.now(), lastError: String(message || '').slice(0, 300),
+      // Item 19: the next SDK names the txid of a broadcast whose outcome it cannot know.
+      ...(isTxid(txid) ? { txid } : {}),
+    });
   } catch { /* best effort — the marker itself is what matters */ }
 }
 
@@ -12239,22 +12244,170 @@ function releaseSendLock(jobId) {
  * point at which we durably mark the job refunded — BEFORE recording on the
  * platform — so a crash in between can never trigger a second send.
  */
-async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH) {
+// Item 21 (Task 5b): once the SDK resends a broadcast with the same bytes, a refund send can take
+// ~95 s, and ~210 s through 429s. The daemon's drain waits at most this long; after that the send
+// is ambiguous: its in-flight marker stays (nothing pays this refund again) and its outcome is
+// recorded whenever it settles (settleLateRefundSend). Below REFUND_LOCK_STALE_MS, so the lock is
+// released by its holder, not stolen.
+const REFUND_SEND_DEADLINE_MS = 60_000;
+// Item 19: the platform record of a sent refund. Retried (same txid) within this, then left to
+// the next drain, which resubmits it.
+const REFUND_RECORD_DEADLINE_MS = 30_000;
+const REFUND_RECORD_RETRY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
+
+/**
+ * The bookkeeping of a refund that left: refunded set, the txid in the ledger entry, the spend
+ * counted, and only then the in-flight marker cleared (a crash in between leaves the marker, which
+ * blocks; it never leaves an unmarked, unrecorded send).
+ */
+function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
+  markJobRefunded(jobId);
+  entry.refundTxid = txid;
+  const l = loadPendingRefunds(ledgerPath);
+  if (l[jobId]) { l[jobId].refundTxid = txid; savePendingRefunds(l, ledgerPath); }
+  // Counted after the broadcast, not before: a send that failed to build never left the host and
+  // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
+  recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.buyerAddress, amount: entry.refundAmount, txid });
+  clearRefundInflight(jobId);
+}
+
+/**
+ * Item 19: tell the platform the refund's txid (only a dispute refund has a record to make).
+ * The SAME txid every time; 409 ALREADY_SUBMITTED counts as recorded. Returns true when nothing is
+ * left to record (the drain then drops the entry), false to keep the entry for the next drain.
+ */
+async function recordRefundOnPlatform(state, jobId, entry, ledgerPath) {
+  const short = jobId.substring(0, 8);
+  if (!entry.disputeId || entry.refundSubmitted) return true;
+  const txid = entry.refundTxid;
+  if (!isTxid(txid)) {
+    console.warn(`  [refund] ⚠️  ${short}: refunded, but no txid is on file to give the platform — record it by hand.`);
+    return true;
+  }
+  const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
+  if (!agentInfo) return false;
+  let agent;
+  try { agent = await getAgentSession(state, agentInfo); } catch (e) {
+    console.log(`  [refund] ${short}: refund ${txid} sent; no session to record it (${e.message}) — retrying next drain.`);
+    return false;
+  }
+  const out = await withDeadline(submitSameTxid({
+    submit: () => agent.client.submitRefundTxid(jobId, txid),
+    alreadyDone: (e) => !!e && e.code === 'ALREADY_SUBMITTED',
+    attempts: 3,
+    delayMs: REFUND_RECORD_RETRY_MS,
+  }), REFUND_RECORD_DEADLINE_MS);
+  const rec = out.state === 'value' ? out.value
+    : { ok: false, retryable: true, error: out.state === 'timeout' ? new Error(`no answer within ${REFUND_RECORD_DEADLINE_MS / 1000}s`) : out.error };
+  const l = loadPendingRefunds(ledgerPath);
+  if (rec.ok) {
+    entry.refundSubmitted = true;
+    if (l[jobId]) { l[jobId].refundSubmitted = true; savePendingRefunds(l, ledgerPath); }
+    return true;
+  }
+  const why = (rec.error && rec.error.message) || String(rec.error);
+  if (rec.retryable) {
+    console.log(`  [refund] ⚠️  ${short}: refund ${txid} sent; the platform has not recorded it yet (${why}) — the same txid goes again next drain.`);
+    return false;
+  }
+  // The platform refused this txid for good: resubmitting cannot help. Keep the entry for the
+  // operator, out of the drain (it only sends 'approved').
+  console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, and the platform REFUSED its record: ${why}`);
+  console.error(`  [refund]    Nothing will be sent again. Settle the dispute record by hand; the entry stays as 'record_refused'.`);
+  if (l[jobId]) {
+    l[jobId].status = 'record_refused';
+    l[jobId].refundRecordError = String(why).slice(0, 300);
+    savePendingRefunds(l, ledgerPath);
+  }
+  entry.status = 'record_refused';
+  return false;
+}
+
+/**
+ * Item 21: a refund send that outlived the drain's deadline has settled. Record what it says; the
+ * in-flight marker kept every other attempt off this refund until now.
+ */
+function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
+  const short = jobId.substring(0, 8);
+  try {
+    if (outcome.ok) {
+      if (!isTxid(outcome.txid)) {
+        noteRefundInflightFailure(jobId, `the late send returned no txid: ${String(outcome.txid).slice(0, 120)}`);
+        console.error(`  [refund] ⛔ ${short}: the late send returned no txid — still BLOCKED; verify the buyer address on-chain.`);
+        return;
+      }
+      finalizeRefundSent(jobId, entry, outcome.txid, ledgerPath);
+      console.log(`  [refund] ✅ ${short}: the late send landed: ${outcome.txid}. The platform record goes on the next drain.`);
+      Promise.resolve()
+        .then(() => agent.client.sendChatMessage(jobId, `System failure — ${entry.refundPercent}% refund issued. TX: ${outcome.txid}`))
+        .catch((e) => console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`));
+      return;
+    }
+    const e = outcome.error;
+    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
+      clearRefundInflight(jobId);
+      console.error(`  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
+      return;
+    }
+    noteRefundInflightFailure(jobId, (e && e.message) || String(e), e && e.txid);
+    console.error(`  [refund] ⛔ ${short}: the late send failed and may have broadcast${isTxid(e && e.txid) ? ` as ${e.txid}` : ''}: ${(e && e.message) || e}. Still BLOCKED.`);
+  } catch (err) {
+    console.error(`  [refund] ${short}: could not record the late send's outcome (${err.message}); the marker still blocks it.`);
+  }
+}
+
+/**
+ * Item 19: an in-flight marker whose ambiguous send named its txid. If the chain knows that txid,
+ * the refund left: finish its bookkeeping (it then goes to the platform like any sent refund).
+ * Returns true when resolved.
+ */
+async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
+  if (!marker || marker.unreadable || !isTxid(marker.txid)) return false;
+  const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
+  if (!agentInfo) return false;
+  let st;
+  try {
+    const agent = await getAgentSession(state, agentInfo);
+    st = await agent.client.getTxStatus(marker.txid);
+  } catch { return false; }
+  const named = st && typeof st.txid === 'string' && st.txid.toLowerCase() === marker.txid.toLowerCase();
+  if (!named && !(txConfirmations(st) > 0)) return false;
+  finalizeRefundSent(jobId, entry, marker.txid, ledgerPath);
+  console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
+  return true;
+}
+
+async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
   const { agentInfoId, orphan, refundAmount, refundPercent, buyerAddress } = entry;
+  const short = jobId.substring(0, 8);
+  const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : 0;
 
   // Inter-process lock: prevents a concurrent `refunds approve` process and a
   // daemon drain tick from both passing the de-dup check and double-sending.
   if (!acquireSendLock(jobId)) return false;
   try {
-    // Hard de-dup (inside lock): never re-send a refund for a job already paid.
-    if (loadRefundedJobs().has(jobId)) {
-      console.log(`  [refund] ⏭️  Job ${jobId.substring(0, 8)} already refunded — clearing ledger entry`);
-      return true;
+    // Item 21: a marker means a send of this refund may be live — one slower than the lock's
+    // staleness (whose lock was then taken), or one the drain's start-of-run list predates.
+    if (readRefundInflight(jobId)) {
+      console.error(`  [refund] ⛔ ${short}: a send of this refund may still be live (in-flight marker) — not sending again.`);
+      return false;
+    }
+
+    // Hard de-dup (inside lock): never re-send a refund that already left. A txid on the entry is
+    // proof on its own (refunded-jobs.json reads as empty when corrupt). What may be left is its
+    // platform record (item 19).
+    if (isTxid(entry.refundTxid) || loadRefundedJobs().has(jobId)) {
+      if (entry.disputeId && !entry.refundSubmitted && isTxid(entry.refundTxid)) {
+        console.log(`  [refund] ↻ ${short}: refund ${entry.refundTxid} already sent — resubmitting its txid to the platform`);
+      } else {
+        console.log(`  [refund] ⏭️  Job ${short} already refunded — clearing ledger entry`);
+      }
+      return await recordRefundOnPlatform(state, jobId, entry, ledgerPath);
     }
 
     const agentInfo = state.agents.find(a => a.id === agentInfoId);
     if (!agentInfo) {
-      console.log(`  [refund] Agent ${agentInfoId} not found for ${jobId.substring(0, 8)} — will retry later`);
+      console.log(`  [refund] Agent ${agentInfoId} not found for ${short} — will retry later`);
       return false;
     }
 
@@ -12274,57 +12427,58 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         // the next drain retries it. An operator with a large approved backlog raises
         // refund_limits.max_sends_per_hour (up to the compiled ceiling of 100/hr) rather
         // than waiting it out.
-        console.log(`  [refund] ⏸  ${jobId.substring(0, 8)}: ${_gate.reason} — deferring to the next drain`);
+        console.log(`  [refund] ⏸  ${short}: ${_gate.reason} — deferring to the next drain`);
         return false;
       }
       // Terminal. Preserve the historical differential: an allowlist block DROPS the
       // entry (it will never pass), a rate/value block KEEPS it for operator review.
       if (_gate.checks.counterparty === 'fail') {
-        console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — skipping refund for ${jobId.substring(0, 8)}`);
+        console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — skipping refund for ${short}`);
         return true;
       }
-      console.error(`  [refund] ⛔ ${jobId.substring(0, 8)}: BLOCKED — ${_gate.reason}. Nothing was sent.`);
+      console.error(`  [refund] ⛔ ${short}: BLOCKED — ${_gate.reason}. Nothing was sent.`);
       console.error('  [refund]    A human must review this before it can be paid (it will not retry on its own).');
       console.error(`  [refund]    Inspect it, then drop it with:  j41-dispatcher refunds reject ${jobId}`);
       return false;
     }
 
-    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
+    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
     // again rather than guessing.
     markRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC' });
-    const txid = await agent.sendCurrency(buyerAddress, refundAmount);
-    // Mark refunded immediately after the irreversible on-chain send, BEFORE any
-    // platform-record step that could fail and leave the platform reporting the
-    // job non-terminal. This is what prevents the double-pay interleaving.
-    // RESIDUAL WINDOW: if markJobRefunded's writeFileSync→renameSync is interrupted
-    // by a disk fault after the send, the job stays in pending-refunds.json and is
-    // retried next startup → possible double send. Strictly smaller than the
-    // original software bug (requires a hardware fault between two syscalls);
-    // unavoidable without a transactional FS / distributed lock.
-    markJobRefunded(jobId);
-    clearRefundInflight(jobId); // the send is now recorded; intent resolved
-    // Count it AFTER the broadcast, not before: a send that failed to build never
-    // left the host and must not consume the buyer's hourly budget. recordSendOutcome
-    // both counts against the limiter and (P3) appends the broadcast-outcome ledger line.
-    recordSendOutcome({ kind: 'refund', jobId, toAddress: buyerAddress, amount: refundAmount, txid });
+    const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
+    const out = sendDeadlineMs
+      ? await withDeadline(sending, sendDeadlineMs)
+      : await sending.then((value) => ({ state: 'value', value }), (error) => ({ state: 'error', error }));
+    if (out.state === 'timeout') {
+      // Ambiguous: the broadcast may land at any moment. The marker stays, so nothing pays this
+      // again; the outcome is recorded when the send settles.
+      noteRefundInflightFailure(jobId, `send still running after ${Math.round(sendDeadlineMs / 1000)}s`);
+      sending.then(
+        (txid) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: true, txid }),
+        (error) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: false, error }),
+      );
+      console.error(`  [refund] ⏳ ${short}: the send is still running after ${Math.round(sendDeadlineMs / 1000)}s — BLOCKED until it settles; its outcome is recorded when it does. Nothing is sent again.`);
+      return false;
+    }
+    if (out.state === 'error') throw out.error;
+    const txid = out.value;
+    if (!isTxid(txid)) {
+      // 2.16.1 hands back JSON.stringify(body) for a 2xx without a txid: the daemon may have it.
+      noteRefundInflightFailure(jobId, `send returned no txid: ${String(txid).slice(0, 120)}`);
+      console.error(`  [refund] ⛔ ${short}: the send returned no txid (${String(txid).slice(0, 80)}) — it may have broadcast. BLOCKED; verify the buyer address on-chain, then:`);
+      console.error(`  [refund]      j41-dispatcher refunds unblock ${jobId}   (after confirming it did NOT arrive)`);
+      return false;
+    }
+    // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
+    // RESIDUAL WINDOW: a disk fault inside finalizeRefundSent leaves the marker, which blocks.
+    finalizeRefundSent(jobId, entry, txid, ledgerPath);
     console.log(`  [refund] ✅ Refund TX: ${txid}`);
 
-    // Persist txid to the ledger BEFORE the platform call that follows, so a crash
-    // between the on-chain send and the platform-submit can never lose the txid.
-    entry.refundTxid = txid;
-    const _l = loadPendingRefunds(ledgerPath);
-    if (_l[jobId]) { _l[jobId].refundTxid = txid; savePendingRefunds(_l, ledgerPath); }
-
-    // Only close the dispute on-chain when this refund is tied to a dispute.
-    if (entry.disputeId) {
-      try {
-        await agent.client.submitRefundTxid(jobId, txid);
-      } catch (e) {
-        console.log(`  [refund] ⚠️  Could not record refund on platform: ${e.message}`);
-      }
-    }
+    // Item 19: only a dispute refund has a platform record. Not recorded yet → the entry stays
+    // and the next drain resubmits the same txid.
+    const recorded = await recordRefundOnPlatform(state, jobId, entry, ledgerPath);
 
     try {
       await agent.client.sendChatMessage(jobId, `System failure — ${refundPercent}% refund issued. TX: ${txid}`);
@@ -12333,10 +12487,11 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
 
     // Record final status on the in-memory entry (drain removes from ledger on success).
-    entry.status = 'refunded';
-    entry.refundedAt = new Date().toISOString();
-
-    return true;
+    if (recorded) {
+      entry.status = 'refunded';
+      entry.refundedAt = new Date().toISOString();
+    }
+    return recorded;
   } catch (e) {
     // A throw here is one of two very different things, and the marker must not
     // treat them alike:
@@ -12349,14 +12504,19 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //    promised a retry that could never happen.
     //  - AMBIGUOUS (a timeout, a dropped connection mid-request): the broadcast
     //    may well have landed. Keep the marker; paying again to resolve the
-    //    doubt is the one outcome we cannot undo.
-    if (isFundingFailure(e)) {
+    //    doubt is the one outcome we cannot undo. The next SDK flags this
+    //    (err.broadcastAmbiguous) and names the txid, which the marker keeps
+    //    so the drain can find it on-chain (item 19).
+    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
       clearRefundInflight(jobId);
-      console.error(`  [refund] ❌ ${jobId.substring(0, 8)}: send failed BEFORE broadcast (${e.message}).`);
+      console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
       console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
     } else if (readRefundInflight(jobId)) {
-      noteRefundInflightFailure(jobId, e.message);
-      console.error(`  [refund] ⛔ ${jobId.substring(0, 8)}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
+      noteRefundInflightFailure(jobId, e.message, e && e.txid);
+      console.error(`  [refund] ⛔ ${short}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
+      if (isTxid(e && e.txid)) {
+        console.error(`  [refund]    Its txid would be ${e.txid}; the drain records it once the chain shows it.`);
+      }
       console.error('  [refund]    BLOCKED to avoid paying twice. Verify the buyer address on-chain, then:');
       console.error(`  [refund]      j41-dispatcher refunds unblock ${jobId}   (after confirming it did NOT arrive)`);
     } else {
@@ -12365,10 +12525,11 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // the operator to verify on-chain and run `unblock` would be false twice
       // over (and `unblock` would answer "not blocked"). During an outage this
       // branch fires for every approved refund in the drain.
-      console.error(`  [refund] ${jobId.substring(0, 8)}: could not start the send (${e.message}) — nothing was sent; will retry.`);
+      console.error(`  [refund] ${short}: could not start the send (${e.message}) — nothing was sent; will retry.`);
     }
     return false;
   } finally {
+    // A send past its deadline keeps running without the lock: the marker is what holds it.
     releaseSendLock(jobId);
   }
 }
@@ -12387,15 +12548,40 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
  * @param {string} [opts.ledgerPath] — override ledger file path (tests / custom installs).
  */
 async function drainPendingRefunds(state, opts = {}) {
+  // Item 21: a drain can now outlast its 5-minute interval (each send may wait up to
+  // REFUND_SEND_DEADLINE_MS, each record up to REFUND_RECORD_DEADLINE_MS). One at a time.
+  if (state._refundDrainRunning) {
+    console.warn('[RefundDrain] previous drain still running — skipping this cycle');
+    return;
+  }
+  state._refundDrainRunning = true;
+  try {
+    return await drainPendingRefundsOnce(state, opts);
+  } finally {
+    state._refundDrainRunning = false;
+  }
+}
+
+async function drainPendingRefundsOnce(state, opts = {}) {
   // Called at startup AND every 5 minutes (safeInterval, 'RefundDrain'). The
   // log line below used to say "Startup drain" unconditionally, so an operator
   // watching a healthy daemon saw "Startup drain" every five minutes and could
   // only conclude it was restart-looping.
   const isStartup = opts.startup === true;
   const ledgerPath = (opts && opts.ledgerPath) || PENDING_REFUNDS_PATH;
+  const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : REFUND_SEND_DEADLINE_MS;
   const pending = loadPendingRefunds(ledgerPath);
   const jobIds = Object.keys(pending);
   if (jobIds.length === 0) return;
+
+  // Item 19: an ambiguous send whose txid is known, and which the chain now shows, did leave:
+  // record it instead of keeping it blocked.
+  for (const id of jobIds) {
+    const m = readRefundInflight(id);
+    if (m && isTxid(m.txid) && pending[id].status === 'approved') {
+      await resolveInflightRefund(state, id, pending[id], m, ledgerPath);
+    }
+  }
 
   // Refuse anything that was mid-broadcast when we died. The marker means the
   // money MAY already have left; paying again to resolve the ambiguity is the
@@ -12407,6 +12593,7 @@ async function drainPendingRefunds(state, opts = {}) {
       : m.lastError ? `failed mid-send (${m.lastError})` : 'was interrupted mid-send';
     const what = m.unreadable ? 'a refund' : `a refund of ${m.amount} ${m.currency || ''} to ${m.buyerAddress}`;
     console.error(`  [refund] ⛔ ${id.substring(0, 8)}: ${what} ${why}.`);
+    if (isTxid(m.txid)) console.error(`           Its txid would be ${m.txid}; the chain does not show it yet.`);
     console.error('           NOT re-sending — it may already be on-chain. Verify that address, then:');
     console.error(`             j41-dispatcher refunds unblock ${id}   (only after confirming it did NOT arrive)`);
   }
@@ -12425,10 +12612,16 @@ async function drainPendingRefunds(state, opts = {}) {
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : ''));
 
   for (const jobId of approvedIds) {
-    const success = await attemptPendingRefund(state, jobId, pending[jobId], ledgerPath);
+    // Read each entry fresh: a drain can run for minutes, and the sweep, `refunds approve` or
+    // `refunds reject` may have changed the file since it started.
+    const entry = loadPendingRefunds(ledgerPath)[jobId];
+    if (!entry || entry.status !== 'approved') continue;
+    const success = await attemptPendingRefund(state, jobId, entry, ledgerPath, { sendDeadlineMs });
     if (success) {
-      delete pending[jobId];
-      savePendingRefunds(pending, ledgerPath);
+      // Fresh again, so an entry another writer added meanwhile is not dropped with this one.
+      const now = loadPendingRefunds(ledgerPath);
+      delete now[jobId];
+      savePendingRefunds(now, ledgerPath);
     }
   }
   console.log(`✅ Pending-refunds drain complete\n`);
@@ -12882,6 +13075,10 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     }
     entry.status = 'refunded';
     if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid}`);
+  } else if (entry.refundTxid && entry.status === 'approved') {
+    // Item 19: sent, not yet recorded on the platform. The entry stays; the daemon's drain
+    // resubmits the same txid (it never sends again).
+    console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid} — the platform record is pending; the drain resubmits it.`);
   }
   return entry;
 }

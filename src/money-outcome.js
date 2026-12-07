@@ -103,4 +103,22 @@ async function submitSameTxid({ submit, confirm = null, alreadyDone = null, atte
   return { ok: false, error: last, retryable: retryableRecordError(last) };
 }
 
-module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, submitSameTxid };
+/**
+ * Item 21: wait for `promise` at most `ms`. Resolves { state: 'value', value }, { state: 'error',
+ * error } or { state: 'timeout' }. On a timeout the promise is NOT cancelled: it goes on, and the
+ * caller decides what its late outcome means (for a send: ambiguous until it says otherwise).
+ */
+function withDeadline(promise, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    // Not unref'd: a caller awaiting this must not see the process exit under it. The timer is
+    // cleared as soon as the promise settles first.
+    const timer = setTimeout(() => { if (!done) { done = true; resolve({ state: 'timeout' }); } }, ms);
+    Promise.resolve(promise).then(
+      (value) => { if (!done) { done = true; clearTimeout(timer); resolve({ state: 'value', value }); } },
+      (error) => { if (!done) { done = true; clearTimeout(timer); resolve({ state: 'error', error }); } },
+    );
+  });
+}
+
+module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, submitSameTxid, withDeadline };
