@@ -1007,3 +1007,15 @@ test('N1 (c): clearRefusedEntry removes only the exact entry it read (a changed 
   assert.equal(r.code, 'CLEAR_CHANGED');
   assert.equal(r.ok, false);
 });
+
+test('N1 (c): only the platform\'s own 4xx answer is a refusal (not a client that cannot make the call, not a 5xx)', () => {
+  const { refusedForGood } = require('../src/money-outcome');
+  const err = (statusCode, code) => Object.assign(new Error(code || 'x'), statusCode === undefined ? {} : { statusCode, code });
+  assert.equal(refusedForGood({ ok: false, error: err(400, 'INVALID_PAYMENT'), retryable: false }), true);
+  assert.equal(refusedForGood({ ok: false, error: err(409, 'TXID_ALREADY_USED'), retryable: false }), true);
+  assert.equal(refusedForGood({ ok: false, error: new Error('Client cannot payExtension.'), retryable: false }), false, 'no platform answer');
+  assert.equal(refusedForGood({ ok: false, error: err(302, 'MOVED'), retryable: false }), false, 'not a 4xx');
+  assert.equal(refusedForGood({ ok: false, error: err(502, 'BAD_GATEWAY'), retryable: true }), false);
+  assert.equal(refusedForGood({ ok: false, error: err(409, 'UNCONFIRMED_CAP_EXCEEDED'), retryable: true, later: true }), false);
+  assert.equal(refusedForGood({ ok: true }), false);
+});
