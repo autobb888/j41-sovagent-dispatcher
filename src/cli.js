@@ -4733,9 +4733,12 @@ program
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
+      recordDelayMs: RECORD_RETRY_DELAY_MS,
     });
     if (!result.ok) fail(result.code, result.message, {
       jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu,
+      ...(result.txid !== undefined ? { txid: result.txid } : {}),
+      ...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
     });
     if (result.cancelled) {
       console.log('Cancelled.');

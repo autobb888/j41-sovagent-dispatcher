@@ -14,6 +14,7 @@
 //   send         { txid } | { returns } | { throws: { message, code, statusCode, broadcastAmbiguous, txid } }
 //   record       outcomes of recordPaymentCombined, in order; each 'ok' or
 //                { throws: { message, code, statusCode }, lands: bool }. Past the end: 'ok'.
+//   payExtension outcomes of payExtension, in order; 'ok' or { throws }. Past the end: 'ok'.
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -39,7 +40,17 @@ function jobView() {
   return job;
 }
 
+const extPlan = Array.isArray(scenario.payExtension) ? scenario.payExtension.slice() : [];
+
 const client = {
+  async requestExtension(jobId, amount) { log({ call: 'requestExtension', jobId, amount }); return { id: 'ext-1', jobId, amount, status: 'pending' }; },
+  async payExtension(jobId, extensionId, agentTxid, feeTxid) {
+    log({ call: 'payExtension', jobId, extensionId, agentTxid, feeTxid });
+    const step = extPlan.length ? extPlan.shift() : 'ok';
+    if (step === 'ok') return { id: extensionId, status: 'paid' };
+    throw thrown(step.throws);
+  },
+  async getExtensions(jobId) { log({ call: 'getExtensions', jobId }); return []; },
   async getJob(id) { log({ call: 'getJob', id }); return jobView(); },
   async getAgent(id) { log({ call: 'getAgent', id }); return scenario.listing; },
   async getService(id) { log({ call: 'getService', id }); return scenario.service; },

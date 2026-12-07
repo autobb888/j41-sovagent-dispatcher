@@ -6,6 +6,14 @@
  */
 const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
+const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
+
+/** Has the platform recorded `txid` as extension `extensionId`'s payment? (GET .../extensions) */
+function extensionPaidWith(list, extensionId, txid) {
+  const rows = Array.isArray(list) ? list : (list && Array.isArray(list.data) ? list.data : []);
+  const ext = rows.find((x) => x && x.id === extensionId);
+  return !!(ext && typeof ext.agentTxid === 'string' && ext.agentTxid.toLowerCase() === String(txid).toLowerCase());
+}
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
 const GPU_OPEN = new Set(['in_progress', 'paused', 'delivered']);
@@ -144,6 +152,8 @@ async function runBuyerExtend({
   pollMs = DEFAULT_POLL_MS,
   gateExternalSend,
   recordSendOutcome,
+  recordAttempts = 3,
+  recordDelayMs = 2000,
 } = {}) {
   const amt = Number(amount);
   if (!Number.isFinite(amt) || amt <= 0) {
@@ -267,32 +277,33 @@ async function runBuyerExtend({
     }
   }
 
-  let txid;
+  // Item 20 (Task 5b): the stamp and the ledger line are written as soon as the money may have
+  // left; payExtension is retried with the SAME txid and checked against the job's extensions;
+  // an ambiguous send of the next SDK is recorded by err.txid (src/money-outcome.js).
+  let txid = null;
+  let ambiguous = false;
+  let sendError = null;
   try {
     txid = await send(outputs);
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
+    const f = sendFailure(e);
+    if (!f.ambiguous) {
+      return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
+    }
+    ambiguous = true;
+    txid = f.txid;
+    sendError = e.message || String(e);
   }
-  const { agentTxid, feeTxid } = dualPayTxids(outputs, txid);
+  // Today's SDK hands back JSON.stringify(body) for a 2xx without a txid: not a txid.
+  if (!ambiguous && !isTxid(txid)) { ambiguous = true; txid = null; }
 
   if (typeof savePending === 'function') {
     const at = typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now());
-    savePending({ txid, at, kind: 'extension', amount });
-  }
-
-  if (typeof client.payExtension !== 'function') {
-    return fail('EXTEND_FAILED', 'Client cannot payExtension.', {
-      jobId: job.id, extensionId: extension.id, txid,
+    savePending({
+      txid, at, kind: 'extension', amount, jobId: job.id, extensionId: extension.id,
+      ...(ambiguous ? { ambiguous: true } : {}),
     });
   }
-  try {
-    await client.payExtension(job.id, extension.id, agentTxid, feeTxid);
-  } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e), {
-      jobId: job.id, extensionId: extension.id, txid,
-    });
-  }
-
   if (autonomous && typeof recordSendOutcome === 'function') {
     recordSendOutcome({
       kind: 'payment',
@@ -301,6 +312,33 @@ async function runBuyerExtend({
       amount: amt,
       txid,
     });
+  }
+  if (!txid) {
+    return fail('EXTEND_PAY_AMBIGUOUS',
+      `The extension payment may have been broadcast${sendError ? ` (${sendError})` : ''}, and its txid is not known. Do NOT pay again: check the buyer wallet for it.`,
+      { jobId: job.id, extensionId: extension.id, txid: null });
+  }
+  const { agentTxid, feeTxid } = dualPayTxids(outputs, txid);
+
+  if (typeof client.payExtension !== 'function') {
+    return fail('EXTEND_FAILED', 'Client cannot payExtension.', {
+      jobId: job.id, extensionId: extension.id, txid,
+    });
+  }
+  const rec = await submitSameTxid({
+    submit: () => client.payExtension(job.id, extension.id, agentTxid, feeTxid),
+    confirm: typeof client.getExtensions === 'function'
+      ? async () => extensionPaidWith(await client.getExtensions(job.id), extension.id, txid)
+      : null,
+    attempts: recordAttempts,
+    delayMs: recordDelayMs,
+    sleep: typeof sleep === 'function' ? sleep : undefined,
+  });
+  if (!rec.ok) {
+    const why = (rec.error && rec.error.message) || String(rec.error);
+    return fail('EXTEND_RECORD_FAILED',
+      `Extension payment ${txid} was broadcast but the platform has not recorded it (${why}). Do NOT pay again: give the platform this txid.`,
+      { jobId: job.id, extensionId: extension.id, txid, retryable: rec.retryable });
   }
 
   result.paid = true;

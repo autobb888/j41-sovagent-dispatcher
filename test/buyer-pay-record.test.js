@@ -329,3 +329,20 @@ test('unrecordedStore: only a missing file is empty; any other read failure thro
   fs.mkdirSync(store.file); // EISDIR: the file exists and cannot be read
   assert.throws(() => store.load());
 });
+
+test('extend --json: an unrecorded extension payment reports its txid (item 20)', () => {
+  const home = buyerHome();
+  const r = drive(home, ['extend', 'buyer1', 'job-1', '--amount', '1', '--yes', '--json'], {
+    job: { ...JOB, status: 'in_progress', serviceType: 'agent' },
+    send: { txid: TX },
+    payExtension: [{ throws: { message: 'used', statusCode: 409, code: 'TXID_ALREADY_USED' } }],
+  });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.out && r.out.code, 'EXTEND_RECORD_FAILED', r.stdout);
+  assert.equal(r.out.txid, TX);
+  assert.equal(r.out.retryable, false);
+  assert.equal(r.calls.filter((c) => c.call === 'sendMultiPayment').length, 1);
+  const outcome = ledgerLines(home).filter((l) => l.event === 'broadcast_outcome');
+  assert.equal(outcome.length, 1, 'the extension spend is ledgered in --json mode');
+  assert.equal(outcome[0].txid, TX);
+});
