@@ -1,5 +1,5 @@
 'use strict';
-// Runs one real buyer CLI command (pay, hire) through commander, in its own process, with the SDK's
+// Runs one real CLI command (pay, hire, extend, apply-bounty) through commander, in its own process, with the SDK's
 // J41Agent replaced by a scripted fake. Used by test/buyer-pay-record.test.js.
 //
 //   J41_DRIVER_SCENARIO  path of a JSON scenario (below)
@@ -15,6 +15,7 @@
 //   record       outcomes of recordPaymentCombined, in order; each 'ok' or
 //                { throws: { message, code, statusCode }, lands: bool }. Past the end: 'ok'.
 //   payExtension outcomes of payExtension, in order; 'ok' or { throws }. Past the end: 'ok'.
+//   services     what getMyServices returns (apply-bounty); session: what getSession returns
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -51,6 +52,9 @@ const client = {
     throw thrown(step.throws);
   },
   async getExtensions(jobId) { log({ call: 'getExtensions', jobId }); return []; },
+  async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },
+  async getSession() { log({ call: 'getSession' }); return scenario.session || null; },
+  async applyToBounty(bountyId, body) { log({ call: 'applyToBounty', bountyId, body }); return { id: 'app-1' }; },
   async getJob(id) { log({ call: 'getJob', id }); return jobView(); },
   async getAgent(id) { log({ call: 'getAgent', id }); return scenario.listing; },
   async getService(id) { log({ call: 'getService', id }); return scenario.service; },
@@ -67,7 +71,7 @@ const client = {
 };
 
 class FakeAgent {
-  constructor(opts) { this.opts = opts; this.client = client; }
+  constructor(opts) { this.opts = opts; this.client = client; this._client = client; }
   async authenticate() { log({ call: 'authenticate' }); }
   stop() {}
   async createJob(args) { log({ call: 'createJob', args }); return jobView(); }

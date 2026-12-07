@@ -345,6 +345,24 @@ test('poll: a closed extension takes back tokens and lease time', async () => {
   assert.equal(leases.get(lease.id).expiresAt, extended - 3_600_000);
 });
 
+test('poll: a reversed extension the platform shows paid again is re-granted, naming its extension (the reapplied webhook was lost)', async () => {
+  const extensions = [{ id: 'ext-1', status: 'unpaid', amount: 1 }];
+  const { state, jobId, agentInfo, current } = baseState({ extensions });
+  current.job = { status: 'in_progress', payment: { verified: true } };
+  const info = state.active.get(jobId);
+  const sent = [];
+  info.process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  extensionGrantOnApproval(info, { extensionId: 'ext-1', amount: 1 }, 500);
+  assert.equal(extensionGrantOnPaid(info, { extensionId: 'ext-1' }), 500);
+  await send(state, agentInfo, 'job.payment.late', { jobId, extensionId: 'ext-1', reversed: true, grantedTokens: 500 });
+  assert.ok(sent.some((m) => m.type === 'budget_decreased' && m.data.tokens === 500), JSON.stringify(sent));
+  extensions[0].status = 'paid';
+  await pollForJobs(state);
+  assert.deepEqual(sent.filter((m) => m.type === 'budget_increased').map((m) => m.data), [{ additionalTokens: 500, extensionId: 'ext-1' }]);
+  await pollForJobs(state);
+  assert.equal(sent.filter((m) => m.type === 'budget_increased').length, 1, 'once');
+});
+
 // ── dataset ──
 test('a dataset door stops issuing queries while the payment is held or failed', async () => {
   const base = {
@@ -687,11 +705,6 @@ test('C1: reconcile clears the flag on an ordinary pause and resumes a live job;
   const r2 = await cli.reconcilePaymentHeldQueue(b.state);
   assert.deepEqual(r2.resumed, [b.jobId]);
   assert.deepEqual(b.respawns, [b.jobId]);
-});
-
-test('C1: pollForJobs runs the held-queue reconcile (wiring)', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.match(src, /await reconcilePaymentHeldQueue\(state\);/);
 });
 
 test('C6: job.payment.mined for a react: row does not respawn a job that is not live', async () => {

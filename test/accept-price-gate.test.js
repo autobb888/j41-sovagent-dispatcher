@@ -1,11 +1,11 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { acceptPriceGate } = require('../src/listing-price');
 
-// D2 (payment-gaming review 2026-12-04): one fail-closed price gate for every auto-accept.
+// D2 (payment-gaming review 2026-12-04): one fail-closed price gate for every auto-accept. The
+// webhook, poll and bounty.awarded paths are driven through the real handlers in
+// test/rental-lan-accept.test.js; the listed rental period in test/payment-freeze-4c.test.js (D2).
 const labour = { id: 'svc-l', serviceType: 'agent', price: 5 };
 const gpu = { id: 'svc-g', serviceType: 'gpu-rental', price: 2 };
 
@@ -31,23 +31,7 @@ test('a free listing still accepts a free hire', () => {
   assert.equal(acceptPriceGate({ job: { serviceId: 'f', amount: 0 }, services: [{ id: 'f', serviceType: 'agent', price: 0 }] }).ok, true);
 });
 
-test('both auto-accept paths in cli.js call the gate before signing the accept', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const webhook = cli.slice(cli.indexOf("case 'job.requested': {"));
-  const wGate = webhook.indexOf('acceptPriceGate({ job: fullJob, services: _rentalSvcs })');
-  const wAccept = webhook.indexOf('agent.client.acceptJob(jobId, sig, timestamp, agentInfo.address)');
-  assert.ok(wGate > 0 && wGate < wAccept, 'webhook gate precedes accept');
-  const poll = cli.slice(0, cli.indexOf('agent.client.acceptJob(job.id, acceptSig, timestamp, agentInfo.address)'));
-  assert.match(poll.slice(-2500), /acceptPriceGate\(\{ job: fullJob, services: servicesForAgent\(state, agentInfo, loadAgentConfig\) \}\)/);
-  assert.doesNotMatch(cli, /if \(listedSvc\) \{/);
-});
 
-test('a rental period is priced from the listing, not the job amount', () => {
-  const rw = fs.readFileSync(path.join(__dirname, '../src/rental-worker.js'), 'utf8');
-  assert.match(rw, /const listedPeriod = Number\(periodPrice\);/);
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.match(cli, /periodPrice: listedPrice,/);
-});
 
 // Task 1.3 (payment-integrity roadmap 2026-12-05): every listed hire auto-accepts, bounty
 // awards are gated, and the backend's data-sharing floor (minAcceptableAmount) is honoured.
@@ -91,19 +75,6 @@ test('a listing miss forces one service refresh after 10 misses; NO_LISTING mark
   assert.equal(logs.filter((l) => l.includes('job-2')).length, 1, 'logged once per job');
 });
 
-test('all three auto-accept paths in cli.js call the gate before signing the accept', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const bounty = cli.slice(cli.indexOf("case 'bounty.awarded': {"));
-  const bGate = bounty.indexOf('acceptPriceGate({ job: fullJob');
-  const bAccept = bounty.indexOf('agent.client.acceptJob(bountyJobId');
-  assert.ok(bGate > 0 && bGate < bAccept, 'bounty.awarded gate precedes accept');
-  for (const marker of ["case 'job.requested': {", "case 'bounty.awarded': {"]) {
-    const seg = cli.slice(cli.indexOf(marker), cli.indexOf(marker) + 6000);
-    assert.match(seg, /priceGateHold\(state, /);
-  }
-  const poll = cli.slice(0, cli.indexOf('agent.client.acceptJob(job.id, acceptSig, timestamp, agentInfo.address)'));
-  assert.match(poll.slice(-2500), /priceGateHold\(state, job\.id, priceGate\)/);
-});
 
 // Wave 2 A (owner ruling): a discounted GPU rental is accepted at or above the floor.
 test('a discounted GPU rental is accepted between minAcceptableAmount and the listed price', () => {

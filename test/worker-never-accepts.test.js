@@ -16,6 +16,8 @@ test('a requested (unaccepted) job does not start the worker', () => {
   assert.equal(workerMayStart('delivered'), true);
 });
 
+// Kept as a source scan: the check runs in the job-agent process's main (src/job-agent.js), which
+// has no seam to drive; an absent acceptJob call can only be asserted on the source.
 test('the worker exits non-zero and never calls acceptJob or signAccept', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/job-agent.js'), 'utf8');
   assert.doesNotMatch(src, /agent\.client\.acceptJob\(/);

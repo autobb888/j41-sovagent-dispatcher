@@ -146,11 +146,29 @@ test('job.completed with a failed re-fetch → no teardown', async () => {
   assert.equal(state.active.has('job-1'), true);
 });
 
-test('the poll path tears a completed gpu-rental down too', () => {
-  const CLI = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const poll = CLI.slice(CLI.indexOf('async function pollForJobs'), CLI.indexOf('async function handleWebhookEvent'));
-  const completedBranch = poll.slice(poll.indexOf("if (currentJob.status === 'completed') {"), poll.indexOf("} else if (currentJob.status === 'disputed')"));
-  assert.match(completedBranch, /shouldTeardownRental\(/);
-  assert.match(completedBranch, /await stopRentalJob\(state, jobId\)/);
-  assert.doesNotMatch(completedBranch, /jail runs until expiresAt/);
+test('the poll path tears a completed gpu-rental down too (released now, not at expiresAt)', async () => {
+  const { pollForJobs } = require('../src/cli.js');
+  const { state, released, stopped } = rentalState({ status: 'completed', expiresAt: Date.now() + 3 * 3600_000 });
+  state._testAgentSession.client.getMyJobs = async () => ({ data: [] });
+  state.reactivationQueue = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  const lines = [];
+  console.log = console.warn = console.error = (...a) => lines.push(a.join(' '));
+  try { await pollForJobs(state); } finally { Object.assign(console, orig); }
+  assert.deepEqual(released, ['home:1'], lines.join('\n'));
+  assert.equal(stopped.length, 0);
+  assert.equal(state.active.has('job-1'), false);
+  assert.ok(!lines.some((l) => /jail runs until expiresAt/.test(l)));
+});
+
+test('the poll path leaves a delivered gpu-rental with time left running', async () => {
+  const { pollForJobs } = require('../src/cli.js');
+  const { state, released } = rentalState({ status: 'delivered', expiresAt: Date.now() + 3 * 3600_000 });
+  state._testAgentSession.client.getMyJobs = async () => ({ data: [] });
+  state.reactivationQueue = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = console.warn = console.error = () => {};
+  try { await pollForJobs(state); } finally { Object.assign(console, orig); }
+  assert.deepEqual(released, []);
+  assert.equal(state.active.has('job-1'), true);
 });

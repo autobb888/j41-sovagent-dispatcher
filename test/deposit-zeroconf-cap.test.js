@@ -47,15 +47,50 @@ test('D7: an unreadable ledger throws instead of loading empty, and a report is 
   assert.equal(a.needsOperator[0].state, 'ledger_unreadable');
 });
 
-test('D7: the dedup ledger never evicts', () => {
-  const src = fs.readFileSync(require.resolve('../src/deposit-watcher.js'), 'utf8');
-  const fn = src.split('function _rememberCreditedTxid')[1].split('\n}\n')[0];
-  assert.doesNotMatch(fn, /splice|shift|slice/);
+// D6 / D7 through reportDeposit (these were source scans of the report path).
+const crypto = require('crypto');
+const { generateKeypair, signMessage, buildDepositReportMessage } = require('@junction41/sovagent-sdk/dist/index.js');
+const NET = 'verustest';
+function reporter(agentId, { confirmations = 0 } = {}) {
+  const kp = generateKeypair(NET);
+  const buyer = `buyer-${agentId}@`;
+  const client = {
+    async getIdentityKeys(id) { return { iaddress: 'i' + id, name: id, primaryAddresses: [kp.address], minimumSignatures: 1 }; },
+    async verifyPayment() { return { verified: true, senderVerified: true, senderVerusId: buyer }; },
+    async getTxStatus() { return { confirmations }; },
+  };
+  return async (txid, amount) => {
+    const report = { buyerVerusId: buyer, sellerVerusId: 'seller@', txid, amount: String(amount), nonce: crypto.randomBytes(8).toString('hex'), timestamp: Math.floor(Date.now() / 1000) };
+    report.signature = signMessage(kp.wif, buildDepositReportMessage(report), NET);
+    return dw.reportDeposit(agentId, client, report, 'RpayAddr', NET);
+  };
+}
+
+test('D6: reported 0-conf deposits are credited only while the open unconfirmed total stays under the cap', async () => {
+  const report = reporter('agent-d6-report');
+  assert.equal((await report('d6-a', 1.9)).credited, true);
+  assert.equal((await report('d6-b', 1.9)).credited, true); // 3.8 open
+  const third = await report('d6-c', 1.5); // 5.3 > 5: needs a confirmation
+  assert.equal(third.credited, false, JSON.stringify(third));
+  assert.match(third.message, /Waiting for 1 more confirmation/);
+  assert.equal(dw.loadDeposits('agent-d6-report').pending.find((d) => d.txid === 'd6-c').requiredConfirmations, 1);
 });
 
-test('D6: the report path decides the tier with the cap, not the bare tier table', () => {
-  const src = fs.readFileSync(require.resolve('../src/deposit-watcher.js'), 'utf8');
-  const fn = src.split('async function _reportVerifiedDeposit')[1].split('\nasync function ')[0];
-  assert.match(fn, /const required = effectiveRequiredConfirmations\(expectedAmount, loadDeposits\(agentId\), txStatus\);/);
-  assert.doesNotMatch(fn, /const required = requiredConfirmations\(/);
+test('D7: a txid credited long ago (past the dedup ledger cap) is still refused when reported again', async () => {
+  const agentId = 'agent-d7-cap';
+  const dir = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentId);
+  fs.mkdirSync(dir, { recursive: true });
+  const old = Array.from({ length: 10000 - 1 }, (_, i) => `old-${i}`);
+  fs.writeFileSync(path.join(dir, 'deposits.json'), JSON.stringify({ processed: [], pending: [], creditedTxids: old }));
+  const report = reporter(agentId, { confirmations: 10 });
+  const orig = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal((await report('new-1', 1)).credited, true); // the ledger reaches the cap
+    assert.equal((await report('new-2', 1)).credited, true); // and passes it
+    const again = await report('old-0', 1);
+    assert.equal(again.credited, false, 'the oldest credited txid is never evicted');
+    assert.match(again.message, /already processed/);
+  } finally { console.warn = orig; }
+  assert.equal(dw.loadDeposits(agentId).creditedTxids.length, 10001);
 });

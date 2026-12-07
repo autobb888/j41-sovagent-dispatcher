@@ -796,6 +796,8 @@ test('M2: end to end — an extension paid after the spawn, whose paid signal th
   assert.deepEqual(h.sent.filter((m) => m.type === 'budget_decreased'), [], 'never in its budget: nothing taken');
 });
 
+// Kept as a source scan: placing a worker (startJobContainer / startJobLocal) needs Docker or a
+// forked job-agent, with no seam in a unit test. recordPaidAtSpawn's effect is driven above.
 test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-retry respawns) goes through spawnJobWorker, which records paidAtSpawn after the worker is placed', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const bodyOf = (sig) => {
@@ -820,18 +822,16 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
   assert.match(rec, /active\.paidAtSpawn = await paidExtensionsAtSpawn\(/);
 });
 
-test('item 7: wiring — the worker routes both budget messages through budget-reversal; every re-grant names its extension', () => {
+// Kept as a source scan: the worker's message handler runs inside the job-agent process
+// (src/job-agent.js main) and has no seam to drive it. The dispatcher side (every re-grant names
+// its extension; a reversal passes its amounts) is driven in test/extension-grant.test.js and
+// test/payment-signal.test.js.
+test('item 7: wiring — the worker routes both budget messages through budget-reversal', () => {
   const agent = fs.readFileSync(path.join(__dirname, '../src/job-agent.js'), 'utf8');
   const inc = agent.split("case 'budget_increased': {")[1].split('break;')[0];
   assert.match(inc, /applyBudgetIncrease\(_executor, _reversalShortfall, msg\.data\)/);
   const dec = agent.split("case 'budget_decreased': {")[1].split('break;')[0];
   assert.match(dec, /applyBudgetDecrease\(_executor, _reversalShortfall, msg\.data\)/);
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const sends = src.match(/type: 'budget_increased', data: \{[^}]*\}/g);
-  assert.ok(sends.length >= 3, sends.join('\n'));
-  for (const s of sends) assert.match(s, /extensionId/, s);
-  const sig = src.split('async function handlePaymentSignal(')[1].split('\n}\n')[0];
-  assert.match(sig, /reverseExtensionGrant\(state, jobId, data\.extensionId, \{ reversed: data\.reversed, grantedTokens: data\.grantedTokens \}\)/);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1016,11 +1016,11 @@ test('item 9: the poller warns ONCE while the rate is stale, never logs it healt
   cli._resetVrscRatePoll();
 });
 
-test('item 9: the poll uses [budget].rate_max_age_ms, the same limit the container enforces', () => {
+// One poll (max age, the poll's clock, the container stamp) is driven in this file (item 9 above)
+// and in test/vrsc-rate-poll.test.js. Kept as a source scan: the timer loop builds a real
+// J41Client for the live API and is not exported.
+test('item 9: wiring — the timer loop polls through pollVrscRateOnce', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const once = src.slice(src.indexOf('async function pollVrscRateOnce'), src.indexOf('function startVrscRatePoller'));
-  assert.match(once, /const maxAge = Number\(cfg\.budget\.rate_max_age_ms\) \|\| 0;/);
-  assert.match(once, /nextPolledRate\(_polledVrscRate, \{ rate \}, nowMs, maxAge\)/);
   const start = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
   assert.match(start, /await pollVrscRateOnce\(client\)/);
 });
@@ -1130,6 +1130,21 @@ async function startRework(h) {
   await deliverAll(h, wire.reworkAccept(h.be));
   assert.equal(reworkSends(h).length, 1, 'the rework is running');
 }
+
+// WS5 (this was a scan of the poll's rework branch): a priced rework starts only once its
+// invoice is paid, on the poll path too.
+test('WS5: the poll does not start a priced rework while its invoice is unpaid (webhooks lost); it starts once paid', async () => {
+  const h = harness();
+  h.be.db.status = 'disputed';
+  h.be.watch.push(wire.hireRow(h.be)); // pending, within its deadline: not unpaid
+  wire.reworkAccept(h.be, { cost: 2, extensionId: 'rw-poll' }); // job.dispute.rework_accepted never delivered
+  await captureLogs(() => pollForJobs(h.state));
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(reworkSends(h).length, 0, 'invoice unpaid: not started');
+  wire.reworkPaid(h.be, 'rw-poll'); // job.extension_paid (kind rework) never delivered either
+  await captureLogs(() => pollForJobs(h.state));
+  assert.equal(reworkSends(h).length, 1, 'paid: the poll starts it');
+});
 
 test('M1: a running rework whose hire goes late is stopped by the late webhook (work kept), and resumed once the hire mines', async () => {
   const { h, row } = runningRework();
@@ -1261,14 +1276,9 @@ test('item 12: the buyer\'s free extension (job.resumed) respawns the paused wor
   assert.deepEqual(h.extensionRequests, []);
 });
 
-test('item 12: wiring — job.paused has no extension request, and shouldAutoExtendPaused is gone', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const s = src.indexOf("case 'job.paused':");
-  const block = src.slice(s, src.indexOf("case 'job.delivered':", s));
-  assert.doesNotMatch(block, /requestExtension/);
-  assert.match(block, /await moveJobToReactivationQueue\(state, jobId\);/);
+// The handler itself (queued, no extension request) is driven by the item 12 tests above.
+test('item 12: shouldAutoExtendPaused is gone', () => {
   assert.equal(require('../src/reactivation-poll.js').shouldAutoExtendPaused, undefined);
-  assert.equal(/shouldAutoExtendPaused/.test(src), false);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

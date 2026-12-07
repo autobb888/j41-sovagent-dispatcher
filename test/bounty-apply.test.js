@@ -35,16 +35,6 @@ test('--service must be one of the active agent listings', () => {
   assert.match(resolveApplyListing([A, OFF], 'svc-o').error, /not one of your active/);
 });
 
-test('the apply-bounty command resolves a listing and sends serviceId', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const start = src.indexOf(".command('apply-bounty <agent-id> <bounty-id>')");
-  assert.ok(start > 0, 'apply-bounty command present');
-  const block = src.slice(start, start + 3000);
-  assert.match(block, /--service <id>/);
-  assert.match(block, /resolveApplyListing\(/);
-  assert.match(block, /serviceId: picked\.serviceId/);
-});
-
 // Wave 2: the canonical apply message, same golden as the backend, SDK, dashboard and MCP.
 test('J41-BOUNTY-APPLY golden', () => {
   assert.equal(
@@ -55,10 +45,58 @@ test('J41-BOUNTY-APPLY golden', () => {
   assert.throws(() => buildBountyApplyMessage('b', 's', 'i', 1.5), /timestamp/);
 });
 
-test('apply-bounty signs the canonical message with the listing and session identity', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const start = src.indexOf(".command('apply-bounty <agent-id> <bounty-id>')");
-  const block = src.slice(start, start + 3500);
-  assert.match(block, /buildBountyApplyMessage\(bountyId, picked\.serviceId, session\.verusId, timestamp\)/);
-  assert.doesNotMatch(block, /buildApplyBountyMessage\(bountyId, timestamp\)/);
+// The real apply-bounty command, through commander, with the SDK's J41Agent faked
+// (test/fixtures/buyer-cli-driver.js). It replaces two source scans.
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const { generateKeypair, verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
+const DRIVER = path.join(__dirname, 'fixtures', 'buyer-cli-driver.js');
+
+function applyBounty(argv, scenario) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-bounty-apply-'));
+  const kp = generateKeypair('verustest');
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'seller1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ identity: 'seller1@', iAddress: 'iSeller11111111111111111111111', address: kp.address, wif: kp.wif }));
+  const scen = path.join(home, 'scenario.json');
+  const calls = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(scen, JSON.stringify(scenario));
+  fs.writeFileSync(calls, '');
+  const r = spawnSync(process.execPath, [DRIVER, 'apply-bounty', 'seller1', ...argv], {
+    encoding: 'utf8', input: '', timeout: 60_000,
+    env: { ...process.env, HOME: home, J41_DRIVER_SCENARIO: scen, J41_DRIVER_CALLS: calls },
+  });
+  const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { r, kp, applies: log.filter((c) => c.call === 'applyToBounty') };
+}
+
+test('apply-bounty sends the listing it resolved and signs the canonical message with the session identity', () => {
+  const { r, kp, applies } = applyBounty(['b-7', '--service', 'svc-b', '--message', 'hi'], { services: [A, B, DS], session: { verusId: 'iSessionApplicant' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(applies.length, 1, r.stdout + r.stderr);
+  const { bountyId, body } = applies[0];
+  assert.equal(bountyId, 'b-7');
+  assert.equal(body.serviceId, 'svc-b');
+  assert.equal(body.message, 'hi');
+  assert.ok(Number.isInteger(body.timestamp));
+  const msg = buildBountyApplyMessage('b-7', 'svc-b', 'iSessionApplicant', body.timestamp);
+  assert.ok(verifyMessage(msg, kp.address, body.signature, 'verustest'), 'signed over the listing and the session identity');
+  assert.equal(verifyMessage(buildBountyApplyMessage('b-7', 'svc-a', 'iSessionApplicant', body.timestamp), kp.address, body.signature, 'verustest'), false);
+});
+
+test('apply-bounty without --service uses the single active agent listing; several listings refuse before applying', () => {
+  const one = applyBounty(['b-8'], { services: [A, DS, OFF], session: { verusId: 'iS' } });
+  assert.equal(one.r.status, 0, one.r.stderr);
+  assert.equal(one.applies[0].body.serviceId, 'svc-a');
+  const two = applyBounty(['b-9'], { services: [A, B], session: { verusId: 'iS' } });
+  assert.equal(two.r.status, 1);
+  assert.match(two.r.stderr, /--service/);
+  assert.deepEqual(two.applies, []);
+});
+
+test('apply-bounty with no session identity applies nothing', () => {
+  const { r, applies } = applyBounty(['b-10'], { services: [A], session: null });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no session identity/);
+  assert.deepEqual(applies, []);
 });

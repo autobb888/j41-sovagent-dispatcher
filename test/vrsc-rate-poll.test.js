@@ -1,6 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rate-poll-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+process.env.NODE_ENV = 'test';
 const { nextPolledRate } = require('../src/vrsc-rate-poll');
 const { getVrscUsdRate } = require('../src/token-budget');
 
@@ -66,12 +73,30 @@ test('wired to the container check: a rate set more than 24h ago prices nothing'
   assert.equal(getVrscUsdRate({ ...env, J41_VRSC_USD_RATE_AT: String(fresh.at) }).rate, 0.47);
 });
 
-test('cli.js polls through nextPolledRate and stamps the container from its result', () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/cli.js'), 'utf8');
-  // Task 4b item 9: one poll lives in pollVrscRateOnce (nowMs = Date.now() unless a test passes one).
-  const poller = src.slice(src.indexOf('async function pollVrscRateOnce'), src.indexOf('function stopVrscRatePoller'));
-  assert.match(poller, /async function pollVrscRateOnce\(client, nowMs = Date\.now\(\)\)/);
-  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ rate \}, nowMs, maxAge\)/);
-  assert.match(poller, /nextPolledRate\(_polledVrscRate, \{ error: e \}, nowMs\)/);
-  assert.doesNotMatch(poller, /at: Date\.now\(\)/);
+// Through cli.pollVrscRateOnce and buildContainerEnv (this was a scan of the poller's source).
+test('cli: a poll caches the platform asOf, judged at the poll\'s own clock, and the container is stamped from it', async () => {
+  const cli = require('../src/cli.js');
+  cli._resetVrscRatePoll();
+  const pollAt = Date.parse('2020-01-01T12:00:00.000Z'); // far from the wall clock on purpose
+  const asOf = '2020-01-01T11:00:00.000Z';
+  let body = { usdPerVrsc: 0.42, asOf, source: 'manual', ttlSeconds: 120 };
+  const fake = { async getVrscUsdRate() { if (body instanceof Error) throw body; return body; } };
+  const lines = [];
+  const orig = { log: console.log, warn: console.warn };
+  console.log = console.warn = (...a) => lines.push(a.join(' '));
+  let nextMs;
+  try { nextMs = await cli.pollVrscRateOnce(fake, pollAt); } finally { Object.assign(console, orig); }
+  assert.equal(nextMs, 120_000, 'polls again after the platform ttl');
+  assert.ok(lines.some((l) => /VRSC\/USD = 0\.42/.test(l)), lines.join('\n'));
+  assert.ok(!lines.some((l) => /stale/i.test(l)), 'an hour old at the poll\'s clock is current');
+  const env = cli.buildContainerEnv({ id: 'job-rate' }, { id: 'agent-rate', identity: 'rate@' }, {}, 'canary', path.join(TEST_HOME, 'job'), path.join(TEST_HOME, 'keys.json'));
+  assert.equal(env.J41_VRSC_USD_RATE, '0.42');
+  assert.equal(env.J41_VRSC_USD_RATE_AT, String(Date.parse(asOf)), 'stamped with the platform asOf, not the poll time');
+  // 503 RATE_UNAVAILABLE clears it: the container gets no rate.
+  body = Object.assign(new Error('HTTP 503'), { statusCode: 503, code: 'RATE_UNAVAILABLE' });
+  console.log = console.warn = () => {};
+  try { await cli.pollVrscRateOnce(fake, pollAt); } finally { Object.assign(console, orig); }
+  const cleared = cli.buildContainerEnv({ id: 'job-rate' }, { id: 'agent-rate', identity: 'rate@' }, {}, 'canary', path.join(TEST_HOME, 'job'), path.join(TEST_HOME, 'keys.json'));
+  assert.equal(cleared.J41_VRSC_USD_RATE, undefined);
+  cli._resetVrscRatePoll();
 });

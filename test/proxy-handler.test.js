@@ -159,12 +159,12 @@ function agentConfigsFor(agentId) {
 }
 
 // Minimal mock req/res that drives handleProxyRequest and resolves when done.
-function runProxy(agentId, key, bodyObj) {
+function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions') {
   return new Promise((resolve) => {
     const body = JSON.stringify(bodyObj);
     const req = {
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      url: '/j41/proxy/v1/chat/completions',
+      url,
       method: 'POST',
     };
     const chunks = [];
@@ -569,4 +569,92 @@ test('a non-streaming RST refunds the reservation ONCE, not twice', async () => 
     `a failed request must never leave the buyer richer; deposited=${deposit} remaining=${remaining}`);
   assert.ok(Math.abs(remaining - deposit) < 1e-9,
     `the reservation should be refunded exactly once; deposited=${deposit} remaining=${remaining}`);
+});
+
+// ── D4 / D5 / D9 (payment-gaming review 2026-12-04), through the handler ─────────────────────
+// These replace source scans in test/proxy-reservation.test.js.
+
+test('D4: n>1 is refused before anything is reserved or forwarded', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  lastUpstreamBody = null;
+  const agentId = 'agent-d4-n';
+  const buyer = 'iBuyerD4N';
+  const key = mintApiKey(agentId, buyer).key;
+  creditDeposit(agentId, buyer, 1000, 'tx-d4-n');
+  const r = await runProxy(agentId, key, { model: MODEL, n: 2, max_tokens: 50, messages: [] });
+  assert.equal(r.statusCode, 400, r.body);
+  assert.match(r.body, /n must be 1/);
+  assert.equal(lastUpstreamBody, null, 'never forwarded');
+  assert.ok(Math.abs(getBalance(agentId, buyer) - 1000) < 1e-12, 'nothing reserved');
+  const one = await runProxy(agentId, key, { model: MODEL, n: 1, max_tokens: 50, messages: [] });
+  assert.equal(one.statusCode, 200, one.body);
+});
+
+test('D4: the forwarded body asks the upstream for no more than the cap that was reserved', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  const agentId = 'agent-d4-bound';
+  const buyer = 'iBuyerD4Bound';
+  const key = mintApiKey(agentId, buyer).key;
+  creditDeposit(agentId, buyer, 1000, 'tx-d4-bound');
+  const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 100, max_completion_tokens: 900000, messages: [] });
+  assert.equal(r.statusCode, 200, r.body);
+  const fwd = JSON.parse(lastUpstreamBody);
+  assert.equal(fwd.max_tokens, 200000, 'J41_PROXY_MAX_OUTPUT_TOKENS_CAP');
+  assert.equal(fwd.max_completion_tokens, 200000);
+});
+
+test('D5: a non-completion path is refused, refunded and never forwarded with the seller key', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  const agentId = 'agent-d5-path';
+  const buyer = 'iBuyerD5Path';
+  const key = mintApiKey(agentId, buyer).key;
+  creditDeposit(agentId, buyer, 1000, 'tx-d5-path');
+  for (const url of ['/j41/proxy/v1/files', '/j41/proxy/v1/chat/completions/../../files', '/j41/proxy/v1/embeddings']) {
+    lastUpstreamBody = null;
+    const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] }, url);
+    assert.equal(r.statusCode, 404, `${url}: ${r.body}`);
+    assert.equal(lastUpstreamBody, null, `${url} forwarded`);
+    assert.ok(Math.abs(getBalance(agentId, buyer) - 1000) < 1e-12, `${url}: the reservation is refunded`);
+  }
+  assert.equal(inflight._count(agentId, buyer), 0);
+});
+
+test('D9: after three upstream timeouts the buyer is cooled off that seller (429, not forwarded); another buyer is not', async () => {
+  inflight._reset();
+  process.env.J41_PROXY_UPSTREAM_TIMEOUT = '150';
+  process.env.J41_PROXY_DRAIN_CAP_MS = '30'; // the seller's upstream slot is held until the drain cap
+  const { invalidateConfigCache } = require('../src/config-loader.js');
+  invalidateConfigCache();
+  const agentId = 'agent-d9-cool';
+  const buyer = 'iBuyerD9Cool';
+  const other = 'iBuyerD9Other';
+  const key = mintApiKey(agentId, buyer).key;
+  const otherKey = mintApiKey(agentId, other).key;
+  creditDeposit(agentId, buyer, 1000, 'tx-d9-cool');
+  creditDeposit(agentId, other, 1000, 'tx-d9-other');
+  try {
+    upstreamMode = 'hang';
+    for (let i = 0; i < 3; i++) {
+      const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] });
+      assert.notEqual(r.statusCode, 429, `timeout ${i + 1} is not yet cooled off: ${r.body}`);
+      assert.match(r.body, /timed out/);
+    }
+    upstreamMode = 'json';
+    lastUpstreamBody = null;
+    const cooled = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] });
+    assert.equal(cooled.statusCode, 429, cooled.body);
+    assert.equal(JSON.parse(cooled.body).code, 'TIMEOUT_COOLDOWN');
+    assert.ok(Number(cooled.headers['Retry-After']) > 0);
+    assert.equal(lastUpstreamBody, null, 'a cooled-off call is not forwarded');
+    assert.ok(Math.abs(getBalance(agentId, buyer) - 1000) < 1e-9, 'timed-out calls were refunded; the cooled call reserved nothing');
+    const fine = await runProxy(agentId, otherKey, { model: MODEL, max_tokens: 50, messages: [] });
+    assert.equal(fine.statusCode, 200, fine.body);
+  } finally {
+    delete process.env.J41_PROXY_UPSTREAM_TIMEOUT;
+    delete process.env.J41_PROXY_DRAIN_CAP_MS;
+    invalidateConfigCache();
+  }
 });

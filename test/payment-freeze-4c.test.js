@@ -1688,6 +1688,24 @@ test('F5: a free or unpriced Vast hire is refused without ackPostpayVastRisk —
   await captureLogs(() => assert.rejects(() => cli.startRentalJobWired(g.state, free, g.agentInfo), (e) => !/VAST_/.test(e.message)));
 });
 
+// D2 (this was a scan of cli.js for `periodPrice: listedPrice`): the rental start gets the
+// LISTED period price and period, read from the listing, not the job amount.
+test('D2: startRentalJobWired prices the rental period from the listing it reads, not the job amount', async () => {
+  const job = vastJob({ amount: 3, payment: { verified: true, watchState: null } });
+  const h = vastAgent([job]);
+  const starts = [];
+  h.state._testStartRentalJob = async (args) => { starts.push(args); };
+  await captureLogs(() => cli.startRentalJobWired(h.state, job, h.agentInfo));
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].periodPrice, 5, 'getService price, not job.amount 3');
+  assert.equal(starts[0].jobTimeoutMin, 60, "getService turnaround '1 hours'");
+  // an unreadable listing: no listed price, so the worker falls back (agreed price, then amount)
+  h.state._testAgentSession.client.getService = async () => { throw new Error('ECONNRESET'); };
+  await captureLogs(() => cli.startRentalJobWired(h.state, job, h.agentInfo));
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].periodPrice, null);
+});
+
 test('F6c: a rental refused because the host cannot pause a jail is a skip too; the backend is told once per job (the attach-failed report), and a failed report does not throw', async () => {
   const h = vastAgent([]);
   const cl = h.state._testAgentSession.client;

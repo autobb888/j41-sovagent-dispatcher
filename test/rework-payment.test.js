@@ -2,8 +2,6 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision } = require('../src/rework-payment');
 
 // WS5: a priced rework is paid before it starts.
@@ -27,32 +25,15 @@ test('only job.extension_paid with kind rework starts the rework', () => {
   assert.equal(isReworkPaid({ extensionId: 'e' }), false);
 });
 
-test('cli wiring: webhook, poll and extension_paid all go through the rework-payment gate', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const hook = cli.split("case 'job.dispute.rework_accepted': {")[1].split('case ')[0];
-  assert.match(hook, /if \(reworkAwaitingPayment\(data\)\)/);
-  assert.ok(hook.indexOf('reworkAwaitingPayment(data)') < hook.indexOf('sendToJobAgent('));
-  const poll = cli.split("} else if (currentJob.status === 'rework') {")[1].split('} else if')[0];
-  assert.match(poll, /if \(reworkAwaitingPayment\(currentJob\)\)/);
-  assert.ok(poll.indexOf('reworkAwaitingPayment(currentJob)') < poll.indexOf('sendToJobAgent('));
-  const paid = cli.split("case 'job.extension_paid': {")[1].split("case 'job.extension_rejected'")[0];
-  assert.match(paid, /if \(isReworkPaid\(data\)\) \{\n\s+await startPaidRework\(state, agentInfo, jobId, data\);\n\s+break;/);
-  // The rework branch runs before any token or lease grant.
-  assert.ok(paid.indexOf('isReworkPaid(data)') < paid.indexOf('extensionGrantOnPaid('));
-  assert.ok(paid.indexOf('isReworkPaid(data)') < paid.indexOf('applyRentalExtension('));
-  const sig = cli.split('async function handlePaymentSignal(')[1].split('\n}\n')[0];
-  assert.match(sig, /if \(data\?\.extensionId && data\.kind === 'rework'\) \{\n(\s+\/\/.*\n)*\s+await handleReworkPaymentSignal/);
-  assert.ok(sig.indexOf("data.kind === 'rework'") < sig.indexOf('reverseExtensionGrant('));
-});
+// The CLI wiring (webhook, poll, extension_paid, payment signals, the poll's extension grants)
+// is driven through the real handlers in test/payment-minors-4b.test.js and
+// test/payment-freeze-4c.test.js; it was a source scan here.
 
 test('a rework invoice row is never a token or lease grant', () => {
   assert.equal(isReworkExtension({ id: 'e', kind: 'rework' }), true);
   assert.equal(isReworkExtension({ id: 'e', kind: 'extension' }), false);
   assert.equal(isReworkExtension({ id: 'e' }), false);
   assert.equal(isReworkExtension(null), false);
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.match(cli, /if \(!ext \|\| !ext\.id\) continue;\n(\s+\/\/.*\n)*\s+if \(isReworkExtension\(ext\)\) continue;/);
-  assert.match(cli, /e\.status === 'paid' && !isReworkExtension\(e\)/);
 });
 
 test('rework payment signals: late holds, mined resumes, conflicted only when reverted', () => {
