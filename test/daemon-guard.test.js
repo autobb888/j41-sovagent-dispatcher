@@ -61,13 +61,31 @@ test('(d) previousDaemon: EPERM is alive and cannot be stopped; pid 1 from outsi
   const kill = (code) => () => { if (code) throw Object.assign(new Error(code), { code }); return true; };
   assert.equal(previousDaemon(null, { selfPid: 50, kill: kill() }).state, 'none');
   assert.equal(previousDaemon(50, { selfPid: 50, kill: kill() }).state, 'none', 'our own pid (a container restart)');
-  assert.equal(previousDaemon(4242, { selfPid: 50, kill: kill() }).state, 'running');
+  assert.equal(previousDaemon(4242, { selfPid: 50, kill: kill(), identify: () => 'dispatcher' }).state, 'running');
   assert.equal(previousDaemon(4242, { selfPid: 50, kill: kill('ESRCH') }).state, 'none');
   assert.equal(previousDaemon(4242, { selfPid: 50, kill: kill('EPERM') }).state, 'foreign');
   assert.equal(previousDaemon(4242, { selfPid: 50, kill: kill('EINVAL') }).state, 'foreign', 'anything else: fail closed');
   let signalled = false;
   assert.equal(previousDaemon(1, { selfPid: 50, kill: () => { signalled = true; } }).state, 'foreign');
   assert.equal(signalled, false, 'pid 1 here is init, not a dispatcher this process can stop');
+});
+
+test('M7 (final review): a live pid that is not a dispatcher is never signalled; one not known to be one refuses', () => {
+  const alive = () => true;
+  const other = previousDaemon(4242, { selfPid: 50, kill: alive, identify: () => 'other' });
+  assert.equal(other.state, 'none');
+  assert.equal(other.notDispatcher, true);
+  assert.equal(previousDaemon(4242, { selfPid: 50, kill: alive, identify: () => 'unknown' }).state, 'foreign');
+  const { identifyProcess } = require('../src/daemon-guard');
+  const cmd = (c) => ({ readCmdline: () => c, readBoots: () => [] });
+  assert.equal(identifyProcess(7, cmd('node\0/usr/lib/node_modules/@junction41/dispatcher/src/cli.js\0start\0')), 'dispatcher');
+  assert.equal(identifyProcess(7, cmd('/usr/bin/j41-dispatcher\0start\0--webhook-url\0x\0')), 'dispatcher');
+  assert.equal(identifyProcess(7, cmd('node\0src/cli.js\0status\0')), 'other', 'a one-shot CLI is not the daemon');
+  assert.equal(identifyProcess(7, cmd('/usr/bin/vim\0notes.txt\0')), 'other');
+  const noProc = (boots) => ({ readCmdline: () => { throw new Error('ENOENT'); }, readBoots: () => boots, pidNs: '' });
+  assert.equal(identifyProcess(7, noProc([{ pid: 7, ns: '' }])), 'dispatcher', 'no /proc: a boot record of this pid in our namespace');
+  assert.equal(identifyProcess(7, noProc([{ pid: 7, ns: '123' }])), 'unknown');
+  assert.equal(identifyProcess(7, noProc([])), 'unknown');
 });
 
 test('F1.6 previousDaemon: pid 1 is left to the control socket only on Linux; every other foreign pid is refused outright', () => {
@@ -277,7 +295,10 @@ test('(d) `start` still stops a previous dispatcher it can signal, waits for it,
     // child is never read as "did not exit".
     env: { J41_STOP_WAIT_MS: String(6 * 60 * 60 * 1000) },
     beforeStart: async (home) => {
-      child = spawn(process.execPath, ['-e', "setInterval(() => {}, 1000); console.log('up')"], { stdio: ['ignore', 'pipe', 'inherit'] });
+      // M7: it looks like a dispatcher (`<...>/cli.js start`), so it is signalled.
+      const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-fake-disp-')), 'cli.js');
+      fs.writeFileSync(fake, "setInterval(() => {}, 1000); console.log('up')");
+      child = spawn(process.execPath, [fake, 'start'], { stdio: ['ignore', 'pipe', 'inherit'] });
       await new Promise((res) => child.stdout.once('data', res));
       fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(child.pid));
     },
@@ -294,6 +315,38 @@ test('(d) `start` still stops a previous dispatcher it can signal, waits for it,
   }
 });
 
+// M7 (final review): a fake pid has no /proc entry, so its boot record is what says it is a dispatcher.
+let FAKE_BOOTS = null;
+function fakeDispatcherBoot(home, pid) {
+  const sg = require('../src/steal-gate');
+  const file = path.join(home, '.j41', 'dispatcher', 'daemon-boots.json');
+  FAKE_BOOTS = JSON.stringify({ boots: [{ ns: sg.PID_NS, nonce: '0123456789abcdef', pid, bootTime: Date.now() - 60_000 }] });
+  fs.writeFileSync(file, FAKE_BOOTS);
+  return file;
+}
+
+test('M7 (final review): `start` never signals a pid-file pid that is not a dispatcher, and starts', async () => {
+  let child = null;
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: async (home) => {
+      child = spawn(process.execPath, ['-e', "setInterval(() => {}, 1000); console.log('up')"], { stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise((res) => child.stdout.once('data', res));
+      fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(child.pid));
+    },
+  });
+  try {
+    assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+    assert.ok(!r.logged(`Stopping previous dispatcher (PID ${child.pid})`), 'not signalled');
+    assert.equal(child.signalCode, null);
+    assert.equal(child.exitCode, null, 'the unrelated process is still running');
+    assert.ok(r.logged('is not a dispatcher'), r.output.slice(-20).join('\n'));
+  } finally {
+    await r.teardown();
+    try { child.kill('SIGKILL'); } catch { /* gone */ }
+  }
+});
+
 /** Replace process.kill for one fake pid only, for the length of a harnessed start. */
 function fakeKill(pid, onKill) {
   const real = process.kill;
@@ -303,11 +356,13 @@ function fakeKill(pid, onKill) {
 
 test('(d) `start` refuses when the previous dispatcher cannot be signalled after all (EPERM at the SIGTERM)', async () => {
   const FAKE = 3999999;
+  let bootsFile = null;
   let restore = () => {};
   const r = await runStart({
     agents: AGENTS,
     beforeStart: (home) => {
       fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(FAKE));
+      bootsFile = fakeDispatcherBoot(home, FAKE);
       restore = fakeKill(FAKE, (sig) => {
         if (sig === 0) return true;
         throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
@@ -317,7 +372,7 @@ test('(d) `start` refuses when the previous dispatcher cannot be signalled after
   try {
     assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
     assert.match(r.stderr, /Could not stop the previous dispatcher/);
-    assert.equal(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'daemon-boots.json')), false);
+    assert.equal(fs.readFileSync(bootsFile, 'utf8'), FAKE_BOOTS, 'this boot was not recorded');
   } finally { restore(); await r.teardown(); }
 });
 
@@ -346,19 +401,21 @@ test('(d) `start` refuses a pid file naming a live process it cannot signal (EPE
 
 test('(d) `start` refuses when the previous dispatcher does not exit within the wait', async () => {
   const FAKE = 3999998;
+  let bootsFile = null;
   let restore = () => {};
   const r = await runStart({
     agents: AGENTS,
     env: { J41_STOP_WAIT_MS: '5000' },
     beforeStart: (home) => {
       fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(FAKE));
+      bootsFile = fakeDispatcherBoot(home, FAKE);
       restore = fakeKill(FAKE, () => true);
     },
   });
   try {
     assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
     assert.match(r.stderr, /did not exit within/);
-    assert.equal(fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'daemon-boots.json')), false);
+    assert.equal(fs.readFileSync(bootsFile, 'utf8'), FAKE_BOOTS, 'this boot was not recorded');
   } finally { restore(); await r.teardown(); }
 });
 

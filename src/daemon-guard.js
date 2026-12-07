@@ -56,11 +56,42 @@ function probeControlSocket(socketPath, { timeoutMs = 2000, connect = net.create
 }
 
 /**
- * The dispatcher named by dispatcher.pid: { state: 'none' } (no pid, our own pid, or gone),
- * { state: 'running' } (alive and ours to signal), or { state: 'foreign', reason } (alive, or not
- * known to be gone, and not ours to signal: refuse to start).
+ * Final review lane B, M7: is live process `pid` a dispatcher? `start` sends SIGTERM to the pid in
+ * dispatcher.pid; a pid file left by an unclean reboot, or written inside a container, can name an
+ * unrelated process of this user. Returns 'dispatcher', 'other' or 'unknown':
+ *  - /proc/<pid>/cmdline readable: a dispatcher runs `<...>cli.js start` or `j41-dispatcher start`;
+ *  - else a daemon-boots record of this pid in our pid namespace (the daemon records every boot);
+ *  - else unknown (callers refuse: fail closed).
  */
-function previousDaemon(oldPid, { selfPid = process.pid, kill = (pid, sig) => process.kill(pid, sig), platform = process.platform } = {}) {
+function identifyProcess(pid, {
+  readCmdline = (p) => require('fs').readFileSync(`/proc/${p}/cmdline`, 'utf8'),
+  readBoots = () => require('./steal-gate').readDaemonBoots(),
+  pidNs = require('./steal-gate').PID_NS,
+} = {}) {
+  let cmd = null;
+  try { cmd = readCmdline(pid); } catch { cmd = null; }
+  if (typeof cmd === 'string' && cmd.length) {
+    const args = cmd.split('\0').filter(Boolean);
+    const isEntry = args.some((a) => /(^|\/)cli\.js$/.test(a) || /(^|\/)j41-dispatcher$/.test(a));
+    return isEntry && args.includes('start') ? 'dispatcher' : 'other';
+  }
+  try {
+    const boots = readBoots();
+    if (Array.isArray(boots) && boots.some((b) => b && b.pid === pid && String(b.ns) === String(pidNs))) return 'dispatcher';
+  } catch { /* unreadable: unknown */ }
+  return 'unknown';
+}
+
+/**
+ * The dispatcher named by dispatcher.pid: { state: 'none' } (no pid, our own pid, gone, or a live
+ * process that is not a dispatcher: M7, never signalled), { state: 'running' } (a dispatcher, ours
+ * to signal), or { state: 'foreign', reason } (alive, or not known to be gone, and not ours to
+ * signal, or not known to be a dispatcher: refuse to start).
+ */
+function previousDaemon(oldPid, {
+  selfPid = process.pid, kill = (pid, sig) => process.kill(pid, sig), platform = process.platform,
+  identify = (pid) => identifyProcess(pid),
+} = {}) {
   const pid = Number(oldPid);
   if (!Number.isInteger(pid) || pid <= 0 || pid === selfPid) return { state: 'none' };
   if (pid === 1) {
@@ -72,12 +103,15 @@ function previousDaemon(oldPid, { selfPid = process.pid, kill = (pid, sig) => pr
   }
   try {
     kill(pid, 0);
-    return { state: 'running' };
   } catch (e) {
     if (e && e.code === 'ESRCH') return { state: 'none' };
     if (e && e.code === 'EPERM') return { state: 'foreign', reason: `process ${pid} exists but is not this user's to stop (EPERM)` };
     return { state: 'foreign', reason: `process ${pid} could not be checked (${(e && e.code) || (e && e.message) || e})` };
   }
+  const who = identify(pid);
+  if (who === 'dispatcher') return { state: 'running' };
+  if (who === 'other') return { state: 'none', notDispatcher: true, reason: `process ${pid} is running but is not a dispatcher (the pid file is stale); it is not signalled` };
+  return { state: 'foreign', reason: `process ${pid} is running and could not be confirmed to be a dispatcher (no /proc and no boot record of it)` };
 }
 
-module.exports = { probeControlSocket, previousDaemon, STALE_SOCKET_CODES };
+module.exports = { probeControlSocket, previousDaemon, identifyProcess, STALE_SOCKET_CODES };

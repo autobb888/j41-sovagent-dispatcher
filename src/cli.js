@@ -7425,6 +7425,7 @@ program
       if (fs.existsSync(PID_FILE)) oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
     } catch { /* unreadable: the control-socket check below still guards */ }
     const prevDaemon = previousDaemon(oldPid);
+    if (prevDaemon.notDispatcher) console.warn(`  ⚠️  ${PID_FILE}: ${prevDaemon.reason}.`);
     // Fix round 4, F1.6: pid 1 in the pid file was written by a dispatcher running as PID 1 of a
     // container. Its pid cannot be tested from here, but its control socket can: a daemon binds it
     // before it writes its pid. So that case is decided by the bind below (a live socket refuses,
