@@ -11886,8 +11886,50 @@ function savePendingRefunds(obj, filePath = PENDING_REFUNDS_PATH) {
     const tmp = `${filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, filePath);
+    return true;
   } catch (e) {
     console.error(`[refund] Could not save pending-refunds ledger: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * Fix round 1, M7: change pending-refunds.json under a file lock, from a FRESH read.
+ *
+ * The drain, `refunds approve`, `refunds reject`, the dispute sweep and crash recovery all
+ * read-modify-write this file, several of them in other processes and across awaits. Writing
+ * back a snapshot read earlier dropped whatever another writer had stored meanwhile — a
+ * refundTxid among it, which is the record that a refund already left. `fn(map)` changes the
+ * map in place. Returns true when written. An unreadable ledger is never overwritten (false):
+ * it may hold entries nobody can see right now.
+ */
+function updatePendingRefunds(fn, filePath = PENDING_REFUNDS_PATH) {
+  const { acquireFileLockSync, releaseFileLock } = require('./file-lock.js');
+  const lockPath = `${filePath}.lock`;
+  let token = null;
+  try {
+    token = acquireFileLockSync(lockPath, { timeoutMs: 5000, staleMs: 2000 });
+  } catch (e) {
+    console.error(`[refund] pending-refunds ledger lock failed (${e.message}) — not written`);
+    return false;
+  }
+  if (!token) {
+    console.error('[refund] pending-refunds ledger is busy (no lock within 5s) — not written');
+    return false;
+  }
+  try {
+    let map;
+    try {
+      map = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : {};
+      if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
+    } catch (e) {
+      console.error(`[refund] pending-refunds ledger is unreadable (${e.message}) — not overwriting it`);
+      return false;
+    }
+    fn(map);
+    return savePendingRefunds(map, filePath);
+  } finally {
+    releaseFileLock(lockPath, token);
   }
 }
 
@@ -11914,8 +11956,10 @@ function markJobRefunded(jobId) {
     const tmp = `${REFUNDED_JOBS_PATH}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify([...refunded], null, 2), { mode: 0o600 });
     fs.renameSync(tmp, REFUNDED_JOBS_PATH);
+    return true;
   } catch (e) {
     console.error(`[refund] Could not mark job ${jobId.substring(0, 8)} refunded: ${e.message}`);
+    return false;
   }
 }
 
@@ -11943,12 +11987,36 @@ function refundInflightPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${String(jobId).replace(/[^A-Za-z0-9._-]/g, '_')}.inflight.json`);
 }
 
+function inflightRecord(jobId, meta) {
+  const { BOOT_NONCE, PID_NS } = require('./steal-gate');
+  // pid + boot nonce + pid namespace name the process whose send this is (steal-gate.ownerAlive).
+  return JSON.stringify({ jobId, at: Date.now(), pid: process.pid, nonce: BOOT_NONCE, ns: PID_NS, ...meta }, null, 2);
+}
+
+/** Write (or rewrite) the marker. Atomic: it exists complete or not at all. */
 function markRefundInflight(jobId, meta) {
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
   const p = refundInflightPath(jobId);
   const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ jobId, at: Date.now(), pid: process.pid, ...meta }, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, p); // atomic: the marker either exists complete or not at all
+  fs.writeFileSync(tmp, inflightRecord(jobId, meta), { mode: 0o600 });
+  fs.renameSync(tmp, p);
+}
+
+/**
+ * Fix round 1, I2 (defence in depth): create the marker only if there is none. Returns false when
+ * one exists — another send of this refund got there first, even if two processes somehow both
+ * hold the send lock. The in-lock marker check and this create are separated by awaits
+ * (getAgentSession), so the check alone is not exclusive.
+ */
+function createRefundInflight(jobId, meta) {
+  fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
+  return require('./steal-gate').publishExclusive(refundInflightPath(jobId), inflightRecord(jobId, meta));
+}
+
+/** Is the send that wrote this marker still running in a live process? (I1) */
+function inflightSendRunning(m) {
+  if (!m || m.unreadable || m.running !== true) return false;
+  return require('./steal-gate').ownerAlive({ pid: Number(m.pid) || null, nonce: m.nonce || null, ns: m.ns || null }) === true;
 }
 
 /**
@@ -11958,12 +12026,14 @@ function markRefundInflight(jobId, meta) {
  * — but it now carries why, so the operator sees a diagnosable blocked refund
  * rather than a bare "in flight" for a process that never died.
  */
-function noteRefundInflightFailure(jobId, message, txid = null) {
+function noteRefundInflightFailure(jobId, message, txid = null, { running = false } = {}) {
   const cur = readRefundInflight(jobId);
-  if (!cur) return;
+  if (!cur || cur.unreadable) return;
   try {
     markRefundInflight(jobId, {
       ...cur, failedAt: Date.now(), lastError: String(message || '').slice(0, 300),
+      // I1: true only while the send is still out (past the drain's deadline).
+      running: running === true,
       // Item 19: the next SDK names the txid of a broadcast whose outcome it cannot know.
       ...(isTxid(txid) ? { txid } : {}),
     });
@@ -11993,80 +12063,15 @@ function readRefundInflight(jobId) {
 }
 
 const REFUND_LOCK_STALE_MS = 120000;
-/** The steal gate is held for microseconds; this only has to survive a crash inside it. */
+/** Age bound for a lock or gate that names no owner (only pre-token writers leave those). */
 const STEAL_GATE_STALE_MS = 30000;
-
-/**
- * Enter the steal gate for a lock: the exclusive section inside which a stale lock may be replaced.
- * Returns { fd, path } of the gate file this process created, or null (stand down).
- *
- * The gate is O_EXCL-created and removed only by the process that created it. An orphaned gate (its
- * creator died inside) is never moved or deleted. Its successor is a new path named by the orphan's
- * file name and exact bytes, and contenders race for that with O_EXCL too. An orphan's bytes never change (its
- * creator is gone and nobody else touches it), so every contender that judged the same orphan
- * races for the same successor, and exactly one wins.
- *
- * Until 2026-12-07 an orphan was reclaimed by renaming it away and checking the moved bytes. A
- * contender that judged the orphan before a peer reclaimed it then renamed the PEER's live gate
- * off the path, and put it back after seeing the bytes differ. In between, the path was empty, a
- * third process created a gate there, and two processes were inside at once: both replaced the
- * lock and both returned true (test/send-lock-race.test.js, scripted interleaving). Any scheme
- * that moves a path another process may have recreated has that gap, so nothing does.
- *
- * Orphans stay on disk. One is left only by a crash inside the gate (held for microseconds), and
- * the gate is consulted only to steal a dead holder's lock. A dead orphan pid reused by a live
- * process blocks steals for that job until that process exits: fail closed.
- */
-const STEAL_GATE_MAX_DEPTH = 8;
-function enterStealGate(rootPath) {
-  const tag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  let p = rootPath;
-  for (let depth = 0; depth < STEAL_GATE_MAX_DEPTH; depth++) {
-    let fd = null;
-    try {
-      fd = fs.openSync(p, 'wx');
-    } catch (e) {
-      if (e.code !== 'EEXIST') return null;
-    }
-    if (fd !== null) {
-      try {
-        fs.writeSync(fd, tag);
-      } catch {
-        // Ours, so ours to remove. Until removed it reads as young and empty: peers stand down.
-        try { fs.closeSync(fd); } catch { /* already closed */ }
-        try { fs.unlinkSync(p); } catch { /* already gone */ }
-        return null;
-      }
-      return { fd, path: p };
-    }
-    // The path is taken. Inside is a live peer (stand down) or an orphan (go to its successor).
-    let raw;
-    try { raw = String(fs.readFileSync(p, 'utf8')); } catch { return null; } // vanished or unreadable: a peer is active
-    const owner = parseInt(raw.split('.')[0], 10);
-    if (Number.isInteger(owner) && owner > 0) {
-      let alive = true;
-      try { process.kill(owner, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-      if (alive) return null; // a peer is inside, however long it has been there
-    } else {
-      // No owner written: mid-write (microseconds), or a crash between create and write. Only age
-      // can tell them apart.
-      let age = 0;
-      try { age = Date.now() - fs.statSync(p).mtimeMs; } catch { return null; }
-      if (!Number.isFinite(age) || age < STEAL_GATE_STALE_MS) return null;
-    }
-    // Named by this orphan's file name and bytes, so two orphans with the same bytes (two empty
-    // ones, say) at different depths still lead on, instead of to themselves.
-    p = `${rootPath}.${crypto.createHash('sha256').update(`${path.basename(p)}\0${raw}`).digest('hex').slice(0, 16)}`;
-  }
-  console.warn(`  [refund] steal gate ${path.basename(rootPath)} has ${STEAL_GATE_MAX_DEPTH} orphans in a row — not stealing; an operator should look at ${path.dirname(rootPath)}`);
-  return null;
-}
 
 /**
  * Acquire an inter-process send lock for a single jobId.
  * Returns true if the lock was acquired (caller owns it), false if another
- * process is mid-send.  On EEXIST checks the timestamp in the lock file; if
- * older than REFUND_LOCK_STALE_MS (or unparseable) the lock is stolen.
+ * process holds it. A held lock is taken over only when its owner is dead
+ * (steal-gate.ownerAlive: pid, boot nonce, pid namespace); age decides only for
+ * a lock naming no owner (REFUND_LOCK_STALE_MS by its timestamp).
  */
 function acquireSendLock(jobId) {
   // A lock is only a lock if it names one job. `undefined`/'' would stringify to
@@ -12077,137 +12082,73 @@ function acquireSendLock(jobId) {
     console.error(`  [refund] refusing to lock an invalid job id: ${JSON.stringify(jobId)}`);
     return false;
   }
+  const sg = require('./steal-gate');
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
   const lockPath = path.join(REFUND_LOCKS_DIR, `${jobId}.lock`);
+  const token = sg.ownerToken();
+  // Published complete or not at all (link), so no peer ever reads an empty lock of ours.
+  if (sg.publishExclusive(lockPath, token)) return true;
+
+  // Lock exists. Decide whether the holder is DEAD, not merely SLOW.
+  //
+  // Age alone is the wrong test. `wallet send` holds this lock across an
+  // interactive confirmation prompt, and a refund send past the drain's deadline
+  // holds it until the send settles (item 21), so a live holder can be old. Taking
+  // its lock lets BOTH broadcast — the exact double-send this lock exists to prevent.
+  //
+  // So: liveness first (pid + boot nonce + pid namespace, steal-gate.ownerAlive),
+  // age only as the fallback for a lock whose owner we cannot identify. A live
+  // holder is never robbed, however long it takes.
+  const holderStale = (raw) => {
+    const owner = sg.parseOwner(raw);
+    const alive = sg.ownerAlive(owner);
+    if (alive !== null) return !alive;
+    if (raw === '') {
+      // EMPTY: only a pre-token writer (open+write) leaves one, mid-write for
+      // microseconds, or forever after a crash between the two. Bound it by mtime.
+      let emptyAge = 0;
+      try { emptyAge = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { emptyAge = 0; }
+      return Number.isFinite(emptyAge) && emptyAge > STEAL_GATE_STALE_MS;
+    }
+    return !owner.ts || (Date.now() - owner.ts) > REFUND_LOCK_STALE_MS;
+  };
+  let raw = null;
   try {
-    const fd = fs.openSync(lockPath, 'wx');
-    fs.writeSync(fd, `${process.pid}:${Date.now()}`);
-    fs.closeSync(fd);
-    return true;
+    raw = String(fs.readFileSync(lockPath, 'utf8'));
   } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    // Lock exists. Decide whether the holder is DEAD, not merely SLOW.
-    //
-    // Age alone is the wrong test. `wallet send` holds this lock across an
-    // interactive confirmation prompt, so a human who takes longer than
-    // REFUND_LOCK_STALE_MS to answer looks identical to a crashed process — the
-    // lock gets stolen from a live holder and BOTH broadcast. That is the exact
-    // double-send this lock exists to prevent, reachable by nothing more exotic
-    // than reading the prompt carefully.
-    //
-    // So: liveness first (`kill(pid, 0)` — signal 0 tests existence without
-    // delivering anything), age only as the fallback for a lock whose owner we
-    // cannot identify. A live holder is never robbed, however long it takes.
-    let stale = false;
-    let holderPid = null;
-    try {
-      const content = fs.readFileSync(lockPath, 'utf8');
-      const [pidStr, tsStr] = content.split(':');
-      holderPid = parseInt(pidStr, 10);
-      const ts = parseInt(tsStr, 10);
-      if (Number.isInteger(holderPid) && holderPid > 0) {
-        let alive = true;
-        try { process.kill(holderPid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-        // EPERM means it exists but belongs to another user — still alive.
-        stale = !alive;
-      } else {
-        stale = !ts || (Date.now() - ts) > REFUND_LOCK_STALE_MS;
-      }
-    } catch {
-      stale = true; // unreadable → treat as stale
-    }
-    if (stale) {
-      // Serialise the steal behind an exclusive gate, and RE-CHECK inside it.
-      //
-      // Three approaches were measured with 10 processes racing one stale lock
-      // (a dead holder's leftover). Two are wrong in ways that cost money:
-      //
-      //   unlink-then-create      12/15 rounds had 2-5 winners
-      //   rename-ours + read back 15/15 rounds had 7-9 winners
-      //   rename-stale-away       15/20 rounds had 2-7 winners
-      //
-      // All three share one flaw: the staleness decision is made against the OLD
-      // lock, but the action lands on whatever occupies the path by then — which
-      // may already be another contender's fresh, live lock. Check one file, act
-      // on a different one.
-      //
-      // O_EXCL create IS atomic, so use it on a separate gate file: exactly one
-      // contender enters the critical section, and inside it re-reads the real
-      // lock. If a peer already stole it, the holder is now alive and this
-      // contender correctly stands down. A crash inside the gate leaves an orphan;
-      // enterStealGate goes past it without moving it (see there).
-      const gate = enterStealGate(`${lockPath}.steal`);
-      if (!gate) return false; // a peer is inside the gate, or it cannot be judged: stand down
-      try {
-        // Re-read under the gate: a peer may have completed its steal already.
-        let stillStale = false;
-        try {
-          const cur = fs.readFileSync(lockPath, 'utf8');
-          const curPid = parseInt(cur.split(':')[0], 10);
-          if (Number.isInteger(curPid) && curPid > 0) {
-            let alive = true;
-            try { process.kill(curPid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-            stillStale = !alive;
-          } else if (cur === '') {
-            // EMPTY, not absent. openSync(wx) creates the file and writeSync
-            // fills it a moment later, so a zero-length lock usually means a
-            // peer is mid-write — the youngest possible lock, not a stale one.
-            // Reading it as stale let a contender steal a lock that was being
-            // created (a second "winner" whose lock named a different pid).
-            //
-            // But "mid-write" lasts microseconds. An empty lock that is SECONDS
-            // old is not mid-write — it is the debris of a crash between the
-            // create and the write, or of a writeSync that failed with ENOSPC.
-            // Treating that as forever-young wedges the agent permanently: no
-            // pid to prove dead, no timestamp to age out, nothing acquirable
-            // ever again. Bound it by mtime, the same fallback the steal gate
-            // already had and this path did not.
-            let emptyAge = 0;
-            try { emptyAge = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { emptyAge = 0; }
-            stillStale = Number.isFinite(emptyAge) && emptyAge > STEAL_GATE_STALE_MS;
-            if (stillStale) {
-              console.warn(`  [refund] reclaiming a zero-length lock for ${jobId.substring(0, 8)} (${Math.round(emptyAge / 1000)}s old — crashed mid-write)`);
-            }
-          } else {
-            const curTs = parseInt(cur.split(':')[1], 10);
-            stillStale = !curTs || (Date.now() - curTs) > REFUND_LOCK_STALE_MS;
-          }
-        } catch (e) {
-          // ENOENT means genuinely gone and free to take. Anything else (EACCES,
-          // EIO) is doubt, and doubt does not license taking a money lock.
-          stillStale = (e && e.code === 'ENOENT');
-        }
-        if (!stillStale) return false; // a peer stole it first; it is alive now
-
-        try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
-        const fd = fs.openSync(lockPath, 'wx');
-        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
-        fs.closeSync(fd);
-        // Final proof of ownership. Cheap, and it catches any interleaving the
-        // reasoning above missed — a caller that broadcasts while another
-        // process owns the lock is the whole failure mode.
-        try {
-          const back = fs.readFileSync(lockPath, 'utf8');
-          if (parseInt(back.split(':')[0], 10) !== process.pid) return false;
-        } catch { return false; }
-        return true;
-      } catch {
-        return false;
-      } finally {
-        // Our own gate file only: nobody else ever creates this path while we hold it.
-        try { fs.closeSync(gate.fd); } catch { /* already closed */ }
-        try { fs.unlinkSync(gate.path); } catch { /* already gone */ }
-      }
-    }
-
+    if (e && e.code === 'ENOENT') return sg.publishExclusive(lockPath, token); // released just now
+    raw = null; // unreadable: judged inside the gate
+  }
+  if (raw !== null && !holderStale(raw)) {
     console.log(`  [refund] Lock held by another process for ${jobId.substring(0, 8)} — skipping (will retry next drain)`);
     return false;
   }
+
+  // Serialise the takeover behind an exclusive gate, and RE-CHECK inside it.
+  //
+  // Measured with 10 processes racing one stale lock, every "check the old lock,
+  // act on the path" scheme admitted several winners (unlink-then-create 12/15
+  // rounds, rename-ours + read back 15/15, rename-stale-away 15/20): the action
+  // lands on whatever occupies the path by then, which may be a peer's fresh,
+  // live lock. steal-gate.takeOverStaleLock lets exactly one contender into the
+  // gate; inside, it re-reads the real lock, competes for a free path with O_EXCL
+  // (never an unlink), and replaces a still-stale lock by rename, then reads back.
+  return sg.takeOverStaleLock(lockPath, token, (cur) => {
+    const stale = holderStale(cur);
+    if (stale && cur === '') console.warn(`  [refund] reclaiming a zero-length lock for ${jobId.substring(0, 8)} (crashed mid-write)`);
+    return stale;
+  }, { staleMs: STEAL_GATE_STALE_MS, label: `refund lock ${jobId.substring(0, 8)}` });
 }
 
-/** Release the send lock for a jobId (unlinks the lock file, guarded). */
+/** Release our own send lock. A lock that is not ours (taken from us, or never ours) stays. */
 function releaseSendLock(jobId) {
   const lockPath = path.join(REFUND_LOCKS_DIR, `${jobId}.lock`);
+  let raw;
+  try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { return; }
+  if (!require('./steal-gate').ownedByMe(raw)) {
+    console.warn(`  [refund] not releasing the send lock for ${String(jobId).substring(0, 8)}: it is not this process's`);
+    return;
+  }
   try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
 }
 
@@ -12234,19 +12175,35 @@ const REFUND_RECORD_DEADLINE_MS = 30_000;
 const REFUND_RECORD_RETRY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
 
 /**
- * The bookkeeping of a refund that left: refunded set, the txid in the ledger entry, the spend
- * counted, and only then the in-flight marker cleared (a crash in between leaves the marker, which
- * blocks; it never leaves an unmarked, unrecorded send).
+ * The bookkeeping of a refund that left: the txid on the marker, the refunded set, the txid in
+ * the ledger entry, the spend counted, and only then the in-flight marker cleared.
+ *
+ * Fix round 1, I4: the marker is cleared only when refunded-jobs.json AND the ledger entry were
+ * really written (both writers report it). They used to swallow a full disk, and the marker went
+ * anyway, leaving an approved entry with no txid and nothing to stop the next drain paying again.
+ * Now a failed write leaves the marker, carrying the txid (written first), and says so loudly;
+ * the next drain finishes this once the chain shows that txid. Returns true when cleared.
  */
 function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
-  markJobRefunded(jobId);
+  const short = jobId.substring(0, 8);
   entry.refundTxid = txid;
-  const l = loadPendingRefunds(ledgerPath);
-  if (l[jobId]) { l[jobId].refundTxid = txid; savePendingRefunds(l, ledgerPath); }
+  try {
+    const cur = readRefundInflight(jobId);
+    if (cur && !cur.unreadable) markRefundInflight(jobId, { ...cur, txid, running: false, sentAt: Date.now() });
+  } catch { /* the marker still stands, without the txid: the log line below names it */ }
+  const refundedOk = markJobRefunded(jobId);
+  const ledgerOk = updatePendingRefunds((m) => { if (m[jobId]) m[jobId].refundTxid = txid; }, ledgerPath);
   // Counted after the broadcast, not before: a send that failed to build never left the host and
   // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
   recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.buyerAddress, amount: entry.refundAmount, txid });
-  clearRefundInflight(jobId);
+  if (refundedOk && ledgerOk) {
+    clearRefundInflight(jobId);
+    return true;
+  }
+  const failed = [!refundedOk && 'refunded-jobs.json', !ledgerOk && 'pending-refunds.json'].filter(Boolean).join(' and ');
+  console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, but ${failed} could not be written.`);
+  console.error(`  [refund]    TXID ${txid}. The in-flight marker stays and blocks any resend; the next drain records it once the chain shows this txid.`);
+  return false;
 }
 
 /**
@@ -12271,19 +12228,45 @@ async function recordRefundOnPlatform(state, jobId, entry, ledgerPath) {
   }
   const out = await withDeadline(submitSameTxid({
     submit: () => agent.client.submitRefundTxid(jobId, txid),
-    alreadyDone: (e) => !!e && e.code === 'ALREADY_SUBMITTED',
     attempts: 3,
     delayMs: REFUND_RECORD_RETRY_MS,
   }), REFUND_RECORD_DEADLINE_MS);
-  const rec = out.state === 'value' ? out.value
+  let rec = out.state === 'value' ? out.value
     : { ok: false, retryable: true, error: out.state === 'timeout' ? new Error(`no answer within ${REFUND_RECORD_DEADLINE_MS / 1000}s`) : out.error };
-  const l = loadPendingRefunds(ledgerPath);
+  const setEntry = (fields) => updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath);
+
+  // Fix round 1, M6: 409 ALREADY_SUBMITTED says the dispute has A refund txid, not which. It counts
+  // as recorded only when the dispute names OURS; another txid there is for the operator.
+  if (!rec.ok && rec.error && rec.error.code === 'ALREADY_SUBMITTED') {
+    let onFile;
+    try {
+      const d = await agent.client.getDispute(jobId);
+      onFile = d && (d.refund_txid || d.refundTxid);
+    } catch { onFile = undefined; }
+    if (typeof onFile === 'string' && onFile.toLowerCase() === txid.toLowerCase()) {
+      rec = { ok: true, via: 'already' };
+    } else if (isTxid(onFile)) {
+      console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, but the dispute already records ANOTHER refund txid: ${onFile}.`);
+      console.error(`  [refund]    Nothing will be sent again. Check both on-chain and settle it with the platform; the entry stays as 'record_conflict'.`);
+      setEntry({ status: 'record_conflict', refundRecordError: `the dispute records ${onFile}` });
+      entry.status = 'record_conflict';
+      return false;
+    } else {
+      rec = { ok: false, retryable: true, error: new Error('the platform has a refund txid for this dispute and did not say which') };
+    }
+  }
   if (rec.ok) {
     entry.refundSubmitted = true;
-    if (l[jobId]) { l[jobId].refundSubmitted = true; savePendingRefunds(l, ledgerPath); }
+    setEntry({ refundSubmitted: true });
     return true;
   }
   const why = (rec.error && rec.error.message) || String(rec.error);
+  if (rec.later) {
+    // Fix round 1, I3: REFUND_UNCONFIRMED — the refund is below its confirmation tier (1 block for
+    // 2–10, 6 for more). Not a refusal: the same txid goes again until it confirms.
+    console.log(`  [refund] ⏳ ${short}: refund ${txid} sent; the platform records it once it confirms (${rec.error.code}) — the same txid goes again next drain.`);
+    return false;
+  }
   if (rec.retryable) {
     console.log(`  [refund] ⚠️  ${short}: refund ${txid} sent; the platform has not recorded it yet (${why}) — the same txid goes again next drain.`);
     return false;
@@ -12292,11 +12275,7 @@ async function recordRefundOnPlatform(state, jobId, entry, ledgerPath) {
   // operator, out of the drain (it only sends 'approved').
   console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, and the platform REFUSED its record: ${why}`);
   console.error(`  [refund]    Nothing will be sent again. Settle the dispute record by hand; the entry stays as 'record_refused'.`);
-  if (l[jobId]) {
-    l[jobId].status = 'record_refused';
-    l[jobId].refundRecordError = String(why).slice(0, 300);
-    savePendingRefunds(l, ledgerPath);
-  }
+  setEntry({ status: 'record_refused', refundRecordError: String(why).slice(0, 300) });
   entry.status = 'record_refused';
   return false;
 }
@@ -12314,7 +12293,7 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
         console.error(`  [refund] ⛔ ${short}: the late send returned no txid — still BLOCKED; verify the buyer address on-chain.`);
         return;
       }
-      finalizeRefundSent(jobId, entry, outcome.txid, ledgerPath);
+      if (!finalizeRefundSent(jobId, entry, outcome.txid, ledgerPath)) return; // said why; the marker stays
       console.log(`  [refund] ✅ ${short}: the late send landed: ${outcome.txid}. The platform record goes on the next drain.`);
       Promise.resolve()
         .then(() => agent.client.sendChatMessage(jobId, `System failure — ${entry.refundPercent}% refund issued. TX: ${outcome.txid}`))
@@ -12331,6 +12310,9 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
     console.error(`  [refund] ⛔ ${short}: the late send failed and may have broadcast${isTxid(e && e.txid) ? ` as ${e.txid}` : ''}: ${(e && e.message) || e}. Still BLOCKED.`);
   } catch (err) {
     console.error(`  [refund] ${short}: could not record the late send's outcome (${err.message}); the marker still blocks it.`);
+  } finally {
+    // I1: the send lock was kept while the send was out; it is free only now.
+    releaseSendLock(jobId);
   }
 }
 
@@ -12348,9 +12330,11 @@ async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
     const agent = await getAgentSession(state, agentInfo);
     st = await agent.client.getTxStatus(marker.txid);
   } catch { return false; }
+  // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
+  // proves nothing about this refund.
   const named = st && typeof st.txid === 'string' && st.txid.toLowerCase() === marker.txid.toLowerCase();
-  if (!named && !(txConfirmations(st) > 0)) return false;
-  finalizeRefundSent(jobId, entry, marker.txid, ledgerPath);
+  if (!named) return false;
+  if (!finalizeRefundSent(jobId, entry, marker.txid, ledgerPath)) return false;
   console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
   return true;
 }
@@ -12363,6 +12347,8 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
   // Inter-process lock: prevents a concurrent `refunds approve` process and a
   // daemon drain tick from both passing the de-dup check and double-sending.
   if (!acquireSendLock(jobId)) return false;
+  // I1: a send past the drain's deadline keeps the lock until it settles (settleLateRefundSend).
+  let keepLock = false;
   try {
     // Item 21: a marker means a send of this refund may be live — one slower than the lock's
     // staleness (whose lock was then taken), or one the drain's start-of-run list predates.
@@ -12423,16 +12409,23 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
-    // again rather than guessing.
-    markRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC' });
+    // again rather than guessing. Created only if absent (I2): a marker that
+    // appeared since the check above is another send of this refund.
+    if (!createRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC', running: true })) {
+      console.error(`  [refund] ⛔ ${short}: another send of this refund holds its in-flight marker — not sending.`);
+      return false;
+    }
     const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
     const out = sendDeadlineMs
       ? await withDeadline(sending, sendDeadlineMs)
       : await sending.then((value) => ({ state: 'value', value }), (error) => ({ state: 'error', error }));
     if (out.state === 'timeout') {
-      // Ambiguous: the broadcast may land at any moment. The marker stays, so nothing pays this
-      // again; the outcome is recorded when the send settles.
-      noteRefundInflightFailure(jobId, `send still running after ${Math.round(sendDeadlineMs / 1000)}s`);
+      // Ambiguous: the broadcast may land at any moment. The marker stays (running), so nothing
+      // pays this again, and the send lock stays ours until the send settles (I1): `refunds
+      // unblock` takes that lock to prove no send is out, so releasing it here let an operator
+      // clear the marker under a live send, and the next drain paid again.
+      noteRefundInflightFailure(jobId, `send still running after ${Math.round(sendDeadlineMs / 1000)}s`, null, { running: true });
+      keepLock = true;
       sending.then(
         (txid) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: true, txid }),
         (error) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: false, error }),
@@ -12450,13 +12443,14 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       return false;
     }
     // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
-    // RESIDUAL WINDOW: a disk fault inside finalizeRefundSent leaves the marker, which blocks.
-    finalizeRefundSent(jobId, entry, txid, ledgerPath);
+    // A failed write inside finalizeRefundSent leaves the marker (with the txid), which blocks.
+    const finalized = finalizeRefundSent(jobId, entry, txid, ledgerPath);
     console.log(`  [refund] ✅ Refund TX: ${txid}`);
 
     // Item 19: only a dispute refund has a platform record. Not recorded yet → the entry stays
-    // and the next drain resubmits the same txid.
-    const recorded = await recordRefundOnPlatform(state, jobId, entry, ledgerPath);
+    // and the next drain resubmits the same txid. Recorded even when the local writes failed:
+    // the platform's record is a second, durable proof that this refund left.
+    const recorded = await recordRefundOnPlatform(state, jobId, entry, ledgerPath) && finalized;
 
     try {
       await agent.client.sendChatMessage(jobId, `System failure — ${refundPercent}% refund issued. TX: ${txid}`);
@@ -12507,8 +12501,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
     return false;
   } finally {
-    // A send past its deadline keeps running without the lock: the marker is what holds it.
-    releaseSendLock(jobId);
+    if (!keepLock) releaseSendLock(jobId);
   }
 }
 
@@ -12567,6 +12560,10 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   const inflightIds = jobIds.filter(id => !!readRefundInflight(id));
   for (const id of inflightIds) {
     const m = readRefundInflight(id) || {};
+    if (inflightSendRunning(m)) {
+      console.log(`  [refund] ⏳ ${id.substring(0, 8)}: a send of this refund is still running (process ${m.pid}); its outcome is recorded when it settles.`);
+      continue;
+    }
     const why = m.unreadable ? `has an UNREADABLE marker (${m.error || 'parse failed'})`
       : m.lastError ? `failed mid-send (${m.lastError})` : 'was interrupted mid-send';
     const what = m.unreadable ? 'a refund' : `a refund of ${m.amount} ${m.currency || ''} to ${m.buyerAddress}`;
@@ -12596,10 +12593,8 @@ async function drainPendingRefundsOnce(state, opts = {}) {
     if (!entry || entry.status !== 'approved') continue;
     const success = await attemptPendingRefund(state, jobId, entry, ledgerPath, { sendDeadlineMs });
     if (success) {
-      // Fresh again, so an entry another writer added meanwhile is not dropped with this one.
-      const now = loadPendingRefunds(ledgerPath);
-      delete now[jobId];
-      savePendingRefunds(now, ledgerPath);
+      // Fresh and locked (M7), so nothing another writer stored meanwhile is dropped with it.
+      updatePendingRefunds((m) => { delete m[jobId]; }, ledgerPath);
     }
   }
   console.log(`✅ Pending-refunds drain complete\n`);
@@ -12725,7 +12720,11 @@ async function sweepDisputesForRefund(state) {
 
         const entry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
         ledger[jobId] = entry;
-        savePendingRefunds(ledger);
+        // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
+        if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = entry; })) {
+          console.error(`[DisputeSweep] ${agentInfo.id}: could not queue the refund for ${jobId.substring(0, 8)} — will retry next sweep`);
+          continue;
+        }
 
         const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
         state.emitEvent?.(eventType, {
@@ -12859,8 +12858,10 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   entry.status = 'rejected';
   entry.rejectedReason = opts.reason || 'owner-rejected';
   entry.rejectedAt = new Date().toISOString();
-  ledger[jobId] = entry;
-  savePendingRefunds(ledger, ledgerPath);
+  const fields = { status: entry.status, rejectedReason: entry.rejectedReason, rejectedAt: entry.rejectedAt };
+  if (!updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath)) {
+    throw new Error(`Could not record the rejection of ${jobId} in pending-refunds.json`);
+  }
   console.log(`[refunds] Rejected ${jobId.substring(0, 8)}: ${entry.rejectedReason}`);
   return entry;
 }
@@ -12876,6 +12877,10 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
   if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
+  // M7: every write below changes only this entry's own fields, on a fresh locked read.
+  const setReviewState = (e) => updatePendingRefunds((m) => {
+    if (m[jobId]) Object.assign(m[jobId], { status: e.status, addressChecks: e.addressChecks });
+  }, ledgerPath);
 
   if (entry.status === 'refunded' || entry.status === 'rejected') {
     console.log(`[refunds] Job ${jobId.substring(0, 8)} already ${entry.status} — no action`);
@@ -12972,8 +12977,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: Re-verify failed for ${jobId.substring(0, 8)} — ${failing.join(', ')}`);
       entry.status = 'needs_review';
       entry.addressChecks = target.checks;
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
 
@@ -12984,8 +12988,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       );
       entry.status = 'needs_review';
       entry.addressChecks = { ...target.checks, addressChanged: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
 
@@ -13004,16 +13007,14 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${jobId.substring(0, 8)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
     if (selfAddresses.has(addr)) {
       console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${jobId.substring(0, 8)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { notSelf: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
     console.log(`[refunds] Crash-recovery verify OK — ${addr}`);
@@ -13031,11 +13032,20 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // Add verified address to the financial allowlist with an audit line
   addToRefundAllowlist(entry.buyerAddress, jobId);
 
-  // Mark approved and persist before the irreversible send
+  // Mark approved and persist before the irreversible send. Fresh entry fields (a refundTxid
+  // another process stored meanwhile) come back into this one; an unwritten approval sends nothing.
+  const approvedAt = new Date().toISOString();
+  const persisted = updatePendingRefunds((m) => {
+    if (!m[jobId]) return;
+    Object.assign(m[jobId], { status: 'approved', approvedAt });
+    Object.assign(entry, m[jobId]);
+  }, ledgerPath);
+  if (!persisted) {
+    console.error(`[refunds] ❌ ${jobId.substring(0, 8)}: could not record the approval in pending-refunds.json — nothing sent.`);
+    return entry;
+  }
   entry.status = 'approved';
-  entry.approvedAt = new Date().toISOString();
-  ledger[jobId] = entry;
-  savePendingRefunds(ledger, ledgerPath);
+  entry.approvedAt = approvedAt;
 
   const ok = await attemptPendingRefund(state, jobId, entry, ledgerPath);
   if (ok) {
@@ -13044,13 +13054,12 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     // entry for the audit trail, so persist the terminal 'refunded' status here — else
     // the file lingers as 'approved' and drainPendingRefunds would re-attempt an
     // already-sent entry (de-dup catches it, but the state would be wrong).
-    const finalLedger = loadPendingRefunds(ledgerPath);
-    if (finalLedger[jobId]) {
-      finalLedger[jobId].status = 'refunded';
-      if (entry.refundTxid) finalLedger[jobId].refundTxid = entry.refundTxid;
-      finalLedger[jobId].refundedAt = entry.refundedAt || new Date().toISOString();
-      savePendingRefunds(finalLedger, ledgerPath);
-    }
+    updatePendingRefunds((m) => {
+      if (!m[jobId]) return;
+      m[jobId].status = 'refunded';
+      if (entry.refundTxid) m[jobId].refundTxid = entry.refundTxid;
+      m[jobId].refundedAt = entry.refundedAt || new Date().toISOString();
+    }, ledgerPath);
     entry.status = 'refunded';
     if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid}`);
   } else if (entry.refundTxid && entry.status === 'approved') {
@@ -13148,7 +13157,6 @@ async function ensurePayee(state, agentInfo, job) {
 
 async function promoteCrashRefunds(state) {
   const pending = loadPendingRefunds();
-  let changed = false;
   for (const [jobId, entry] of Object.entries(pending || {})) {
     if (!entry || entry.status !== 'needs_review') continue;
     const agentInfo = (state.agents || []).find((a) => a && a.id === entry.agentInfoId);
@@ -13168,11 +13176,10 @@ async function promoteCrashRefunds(state) {
     const addr = job && (job.buyerPayAddress || (job.buyer && job.buyer.payAddress));
     const next = promoteNeedsReview(entry, addr);
     if (!next) continue;
-    pending[jobId] = next;
-    changed = true;
+    // M7: only an entry still needs_review is promoted, on a fresh locked read.
+    if (!updatePendingRefunds((m) => { if (m[jobId] && m[jobId].status === 'needs_review') m[jobId] = next; })) continue;
     console.log(`[refund] ${jobId.substring(0, 8)} pay address found — pending_approval (refunds approve still required)`);
   }
-  if (changed) savePendingRefunds(pending);
 }
 
 async function handleCrashRecovery(state) {
@@ -13310,9 +13317,9 @@ async function handleCrashRecovery(state) {
   // ── Step 2: write pending-refunds BEFORE sending anything (crash-safe) ──
   // MERGE with any existing ledger entries (e.g. an entry a concurrent/prior
   // drain left in place) rather than overwriting — never lose an owed refund.
-  const ledger = { ...existingPending, ...pendingRefunds };
+  // M7: on a fresh locked read, and an entry already there is never replaced.
   if (Object.keys(pendingRefunds).length > 0) {
-    savePendingRefunds(ledger);
+    updatePendingRefunds((m) => { for (const [id, e] of Object.entries(pendingRefunds)) if (!m[id]) m[id] = e; });
   }
 
   // ── Step 3: notify owner; entries wait for approval (no auto-send) ──────
@@ -13374,8 +13381,10 @@ async function refundAbandonedJob(state, jobId, active) {
 
   // Persist to the durable ledger BEFORE sending (crash-safe), merging so a
   // concurrent entry is never clobbered — mirrors handleCrashRecovery Step 2.
-  const ledger = { ...pending, [jobId]: record };
-  savePendingRefunds(ledger);
+  if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = record; })) {
+    console.error(`  [refund] could not queue the abandoned-job refund for ${jobId.substring(0, 8)} — pending-refunds.json not written`);
+    return;
+  }
 
   // Notify owner; entry waits for approval before funds move (no auto-send).
   // Use `j41-dispatcher refunds approve <jobId>` to approve and send.
@@ -19314,6 +19323,13 @@ program
       if (!jobId) { console.error('❌ Provide a <job-id> to unblock'); process.exit(1); }
       const m = readRefundInflight(jobId);
       if (!m) { console.error(`❌ ${jobId.substring(0, 8)} is not blocked — no in-flight marker.`); process.exit(1); }
+      // I1: a send past the drain's deadline is still out. Its outcome is recorded when it settles;
+      // clearing the marker under it lets the next drain pay again.
+      if (inflightSendRunning(m)) {
+        console.error(`❌ ${jobId.substring(0, 8)}: the send that wrote this marker is still running (process ${m.pid}, started ${new Date(m.at).toISOString()}).`);
+        console.error('   Its outcome is recorded when it settles. If you are sure it is stuck, stop that dispatcher, check the chain, then run this again.');
+        process.exit(1);
+      }
       console.log(`\n[refunds] Blocked refund for ${jobId}`);
       console.log(`  Amount:  ${m.amount} ${m.currency || ''}`);
       console.log(`  To:      ${untrusted(m.buyerAddress, 60)}`);
@@ -19649,7 +19665,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

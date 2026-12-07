@@ -58,12 +58,26 @@ function statusOf(e) {
 }
 
 /**
+ * Fix round 1, I3: answers that mean "not yet: this transaction must confirm first". Not a
+ * refusal of the txid; the same txid is recorded once it has its confirmations (backend:
+ * refund-txid 400 REFUND_UNCONFIRMED below the tier, 1 block for 2–10 and 6 for more;
+ * payment-combined / extension payment 409 UNCONFIRMED_CAP_EXCEEDED and
+ * PAYMENT_NEEDS_CONFIRMATION when a 0-conf payment is not accepted).
+ */
+const CONFIRM_LATER_CODES = new Set(['REFUND_UNCONFIRMED', 'UNCONFIRMED_CAP_EXCEEDED', 'PAYMENT_NEEDS_CONFIRMATION']);
+function confirmLaterError(e) {
+  return !!e && CONFIRM_LATER_CODES.has(e.code);
+}
+
+/**
  * May a platform call that records a txid (payment-combined, extension payment, refund-txid) be
- * sent again with the same txid? Yes when it got no answer, a timeout, a 429 or a 5xx, or when the
+ * sent again with the same txid? Yes when it got no answer, a timeout, a 429 or a 5xx, when the
  * platform said it cannot see or verify the transaction yet (TX_NOT_FOUND / TX_VERIFICATION_FAILED,
- * "try again later"). Any other answer is the platform's decision about this txid.
+ * "try again later"), or that it must confirm first (confirmLaterError). Any other answer is the
+ * platform's decision about this txid.
  */
 function retryableRecordError(e) {
+  if (confirmLaterError(e)) return true;
   const s = statusOf(e);
   if (s == null || s === 0) return true;
   if (e && e.code === 'TIMEOUT') return true;
@@ -78,7 +92,9 @@ function retryableRecordError(e) {
  * have been lost after the write): `confirm()` resolving true is success.
  *  - submit(): the platform call.
  *  - alreadyDone(err): an error that means it is recorded (refund-txid: 409 ALREADY_SUBMITTED).
- * Returns { ok: true, via: 'submit' | 'already' | 'confirm' } or { ok: false, error, retryable }.
+ * Returns { ok: true, via: 'submit' | 'already' | 'confirm' } or { ok: false, error, retryable, later }.
+ * `later`: the platform records it once the transaction confirms; asking again now cannot help,
+ * so it stops at once (the caller keeps the txid and asks again later).
  */
 async function submitSameTxid({ submit, confirm = null, alreadyDone = null, attempts = 3, delayMs = 2000, sleep = null } = {}) {
   let last = null;
@@ -94,13 +110,13 @@ async function submitSameTxid({ submit, confirm = null, alreadyDone = null, atte
     if (typeof confirm === 'function') {
       try { if (await confirm()) return { ok: true, via: 'confirm' }; } catch { /* no answer: not confirmed */ }
     }
-    if (!retryableRecordError(last)) break;
+    if (!retryableRecordError(last) || confirmLaterError(last)) break;
     if (i < tries - 1) {
       const wait = typeof sleep === 'function' ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
       await wait(delayMs * (i + 1));
     }
   }
-  return { ok: false, error: last, retryable: retryableRecordError(last) };
+  return { ok: false, error: last, retryable: retryableRecordError(last), later: confirmLaterError(last) };
 }
 
 /**
@@ -121,4 +137,4 @@ function withDeadline(promise, ms) {
   });
 }
 
-module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, submitSameTxid, withDeadline };
+module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, confirmLaterError, submitSameTxid, withDeadline };

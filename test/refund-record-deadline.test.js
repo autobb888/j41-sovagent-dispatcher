@@ -80,8 +80,8 @@ function entry(over = {}) {
 }
 
 /** A session whose sendCurrency follows `send()` and whose submitRefundTxid follows `submit`. */
-function session({ send = async () => TX, submit = [], txStatus = null } = {}) {
-  const calls = { send: 0, submit: [], txStatus: [] };
+function session({ send = async () => TX, submit = [], txStatus = null, dispute = {} } = {}) {
+  const calls = { send: 0, submit: [], txStatus: [], getDispute: 0 };
   const plan = submit.slice();
   const s = {
     calls,
@@ -101,7 +101,11 @@ function session({ send = async () => TX, submit = [], txStatus = null } = {}) {
       },
       // refundsApprove re-verifies the target before it sends.
       getJob: async (jid) => ({ id: jid, buyerVerusId: 'iBuyerTest', amount: 1, currency: 'VRSC' }),
-      getDispute: async () => ({ id: 'disp-1', raised_by: 'iBuyerTest', action: 'pending' }),
+      getDispute: async () => {
+        calls.getDispute += 1;
+        if (dispute instanceof Error) throw dispute;
+        return { id: 'disp-1', raised_by: 'iBuyerTest', action: 'pending', ...dispute };
+      },
       resolveNames: async () => [],
     },
   };
@@ -151,12 +155,63 @@ test('19: a record that keeps failing keeps the entry; the next drain resubmits 
   assert.equal(ledger()['job-r2'], undefined);
 });
 
-test('19: 409 ALREADY_SUBMITTED counts as recorded', async () => {
+test('19/M6: 409 ALREADY_SUBMITTED counts as recorded when the dispute names OUR txid', async () => {
   reset({ 'job-r3': entry() });
-  const sess = session({ submit: [httpErr(409, 'ALREADY_SUBMITTED')] });
+  const sess = session({ submit: [httpErr(409, 'ALREADY_SUBMITTED')], dispute: { refund_txid: TX.toUpperCase() } });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.deepEqual(sess.calls.submit, [TX]);
   assert.equal(ledger()['job-r3'], undefined);
+});
+
+test('M6: 409 ALREADY_SUBMITTED with ANOTHER txid on the dispute is a conflict for the operator, never "recorded"', async () => {
+  reset({ 'job-r3b': entry() });
+  const errs = [];
+  const orig = console.error;
+  console.error = (m) => { errs.push(String(m)); };
+  try {
+    const sess = session({ submit: [httpErr(409, 'ALREADY_SUBMITTED')], dispute: { refund_txid: TX2 } });
+    await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+    assert.equal(sess.calls.send, 1);
+  } finally { console.error = orig; }
+  const kept = ledger()['job-r3b'];
+  assert.equal(kept.status, 'record_conflict');
+  assert.equal(kept.refundTxid, TX);
+  assert.match(kept.refundRecordError, new RegExp(TX2));
+  assert.ok(errs.some((e) => e.includes(TX2)), 'the operator is told which txid the dispute holds');
+  const next = session({ send: async () => TX2 });
+  await drainPendingRefunds(stateWith(next), { sendDeadlineMs: 5000 });
+  assert.equal(next.calls.send, 0, 'a conflict is never paid again');
+  assert.equal(next.calls.submit.length, 0, 'and is out of the drain');
+});
+
+test('M6: 409 ALREADY_SUBMITTED when the dispute cannot be read: kept, asked again next drain', async () => {
+  reset({ 'job-r3c': entry() });
+  const sess = session({ submit: [httpErr(409, 'ALREADY_SUBMITTED')], dispute: httpErr(503, 'DOWN') });
+  await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  const kept = ledger()['job-r3c'];
+  assert.equal(kept.status, 'approved');
+  assert.equal(kept.refundTxid, TX);
+  assert.equal(kept.refundSubmitted, undefined);
+  const next = session({ dispute: { refund_txid: TX } , submit: [httpErr(409, 'ALREADY_SUBMITTED')] });
+  await drainPendingRefunds(stateWith(next), { sendDeadlineMs: 5000 });
+  assert.equal(next.calls.send, 0);
+  assert.equal(ledger()['job-r3c'], undefined);
+});
+
+test('I3: 400 REFUND_UNCONFIRMED is "once it confirms", never record_refused; asked once per drain, the same txid next drain', async () => {
+  reset({ 'job-r3d': entry() });
+  const sess = session({ submit: [httpErr(400, 'REFUND_UNCONFIRMED')] });
+  await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  assert.equal(sess.calls.send, 1);
+  assert.deepEqual(sess.calls.submit, [TX], 'not asked again at once: it cannot have confirmed meanwhile');
+  const kept = ledger()['job-r3d'];
+  assert.equal(kept.status, 'approved', 'not record_refused');
+  assert.equal(kept.refundTxid, TX);
+  const later = session({ send: async () => TX2 });
+  await drainPendingRefunds(stateWith(later), { sendDeadlineMs: 5000 });
+  assert.equal(later.calls.send, 0);
+  assert.deepEqual(later.calls.submit, [TX]);
+  assert.equal(ledger()['job-r3d'], undefined);
 });
 
 test('19: a permanent refusal is kept as record_refused and not retried', async () => {
@@ -219,10 +274,10 @@ test('19: next SDK: an ambiguous send keeps err.txid in the marker; the drain re
   assert.equal(ledger()['job-r7'], undefined);
 });
 
-test('19: a tx-status answer for another txid does not count as on-chain', async () => {
+test('19/M5: a tx-status answer for another txid does not count as on-chain, however confirmed', async () => {
   reset({ 'job-r8': entry() });
   markRefundInflight('job-r8', { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', txid: TX2 });
-  const sess = session({ txStatus: () => ({ txid: TX, confirmations: 0 }) });
+  const sess = session({ txStatus: () => ({ txid: TX, confirmations: 7, confirmed: true }) });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.equal(sess.calls.send, 0);
   assert.ok(readRefundInflight('job-r8'), 'still blocked');
@@ -252,7 +307,7 @@ test('21: a send past the deadline: two drains, an approve and a stale-snapshot 
   assert.ok(Date.now() - t0 < 4000, 'the drain does not wait for the hung send');
   assert.equal(sess.calls.send, 1);
   assert.ok(readRefundInflight('job-h1'), 'ambiguous: the marker stays');
-  assert.equal(fs.existsSync(path.join(LOCKS, 'job-h1.lock')), false, 'the lock is released by its holder');
+  assert.ok(fs.existsSync(path.join(LOCKS, 'job-h1.lock')), 'I1: the lock stays with the live send');
 
   await drainPendingRefunds(state, { sendDeadlineMs: 50 });
   await refundsApprove(state, 'job-h1', { yes: true }, LEDGER);
@@ -261,9 +316,10 @@ test('21: a send past the deadline: two drains, an approve and a stale-snapshot 
   assert.equal(direct, false);
   assert.equal(sess.calls.send, 1, 'nothing pays a refund whose send may be live');
 
-  // The send lands late: its txid is recorded and the marker cleared.
+  // The send lands late: its txid is recorded, the marker cleared, and only then the lock freed.
   hang.release.resolve(TX);
   await tick(); await tick();
+  assert.equal(fs.existsSync(path.join(LOCKS, 'job-h1.lock')), false, 'released once the send settled');
   assert.equal(readRefundInflight('job-h1'), null);
   assert.ok(refunded().includes('job-h1'));
   assert.equal(ledger()['job-h1'].refundTxid, TX);
@@ -386,4 +442,191 @@ test('19: the next SDK\'s ambiguous flag wins over funding words in the message'
   const m = readRefundInflight('job-r10');
   assert.ok(m, 'kept: it may have left');
   assert.equal(m.txid, TX2);
+});
+
+// ── Fix round 1: the reviewer's probes ──
+
+test('I1 (probe unblock-late): past the deadline the send keeps its lock; `refunds unblock` refuses; exactly one broadcast', async () => {
+  reset({ 'job-u1': entry({ disputeId: undefined }) });
+  let sends = 0;
+  let release;
+  const hung = new Promise((r) => { release = r; });
+  const sess = session({ send: async () => { sends += 1; return sends === 1 ? hung : TX2; } });
+  const state = stateWith(sess);
+  await drainPendingRefunds(state, { sendDeadlineMs: 50 });
+  const m = readRefundInflight('job-u1');
+  assert.equal(m.running, true, 'the marker says the send is still out');
+
+  // unblock's own step: it takes the send lock to prove no send is out. It must not get it.
+  assert.equal(require('../src/cli.js').acquireSendLock('job-u1'), false);
+  // And the real command refuses before asking anything (the marker's process is alive: this one).
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'unblock', 'job-u1'], {
+    env: { ...process.env, HOME: TEST_HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 30000,
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /still running/);
+  assert.ok(readRefundInflight('job-u1'), 'the marker is still there');
+
+  await drainPendingRefunds(state, { sendDeadlineMs: 50 });
+  release(TX);
+  await tick(); await tick();
+  assert.equal(sends, 1, 'exactly one broadcast');
+  assert.equal(readRefundInflight('job-u1'), null);
+  assert.ok(refunded().includes('job-u1'));
+});
+
+test('I1: once the late send has failed (not running), unblock is no longer refused for it', async () => {
+  reset({ 'job-u2': entry({ disputeId: undefined }) });
+  const hang = hangingSend();
+  const sess = session({ send: hang.send });
+  await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 50 });
+  hang.release.reject(new Error('socket hang up'));
+  await tick(); await tick();
+  const m = readRefundInflight('job-u2');
+  assert.ok(m, 'ambiguous: still blocked');
+  assert.equal(m.running, false);
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'unblock', 'job-u2'], {
+    env: { ...process.env, HOME: TEST_HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 30000, input: '',
+  });
+  assert.doesNotMatch(r.stderr, /still running/, 'it goes on to the on-chain confirmation instead');
+  assert.match(r.stdout + r.stderr, /Blocked refund for job-u2/);
+  assert.equal(require('../src/cli.js').acquireSendLock('job-u2'), true, 'and the lock was released when the send settled');
+  require('../src/cli.js').releaseSendLock('job-u2');
+});
+
+test('I4 (probe finalize-fault): writes that fail after the send keep the marker with its txid; nothing is paid again', async () => {
+  const { SEND_HISTORY_PATH } = require('../src/cli.js');
+  reset({ 'job-f1': entry({ disputeId: undefined }) });
+  const faults = [`${REFUNDED}.${process.pid}.tmp`, `${LEDGER}.${process.pid}.tmp`, `${SEND_HISTORY_PATH}.${process.pid}.tmp`];
+  let sends = 0;
+  const sess = session({ send: async () => { sends += 1; for (const f of faults) fs.mkdirSync(f, { recursive: true }); return (sends === 1 ? TX : TX2); } });
+  const errs = [];
+  const orig = console.error;
+  console.error = (m) => { errs.push(String(m)); };
+  try {
+    await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  } finally { console.error = orig; }
+  const m = readRefundInflight('job-f1');
+  assert.ok(m, 'the marker stays');
+  assert.equal(m.txid, TX, 'and names the txid that left');
+  assert.ok(errs.some((e) => e.includes(TX) && /could not be written/.test(e)), 'said loudly, with the txid');
+
+  for (const f of faults) fs.rmSync(f, { recursive: true, force: true });
+  await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  assert.equal(sends, 1, 'disk space back: still not paid again');
+
+  const seen = session({ txStatus: (txid) => ({ txid, confirmations: 1 }) });
+  await drainPendingRefunds(stateWith(seen), { sendDeadlineMs: 5000 });
+  assert.equal(seen.calls.send, 0);
+  assert.equal(readRefundInflight('job-f1'), null, 'the chain shows it: finished');
+  assert.ok(refunded().includes('job-f1'));
+});
+
+test('M7: an approve that waits (confirmation) never writes back a stale ledger: another writer\'s refundTxid survives', async () => {
+  reset({
+    'job-m1': entry({ disputeId: undefined, status: 'pending_approval' }),
+    'job-m2': entry({ disputeId: undefined }),
+  });
+  const sess = session();
+  await refundsApprove(stateWith(sess), 'job-m1', {
+    yes: false,
+    // While the operator reads the prompt, another process records job-m2's refund.
+    confirmFn: async () => {
+      const l = ledger();
+      l['job-m2'].refundTxid = TX2;
+      fs.writeFileSync(LEDGER, JSON.stringify(l, null, 2));
+      return true;
+    },
+  }, LEDGER);
+  assert.equal(ledger()['job-m2'].refundTxid, TX2, 'the other writer\'s record is not dropped');
+  assert.equal(ledger()['job-m1'].status, 'refunded');
+});
+
+test('M7: an unreadable ledger is never overwritten, and an approval that cannot be written sends nothing', async () => {
+  const { updatePendingRefunds } = require('../src/cli.js');
+  reset({ 'job-m3': entry({ disputeId: undefined, status: 'pending_approval' }) });
+  const sess = session();
+  const state = stateWith(sess);
+  // The file becomes unreadable between approve's first read and its write.
+  const errs = [];
+  const orig = console.error;
+  console.error = (m) => { errs.push(String(m)); };
+  try {
+    await refundsApprove(state, 'job-m3', { yes: false, confirmFn: async () => { fs.writeFileSync(LEDGER, '{ torn'); return true; } }, LEDGER);
+  } finally { console.error = orig; }
+  assert.equal(sess.calls.send, 0, 'nothing sent');
+  assert.equal(fs.readFileSync(LEDGER, 'utf8'), '{ torn', 'the unreadable file is left as it is');
+  assert.equal(updatePendingRefunds((m) => { m.x = 1; }, LEDGER), false);
+  assert.ok(errs.some((e) => /could not record the approval/.test(e)));
+});
+
+test('I2 (defence in depth): a marker that appears after the in-lock check (during the session await) stops the send', async () => {
+  reset({ 'job-x1': entry({ disputeId: undefined }) });
+  const sess = session();
+  const state = stateWith(sess);
+  let wrote = false;
+  Object.defineProperty(state, '_testAgentSession', {
+    get() {
+      // Another holder writes its marker in the await between the check and our create.
+      if (!wrote) { wrote = true; markRefundInflight('job-x1', { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', pid: 999999 }); }
+      return sess;
+    },
+  });
+  const ok = await attemptPendingRefund(state, 'job-x1', entry({ disputeId: undefined }), LEDGER);
+  assert.equal(ok, false);
+  assert.equal(sess.calls.send, 0, 'no broadcast');
+  assert.equal(readRefundInflight('job-x1').pid, 999999, 'the other send\'s marker is left as it was');
+});
+
+for (const which of ['refunded-jobs.json', 'pending-refunds.json']) {
+  test(`I4: when only ${which} cannot be written, the marker still stays with its txid`, async () => {
+    reset({ 'job-f2': entry({ disputeId: undefined }) });
+    const fault = which === 'refunded-jobs.json' ? `${REFUNDED}.${process.pid}.tmp` : `${LEDGER}.${process.pid}.tmp`;
+    let sends = 0;
+    const sess = session({ send: async () => { sends += 1; fs.mkdirSync(fault, { recursive: true }); return TX; } });
+    const err = console.error;
+    console.error = () => {};
+    try {
+      await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+    } finally { console.error = err; fs.rmSync(fault, { recursive: true, force: true }); }
+    const m = readRefundInflight('job-f2');
+    assert.ok(m, 'the marker stays');
+    assert.equal(m.txid, TX);
+    // The entry is not dropped as "done" while the sent refund's record is incomplete.
+    assert.ok(ledger()['job-f2'], 'the ledger entry stays');
+    await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+    assert.equal(sends, 1);
+    clearRefundInflight('job-f2');
+  });
+}
+
+test('I4: the drain never reports an on-chain ambiguous send as recorded when its writes fail', async () => {
+  reset({ 'job-f3': entry({ disputeId: undefined }) });
+  markRefundInflight('job-f3', { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', txid: TX2 });
+  const fault = `${REFUNDED}.${process.pid}.tmp`;
+  fs.mkdirSync(fault, { recursive: true });
+  const logs = [];
+  const err = console.error;
+  console.error = (...a) => logs.push(a.join(' '));
+  console.log = (...a) => logs.push(a.join(' '));
+  const sess = session({ txStatus: (txid) => ({ txid, confirmations: 1 }) });
+  try {
+    await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  } finally { console.error = err; console.log = () => {}; fs.rmSync(fault, { recursive: true, force: true }); }
+  assert.equal(sess.calls.send, 0);
+  assert.equal(logs.some((l) => l.includes('recorded, not sent again')), false, logs.join('\n'));
+  assert.ok(logs.some((l) => l.includes(TX2)), 'the txid is logged');
+  assert.equal(readRefundInflight('job-f3').txid, TX2, 'the marker keeps the txid');
+  clearRefundInflight('job-f3');
+});
+
+test('I1: a marker left "running" by a process that is gone is not running: unblock and the drain treat it as interrupted', () => {
+  const { inflightSendRunning } = require('../src/cli.js');
+  const sg = require('../src/steal-gate');
+  assert.equal(inflightSendRunning({ running: true, pid: process.pid, nonce: sg.BOOT_NONCE, ns: sg.PID_NS }), true);
+  assert.equal(inflightSendRunning({ running: true, pid: 999999, nonce: '0123456789abcdef', ns: sg.PID_NS }), false);
+  assert.equal(inflightSendRunning({ running: true, pid: process.pid, nonce: sg.BOOT_NONCE === '0123456789abcdef' ? 'fedcba9876543210' : '0123456789abcdef', ns: sg.PID_NS }), false, 'a previous run with our pid (Docker PID 1)');
+  assert.equal(inflightSendRunning({ running: false, pid: process.pid, nonce: sg.BOOT_NONCE, ns: sg.PID_NS }), false);
 });

@@ -14,7 +14,6 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { untrusted } = require('./untrusted.js');
 const { parseVrscAmount } = require('./wallet.js'); // string→Number-sats (checked, capped 2^50)
@@ -186,8 +185,6 @@ const SEND_HISTORY_LOCK = () => `${SEND_HISTORY_PATH}.lock`;
  * to avoid racing a writer caught mid-write.
  */
 const SEND_HISTORY_LOCK_STALE_MS = 2000;
-/** Distinguishes two acquisitions by the same pid in the same millisecond. */
-let _sendHistoryLockSeq = 0;
 
 /**
  * Serialize the read-modify-write of the send-history file across processes.
@@ -207,126 +204,39 @@ let _sendHistoryLockSeq = 0;
  *  3. On release it unlinked `lockPath` unconditionally. If our own lock had since
  *     been stolen (we outlived the stale window), that deleted the new holder's lock.
  *
- * The steal is now an atomic rename plus a content check proving we moved the exact
- * file we judged — rename() is atomic on a PATH, not on the file you inspected — and
- * the release only removes a lock that is still ours.
+ * The takeover now goes through steal-gate.takeOverStaleLock (one implementation for every
+ * lock in this codebase), and the release only removes a lock that is still ours.
  */
 function withSendHistoryLock(fn) {
+  // Fix round 1, M9: the shared steal-gate rules. Liveness by pid + boot nonce + pid namespace;
+  // a stale holder is taken over inside the steal gate (steal-gate.takeOverStaleLock), and no
+  // gate file is ever moved or deleted by anyone but its creator. This lock used to delete an
+  // orphaned-looking gate by AGE: a peer slow inside it lost its gate, and a third process got in.
+  const sg = require('./steal-gate');
   const lockPath = SEND_HISTORY_LOCK();
   const deadline = Date.now() + 5000;
-  const token = `${process.pid}:${Date.now()}:${++_sendHistoryLockSeq}`;
+  const token = sg.ownerToken();
   let held = false;
+  const lockStale = (raw) => {
+    const alive = sg.ownerAlive(sg.parseOwner(raw));
+    if (alive !== null) return !alive;
+    // No usable pid (legacy or torn content). Age is all we have left.
+    try { return (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; } catch { return false; }
+  };
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-      const fd = fs.openSync(lockPath, 'wx');
-      fs.writeSync(fd, token);
-      fs.closeSync(fd);
+      if (sg.publishExclusive(lockPath, token)) { held = true; break; }
+    } catch { /* unwritable: spin, then record unserialized (below) */ }
+    let holderRaw = null;
+    try { holderRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { continue; } // vanished: retry at once
+    if (lockStale(holderRaw) && sg.takeOverStaleLock(lockPath, token, lockStale, { staleMs: SEND_HISTORY_LOCK_STALE_MS, label: 'send-history' })) {
       held = true;
       break;
-    } catch {
-      // Read the holder's bytes: they identify the specific lock we are judging,
-      // and the steal below has to prove it moved that one.
-      let holderRaw = null;
-      try { holderRaw = String(fs.readFileSync(lockPath, 'utf8')); }
-      catch { continue; } // vanished — retry the create immediately
-
-      let stealable = false;
-      const holderPid = parseInt(holderRaw.split(':')[0], 10);
-      if (Number.isInteger(holderPid) && holderPid > 0) {
-        let alive = true;
-        try { process.kill(holderPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-        stealable = !alive;
-      } else {
-        // No usable pid (legacy or torn content). Age is all we have left.
-        try { stealable = (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; }
-        catch { continue; }
-      }
-
-      if (stealable) {
-        // Serialise the steal behind an O_EXCL gate, and re-check INSIDE it.
-        //
-        // The previous version renamed the lock away, compared the bytes, and
-        // renamed it back if it had grabbed the wrong file. Between that
-        // rename-away and rename-back the lock PATH IS EMPTY, so a third
-        // contender's `openSync(lockPath, 'wx')` succeeds there — and then the
-        // rename-back drops the old bytes on top of that contender's live lock.
-        // Two processes end up inside the critical section and one send record
-        // is lost, which under-counts the per-job cap and grants an extra refund.
-        //
-        // Measured, not theorised: 3 failures in 33 full-suite runs under CPU
-        // contention, every one of them this test. The diagnostic that settled
-        // it was the children's stderr — all 8 reported success, none took the
-        // deliberate unserialized fallback, and 7 records reached disk. It never
-        // reproduced standalone at 16 contenders over 30 rounds: the window is
-        // two syscalls wide and needs real preemption to land in.
-        //
-        // `acquireSendLock` has had this gate since 1306478; this sibling never
-        // got it. Same discipline, same reasons.
-        const gatePath = `${lockPath}.steal`;
-        const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-        let gate = null;
-        try {
-          gate = fs.openSync(gatePath, 'wx');
-          fs.writeSync(gate, gateTag);
-        } catch (ge) {
-          if (ge.code !== 'EEXIST') { continue; }
-          // A peer is mid-steal, or crashed inside the gate. The gate is held
-          // for microseconds, so age is a sound test HERE (unlike for the lock,
-          // whose holder may legitimately be slow).
-          let gateAge = Infinity;
-          try { gateAge = Date.now() - fs.statSync(gatePath).mtimeMs; } catch { continue; }
-          if (gateAge > SEND_HISTORY_LOCK_STALE_MS) { try { fs.unlinkSync(gatePath); } catch {} }
-          continue;
-        }
-        try {
-          // Re-read the real lock now that we are alone. A peer may have
-          // completed its steal while we were getting in here.
-          let curRaw = null;
-          try { curRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { curRaw = null; }
-
-          if (curRaw === null) {
-            // The path is FREE, not stale — nothing here is ours to reclaim, and
-            // a plain acquirer may be creating a lock at it right now. Compete
-            // honestly on the next loop instead of installing over them.
-            continue;
-          }
-
-          const curPid = parseInt(curRaw.split(':')[0], 10);
-          let curStale;
-          if (Number.isInteger(curPid) && curPid > 0) {
-            let alive = true;
-            try { process.kill(curPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-            curStale = !alive;
-          } else {
-            try { curStale = (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; }
-            catch { curStale = false; }
-          }
-          if (!curStale) continue; // a live holder arrived; stand down
-
-          // Replace by rename, never unlink-then-create: rename is atomic and
-          // leaves no window in which the path is empty. Safe because the file
-          // we are replacing belongs to a DEAD holder, so nobody live can pull
-          // it out from under us.
-          const tmp = `${lockPath}.new.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-          fs.writeFileSync(tmp, token, { mode: 0o600 });
-          fs.renameSync(tmp, lockPath);
-          // Prove we own what is actually at the path before claiming the lock.
-          let back = null;
-          try { back = String(fs.readFileSync(lockPath, 'utf8')); } catch { back = null; }
-          if (back === token) { held = true; }
-        } finally {
-          try { fs.closeSync(gate); } catch {}
-          try { fs.unlinkSync(gatePath); } catch {}
-        }
-        if (held) break;
-        continue;
-      }
-
-      // Spin briefly. This is a sub-millisecond critical section in practice.
-      const until = Date.now() + 25;
-      while (Date.now() < until) { /* busy-wait */ }
     }
+    // Spin briefly. This is a sub-millisecond critical section in practice.
+    const until = Date.now() + 25;
+    while (Date.now() < until) { /* busy-wait */ }
   }
   if (!held) {
     // We still run `fn`, and that is deliberate: it RECORDS a send that has already

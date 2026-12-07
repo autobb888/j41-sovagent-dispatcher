@@ -231,3 +231,67 @@ test('a steal leaves no gate of its own behind (a live process\'s leftover gate 
   assert.equal(winners, 1);
   assert.deepEqual(left, []);
 });
+
+// ── Fix round 1, I2: scripted interleavings (test/fixtures/lock-script-racer.js) ──────────────
+const SCRIPT_RACER = path.join(__dirname, 'fixtures', 'lock-script-racer.js');
+const LOCK_CLI = process.env.J41_LOCK_CLI || path.join(__dirname, '..', 'src', 'cli.js');
+
+/** Run one script: spawn roles in order (`gapMs` apart), let the parent do its part, collect answers. */
+async function runScript(script, roles, { lockContent = `999999:${Date.now()}`, env = {}, gapMs = 200, parent = null } = {}) {
+  const { spawn } = require('child_process');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), `j41-lockscript-${script}-`));
+  const sync = fs.mkdtempSync(path.join(os.tmpdir(), `j41-lockscript-sync-`));
+  const locks = path.join(home, '.j41', 'dispatcher', 'refund-locks');
+  fs.mkdirSync(locks, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(locks, 'job-race.lock'), lockContent);
+  const kids = [];
+  const run = (role) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [SCRIPT_RACER, script, role, sync, LOCK_CLI], { env: { ...process.env, ...env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
+    kids.push(c);
+    let out = '';
+    const answer = () => (out.split('\n').find((l) => l.startsWith(`${role}:`)) || '').trim();
+    c.stdout.on('data', (d) => { out += d; if (answer()) resolve(answer()); });
+    c.on('exit', () => { try { fs.writeFileSync(path.join(sync, `${role}-exited`), 'parent'); } catch { /* the round is over */ } resolve(answer() || `${role}:no answer`); });
+  });
+  const answers = [];
+  const parentDone = parent ? parent({ sync, locks }) : Promise.resolve();
+  for (const role of roles) {
+    answers.push(run(role));
+    await new Promise((r) => setTimeout(r, gapMs));
+  }
+  const out = await Promise.all(answers);
+  await parentDone;
+  for (const c of kids) { try { c.kill('SIGKILL'); } catch { /* gone */ } }
+  const gates = fs.readdirSync(locks).filter((f) => f.includes('.steal'));
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(sync, { recursive: true, force: true });
+  return { answers: out, gates };
+}
+const acquired = (answers, roles) => answers.filter((a) => roles.some((r) => a === `${r}:ACQUIRED`));
+
+for (const release of ['0', '1']) {
+  test(`I2a: a gate owner that leaves between a contender's read and its liveness check cannot let two in (reviewer probe, R_RELEASE=${release})`, async () => {
+    const { answers } = await runScript('gate-left', ['R', 'Y', 'Z'], { env: { R_RELEASE: release } });
+    assert.equal(acquired(answers, ['Y', 'Z']).length, 1, `exactly one live holder: ${answers.join(', ')}`);
+    assert.ok(answers.includes('Y:refused'), `Y judged a gate that changed under it, so it stands down: ${answers.join(', ')}`);
+  });
+}
+
+test('I2a: every gate before ours is checked, not only the last (an orphan in between)', async () => {
+  const { answers } = await runScript('deep', ['R', 'X', 'Y', 'Z']);
+  assert.equal(acquired(answers, ['Y', 'Z']).length, 1, `exactly one live holder: ${answers.join(', ')}`);
+  assert.ok(answers.includes('Y:refused'), `Y stands down: ${answers.join(', ')}`);
+});
+
+test('I2b: a lock released while a contender is inside the gate is competed for, never deleted', async () => {
+  const { answers } = await runScript('enoent', ['A', 'B'], {
+    gapMs: 0,
+    parent: async ({ sync, locks }) => {
+      const t = Date.now();
+      while (!fs.existsSync(path.join(sync, 'A-judged')) && Date.now() - t < 6000) await new Promise((r) => setTimeout(r, 5));
+      fs.rmSync(path.join(locks, 'job-race.lock'), { force: true });
+      fs.writeFileSync(path.join(sync, 'lock-removed'), 'parent');
+    },
+  });
+  assert.deepEqual(answers.slice().sort(), ['A:refused', 'B:ACQUIRED'], `B holds the lock it took; A did not delete it: ${answers.join(', ')}`);
+});

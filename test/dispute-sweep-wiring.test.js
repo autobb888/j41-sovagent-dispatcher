@@ -283,3 +283,30 @@ test('sweepDisputesForRefund: resolveNames map shape populates buyerDisplayName'
   assert.equal(entry.status, 'pending_approval', 'confident → pending_approval (name round-trip on map key)');
   assert.equal(entry.buyerDisplayName, 'subid.agentplatform', 'displayName resolved from the map');
 });
+
+// ── Fix round 1, M7: the sweep never writes back the snapshot it read before its awaits ──
+
+test('M7: an entry another process wrote while the sweep awaited is neither replaced nor dropped', async () => {
+  clearLedger();
+  const respondCalls = [];
+  const events = [];
+  const job = makeUndeliveredJob();
+  const otherTxid = 'ef'.repeat(32);
+  const state = makeState({
+    job, dispute: makeConfidentDispute(), respondCalls, events,
+    // While the sweep resolves the buyer's name, another process records this job's refund and
+    // writes an unrelated entry.
+    resolveNames: async () => {
+      fs.writeFileSync(LEDGER_PATH, JSON.stringify({
+        'job-dispute-1': { status: 'approved', refundTxid: otherTxid },
+        'job-other': { status: 'approved', refundTxid: otherTxid },
+      }, null, 2));
+      return {};
+    },
+  });
+  await sweepDisputesForRefund(state);
+  const ledger = readLedger();
+  assert.equal(ledger['job-dispute-1'].refundTxid, otherTxid, 'the sent refund\'s record is not replaced by a fresh entry');
+  assert.equal(ledger['job-dispute-1'].status, 'approved');
+  assert.equal(ledger['job-other'].refundTxid, otherTxid, 'and the other entry is not dropped');
+});
