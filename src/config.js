@@ -62,21 +62,48 @@ function getRuntime() {
   return resolveRuntime(loadConfig().runtime);
 }
 
+// Final review I2: the rows crash recovery KEEPS for the next boot (no refund row could be
+// written yet: the ledger was unwritable, the job could not be read, no amount). They exist
+// nowhere but active-jobs.json, and every job start or stop rewrites that file from
+// state.active alone, so the next lifecycle event used to erase the only record of a refund
+// owed. They are held here and written with every persistActiveJobs. A kept job that becomes
+// active again (the poll revives it) is owned by its live row from then on: its kept row is
+// dropped, so it is not written back once that live job ends. Only crash recovery replaces the
+// set (setKeptCrashOrphans), at every boot, after it has decided each row again.
+let keptCrashOrphans = new Map();
+
+function setKeptCrashOrphans(rows) {
+  keptCrashOrphans = new Map(rows || []);
+}
+
+function keptCrashOrphanIds() {
+  return [...keptCrashOrphans.keys()];
+}
+
+function activeJobRow(active) {
+  return {
+    agentId: active.agentId,
+    pid: active.pid || null,
+    startedAt: active.startedAt,
+    // Crash recovery fields
+    jobAmount: active.jobAmount || null,
+    buyerPayAddress: active.buyerPayAddress || null,
+    buyerVerusId: active.buyerVerusId || null,
+    currency: active.currency || null,
+    agentInfoId: active.agentInfoId || null,
+    reworkCount: active.reworkCount || 0,
+  };
+}
+
 function persistActiveJobs(activeMap) {
   const jobs = {};
-  for (const [jobId, active] of activeMap) {
-    jobs[jobId] = {
-      agentId: active.agentId,
-      pid: active.pid || null,
-      startedAt: active.startedAt,
-      // Crash recovery fields
-      jobAmount: active.jobAmount || null,
-      buyerPayAddress: active.buyerPayAddress || null,
-      buyerVerusId: active.buyerVerusId || null,
-      currency: active.currency || null,
-      agentInfoId: active.agentInfoId || null,
-      reworkCount: active.reworkCount || 0,
-    };
+  const live = activeMap instanceof Map ? activeMap : new Map(Object.entries(activeMap || {}));
+  for (const [jobId, row] of [...keptCrashOrphans]) {
+    if (live.has(jobId)) { keptCrashOrphans.delete(jobId); continue; }
+    if (row && typeof row === 'object') jobs[jobId] = activeJobRow(row);
+  }
+  for (const [jobId, active] of live) {
+    jobs[jobId] = activeJobRow(active);
   }
   try {
     // Atomic write: this is the crash-recovery refund input. A torn bare write →
@@ -341,6 +368,8 @@ module.exports = {
   resolveRuntime,
   persistableRuntime,
   persistActiveJobs,
+  setKeptCrashOrphans,
+  keptCrashOrphanIds,
   loadActiveJobs,
   persistReactivationQueue,
   loadReactivationQueue,

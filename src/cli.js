@@ -24,7 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { getRuntime, persistActiveJobs, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, loadReactivationQueue, persistableRuntime } = require('./config');
+const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, loadReactivationQueue, persistableRuntime } = require('./config');
 const {
   runDoctor,
   formatDoctorTable,
@@ -7839,6 +7839,9 @@ program
     console.log('→ Starting job listener...\n');
 
     const state = {
+      // Final review I1: closed until crash recovery and rental re-adoption have finished
+      // (finishBootRecovery). pollForJobs and handleWebhookEvent wait for it.
+      bootRecovered: false,
       outboundSshV1: _outboundSshV1,
       agents: [...readyAgents], // all registered agents (never modified)
       active: new Map(), // jobId -> { agentId, container, startedAt, retries }
@@ -8877,6 +8880,10 @@ program
         console.error(`[Rental] Boot re-adoption failed (a live rental may be untracked): ${e.message}`);
       }
     }
+
+    // Final review I1: recovery and re-adoption are done; the poll and the webhooks may start jobs
+    // now. Webhook events held during boot are replayed here, in arrival order.
+    await finishBootRecovery(state);
 
     // Initial poll (catch-up for anything missed while offline)
     await pollForJobs(state);
@@ -13589,6 +13596,18 @@ async function handleCrashRecovery(state) {
     const orphan = orphanedJobs[jobId];
     console.log(`  Processing ${jobId.substring(0, 8)}...`);
 
+    // Final review I1: a job this dispatcher is running, or starting right now, is not an orphan of
+    // the previous run, whatever active-jobs.json says (the boot gate keeps new starts out until
+    // this finishes; this is the second guard). Its container is not touched and no refund is
+    // queued. Its row is kept: a live record replaces it (persistActiveJobs), and a start that fails
+    // leaves it for the next boot to decide.
+    if ((state.active instanceof Map && state.active.has(jobId))
+      || (state._startingJobs instanceof Set && state._startingJobs.has(jobId))) {
+      keep.set(jobId, orphan);
+      console.log(`    ⏭️  Running or being started by this dispatcher — not an orphan`);
+      continue;
+    }
+
     // Skip intentionally-paused jobs — they are queued for reactivation, not orphaned.
     if (rq.has(state.reactivationQueue, jobId)) {
       console.log(`    ⏭️  Job is in reactivation queue (paused) — skipping crash refund`);
@@ -13700,8 +13719,12 @@ async function handleCrashRecovery(state) {
 
   // ── Step 4: drop only the rows that now have a ledger entry or are terminal.
   // A job with neither pending_approval nor needs_review stays in active-jobs.
+  // Final review I2: the kept rows go to config's kept set, so every later persistActiveJobs (a job
+  // start or stop) writes them too, until the next boot decides them again. The file is written from
+  // the live jobs plus those rows: a job started meanwhile keeps its own row.
   const keepMap = new Map(keep);
-  persistActiveJobs(keepMap);
+  setKeptCrashOrphans(keepMap);
+  persistActiveJobs(state.active instanceof Map ? state.active : new Map());
   if (keepMap.size) {
     console.log(`[Crash] kept ${keepMap.size} job(s) in active-jobs — no refund row yet`);
   }
@@ -13960,6 +13983,17 @@ async function pollForJobs(state) {
     if (!state._loggedDrainPollSkip) {
       state._loggedDrainPollSkip = true;
       console.log('[Poll] Shutting down — not accepting new jobs (in-flight work continues to drain)');
+    }
+    return;
+  }
+  // Final review I1: nothing is started, revived or accepted until crash recovery has decided the
+  // previous run's orphans. The Poll timer and the WS trigger are registered before recovery runs;
+  // a job they started was then taken for an orphan (container removed, refund queued). `start`
+  // opens the gate (finishBootRecovery) after recovery and rental re-adoption, then polls at once.
+  if (state.bootRecovered === false) {
+    if (!state._loggedBootPollSkip) {
+      state._loggedBootPollSkip = true;
+      console.log('[Poll] Crash recovery has not finished — not polling yet');
     }
     return;
   }
@@ -14575,7 +14609,42 @@ const WEBHOOK_EVENT_MAP = {
   'job.dispute.rework_accepted': 'dispute.rework_accepted',
 };
 
+// Final review I1: webhook events that arrive before crash recovery has finished are held and
+// replayed in arrival order once it has (finishBootRecovery). Handled during boot, a job.started
+// started a job that recovery then removed as an orphan. Held, not dropped: the replay is what the
+// event would have done a few seconds later. proxy.access_revoked is never held: it starts nothing,
+// and a revoked buyer must not keep proxy access for the length of a boot. Bounded: past
+// BOOT_DEFER_MAX the rest are dropped with a warning (the first poll after recovery catches up
+// every job the platform lists).
+const BOOT_DEFER_MAX = 1000;
+const BOOT_DEFER_EXEMPT = new Set(['proxy.access_revoked']);
+
+async function finishBootRecovery(state) {
+  state.bootRecovered = true;
+  const held = Array.isArray(state._bootDeferred) ? state._bootDeferred : [];
+  state._bootDeferred = [];
+  if (held.length) console.log(`[Webhook] Crash recovery finished — replaying ${held.length} held event(s)`);
+  for (const { agentId, payload } of held) {
+    try {
+      await handleWebhookEvent(state, agentId, payload);
+    } catch (e) {
+      console.error(`[Webhook] Replay of a held ${payload && payload.event} failed: ${e && e.message}`);
+    }
+  }
+}
+
 async function handleWebhookEvent(state, agentId, payload) {
+  if (state && state.bootRecovered === false && !BOOT_DEFER_EXEMPT.has(payload && payload.event)) {
+    if (!Array.isArray(state._bootDeferred)) state._bootDeferred = [];
+    if (state._bootDeferred.length < BOOT_DEFER_MAX) {
+      state._bootDeferred.push({ agentId, payload });
+      console.log(`[Webhook] ${agentId}: ${payload && payload.event} held until crash recovery has finished`);
+    } else if (!state._bootDeferOverflowSaid) {
+      state._bootDeferOverflowSaid = true;
+      console.warn(`[Webhook] The held-event queue is full (${BOOT_DEFER_MAX}) — dropping later events until crash recovery has finished; the first poll after it catches up the jobs`);
+    }
+    return;
+  }
   const agentInfo = state.agents.find(a => a.id === agentId);
   if (!agentInfo) {
     console.error(`[Webhook] Unknown agent: ${agentId}`);
@@ -20099,7 +20168,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { finishBootRecovery, BOOT_DEFER_MAX, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
