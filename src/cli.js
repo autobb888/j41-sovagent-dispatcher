@@ -13025,9 +13025,15 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //    (err.broadcastAmbiguous) and names the txid, which the marker keeps
     //    so the drain can find it on-chain (item 19).
     if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
-      clearRefundInflight(jobId);
+      // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw
+      // from before our create (the session, the gate) must not remove another send's marker.
+      const cleared = clearOwnRefundInflight(jobId);
       console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
-      console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
+      if (cleared || !readRefundInflight(jobId)) {
+        console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
+      } else {
+        console.error('  [refund]    Nothing was sent by this attempt. The in-flight marker on file is another send\'s, so it stays and blocks a resend until that send settles.');
+      }
     } else if (readRefundInflight(jobId)) {
       noteRefundInflightFailure(jobId, e.message, e && e.txid);
       console.error(`  [refund] ⛔ ${short}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);

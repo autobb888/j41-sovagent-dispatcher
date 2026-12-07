@@ -983,3 +983,34 @@ test('F4: a "running" marker with no `at` (pid 1, an earlier boot\'s own nonce, 
   assert.match(cap.lines.join('\n'), /still running/);
   clearRefundInflight('job-f4');
 });
+
+test('M9 (final review): a funding error from before this attempt\'s marker never removes another send\'s marker', async () => {
+  reset({ 'job-m9': entry() });
+  const st = stateWith(session());
+  // During the session lookup (after the marker check, before our create), another process's send
+  // creates its marker; then the lookup fails with a funding-pattern error.
+  Object.defineProperty(st, '_testAgentSession', {
+    get() {
+      markRefundInflight('job-m9', { buyerAddress: 'iBuyerTest', amount: 1, running: true });
+      const p = path.join(LOCKS, 'job-m9.inflight.json');
+      const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+      fs.writeFileSync(p, JSON.stringify({ ...m, pid: 424242, nonce: '0123456789abcdef' }));
+      throw new Error('Insufficient funds in the fee tank');
+    },
+  });
+  const errs = [];
+  const orig = console.error; console.error = (m) => errs.push(String(m));
+  try { await attemptPendingRefund(st, 'job-m9', entry(), LEDGER); } finally { console.error = orig; }
+  const m = readRefundInflight('job-m9');
+  assert.ok(m && m.pid === 424242, 'the other send\'s marker stays');
+  assert.ok(errs.some((l) => /another send's, so it stays/.test(l)), errs.join('\n'));
+  clearRefundInflight('job-m9');
+});
+
+test('M9 (final review): a funding error after this attempt\'s own marker still clears it (2.11.2 stays fixed)', async () => {
+  reset({ 'job-m9b': entry() });
+  const sess = session({ send: async () => { throw new Error('insufficient funds'); } });
+  await attemptPendingRefund(stateWith(sess), 'job-m9b', entry(), LEDGER);
+  assert.equal(sess.calls.send, 1);
+  assert.equal(readRefundInflight('job-m9b'), null, 'own marker cleared: the next drain retries');
+});
