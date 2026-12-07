@@ -228,13 +228,21 @@ test('N1 (c) + round 3: node scripts/pay-jobs.js --clear-refused <job> refuses -
   store.cas('job-pj-9', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
   const script = path.join(__dirname, '..', 'scripts', 'pay-jobs.js');
   const env = { ...process.env, HOME: home, J41_WIF: '', J41_IDENTITY: '', J41_IADDRESS: '' };
-  for (const extra of [['--yes'], []]) {
+  for (const [extra, why] of [[['--yes'], /--yes is not accepted/], [[], /stdin is not a TTY/]]) {
     const r = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9', ...extra], { env, encoding: 'utf8', timeout: 30000, input: '' });
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout + r.stderr, /terminal/);
+    assert.match(r.stdout + r.stderr, why, 'each refusal is its own check');
     assert.doesNotMatch(r.stdout + r.stderr, /Missing required env/, 'refused before any login');
     assert.equal(store.get('job-pj-9').status, 'refused');
   }
+});
+
+test('round 3: the pay-jobs clear preflight refuses --yes even at a terminal', () => {
+  const { clearRefusedPreflight } = require('../scripts/pay-jobs.js');
+  assert.equal(clearRefusedPreflight(['--clear-refused', 'job-1', '--yes'], { isTTY: true }).ok, false);
+  assert.match(clearRefusedPreflight(['--clear-refused', 'job-1', '--yes'], { isTTY: true }).message, /--yes is not accepted/);
+  assert.equal(clearRefusedPreflight(['--clear-refused', 'job-1'], { isTTY: true }).ok, true);
 });
 
 test('N1 (c) + round 3: pay-jobs --clear-refused reads the platform, asks, and clears only a refused entry it may clear', async () => {

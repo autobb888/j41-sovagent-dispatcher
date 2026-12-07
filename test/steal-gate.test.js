@@ -225,16 +225,19 @@ test('M3 r2: the latest boot\'s namespace stays alive (it may be the running dae
 });
 
 test('M3 r2: a namespace an earlier boot shares with the latest one (a reused id) stays alive', NS_SKIP, () => {
-  writeBoots([boot(OLD_NS, 1, 1), boot(NEWER_NS, 1, 2), boot(OLD_NS, 1, 3)]);
+  // Round 3: even a token that would read as the earlier boot's daemon's own (its pid and nonce,
+  // older than the next boot): the running daemon's namespace is never judged by an earlier boot.
+  writeBoots([boot(OLD_NS, 1, 1000), boot(NEWER_NS, 1, 2000), { ...boot(OLD_NS, 1, 3000), nonce: 'cccccccccccccccc' }]);
   try {
-    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS }), true);
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1500 }), true);
   } finally { fs.rmSync(BOOTS, { force: true }); }
 });
 
 test('M3 r2: an earlier boot that was not PID 1 (a daemon on the host, whose namespace lives on) is not judged by namespace', NS_SKIP, () => {
-  writeBoots([boot(OLD_NS, 4242, 1), boot(NEWER_NS, 1, 2)]);
+  // Round 3: even a token written before that boot's last heartbeat and before the next boot.
+  writeBoots([{ ...boot(OLD_NS, 4242, 1000), lastSeen: 1800 }, boot(NEWER_NS, 1, 2000)]);
   try {
-    assert.equal(sg.ownerAlive({ pid: 999999, nonce: OTHER_NONCE, ns: OLD_NS }), true);
+    assert.equal(sg.ownerAlive({ pid: 999999, nonce: 'dddddddddddddddd', ns: OLD_NS, ts: 1500 }), true);
   } finally { fs.rmSync(BOOTS, { force: true }); }
 });
 

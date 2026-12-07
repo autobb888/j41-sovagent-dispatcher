@@ -18628,10 +18628,10 @@ function clearRefusedHint(command, buyerAgentId, jobId) {
 }
 
 /** Ask a yes/no question at the terminal; anything but "yes" (or stdin closing) is no. */
-function askTypedYes(question) {
+function askTypedYes(question, { input = process.stdin, output = process.stdout } = {}) {
   return new Promise((resolve) => {
     let answered = false;
-    const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+    const rl = require('readline').createInterface({ input, output });
     rl.on('close', () => { if (!answered) resolve(false); });
     rl.question(question, (a) => { answered = true; rl.close(); resolve(String(a).trim() === 'yes'); });
   });
@@ -20037,7 +20037,8 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete };
+    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    askTypedYes };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).
