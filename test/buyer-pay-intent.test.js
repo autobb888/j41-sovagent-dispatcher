@@ -523,3 +523,24 @@ test('I6 (ii): hire --pay with an unreadable store refuses before a job is creat
   assert.equal(of(r, 'createJob').length, 0, 'no unpaid job minted');
   assert.equal(sends(r), 0);
 });
+
+test('I5: a claim lost to a payment that already has a txid says so (PAY_UNRECORDED, that txid), and sends nothing', async () => {
+  const store = freshStore();
+  store.cas('job-1', null, { txid: TX2, inflight: false, owner: deadOwner, kind: 'hire-pay' });
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: {}, jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+  });
+  assert.equal(out.code, 'PAY_UNRECORDED');
+  assert.equal(out.txid, TX2);
+  assert.equal(sent, 0);
+});
+
+test('M4b: extend --txid naming another txid than the extension payment on file records nothing', async () => {
+  const store = freshStore();
+  store.cas('ext:job-1', null, { txid: TX, inflight: false, owner: deadOwner, extensionId: 'ext-0', dual: false, amount: 1 });
+  const { r, calls } = await extendUnit(store, { opts: { txid: TX2 } });
+  assert.equal(r.code, 'EXTEND_TXID_CONFLICT');
+  assert.deepEqual(calls, [], 'neither txid is submitted');
+  assert.equal(store.get('ext:job-1').txid, TX);
+});
