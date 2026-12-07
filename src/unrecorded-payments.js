@@ -26,6 +26,7 @@ const fs = require('fs');
 const path = require('path');
 const sg = require('./steal-gate');
 const { acquireFileLockSync, releaseFileLock } = require('./file-lock');
+const { replaceFileDurable } = require('./durable-write');
 
 const FILENAME = 'unrecorded-payments.json';
 // The critical section is a read and a rename. The stale window applies only to a lock naming no
@@ -81,10 +82,10 @@ function unrecordedStore(dir) {
     return v;
   }
 
+  // Final review M1: an intent is the only thing that stops a rerun paying again after a host
+  // crash, so it is on disk (content and directory entry) before the send starts.
   function save(map) {
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    replaceFileDurable(file, JSON.stringify(map, null, 2));
   }
 
   /** fn(map) on a fresh read under the lock; the map is written when fn returns true. Throws on any failure. */

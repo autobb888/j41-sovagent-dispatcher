@@ -12387,10 +12387,8 @@ function inflightRecord(jobId, meta) {
 /** Write (or rewrite) the marker. Atomic: it exists complete or not at all. */
 function markRefundInflight(jobId, meta) {
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
-  const p = refundInflightPath(jobId);
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, inflightRecord(jobId, meta), { mode: 0o600 });
-  fs.renameSync(tmp, p);
+  // Final review M1: on disk (content and directory entry) before the refund send.
+  require('./durable-write').replaceFileDurable(refundInflightPath(jobId), inflightRecord(jobId, meta));
 }
 
 /**
@@ -12401,7 +12399,7 @@ function markRefundInflight(jobId, meta) {
  */
 function createRefundInflight(jobId, meta) {
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
-  return require('./steal-gate').publishExclusive(refundInflightPath(jobId), inflightRecord(jobId, meta));
+  return require('./steal-gate').publishExclusive(refundInflightPath(jobId), inflightRecord(jobId, meta), { durable: true });
 }
 
 /**

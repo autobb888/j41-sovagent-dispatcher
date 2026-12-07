@@ -227,11 +227,16 @@ const LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'E
  * file complete or not at all, so no reader ever sees it empty (open(wx)+write leaves a window in
  * which a peer reads an empty file). Falls back to open(wx)+write where hard links are refused.
  */
-function publishExclusive(dest, content) {
+function publishExclusive(dest, content, { durable = false } = {}) {
   const tmp = `${dest}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  // Final review M1: `durable` (the refund marker): the content is fsynced before it is published,
+  // and the directory after, so a host crash cannot leave the marker missing or empty.
+  const dw = durable ? require('./durable-write') : null;
+  if (dw) dw.writeFileSynced(tmp, content, 0o600);
+  else fs.writeFileSync(tmp, content, { mode: 0o600 });
   try {
     fs.linkSync(tmp, dest);
+    if (dw) dw.fsyncDir(path.dirname(dest));
     return true;
   } catch (e) {
     if (e.code === 'EEXIST') return false;
@@ -248,12 +253,14 @@ function publishExclusive(dest, content) {
   }
   try {
     fs.writeSync(fd, content);
+    if (dw) fs.fsyncSync(fd);
   } catch (e) {
     try { fs.closeSync(fd); } catch { /* closed */ }
     try { fs.unlinkSync(dest); } catch { /* gone */ }
     throw e;
   }
   fs.closeSync(fd);
+  if (dw) dw.fsyncDir(path.dirname(dest));
   return true;
 }
 
