@@ -193,9 +193,9 @@ test('mutant 3: a job with a payment on file is refused before the gate and befo
   assert.ok(!lines.some((l) => /sending/.test(l)), lines.join('\n'));
 });
 
-test('N1 (c): a refused payment on file is resubmitted, and refused again names the clear command; nothing is sent', async () => {
+test('N1 (c): a payment on file that the platform refuses on resubmission becomes refused and names the clear command; nothing is sent', async () => {
   const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
-  store.cas('job-pj-1', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
+  store.cas('job-pj-1', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10 });
   const h = payOneHarness({ send: async () => PJ_TX2, store, record: [Object.assign(new Error('no'), { statusCode: 400, code: 'INVALID_PAYMENT' })] });
   const out = await h.run();
   assert.equal(out.code, 'PAY_REFUSED');

@@ -64,10 +64,16 @@ test('M3: our own live lock (same pid, same nonce) is never taken, even by ourse
   releaseSendLock('job-self');
 });
 
-test('M3: a dead pid in another namespace keeps its lock (fail closed)', { skip: sg.PID_NS ? false : 'no /proc/self/ns/pid here' }, () => {
+test('M3: a dead pid in another namespace keeps its lock (fail closed), and says so with the files to delete', { skip: sg.PID_NS ? false : 'no /proc/self/ns/pid here' }, () => {
   fs.mkdirSync(LOCKS, { recursive: true });
   fs.writeFileSync(lockFile('job-ns'), `999999:${Date.now()}:b${OTHER_NONCE}:s1:aaaaaaaaaaaa`);
-  assert.equal(acquireSendLock('job-ns'), false);
+  const said = [];
+  const log = console.log;
+  console.log = (...a) => said.push(a.join(' '));
+  try { assert.equal(acquireSendLock('job-ns'), false); } finally { console.log = log; }
+  const text = said.join('\n');
+  assert.match(text, /another pid namespace \(1\)/, 'fix round 2, M3: names the namespace case');
+  assert.ok(text.includes(lockFile('job-ns')), text);
   fs.rmSync(lockFile('job-ns'));
 });
 
@@ -282,6 +288,7 @@ test('M3 r2: a legacy "<pid>:<ms>" token naming pid 1 from before this boot is d
     assert.equal(sg.ownerAlive(legacy), false, 'the daemon: a pre-upgrade daemon running as PID 1 is gone');
     assert.equal(sg.ownerAlive({ ...legacy, ts: 1500 }), true, 'written after this boot: not a predecessor');
     assert.equal(sg.ownerAlive({ ...legacy, ts: null }), true, 'no time: cannot tell');
+    assert.equal(sg.ownerAlive({ pid: process.pid, ts: 500, nonce: null, ns: null }), true, 'a legacy token naming another pid is judged as before');
     assert.equal(sg.ownerAlive({ pid: 1, ts: 500, nonce: OTHER_NONCE, ns: sg.PID_NS }), process.pid === 1 ? false : true, 'a token with a nonce is not legacy');
   } finally {
     fs.rmSync(BOOTS, { force: true });

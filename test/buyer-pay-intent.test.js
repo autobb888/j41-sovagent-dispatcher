@@ -958,3 +958,51 @@ test('minor: `pay` refuses a job whose payment pay-jobs has on file in its own s
   assert.equal(torn.out && torn.out.code, 'PAY_PENDING', torn.stdout);
   assert.equal(sends(torn), 0);
 });
+
+test('N1 (c): a claim lost to a refused entry names the clear command and sends nothing (pay and extend)', async () => {
+  const store = freshStore();
+  store.cas('job-1', null, { txid: TX2, inflight: false, kind: 'hire-pay', status: 'refused', refusedCode: 'INVALID_PAYMENT' });
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: {}, jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+    clearHint: 'j41-dispatcher pay b job-1 --clear-refused --yes',
+  });
+  assert.equal(out.code, 'PAY_REFUSED');
+  assert.equal(out.txid, TX2);
+  assert.match(out.message, /pay b job-1 --clear-refused --yes/);
+  assert.equal(sent, 0);
+
+  // extend: the entry appears between its check and its claim (a racer), so the claim is lost to it.
+  const es = freshStore();
+  const realBegin = es.begin;
+  es.begin = (key, fields, replace) => {
+    es.cas(key, null, { txid: TX2, inflight: false, extensionId: 'ext-0', status: 'refused', refusedCode: 'INVALID_STATE' });
+    return realBegin(key, fields, replace);
+  };
+  const { r } = await extendUnit(es, { send: async () => { sent += 1; return TX; }, opts: { clearHint: 'j41-dispatcher extend b job-1 --clear-refused --yes' } });
+  assert.equal(r.code, 'EXTEND_REFUSED');
+  assert.match(r.message, /extend b job-1 --clear-refused --yes/);
+  assert.equal(sent, 0);
+});
+
+test('N1 (c): a txid on file that the platform refuses on resubmission becomes refused', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { txid: TX }, record: [NF, NF, NF] });
+  assert.equal(storeOf(home).get('job-1').status, undefined);
+  fs.rmSync(walletPendingFile(home), { force: true });
+  const r = drive(home, PAY, { send: { txid: TX2 }, record: [REFUSE('INVALID_PAYMENT', 400)] });
+  assert.equal(r.out && r.out.code, 'PAY_REFUSED', r.stdout);
+  assert.match(r.out.message, CLEAR_PAY);
+  assert.equal(sends(r), 0);
+  assert.equal(storeOf(home).get('job-1').status, 'refused');
+  assert.equal(storeOf(home).get('job-1').txid, TX);
+});
+
+test('N1 (c): clearRefusedEntry removes only the exact entry it read (a changed entry is left)', () => {
+  const { clearRefusedEntry } = require('../src/buyer-pay');
+  const refused = { txid: TX, status: 'refused', refusedCode: 'INVALID_PAYMENT' };
+  const fake = { get: () => refused, cas: () => ({ ok: false, current: { ...refused, txid: TX2 } }) };
+  const r = clearRefusedEntry(fake, 'job-1', { yes: true });
+  assert.equal(r.code, 'CLEAR_CHANGED');
+  assert.equal(r.ok, false);
+});
