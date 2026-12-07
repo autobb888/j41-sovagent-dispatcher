@@ -711,15 +711,28 @@ test('I6 (iii) extend: a pending or approved, unpaid extension is paid once', as
 //     checkable) refuses and stores nothing. (b) `--txid <new>` replaces a txid the user named
 //     earlier that the platform has not accepted. (c) a txid the platform refuses (a non-retryable
 //     answer) stays on file as `refused`, txid kept: `pay`/`extend` resubmit that same txid and
-//     never send a new payment by themselves, until `--clear-refused --yes` removes it. Every such
+//     never send a new payment by themselves, until `--clear-refused` (at a terminal) removes it. Every such
 //     message names that command. `--force` still never overrides a txid.
 
 const TYPO = 'ef'.repeat(32);
 const RIGHT = '12'.repeat(32);
 const NF = { throws: { message: 'Transaction not found on chain', statusCode: 400, code: 'TX_NOT_FOUND' } };
 const REFUSE = (code = 'INSUFFICIENT_PAYMENT', statusCode = 400) => ({ throws: { message: `refused: ${code}`, statusCode, code } });
-const CLEAR_PAY = /j41-dispatcher pay buyer1 job-1 --clear-refused --yes/;
-const CLEAR_EXT = /j41-dispatcher extend buyer1 job-1 --clear-refused --yes/;
+// Fix round 3 (minor): the clear command asks at a terminal and takes no --yes.
+const CLEAR_PAY = /`j41-dispatcher pay buyer1 job-1 --clear-refused`/;
+const CLEAR_EXT = /`j41-dispatcher extend buyer1 job-1 --clear-refused`/;
+const HAS_SCRIPT = spawnSync('script', ['--version'], { encoding: 'utf8' }).status === 0;
+const TTY_SKIP = HAS_SCRIPT ? {} : { skip: 'util-linux `script` is not installed: no pty to confirm at' };
+const stripAnsi = (t) => String(t || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+/** Run the driver at a terminal (a pty from util-linux `script`), typing `input`. */
+function driveTty(home, argv, scenario = {}, input = 'yes\n') {
+  const { env, calls } = prepare(home, scenario);
+  const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
+  const r = spawnSync('script', ['-qec', [NODE, DRIVER, ...argv].map(q).join(' '), '/dev/null'], { encoding: 'utf8', input, timeout: 60_000, env });
+  const out = parse(r, calls);
+  out.text = stripAnsi(`${r.stdout}${r.stderr}`);
+  return out;
+}
 
 test('N1 (a): pay --txid naming a txid the chain does not know is refused and stores nothing; the right one then records', () => {
   const home = buyerHome();
@@ -817,7 +830,7 @@ test('N1 (c): a payment the platform refuses stays on file as refused; pay resub
 
 test('N1 (c): a refused txid the platform later accepts is recorded and dropped', () => {
   const home = buyerHome();
-  drive(home, PAY, { send: { txid: TX }, record: [REFUSE('FORBIDDEN', 403)] });
+  drive(home, PAY, { send: { txid: TX }, record: [REFUSE('INVALID_PAYMENT', 400)] });
   assert.equal(storeOf(home).get('job-1').status, 'refused');
   fs.rmSync(walletPendingFile(home), { force: true });
   const r = drive(home, PAY, { send: { txid: TX2 } });
@@ -835,20 +848,20 @@ test('N1 (c): a retryable answer (TX_NOT_FOUND, 502) is not a refusal', () => {
   assert.equal(storeOf(home).get('job-1').status, undefined);
 });
 
-test('N1 (c): pay --clear-refused prints the txid and needs --yes; with it the refused entry goes and the next pay sends', () => {
+test('N1 (c): pay --clear-refused prints the txid and asks at a terminal; "yes" clears the refused entry and the next pay sends', TTY_SKIP, () => {
   const home = buyerHome();
   drive(home, PAY, { send: { txid: TX }, record: [REFUSE('SENDER_MISMATCH', 403)] });
+  assert.equal(storeOf(home).get('job-1').status, 'refused', 'SENDER_MISMATCH is the platform\'s answer about this txid, 403 or not');
   fs.rmSync(walletPendingFile(home), { force: true });
-  const ask = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused'], {});
-  assert.equal(ask.status, 1);
-  assert.ok((ask.stdout + ask.stderr).includes(TX), 'prints the txid');
-  assert.match(ask.stdout + ask.stderr, /--yes/);
-  assert.equal(storeOf(home).get('job-1').status, 'refused', 'kept without --yes');
-  assert.equal(ask.calls.filter((c) => c.call !== 'authenticate').length, 0, 'asks nothing of the platform');
+  const no = driveTty(home, ['pay', 'buyer1', 'job-1', '--clear-refused'], {}, 'no\n');
+  assert.notEqual(no.status, 0);
+  assert.ok(no.text.includes(TX), 'prints the txid');
+  assert.match(no.text, /Type "yes"/);
+  assert.equal(storeOf(home).get('job-1').status, 'refused', 'kept unless "yes" is typed');
 
-  const clear = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
-  assert.equal(clear.status, 0, `${clear.stdout}\n${clear.stderr}`);
-  assert.equal(clear.out.cleared, TX);
+  const clear = driveTty(home, ['pay', 'buyer1', 'job-1', '--clear-refused'], {}, 'yes\n');
+  assert.equal(clear.status, 0, clear.text);
+  assert.match(clear.text, /re-pay interactively/);
   assert.equal(storeOf(home).get('job-1'), null);
   assert.equal(sends(clear), 0);
 
@@ -859,14 +872,16 @@ test('N1 (c): pay --clear-refused prints the txid and needs --yes; with it the r
   assert.equal(sends(pay), 1, 'a fresh payment only after the explicit clear');
 });
 
-test('N1 (c): --clear-refused clears nothing that is not refused', () => {
+test('N1 (c): --clear-refused clears nothing that is not refused', TTY_SKIP, () => {
   const home = buyerHome();
   drive(home, PAY, { send: { txid: TX }, record: [NF, NF, NF] });
-  const r = drive(home, ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
-  assert.equal(r.out && r.out.code, 'NOT_REFUSED', r.stdout);
+  const r = driveTty(home, ['pay', 'buyer1', 'job-1', '--clear-refused'], {});
+  assert.notEqual(r.status, 0);
+  assert.match(r.text, /not refused/, r.text);
   assert.equal(storeOf(home).get('job-1').txid, TX);
-  const none = drive(buyerHome(), ['pay', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], {});
-  assert.equal(none.out && none.out.code, 'NOT_REFUSED', none.stdout);
+  const none = driveTty(buyerHome(), ['pay', 'buyer1', 'job-1', '--clear-refused'], {});
+  assert.notEqual(none.status, 0);
+  assert.match(none.text, /No payment of job job-1 is on file/, none.text);
 });
 
 test('N1 (c): pay --txid whose record is refused stays refused; a new --txid replaces it (it was user-named)', () => {
@@ -894,27 +909,28 @@ test('N1 (c): hire --pay whose record is refused names the clear command', () =>
   assert.equal(storeOf(home).get('job-1').status, 'refused');
 });
 
-test('N1 (c): an extension payment refused with INVALID_STATE stays refused; extend resubmits; --clear-refused --yes lets the next extension pay', () => {
+test('N1 (c): an extension the seller rejected (INVALID_STATE) stays refused; extend resubmits; --clear-refused at a terminal lets the next extension pay', TTY_SKIP, () => {
   const home = buyerHome();
-  const first = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX }, payExtension: [REFUSE('INVALID_STATE', 400)] });
+  const REJECTED = [{ id: 'ext-1', status: 'rejected', agentTxid: null }];
+  const first = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX }, payExtension: [REFUSE('INVALID_STATE', 400)], extensionsAfterPay: REJECTED });
   assert.equal(first.out && first.out.code, 'EXTEND_REFUSED', first.stdout);
   assert.match(first.out.message, CLEAR_EXT);
   assert.equal(storeOf(home).get('ext:job-1').status, 'refused');
   fs.rmSync(walletPendingFile(home), { force: true });
 
-  const again = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX2 }, payExtension: [REFUSE('INVALID_STATE', 400)] });
+  const again = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX2 }, payExtension: [REFUSE('INVALID_STATE', 400)], extensions: REJECTED });
   assert.equal(again.out && again.out.code, 'EXTEND_REFUSED', again.stdout);
   assert.match(again.out.message, CLEAR_EXT);
   assert.equal(sends(again), 0);
   assert.equal(of(again, 'requestExtension').length, 0);
 
-  const ask = drive(home, ['extend', 'buyer1', 'job-1', '--clear-refused'], { job: EXT_JOB });
-  assert.equal(ask.status, 1);
-  assert.ok((ask.stdout + ask.stderr).includes(TX));
+  const no = driveTty(home, ['extend', 'buyer1', 'job-1', '--clear-refused'], { job: EXT_JOB, extensions: REJECTED }, 'no\n');
+  assert.notEqual(no.status, 0);
+  assert.ok(no.text.includes(TX));
   assert.equal(storeOf(home).get('ext:job-1').status, 'refused');
-  const clear = drive(home, ['extend', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], { job: EXT_JOB });
-  assert.equal(clear.status, 0, `${clear.stdout}\n${clear.stderr}`);
-  assert.equal(clear.out.cleared, TX);
+  const clear = driveTty(home, ['extend', 'buyer1', 'job-1', '--clear-refused'], { job: EXT_JOB, extensions: REJECTED }, 'yes\n');
+  assert.equal(clear.status, 0, clear.text);
+  assert.match(clear.text, /re-pay interactively/);
   assert.equal(storeOf(home).get('ext:job-1'), null);
 
   // Interactive: the autonomous spend gate would also refuse a second payment of this price.
@@ -934,15 +950,15 @@ test('N1 (c): pay-jobs marks a refused record refused and names its clear comman
   const run = () => payOneJob({
     client, send: async () => { sent += 1; return TX; }, jobId: 'job-1', gateExternalSend: () => ({ allowed: true }),
     recordSendOutcome: () => {}, log: () => {}, logError: () => {}, store, sendHistoryReadable: () => ({ ok: true }),
-    sleep: async () => {}, clearHint: 'node scripts/pay-jobs.js --clear-refused job-1 --yes',
+    sleep: async () => {}, clearHint: 'node scripts/pay-jobs.js --clear-refused job-1',
   });
   const first = await run();
   assert.equal(first.code, 'PAY_REFUSED');
-  assert.match(first.message, /--clear-refused job-1 --yes/);
+  assert.match(first.message, /--clear-refused job-1`/);
   assert.equal(store.get('job-1').status, 'refused');
   const again = await run();
   assert.equal(again.code, 'PAY_REFUSED');
-  assert.match(again.message, /--clear-refused job-1 --yes/);
+  assert.match(again.message, /--clear-refused job-1`/);
   assert.equal(sent, 1, 'the rerun resubmitted, never sent');
 });
 
@@ -966,11 +982,11 @@ test('N1 (c): a claim lost to a refused entry names the clear command and sends 
   let sent = 0;
   const out = await payJobAndRecord({
     client: {}, jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
-    clearHint: 'j41-dispatcher pay b job-1 --clear-refused --yes',
+    clearHint: 'j41-dispatcher pay b job-1 --clear-refused',
   });
   assert.equal(out.code, 'PAY_REFUSED');
   assert.equal(out.txid, TX2);
-  assert.match(out.message, /pay b job-1 --clear-refused --yes/);
+  assert.match(out.message, /pay b job-1 --clear-refused`/);
   assert.equal(sent, 0);
 
   // extend: the entry appears between its check and its claim (a racer), so the claim is lost to it.
@@ -980,9 +996,9 @@ test('N1 (c): a claim lost to a refused entry names the clear command and sends 
     es.cas(key, null, { txid: TX2, inflight: false, extensionId: 'ext-0', status: 'refused', refusedCode: 'INVALID_STATE' });
     return realBegin(key, fields, replace);
   };
-  const { r } = await extendUnit(es, { send: async () => { sent += 1; return TX; }, opts: { clearHint: 'j41-dispatcher extend b job-1 --clear-refused --yes' } });
+  const { r } = await extendUnit(es, { send: async () => { sent += 1; return TX; }, opts: { clearHint: 'j41-dispatcher extend b job-1 --clear-refused' } });
   assert.equal(r.code, 'EXTEND_REFUSED');
-  assert.match(r.message, /extend b job-1 --clear-refused --yes/);
+  assert.match(r.message, /extend b job-1 --clear-refused`/);
   assert.equal(sent, 0);
 });
 
@@ -999,11 +1015,12 @@ test('N1 (c): a txid on file that the platform refuses on resubmission becomes r
   assert.equal(storeOf(home).get('job-1').txid, TX);
 });
 
-test('N1 (c): clearRefusedEntry removes only the exact entry it read (a changed entry is left)', () => {
-  const { clearRefusedEntry } = require('../src/buyer-pay');
+test('N1 (c): clearRefused removes only the exact entry it read (a changed entry is left)', async () => {
+  const { clearRefused } = require('../src/buyer-pay');
   const refused = { txid: TX, status: 'refused', refusedCode: 'INVALID_PAYMENT' };
   const fake = { get: () => refused, cas: () => ({ ok: false, current: { ...refused, txid: TX2 } }) };
-  const r = clearRefusedEntry(fake, 'job-1', { yes: true });
+  const client = { getJob: async () => ({ id: 'job-1', status: 'requested', payment: { address: SELLER_R } }) };
+  const r = await clearRefused({ store: fake, key: 'job-1', client, kind: 'payment', jobId: 'job-1', confirm: async () => true });
   assert.equal(r.code, 'CLEAR_CHANGED');
   assert.equal(r.ok, false);
 });
@@ -1013,9 +1030,295 @@ test('N1 (c): only the platform\'s own 4xx answer is a refusal (not a client tha
   const err = (statusCode, code) => Object.assign(new Error(code || 'x'), statusCode === undefined ? {} : { statusCode, code });
   assert.equal(refusedForGood({ ok: false, error: err(400, 'INVALID_PAYMENT'), retryable: false }), true);
   assert.equal(refusedForGood({ ok: false, error: err(409, 'TXID_ALREADY_USED'), retryable: false }), true);
+  assert.equal(refusedForGood({ ok: false, error: err(403, 'SENDER_MISMATCH'), retryable: false }), true, 'an answer about the txid');
+  assert.equal(refusedForGood({ ok: false, error: err(401, 'UNAUTHORIZED'), retryable: false }), false, 'fix round 3: the session, not the txid');
+  assert.equal(refusedForGood({ ok: false, error: err(403, 'FORBIDDEN'), retryable: false }), false, 'fix round 3: the session, not the txid');
   assert.equal(refusedForGood({ ok: false, error: new Error('Client cannot payExtension.'), retryable: false }), false, 'no platform answer');
   assert.equal(refusedForGood({ ok: false, error: err(302, 'MOVED'), retryable: false }), false, 'not a 4xx');
   assert.equal(refusedForGood({ ok: false, error: err(502, 'BAD_GATEWAY'), retryable: true }), false);
   assert.equal(refusedForGood({ ok: false, error: err(409, 'UNCONFIRMED_CAP_EXCEEDED'), retryable: true, later: true }), false);
   assert.equal(refusedForGood({ ok: true }), false);
+});
+
+// ── Fix round 3, N-R2-1: a "not yet" answer is never `refused` ──
+// Extensions start pending, and `extend` pays at once: the platform answers 400 INVALID_STATE
+// "Extension must be approved first". payment-combined answers 409 PAYMENT_ALREADY_RECORDED when the
+// job's status moved between its read and its write, recording nothing. Round 2 marked both refused
+// and pointed at --clear-refused, after which the next run paid again. Now the platform state is read
+// again before anything is marked refused, and the clear itself refuses while the platform could
+// still record the txid.
+
+const NOT_YET_EXT = { throws: { message: 'Extension must be approved first', statusCode: 400, code: 'INVALID_STATE' } };
+const CAS_LOST = { throws: { message: 'This job already has a different payment recorded; your transaction was not recorded.', statusCode: 409, code: 'PAYMENT_ALREADY_RECORDED' } };
+const httpErr = (statusCode, code, message = code) => Object.assign(new Error(message), { statusCode, code });
+
+test('N-R2-1: an extension still pending (INVALID_STATE "must be approved first") is kept, not refused; the next extend resubmits it: one send', () => {
+  const home = buyerHome();
+  const first = drive(home, EXTEND, { job: EXT_JOB, send: { txid: TX }, payExtension: [NOT_YET_EXT, NOT_YET_EXT, NOT_YET_EXT] });
+  assert.equal(first.out && first.out.code, 'EXTEND_RECORD_FAILED', first.stdout);
+  assert.equal(first.out.retryable, true);
+  assert.equal(first.out.later, true);
+  assert.match(first.out.message, /once the seller approves/);
+  assert.doesNotMatch(first.out.message, /--clear-refused/);
+  const e = storeOf(home).get('ext:job-1');
+  assert.equal(e.status, undefined, 'not refused');
+  assert.equal(e.txid, TX);
+
+  const clear = drive(home, ['extend', 'buyer1', 'job-1', '--clear-refused', '--yes', '--json'], { job: EXT_JOB });
+  assert.notEqual(clear.status, 0);
+  assert.equal(storeOf(home).get('ext:job-1').txid, TX, 'nothing cleared');
+
+  fs.rmSync(walletPendingFile(home), { force: true }); // the first spend confirmed
+  const again = drive(home, ['extend', 'buyer1', 'job-1', '--amount', '1', '--yes'], { job: EXT_JOB, send: { txid: TX2 } });
+  assert.equal(again.status, 0, `${again.stdout}\n${again.stderr}`);
+  assert.deepEqual(of(again, 'payExtension').map((c) => c.agentTxid), [TX], 'the same txid resubmitted');
+  assert.equal(of(again, 'requestExtension').length, 0, 'no new extension');
+  assert.equal(sends(first) + sends(again), 1, 'one send');
+  assert.equal(storeOf(home).get('ext:job-1'), null);
+});
+
+function judgedExtClient({ status = 'pending', agentTxid = null, payError, listAfter = null } = {}) {
+  const c = extClient([]);
+  let reads = 0;
+  c.payExtension = async () => { throw payError; };
+  c.getExtensions = async () => {
+    reads += 1;
+    if (reads > 1 && listAfter) return listAfter();
+    return [{ id: 'ext-1', status, agentTxid }];
+  };
+  return c;
+}
+
+test('N-R2-1: an approved extension not paid yet (INVALID_STATUS, EXTENSION_NOT_PAYABLE, PAYMENT_HOLD) is kept, not refused', async () => {
+  for (const [code, statusCode] of [['INVALID_STATUS', 400], ['EXTENSION_NOT_PAYABLE', 409], ['PAYMENT_HOLD', 409], ['INVALID_STATE', 400]]) {
+    const store = freshStore();
+    const client = judgedExtClient({ status: 'approved', payError: httpErr(statusCode, code) });
+    const { r } = await extendUnit(store, { opts: { client } });
+    assert.equal(r.code, 'EXTEND_RECORD_FAILED', `${code}: ${r.message}`);
+    assert.equal(r.later, true);
+    assert.equal(store.get('ext:job-1').status, undefined, `${code}: not refused`);
+    assert.equal(store.get('ext:job-1').txid, TX);
+  }
+});
+
+test('N-R2-1: an extension whose state cannot be read after a state answer is kept, not refused (fail closed)', async () => {
+  const store = freshStore();
+  const client = judgedExtClient({ payError: httpErr(400, 'INVALID_STATE'), listAfter: () => { throw new Error('ECONNRESET'); } });
+  const { r } = await extendUnit(store, { opts: { client } });
+  assert.equal(r.code, 'EXTEND_RECORD_FAILED', r.message);
+  assert.equal(store.get('ext:job-1').status, undefined);
+});
+
+test('N-R2-1: a state answer for an extension the seller rejected, or one gone from the list, is refused', async () => {
+  for (const listAfter of [() => [{ id: 'ext-1', status: 'rejected', agentTxid: null }], () => []]) {
+    const store = freshStore();
+    const client = judgedExtClient({ payError: httpErr(400, 'INVALID_STATE'), listAfter });
+    const { r } = await extendUnit(store, { opts: { client } });
+    assert.equal(r.code, 'EXTEND_REFUSED', r.message);
+    assert.equal(store.get('ext:job-1').status, 'refused');
+  }
+});
+
+test('N-R2-1: payment-combined PAYMENT_ALREADY_RECORDED from a lost status CAS is kept, not refused; the next pay resubmits it: one send', () => {
+  const home = buyerHome();
+  const first = drive(home, PAY, { send: { txid: TX }, record: [CAS_LOST] });
+  assert.equal(first.out && first.out.code, 'PAY_RECORD_FAILED', first.stdout);
+  assert.equal(first.out.retryable, true);
+  assert.equal(first.out.later, true);
+  assert.doesNotMatch(first.out.message, /--clear-refused/);
+  assert.equal(storeOf(home).get('job-1').status, undefined, 'not refused');
+  fs.rmSync(walletPendingFile(home), { force: true });
+  const again = drive(home, PAY, { send: { txid: TX2 } });
+  assert.equal(again.status, 0, `${again.stdout}\n${again.stderr}`);
+  assert.equal(again.out.resubmitted, true);
+  assert.equal(sends(first) + sends(again), 1);
+});
+
+test('N-R2-1: the resubmit and --txid paths of `pay` keep a PAYMENT_ALREADY_RECORDED txid too', () => {
+  const home = buyerHome();
+  drive(home, PAY, { send: { txid: TX }, record: [NF, NF, NF] });
+  fs.rmSync(walletPendingFile(home), { force: true });
+  const re = drive(home, PAY, { send: { txid: TX2 }, record: [CAS_LOST] });
+  assert.equal(re.out && re.out.code, 'PAY_RECORD_FAILED', re.stdout);
+  assert.equal(re.out.later, true);
+  assert.equal(storeOf(home).get('job-1').status, undefined);
+  assert.equal(sends(re), 0);
+
+  const home2 = buyerHome();
+  drive(home2, PAY, { send: { kill: true, txid: TX } });
+  const named = drive(home2, [...PAY, '--txid', RIGHT], { record: [CAS_LOST] });
+  assert.equal(named.out && named.out.code, 'PAY_RECORD_FAILED', named.stdout);
+  assert.equal(storeOf(home2).get('job-1').status, undefined);
+  assert.equal(storeOf(home2).get('job-1').txid, RIGHT);
+});
+
+function judgedPayClient({ recordError, jobAfter }) {
+  let reads = 0;
+  return {
+    recordPaymentCombined: async () => { throw recordError; },
+    getJob: async () => {
+      reads += 1;
+      if (reads === 1) return { id: 'job-1', status: 'requested', payment: { address: SELLER_R } }; // the re-read before the send
+      return jobAfter();
+    },
+  };
+}
+const payUnit = (client, store = freshStore()) => payJobAndRecord({
+  client, jobId: 'job-1', outputs: [], amount: 1, toAddress: SELLER_R, send: async () => TX, store, sleep: async () => {}, delayMs: 0,
+}).then((out) => ({ out, store }));
+
+test('N-R2-1: PAYMENT_ALREADY_RECORDED with another txid now on the job is refused (the platform holds a different payment)', async () => {
+  const client = judgedPayClient({ recordError: httpErr(409, 'PAYMENT_ALREADY_RECORDED'), jobAfter: () => ({ id: 'job-1', status: 'accepted', payment: { address: SELLER_R, txid: TX2 } }) });
+  const { out, store } = await payUnit(client);
+  assert.equal(out.code, 'PAY_REFUSED', out.message);
+  assert.equal(store.get('job-1').status, 'refused');
+});
+
+test('N-R2-1: PAYMENT_ALREADY_RECORDED on a job that cannot be read again is kept, not refused (fail closed)', async () => {
+  const client = judgedPayClient({ recordError: httpErr(409, 'PAYMENT_ALREADY_RECORDED'), jobAfter: () => { throw new Error('ECONNRESET'); } });
+  const { out, store } = await payUnit(client);
+  assert.equal(out.code, 'PAY_RECORD_FAILED', out.message);
+  assert.equal(out.later, true);
+  assert.equal(store.get('job-1').status, undefined);
+});
+
+test('N-R2-1: a 401, or a 403 other than SENDER_MISMATCH, is about the session: kept, not refused, never re-read as a refusal', async () => {
+  for (const err of [httpErr(401, 'UNAUTHORIZED'), httpErr(403, 'FORBIDDEN')]) {
+    const client = judgedPayClient({ recordError: err, jobAfter: () => ({ id: 'job-1', status: 'cancelled', payment: { address: SELLER_R } }) });
+    const { out, store } = await payUnit(client);
+    assert.equal(out.code, 'PAY_RECORD_FAILED', `${err.code}: ${out.message}`);
+    assert.equal(out.retryable, true);
+    assert.equal(store.get('job-1').status, undefined);
+  }
+});
+
+test('N-R2-1: a definite answer about the txid (INVALID_PAYMENT) is refused even while the job still awaits payment', async () => {
+  const client = judgedPayClient({ recordError: httpErr(400, 'INVALID_PAYMENT'), jobAfter: () => ({ id: 'job-1', status: 'requested', payment: { address: SELLER_R } }) });
+  const { out, store } = await payUnit(client);
+  assert.equal(out.code, 'PAY_REFUSED', out.message);
+  assert.equal(store.get('job-1').status, 'refused');
+});
+
+test('N-R2-1: pay-jobs keeps a PAYMENT_ALREADY_RECORDED txid on file, not refused', async () => {
+  const { payOneJob } = require('../scripts/pay-jobs.js');
+  const store = freshStore();
+  store.cas('job-1', null, { txid: TX, inflight: false, at: 1, kind: 'hire-pay', amount: 1 });
+  let sent = 0;
+  const client = {
+    getJob: async (id) => ({ id, amount: '1', status: 'requested', payment: { address: SELLER_R } }),
+    recordPaymentCombined: async () => { throw httpErr(409, 'PAYMENT_ALREADY_RECORDED'); },
+  };
+  const r = await payOneJob({
+    client, send: async () => { sent += 1; return TX2; }, jobId: 'job-1', gateExternalSend: () => ({ allowed: true }),
+    recordSendOutcome: () => {}, log: () => {}, logError: () => {}, store, sendHistoryReadable: () => ({ ok: true }), sleep: async () => {},
+  });
+  assert.equal(r.code, 'PAY_RECORD_FAILED', r.message);
+  assert.equal(store.get('job-1').status, undefined);
+  assert.equal(sent, 0);
+});
+
+// The clear re-reads the platform: it refuses while the platform could still record the txid.
+const legacyRefused = (code, extra = {}) => ({ txid: TX, inflight: false, status: 'refused', refusedCode: code, refusedReason: code, ...extra });
+const awaitingJob = { getJob: async () => ({ id: 'job-1', status: 'requested', payment: { address: SELLER_R } }) };
+const extList = (rows) => ({ getExtensions: async () => rows });
+
+test('N-R2-1: --clear-refused refuses while the platform could still record the txid (a pending or unpaid approved extension, a job awaiting payment)', async () => {
+  const { clearRefused } = require('../src/buyer-pay');
+  const cases = [
+    ['extension', legacyRefused('INVALID_STATE', { extensionId: 'ext-1' }), extList([{ id: 'ext-1', status: 'pending', agentTxid: null }])],
+    ['extension', legacyRefused('INVALID_STATUS', { extensionId: 'ext-1' }), extList([{ id: 'ext-1', status: 'approved', agentTxid: null }])],
+    ['payment', legacyRefused('PAYMENT_ALREADY_RECORDED'), awaitingJob],
+    ['payment', legacyRefused('FORBIDDEN'), awaitingJob],
+  ];
+  for (const [kind, entry, client] of cases) {
+    const store = freshStore();
+    const key = kind === 'extension' ? 'ext:job-1' : 'job-1';
+    store.cas(key, null, entry);
+    let asked = 0;
+    const r = await clearRefused({ store, key, client, kind, jobId: 'job-1', confirm: async () => { asked += 1; return true; } });
+    assert.equal(r.code, 'CLEAR_STILL_OPEN', `${entry.refusedCode}: ${r.message}`);
+    assert.match(r.message, /could still record/);
+    assert.equal(asked, 0, 'never asks');
+    assert.equal(store.get(key).txid, TX, 'kept');
+  }
+});
+
+test('N-R2-1: --clear-refused clears once the platform cannot record the txid, or for a definite refusal; it says to re-pay interactively', async () => {
+  const { clearRefused } = require('../src/buyer-pay');
+  const cases = [
+    ['payment', legacyRefused('INVALID_PAYMENT'), awaitingJob],
+    ['payment', legacyRefused('PAYMENT_ALREADY_RECORDED'), { getJob: async () => ({ id: 'job-1', status: 'cancelled', payment: { address: SELLER_R } }) }],
+    ['payment', legacyRefused('PAYMENT_ALREADY_RECORDED'), { getJob: async () => ({ id: 'job-1', status: 'accepted', payment: { address: SELLER_R, txid: TX2 } }) }],
+    ['extension', legacyRefused('INVALID_STATE', { extensionId: 'ext-1' }), extList([{ id: 'ext-1', status: 'rejected', agentTxid: null }])],
+    ['extension', legacyRefused('INSUFFICIENT_PAYMENT', { extensionId: 'ext-1' }), extList([{ id: 'ext-1', status: 'approved', agentTxid: null }])],
+  ];
+  for (const [kind, entry, client] of cases) {
+    const store = freshStore();
+    const key = kind === 'extension' ? 'ext:job-1' : 'job-1';
+    store.cas(key, null, entry);
+    let asked = 0;
+    const r = await clearRefused({ store, key, client, kind, jobId: 'job-1', confirm: async (e) => { asked += 1; assert.equal(e.txid, TX); return true; } });
+    assert.equal(r.ok, true, `${entry.refusedCode}: ${r.message}`);
+    assert.equal(asked, 1);
+    assert.match(r.message, /re-pay interactively/);
+    assert.equal(store.get(key), null);
+  }
+});
+
+test('N-R2-1: --clear-refused refuses when the platform cannot be read (fail closed), and keeps the entry when not confirmed', async () => {
+  const { clearRefused } = require('../src/buyer-pay');
+  const store = freshStore();
+  store.cas('job-1', null, legacyRefused('INVALID_PAYMENT'));
+  const down = await clearRefused({ store, key: 'job-1', client: { getJob: async () => { throw new Error('ECONNRESET'); } }, kind: 'payment', jobId: 'job-1', confirm: async () => true });
+  assert.equal(down.code, 'CLEAR_UNCHECKED');
+  const extDown = freshStore();
+  extDown.cas('ext:job-1', null, legacyRefused('INVALID_PAYMENT', { extensionId: 'ext-1' }));
+  const ed = await clearRefused({ store: extDown, key: 'ext:job-1', client: { getExtensions: async () => { throw new Error('ECONNRESET'); } }, kind: 'extension', jobId: 'job-1', confirm: async () => true });
+  assert.equal(ed.code, 'CLEAR_UNCHECKED');
+  const no = await clearRefused({ store, key: 'job-1', client: awaitingJob, kind: 'payment', jobId: 'job-1', confirm: async () => false });
+  assert.equal(no.code, 'CLEAR_NOT_CONFIRMED');
+  assert.equal(store.get('job-1').txid, TX);
+  const noConfirm = await clearRefused({ store, key: 'job-1', client: awaitingJob, kind: 'payment', jobId: 'job-1' });
+  assert.equal(noConfirm.code, 'CLEAR_NOT_CONFIRMED', 'no confirm function: never cleared');
+  assert.equal(store.get('job-1').txid, TX);
+});
+
+test('minor (round 3): --clear-refused takes no --json or --yes, and needs a terminal; nothing is cleared or asked of the platform', () => {
+  for (const [cmd, key] of [['pay', 'job-1'], ['extend', 'ext:job-1']]) {
+    const home = buyerHome();
+    storeOf(home).cas(key, null, legacyRefused('INVALID_PAYMENT', { extensionId: 'ext-1' }));
+    for (const extra of [['--json'], ['--yes'], []]) {
+      const r = drive(home, [cmd, 'buyer1', 'job-1', '--clear-refused', ...extra], { job: EXT_JOB });
+      assert.notEqual(r.status, 0, `${cmd} ${extra.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout + r.stderr, /terminal/, `${cmd} ${extra.join(' ')}`);
+      assert.equal(storeOf(home).get(key).status, 'refused');
+      assert.equal(r.calls.filter((c) => c.call !== 'authenticate').length, 0);
+    }
+  }
+});
+
+test('N-R2-1: at a terminal, --clear-refused on a pending extension refuses before asking, even if "yes" is typed', TTY_SKIP, () => {
+  const home = buyerHome();
+  storeOf(home).cas('ext:job-1', null, legacyRefused('INVALID_STATE', { extensionId: 'ext-1' }));
+  const r = driveTty(home, ['extend', 'buyer1', 'job-1', '--clear-refused'], { job: EXT_JOB, extensions: [{ id: 'ext-1', status: 'pending', agentTxid: null }] }, 'yes\n');
+  assert.notEqual(r.status, 0, r.text);
+  assert.match(r.text, /could still record/);
+  assert.doesNotMatch(r.text, /Type "yes"/);
+  assert.equal(storeOf(home).get('ext:job-1').status, 'refused');
+});
+
+// ── Fix round 3 (minor): the re-read before the send refuses a cancelled or finished job ──
+test('minor (round 3): a job re-read as cancelled or finished right before the send is not paid; the intent goes', async () => {
+  for (const status of ['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed']) {
+    const store = freshStore();
+    let sent = 0;
+    const out = await payJobAndRecord({
+      client: { getJob: async () => ({ id: 'job-1', status, payment: { address: SELLER_R } }), recordPaymentCombined: async () => {} },
+      jobId: 'job-1', outputs: [], amount: 1, toAddress: SELLER_R, send: async () => { sent += 1; return TX; }, store,
+    });
+    assert.equal(out.code, 'PAY_NOT_PAYABLE', `${status}: ${out.message}`);
+    assert.equal(out.broadcast, false);
+    assert.equal(sent, 0);
+    assert.equal(store.get('job-1'), null);
+  }
 });

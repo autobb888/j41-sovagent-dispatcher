@@ -139,9 +139,9 @@ test('I5: the intent is on file while the send is out', async () => {
 
 test('I5: a payment whose record failed is resubmitted by the next run with the SAME txid, never sent again', async () => {
   const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
-  const refused = Object.assign(new Error('nope'), { statusCode: 409, code: 'X' });
+  const refused = Object.assign(new Error('nope'), { statusCode: 409, code: 'TXID_ALREADY_USED' });
   const first = payOneHarness({ send: async () => PJ_TX, record: [refused], store });
-  assert.equal((await first.run()).code, 'PAY_REFUSED'); // fix round 2, N1 (c): a 409 is kept as refused
+  assert.equal((await first.run()).code, 'PAY_REFUSED'); // fix round 2, N1 (c): a definite 409 is kept as refused
   assert.equal(store.get('job-pj-1').status, 'refused');
   const again = payOneHarness({ send: async () => PJ_TX2, store });
   const out = await again.run();
@@ -214,13 +214,13 @@ test('minor: pay-jobs uses the local agent\'s store when it pays as that identit
   fs.writeFileSync(path.join(agents, 'other', 'keys.json'), '{ torn');
   const mine = payJobsStoreFor('iBuyer7', { home });
   assert.equal(path.dirname(mine.store.file), path.join(agents, 'buyer7'));
-  assert.equal(mine.clearHint('job-9'), 'j41-dispatcher pay buyer7 job-9 --clear-refused --yes');
+  assert.equal(mine.clearHint('job-9'), 'j41-dispatcher pay buyer7 job-9 --clear-refused');
   const elsewhere = payJobsStoreFor('iNotLocal', { home });
   assert.equal(path.dirname(elsewhere.store.file), path.join(home, '.j41', 'dispatcher', 'pay-jobs'));
-  assert.equal(elsewhere.clearHint('job-9'), 'node scripts/pay-jobs.js --clear-refused job-9 --yes');
+  assert.equal(elsewhere.clearHint('job-9'), 'node scripts/pay-jobs.js --clear-refused job-9');
 });
 
-test('N1 (c): node scripts/pay-jobs.js --clear-refused <job> needs --yes, prints the txid, and clears only a refused entry', () => {
+test('N1 (c) + round 3: node scripts/pay-jobs.js --clear-refused <job> refuses --yes and a missing terminal before anything else', () => {
   const { spawnSync } = require('child_process');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-home-'));
   const dir = path.join(home, '.j41', 'dispatcher', 'pay-jobs');
@@ -228,15 +228,30 @@ test('N1 (c): node scripts/pay-jobs.js --clear-refused <job> needs --yes, prints
   store.cas('job-pj-9', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
   const script = path.join(__dirname, '..', 'scripts', 'pay-jobs.js');
   const env = { ...process.env, HOME: home, J41_WIF: '', J41_IDENTITY: '', J41_IADDRESS: '' };
-  const ask = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9'], { env, encoding: 'utf8', timeout: 30000 });
-  assert.equal(ask.status, 1);
-  assert.ok((ask.stdout + ask.stderr).includes(PJ_TX));
-  assert.equal(store.get('job-pj-9').status, 'refused');
-  const yes = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9', '--yes'], { env, encoding: 'utf8', timeout: 30000 });
-  assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+  for (const extra of [['--yes'], []]) {
+    const r = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-9', ...extra], { env, encoding: 'utf8', timeout: 30000, input: '' });
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /terminal/);
+    assert.doesNotMatch(r.stdout + r.stderr, /Missing required env/, 'refused before any login');
+    assert.equal(store.get('job-pj-9').status, 'refused');
+  }
+});
+
+test('N1 (c) + round 3: pay-jobs --clear-refused reads the platform, asks, and clears only a refused entry it may clear', async () => {
+  const { clearRefusedMain } = require('../scripts/pay-jobs.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-home-'));
+  const store = unrecordedStore(path.join(home, '.j41', 'dispatcher', 'pay-jobs'));
+  const awaiting = { getJob: async (id) => ({ id, status: 'requested', payment: { address: 'RSeller' } }) };
+  const quiet = async (fn) => { const e = console.error; const l = console.log; console.error = () => {}; console.log = () => {}; try { return await fn(); } finally { console.error = e; console.log = l; } };
+  store.cas('job-pj-9', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'INVALID_PAYMENT' });
+  assert.equal(await quiet(() => clearRefusedMain(['--clear-refused', 'job-pj-9'], { home, client: awaiting, isTTY: true, confirm: async () => false })), 1);
+  assert.equal(store.get('job-pj-9').status, 'refused', 'kept unless confirmed');
+  assert.equal(await quiet(() => clearRefusedMain(['--clear-refused', 'job-pj-9'], { home, client: awaiting, isTTY: true, confirm: async () => true })), 0);
   assert.equal(store.get('job-pj-9'), null);
+  store.cas('job-pj-7', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10, status: 'refused', refusedCode: 'PAYMENT_ALREADY_RECORDED' });
+  assert.equal(await quiet(() => clearRefusedMain(['--clear-refused', 'job-pj-7'], { home, client: awaiting, isTTY: true, confirm: async () => true })), 1);
+  assert.equal(store.get('job-pj-7').status, 'refused', 'the platform could still record it');
   store.cas('job-pj-8', null, { txid: PJ_TX, inflight: false, at: 1, kind: 'hire-pay', amount: 10 });
-  const not = spawnSync(process.execPath, [script, '--clear-refused', 'job-pj-8', '--yes'], { env, encoding: 'utf8', timeout: 30000 });
-  assert.equal(not.status, 1);
+  assert.equal(await quiet(() => clearRefusedMain(['--clear-refused', 'job-pj-8'], { home, client: awaiting, isTTY: true, confirm: async () => true })), 1);
   assert.equal(store.get('job-pj-8').txid, PJ_TX);
 });

@@ -91,7 +91,7 @@ test('a transient record failure is retried with the SAME txid', async () => {
   assert.equal(r.sends.length, 1, 'never a second payment');
 });
 
-test('TX_NOT_FOUND (the platform cannot see it yet) is retried; a 409 is final', async () => {
+test('TX_NOT_FOUND (the platform cannot see it yet) is retried; a 409 is not retried in this run', async () => {
   const c1 = fakeClient({ record: [httpError(400, 'TX_NOT_FOUND'), 'ok'] });
   assert.equal((await run({ client: c1 })).out.ok, true);
   assert.equal(c1.calls.filter((c) => c.call === 'record').length, 2);
@@ -99,9 +99,12 @@ test('TX_NOT_FOUND (the platform cannot see it yet) is retried; a 409 is final',
   const c2 = fakeClient({ record: [httpError(409, 'PAYMENT_ALREADY_RECORDED')] });
   const r2 = await run({ client: c2 });
   assert.equal(r2.out.ok, false);
-  assert.equal(r2.out.code, 'PAY_REFUSED', 'fix round 2, N1 (c): the platform\'s final answer is kept as refused');
+  // Fix round 3, N-R2-1: PAYMENT_ALREADY_RECORDED with no payment on the job (a lost status CAS)
+  // is "not yet": kept, resubmitted by a rerun, never refused (round 2 said PAY_REFUSED).
+  assert.equal(r2.out.code, 'PAY_RECORD_FAILED');
   assert.equal(r2.out.txid, TX);
-  assert.equal(r2.out.retryable, false);
+  assert.equal(r2.out.retryable, true);
+  assert.equal(r2.out.later, true);
   assert.equal(c2.calls.filter((c) => c.call === 'record').length, 1, 'a 409 is the platform\'s answer: no retry');
   assert.equal(r2.recorded.length, 0, 'still unrecorded');
 });

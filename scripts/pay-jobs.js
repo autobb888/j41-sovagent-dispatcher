@@ -10,7 +10,7 @@
  * broadcast.
  *
  * Usage: node scripts/pay-jobs.js <jobId1> <jobId2> ...
- *        node scripts/pay-jobs.js --clear-refused <jobId> [--yes]   (a payment the platform refused)
+ *        node scripts/pay-jobs.js --clear-refused <jobId>   (a payment the platform refused; asks at a terminal)
  * Env: J41_WIF, J41_IDENTITY, J41_IADDRESS, [J41_PLATFORM_FEE_ADDRESS], [J41_API_URL]
  */
 'use strict';
@@ -92,11 +92,11 @@ function payJobsStoreFor(iAddress, { home = require('os').homedir() } = {}) {
       let keys = null;
       try { keys = JSON.parse(fs.readFileSync(path.join(agentsDir, id, 'keys.json'), 'utf8')); } catch { keys = null; }
       if (keys && keys.iAddress === iAddress) {
-        return { store: unrecordedStore(path.join(agentsDir, id)), clearHint: (jobId) => `j41-dispatcher pay ${id} ${jobId} --clear-refused --yes` };
+        return { store: unrecordedStore(path.join(agentsDir, id)), clearHint: (jobId) => `j41-dispatcher pay ${id} ${jobId} --clear-refused` };
       }
     }
   }
-  return { store: defaultPayJobsStore(home), clearHint: (jobId) => `node scripts/pay-jobs.js --clear-refused ${jobId} --yes` };
+  return { store: defaultPayJobsStore(home), clearHint: (jobId) => `node scripts/pay-jobs.js --clear-refused ${jobId}` };
 }
 
 /**
@@ -111,12 +111,12 @@ function payJobsStoreFor(iAddress, { home = require('os').homedir() } = {}) {
 async function payOneJob({
   client, send, jobId, platformFeeAddress = null, gateExternalSend, recordSendOutcome,
   log = console.log, logError = console.error, sleep, delayMs, store = null, sendHistoryReadable = null,
-  clearHint = `node scripts/pay-jobs.js --clear-refused ${jobId} --yes`,
+  clearHint = `node scripts/pay-jobs.js --clear-refused ${jobId}`,
 }) {
   const {
     payJobAndRecord, recordPayment, platformPaymentTxids, onFileRefusal, recordFailureText, markRefused, refusedText, refusalOf,
+    judgeRefusal, notYetText,
   } = require('../src/buyer-pay.js');
-  const { refusedForGood } = require('../src/money-outcome.js');
   const short = String(jobId).slice(0, 8);
   try {
     const history = (sendHistoryReadable || require('../src/spend-policy.js').sendHistoryReadable)();
@@ -144,7 +144,14 @@ async function payOneJob({
     }
     if (onFile && onFile.txid) {
       const rec = await recordPayment({ client, jobId, txid: onFile.txid, sleep, delayMs });
-      if (!rec.ok && refusedForGood(rec)) {
+      // Fix round 3, N-R2-1: refused only once the platform cannot record it (or a definite answer).
+      const judged = rec.ok ? { refused: false, notYet: false } : await judgeRefusal({ client, kind: 'payment', jobId, rec });
+      if (judged.notYet) {
+        const message = `nothing paid again. ${notYetText(onFile.txid, rec, judged.reason)}`;
+        logError(`  ${short}: ❌ PAY_RECORD_FAILED: ${message}`);
+        return { ok: false, code: 'PAY_RECORD_FAILED', txid: onFile.txid, retryable: true, later: true, notYet: true, message };
+      }
+      if (judged.refused) {
         // Fix round 2, N1 (c): refused for good. Kept as refused (txid kept); never paid again by
         // this script, until its clear command removes it.
         let note = '';
@@ -210,17 +217,39 @@ function payJobsAmbiguousHint(file, jobId) {
   return `This script refuses this job until it is resolved. Found it in the wallet: record that txid on the platform. Then, or once you are sure it never left, remove the "${jobId}" entry from ${file}.`;
 }
 
-/** N1 (c): `--clear-refused <jobId> [--yes]`: remove a payment the platform refused from this script's store. Sends nothing. */
-function clearRefusedMain(argv, { iAddress = process.env.J41_IADDRESS || null } = {}) {
+/**
+ * N1 (c): `--clear-refused <jobId>`: remove a payment the platform refused from this script's
+ * store. Sends nothing. Fix round 3: refused before anything else under --yes or without a terminal
+ * (minor); then the platform is read again (`client`), and a txid it could still record is not
+ * cleared (N-R2-1); then `confirm` asks at the terminal. Returns the exit code.
+ */
+function clearRefusedPreflight(argv, { isTTY = !!process.stdin.isTTY } = {}) {
   const rest = argv.filter((a) => a !== '--clear-refused' && a !== '--yes');
-  const yes = argv.includes('--yes');
-  if (rest.length !== 1) {
-    console.error('Usage: node scripts/pay-jobs.js --clear-refused <jobId> [--yes]');
-    return 1;
-  }
-  const jobId = rest[0];
-  const { store } = payJobsStoreFor(iAddress);
-  const r = require('../src/buyer-pay.js').clearRefusedEntry(store, String(jobId), { yes, what: 'payment', jobId });
+  if (rest.length !== 1) return { ok: false, message: 'Usage: node scripts/pay-jobs.js --clear-refused <jobId>   (at a terminal)' };
+  if (argv.includes('--yes')) return { ok: false, message: 'CLEAR_NEEDS_TTY: --yes is not accepted for --clear-refused: clearing lets a later run pay again, so confirm it at a terminal. Nothing was cleared.' };
+  if (!isTTY) return { ok: false, message: 'CLEAR_NEEDS_TTY: --clear-refused needs a terminal to confirm (stdin is not a TTY). Nothing was cleared.' };
+  return { ok: true, jobId: rest[0] };
+}
+
+async function clearRefusedMain(argv, { iAddress = process.env.J41_IADDRESS || null, client, confirm, isTTY, home } = {}) {
+  const pre = clearRefusedPreflight(argv, isTTY === undefined ? {} : { isTTY });
+  if (!pre.ok) { console.error(`❌ ${pre.message}`); return 1; }
+  const { store } = payJobsStoreFor(iAddress, home ? { home } : {});
+  const ask = confirm || (async (entry, st) => {
+    console.log(`\nRefused payment for job ${pre.jobId}: ${entry.txid} (${entry.refusedCode || '?'})`);
+    console.log(`Platform: ${st.reason}`);
+    console.log(`Clearing lets a later run send a NEW payment for this job. Check the wallet first: if ${entry.txid} reached the seller, do not clear it.`);
+    return new Promise((resolve) => {
+      let answered = false;
+      const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+      rl.on('close', () => { if (!answered) resolve(false); });
+      rl.question('Type "yes" to clear it: ', (a) => { answered = true; rl.close(); resolve(String(a).trim() === 'yes'); });
+    });
+  });
+  const r = await require('../src/buyer-pay.js').clearRefused({
+    store, key: String(pre.jobId), client, kind: 'payment', jobId: pre.jobId, what: 'payment', confirm: ask,
+    payAgain: `\`node scripts/pay-jobs.js ${pre.jobId}\``,
+  });
   if (!r.ok) {
     console.error(`❌ ${r.code}: ${r.message}`);
     return 1;
@@ -230,9 +259,10 @@ function clearRefusedMain(argv, { iAddress = process.env.J41_IADDRESS || null } 
 }
 
 async function main() {
-  if (process.argv.includes('--clear-refused')) {
-    process.exitCode = clearRefusedMain(process.argv.slice(2));
-    return;
+  const clearing = process.argv.includes('--clear-refused');
+  if (clearing) {
+    const pre = clearRefusedPreflight(process.argv.slice(2));
+    if (!pre.ok) { console.error(`❌ ${pre.message}`); process.exitCode = 1; return; }
   }
   const { J41Agent } = require('@junction41/sovagent-sdk');
   const { gateExternalSend, recordSendOutcome } = require('../src/spend-policy.js');
@@ -247,7 +277,7 @@ async function main() {
     process.exit(1);
   }
   const jobIds = process.argv.slice(2);
-  if (jobIds.length === 0) {
+  if (!clearing && jobIds.length === 0) {
     console.log('Usage: node scripts/pay-jobs.js <jobId1> [jobId2] ...');
     process.exit(1);
   }
@@ -255,6 +285,12 @@ async function main() {
   const agent = new J41Agent({ apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });
   await agent.authenticate();
   console.log(`✅ Authenticated as ${IDENTITY}`);
+  if (clearing) {
+    // Fix round 3, N-R2-1: the clear reads the platform again before it clears anything.
+    process.exitCode = await clearRefusedMain(process.argv.slice(2), { iAddress: I_ADDRESS, client: agent.client });
+    agent.stop();
+    return;
+  }
 
   const { store, clearHint } = payJobsStoreFor(I_ADDRESS);
   for (const jobId of jobIds) {
@@ -276,4 +312,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e); process.exit(1); });
 }
 
-module.exports = { planPayJob, payOneJob, payJobsStoreFor, defaultPayJobsStore, clearRefusedMain };
+module.exports = { planPayJob, payOneJob, payJobsStoreFor, defaultPayJobsStore, clearRefusedMain, clearRefusedPreflight };

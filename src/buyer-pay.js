@@ -19,7 +19,9 @@
 //    is always reported, and the result is a failure (PAY_LOCAL_WRITE_FAILED).
 //  - I3: "record it once it confirms" (money-outcome.confirmLaterError) keeps the entry and says so.
 
-const { isTxid, sendFailure, submitSameTxid, refusedForGood } = require('./money-outcome');
+const {
+  isTxid, sendFailure, submitSameTxid, refusedForGood, sessionRefusal, definiteRefusal,
+} = require('./money-outcome');
 const { payKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
 const { jobAlreadyPaid } = require('./hire-pay');
 
@@ -61,10 +63,25 @@ function recordFailureText(rec) {
 
 // Fix round 2, N1 (c): an entry whose txid the platform refused (a non-retryable answer). The txid
 // is kept: it may be money that left. A refused entry blocks a new payment like any other entry;
-// a rerun resubmits its txid (never a new payment); only an explicit `--clear-refused --yes`
-// removes it.
+// a rerun resubmits its txid (never a new payment); only an explicit `--clear-refused` removes it.
+// Fix round 3: the clear asks at a terminal (it takes no --yes or --json).
 const REFUSED = 'refused';
-const DEFAULT_CLEAR_HINT = 'j41-dispatcher pay <buyer> <job-id> --clear-refused --yes';
+const DEFAULT_CLEAR_HINT = 'j41-dispatcher pay <buyer> <job-id> --clear-refused';
+
+// Fix round 3, N-R2-1: job statuses in which the platform records no payment (backend
+// src/payments/payable-status.ts NOT_PAYABLE_JOB_STATUSES). 'failed' is not here: a double-spent
+// hire gets one re-payment there, so a failed job may still record one.
+const TERMINAL_JOB_STATUSES = new Set(['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed']);
+// Fix round 3 (minor): what the re-read before a send refuses to pay: the terminal statuses, and
+// those `pay` itself refuses before its prompt (cancelled, failed, refunded, disputed).
+const NOT_PAYABLE_NOW = new Set([...TERMINAL_JOB_STATUSES, 'failed', 'refunded', 'disputed']);
+
+/** The rows of a GET /v1/jobs/:id/extensions answer (an array or { data: [...] }), or null. */
+function extensionRows(list) {
+  if (Array.isArray(list)) return list;
+  if (list && Array.isArray(list.data)) return list.data;
+  return null;
+}
 
 function isRefused(entry) {
   return !!entry && entry.status === REFUSED && isTxid(entry.txid);
@@ -105,17 +122,96 @@ function markRefused(store, key, txid, rec, base = {}, now = Date.now) {
 function refusedText(txid, { code, reason }, clearHint = DEFAULT_CLEAR_HINT, what = 'Payment') {
   return `${what} ${txid} was refused by the platform (${code}${reason && reason !== code ? `: ${reason}` : ''}). `
     + 'It stays on file as refused, so no new payment is sent for it by itself; a rerun resubmits this same txid. '
-    + `If the platform will never record it, check the wallet, then clear it with \`${clearHint}\` (only then can a later run pay again).`;
+    + `If the platform will never record it, check the wallet, then clear it with \`${clearHint}\` at a terminal (only then can a later run pay again).`;
+}
+
+/**
+ * Fix round 3, N-R2-1: could the platform still record a txid for this payment or extension? Reads
+ * the platform. Returns
+ *  { open: true, reason }   it could: the job awaits its payment with no txid recorded, or the
+ *                           extension is pending, or approved and not paid yet
+ *  { open: false, reason }  it cannot: a payment txid is recorded (this one or another), the job is
+ *                           finished, or the extension is paid, retired, rejected or gone
+ *  { open: null, reason }   it could not be read (callers fail closed)
+ */
+async function platformCouldRecord({ client, kind, jobId, extensionId = null }) {
+  if (kind === 'extension') {
+    let rows;
+    try {
+      if (!client || typeof client.getExtensions !== 'function') throw new Error('this client cannot read extensions');
+      rows = extensionRows(await client.getExtensions(jobId));
+      if (!rows) throw new Error('the platform returned no extension list');
+    } catch (e) {
+      return { open: null, reason: `the extensions of job ${jobId} could not be read (${(e && e.message) || String(e)})` };
+    }
+    if (!extensionId) return { open: null, reason: 'the entry names no extension' };
+    const ext = rows.find((x) => x && x.id === extensionId);
+    if (!ext) return { open: false, reason: `extension ${extensionId} is not in the job's extension list` };
+    const held = [ext.agentTxid, ext.feeTxid].find((t) => typeof t === 'string' && t);
+    if (held || ext.status === 'paid') return { open: false, reason: `extension ${extensionId} is already paid${held ? ` (${held})` : ''}` };
+    if (ext.status === 'pending') {
+      return { open: true, reason: `extension ${extensionId} is still pending: the platform records its payment once the seller approves it` };
+    }
+    if (ext.status === 'approved') {
+      return { open: true, reason: `extension ${extensionId} is approved and not paid yet: the platform records its payment once the job can take it` };
+    }
+    return { open: false, reason: `extension ${extensionId} is ${ext.status}` };
+  }
+  let job;
+  try {
+    if (!client || typeof client.getJob !== 'function') throw new Error('this client cannot read the job');
+    job = await client.getJob(jobId);
+    if (!job || typeof job !== 'object') throw new Error('the platform returned no job');
+  } catch (e) {
+    return { open: null, reason: `job ${jobId} could not be read (${(e && e.message) || String(e)})` };
+  }
+  const held = platformPaymentTxids(job);
+  if (held.length) return { open: false, reason: `the platform holds payment ${held[0]} for job ${jobId}` };
+  const status = String(job.status || '');
+  if (TERMINAL_JOB_STATUSES.has(status)) return { open: false, reason: `job ${jobId} is ${status}` };
+  return { open: true, reason: `job ${jobId} still awaits its payment (status ${status || 'unknown'}) and the platform holds no txid for it` };
+}
+
+/**
+ * Fix round 3, N-R2-1: a record that failed. Is it a refusal for good (mark the entry refused), or a
+ * "not yet" (keep the entry as it is; a rerun resubmits the same txid)?
+ *  - not a refusal at all (retryable, later, no platform answer): { refused: false, notYet: false }
+ *  - a 401 / non-SENDER_MISMATCH 403 (the session): not yet
+ *  - a definite answer about the txid (money-outcome DEFINITE_REFUSAL_CODES): refused
+ *  - any other 4xx (the status races, and unknown codes): refused only when the platform, read
+ *    again, cannot record the txid; not yet when it could, or cannot be read (fail closed: a
+ *    refused entry can be cleared, and a clear is what let a second payment go out)
+ */
+async function judgeRefusal({ client, kind = 'payment', jobId, extensionId = null, rec }) {
+  if (sessionRefusal(rec)) {
+    return { refused: false, notYet: true, reason: 'the platform did not accept this session (a 401 or 403 about the caller, not the transaction)' };
+  }
+  if (!refusedForGood(rec)) return { refused: false, notYet: false, reason: '' };
+  if (definiteRefusal(rec.error && rec.error.code)) return { refused: true, notYet: false, reason: '' };
+  const st = await platformCouldRecord({ client, kind, jobId, extensionId });
+  if (st.open === false) return { refused: true, notYet: false, reason: st.reason };
+  if (st.open === true) return { refused: false, notYet: true, reason: st.reason };
+  return { refused: false, notYet: true, reason: `${st.reason}, so it is kept and resubmitted, never marked refused` };
+}
+
+/** The words for a "not yet" record answer (fix round 3, N-R2-1). */
+function notYetText(txid, rec, reason, what = 'Payment') {
+  const e = (rec && rec.error) || {};
+  const answer = `${e.code || `HTTP ${e.statusCode != null ? e.statusCode : '?'}`}${e.message && e.message !== e.code ? `: ${e.message}` : ''}`;
+  return `${what} ${txid} is not recorded by the platform yet (${answer}): ${reason}. Do NOT pay again: it stays on file, and a rerun resubmits this same txid.`;
 }
 
 /**
  * N1 (c): the `--clear-refused` step, shared by `pay`, `extend` and scripts/pay-jobs.js. Removes the
- * entry for `key` only if it is refused (exactly the entry read), and only with `yes`. Sends
- * nothing and asks nothing of the platform. Returns { ok: true, cleared: txid, refusedCode, message }
- * or { ok: false, code, message, txid }: NOT_REFUSED, CLEAR_NEEDS_YES (it says what it would clear),
- * CLEAR_CHANGED, PAY_PENDING (the store cannot be used).
+ * entry for `key` only if it is refused, and only exactly the entry read. Sends nothing.
+ * Fix round 3, N-R2-1: it first reads the platform again, and refuses while the platform could still
+ * record the txid (a pending extension, a job awaiting payment), unless the refusal is a definite
+ * answer about the transaction itself. Then `confirm(entry)` must resolve true (the caller asks at a
+ * terminal; minor: no --yes). Returns { ok: true, cleared: txid, refusedCode, message } or
+ * { ok: false, code, message, txid }: NOT_REFUSED, CLEAR_UNCHECKED (the platform cannot be read),
+ * CLEAR_STILL_OPEN, CLEAR_NOT_CONFIRMED, CLEAR_CHANGED, PAY_PENDING (the store cannot be used).
  */
-function clearRefusedEntry(store, key, { yes = false, what = 'payment', jobId = key } = {}) {
+async function clearRefused({ store, key, client, kind = 'payment', jobId = key, what = 'payment', confirm = null, payAgain = '' } = {}) {
   let entry;
   try { entry = store.get(key); } catch (e) {
     return { ok: false, code: 'PAY_PENDING', txid: null, message: `${FILENAME} cannot be read (${e.message}). Nothing was cleared.` };
@@ -128,13 +224,20 @@ function clearRefusedEntry(store, key, { yes = false, what = 'payment', jobId = 
         : `No ${what} of job ${jobId} is on file. Nothing was cleared.`,
     };
   }
-  const why = `${entry.refusedCode || '?'}${entry.refusedReason ? `: ${entry.refusedReason}` : ''}`;
-  if (!yes) {
+  const why = `${entry.refusedCode || '?'}${entry.refusedReason && entry.refusedReason !== entry.refusedCode ? `: ${entry.refusedReason}` : ''}`;
+  const st = await platformCouldRecord({ client, kind, jobId, extensionId: entry.extensionId || null });
+  if (st.open === null) {
+    return { ok: false, code: 'CLEAR_UNCHECKED', txid: entry.txid, message: `Nothing was cleared: ${st.reason}, so it is not known whether the platform could still record ${entry.txid} (fail closed). Run this again.` };
+  }
+  if (st.open === true && !definiteRefusal(entry.refusedCode)) {
     return {
-      ok: false, code: 'CLEAR_NEEDS_YES', txid: entry.txid,
-      message: `The ${what} on file for job ${jobId} is ${entry.txid}, refused by the platform (${why}). Clearing it lets a later run send a NEW payment; clear it only once you are sure the platform will never record ${entry.txid}. Nothing was cleared: run this again with --yes to clear it.`,
+      ok: false, code: 'CLEAR_STILL_OPEN', txid: entry.txid,
+      message: `Nothing was cleared: the platform could still record ${entry.txid} (${st.reason}). Its refusal (${why}) depends on that state, so a rerun resubmits this same txid; clearing it now could pay this ${what} twice.`,
     };
   }
+  let confirmed = false;
+  try { confirmed = typeof confirm === 'function' && (await confirm(entry, st)) === true; } catch { confirmed = false; }
+  if (!confirmed) return { ok: false, code: 'CLEAR_NOT_CONFIRMED', txid: entry.txid, message: `Not confirmed. Nothing was cleared: ${entry.txid} stays on file.` };
   let r;
   try { r = store.cas(key, entry, null); } catch (e) {
     return { ok: false, code: 'PAY_PENDING', txid: entry.txid, message: `${FILENAME} cannot be written (${e.message}). Nothing was cleared.` };
@@ -142,7 +245,7 @@ function clearRefusedEntry(store, key, { yes = false, what = 'payment', jobId = 
   if (!r.ok) return { ok: false, code: 'CLEAR_CHANGED', txid: entry.txid, message: `The ${what} on file for job ${jobId} changed meanwhile. Nothing was cleared; run this again.` };
   return {
     ok: true, cleared: entry.txid, refusedCode: entry.refusedCode || null,
-    message: `Cleared the refused ${what} ${entry.txid} of job ${jobId} (${why}). A later run may pay again.`,
+    message: `Cleared the refused ${what} ${entry.txid} of job ${jobId} (${why}). A later run may pay again: re-pay interactively${payAgain ? ` (${payAgain})` : ''}, after checking the wallet.`,
   };
 }
 
@@ -229,6 +332,11 @@ async function recheckJobUnpaid(client, jobId) {
   }
   if (jobAlreadyPaid(job)) {
     return { ok: false, code: 'PAY_ALREADY_PAID', txid: null, message: 'Nothing was sent: the job is already paid (another run paid it meanwhile). Not paying again.' };
+  }
+  // Fix round 3 (minor): a job cancelled or finished while this run waited takes no payment.
+  const status = String(job.status || '');
+  if (NOT_PAYABLE_NOW.has(status)) {
+    return { ok: false, code: 'PAY_NOT_PAYABLE', txid: null, status, message: `Nothing was sent: job ${jobId} is ${status} now and takes no payment.` };
   }
   return { ok: true };
 }
@@ -333,7 +441,9 @@ async function payJobAndRecord({
     };
   }
   const rec = await recordPayment({ client, jobId, txid, attempts, delayMs, sleep });
-  const refused = !rec.ok && refusedForGood(rec);
+  // Fix round 3, N-R2-1: refused only once the platform cannot record it (or a definite answer).
+  const judged = rec.ok ? { refused: false, notYet: false } : await judgeRefusal({ client, kind: 'payment', jobId, rec });
+  const refused = judged.refused;
   if (rec.ok) {
     try { store.drop(key); } catch { /* a leftover entry with a txid only makes `pay` resubmit it */ }
     if (typeof onRecorded === 'function') onRecorded({ txid });
@@ -354,7 +464,13 @@ async function payJobAndRecord({
       recorded: !!rec.ok,
       retryable: false,
       ...(refused ? { refused: true } : {}),
-      message: `Payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.${refused ? ` ${refusedText(txid, refusalOf(rec), clearHint)}` : ''}`,
+      message: `Payment ${txid} was broadcast${rec.ok ? ' and the platform has recorded it' : `, and ${recordFailureText(rec)}`}, but ${writeErrors.join('; ')}. Do NOT pay again. Keep this txid.${refused ? ` ${refusedText(txid, refusalOf(rec), clearHint)}` : ''}${judged.notYet ? ` ${notYetText(txid, rec, judged.reason)}` : ''}`,
+    };
+  }
+  if (judged.notYet) {
+    return {
+      ok: false, code: 'PAY_RECORD_FAILED', txid, ambiguous, retryable: true, later: true, notYet: true,
+      message: notYetText(txid, rec, judged.reason),
     };
   }
   if (refused) {
@@ -381,5 +497,6 @@ async function payJobAndRecord({
 module.exports = {
   payJobAndRecord, recordPayment, pendingPaymentFor, paymentTxidOf, platformPaymentTxids, onFileRefusal,
   recordFailureText, recheckJobUnpaid, isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain,
-  clearRefusedEntry, REFUSED, DEFAULT_CLEAR_HINT,
+  clearRefused, platformCouldRecord, judgeRefusal, notYetText, extensionRows, REFUSED, DEFAULT_CLEAR_HINT,
+  TERMINAL_JOB_STATUSES, NOT_PAYABLE_NOW,
 };

@@ -6,13 +6,13 @@
  */
 const { planHirePayment, buyerOwnsJob } = require('./hire-pay');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
-const { isTxid, sendFailure, submitSameTxid, refusedForGood } = require('./money-outcome');
+const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
 const { extKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
 const {
-  recordFailureText, isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain,
+  recordFailureText, isRefused, markRefused, refusedText, refusalOf, checkTxidOnChain, judgeRefusal, notYetText,
 } = require('./buyer-pay');
 
-const DEFAULT_EXT_CLEAR_HINT = 'j41-dispatcher extend <buyer> <job-id> --clear-refused --yes';
+const DEFAULT_EXT_CLEAR_HINT = 'j41-dispatcher extend <buyer> <job-id> --clear-refused';
 
 /** Has the platform recorded `txid` as extension `extensionId`'s payment? (GET .../extensions) */
 function extensionPaidWith(list, extensionId, txid) {
@@ -108,11 +108,19 @@ function recordExtensionTxid({ client, jobId, extensionId, txid, dual, attempts,
 
 /**
  * A failed extension record. Refused for good (fix round 2, N1 (c)): the entry is kept as refused
- * (txid kept) and EXTEND_REFUSED names the clear command. Otherwise EXTEND_RECORD_FAILED, with a
- * retryable flag that is true only when a rerun can help.
+ * (txid kept) and EXTEND_REFUSED names the clear command. Fix round 3, N-R2-1: refused only once
+ * the platform cannot record it (judgeRefusal); a pending extension, or an approved one not paid
+ * yet, is "not yet": EXTEND_RECORD_FAILED, retryable, the entry kept as it is. Otherwise
+ * EXTEND_RECORD_FAILED, with a retryable flag that is true only when a rerun can help.
  */
-function recordFailed(rec, { jobId, extensionId, txid, resubmitHint, store = null, key = null, base = {}, clearHint = DEFAULT_EXT_CLEAR_HINT }) {
-  if (refusedForGood(rec)) {
+async function recordFailed(rec, { client, jobId, extensionId, txid, resubmitHint, store = null, key = null, base = {}, clearHint = DEFAULT_EXT_CLEAR_HINT }) {
+  const judged = await judgeRefusal({ client, kind: 'extension', jobId, extensionId, rec });
+  if (judged.notYet) {
+    return fail('EXTEND_RECORD_FAILED',
+      `${notYetText(txid, rec, judged.reason, 'Extension payment')}${resubmitHint ? ` ${resubmitHint}` : ''}`,
+      { jobId, extensionId, txid, retryable: true, later: true, notYet: true });
+  }
+  if (judged.refused) {
     let note = '';
     if (store && key) {
       try { markRefused(store, key, txid, rec, { kind: 'extension', jobId, extensionId, ...base }); } catch (e) {
@@ -141,7 +149,7 @@ async function resubmitOpenExtension({ client, store, key, job, open, gpu, attem
   const rec = await recordExtensionTxid({
     client, jobId: job.id, extensionId: open.extensionId, txid, dual: !!open.dual, attempts, delayMs, sleep,
   });
-  if (!rec.ok) return recordFailed(rec, { jobId: job.id, extensionId: open.extensionId, txid, resubmitHint, store, key, clearHint });
+  if (!rec.ok) return recordFailed(rec, { client, jobId: job.id, extensionId: open.extensionId, txid, resubmitHint, store, key, clearHint });
   try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
   return {
     ok: true, jobId: job.id, extensionId: open.extensionId, amount: open.amount, gpu: !!gpu,
@@ -571,8 +579,10 @@ async function runBuyerExtend({
     try { store.drop(key); } catch { /* a leftover entry with a txid only makes extend resubmit it */ }
   }
   if (writeErrors.length) {
-    const refusedNote = !rec.ok && refusedForGood(rec) ? ` ${refusedText(txid, refusalOf(rec), clearHint, 'Extension payment')}` : '';
-    if (refusedNote) {
+    const judged = rec.ok ? { refused: false, notYet: false } : await judgeRefusal({ client, kind: 'extension', jobId: job.id, extensionId: extension.id, rec });
+    let refusedNote = judged.refused ? ` ${refusedText(txid, refusalOf(rec), clearHint, 'Extension payment')}` : '';
+    if (judged.notYet) refusedNote = ` ${notYetText(txid, rec, judged.reason, 'Extension payment')}`;
+    if (judged.refused) {
       try { markRefused(store, key, txid, rec, { kind: 'extension', jobId: job.id, extensionId: extension.id }); } catch { /* the entry still blocks */ }
     }
     return fail('EXTEND_LOCAL_WRITE_FAILED',
@@ -581,7 +591,7 @@ async function runBuyerExtend({
   }
   if (!rec.ok) {
     return recordFailed(rec, {
-      jobId: job.id, extensionId: extension.id, txid, resubmitHint, store, key, clearHint,
+      client, jobId: job.id, extensionId: extension.id, txid, resubmitHint, store, key, clearHint,
       base: { amount: amt, dual: outputs.length > 1 },
     });
   }

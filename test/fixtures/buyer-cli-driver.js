@@ -22,6 +22,8 @@
 //   payExtension outcomes of payExtension, in order; 'ok' or { throws }. Past the end: 'ok'.
 //   extensions   what getExtensions returns. Default: the extension this process requested (its
 //                agentTxid once a payExtension of it succeeded).
+//   extensionsAfterPay  what getExtensions returns once this process has called payExtension (fix
+//                round 3: an extension the seller rejects between the send and its record).
 //   services     what getMyServices returns (apply-bounty); session: what getSession returns
 //   txStatus     what getTxStatus answers (fix round 2, N1 (a)): 'missing' (404 TX_NOT_FOUND),
 //                'unavailable' (a 502), an object answer, or a map { [txid]: one of those }.
@@ -68,6 +70,7 @@ function jobView() {
 
 const extPlan = Array.isArray(scenario.payExtension) ? scenario.payExtension.slice() : [];
 const requested = [];
+let paidExtension = false;
 
 const client = {
   async requestExtension(jobId, amount) {
@@ -78,6 +81,7 @@ const client = {
   },
   async payExtension(jobId, extensionId, agentTxid, feeTxid) {
     log({ call: 'payExtension', jobId, extensionId, agentTxid, feeTxid });
+    paidExtension = true;
     const step = extPlan.length ? extPlan.shift() : 'ok';
     if (step === 'ok') {
       const ext = requested.find((x) => x.id === extensionId);
@@ -88,6 +92,7 @@ const client = {
   },
   async getExtensions(jobId) {
     log({ call: 'getExtensions', jobId });
+    if (paidExtension && Array.isArray(scenario.extensionsAfterPay)) return scenario.extensionsAfterPay;
     return Array.isArray(scenario.extensions) ? scenario.extensions : requested.map((x) => ({ ...x }));
   },
   async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },

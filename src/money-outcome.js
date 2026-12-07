@@ -114,8 +114,37 @@ function retryableRecordError(e) {
  */
 function refusedForGood(rec) {
   if (!rec || rec.ok !== false || rec.retryable || rec.later || !rec.error) return false;
+  if (sessionRefusal(rec)) return false;
   const s = statusOf(rec.error);
   return s != null && s >= 400 && s < 500 && !retryableRecordError(rec.error);
+}
+
+/**
+ * Fix round 3, N-R2-1: a 401, or a 403 other than SENDER_MISMATCH, is about the caller's session
+ * (expired, another identity), not about the txid: kept and resubmitted, never refused.
+ * SENDER_MISMATCH is a 403 too, but it is the platform's finding about this transaction.
+ */
+function sessionRefusal(rec) {
+  if (!rec || rec.ok !== false || !rec.error) return false;
+  const s = statusOf(rec.error);
+  return s === 401 || (s === 403 && rec.error.code !== 'SENDER_MISMATCH');
+}
+
+/**
+ * Fix round 3, N-R2-1: the platform's answers about the transaction itself. Asking again with the
+ * same txid, in any job or extension state, gets the same answer, so a txid refused with one of
+ * these can be cleared whatever the platform's state (backend payment-combined and extension
+ * payment routes, src/api/routes/jobs.ts). Every other refusal (the status races INVALID_STATE,
+ * INVALID_STATUS, EXTENSION_NOT_PAYABLE, PAYMENT_HOLD, PAYMENT_ALREADY_RECORDED, and any code not
+ * listed here) is judged by the platform's state: refused only once the platform cannot record it.
+ */
+const DEFINITE_REFUSAL_CODES = new Set([
+  'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'SENDER_MISMATCH', 'TXID_ALREADY_USED',
+  'TX_PREDATES_JOB', 'VALIDATION_ERROR', 'AMOUNT_BELOW_MINIMUM', 'UNSUPPORTED_CURRENCY',
+  'JOB_NOT_PAYABLE', 'JOB_FAILED', 'PAYMENT_RETRY_USED', 'REWORK_EXPIRED',
+]);
+function definiteRefusal(code) {
+  return typeof code === 'string' && DEFINITE_REFUSAL_CODES.has(code);
 }
 
 /**
@@ -169,4 +198,7 @@ function withDeadline(promise, ms) {
   });
 }
 
-module.exports = { isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, refusedForGood, submitSameTxid, withDeadline };
+module.exports = {
+  isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, refusedForGood,
+  sessionRefusal, definiteRefusal, DEFINITE_REFUSAL_CODES, submitSameTxid, withDeadline,
+};
