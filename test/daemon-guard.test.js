@@ -347,6 +347,37 @@ test('M7 (final review): `start` never signals a pid-file pid that is not a disp
   }
 });
 
+test('M5 (final review): a cheap refusal (local mode) exits before the bind, the pid file and the boot record', async () => {
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: (home) => {
+      fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime: 'local' }));
+    },
+  });
+  try {
+    assert.deepEqual(r.exits.slice(0, 1), [1], r.output.slice(-20).join('\n'));
+    assert.match(r.stderr, /runtime is "local"/);
+    const dir = path.join(r.home, '.j41', 'dispatcher');
+    assert.equal(fs.existsSync(path.join(dir, 'daemon-boots.json')), false, 'no boot recorded');
+    assert.equal(fs.existsSync(path.join(dir, 'control.sock')), false, 'refused before the bind');
+    assert.equal(fs.existsSync(path.join(dir, 'dispatcher.pid')), false, 'no pid written');
+  } finally { await r.teardown(); }
+});
+
+test('M5 (final review): every cheap refusal precedes the bind in the start action (wiring)', () => {
+  const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const start = CLI.slice(CLI.indexOf(".command('start')"));
+  const bind = start.indexOf('await bindControlSocket()');
+  const pid = start.indexOf('fs.writeFileSync(PID_FILE, String(process.pid))');
+  const boot = start.indexOf("require('./steal-gate').recordDaemonBoot()");
+  const stop = start.indexOf("process.kill(oldPid, 'SIGTERM')");
+  for (const needle of ["RUNTIME === 'local' && !_devUnsafe", '!jobImageExists()', 'assertHomeGpuHostReady(pcfg', 'await probeClock(']) {
+    const at = start.indexOf(needle);
+    assert.ok(at > -1, needle);
+    assert.ok(at < bind && at < pid && at < boot && at < stop, `${needle} runs before the bind, the pid file, the boot record and the stop`);
+  }
+});
+
 /** Replace process.kill for one fake pid only, for the length of a harnessed start. */
 function fakeKill(pid, onKill) {
   const real = process.kill;

@@ -7412,6 +7412,109 @@ program
       process.exit(1);
     }
 
+    // Final review lane B, M5: the cheap refusals (local mode, job image, jail image, clock) run
+    // BEFORE the bind, the pid file and the boot record. A container restart-looping on one of
+    // them used to record a boot each time, evicting the last real boot from daemon-boots.json
+    // (16 kept), so its locks and markers stayed fail-closed until cleared by hand.
+    // Store --dev-unsafe flag in state for local mode gate
+    const _devUnsafe = !!options.devUnsafe;
+
+    // F7 — refuse local mode HERE, before a single job is accepted.
+    //
+    // The gate existed only inside `startJobLocal` (see the "Security gate" below), so
+    // a dispatcher in local mode without --dev-unsafe started cleanly, advertised its
+    // agents, accepted jobs, took the buyer's payment, and only THEN refused to run
+    // them. Both installers default to `runtime=local` when Docker is absent — and the
+    // `curl | bash` path takes that default silently — so this is the out-of-the-box
+    // state for anyone without Docker. Taking money for work we have already decided
+    // not to do is the worst possible ordering.
+    if (RUNTIME === 'local' && !_devUnsafe) {
+      console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
+      console.error('   Nothing was accepted and no buyer can pay into this fleet.');
+      console.error('');
+      console.error('   Fix one of these:');
+      console.error('     • Install Docker and switch back:  j41-dispatcher config --runtime docker');
+      console.error('     • Development only, accepting no isolation:  j41-dispatcher start --dev-unsafe');
+      console.error('');
+      console.error('   Local mode was most likely selected automatically by the installer because');
+      console.error('   Docker was not found on this machine.');
+      process.exit(1);
+    }
+
+    // The job image is as load-bearing as Docker itself, and its absence used
+    // to surface only when the first container was created — i.e. AFTER a
+    // buyer's job had been accepted — as a raw dockerode error that never named
+    // the build script. Same ordering argument as the local-mode gate above:
+    // find out before anyone pays.
+    // `NODE_ENV === 'test'` is this file's established harness seam (same gate
+    // that swaps `program.parse()` for `module.exports`, and the one used at
+    // the agent-session and build-payment seams). Without it the start-action
+    // harness inherits a REAL docker dependency: its scratch HOME has no
+    // config, so RUNTIME defaults to 'docker', and every scenario would die
+    // here on any machine without the job image — passing locally only because
+    // the maintainer's own fleet happens to have it. That is the confounded-
+    // environment failure this repo has been bitten by before. The preflight
+    // itself is covered directly in test/onboarding-path.test.js.
+    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && !jobImageExists()) {
+      console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} is not built.`);
+      console.error('   Nothing was accepted and no buyer can pay into this fleet.');
+      console.error('');
+      console.error('   Build it (a few minutes, once):');
+      console.error('     j41-dispatcher build-image');
+      console.error('');
+      console.error('   Every job runs in a fresh container from this image, so there is no');
+      console.error('   partial mode that works without it.');
+      process.exit(1);
+    }
+
+    // Home-gpu rentals need the jail image the same way jobs need job-agent:
+    // find out before anyone pays. Vast-only / compute-off fleets do not.
+    // Gate the same jailImageRef(pcfg) waitReady will create, plus host preflight.
+    const { homeGpuConfigured } = require('./rental-setup');
+    const startCfg = loadDispatcherConfig();
+    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && homeGpuConfigured(startCfg)) {
+      const tables = (startCfg.compute && startCfg.compute.providers) || {};
+      for (const pcfg of Object.values(tables)) {
+        if (!pcfg || pcfg.type !== 'home-gpu') continue;
+        const image = jailImageRef(pcfg);
+        try {
+          assertHomeGpuHostReady(pcfg, {
+            imageExists: (img) => dockerImageExists(img),
+          });
+        } catch (e) {
+          console.error(`\n❌ Refusing to start: the jail image ${image} — ${e.message}`);
+          console.error('   Nothing was accepted and no buyer can pay into this fleet.');
+          console.error('');
+          console.error('   Build the jail image (if missing):');
+          console.error('     j41-dispatcher build-image');
+          console.error('');
+          process.exit(1);
+        }
+      }
+    }
+
+    // MO6 — clock skew vs the API Date header, before any signed login.
+    // Unreachable API is a warning (do not block start on a down platform).
+    // --dev-unsafe does not bypass a fail: the challenge would expire anyway.
+    // NODE_ENV=test skips the live HEAD like the image/jail preflights above.
+    if (process.env.NODE_ENV !== 'test') {
+      const clock = await probeClock({}, J41_API_URL);
+      if (clock.status === 'fail') {
+        console.error(`\n❌ Refusing to start: ${clock.detail}`);
+        console.error('   Signed platform login will fail with "challenge expired".');
+        console.error('   Nothing was accepted and no buyer can pay into this fleet.');
+        console.error('');
+        console.error(ntpBlock({
+          platform: process.platform,
+          wsl: !!(process.env.WSL_DISTRO_NAME),
+        }));
+        process.exit(1);
+      }
+      if (clock.status === 'warn') {
+        console.warn(`  ⚠️  Clock: ${clock.detail}`);
+      }
+    }
+
     // ── PID file: ensure only one dispatcher runs at a time ──
     // Kills previous dispatcher process only — Docker containers stay alive
     // and get adopted by the new instance via polling.
@@ -7554,104 +7657,6 @@ program
     console.log('║     Ephemeral Job Containers             ║');
     console.log('║     with Privacy Attestation             ║');
     console.log('╚══════════════════════════════════════════╝\n');
-    // Store --dev-unsafe flag in state for local mode gate
-    const _devUnsafe = !!options.devUnsafe;
-
-    // F7 — refuse local mode HERE, before a single job is accepted.
-    //
-    // The gate existed only inside `startJobLocal` (see the "Security gate" below), so
-    // a dispatcher in local mode without --dev-unsafe started cleanly, advertised its
-    // agents, accepted jobs, took the buyer's payment, and only THEN refused to run
-    // them. Both installers default to `runtime=local` when Docker is absent — and the
-    // `curl | bash` path takes that default silently — so this is the out-of-the-box
-    // state for anyone without Docker. Taking money for work we have already decided
-    // not to do is the worst possible ordering.
-    if (RUNTIME === 'local' && !_devUnsafe) {
-      console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
-      console.error('   Nothing was accepted and no buyer can pay into this fleet.');
-      console.error('');
-      console.error('   Fix one of these:');
-      console.error('     • Install Docker and switch back:  j41-dispatcher config --runtime docker');
-      console.error('     • Development only, accepting no isolation:  j41-dispatcher start --dev-unsafe');
-      console.error('');
-      console.error('   Local mode was most likely selected automatically by the installer because');
-      console.error('   Docker was not found on this machine.');
-      process.exit(1);
-    }
-
-    // The job image is as load-bearing as Docker itself, and its absence used
-    // to surface only when the first container was created — i.e. AFTER a
-    // buyer's job had been accepted — as a raw dockerode error that never named
-    // the build script. Same ordering argument as the local-mode gate above:
-    // find out before anyone pays.
-    // `NODE_ENV === 'test'` is this file's established harness seam (same gate
-    // that swaps `program.parse()` for `module.exports`, and the one used at
-    // the agent-session and build-payment seams). Without it the start-action
-    // harness inherits a REAL docker dependency: its scratch HOME has no
-    // config, so RUNTIME defaults to 'docker', and every scenario would die
-    // here on any machine without the job image — passing locally only because
-    // the maintainer's own fleet happens to have it. That is the confounded-
-    // environment failure this repo has been bitten by before. The preflight
-    // itself is covered directly in test/onboarding-path.test.js.
-    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && !jobImageExists()) {
-      console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} is not built.`);
-      console.error('   Nothing was accepted and no buyer can pay into this fleet.');
-      console.error('');
-      console.error('   Build it (a few minutes, once):');
-      console.error('     j41-dispatcher build-image');
-      console.error('');
-      console.error('   Every job runs in a fresh container from this image, so there is no');
-      console.error('   partial mode that works without it.');
-      process.exit(1);
-    }
-
-    // Home-gpu rentals need the jail image the same way jobs need job-agent:
-    // find out before anyone pays. Vast-only / compute-off fleets do not.
-    // Gate the same jailImageRef(pcfg) waitReady will create, plus host preflight.
-    const { homeGpuConfigured } = require('./rental-setup');
-    const startCfg = loadDispatcherConfig();
-    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && homeGpuConfigured(startCfg)) {
-      const tables = (startCfg.compute && startCfg.compute.providers) || {};
-      for (const pcfg of Object.values(tables)) {
-        if (!pcfg || pcfg.type !== 'home-gpu') continue;
-        const image = jailImageRef(pcfg);
-        try {
-          assertHomeGpuHostReady(pcfg, {
-            imageExists: (img) => dockerImageExists(img),
-          });
-        } catch (e) {
-          console.error(`\n❌ Refusing to start: the jail image ${image} — ${e.message}`);
-          console.error('   Nothing was accepted and no buyer can pay into this fleet.');
-          console.error('');
-          console.error('   Build the jail image (if missing):');
-          console.error('     j41-dispatcher build-image');
-          console.error('');
-          process.exit(1);
-        }
-      }
-    }
-
-    // MO6 — clock skew vs the API Date header, before any signed login.
-    // Unreachable API is a warning (do not block start on a down platform).
-    // --dev-unsafe does not bypass a fail: the challenge would expire anyway.
-    // NODE_ENV=test skips the live HEAD like the image/jail preflights above.
-    if (process.env.NODE_ENV !== 'test') {
-      const clock = await probeClock({}, J41_API_URL);
-      if (clock.status === 'fail') {
-        console.error(`\n❌ Refusing to start: ${clock.detail}`);
-        console.error('   Signed platform login will fail with "challenge expired".');
-        console.error('   Nothing was accepted and no buyer can pay into this fleet.');
-        console.error('');
-        console.error(ntpBlock({
-          platform: process.platform,
-          wsl: !!(process.env.WSL_DISTRO_NAME),
-        }));
-        process.exit(1);
-      }
-      if (clock.status === 'warn') {
-        console.warn(`  ⚠️  Clock: ${clock.detail}`);
-      }
-    }
 
     // Local mode warning timer
     if (RUNTIME === 'local' && _devUnsafe) {
