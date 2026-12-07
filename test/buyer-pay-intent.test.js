@@ -395,11 +395,16 @@ const deadOwner = '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa';
 const BUYER_KEYS = { identity: 'buyer1@', iAddress: 'iBuyer1111111111111111111111111', address: 'RBuyer1111111111111111111111111', wif: 'x' };
 
 function extClient(calls) {
+  const requested = []; // fix round 2: getExtensions lists the extension this run asked for
   return {
     getJob: async () => ({ ...EXT_JOB, payment: { address: SELLER_R } }),
-    requestExtension: async (jobId, amount) => { calls.push('requestExtension'); return { id: 'ext-1', jobId, amount }; },
+    requestExtension: async (jobId, amount) => {
+      calls.push('requestExtension');
+      requested.push({ id: 'ext-1', jobId, amount, status: 'pending', agentTxid: null });
+      return { id: 'ext-1', jobId, amount };
+    },
     payExtension: async (jobId, extensionId, agentTxid) => { calls.push(`payExtension:${agentTxid}`); return {}; },
-    getExtensions: async () => [],
+    getExtensions: async () => requested.map((x) => ({ ...x })),
   };
 }
 function extendUnit(store, over = {}) {
@@ -543,4 +548,158 @@ test('M4b: extend --txid naming another txid than the extension payment on file 
   assert.equal(r.code, 'EXTEND_TXID_CONFLICT');
   assert.deepEqual(calls, [], 'neither txid is submitted');
   assert.equal(store.get('ext:job-1').txid, TX);
+});
+
+// ── Fix round 2, I6 (iii): a run waiting at its prompt while another pays ──
+// The job was read once, before the prompt; the claim came after it, and nothing read the platform
+// again. A run that passed its checks, then waited while another paid, recorded and dropped its
+// entry, paid a second time. payJobAndRecord now re-reads the job after the claim, before the send.
+
+const recheckClient = (job, extra = {}) => ({
+  getJob: async () => job,
+  recordPaymentCombined: async () => { throw new Error('must not record'); },
+  ...extra,
+});
+
+test('I6 (iii): the platform holds a txid by the time of the claim: nothing is sent, the intent goes', async () => {
+  const store = freshStore();
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: recheckClient({ ...JOB, payment: { address: SELLER_R, txid: TX2 } }),
+    jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+  });
+  assert.equal(out.code, 'PAY_ALREADY_SUBMITTED');
+  assert.equal(out.txid, TX2, 'names the txid the platform holds');
+  assert.equal(out.broadcast, false);
+  assert.equal(sent, 0);
+  assert.equal(store.get('job-1'), null, 'the intent is dropped');
+});
+
+test('I6 (iii): a platform fee txid alone also refuses', async () => {
+  const store = freshStore();
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: recheckClient({ ...JOB, payment: { address: SELLER_R, platformFeeTxid: TX2 } }),
+    jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+  });
+  assert.equal(out.code, 'PAY_ALREADY_SUBMITTED');
+  assert.equal(sent, 0);
+});
+
+test('I6 (iii): a job the platform calls paid (verified, no txid shown) refuses', async () => {
+  const store = freshStore();
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: recheckClient({ ...JOB, payment: { address: SELLER_R, verified: true } }),
+    jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+  });
+  assert.equal(out.code, 'PAY_ALREADY_PAID');
+  assert.equal(sent, 0);
+  assert.equal(store.get('job-1'), null);
+});
+
+for (const [name, client] of [
+  ['getJob throws', { getJob: async () => { throw new Error('ECONNRESET'); } }],
+  ['getJob returns nothing', { getJob: async () => null }],
+  ['the client cannot getJob', {}],
+]) {
+  test(`I6 (iii): ${name} after the claim: fail closed, nothing sent, the intent goes`, async () => {
+    const store = freshStore();
+    let sent = 0;
+    const out = await payJobAndRecord({
+      client, jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+    });
+    assert.equal(out.code, 'PAY_RECHECK_FAILED');
+    assert.equal(out.broadcast, false);
+    assert.equal(out.retryable, true);
+    assert.equal(sent, 0);
+    assert.equal(store.get('job-1'), null);
+  });
+}
+
+test('I6 (iii): a --force run refused by the re-read puts back the entry it replaced', async () => {
+  const store = freshStore();
+  const old = { txid: null, inflight: true, owner: deadOwner, kind: 'hire-pay', jobId: 'job-1', startedAt: 1, at: 1 };
+  store.cas('job-1', null, old);
+  let sent = 0;
+  const out = await payJobAndRecord({
+    client: { getJob: async () => { throw new Error('ECONNRESET'); } },
+    jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store, replace: old,
+  });
+  assert.equal(out.code, 'PAY_RECHECK_FAILED');
+  assert.equal(sent, 0);
+  assert.deepEqual(store.get('job-1'), old, 'the ambiguous entry still blocks');
+});
+
+test('I6 (iii): an unpaid job re-read after the claim is paid once', async () => {
+  const store = freshStore();
+  let sent = 0;
+  let recorded = null;
+  const out = await payJobAndRecord({
+    client: {
+      getJob: async () => ({ ...JOB, payment: { address: SELLER_R, ...(recorded ? { txid: recorded } : {}) } }),
+      recordPaymentCombined: async (_id, t) => { recorded = t; },
+    },
+    jobId: 'job-1', outputs: [], amount: 1, send: async () => { sent += 1; return TX; }, store,
+  });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(sent, 1);
+});
+
+test('I6 (iii): probe B: a `pay` waiting at its prompt while another pays, records and drops sends nothing', async () => {
+  const home = buyerHome();
+  const { env, calls } = prepare(home, { send: { txid: TX2 } });
+  const b = spawn(NODE, [DRIVER, 'pay', 'buyer1', 'job-1'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let bout = '';
+  b.stdout.on('data', (d) => { bout += d; });
+  b.stderr.on('data', (d) => { bout += d; });
+  const until = Date.now() + 30_000;
+  while (!/\(y\/N\)/.test(bout) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  assert.match(bout, /\(y\/N\)/, 'B is at its prompt');
+  const a = drive(home, PAY, { send: { txid: TX } });
+  assert.equal(a.out && a.out.ok, true, a.stdout);
+  assert.equal(sends(a), 1);
+  assert.equal(storeOf(home).get('job-1'), null, 'A recorded and dropped its entry');
+  b.stdin.write('yes\n');
+  const status = await new Promise((r) => b.on('close', r));
+  const bCalls = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(bCalls.filter((c) => c.call === 'sendMultiPayment').length, 0, `B must not pay again:\n${bout}`);
+  assert.equal(status, 1);
+  assert.match(bout, /Nothing was sent: the platform now has payment/);
+  assert.match(bout, new RegExp(TX), 'names the txid the platform holds');
+  assert.equal(storeOf(home).get('job-1'), null);
+});
+
+// Extend: the extension this run asked for is re-read after the claim, before the send.
+function extRecheck(list) {
+  return { opts: { client: { ...extClient([]), getExtensions: typeof list === 'function' ? list : async () => list } } };
+}
+
+for (const [name, list] of [
+  ['already paid', [{ id: 'ext-1', status: 'paid', agentTxid: TX2 }]],
+  ['carrying a txid', [{ id: 'ext-1', status: 'approved', agentTxid: TX2 }]],
+  ['rejected', [{ id: 'ext-1', status: 'rejected', agentTxid: null }]],
+  ['missing from the list', [{ id: 'ext-0', status: 'approved', agentTxid: null }]],
+  ['unreadable (getExtensions throws)', async () => { throw new Error('ECONNRESET'); }],
+]) {
+  test(`I6 (iii) extend: the extension re-read after the claim is ${name}: nothing sent, the intent goes`, async () => {
+    const store = freshStore();
+    let sent = 0;
+    const { r } = await extendUnit(store, { send: async () => { sent += 1; return TX; }, ...extRecheck(list) });
+    assert.equal(r.ok, false);
+    assert.match(r.code, /^EXTEND_(ALREADY_PAID|NOT_PAYABLE|RECHECK_FAILED)$/);
+    assert.equal(r.broadcast, false);
+    assert.equal(sent, 0);
+    assert.equal(store.get('ext:job-1'), null);
+  });
+}
+
+test('I6 (iii) extend: a pending or approved, unpaid extension is paid once', async () => {
+  for (const status of ['pending', 'approved']) {
+    const store = freshStore();
+    let sent = 0;
+    const { r } = await extendUnit(store, { send: async () => { sent += 1; return TX; }, ...extRecheck([{ id: 'ext-1', status, agentTxid: null }]) });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(sent, 1);
+  }
 });

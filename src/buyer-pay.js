@@ -21,6 +21,7 @@
 
 const { isTxid, sendFailure, submitSameTxid } = require('./money-outcome');
 const { payKey, ownerRunning, FILENAME } = require('./unrecorded-payments');
+const { jobAlreadyPaid } = require('./hire-pay');
 
 function paymentTxidOf(job) {
   const t = job && job.payment && job.payment.txid;
@@ -85,6 +86,36 @@ function onFileRefusal(entry, { ambiguousHint = '', resubmitHint = '' } = {}) {
 }
 
 /**
+ * Fix round 2, I6 (iii): read job `jobId` again right before a send. Returns { ok: true }, or the
+ * refusal: PAY_ALREADY_PAID / PAY_ALREADY_SUBMITTED (with the txid the platform holds), or
+ * PAY_RECHECK_FAILED when the job cannot be read (fail closed: nothing is sent unread).
+ */
+async function recheckJobUnpaid(client, jobId) {
+  let job;
+  try {
+    if (!client || typeof client.getJob !== 'function') throw new Error('this client cannot read the job');
+    job = await client.getJob(jobId);
+    if (!job || typeof job !== 'object') throw new Error('the platform returned no job');
+  } catch (e) {
+    return {
+      ok: false, code: 'PAY_RECHECK_FAILED', txid: null, retryable: true,
+      message: `Nothing was sent: job ${jobId} could not be read again right before the send (${(e && e.message) || String(e)}). Refusing to pay a job whose payment state is unknown (fail closed); run this again.`,
+    };
+  }
+  const held = platformPaymentTxids(job);
+  if (held.length) {
+    return {
+      ok: false, code: 'PAY_ALREADY_SUBMITTED', txid: held[0],
+      message: `Nothing was sent: the platform now has payment ${held[0]} for this job (another run paid it meanwhile). Not paying again.`,
+    };
+  }
+  if (jobAlreadyPaid(job)) {
+    return { ok: false, code: 'PAY_ALREADY_PAID', txid: null, message: 'Nothing was sent: the job is already paid (another run paid it meanwhile). Not paying again.' };
+  }
+  return { ok: true };
+}
+
+/**
  * Send `outputs` and record them as job `jobId`'s payment.
  *  - store: the unrecorded-payments store (src/unrecorded-payments.js). Required: the intent is
  *    written there before the send.
@@ -98,6 +129,8 @@ function onFileRefusal(entry, { ambiguousHint = '', resubmitHint = '' } = {}) {
  *  { ok: true, txid, ambiguous }                                   recorded
  *  { ok: false, code: 'PAY_PENDING', broadcast: false, message }    the store cannot be used: nothing sent
  *  { ok: false, code: 'PAY_UNRECORDED'|'PAY_IN_PROGRESS'|'PAY_AMBIGUOUS', ... }  a payment is on file: nothing sent
+ *  { ok: false, code: 'PAY_ALREADY_SUBMITTED'|'PAY_ALREADY_PAID'|'PAY_RECHECK_FAILED', broadcast: false }
+ *                                    the job, read again after the claim, is paid or unreadable: nothing sent
  *  { ok: false, code: 'PAY_FAILED', broadcast: false, message }     nothing left (a pre-broadcast failure)
  *  { ok: false, code: 'PAY_AMBIGUOUS', txid: null, message }        may have left, txid unknown
  *  { ok: false, code: 'PAY_RECORD_FAILED', txid, message, retryable, later } left; not recorded yet
@@ -122,6 +155,18 @@ async function payJobAndRecord({
     };
   }
   if (!claim.ok) return onFileRefusal(claim.current, { ambiguousHint, resubmitHint });
+
+  // Fix round 2, I6 (iii): the caller's checks read the job before its prompt (and its --wait). A
+  // run that waited there while another paid, recorded and dropped its entry would pay again. The
+  // job is read again here, after the claim and before the send: a payment records on the platform
+  // before its entry is dropped, so a claim made after the drop always sees that record.
+  const recheck = await recheckJobUnpaid(client, jobId);
+  if (!recheck.ok) {
+    // Only this run's own intent is taken back; an entry `--force` replaced goes back on file.
+    let kept = '';
+    try { store.cas(key, claim.entry, replace); } catch (e) { kept = ` (its intent stays in ${FILENAME}: ${e.message})`; }
+    return { ...recheck, broadcast: false, message: `${recheck.message}${kept}` };
+  }
 
   let txid = null;
   let ambiguous = false;
@@ -200,5 +245,5 @@ async function payJobAndRecord({
 
 module.exports = {
   payJobAndRecord, recordPayment, pendingPaymentFor, paymentTxidOf, platformPaymentTxids, onFileRefusal,
-  recordFailureText,
+  recordFailureText, recheckJobUnpaid,
 };

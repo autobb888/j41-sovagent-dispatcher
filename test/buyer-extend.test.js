@@ -61,13 +61,16 @@ function fakeClock(startMs = 1_000_000) {
 
 function mockClient(job, { extensionId = 'ext-1' } = {}) {
   const calls = [];
+  const requested = []; // fix round 2: the extension is read again before its send
   return {
     calls,
     getJob: async () => job,
     requestExtension: async (jobId, amount, reason) => {
       calls.push({ fn: 'requestExtension', jobId, amount, reason, at: calls.length });
+      requested.push({ id: extensionId, jobId, amount, status: 'pending', agentTxid: null });
       return { id: extensionId, jobId, amount, reason, status: 'pending' };
     },
+    getExtensions: async () => requested.map((x) => ({ ...x })),
     payExtension: async (jobId, extensionId, agentTxid, feeTxid) => {
       calls.push({ fn: 'payExtension', jobId, extensionId, agentTxid, feeTxid, at: calls.length });
       return { id: extensionId, status: 'paid' };

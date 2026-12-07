@@ -144,6 +144,52 @@ function ambiguousOnFile(open, jobId, ambiguousHint) {
     { jobId, extensionId: open.extensionId, txid: null });
 }
 
+// An extension in one of these states can still take its payment (the platform records it once
+// the extension is approved).
+const EXTENSION_PAYABLE = new Set(['pending', 'approved']);
+
+/**
+ * Fix round 2, I6 (iii): read extension `extensionId` of job `jobId` again right before its send.
+ * Returns { ok: true } or { ok: false, code, message, extra }: EXTEND_ALREADY_PAID (it carries a
+ * txid, or is paid), EXTEND_NOT_PAYABLE (another state), EXTEND_RECHECK_FAILED (cannot be read, or
+ * not listed: fail closed).
+ */
+async function recheckExtensionUnpaid(client, jobId, extensionId) {
+  let rows;
+  try {
+    if (!client || typeof client.getExtensions !== 'function') throw new Error('this client cannot read extensions');
+    const list = await client.getExtensions(jobId);
+    rows = Array.isArray(list) ? list : (list && Array.isArray(list.data) ? list.data : null);
+    if (!rows) throw new Error('the platform returned no extension list');
+  } catch (e) {
+    return {
+      ok: false, code: 'EXTEND_RECHECK_FAILED', extra: { retryable: true },
+      message: `Nothing was sent: extension ${extensionId} could not be read again right before the send (${(e && e.message) || String(e)}). Refusing to pay an extension whose state is unknown (fail closed).`,
+    };
+  }
+  const ext = rows.find((x) => x && x.id === extensionId);
+  if (!ext) {
+    return {
+      ok: false, code: 'EXTEND_RECHECK_FAILED', extra: { retryable: true },
+      message: `Nothing was sent: extension ${extensionId} is not in the job's extension list. Refusing to pay it (fail closed).`,
+    };
+  }
+  const held = [ext.agentTxid, ext.feeTxid].find((t) => typeof t === 'string' && t);
+  if (held || ext.status === 'paid') {
+    return {
+      ok: false, code: 'EXTEND_ALREADY_PAID', extra: { txid: held ? held.toLowerCase() : null },
+      message: `Nothing was sent: extension ${extensionId} is already paid${held ? ` (${held})` : ''}. Not paying it again.`,
+    };
+  }
+  if (!EXTENSION_PAYABLE.has(String(ext.status))) {
+    return {
+      ok: false, code: 'EXTEND_NOT_PAYABLE', extra: { status: ext.status },
+      message: `Nothing was sent: extension ${extensionId} is ${ext.status} and cannot take a payment.`,
+    };
+  }
+  return { ok: true };
+}
+
 async function defaultSleep(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return;
@@ -422,6 +468,18 @@ async function runBuyerExtend({
     return ownerRunning(c) ? inProgress(c, job.id) : ambiguousOnFile(c, job.id, ambiguousHint);
   }
 
+  // Fix round 2, I6 (iii): the extension is read again after the claim and before the send. One
+  // that is already paid (or carries a txid), no longer payable, or cannot be read is not paid:
+  // this run's intent is taken back (an entry `--force` replaced goes back on file).
+  const recheck = await recheckExtensionUnpaid(client, job.id, extension.id);
+  if (!recheck.ok) {
+    let kept = '';
+    try { store.cas(key, claim.entry, replace); } catch (e) { kept = ` (its intent stays in ${FILENAME}: ${e.message})`; }
+    return fail(recheck.code, `${recheck.message}${kept}`, {
+      jobId: job.id, extensionId: extension.id, broadcast: false, ...(recheck.extra || {}),
+    });
+  }
+
   // Item 20 (Task 5b): the stamp and the ledger line are written as soon as the money may have
   // left; payExtension is retried with the SAME txid and checked against the job's extensions;
   // an ambiguous send of the next SDK is recorded by err.txid (src/money-outcome.js).
@@ -508,6 +566,7 @@ module.exports = {
   assertExtendOpen,
   pickExtensionPayment,
   runBuyerExtend,
+  recheckExtensionUnpaid,
   LABOUR_OPEN,
   GPU_OPEN,
 };

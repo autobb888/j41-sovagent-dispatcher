@@ -147,14 +147,15 @@ test('2.16.1: a send that throws without the new fields may have left: stamped, 
   assert.equal(r.out.txid, null);
   assert.deepEqual(r.stamps, [{ txid: null, at: 1000, kind: 'hire-pay', amount: 1, jobId: 'job-1', ambiguous: true }]);
   assert.equal(r.spends.length, 1, 'counted against the job, so the spend gate refuses a second payment');
-  assert.equal(r.client.calls.length, 0, 'nothing to record without a txid');
+  // Fix round 2, I6 (iii): the one getJob is the re-read before the send.
+  assert.deepEqual(r.client.calls.map((c) => c.call), ['getJob'], 'nothing to record without a txid');
 });
 
 test('2.16.1: a 2xx body without a txid (sendMultiPayment returns JSON) is not recorded as a txid', async () => {
   const r = await run({ sendReturns: JSON.stringify({ error: 'weird' }) });
   assert.equal(r.out.code, 'PAY_AMBIGUOUS');
   assert.equal(r.stamps[0].txid, null);
-  assert.equal(r.client.calls.length, 0);
+  assert.deepEqual(r.client.calls.map((c) => c.call), ['getJob'], 'only the re-read before the send');
 });
 
 test('a failure from before the broadcast leaves nothing behind', async () => {

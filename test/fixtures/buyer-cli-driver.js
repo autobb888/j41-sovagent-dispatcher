@@ -7,7 +7,9 @@
 //   argv                 the CLI arguments, e.g. pay buyer1 job-1 --yes --json
 //
 // Scenario:
-//   job          what getJob returns (payment.txid is set once a record "lands")
+//   job          what getJob returns (payment.txid is set once a record "lands"). A record that lands
+//                is kept in $HOME/.driver-platform.json, so every driver process with this HOME sees
+//                it (one platform): the next process's getJob shows it (fix round 2, I6 (iii)).
 //   listing      what getAgent returns (hire)
 //   service      what getService returns (hire --service)
 //   payInfo      what getAgentPaymentAddress returns
@@ -18,11 +20,14 @@
 //   record       outcomes of recordPaymentCombined, in order; each 'ok' or
 //                { throws: { message, code, statusCode }, lands: bool }. Past the end: 'ok'.
 //   payExtension outcomes of payExtension, in order; 'ok' or { throws }. Past the end: 'ok'.
+//   extensions   what getExtensions returns. Default: the extension this process requested (its
+//                agentTxid once a payExtension of it succeeded).
 //   services     what getMyServices returns (apply-bounty); session: what getSession returns
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
 const fs = require('fs');
+const path = require('path');
 
 process.env.NODE_ENV = 'test';
 const scenario = JSON.parse(fs.readFileSync(process.env.J41_DRIVER_SCENARIO, 'utf8'));
@@ -35,26 +40,51 @@ function thrown(spec) {
   return e;
 }
 
+const platformFile = path.join(process.env.HOME || '/tmp', '.driver-platform.json');
+function platform() {
+  try { return JSON.parse(fs.readFileSync(platformFile, 'utf8')); } catch { return {}; }
+}
+function landRecord(jobId, txid) {
+  const m = platform();
+  m[jobId] = txid;
+  fs.writeFileSync(platformFile, JSON.stringify(m));
+}
+const jobIdOf = () => (scenario.job && scenario.job.id) || null;
 let recordedTxid = (scenario.job && scenario.job.payment && scenario.job.payment.txid) || null;
 const recordPlan = Array.isArray(scenario.record) ? scenario.record.slice() : [];
+const recordLands = (txid) => { recordedTxid = txid; if (jobIdOf()) landRecord(jobIdOf(), txid); };
 
 function jobView() {
   const job = JSON.parse(JSON.stringify(scenario.job));
-  if (recordedTxid) job.payment = { ...(job.payment || {}), txid: recordedTxid };
+  const txid = recordedTxid || (job && job.id && platform()[job.id]) || null;
+  if (txid) job.payment = { ...(job.payment || {}), txid };
   return job;
 }
 
 const extPlan = Array.isArray(scenario.payExtension) ? scenario.payExtension.slice() : [];
+const requested = [];
 
 const client = {
-  async requestExtension(jobId, amount) { log({ call: 'requestExtension', jobId, amount }); return { id: 'ext-1', jobId, amount, status: 'pending' }; },
+  async requestExtension(jobId, amount) {
+    log({ call: 'requestExtension', jobId, amount });
+    const ext = { id: 'ext-1', jobId, amount, status: 'pending', agentTxid: null };
+    requested.push(ext);
+    return { ...ext };
+  },
   async payExtension(jobId, extensionId, agentTxid, feeTxid) {
     log({ call: 'payExtension', jobId, extensionId, agentTxid, feeTxid });
     const step = extPlan.length ? extPlan.shift() : 'ok';
-    if (step === 'ok') return { id: extensionId, status: 'paid' };
+    if (step === 'ok') {
+      const ext = requested.find((x) => x.id === extensionId);
+      if (ext) Object.assign(ext, { status: 'paid', agentTxid });
+      return { id: extensionId, status: 'paid' };
+    }
     throw thrown(step.throws);
   },
-  async getExtensions(jobId) { log({ call: 'getExtensions', jobId }); return []; },
+  async getExtensions(jobId) {
+    log({ call: 'getExtensions', jobId });
+    return Array.isArray(scenario.extensions) ? scenario.extensions : requested.map((x) => ({ ...x }));
+  },
   async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },
   async getSession() { log({ call: 'getSession' }); return scenario.session || null; },
   async applyToBounty(bountyId, body) { log({ call: 'applyToBounty', bountyId, body }); return { id: 'app-1' }; },
@@ -67,8 +97,8 @@ const client = {
   async recordPaymentCombined(jobId, txid) {
     log({ call: 'recordPaymentCombined', jobId, txid });
     const step = recordPlan.length ? recordPlan.shift() : 'ok';
-    if (step === 'ok') { recordedTxid = txid; return { data: { ok: true } }; }
-    if (step.lands) recordedTxid = txid;
+    if (step === 'ok') { recordLands(txid); return { data: { ok: true } }; }
+    if (step.lands) recordLands(txid);
     throw thrown(step.throws);
   },
 };
