@@ -17373,6 +17373,8 @@ program
             for (const l of leases) {
               const gpu = l.gpu?.name ? `${l.gpu.name}${l.gpu.count > 1 ? `×${l.gpu.count}` : ''}` : '?';
               console.log(`  ${l.id.padEnd(20)} ${String(l.state).padEnd(9)} ${gpu.padEnd(14)} $${l.usdPerHour}/h  → ${l.baseUrl || '(no upstream)'}${l.private ? '  [private]' : ''}`);
+              // Item 12: three or more failed pauses in a row (compute-supply FREEZE_ALERT_AFTER).
+              if (l.freezeAlert) console.log(`    ⚠ FREEZE ALERT: ${Number(l.freezeFailures) || 0} pauses in a row failed — during a payment hold the jail may still be running. The reconcile loop keeps trying; check the GPU host.`);
             }
             console.log('');
           }
