@@ -1,0 +1,82 @@
+'use strict';
+// Runs one real buyer CLI command (pay, hire) through commander, in its own process, with the SDK's
+// J41Agent replaced by a scripted fake. Used by test/buyer-pay-record.test.js.
+//
+//   J41_DRIVER_SCENARIO  path of a JSON scenario (below)
+//   J41_DRIVER_CALLS     path of a file this appends one JSON line to per SDK call
+//   argv                 the CLI arguments, e.g. pay buyer1 job-1 --yes --json
+//
+// Scenario:
+//   job          what getJob returns (payment.txid is set once a record "lands")
+//   listing      what getAgent returns (hire)
+//   service      what getService returns (hire --service)
+//   payInfo      what getAgentPaymentAddress returns
+//   send         { txid } | { returns } | { throws: { message, code, statusCode, broadcastAmbiguous, txid } }
+//   record       outcomes of recordPaymentCombined, in order; each 'ok' or
+//                { throws: { message, code, statusCode }, lands: bool }. Past the end: 'ok'.
+//
+// The CLI ends with process.exit on a failure, so the calls file is written synchronously.
+
+const fs = require('fs');
+
+process.env.NODE_ENV = 'test';
+const scenario = JSON.parse(fs.readFileSync(process.env.J41_DRIVER_SCENARIO, 'utf8'));
+const callsFile = process.env.J41_DRIVER_CALLS;
+const log = (ev) => fs.appendFileSync(callsFile, `${JSON.stringify(ev)}\n`);
+
+function thrown(spec) {
+  const e = new Error(spec.message || 'failed');
+  for (const k of ['code', 'statusCode', 'broadcastAmbiguous', 'txid']) if (spec[k] !== undefined) e[k] = spec[k];
+  return e;
+}
+
+let recordedTxid = (scenario.job && scenario.job.payment && scenario.job.payment.txid) || null;
+const recordPlan = Array.isArray(scenario.record) ? scenario.record.slice() : [];
+
+function jobView() {
+  const job = JSON.parse(JSON.stringify(scenario.job));
+  if (recordedTxid) job.payment = { ...(job.payment || {}), txid: recordedTxid };
+  return job;
+}
+
+const client = {
+  async getJob(id) { log({ call: 'getJob', id }); return jobView(); },
+  async getAgent(id) { log({ call: 'getAgent', id }); return scenario.listing; },
+  async getService(id) { log({ call: 'getService', id }); return scenario.service; },
+  async getAgentPaymentAddress(id) { log({ call: 'getAgentPaymentAddress', id }); return scenario.payInfo; },
+  async getIdentityKeys() { throw new Error('no identity keys in this fake'); },
+  async getTxStatus(txid) { log({ call: 'getTxStatus', txid }); throw new Error('tx status unavailable'); },
+  async recordPaymentCombined(jobId, txid) {
+    log({ call: 'recordPaymentCombined', jobId, txid });
+    const step = recordPlan.length ? recordPlan.shift() : 'ok';
+    if (step === 'ok') { recordedTxid = txid; return { data: { ok: true } }; }
+    if (step.lands) recordedTxid = txid;
+    throw thrown(step.throws);
+  },
+};
+
+class FakeAgent {
+  constructor(opts) { this.opts = opts; this.client = client; }
+  async authenticate() { log({ call: 'authenticate' }); }
+  stop() {}
+  async createJob(args) { log({ call: 'createJob', args }); return jobView(); }
+  async sendMultiPayment(outputs) {
+    log({ call: 'sendMultiPayment', outputs });
+    const s = scenario.send || {};
+    if (s.throws) throw thrown(s.throws);
+    if (s.returns !== undefined) return s.returns;
+    return s.txid;
+  }
+}
+
+const sdkPath = require.resolve('@junction41/sovagent-sdk/dist/index.js');
+const real = require(sdkPath);
+const fake = Object.create(real);
+Object.defineProperty(fake, 'J41Agent', { value: FakeAgent, enumerable: true });
+require.cache[sdkPath].exports = fake;
+
+const cli = require('../../src/cli.js');
+cli.program.parseAsync(['node', 'cli.js', ...process.argv.slice(2)]).then(
+  () => process.exit(process.exitCode || 0),
+  (e) => { console.error(`DRIVER: ${e && e.stack}`); process.exit(3); },
+);

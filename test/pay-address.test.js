@@ -26,7 +26,8 @@ test('both pay paths assert the job address immediately before sendMultiPayment'
   const sites = [];
   let from = 0;
   while (from < cli.length) {
-    const at = cli.indexOf('agent.sendMultiPayment(outputs)', from);
+    // Both pay paths send through payJobAndRecord (src/buyer-pay.js, item 18).
+    const at = cli.indexOf('await payJobAndRecord({', from);
     if (at < 0) break;
     sites.push(at);
     from = at + 1;

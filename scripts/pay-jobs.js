@@ -65,6 +65,59 @@ function planPayJob(job, opts = {}) {
   return { outputs, gate: { allowed: true, reason: null } };
 }
 
+/**
+ * Pay one job and record it on the platform (item 18, Task 5b).
+ * The spend is written to the ledger as soon as the money may have left (so the gate's per-job cap
+ * refuses a second payment on a rerun), and the platform record is retried with the SAME txid and
+ * confirmed with getJob (src/buyer-pay.js). Returns the payJobAndRecord result, or
+ * { ok: false, code: 'SKIPPED' | 'REFUSED' | 'DENIED', reason }.
+ */
+async function payOneJob({
+  client, send, jobId, platformFeeAddress = null, gateExternalSend, recordSendOutcome,
+  log = console.log, logError = console.error, sleep, delayMs,
+}) {
+  const { payJobAndRecord } = require('../src/buyer-pay.js');
+  const short = String(jobId).slice(0, 8);
+  try {
+    const job = await client.getJob(jobId);
+    if (job.payment?.verified) { log(`  ${short}: already paid — skip`); return { ok: false, code: 'SKIPPED', reason: 'already paid' }; }
+    if (job.status === 'in_progress') { log(`  ${short}: in_progress — skip`); return { ok: false, code: 'SKIPPED', reason: 'in_progress' }; }
+
+    const expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
+    const plan = planPayJob(job, { platformFeeAddress, expected });
+    if (!plan.gate.allowed) { logError(`  ${short}: refused — ${plan.gate.reason}`); return { ok: false, code: 'REFUSED', reason: plan.gate.reason }; }
+
+    // planPayJob already authorized every output against the expected recipients
+    // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
+    // ledger for the whole tx. Pass the EXACT integer-sats sum for the absolute cap —
+    // never the float VRSC sum (that is what lets a dusty amount slip the cap).
+    const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
+    const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
+    const gate = gateExternalSend({
+      jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
+      jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
+    });
+    if (!gate.allowed) { logError(`  ${short}: gate denied — ${gate.reason}`); return { ok: false, code: 'DENIED', reason: gate.reason }; }
+
+    // Exact decimal strings to the wire — never a float.
+    const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amount }));
+    log(`  ${short}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
+    const paid = await payJobAndRecord({
+      client, jobId, outputs, amount: totalVrsc, toAddress: job.payment.address, send,
+      savePending: () => {}, // no buyer folder here: the ledger line is what stops a rerun paying twice
+      recordSpend: (line) => recordSendOutcome({ ...line, amountSats: totalSats }),
+      sleep, delayMs,
+      payAgainHint: 'the spend is in the ledger, so a rerun of this script is refused by the per-job cap; record the txid on the platform instead.',
+    });
+    if (paid.ok) log(`  ${short}: ✅ ${paid.txid}`);
+    else logError(`  ${short}: ❌ ${paid.code}: ${paid.message}`);
+    return paid;
+  } catch (e) {
+    logError(`  ${short}: ❌ ${e.message}`);
+    return { ok: false, code: 'ERROR', reason: e.message };
+  }
+}
+
 async function main() {
   const { J41Agent } = require('@junction41/sovagent-sdk');
   const { gateExternalSend, recordSendOutcome } = require('../src/spend-policy.js');
@@ -89,37 +142,14 @@ async function main() {
   console.log(`✅ Authenticated as ${IDENTITY}`);
 
   for (const jobId of jobIds) {
-    try {
-      const job = await agent.client.getJob(jobId);
-      if (job.payment?.verified) { console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
-      if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
-
-      const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
-      const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
-      if (!plan.gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: refused — ${plan.gate.reason}`); continue; }
-
-      // planPayJob already authorized every output against the expected recipients
-      // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
-      // ledger for the whole tx. Pass the EXACT integer-sats sum for the absolute cap —
-      // never the float VRSC sum (that is what lets a dusty amount slip the cap).
-      const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
-      const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
-      const gate = gateExternalSend({
-        jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
-        jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
-      });
-      if (!gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: gate denied — ${gate.reason}`); continue; }
-
-      // Exact decimal strings to the wire — never a float.
-      const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amount }));
-      console.log(`  ${jobId.slice(0, 8)}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
-      const txid = await agent.sendMultiPayment(outputs);
-      recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats, txid });
-      await agent.client.recordPaymentCombined(jobId, txid);
-      console.log(`  ${jobId.slice(0, 8)}: ✅ ${txid}`);
-    } catch (e) {
-      console.error(`  ${jobId.slice(0, 8)}: ❌ ${e.message}`);
-    }
+    await payOneJob({
+      client: agent.client,
+      send: (outputs) => agent.sendMultiPayment(outputs),
+      jobId,
+      platformFeeAddress: PLATFORM_FEE_ADDRESS,
+      gateExternalSend,
+      recordSendOutcome,
+    });
   }
   agent.stop();
 }
@@ -128,4 +158,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e); process.exit(1); });
 }
 
-module.exports = { planPayJob };
+module.exports = { planPayJob, payOneJob };

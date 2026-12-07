@@ -1,0 +1,106 @@
+'use strict';
+// Items 18–21 (Task 5b): what a failed send, or a failed platform record of a send, means.
+//
+// Two SDK shapes are handled, because the dispatcher pins @junction41/sovagent-sdk 2.16.1 and the
+// next SDK changes what a failed broadcast looks like:
+//  - 2.16.1: a failed broadcast is an ordinary error. Nothing says whether the daemon got the
+//    transaction (a timeout or a 5xx after it accepted it looks the same as one before), and a 2xx
+//    whose body names no txid comes back from sendMultiPayment as JSON.stringify(body).
+//  - next SDK: broadcast is resent with the same bytes and an outcome it cannot know is thrown
+//    with err.broadcastAmbiguous === true and err.txid (computed from the signed bytes). A 2xx
+//    without a txid is thrown as BROADCAST_RESPONSE_INVALID, also ambiguous.
+// Either way, money that may have left is never paid again to resolve the doubt.
+
+const TXID_HEX = /^[0-9a-fA-F]{64}$/;
+
+/** A txid as the daemon writes it (32 bytes of hex). Anything else is not a txid. */
+function isTxid(v) {
+  return typeof v === 'string' && TXID_HEX.test(v);
+}
+
+// Failures from before anything was broadcast: the wallet cannot fund the send, the agent has no
+// key, or the SDK refused the destination. Same words as inbox-deadletter's funding patterns plus
+// the SDK's own local refusals.
+const PRE_BROADCAST = [
+  'no spendable',
+  'no utxos available',
+  'insufficient funds',
+  'insufficient balance',
+  'agent not initialized with wif',
+  'sendcurrency refused',
+];
+
+function isPreBroadcastFailure(err) {
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  return PRE_BROADCAST.some((p) => msg.includes(p));
+}
+
+/**
+ * A send (sendMultiPayment / sendCurrency) threw. Did the transaction maybe go out, and as what?
+ * Returns { ambiguous, txid }:
+ *  - err.broadcastAmbiguous (next SDK): ambiguous; txid = err.txid when it is a txid.
+ *  - a failure from before any broadcast (see PRE_BROADCAST): not ambiguous, nothing left.
+ *  - anything else: ambiguous, txid unknown. Today's SDK cannot say more, and a 4xx is not proof
+ *    either (it retries a broadcast after a 5xx, and the retry is refused when the first copy
+ *    landed). Fail closed.
+ */
+function sendFailure(err) {
+  if (err && err.broadcastAmbiguous === true) {
+    return { ambiguous: true, txid: isTxid(err.txid) ? err.txid : null };
+  }
+  if (isPreBroadcastFailure(err)) return { ambiguous: false, txid: null };
+  return { ambiguous: true, txid: null };
+}
+
+function statusOf(e) {
+  const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
+  return Number.isFinite(s) ? s : null;
+}
+
+/**
+ * May a platform call that records a txid (payment-combined, extension payment, refund-txid) be
+ * sent again with the same txid? Yes when it got no answer, a timeout, a 429 or a 5xx, or when the
+ * platform said it cannot see or verify the transaction yet (TX_NOT_FOUND / TX_VERIFICATION_FAILED,
+ * "try again later"). Any other answer is the platform's decision about this txid.
+ */
+function retryableRecordError(e) {
+  const s = statusOf(e);
+  if (s == null || s === 0) return true;
+  if (e && e.code === 'TIMEOUT') return true;
+  if (s === 408 || s === 429 || s >= 500) return true;
+  if (s === 400 && e && (e.code === 'TX_NOT_FOUND' || e.code === 'TX_VERIFICATION_FAILED')) return true;
+  return false;
+}
+
+/**
+ * Send one txid to the platform until it is recorded: the SAME txid every time (never a new
+ * payment). After each failure, ask the platform whether it recorded it anyway (the answer may
+ * have been lost after the write): `confirm()` resolving true is success.
+ *  - submit(): the platform call.
+ *  - alreadyDone(err): an error that means it is recorded (refund-txid: 409 ALREADY_SUBMITTED).
+ * Returns { ok: true, via: 'submit' | 'already' | 'confirm' } or { ok: false, error, retryable }.
+ */
+async function submitSameTxid({ submit, confirm = null, alreadyDone = null, attempts = 3, delayMs = 2000, sleep = null } = {}) {
+  let last = null;
+  const tries = Math.max(1, Number(attempts) || 1);
+  for (let i = 0; i < tries; i++) {
+    try {
+      await submit();
+      return { ok: true, via: 'submit' };
+    } catch (e) {
+      last = e;
+      if (typeof alreadyDone === 'function' && alreadyDone(e)) return { ok: true, via: 'already' };
+    }
+    if (typeof confirm === 'function') {
+      try { if (await confirm()) return { ok: true, via: 'confirm' }; } catch { /* no answer: not confirmed */ }
+    }
+    if (!retryableRecordError(last)) break;
+    if (i < tries - 1) {
+      const wait = typeof sleep === 'function' ? sleep : (ms) => new Promise((r) => setTimeout(r, ms));
+      await wait(delayMs * (i + 1));
+    }
+  }
+  return { ok: false, error: last, retryable: retryableRecordError(last) };
+}
+
+module.exports = { isTxid, isPreBroadcastFailure, sendFailure, retryableRecordError, submitSameTxid };

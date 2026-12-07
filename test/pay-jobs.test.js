@@ -45,3 +45,62 @@ test('missing payment address → denied', () => {
   const p = planPayJob({ amount: '10', payment: {} }, { platformFeeAddress: 'iFEE' });
   assert.equal(p.gate.allowed, false);
 });
+
+// ── Item 18 (Task 5b): payOneJob — ledger first, then the record by the same txid ──
+
+const { payOneJob } = require('../scripts/pay-jobs.js');
+const PJ_TX = 'ab'.repeat(32);
+const PJ_TX2 = 'cd'.repeat(32);
+
+function payOneHarness({ send, record = [] }) {
+  const calls = [];
+  const outcomes = [];
+  let recorded = null;
+  const plan = record.slice();
+  const client = {
+    async getJob(id) { return { id, amount: '10', status: 'requested', payment: { address: 'iAGENT', ...(recorded ? { txid: recorded } : {}) } }; },
+    async recordPaymentCombined(jobId, txid) {
+      calls.push(txid);
+      const step = plan.length ? plan.shift() : 'ok';
+      if (step === 'ok') { recorded = txid; return {}; }
+      throw step;
+    },
+  };
+  const run = () => payOneJob({
+    client,
+    send: async (o) => { calls.push('send'); return send(o); },
+    jobId: 'job-pj-1',
+    gateExternalSend: () => ({ allowed: true }),
+    recordSendOutcome: (l) => outcomes.push(l),
+    log: () => {}, logError: () => {}, sleep: async () => {},
+  });
+  return { run, calls, outcomes };
+}
+
+test('payOneJob: a failed record is retried with the SAME txid; the ledger line carries exact sats', async () => {
+  const h = payOneHarness({ send: async () => PJ_TX, record: [Object.assign(new Error('bad gateway'), { statusCode: 502 })] });
+  const out = await h.run();
+  assert.equal(out.ok, true);
+  assert.deepEqual(h.calls, ['send', PJ_TX, PJ_TX]);
+  assert.equal(h.outcomes.length, 1);
+  assert.equal(h.outcomes[0].txid, PJ_TX);
+  assert.equal(h.outcomes[0].amountSats, 1000000000);
+});
+
+test('payOneJob: a 2.16.1 send that throws is ledgered with no txid, so the per-job cap counts it', async () => {
+  const h = payOneHarness({ send: async () => { throw new Error('socket hang up'); } });
+  const out = await h.run();
+  assert.equal(out.code, 'PAY_AMBIGUOUS');
+  assert.deepEqual(h.calls, ['send'], 'nothing to record, and never a second send');
+  assert.equal(h.outcomes.length, 1);
+  assert.equal(h.outcomes[0].txid, null);
+});
+
+test('payOneJob: a next-SDK ambiguous send is recorded by err.txid', async () => {
+  const h = payOneHarness({
+    send: async () => { throw Object.assign(new Error('Broadcast outcome unknown'), { broadcastAmbiguous: true, txid: PJ_TX2, statusCode: 0 }); },
+  });
+  const out = await h.run();
+  assert.equal(out.ok, true);
+  assert.deepEqual(h.calls, ['send', PJ_TX2]);
+});

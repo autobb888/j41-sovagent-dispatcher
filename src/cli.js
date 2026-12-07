@@ -60,6 +60,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid } = require('./hire-pay');
+const { payJobAndRecord, recordPayment, pendingPaymentFor } = require('./buyer-pay');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -3481,18 +3482,29 @@ program
         }
 
         assertPaysJobAddress(outputs, job);
-        txid = await agent.sendMultiPayment(outputs);
-        saveWalletPending(buyerAgentId, { txid, at: Date.now(), kind: 'hire-pay', amount });
-        await agent.client.recordPaymentCombined(job.id, txid);
-        if (autonomous) {
-          recordSendOutcome({
-            kind: 'payment',
+        // Item 18: stamp + ledger as soon as the money may have left; the platform record is
+        // retried with the same txid (src/buyer-pay.js).
+        const paid = await payJobAndRecord({
+          client: agent.client,
+          jobId: job.id,
+          outputs,
+          amount,
+          toAddress: job.payment && job.payment.address,
+          send: (o) => agent.sendMultiPayment(o),
+          savePending: (stamp) => saveJobPaymentStamp(buyerAgentId, stamp),
+          recordSpend: autonomous ? recordSendOutcome : null,
+          onRecorded: () => unrecordedPayments(buyerAgentId).drop(job.id),
+          delayMs: RECORD_RETRY_DELAY_MS,
+          payAgainHint: `run \`j41-dispatcher pay ${buyerAgentId} ${job.id}\` to resubmit this same txid.`,
+        });
+        if (!paid.ok) {
+          fail(paid.code, paid.message, {
             jobId: job.id,
-            toAddress: job.payment && job.payment.address,
-            amount,
-            txid,
+            ...(paid.txid !== undefined ? { txid: paid.txid } : {}),
+            ...(paid.retryable !== undefined ? { retryable: paid.retryable } : {}),
           });
         }
+        txid = paid.txid;
         say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
         if (options.wait) {
           const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -3681,10 +3693,37 @@ program
     const job = await agent.client.getJob(jobId);
     if (!job || !job.id) fail('PAY_NOT_PAYABLE', `Job ${jobId} not found.`);
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
-    if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
+    if (jobAlreadyPaid(job)) {
+      try { unrecordedPayments(buyerAgentId).drop(job.id); } catch { /* nothing to drop */ }
+      fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
+    }
     const st = String(job.status || '');
     if (['cancelled', 'failed', 'refunded', 'disputed'].includes(st)) {
       fail('PAY_NOT_PAYABLE', `Job status ${st} is not payable.`, { jobId: job.id, status: st });
+    }
+    // Item 18: this job was already paid from here and the platform has not recorded it. Send the
+    // SAME txid again; never a second payment. --force is the operator's way past it.
+    if (!options.force) {
+      let mine = null;
+      try {
+        mine = unrecordedPayments(buyerAgentId).get(job.id)
+          || pendingPaymentFor(loadWalletPending(buyerAgentId), job.id);
+      } catch (e) {
+        fail('PAY_PENDING', `unrecorded-payments.json is unreadable (${e.message}). Refusing to pay (fail closed): it may name a payment for this job. Check it, or run with --force.`, { jobId: job.id });
+      }
+      if (mine) {
+        if (!mine.txid) {
+          fail('PAY_AMBIGUOUS', 'A payment for this job may already have been broadcast, and its txid is not known. Not paying again: check the buyer wallet for it. Once you are sure it did not leave, run with --force.', { jobId: job.id, txid: null });
+        }
+        const rec = await recordPayment({ client: agent.client, jobId: job.id, txid: mine.txid, delayMs: RECORD_RETRY_DELAY_MS });
+        if (!rec.ok) {
+          fail('PAY_RECORD_FAILED', `Payment ${mine.txid} for this job is not recorded by the platform yet (${(rec.error && rec.error.message) || rec.error}). Not paying again; run this again later to resubmit the same txid.`, { jobId: job.id, txid: mine.txid, retryable: rec.retryable });
+        }
+        unrecordedPayments(buyerAgentId).drop(job.id);
+        say(`✅ Payment ${String(mine.txid).substring(0, 16)}… recorded (the same txid resubmitted; nothing paid again)`);
+        if (options.json) console.log(JSON.stringify({ ok: true, jobId: job.id, txid: mine.txid, resubmitted: true }, null, 2));
+        return;
+      }
     }
     let pending = loadWalletPending(buyerAgentId);
     if (options.wait && !options.force) {
@@ -3725,12 +3764,27 @@ program
     } catch (e) {
       fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
     }
-    const txid = await agent.sendMultiPayment(outputs);
-    saveWalletPending(buyerAgentId, { txid, at: Date.now(), kind: 'hire-pay', amount });
-    await agent.client.recordPaymentCombined(job.id, txid);
-    if (autonomous) {
-      recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });
+    const paid = await payJobAndRecord({
+      client: agent.client,
+      jobId: job.id,
+      outputs,
+      amount,
+      toAddress: job.payment && job.payment.address,
+      send: (o) => agent.sendMultiPayment(o),
+      savePending: (stamp) => saveJobPaymentStamp(buyerAgentId, stamp),
+      recordSpend: autonomous ? recordSendOutcome : null,
+      onRecorded: () => unrecordedPayments(buyerAgentId).drop(job.id),
+      delayMs: RECORD_RETRY_DELAY_MS,
+      payAgainHint: `run \`j41-dispatcher pay ${buyerAgentId} ${job.id}\` again to resubmit this same txid.`,
+    });
+    if (!paid.ok) {
+      fail(paid.code, paid.message, {
+        jobId: job.id,
+        ...(paid.txid !== undefined ? { txid: paid.txid } : {}),
+        ...(paid.retryable !== undefined ? { retryable: paid.retryable } : {}),
+      });
     }
+    const txid = paid.txid;
     say(`✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
     let stillPending = false;
     if (options.wait) {
@@ -18063,6 +18117,27 @@ async function waitWalletPendingUnlink(client, agentId, {
     await sleep(intervalMs);
   }
 }
+
+/**
+ * Item 18: the buyer's payments the platform has not recorded yet (src/unrecorded-payments.js).
+ * Same agent-id validation as walletPendingPath.
+ */
+function unrecordedPayments(agentId) {
+  const dir = path.dirname(walletPendingPath(agentId));
+  return require('./unrecorded-payments').unrecordedStore(dir);
+}
+
+/** The stamp of a job payment goes to wallet-pending AND to the unrecorded list until recorded. */
+function saveJobPaymentStamp(agentId, stamp) {
+  saveWalletPending(agentId, stamp);
+  unrecordedPayments(agentId).put(stamp.jobId, {
+    txid: stamp.txid || null, at: stamp.at, amount: stamp.amount, kind: stamp.kind,
+    ...(stamp.ambiguous ? { ambiguous: true } : {}),
+  });
+}
+
+// Same-txid retries of a platform record wait 2 s, then 4 s. Not in tests.
+const RECORD_RETRY_DELAY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
 
 /** Record a broadcast. Atomic rename so a reader never sees a half-written stamp. */
 function saveWalletPending(agentId, record) {
