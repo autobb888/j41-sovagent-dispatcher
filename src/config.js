@@ -11,6 +11,7 @@ const CONFIG_PATH = path.join(DISPATCHER_DIR, 'config.json');
 const ACTIVE_JOBS_PATH = path.join(DISPATCHER_DIR, 'active-jobs.json');
 const REACTIVATION_QUEUE_PATH = path.join(DISPATCHER_DIR, 'reactivation-queue.json');
 const LEASES_PATH = path.join(DISPATCHER_DIR, 'leases.json');
+const LEASES_PREV_PATH = `${LEASES_PATH}.prev`;
 const RENTAL_SECRETS_PATH = path.join(DISPATCHER_DIR, 'rental-secrets.json');
 
 const DEFAULTS = {
@@ -157,15 +158,42 @@ function persistLeases(leaseMap) {
     for (const [k, v] of Object.entries(raw)) {
       obj[k] = redactLeaseSecrets(v);
     }
+    const body = JSON.stringify(obj, null, 2);
     const tmp = LEASES_PATH + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmp, body, { mode: 0o600 });
     fs.renameSync(tmp, LEASES_PATH); // atomic replace
-    fs.chmodSync(LEASES_PATH, 0o600); // umask can mask writeFileSync mode
+    // Round 5 (R6): the rename succeeded, so the lease file IS written. A filesystem that
+    // refuses chmod must not make every lease write count as failed (it refused every rental).
+    try { fs.chmodSync(LEASES_PATH, 0o600); } catch (e) { // umask can mask the create mode
+      if (!leaseChmodFailureSaid) { leaseChmodFailureSaid = true; console.error(`[config] ${LEASES_PATH} was written but its mode could not be set to 0600 (${e.message}); check who can read that directory. Said once.`); }
+    }
+    // Round 5 (R2): a last-good copy of what was just written (temp file, synced to disk, then
+    // renamed). If leases.json is later found unreadable, the copy is used for reversible
+    // actions only (see compute-supply). A copy that cannot be written does not fail the lease
+    // write. It is not written again while it already holds exactly these bytes (the reconcile
+    // tick writes an unchanged lease map every minute, and a sync to disk is not free).
+    try {
+      let same = false;
+      try { same = fs.readFileSync(LEASES_PREV_PATH, 'utf8') === body; } catch { /* none yet, or unreadable: write it */ }
+      if (!same) writeSyncedThenRename(LEASES_PREV_PATH + '.tmp', LEASES_PREV_PATH, body);
+      leasePrevFailureSaid = false;
+    } catch (e) {
+      if (!leasePrevFailureSaid) { leasePrevFailureSaid = true; console.error(`[config] the last-good copy ${LEASES_PREV_PATH} could not be written (${e.message}). Said once until it works again.`); }
+    }
     return true;
   } catch (e) {
     console.error(`[config] Failed to persist leases: ${e.message}`);
     return false;
   }
+}
+let leaseChmodFailureSaid = false;
+let leasePrevFailureSaid = false;
+
+// tmp file, written and synced to disk, then renamed over the target (atomic replace).
+function writeSyncedThenRename(tmp, target, body) {
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try { fs.writeSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, target);
 }
 
 // Round 4 (I-1a): the lease file, and whether it could be read at all.
@@ -173,10 +201,10 @@ function persistLeases(leaseMap) {
 //  - a file that cannot be read, is not JSON, or is not a JSON object: UNREADABLE. The leases it
 //    held are not known, so the caller must not act as if there were none (a running, paid
 //    rental's jail would look like a jail no lease knows).
-function readLeaseFile() {
+function readLeaseFile(file = LEASES_PATH) {
   let raw;
   try {
-    raw = fs.readFileSync(LEASES_PATH, 'utf8');
+    raw = fs.readFileSync(file, 'utf8');
   } catch (e) {
     if (e && e.code === 'ENOENT') return { leases: {}, unreadable: false };
     return { leases: {}, unreadable: true, error: (e && e.message) || String(e) };
@@ -257,6 +285,7 @@ module.exports = {
   ACTIVE_JOBS_PATH,
   REACTIVATION_QUEUE_PATH,
   LEASES_PATH,
+  LEASES_PREV_PATH,
   loadConfig,
   saveConfig,
   getRuntime,

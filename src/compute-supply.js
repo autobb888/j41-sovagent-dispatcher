@@ -16,7 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createProvider } = require('./providers');
-const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH } = require('./config');
+const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH, LEASES_PREV_PATH } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
 
 const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
@@ -75,7 +75,18 @@ function withoutSavedKeys(lease) {
   return rest;
 }
 
-function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
+// Round 5 (R3b): how long an expired rental lease is kept while the platform cannot be asked
+// whether more time was paid for, and how long one such question may take.
+const EXPIRY_VERIFY_GRACE_MS = 10 * 60_000;
+const EXPIRY_VERIFY_TIMEOUT_MS = 30_000;
+// Set once by the CLI at start-up (setRentalLeaseHooks): every controller it creates then asks
+// the platform through them. { paidExtensionsOf(lease) → [{ extensionId, ms }] (throws when the
+// platform cannot be reached), onExpiredLeaseKept(lease) }.
+let rentalLeaseHooks = {};
+function setRentalLeaseHooks(hooks) { rentalLeaseHooks = hooks && typeof hooks === 'object' ? hooks : {}; }
+
+function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensionsOf = null, onExpiredLeaseKept = null, expiryVerifyTimeoutMs = EXPIRY_VERIFY_TIMEOUT_MS }) {
+  const hook = (name, own) => (typeof own === 'function' ? own : (typeof rentalLeaseHooks[name] === 'function' ? rentalLeaseHooks[name] : null));
   const leases = new Map();        // leaseId -> lease
   const bound = new Map();         // leaseId -> { provider, agentId, jobId }
   const savedUpstream = new Map();  // agentId -> { endpointUrl, allowPrivate } captured before a lease published
@@ -98,13 +109,38 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   //    written is refused anyway).
   // It is said at error level at boot and on every reconcile.
   let leaseFileUnreadable = null;
+  // Round 5 (R2): how many rentals were loaded from the last-good copy (leases.json.prev) at a
+  // boot that found leases.json unreadable. They are used for REVERSIBLE actions only: they are
+  // adopted (edge re-attached), held, frozen and unfrozen. Nothing is released, expired or
+  // swept on their word, nothing new starts, and no file is written.
+  let fromLastGoodCopy = 0;
   function sayLeaseFileUnreadable() {
-    console.error(`[Compute] ${LEASES_PATH} cannot be read (${leaseFileUnreadable}). The rentals it recorded are unknown, so nothing is released or swept, no new rental or paid box is started, and the file is left as it is. Repair it (it is JSON) and restart the dispatcher. Remove it ONLY if no rental is running: with no lease file the next start treats every rental jail of this install as leftover and removes it.`);
+    const prev = fromLastGoodCopy
+      ? ` ${fromLastGoodCopy} rental(s) from the last-good copy (${LEASES_PREV_PATH}) are kept reachable and are still held and paused for an unpaid payment, in memory only; none is released or expired on that copy's word.`
+      : '';
+    console.error(`[Compute] ${LEASES_PATH} cannot be read (${leaseFileUnreadable}). The rentals it recorded are unknown, so nothing is released or swept, no new rental or paid box is started, and the file is left as it is.${prev} Repair it (it is JSON) and restart the dispatcher. Remove it ONLY if no rental is running: with no lease file the next start treats every rental jail of this install as leftover and removes it.`);
+  }
+  // Round 5 (R3a): paid extensions and hold changes whose write failed. They exist only in this
+  // process's memory until a later write goes through (every write carries the whole lease map).
+  const unsaved = new Map(); // leaseId -> Set of what
+  function sayUnsaved() {
+    if (!unsaved.size) return;
+    const what = [...unsaved.entries()].map(([id, set]) => `${id}: ${[...set].join(', ')}`).join('; ');
+    console.error(`[Compute] NOT ON DISK (${what}). The lease file could not be written, so this exists only in the running dispatcher's memory. Do NOT restart the dispatcher until the lease file can be written again: a restart would act on the old lease data (a paid extension would be lost and the box released at its old expiry; a payment hold would be forgotten).`);
+  }
+  function noteUnsaved(leaseId, what) {
+    if (leaseFileUnreadable) return; // said by the unreadable-file line, every tick
+    if (!unsaved.has(leaseId)) unsaved.set(leaseId, new Set());
+    unsaved.get(leaseId).add(what);
+    sayUnsaved();
   }
   // true when the lease file was written (I-1b).
   function persist() {
     if (leaseFileUnreadable) return false;
-    try { return persistLeases(leases) === true; } catch { return false; }
+    let ok = false;
+    try { ok = persistLeases(leases) === true; } catch { ok = false; }
+    if (ok) unsaved.clear();
+    return ok;
   }
 
   // Point an agent's proxy upstream at a ready lease. A job-bound (rental) lease is NEVER
@@ -203,6 +239,12 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   // Fix round 3 (M2): the renter's saved authorized_keys copy (only ever for a lift) is dropped
   // with the rental, either way.
   async function tryRelease(lease, provider) {
+    // Round 5 (R2): with leases.json unreadable every lease this process knows comes from the
+    // last-good copy, and a release cannot be undone. Nothing is released on its word.
+    if (leaseFileUnreadable) {
+      console.error(`[Compute] ${lease.id} is NOT released: ${LEASES_PATH} cannot be read, and a rental known only from the last-good copy is never removed. Repair the lease file and restart the dispatcher.`);
+      return false;
+    }
     try {
       await provider.release(lease);
       const cur = leases.get(lease.id) || lease;
@@ -227,14 +269,18 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
   // Idempotent by extensionId. The webhook and the poll fallback both deliver a paid
   // extension, and leases are persisted, so without this an at-least-once delivery (or a
   // restart mid-sweep) would grant the same paid hour twice.
-  function extendLease(leaseId, extraMs, extensionId, now = Date.now()) {
+  // Round 5 (R3b): allowExpired is ONLY for re-applying an extension the platform shows as paid
+  // to a lease that is past its local expiry but not released yet (the write of that extension
+  // was lost). Everything else still fails closed on an expired lease.
+  function extendLease(leaseId, extraMs, extensionId, now = Date.now(), { allowExpired = false } = {}) {
     const cur = leases.get(leaseId);
     if (!cur) return null;
     if (cur.state === 'released' || cur.state === 'release-pending') return null;
     const applied = Array.isArray(cur.appliedExtensions) ? cur.appliedExtensions : [];
     if (extensionId && applied.includes(extensionId)) return cur;
     const expiresAt = Number(cur.expiresAt);
-    if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
+    if (!Number.isFinite(expiresAt)) return null;
+    if (expiresAt <= now && !allowExpired) return null;
     const ms = Number(extraMs);
     if (!Number.isFinite(ms) || ms <= 0) return null;
     // Extend from the CURRENT expiry, not from now: the buyer bought contiguous time and
@@ -246,8 +292,55 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
       extensionMs: extensionId ? { ...(cur.extensionMs || {}), [extensionId]: ms } : (cur.extensionMs || {}),
     };
     leases.set(leaseId, next);
-    persist();
+    if (!persist()) noteUnsaved(leaseId, extensionId ? `paid extension ${extensionId}` : 'extra time'); // R3a
     return next;
+  }
+
+  // Round 5 (R3b): a job lease is past its LOCAL expiry. Before it is released, the platform is
+  // asked which extensions were paid; any this lease does not carry is applied (its write was
+  // lost: a failed disk write, then a restart). Answers:
+  //  - 'keep'    the lease now runs past now: a paid renter keeps the box;
+  //  - 'release' the platform answered and nothing more is paid (or nobody can be asked);
+  //  - 'wait'    the platform could not be reached: not released on this tick. Asked again on
+  //              every tick, and after EXPIRY_VERIFY_GRACE_MS without an answer the local
+  //              expiry stands, so an unpaid renter cannot keep the box by the platform being
+  //              unreachable.
+  const expiryUnverified = new Map(); // leaseId -> when the first unanswered question was asked
+  async function expiryVerdict(lease) {
+    const ask = hook('paidExtensionsOf', paidExtensionsOf);
+    if (!ask || !lease || !lease.jobId) return 'release';
+    let list;
+    let timer = null;
+    try {
+      list = await Promise.race([
+        Promise.resolve().then(() => ask(lease)),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${expiryVerifyTimeoutMs / 1000} s`)), expiryVerifyTimeoutMs); if (timer.unref) timer.unref(); }),
+      ]);
+      if (!Array.isArray(list)) throw new Error('no list of paid extensions');
+    } catch (e) {
+      const first = expiryUnverified.has(lease.id) ? expiryUnverified.get(lease.id) : now();
+      expiryUnverified.set(lease.id, first);
+      if (now() - first >= EXPIRY_VERIFY_GRACE_MS) {
+        expiryUnverified.delete(lease.id);
+        console.error(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry and the platform could not be asked about paid extensions for ${EXPIRY_VERIFY_GRACE_MS / 60000} minutes (${(e && e.message) || e}) — releasing it on the local expiry`);
+        return 'release';
+      }
+      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry, but the platform could not be asked whether more time was paid for (${(e && e.message) || e}) — not released yet; asked again on the next tick, for at most ${EXPIRY_VERIFY_GRACE_MS / 60000} minutes`);
+      return 'wait';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    expiryUnverified.delete(lease.id);
+    for (const x of list) {
+      if (!x || !x.extensionId || !(Number(x.ms) > 0)) continue;
+      extendLease(lease.id, Number(x.ms), String(x.extensionId), now(), { allowExpired: true });
+    }
+    const cur = leases.get(lease.id);
+    if (cur && cur.state !== 'released' && Number(cur.expiresAt) > now()) {
+      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) was past its local expiry, but the platform shows paid time this dispatcher had not recorded — kept, now until ${new Date(Number(cur.expiresAt)).toISOString()}`);
+      return 'keep';
+    }
+    return 'release';
   }
 
   // Payment integrity 3.6: persist a payment hold on the lease so a restart mid-hold still
@@ -277,7 +370,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         accessRestorePending: !!cur.accessRestorePending,
       };
     leases.set(leaseId, next);
-    persist();
+    if (!persist()) noteUnsaved(leaseId, at == null ? 'payment hold lifted' : 'payment hold'); // R3a
     return next;
   }
 
@@ -552,17 +645,46 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
     try {
-      if (leaseFileUnreadable) sayLeaseFileUnreadable(); // I-1a: every tick, until it is repaired
+      if (leaseFileUnreadable) {
+        sayLeaseFileUnreadable(); // I-1a: every tick, until it is repaired
+        // Round 5 (R2): rentals known from the last-good copy get the reversible part of the
+        // tick only: a held one that runs is paused, one that is not held and is paused is
+        // unpaused. No expiry, no release, no replacement, no write, no sweep.
+        for (const id of [...leases.keys()]) {
+          const lease = leases.get(id);
+          if (!lease || !lease.jobId || lease.state === 'released') continue;
+          try {
+            const health = await reconstructProvider(lease).probe(lease);
+            const cur = leases.get(id);
+            if (health && health.healthy && cur) await healFreeze(cur, health);
+          } catch { /* the next tick tries again */ }
+        }
+        return;
+      }
       for (const id of [...leases.keys()]) {
         // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
         // extension or a hold written meanwhile must be what expiry is decided on.
-        const lease = leases.get(id);
+        let lease = leases.get(id);
         if (!lease || lease.state === 'released') continue;
         const provider = reconstructProvider(lease);
         const agentId = (bound.get(id) || {}).agentId ?? lease.boundAgentId ?? null;
 
         // Expiry OR a prior failed release → (re)try release now.
         if (lease.state === 'release-pending' || (lease.expiresAt && now() > lease.expiresAt)) {
+          // Round 5 (R3b): an expired job lease is released only once the platform has been
+          // asked about paid extensions this dispatcher may have lost (expiryVerdict).
+          if (lease.state !== 'release-pending' && lease.jobId) {
+            const verdict = await expiryVerdict(lease);
+            if (verdict === 'wait') continue;
+            if (verdict === 'keep') {
+              // it was expired, so it may never have been adopted after a restart
+              const kept = hook('onExpiredLeaseKept', onExpiredLeaseKept);
+              if (kept) { try { await kept(leases.get(id)); } catch (e) { console.error(`[Compute] ${id} was kept but could not be re-adopted (${(e && e.message) || e})`); } }
+              continue;
+            }
+            lease = leases.get(id); // as it is after the question
+            if (!lease || lease.state === 'released') continue;
+          }
           await tryRelease(lease, provider);
           unpublishUpstream(agentId);
           continue;
@@ -620,6 +742,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         unpublishUpstream(agentId);
       }
       persist();
+      sayUnsaved(); // R3a: every tick while a paid extension or a hold change is not on disk
       // Round 3 (M2): then the jails no lease names.
       try { await sweepOrphanJails(); } catch { /* best-effort; the next tick tries again */ }
     } finally {
@@ -639,6 +762,16 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
     const file = readLeaseFile();
     if (file.unreadable) {
       leaseFileUnreadable = file.error || 'unreadable';
+      // Round 5 (R2): the last-good copy, for reversible actions only (see fromLastGoodCopy).
+      // Only delivered rentals are taken from it: a lease that was pending or being released
+      // has nothing to adopt, and nothing is released here.
+      // (a copy that is missing or unreadable itself reads as no leases)
+      for (const [id, lease] of Object.entries(readLeaseFile(LEASES_PREV_PATH).leases)) {
+        if (!lease || !lease.jobId || (lease.state !== 'ready' && lease.state !== 'degraded')) continue;
+        leases.set(id, lease);
+        bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
+        fromLastGoodCopy++;
+      }
       sayLeaseFileUnreadable();
       return;
     }
@@ -662,6 +795,18 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now }) {
         bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
         keep.set(id, lease);
         continue;
+      }
+      // Round 5 (R3b): a delivered rental past its LOCAL expiry. The extension that paid for
+      // more may never have reached this file (its write failed, then the restart). The
+      // platform is asked first: paid beyond now → kept (and adopted like any live rental);
+      // not reachable → kept for now, the reconcile asks again and gives up after the grace.
+      if (lease.jobId && lease.state === 'ready' && Number.isFinite(expiresAt)) {
+        leases.set(id, lease);
+        bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
+        const verdict = await expiryVerdict(lease);
+        if (verdict !== 'release') { keep.set(id, leases.get(id)); continue; }
+        leases.delete(id);
+        bound.delete(id);
       }
       const provider = reconstructProvider(lease);
       try {
@@ -722,4 +867,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };

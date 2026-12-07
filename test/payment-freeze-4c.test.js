@@ -2191,6 +2191,7 @@ test('I-1a (probe U): boot with an unreadable leases.json while a paid rental is
     assert.ok(fs.existsSync(lock));
     try {
       corrupt();
+      rmrf(cfg4.LEASES_PREV_PATH); // round 5 keeps a last-good copy; this test is the case without one
       const before = leaseFileNow();
       const boot = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map() });
       const atBoot = await captureErrors(() => boot.releaseOrphansOnBoot(() => true));
@@ -2448,6 +2449,9 @@ test('m-1 (probe E): a pause test that fails because the daemon never answered (
     ['pause: 404 (the jail is gone)', { pause: () => { throw dockerErr(404, 'no such container - No such container: ctr-1'); } }, false],
     ['pause: HTTP 500', { pause: () => { throw dockerErr(500, 'server error - cannot freeze: no freezer cgroup'); } }, true],
     ['pause: HTTP 409', { pause: () => { throw dockerErr(409, 'conflict - cannot pause'); } }, true],
+    // round 5 (R5): the words of a real daemon (29.9.3) for a jail that died before the test
+    ['pause: HTTP 409 not running', { pause: () => { throw dockerErr(409, 'unexpected - container 660751f0459c76c3c469635eb96d8db399cd2f4586fdbd271b1776e129b7a15f is not running'); } }, false],
+    ['pause: HTTP 409 already paused', { pause: () => { throw dockerErr(409, 'unexpected - container 660751f0459c is already paused'); } }, true],
     ['inspect after the pause: HTTP 500', { inspect: () => { throw dockerErr(500, 'server error'); } }, false],
     ['inspect after the pause: socket hang up', { inspect: () => { throw conn('socket hang up', 'ECONNRESET'); } }, false],
     ['the jail is gone after the pause', { inspect: null }, false],
@@ -2616,4 +2620,482 @@ test('P-1: a queued job the drain is starting is not started again by a webhook;
   assert.deepEqual(starts, [jobId]);
   assert.deepEqual(res, [true, false]);
   assert.equal(g.state._startingJobs.size, 0);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Follow-ups round 5
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const PREV = cfg4.LEASES_PREV_PATH;
+const bytesOf = (f) => { try { return fs.statSync(f).isDirectory() ? '<dir>' : fs.readFileSync(f, 'utf8'); } catch { return '<none>'; } };
+
+// ── R1 (probe P1-drain) ──
+test('R1 (probe P1-drain): a queued copy the drain drops while the webhook is still starting the job is left UNSEEN — when that start comes to nothing, the next poll starts it; a copy of a job that is active keeps its seen mark', async () => {
+  const a = minedJob();
+  const h = vastAgent([]);
+  const cl = h.state._testAgentSession.client;
+  h.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getJob' ? async () => a : t[p]) }) };
+  const tried = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  h.state._testStartRentalJob = async (args) => { tried.push(args.job.id); await gate; }; // runs, then does not place the job
+  await captureLogs(async () => {
+    const hook = startedHook(h, a.id);
+    await until(() => tried.length);
+    // what a poll at capacity leaves behind: a queued copy, marked seen
+    h.state.seen.set(a.id, Date.now());
+    h.state.queue.push({ ...a, assignedAgent: h.agentInfo });
+    h.state.available.push(h.agentInfo);
+    await pollForJobs(h.state); // the drain cannot claim it and drops the copy
+    assert.equal(h.state.queue.length, 0);
+    assert.equal(tried.length, 1, 'not started a second time');
+    assert.equal(h.state.seen.has(a.id), false, 'the dropped copy does not stay seen');
+    release();
+    await hook;
+  });
+  assert.equal(h.state.active.has(a.id), false);
+  h.jobs = [a];
+  const started = countStarts(h, 1);
+  await captureLogs(() => pollForJobs(h.state));
+  assert.deepEqual(started, [a.id], 'seen, not queued and not active it would never start');
+  // a copy of a job that is ACTIVE is dropped too, and that job stays seen
+  const b = minedJob();
+  const g = vastAgent([]);
+  g.state.active.set(b.id, { kind: 'gpu-rental', agentInfo: g.agentInfo, paused: true, leaseId: 'none' });
+  g.state.seen.set(b.id, Date.now());
+  g.state.queue.push({ ...b, assignedAgent: g.agentInfo });
+  const spare = { ...g.agentInfo, id: `${g.agentInfo.id}-spare` };
+  g.state.available.push(spare);
+  await captureLogs(() => pollForJobs(g.state));
+  assert.equal(g.state.queue.length, 0);
+  assert.equal(g.state.seen.has(b.id), true);
+});
+
+// ── R4 (probe K6): the install id is never a file without its content ──
+test('R4: the install id is written to a temp file and synced BEFORE it gets its name by a hard link — the named file is whole from its first instant, no temp file is left, and an existing file is never replaced', async () => {
+  await withInstallIdFile(async (p) => {
+    rmrf(p);
+    const order = [];
+    const real = { fsync: fs.fsyncSync, link: fs.linkSync, rename: fs.renameSync };
+    let atLink = null;
+    fs.fsyncSync = (fd) => { order.push('fsync'); return real.fsync(fd); };
+    fs.linkSync = (from, to) => { if (to === p) { order.push('link'); atLink = fs.readFileSync(from, 'utf8'); } return real.link(from, to); };
+    fs.renameSync = (from, to) => { if (to === p) order.push('rename'); return real.rename(from, to); };
+    let id;
+    try { id = hg3.installLabel(); } finally { Object.assign(fs, { fsyncSync: real.fsync, linkSync: real.link, renameSync: real.rename }); }
+    assert.deepEqual(order, ['fsync', 'link'], 'synced first, linked second, never renamed over the name');
+    assert.equal(atLink, `${id}\n`, 'the content was complete before the name existed');
+    assert.equal(fs.readFileSync(p, 'utf8'), `${id}\n`);
+    const left = () => fs.readdirSync(path.dirname(p)).filter((n) => n.startsWith('install-id.'));
+    assert.deepEqual(left(), [], 'no temp file is left');
+    // losing the race: the winner's file is there when this process links
+    rmrf(p);
+    const winner = 'cd'.repeat(16);
+    fs.linkSync = (from, to) => { if (to === p) fs.writeFileSync(p, `${winner}\n`, { mode: 0o600 }); return real.link(from, to); };
+    let got;
+    try { got = hg3.installLabel(); } finally { fs.linkSync = real.link; }
+    assert.equal(got, winner);
+    assert.equal(fs.readFileSync(p, 'utf8'), `${winner}\n`, 'not replaced');
+    assert.deepEqual(left(), []);
+  });
+});
+
+test('R4 (probe K6): an install-id file that already exists EMPTY is not replaced — still no id, no sweep and no jail, and the refusal names the file', async () => {
+  await withInstallIdFile(async (p) => {
+    fs.writeFileSync(p, '');
+    const r = jailHost();
+    assert.equal(hg3.installLabel(), null);
+    assert.equal(hg3.installLabel(), null);
+    assert.equal(fs.readFileSync(p, 'utf8'), '', 'left for the operator');
+    const res = await startOf(r, 'job-k6');
+    assert.equal(res.err && res.err.code, 'HOME_GPU_NO_INSTALL_ID');
+    assert.ok(res.err.message.includes(p) && /delete the file if it is empty/.test(res.err.message), res.err.message);
+    assert.equal(r.calls.includes('create'), false);
+  });
+});
+
+// ── R6: a chmod that fails after the rename ──
+test('R6: a lease write whose rename succeeded counts as written even when the mode cannot be set (said once) — a filesystem that refuses chmod does not refuse every rental', async () => {
+  const realChmod = fs.chmodSync;
+  fs.chmodSync = (f, ...rest) => { if (f === LEASES) throw Object.assign(new Error('EPERM: operation not permitted, chmod'), { code: 'EPERM' }); return realChmod(f, ...rest); };
+  try {
+    const r = jailHost();
+    const res = await startOf(r, 'job-r6');
+    assert.equal(res.out && res.out.lease.state, 'ready', res.err && res.err.message);
+    assert.equal(loadLeases()[r.name].state, 'ready');
+    const more = await captureErrors(async () => { assert.equal(cfg4.persistLeases({ x: { id: 'x', state: 'ready' } }), true); assert.equal(cfg4.persistLeases({ y: { id: 'y', state: 'ready' } }), true); });
+    const said = [...res.lines, ...more].filter((l) => /mode could not be set/.test(l)).length;
+    assert.ok(said <= 1, `said ${said} times`);
+    assert.deepEqual(Object.keys(loadLeases()), ['y']);
+  } finally { fs.chmodSync = realChmod; }
+});
+
+// ── R3a: what is only in memory is said, every tick ──
+test('R3a: a paid extension or a hold change whose write fails is said at error level — it exists only in memory and the dispatcher must not be restarted — at once and on every tick, until a write goes through', async () => {
+  const r = jailHost();
+  const { out } = await startOf(r, 'job-r3a');
+  const id = out.lease.id;
+  const notOnDisk = (lines) => lines.filter((l) => /NOT ON DISK/.test(l));
+  await leaseWritesFailing(async () => {
+    // another failed write (not an extension, not a hold) is not one of these
+    assert.equal(notOnDisk(await captureErrors(() => r.ctrl.noteLeaseContainer(id, 'ctr-1'))).length, 0);
+    const e1 = notOnDisk(await captureErrors(() => r.ctrl.extendLease(id, 3_600_000, 'ext-9')));
+    assert.equal(e1.length, 1);
+    assert.ok(/paid extension ext-9/.test(e1[0]) && /Do NOT restart/.test(e1[0]) && e1[0].includes(id), e1[0]);
+    const e2 = notOnDisk(await captureErrors(() => r.ctrl.setLeasePaymentHold(id, Date.now(), { paymentHoldKind: 'hire' })));
+    assert.ok(e2.length === 1 && /payment hold/.test(e2[0]) && /paid extension ext-9/.test(e2[0]), e2.join('\n'));
+    r.st.paused = true; // (the hold's freeze, so the tick has nothing to heal)
+    for (let i = 0; i < 2; i++) assert.equal(notOnDisk(await captureErrors(() => r.ctrl.reconcileTick())).length, 1, `tick ${i}`);
+  });
+  assert.equal(notOnDisk(await captureErrors(() => r.ctrl.reconcileTick())).length, 0, 'written: nothing left to say');
+  assert.deepEqual(loadLeases()[id].appliedExtensions, ['ext-9']);
+  assert.equal(notOnDisk(await captureErrors(() => r.ctrl.reconcileTick())).length, 0);
+  // a lift that cannot be written is one too
+  await leaseWritesFailing(async () => {
+    const e3 = notOnDisk(await captureErrors(() => r.ctrl.setLeasePaymentHold(id, null)));
+    assert.ok(e3.length === 1 && /payment hold lifted/.test(e3[0]), e3.join('\n'));
+  });
+});
+
+// ── R3b (probe C2): paid extensions are re-applied before an expired lease is released ──
+// A delivered rental whose paid extension never reached the lease file, and the clock past its
+// old expiry. `ask` is the platform: the job's paid extensions as lease time, or a throw.
+async function lostExtension(jobId) {
+  const r = jailHost();
+  const { out } = await startOf(r, jobId);
+  const exp = out.lease.expiresAt;
+  await leaseWritesFailing(() => captureLogs(async () => { r.ctrl.extendLease(out.lease.id, 3_600_000, 'ext-1'); await r.ctrl.reconcileTick(); }));
+  assert.equal(loadLeases()[out.lease.id].expiresAt, exp, 'the extension is not on disk');
+  const clock = { t: exp + 60_000 };
+  const boot = (opts) => supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map(), now: () => clock.t, ...opts });
+  return { r, id: out.lease.id, exp, clock, boot };
+}
+const PAID = [{ extensionId: 'ext-1', ms: 3_600_000 }];
+
+test('R3b (probe C2): a lost paid extension plus a restart after the old expiry keeps the jail — the boot asks the platform, re-applies the extension and writes it; a rental with nothing more paid is released as before', async () => {
+  const x = await lostExtension('job-c2');
+  const asked = [];
+  const boot = x.boot({ paidExtensionsOf: async (lease) => { asked.push(lease.jobId); return PAID; } });
+  const lines = await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+  assert.deepEqual(asked, ['job-c2']);
+  assert.ok(x.r.st.containers.has('ctr-1'), 'the paid jail is kept');
+  const kept = boot.getLeases().find((l) => l.id === x.id);
+  assert.equal(kept.state, 'ready');
+  assert.equal(kept.expiresAt, x.exp + 3_600_000, 'extended from the old expiry, not from now');
+  assert.deepEqual(loadLeases()[x.id].appliedExtensions, ['ext-1'], 'and on disk now');
+  assert.ok(lines.some((l) => /paid time this dispatcher had not recorded/.test(l)), lines.join('\n'));
+  // the tick does not ask again for a lease that is not expired, and applies nothing twice
+  await captureLogs(() => boot.reconcileTick());
+  assert.deepEqual(asked, ['job-c2']);
+  assert.equal(boot.getLeases().find((l) => l.id === x.id).expiresAt, x.exp + 3_600_000);
+  // nothing more paid: released at boot, as before
+  for (const answer of [[], [{ extensionId: 'ext-0', ms: 0 }], [{ ms: 3_600_000 }], [null]]) {
+    const y = await lostExtension('job-c2-unpaid');
+    const b = y.boot({ paidExtensionsOf: async () => answer });
+    await captureLogs(() => b.releaseOrphansOnBoot(() => false));
+    assert.equal(y.r.st.containers.size, 0, JSON.stringify(answer));
+    assert.equal(b.getLeases().filter((l) => l.state !== 'released').length, 0);
+  }
+  // an extension the lease already carries buys nothing a second time
+  const z = await lostExtension('job-c2-applied');
+  const snap = loadLeases();
+  snap[z.id] = { ...snap[z.id], appliedExtensions: ['ext-1'] };
+  persistLeases(new Map(Object.entries(snap)));
+  const b2 = z.boot({ paidExtensionsOf: async () => PAID });
+  await captureLogs(() => b2.releaseOrphansOnBoot(() => false));
+  assert.equal(z.r.st.containers.size, 0, 'expired with every paid extension applied: released');
+  // with nobody to ask (no hook) the local expiry stands, as before
+  const w = await lostExtension('job-c2-nohook');
+  await captureLogs(() => w.boot({}).releaseOrphansOnBoot(() => false));
+  assert.equal(w.r.st.containers.size, 0);
+});
+
+test('R3b: when the platform cannot be reached an expired rental is not released on that tick — asked again every tick; kept once the platform shows paid time (and handed back for adoption), released once it shows none, and released on the local expiry after 10 minutes without an answer', async () => {
+  assert.equal(supply.EXPIRY_VERIFY_GRACE_MS, 10 * 60_000);
+  const down = async () => { throw new Error('ECONNREFUSED'); };
+  // 1. unreachable for the whole grace
+  const a = await lostExtension('job-grace');
+  const ba = a.boot({ paidExtensionsOf: down });
+  const l0 = await captureLogs(() => ba.releaseOrphansOnBoot(() => false));
+  assert.ok(a.r.st.containers.has('ctr-1'), 'not released at boot');
+  assert.ok(l0.some((l) => /could not be asked/.test(l) && /not released yet/.test(l)), l0.join('\n'));
+  assert.equal(loadLeases()[a.id].state, 'ready', 'still on the lease file');
+  a.clock.t += 9 * 60_000 + 59_000;
+  await captureLogs(() => ba.reconcileTick());
+  assert.ok(a.r.st.containers.has('ctr-1'), 'still inside the grace');
+  a.clock.t += 1_000;
+  const l1 = await captureErrors(() => ba.reconcileTick());
+  assert.equal(a.r.st.containers.size, 0, 'the grace is over: the local expiry stands');
+  assert.ok(l1.some((l) => /releasing it on the local expiry/.test(l)), l1.join('\n'));
+  // 2. unreachable, then reachable with the paid extension
+  const b = await lostExtension('job-back-paid');
+  let answer = down;
+  const keptCalls = [];
+  const bb = b.boot({ paidExtensionsOf: (l) => answer(l), onExpiredLeaseKept: async (lease) => { keptCalls.push(lease.expiresAt); } });
+  await captureLogs(() => bb.releaseOrphansOnBoot(() => false));
+  b.clock.t += 60_000;
+  await captureLogs(() => bb.reconcileTick());
+  assert.ok(b.r.st.containers.has('ctr-1'));
+  assert.deepEqual(keptCalls, []);
+  answer = async () => PAID;
+  b.clock.t += 60_000;
+  await captureLogs(() => bb.reconcileTick());
+  assert.ok(b.r.st.containers.has('ctr-1'));
+  assert.deepEqual(keptCalls, [b.exp + 3_600_000], 'handed back for adoption once, with the extended lease');
+  b.clock.t += 20 * 60_000; // well past the grace, inside the paid hour: nothing is asked or released
+  await captureLogs(() => bb.reconcileTick());
+  assert.ok(b.r.st.containers.has('ctr-1'));
+  assert.equal(keptCalls.length, 1);
+  // 3. unreachable, then reachable with nothing paid
+  const c = await lostExtension('job-back-unpaid');
+  let ans2 = down;
+  const bc = c.boot({ paidExtensionsOf: (l) => ans2(l) });
+  await captureLogs(() => bc.releaseOrphansOnBoot(() => false));
+  assert.ok(c.r.st.containers.has('ctr-1'));
+  ans2 = async () => [];
+  await captureLogs(() => bc.reconcileTick());
+  assert.equal(c.r.st.containers.size, 0, 'the platform answered: no grace is owed');
+  // 4. an answer that never comes, or is not a list, is "not reached"
+  for (const ask of [() => new Promise(() => {}), async () => ({ data: [] }), async () => null]) {
+    const d = await lostExtension('job-noanswer');
+    const bd = d.boot({ paidExtensionsOf: ask, expiryVerifyTimeoutMs: 40 });
+    await captureLogs(() => within(2000, bd.releaseOrphansOnBoot(() => false)));
+    assert.ok(d.r.st.containers.has('ctr-1'));
+    d.clock.t += 10 * 60_000;
+    await captureLogs(() => within(2000, bd.reconcileTick()));
+    assert.equal(d.r.st.containers.size, 0);
+  }
+  // 5. a failed question starts the grace over only after an answer: one answer in between resets it
+  const e = await lostExtension('job-reset');
+  let ans3 = down;
+  const be = e.boot({ paidExtensionsOf: (l) => ans3(l) });
+  await captureLogs(() => be.releaseOrphansOnBoot(() => false));
+  e.clock.t += 9 * 60_000;
+  ans3 = async () => PAID;
+  await captureLogs(() => be.reconcileTick()); // kept: until exp + 1 h
+  e.clock.t = e.exp + 3_600_000 + 1_000;     // that hour is over too
+  ans3 = down;
+  await captureLogs(() => be.reconcileTick());
+  assert.ok(e.r.st.containers.has('ctr-1'), 'a new grace: the earlier unanswered question does not count against it');
+});
+
+test('R3b: without a restart too — a rental that reaches its local expiry is released only after the platform was asked; extendLease still refuses an expired lease for everything else', async () => {
+  let clock = Date.now();
+  const mk = (ask) => {
+    const r = jailHost();
+    const ctrl = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map(), now: () => clock, paidExtensionsOf: ask });
+    const { acquireRentalLease } = require('../src/rental-job.js');
+    return { r, ctrl, start: (jobId) => acquireRentalLease({ controller: ctrl, provider: r.provider, jobId, agentId: 'a', providerName: r.name, now: clock }) };
+  };
+  // the webhook and the poll both missed a paid extension
+  const a = mk(async () => PAID);
+  let out;
+  await captureLogs(async () => { out = await a.start('job-live-paid'); });
+  clock = out.lease.expiresAt + 1_000;
+  assert.equal(a.ctrl.extendLease(out.lease.id, 3_600_000, 'ext-late', clock), null, 'an ordinary extension of an expired lease is still refused');
+  await captureLogs(() => a.ctrl.reconcileTick());
+  assert.ok(a.r.st.containers.has('ctr-1'));
+  assert.equal(a.ctrl.getLeases()[0].expiresAt, out.lease.expiresAt + 3_600_000);
+  // nothing paid: released on that tick
+  clock = Date.now();
+  const b = mk(async () => []);
+  await captureLogs(async () => { out = await b.start('job-live-unpaid'); });
+  clock = out.lease.expiresAt + 1_000;
+  await captureLogs(() => b.ctrl.reconcileTick());
+  assert.equal(b.r.st.containers.size, 0);
+  // a lease whose release already failed is not asked about again
+  clock = Date.now();
+  let asked = 0;
+  const c = mk(async () => { asked++; return []; });
+  await captureLogs(async () => { out = await c.start('job-live-pending'); });
+  clock = out.lease.expiresAt + 1_000;
+  c.r.hooks.remove = async () => { throw dockerErr(500, 'server error'); };
+  await captureLogs(() => c.ctrl.reconcileTick());
+  assert.equal(c.ctrl.getLeases()[0].state, 'release-pending');
+  await captureLogs(() => c.ctrl.reconcileTick());
+  assert.equal(asked, 1);
+  assert.equal(c.r.st.containers.size, 0);
+  clock = Date.now();
+});
+
+test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extension list priced as at hire; anything else throws (so the controller waits); a kept lease is adopted; the hooks are set before the first controller boots', async () => {
+  const h = jail();
+  const lease = { ...leaseOf(h), rentalPeriodMin: 60, rentalPeriodAmount: 5 };
+  const hooks = cli.rentalLeaseHooks(h.state);
+  const cl = h.state._testAgentSession.client;
+  let list = [
+    { id: 'e-paid', status: 'paid', amount: 5 },
+    { id: 'e-two', status: 'paid', amount: 10 },
+    { id: 'e-pending', status: 'pending', amount: 5 },
+    { id: 'e-unpaid', status: 'unpaid', amount: 5 },
+    { id: 'e-rework', status: 'paid', amount: 5, kind: 'rework' },
+    { id: 'e-small', status: 'paid', amount: 1 },
+    { status: 'paid', amount: 5 },
+    null,
+  ];
+  const asked = [];
+  h.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getExtensions' ? async (jobId) => { asked.push(jobId); if (list instanceof Error) throw list; return list; } : t[p]) }) };
+  assert.deepEqual(await hooks.paidExtensionsOf(lease), [{ extensionId: 'e-paid', ms: 3_600_000 }, { extensionId: 'e-two', ms: 7_200_000 }]);
+  assert.deepEqual(asked, [h.jobId]);
+  list = { data: [] };
+  await assert.rejects(() => hooks.paidExtensionsOf(lease), /did not answer/);
+  list = new Error('ECONNRESET');
+  await assert.rejects(() => hooks.paidExtensionsOf(lease), /ECONNRESET/);
+  await assert.rejects(() => hooks.paidExtensionsOf({ ...lease, boundAgentId: 'someone-else' }), /not on this dispatcher/);
+  // a kept lease is adopted
+  h.state.active = new Map();
+  await captureLogs(() => hooks.onExpiredLeaseKept(lease));
+  assert.ok(h.state.active.has(h.jobId));
+  // the registry: a controller made without its own hook asks through the CLI's
+  const x = await lostExtension('job-registry');
+  supply.setRentalLeaseHooks({ paidExtensionsOf: async () => PAID });
+  try { await captureLogs(() => x.boot({}).releaseOrphansOnBoot(() => false)); } finally { supply.setRentalLeaseHooks(null); }
+  assert.ok(x.r.st.containers.has('ctr-1'));
+  // wiring: set in the start command before its first controller boots (a start cannot run here)
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const set = src.indexOf('setRentalLeaseHooks(rentalLeaseHooks(state));');
+  const firstBoot = src.indexOf('await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot();');
+  assert.ok(set > 0 && firstBoot > set && firstBoot - set < 200, 'set immediately before the first boot release');
+  assert.ok(src.indexOf('maybeStartComputeSupply({ cfg: cfgForHealth') > firstBoot && src.indexOf('await ensureComputeController(state, cfg);') > firstBoot, 'and every other controller is created after it');
+});
+
+// ── R2 (probe C1): a last-good copy, for reversible actions only ──
+test('R2: every successful lease write is followed by a last-good copy (synced, then renamed); an unchanged map is not copied again; a copy that cannot be written does not fail the write (said once)', async () => {
+  rmrf(PREV);
+  const order = [];
+  const real = { fsync: fs.fsyncSync, rename: fs.renameSync };
+  fs.fsyncSync = (fd) => { order.push('fsync'); return real.fsync(fd); };
+  fs.renameSync = (from, to) => { order.push(to === PREV ? 'rename-prev' : (to === LEASES ? 'rename-main' : 'rename-other')); return real.rename(from, to); };
+  const mask = process.umask(0o022); // so the copy's own mode shows, whatever this shell's umask is
+  try {
+    try { assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'ready', ssh: { privateKey: 'SECRET' } } }), true); } finally { process.umask(mask); }
+    assert.deepEqual(order, ['rename-main', 'fsync', 'rename-prev']);
+    assert.equal(bytesOf(PREV), bytesOf(LEASES));
+    assert.ok(!bytesOf(PREV).includes('SECRET'), 'redacted like the lease file');
+    assert.equal(fs.statSync(PREV).mode & 0o077, 0, 'not readable by others');
+    order.length = 0;
+    assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'ready', ssh: { privateKey: 'SECRET' } } }), true);
+    assert.deepEqual(order, ['rename-main'], 'same bytes: the copy is not written again');
+    assert.equal(cfg4.persistLeases({ a: { id: 'a', state: 'degraded' } }), true);
+    assert.equal(bytesOf(PREV), bytesOf(LEASES));
+  } finally { Object.assign(fs, { fsyncSync: real.fsync, renameSync: real.rename }); }
+  // a failed lease write leaves the copy as it was
+  const before = bytesOf(PREV);
+  await leaseWritesFailing(() => captureErrors(() => assert.equal(cfg4.persistLeases({ b: { id: 'b', state: 'ready' } }), false)));
+  assert.equal(bytesOf(PREV), before);
+  // the copy cannot be written: the lease write still counts
+  fs.mkdirSync(`${PREV}.tmp`, { recursive: true });
+  try {
+    const errs = await captureErrors(() => { assert.equal(cfg4.persistLeases({ c: { id: 'c', state: 'ready' } }), true); assert.equal(cfg4.persistLeases({ d: { id: 'd', state: 'ready' } }), true); });
+    assert.equal(errs.filter((l) => /last-good copy/.test(l)).length, 1, errs.join('\n'));
+    assert.deepEqual(Object.keys(loadLeases()), ['d']);
+    assert.equal(bytesOf(PREV), before);
+  } finally { rmrf(`${PREV}.tmp`); }
+});
+
+// A delivered rental on a jailHost, then leases.json made unreadable. `prevEdit` changes the
+// lease as the last-good copy holds it.
+async function unreadableWithCopy(jobId, prevEdit = null) {
+  const r = jailHost();
+  const { out } = await startOf(r, jobId);
+  if (prevEdit) {
+    const copy = JSON.parse(fs.readFileSync(PREV, 'utf8'));
+    copy[out.lease.id] = prevEdit(copy[out.lease.id]);
+    fs.writeFileSync(PREV, JSON.stringify(copy, null, 2));
+  }
+  fs.writeFileSync(LEASES, '{ "truncated": ');
+  return { r, id: out.lease.id, exp: out.lease.expiresAt, files: { main: bytesOf(LEASES), prev: bytesOf(PREV) }, done: () => { rmrf(LEASES); rmrf(PREV); rmrf(lockOf(r)); } };
+}
+
+test('R2 (probe C1): a restart with leases.json unreadable still knows the rental from the last-good copy — it is adopted and a payment hold pauses it — and still removes NOTHING: no expiry, no release, no sweep, no new start, and neither file is written', async () => {
+  const x = await unreadableWithCopy('job-c1');
+  try {
+    x.r.st.containers.set('orphan', { running: true, labels: x.r.labels() });
+    const later = { t: x.exp + 3_600_000 }; // an hour past the paid expiry
+    const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => later.t, paidExtensionsOf: async () => [] });
+    const said = await captureErrors(() => boot.releaseOrphansOnBoot(() => false));
+    assert.ok(said.some((l) => /cannot be read/.test(l) && /1 rental\(s\) from the last-good copy/.test(l)), said.join('\n'));
+    assert.ok(boot.leaseFileProblem());
+    assert.deepEqual(boot.getLeases().map((l) => [l.id, l.jobId, l.state]), [[x.id, 'job-c1', 'ready']]);
+    const ticks = [...await captureLogs(() => boot.reconcileTick()), ...await captureLogs(() => boot.reconcileTick())];
+    assert.equal(ticks.filter((l) => /is NOT released|could not be asked|degraded/.test(l)).length, 0, `the tick does not even try: ${ticks.join('\n')}`);
+    assert.equal(boot.getLeases()[0].state, 'ready');
+    assert.deepEqual([...x.r.st.containers.keys()].sort(), ['ctr-1', 'orphan'], 'expired by an hour on the copy\'s word: not released; nothing swept');
+    assert.equal(x.r.calls.includes('list'), false);
+    // adoption and a payment hold (reversible) work
+    const agentInfo = { id: 'a', identity: 'a@', iAddress: 'iA', address: 'Ra' };
+    const state = { agents: [agentInfo], active: new Map(), available: [], computeSupply: boot, emitEvent() {} };
+    await captureLogs(() => rw.adoptLiveRentals({ state, getSession: async () => ({ client: { getJob: async () => ({ status: 'delivered' }) } }), persist() {}, attachEdge: async () => ({}), signMessage: () => 's' }));
+    assert.ok(state.active.has('job-c1'), 'adopted');
+    let held;
+    const holdLines = await captureLogs(async () => { held = await rw.holdRentalForPayment(state, 'job-c1', Date.now(), { kind: 'hire' }); });
+    assert.equal(held, true);
+    assert.equal(holdLines.filter((l) => /NOT ON DISK/.test(l)).length, 0, 'the unreadable-file line covers it; "do not restart" would contradict "repair and restart"');
+    assert.equal(x.r.st.paused, true, 'an unpaid renter\'s box is paused');
+    assert.ok(boot.getLeases()[0].paymentHoldAt);
+    // a release is refused, whoever asks
+    const errs = await captureErrors(async () => { assert.equal(await boot.releaseLease(boot.getLeases()[0]), false); });
+    assert.ok(errs.some((l) => /is NOT released/.test(l)), errs.join('\n'));
+    assert.ok(x.r.st.containers.has('ctr-1'));
+    assert.equal(boot.getLeases()[0].state, 'ready');
+    assert.deepEqual(await boot.sweepOrphanJails(), { removed: [], failed: [] });
+    await assert.rejects(() => boot.acquireUnderCeiling(x.r.provider, { usdPerHour: 0 }, {}), (e) => e.code === 'LEASE_FILE_UNREADABLE');
+    // the lift unpauses it again
+    await captureLogs(() => rw.releaseRentalPaymentHold(state, 'job-c1', { client: { postRentalSecret: async () => ({}) }, signMessage: () => 's' }));
+    assert.equal(x.r.st.paused, false);
+    assert.equal(bytesOf(LEASES), x.files.main, 'leases.json is never overwritten');
+    assert.equal(bytesOf(PREV), x.files.prev, 'nor is the copy');
+    assert.deepEqual([...x.r.st.containers.keys()].sort(), ['ctr-1', 'orphan']);
+  } finally { x.done(); }
+});
+
+test('R2: with leases.json unreadable the reconcile tick still pauses a held rental that runs and unpauses one that is not held; only delivered rentals are taken from the copy; without a readable copy nothing is known (as before)', async () => {
+  // held on the copy, running: paused by the tick
+  const a = await unreadableWithCopy('job-held', (l) => ({ ...l, paymentHoldAt: Date.now(), paymentHoldKind: 'hire' }));
+  try {
+    const boot = supply.createSupplyController({ cfg: a.r.cfg, agentConfigs: new Map() });
+    await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+    assert.equal(a.r.st.paused, false);
+    await captureLogs(() => boot.reconcileTick());
+    assert.equal(a.r.st.paused, true);
+    assert.equal(bytesOf(PREV), a.files.prev);
+  } finally { a.done(); }
+  // not held on the copy, paused: unpaused by the tick
+  const b = await unreadableWithCopy('job-paused');
+  try {
+    b.r.st.paused = true;
+    const boot = supply.createSupplyController({ cfg: b.r.cfg, agentConfigs: new Map() });
+    await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+    await captureLogs(() => boot.reconcileTick());
+    assert.equal(b.r.st.paused, false);
+  } finally { b.done(); }
+  // what is not a delivered rental is not taken
+  for (const edit of [(l) => ({ ...l, state: 'pending' }), (l) => ({ ...l, state: 'release-pending' }), (l) => ({ ...l, state: 'released' }), (l) => ({ ...l, jobId: null })]) {
+    const c = await unreadableWithCopy('job-nottaken', edit);
+    try {
+      const boot = supply.createSupplyController({ cfg: c.r.cfg, agentConfigs: new Map() });
+      await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+      assert.equal(boot.getLeases().length, 0);
+      await captureLogs(() => boot.reconcileTick());
+      assert.ok(c.r.st.containers.has('ctr-1'));
+    } finally { c.done(); }
+  }
+  // no copy, or an unreadable one
+  for (const breakCopy of [() => rmrf(PREV), () => fs.writeFileSync(PREV, '{ "cut": '), () => fs.writeFileSync(PREV, '[]')]) {
+    const d = await unreadableWithCopy('job-nocopy');
+    try {
+      breakCopy();
+      const boot = supply.createSupplyController({ cfg: d.r.cfg, agentConfigs: new Map() });
+      const said = await captureErrors(() => boot.releaseOrphansOnBoot(() => false));
+      assert.equal(boot.getLeases().length, 0);
+      assert.ok(said.some((l) => /cannot be read/.test(l)) && !said.some((l) => /last-good copy/.test(l)), said.join('\n'));
+      assert.ok(d.r.st.containers.has('ctr-1'));
+    } finally { d.done(); }
+  }
+  // a readable leases.json never looks at the copy
+  const e = jailHost();
+  await startOf(e, 'job-readable');
+  fs.writeFileSync(PREV, JSON.stringify({ ghost: { id: 'ghost', provider: 'home-gpu', providerName: e.name, state: 'ready', jobId: 'job-ghost', expiresAt: Date.now() + 3_600_000, meta: {} } }));
+  const boot = supply.createSupplyController({ cfg: e.cfg, agentConfigs: new Map() });
+  await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
+  assert.deepEqual(boot.getLeases().map((l) => l.jobId), ['job-readable']);
 });

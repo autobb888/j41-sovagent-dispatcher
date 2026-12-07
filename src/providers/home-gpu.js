@@ -539,12 +539,16 @@ const JAIL_LABEL_INSTALL = 'j41.dispatcher';
 // Round 4 (I-2): the install is named by a random id (128 bits) kept in the dispatcher
 // directory, not by the HOME path: every dispatcher container has HOME=/root, so two of them on
 // one Docker socket shared a label and would have swept each other's live jails.
-//  - created on first use with the `wx` flag: of two processes racing, one creates the file and
-//    the other reads it;
+//  - created on first use (see below): of two processes racing, one creates the file and the
+//    other reads it;
 //  - read from the file on every use (nothing is cached), so what is on disk is what counts;
-//  - null when it cannot be read or created, or does not hold an id (a file caught between its
-//    create and its write reads empty: the next call reads it again). With no id nothing is
+//  - null when it cannot be read or created, or does not hold an id. With no id nothing is
 //    swept, and no jail is created (it could never be told apart from another install's).
+//  - an EXISTING file that is empty or does not hold an id is never replaced here. This code
+//    can no longer leave one (R4), so it is outside damage to a file that may have held a real
+//    id, and jails labelled with that id may be running. Proving that none is would take the
+//    daemon showing no rental jail of ANY install, which is false exactly when a second
+//    dispatcher shares the socket. So it stays fail closed: the operator restores or deletes it.
 const INSTALL_ID_FILE = 'install-id';
 const INSTALL_ID_RE = /^[0-9a-f]{32}$/;
 function installIdPath() {
@@ -557,12 +561,24 @@ function installLabel() {
     return INSTALL_ID_RE.test(id) ? id : null;
   };
   try { return read(); } catch { /* no file yet (or unreadable: the create below fails too) */ }
+  // Round 5 (R4): the id is written to a uniquely named temp file and synced to disk, and only
+  // then given its name with a hard link. A link never replaces a file (rename would replace
+  // another process's id), and the name never exists without its content: a crash or a power
+  // loss leaves no file or a whole one, never an empty one.
+  const crypto = require('crypto');
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let created = null;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const id = require('crypto').randomBytes(16).toString('hex');
-    fs.writeFileSync(file, `${id}\n`, { flag: 'wx', mode: 0o600 }); // never replaces a file
-    return id;
-  } catch { /* another process created it first, or it cannot be created */ }
+    const id = crypto.randomBytes(16).toString('hex');
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try { fs.writeSync(fd, `${id}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.linkSync(tmp, file); // EEXIST: another process created it first
+    created = id;
+  } catch { /* another process won, or it cannot be created */ } finally {
+    try { fs.unlinkSync(tmp); } catch { /* never made */ }
+  }
+  if (created) return created;
   try { return read(); } catch { return null; }
 }
 function jailLabels(leaseId) {
@@ -1014,9 +1030,13 @@ class HomeGpuProvider extends ComputeProvider {
     // A call that timed out, a connection that failed (ECONNREFUSED, socket hang up: the daemon
     // never answered), a jail that is gone, and an inspect that failed prove nothing about the
     // freezer: this start is refused all the same (fail closed), the next one tests again.
+    // Round 5 (R5): a 409 "is not running" is the jail having died between its readiness and
+    // this test (a real daemon's words: "container <id> is not running"). Like a 404 it says
+    // nothing about the freezer. A 409 for any other reason stays definite.
+    const notRunning = (e) => Number(e && (e.statusCode || e.status)) === 409 && /is not running/i.test(String((e && e.message) || ''));
     const answeredError = (e) => {
       const status = Number(e && (e.statusCode || e.status));
-      return Number.isInteger(status) && status >= 400 && !gone(e);
+      return Number.isInteger(status) && status >= 400 && !gone(e) && !notRunning(e);
     };
     const fail = (e, definite) => {
       const why = (e && e.message) || String(e);

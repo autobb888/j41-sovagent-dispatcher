@@ -273,6 +273,33 @@ function returnAgentToPool(state, agentInfo) {
   return true;
 }
 
+// Round 5 (R3b): what a compute controller asks the platform before it releases a rental lease
+// that is past its local expiry (compute-supply.setRentalLeaseHooks).
+//  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
+//    priced as at hire (the period and its price travel on the lease). It THROWS when the
+//    platform cannot be asked (no agent, no session, no list): the controller then waits.
+//  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
+function rentalLeaseHooks(state) {
+  return {
+    paidExtensionsOf: async (lease) => {
+      const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
+      if (!agentInfo) throw new Error(`agent ${lease.boundAgentId} is not on this dispatcher`);
+      const session = await getAgentSession(state, agentInfo);
+      const list = await session.client.getExtensions(lease.jobId);
+      if (!Array.isArray(list)) throw new Error('the platform did not answer with the job\'s extensions');
+      const { rentalExtensionGrant } = require('./rental-job');
+      const out = [];
+      for (const ext of list) {
+        if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
+        const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
+        if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
+      }
+      return out;
+    },
+    onExpiredLeaseKept: () => readoptLiveRentals(state),
+  };
+}
+
 // Round 4 (P-1): the ONE claim on "this job is being started". Every path that starts a job
 // (the poll, the capacity-queue drain, the job.started webhook, a payment-queued restart) takes
 // it synchronously, before its first await, and gives it back when its start has returned or
@@ -7789,7 +7816,10 @@ program
     // full reconcile/attach still runs later (webhook mode) with the live proxy Map.
     if (cfg.compute && cfg.compute.enabled) {
       try {
-        const { createSupplyController } = require('./compute-supply');
+        const { createSupplyController, setRentalLeaseHooks } = require('./compute-supply');
+        // Round 5 (R3b): set BEFORE the first controller boots. Every controller of this process
+        // then asks the platform about paid extensions before it releases an expired rental.
+        setRentalLeaseHooks(rentalLeaseHooks(state));
         await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot();
       } catch (e) { console.error('  Compute: boot orphan-recovery failed:', e.message); }
     }
@@ -13899,7 +13929,13 @@ async function pollForJobs(state) {
     // Round 4 (P-1): off the queue the job is guarded by nothing until it is active (a job the
     // webhook queued is not even seen), so the drain takes the start claim too. A job that is
     // being started or is active already is not started again: its queued copy is dropped.
-    if (!claimJobStart(state, queuedJob.id)) continue;
+    // Round 5 (R1): a copy the poll queued is marked seen. Dropped while another path is still
+    // starting the job, it must not stay seen: if that start comes to nothing the job would be
+    // seen, not queued and not active for good. A job that IS active keeps its seen mark.
+    if (!claimJobStart(state, queuedJob.id)) {
+      if (!state.active.has(queuedJob.id)) state.seen.delete(queuedJob.id);
+      continue;
+    }
     const agent = state.available.pop();
     console.log(`   → Processing queued job ${queuedJob.id} with ${agent.id}`);
     try {
@@ -16642,6 +16678,21 @@ async function recordPaidAtSpawn(state, job, agentInfo) {
   active.paidAtSpawn = await paidExtensionsAtSpawn(client, job);
 }
 
+// Round 5 (R3b): adopt, as the boot does, a rental lease that was past its expiry at boot (so
+// not adopted then) and was kept once the platform showed paid time. An active job is skipped.
+function readoptLiveRentals(state) {
+  const { createLocalSigner } = require('./job-signer');
+  return adoptLiveRentals({
+    state,
+    getSession: (ai) => getAgentSession(state, ai),
+    outboundSshV1: !!state.outboundSshV1,
+    signMessage: (message, agentInfo) => {
+      const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
+      return signer.signMessage(message);
+    },
+  });
+}
+
 async function startRentalJobWired(state, job, agentInfo) {
   if (shouldRefuseLanGpuRental(agentInfo && agentInfo.id, job, [{ serviceType: 'gpu-rental' }], undefined, { outboundSshV1: !!(state && state.outboundSshV1) })) {
     return;
@@ -19345,7 +19396,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, loadRentalStartReported, runBuyerComplete };
+    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).
