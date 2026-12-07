@@ -7333,6 +7333,39 @@ program
   });
 
 // Start command — run the dispatcher (listen for jobs)
+// Final review lane B, M4: SIGINT/SIGTERM during boot. The real handlers are registered at the
+// end of boot; before that a signal was ignored (as PID 1 in a container, `docker stop` then ends
+// in SIGKILL after the grace period, possibly during a boot-drain send). These exit at once, as
+// requestShutdown does before readyForShutdown: nothing is running yet that a drain could finish,
+// and a refund send cut short leaves its durable marker, which blocks a resend. They are removed
+// the moment the real handlers are registered. Re-registering replaces the earlier pair.
+let earlySignalHandlers = null;
+function installEarlySignalHandlers() {
+  removeEarlySignalHandlers();
+  const make = (signal) => () => {
+    console.error(`\n⚠️  ${signal} during startup — exiting now (startup had not finished; nothing to drain).`);
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  earlySignalHandlers = { SIGINT: make('SIGINT'), SIGTERM: make('SIGTERM') };
+  process.on('SIGINT', earlySignalHandlers.SIGINT);
+  process.on('SIGTERM', earlySignalHandlers.SIGTERM);
+  return earlySignalHandlers;
+}
+function removeEarlySignalHandlers() {
+  if (!earlySignalHandlers) return;
+  process.removeListener('SIGINT', earlySignalHandlers.SIGINT);
+  process.removeListener('SIGTERM', earlySignalHandlers.SIGTERM);
+  earlySignalHandlers = null;
+}
+
+// Final review lane B, M8: the last-good copy of leases.json (config.flushLeasePrev) is written
+// off the event loop; an orderly exit waits for it, bounded, so it is not lost to process.exit.
+const LEASE_PREV_FLUSH_MS = 2000;
+async function exitAfterLeaseFlush(code, { flush = require('./config').flushLeasePrev, ms = LEASE_PREV_FLUSH_MS } = {}) {
+  try { await withDeadline(flush(), ms); } catch { /* bounded best-effort: exit regardless */ }
+  process.exit(code);
+}
+
 program
   .command('start')
   .description('Start the dispatcher (listens for jobs, manages pool)')
@@ -7343,6 +7376,7 @@ program
   .option('--fee-sweep-floor <writes>', `Sweep when an agent can afford fewer than this many on-chain writes (default: ${DEFAULT_FLOOR_WRITES})`)
   .option('--fee-sweep-interval <minutes>', 'Minutes between fee-tank checks (default: 30)')
   .action(async (options) => {
+    installEarlySignalHandlers(); // M4: until the real handlers are registered at the end of boot
     ensureDirs();
     if (process.env.NODE_ENV !== 'test') {
       try { require('./dispatcher-log').attachDispatcherLog(); } catch { /* never block start */ }
@@ -9652,7 +9686,7 @@ program
         safely('stopVrscRatePoller', () => stopVrscRatePoller());
         safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
         clearTimeout(hardExit);
-        process.exit(0);
+        await exitAfterLeaseFlush(0); // M8
       }
 
       // 4. Monitor until all containers finish or timeout
@@ -9675,7 +9709,8 @@ program
           safely('stopVrscRatePoller', () => stopVrscRatePoller());
           safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
           clearTimeout(hardExit);
-          process.exit(0);
+          exitAfterLeaseFlush(0).catch(() => process.exit(0)); // M8
+          return;
         }
 
         if (Date.now() - drainStart > drainTimeoutMs) {
@@ -9688,11 +9723,12 @@ program
           safely('stopVrscRatePoller', () => stopVrscRatePoller());
           safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
           clearTimeout(hardExit);
-          process.exit(1);
+          exitAfterLeaseFlush(1).catch(() => process.exit(1)); // M8
         }
       }, 10000);
     }
 
+    removeEarlySignalHandlers(); // M4: the graceful handlers take over from here
     process.on('SIGINT', () => requestShutdown('SIGINT'));
     process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
@@ -20407,7 +20443,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { finishBootRecovery, BOOT_DEFER_MAX, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { finishBootRecovery, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

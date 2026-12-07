@@ -366,7 +366,7 @@ test('M5 (final review): a cheap refusal (local mode) exits before the bind, the
 
 test('M5 (final review): every cheap refusal precedes the bind in the start action (wiring)', () => {
   const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const start = CLI.slice(CLI.indexOf(".command('start')"));
+  const start = CLI.slice(CLI.indexOf(".command('start')\n  .description('Start the dispatcher"));
   const bind = start.indexOf('await bindControlSocket()');
   const pid = start.indexOf('fs.writeFileSync(PID_FILE, String(process.pid))');
   const boot = start.indexOf("require('./steal-gate').recordDaemonBoot()");
