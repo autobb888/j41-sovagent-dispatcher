@@ -4970,7 +4970,7 @@ program
 
 program
   .command('rework-accept <buyer-agent-id> <job-id>')
-  .description('Buyer accepts a seller rework offer (SDK acceptRework).')
+  .description('Buyer accepts a seller rework offer (SDK acceptRework). Shows its price first; a priced rework is then paid with pay-rework.')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(async (buyerAgentId, jobId, options) => {
@@ -4979,10 +4979,32 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { acceptBuyerRework } = require('./buyer-dispute');
+    const { reworkQuote, gateRework, REWORK_PAYMENT_HOURS } = require('./buyer-rework');
+    const { buyerOwnsJob } = require('./hire-pay');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    // Final review I7: the price comes first. A priced rework commits the buyer to pay it within
+    // REWORK_PAYMENT_HOURS, so it is shown at the prompt and, under --json, put through the spend
+    // gate before anything is accepted.
+    let job;
+    try { job = await agent.client.getJob(jobId); } catch (e) { fail('REWORK_FAILED', e.message || String(e), { jobId }); }
+    if (!job || !job.id) fail('REWORK_NOT_FOUND', `Job ${jobId} not found.`, { jobId });
+    if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    const quote = await reworkQuote({ client: agent.client, job });
+    if (!quote.ok) fail(quote.code, quote.message, { jobId: job.id });
+    const currency = job.currency || 'VRSC';
+    const priceText = quote.cost > 0
+      ? `${quote.cost} ${currency} + ${quote.fee} platform fee = ${quote.total} ${currency}, to be paid within ${REWORK_PAYMENT_HOURS}h (\`j41-dispatcher pay-rework ${buyerAgentId} ${job.id}\`)`
+      : 'free (no payment)';
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `rework-accept ${jobId}`, pay: false });
-      if (!ok) { console.log('Cancelled.'); process.exit(0); }
+      const readline = require('readline');
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      let answer = '';
+      try { answer = await new Promise((resolve) => rl.question(`Accept the rework on ${job.id}? Price: ${priceText}. (y/N) `, resolve)); } finally { rl.close(); }
+      const a = String(answer || '').trim().toLowerCase();
+      if (a !== 'y' && a !== 'yes') { console.log('Cancelled.'); process.exit(0); }
+    } else if (quote.cost > 0 && (options.json || process.env.J41_HEADLESS_MAINNET_PAY === '1')) {
+      const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend });
+      if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
     const result = await acceptBuyerRework({
       client: agent.client,
@@ -4992,8 +5014,94 @@ program
       network: J41_NETWORK,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
+    const body = result.result || {};
+    const invoice = body.reworkInvoice || null;
     say(`✅ Rework accepted on ${result.jobId} (status=${result.status})`);
-    if (options.json) console.log(JSON.stringify({ ok: true, jobId: result.jobId, status: result.status }, null, 2));
+    if (body.message) say(`   ${body.message}`);
+    if (invoice) {
+      say(`   Invoice ${invoice.extensionId}: ${invoice.amount} + ${invoice.fee} fee. Pay it: j41-dispatcher pay-rework ${buyerAgentId} ${result.jobId}`);
+      if (Number(invoice.amount) !== quote.cost) {
+        console.warn(`⚠️  The invoice amount (${invoice.amount}) is not the price shown (${quote.cost}): the offer changed meanwhile. Pay only if you agree; otherwise let it lapse (${REWORK_PAYMENT_HOURS}h).`);
+      }
+    }
+    if (options.json) {
+      console.log(JSON.stringify({
+        ok: true, jobId: result.jobId, status: result.status, reworkCost: quote.cost, fee: quote.fee,
+        ...(body.message ? { message: body.message } : {}),
+        reworkInvoice: invoice,
+      }, null, 2));
+    }
+  });
+
+program
+  .command('pay-rework <buyer-agent-id> <job-id>')
+  .description('Pay the open rework invoice of a job (both legs in one transaction, or only the leg not yet recorded). Never pays one invoice twice.')
+  .option('--force', 'Replace a rework payment on file whose txid is not known and whose sender is gone (only once you are sure it never left)')
+  .option('--txid <txid>', 'Record the rework payment on file as this txid, found in the wallet (sends nothing)')
+  .option('--clear-refused', 'Remove this job\'s rework payment the platform refused (prints its txid; asks at a terminal; sends nothing)')
+  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(async (buyerAgentId, jobId, options) => {
+    const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
+    const say = (line) => { if (!options.json) console.log(line); };
+    const { rwKey, runBuyerPayRework } = require('./buyer-rework');
+    if (options.clearRefused) {
+      if (options.txid !== undefined || options.force) fail('BAD_OPTIONS', '--clear-refused takes no --txid or --force.');
+      await clearRefusedPayment({ buyerAgentId, jobId, key: rwKey(jobId), what: 'rework payment', kind: 'extension', command: 'pay-rework', options });
+      return;
+    }
+    if (options.json && !options.yes && !options.txid) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
+    if (options.txid === undefined && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
+      fail('MAINNET_TTY_REQUIRED', '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
+    }
+    let store;
+    try { store = unrecordedPayments(buyerAgentId); } catch (e) { fail('BUYER_NOT_FOUND', e.message); }
+    const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const result = await runBuyerPayRework({
+      client: agent.client,
+      agent,
+      keys,
+      jobId,
+      yes: !!options.yes,
+      autonomous: !!(options.json || headlessMainnetPay),
+      force: !!options.force,
+      store,
+      txid: options.txid === undefined ? null : options.txid,
+      confirm: async ({ amount, fee, total, legs, extensionId }) => {
+        const readline = require('readline');
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        const what = legs.agent && legs.fee ? `${amount} to the seller + ${fee} platform fee = ${total}` : legs.agent ? `${amount} to the seller (the fee leg is already recorded)` : `${fee} platform fee (the seller leg is already recorded)`;
+        try {
+          const a = await new Promise((resolve) => rl.question(`Pay rework invoice ${extensionId}: ${what}? This spends the buyer's wallet. (y/N) `, resolve));
+          return ['y', 'yes'].includes(String(a || '').trim().toLowerCase());
+        } finally { rl.close(); }
+      },
+      savePending: (rec) => saveWalletPending(buyerAgentId, rec),
+      recordSendOutcome,
+      gateExternalSend,
+      recordDelayMs: RECORD_RETRY_DELAY_MS,
+      ambiguousHint: `Found it in the wallet: \`j41-dispatcher pay-rework ${buyerAgentId} ${jobId} --txid <txid>\` records it (sends nothing). Sure it never left: run pay-rework with --force.`,
+      resubmitHint: `\`j41-dispatcher pay-rework ${buyerAgentId} ${jobId}\` resubmits it.`,
+      clearHint: clearRefusedHint('pay-rework', buyerAgentId, jobId),
+    });
+    if (!result.ok) fail(result.code, result.message, {
+      jobId: result.jobId, extensionId: result.extensionId, status: result.status,
+      ...(result.txid !== undefined ? { txid: result.txid } : {}),
+      ...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
+      ...(result.broadcast === false ? { broadcast: false } : {}),
+      ...(result.later ? { later: true } : {}),
+    });
+    if (result.cancelled) { console.log('Cancelled.'); process.exit(0); }
+    say(`✅ Rework invoice ${result.extensionId} on job ${result.jobId} ${result.resubmitted ? 'recorded (the same txid resubmitted; nothing paid again)' : 'paid'}`);
+    if (result.txid) say(`   tx ${String(result.txid).substring(0, 16)}…`);
+    if (options.json) {
+      console.log(JSON.stringify({
+        ok: true, jobId: result.jobId, extensionId: result.extensionId, amount: result.amount, fee: result.fee,
+        legs: result.legs, txid: result.txid, outputs: result.outputs, ...(result.resubmitted ? { resubmitted: true } : {}),
+      }, null, 2));
+    }
   });
 
 
@@ -18875,7 +18983,7 @@ async function clearRefusedPayment({ buyerAgentId, jobId, key, what, kind, comma
   const { agent } = await loadBuyerSession(buyerAgentId, options);
   const r = await require('./buyer-pay').clearRefused({
     store, key, client: agent.client, kind, jobId, what,
-    payAgain: `\`j41-dispatcher ${command} ${buyerAgentId} ${jobId}${kind === 'extension' ? ' --amount <n>' : ''}\` without --json`,
+    payAgain: `\`j41-dispatcher ${command} ${buyerAgentId} ${jobId}${command === 'extend' ? ' --amount <n>' : ''}\` without --json`,
     confirm: async (entry, st) => {
       console.log(`\n[${command}] Refused ${what} for job ${jobId}`);
       console.log(`  Txid:     ${entry.txid}`);

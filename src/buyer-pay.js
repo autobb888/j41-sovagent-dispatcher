@@ -134,8 +134,12 @@ function refusedText(txid, { code, reason }, clearHint = DEFAULT_CLEAR_HINT, wha
  *                           finished, or the extension is paid, retired, rejected or gone
  *  { open: null, reason }   it could not be read (callers fail closed)
  */
-async function platformCouldRecord({ client, kind, jobId, extensionId = null }) {
+async function platformCouldRecord({ client, kind, jobId, extensionId = null, legs = null }) {
   if (kind === 'extension') {
+    // Final review I7: a rework payment may pay one leg (the other already recorded). `legs` names
+    // the legs this txid pays ('agent', 'fee', or { agent, fee }); only those count as held.
+    const legList = Array.isArray(legs) ? legs
+      : (legs && typeof legs === 'object' ? ['agent', 'fee'].filter((l) => legs[l]) : null);
     let rows;
     try {
       if (!client || typeof client.getExtensions !== 'function') throw new Error('this client cannot read extensions');
@@ -147,7 +151,10 @@ async function platformCouldRecord({ client, kind, jobId, extensionId = null }) 
     if (!extensionId) return { open: null, reason: 'the entry names no extension' };
     const ext = rows.find((x) => x && x.id === extensionId);
     if (!ext) return { open: false, reason: `extension ${extensionId} is not in the job's extension list` };
-    const held = [ext.agentTxid, ext.feeTxid].find((t) => typeof t === 'string' && t);
+    const legTxids = legList && legList.length
+      ? legList.map((l) => (l === 'agent' ? ext.agentTxid : ext.feeTxid))
+      : [ext.agentTxid, ext.feeTxid];
+    const held = legTxids.find((t) => typeof t === 'string' && t);
     if (held || ext.status === 'paid') return { open: false, reason: `extension ${extensionId} is already paid${held ? ` (${held})` : ''}` };
     if (ext.status === 'pending') {
       return { open: true, reason: `extension ${extensionId} is still pending: the platform records its payment once the seller approves it` };
@@ -182,13 +189,13 @@ async function platformCouldRecord({ client, kind, jobId, extensionId = null }) 
  *    again, cannot record the txid; not yet when it could, or cannot be read (fail closed: a
  *    refused entry can be cleared, and a clear is what let a second payment go out)
  */
-async function judgeRefusal({ client, kind = 'payment', jobId, extensionId = null, rec }) {
+async function judgeRefusal({ client, kind = 'payment', jobId, extensionId = null, rec, legs = null }) {
   if (sessionRefusal(rec)) {
     return { refused: false, notYet: true, reason: 'the platform did not accept this session (a 401 or 403 about the caller, not the transaction)' };
   }
   if (!refusedForGood(rec)) return { refused: false, notYet: false, reason: '' };
   if (definiteRefusal(rec.error && rec.error.code)) return { refused: true, notYet: false, reason: '' };
-  const st = await platformCouldRecord({ client, kind, jobId, extensionId });
+  const st = await platformCouldRecord({ client, kind, jobId, extensionId, legs });
   if (st.open === false) return { refused: true, notYet: false, reason: st.reason };
   if (st.open === true) return { refused: false, notYet: true, reason: st.reason };
   return { refused: false, notYet: true, reason: `${st.reason}, so it is kept and resubmitted, never marked refused` };
@@ -225,7 +232,7 @@ async function clearRefused({ store, key, client, kind = 'payment', jobId = key,
     };
   }
   const why = `${entry.refusedCode || '?'}${entry.refusedReason && entry.refusedReason !== entry.refusedCode ? `: ${entry.refusedReason}` : ''}`;
-  const st = await platformCouldRecord({ client, kind, jobId, extensionId: entry.extensionId || null });
+  const st = await platformCouldRecord({ client, kind, jobId, extensionId: entry.extensionId || null, legs: entry.legs || null });
   if (st.open === null) {
     return { ok: false, code: 'CLEAR_UNCHECKED', txid: entry.txid, message: `Nothing was cleared: ${st.reason}, so it is not known whether the platform could still record ${entry.txid} (fail closed). Run this again.` };
   }

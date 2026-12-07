@@ -30,6 +30,9 @@
 //                Default: one chain behind both platform calls. A txid is missing when the next
 //                planned record (recordPaymentCombined, or payExtension) is a TX_NOT_FOUND, the
 //                answer the platform gives for a transaction its node does not have; else found.
+//   dispute      what getDispute returns (rework-accept reads rework_cost). Final review I7.
+//   acceptRework what acceptRework returns (default { status: 'ok' }); logged with its body.
+//   extensionsAfterPay may also be a list of lists: the Nth getExtensions after a payExtension.
 //   depositReport  outcomes of the seller's POST /j41/deposit/report (deposit, report-deposit), in
 //                order; each { status, body } or { throws: message }. Past the end: 200 { credited: true }.
 //                Logged as { call: 'depositReport', url, txid }. Final review I4.
@@ -98,6 +101,8 @@ const client = {
     if (paidExtension && Array.isArray(scenario.extensionsAfterPay)) return scenario.extensionsAfterPay;
     return Array.isArray(scenario.extensions) ? scenario.extensions : requested.map((x) => ({ ...x }));
   },
+  async getDispute(jobId) { log({ call: 'getDispute', jobId }); return scenario.dispute || null; },
+  async acceptRework(jobId, body) { log({ call: 'acceptRework', jobId, body }); return scenario.acceptRework || { status: 'ok' }; },
   async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },
   async getSession() { log({ call: 'getSession' }); return scenario.session || null; },
   async applyToBounty(bountyId, body) { log({ call: 'applyToBounty', bountyId, body }); return { id: 'app-1' }; },
