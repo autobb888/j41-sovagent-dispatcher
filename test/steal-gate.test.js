@@ -334,6 +334,7 @@ test('N-R2-2: the daemon\'s own token is dead only if older than the next boot, 
     assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: 2500 }), true);
     assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: null }), true, 'no time: cannot tell');
     assert.equal(sg.ownerAlive({ pid: 7, nonce: NX, ns: OLD_NS, ts: 1500 }), true, 'another pid with that nonce is not the daemon');
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: OTHER_NONCE, ns: OLD_NS, ts: 1500 }), true, 'pid 1 with another nonce: another container\'s init, born into the freed number');
   } finally { fs.rmSync(BOOTS, { force: true }); }
 });
 
@@ -353,6 +354,14 @@ test('N-R2-2: with a namespace two earlier boots shared, each boot is judged by 
     assert.equal(sg.ownerAlive({ pid: 1, nonce: 'cccccccccccccccc', ns: OLD_NS, ts: 3500 }), false, 'the second boot\'s daemon');
     assert.equal(sg.ownerAlive({ pid: 9, nonce: OTHER_NONCE, ns: OLD_NS, ts: 2500 }), false, 'before the second boot took the inode: its holder was gone');
     assert.equal(sg.ownerAlive({ pid: 9, nonce: OTHER_NONCE, ns: OLD_NS, ts: 3900 }), true, 'after the second boot\'s last heartbeat');
+  } finally { fs.rmSync(BOOTS, { force: true }); }
+});
+
+test('N-R2-2: a daemon\'s own token is judged by the boot right after it, not by the latest one', NS_SKIP, () => {
+  writeBoots([bootN(OLD_NS, 1000), bootN(NEWER_NS, 2000, NW), bootN('4026599003', 3000, 'cccccccccccccccc')]);
+  try {
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: 1500 }), false);
+    assert.equal(sg.ownerAlive({ pid: 1, nonce: NX, ns: OLD_NS, ts: 2500 }), true, 'newer than its successor boot: not that daemon\'s');
   } finally { fs.rmSync(BOOTS, { force: true }); }
 });
 
