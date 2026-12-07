@@ -840,3 +840,146 @@ test('N-R2-2 (defence in depth): with nothing changed meanwhile, the refund is s
   assert.equal(sess.calls.send, 1, cap.lines.join('\n'));
   assert.equal(ok, true);
 });
+
+// ── Fix round 4, F2: the re-check before a send honours the entry's status ──
+// `refunds reject` keeps the entry, as 'rejected'. A drain that listed it as approved, or an approve
+// run that was waiting, sent it anyway: the re-check only looked for a missing entry or a txid.
+
+for (const status of ['rejected', 'needs_review', 'pending_approval', 'refunded', undefined]) {
+  test(`F2: no send when the ledger entry reads ${status === undefined ? 'no status at all' : `'${status}'`} by the time of the send (it was approved when listed)`, async () => {
+    reset({ 'job-f2': entry({ disputeId: undefined }) });
+    const sess = session();
+    const cap = captureLogs();
+    const during = () => { const m = ledger(); if (status === undefined) delete m['job-f2'].status; else m['job-f2'].status = status; fs.writeFileSync(LEDGER, JSON.stringify(m)); };
+    let ok;
+    try { ok = await attemptPendingRefund(stateDuringSession(sess, during), 'job-f2', entry({ disputeId: undefined }), LEDGER); } finally { cap.restore(); }
+    assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
+    assert.equal(ok, false);
+    assert.equal(readRefundInflight('job-f2'), null, 'no in-flight marker either');
+    assert.match(cap.lines.join('\n'), /not approved/);
+    assert.match(cap.lines.join('\n'), /re-checked right before the send/);
+    assert.equal(ledger()['job-f2'].status, status, 'the entry is left as the operator set it');
+    assert.equal(refunded().includes('job-f2'), false);
+  });
+}
+
+test('F2: the reviewer\'s case: the ledger says rejected from the start, the caller\'s copy says approved: no send', async () => {
+  reset({ 'job-f2b': entry({ disputeId: undefined, status: 'rejected', rejectedReason: 'owner-rejected' }) });
+  const sess = session();
+  const cap = captureLogs();
+  let ok;
+  try { ok = await attemptPendingRefund(stateWith(sess), 'job-f2b', entry({ disputeId: undefined }), LEDGER); } finally { cap.restore(); }
+  assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
+  assert.equal(ok, false);
+  assert.equal(readRefundInflight('job-f2b'), null);
+});
+
+test('F2: `refunds reject` while the drain logs in: that refund is not sent, and stays rejected', async () => {
+  const { refundsReject } = require('../src/cli.js');
+  reset({ 'job-f2c': entry({ disputeId: undefined }) });
+  const sess = session();
+  const cap = captureLogs();
+  const st = stateDuringSession(sess, () => refundsReject(null, 'job-f2c', { reason: 'wrong buyer' }, LEDGER));
+  try { await drainPendingRefunds(st); } finally { cap.restore(); }
+  assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
+  assert.equal(ledger()['job-f2c'].status, 'rejected');
+  assert.equal(readRefundInflight('job-f2c'), null);
+});
+
+// ── Fix round 4, F3: the re-check runs AFTER the in-flight marker is created ──
+// Checked before the create, another process's finalize could land in between: it clears its own
+// marker last, so our create then succeeds on a refund that is already recorded.
+
+/** Run `settle()` at the moment this process publishes the in-flight marker of `jobId`. */
+function atMarkerCreate(jobId, settle) {
+  const marker = path.join(LOCKS, `${jobId}.inflight.json`);
+  const realLink = fs.linkSync;
+  const realOpen = fs.openSync;
+  let ran = 0;
+  fs.linkSync = function (from, to) {
+    const out = realLink.call(fs, from, to);
+    if (String(to) === marker) { ran += 1; settle(); }
+    return out;
+  };
+  fs.openSync = function (p, flags, ...rest) { // the open(wx) fallback where hard links are refused
+    const out = realOpen.call(fs, p, flags, ...rest);
+    if (String(p) === marker && flags === 'wx') { ran += 1; settle(); }
+    return out;
+  };
+  return { ran: () => ran, restore: () => { fs.linkSync = realLink; fs.openSync = realOpen; } };
+}
+
+for (const [name, settle] of [
+  ['refunded-jobs.json lists it', () => fs.writeFileSync(REFUNDED, JSON.stringify(['job-f3']))],
+  ['its ledger entry is gone', () => fs.writeFileSync(LEDGER, '{}')],
+  ['its ledger entry names a refund txid', () => { const m = ledger(); m['job-f3'].refundTxid = TX2; fs.writeFileSync(LEDGER, JSON.stringify(m)); }],
+  ['its ledger entry was rejected', () => { const m = ledger(); m['job-f3'].status = 'rejected'; fs.writeFileSync(LEDGER, JSON.stringify(m)); }],
+  ['the ledger became unreadable', () => fs.writeFileSync(LEDGER, '{ torn')],
+]) {
+  test(`F3: another process settles the refund between the last read and the marker (${name}): no send, and our fresh marker is cleared`, async () => {
+    reset({ 'job-f3': entry({ disputeId: undefined }) });
+    const sess = session();
+    const cap = captureLogs();
+    const hook = atMarkerCreate('job-f3', settle);
+    let ok;
+    try { ok = await attemptPendingRefund(stateWith(sess), 'job-f3', entry({ disputeId: undefined }), LEDGER); } finally { hook.restore(); cap.restore(); }
+    assert.equal(hook.ran(), 1, 'the marker was created, and the settle landed right then');
+    assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
+    assert.equal(ok, false);
+    assert.equal(readRefundInflight('job-f3'), null, 'our own fresh marker is cleared: the refund is not left blocked');
+    assert.match(cap.lines.join('\n'), /re-checked right before the send/);
+    // The send lock was released too: with the ledger restored, the same refund can go out once.
+    reset({ 'job-f3': entry({ disputeId: undefined }) });
+    assert.equal(await attemptPendingRefund(stateWith(sess), 'job-f3', entry({ disputeId: undefined }), LEDGER), true);
+    assert.equal(sess.calls.send, 1);
+  });
+}
+
+test('F3: clearing "our own fresh marker" never removes a marker of another send, or one that names a txid', () => {
+  const { clearOwnRefundInflight } = require('../src/cli.js');
+  const mine = { pid: process.pid, nonce: sgM3.BOOT_NONCE, ns: sgM3.PID_NS };
+  // (written through markRefundInflight, whose meta overrides the writer's own pid/nonce/ns)
+  markRefundInflight('job-own', { running: true, amount: 1, pid: process.pid, nonce: otherNonce, ns: sgM3.PID_NS });
+  assert.equal(clearOwnRefundInflight('job-own'), false, 'another boot\'s marker');
+  assert.ok(readRefundInflight('job-own'));
+  markRefundInflight('job-own', { running: true, amount: 1, pid: process.pid + 1, nonce: sgM3.BOOT_NONCE, ns: sgM3.PID_NS });
+  assert.equal(clearOwnRefundInflight('job-own'), false, 'another process\'s marker');
+  assert.ok(readRefundInflight('job-own'));
+  markRefundInflight('job-own', { running: true, amount: 1, ...mine, txid: TX });
+  assert.equal(clearOwnRefundInflight('job-own'), false, 'a marker naming a txid is money that may have moved');
+  assert.equal(readRefundInflight('job-own').txid, TX);
+  fs.writeFileSync(path.join(LOCKS, 'job-own.inflight.json'), '{ torn');
+  assert.equal(clearOwnRefundInflight('job-own'), false, 'an unreadable marker');
+  assert.ok(fs.existsSync(path.join(LOCKS, 'job-own.inflight.json')));
+  markRefundInflight('job-own', { running: true, amount: 1, ...mine });
+  assert.equal(clearOwnRefundInflight('job-own'), true);
+  assert.equal(readRefundInflight('job-own'), null);
+  assert.equal(clearOwnRefundInflight('job-own'), false, 'nothing there');
+});
+
+// ── Fix round 4, F4: a running marker with no time is never judged dead ──
+
+test('F4: a "running" marker with no `at` (pid 1, an earlier boot\'s own nonce, a later heartbeat) still reads as running', NS_SKIP_M3, async () => {
+  const { inflightSendRunning } = require('../src/cli.js');
+  reset({ 'job-f4': entry({ disputeId: undefined }) });
+  fs.writeFileSync(BOOTS_FILE, JSON.stringify({ boots: [
+    { ns: OLD_NS_M3, nonce: otherNonce, pid: 1, bootTime: 1000, lastSeen: 5000 },
+    { ns: sgM3.PID_NS, nonce: sgM3.BOOT_NONCE, pid: process.pid, bootTime: 2000 },
+  ] }));
+  const sess = session();
+  const cap = captureLogs();
+  try {
+    // The same marker WITH a time before the next boot is that daemon's own, and dead: the control.
+    assert.equal(inflightSendRunning({ running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, at: 1500 }), false);
+    for (const at of [undefined, null, 0, 'yesterday', -5]) {
+      assert.equal(inflightSendRunning({ running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, at }), true, `at=${at}`);
+    }
+    // And through the drain: a marker file with no `at`.
+    fs.mkdirSync(LOCKS, { recursive: true });
+    fs.writeFileSync(path.join(LOCKS, 'job-f4.inflight.json'), JSON.stringify({ jobId: 'job-f4', running: true, pid: 1, nonce: otherNonce, ns: OLD_NS_M3, amount: 1, buyerAddress: 'iBuyerTest' }));
+    await drainPendingRefunds(stateWith(sess));
+  } finally { cap.restore(); fs.rmSync(BOOTS_FILE, { force: true }); }
+  assert.equal(sess.calls.send, 0);
+  assert.match(cap.lines.join('\n'), /still running/);
+  clearRefundInflight('job-f4');
+});

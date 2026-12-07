@@ -12217,10 +12217,11 @@ function createRefundInflight(jobId, meta) {
 }
 
 /**
- * Fix round 3, N-R2-2 (defence in depth): has this refund been settled by someone else since the
- * drain listed it? Reads pending-refunds.json and refunded-jobs.json afresh, both strictly. Returns
- * null when it may be sent, or why not: its entry is gone (recorded, rejected), names a refund
- * txid, refunded-jobs.json lists it, or either file cannot be read.
+ * Fix round 3, N-R2-2 (defence in depth): has this refund been settled, or withdrawn, by someone
+ * else since the drain listed it? Reads pending-refunds.json and refunded-jobs.json afresh, both
+ * strictly. Returns null when it may be sent, or why not: its entry is gone (recorded), names a
+ * refund txid, is not 'approved' (round 4, F2: rejected, back in review, or any other status),
+ * refunded-jobs.json lists it, or either file cannot be read.
  */
 function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
   let map;
@@ -12231,8 +12232,12 @@ function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
     return `the refund ledger cannot be read (${e.message})`;
   }
   const cur = map[jobId];
-  if (!cur) return 'its entry is no longer in the refund ledger (another run recorded or rejected it)';
+  if (!cur) return 'its entry is no longer in the refund ledger (another run recorded it)';
   if (isTxid(cur.refundTxid)) return `the refund ledger already names its refund ${cur.refundTxid}`;
+  // F2: only an approved entry is sent. Both callers persist 'approved' before they get here (the
+  // drain lists approved entries only; `refunds approve` writes the approval first), so any other
+  // status was set since. `refunds reject` does exactly that: it keeps the entry, as 'rejected'.
+  if (cur.status !== 'approved') return `its ledger entry is not approved any more (status: ${cur.status === undefined ? 'none' : String(cur.status).slice(0, 40)})`;
   // Read strictly: loadRefundedJobs() reads a corrupt file as empty, and a file that cannot be read
   // may list this job.
   let done;
@@ -12298,6 +12303,20 @@ function noteRefundInflightFailure(jobId, message, txid = null, { running = fals
 
 function clearRefundInflight(jobId) {
   try { fs.unlinkSync(refundInflightPath(jobId)); } catch { /* already gone */ }
+}
+
+/**
+ * Fix round 4, F3: remove the marker THIS process just created, when it then found there was
+ * nothing to send. Only a marker that names this process (pid and boot nonce) and no txid: any
+ * other marker is another send's, or money that may have moved. Returns true when removed.
+ */
+function clearOwnRefundInflight(jobId) {
+  const m = readRefundInflight(jobId);
+  if (!m || m.unreadable) return false;
+  if (m.pid !== process.pid || m.nonce !== require('./steal-gate').BOOT_NONCE) return false;
+  if (m.txid != null) return false;
+  clearRefundInflight(jobId);
+  return true;
 }
 
 function readRefundInflight(jobId) {
@@ -12663,15 +12682,6 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       return false;
     }
 
-    // Fix round 3, N-R2-2 (defence in depth): the "already refunded" check is redone here, after the
-    // awaits above (getAgentSession), from a fresh read: another process may have sent, recorded or
-    // rejected this refund meanwhile. An unreadable ledger sends nothing (fail closed).
-    const left = refundAlreadySettled(jobId, ledgerPath);
-    if (left) {
-      console.error(`  [refund] ⛔ ${short}: not sending: ${left} (re-checked right before the send).`);
-      return false;
-    }
-    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
     // again rather than guessing. Created only if absent (I2): a marker that
@@ -12680,6 +12690,21 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       console.error(`  [refund] ⛔ ${short}: another send of this refund holds its in-flight marker — not sending.`);
       return false;
     }
+    // Fix round 3, N-R2-2 (defence in depth), moved in round 4 (F3): the "already refunded" check is
+    // redone here from a fresh read, after the awaits above (getAgentSession) AND after the marker
+    // exists. Another process's finalize writes its txid to the ledger and refunded-jobs.json and
+    // clears its marker LAST: checked before our create, a finalize landing in between left the path
+    // free for our marker on a refund already recorded. Now either its marker is still there (the
+    // create above failed), or everything it wrote is visible to this read. It also refuses an entry
+    // that is no longer approved (F2: `refunds reject` keeps the entry). An unreadable ledger sends
+    // nothing (fail closed). Nothing was sent, so our own fresh marker is removed again.
+    const left = refundAlreadySettled(jobId, ledgerPath);
+    if (left) {
+      clearOwnRefundInflight(jobId);
+      console.error(`  [refund] ⛔ ${short}: not sending: ${left} (re-checked right before the send).`);
+      return false;
+    }
+    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
     const out = sendDeadlineMs
       ? await withDeadline(sending, sendDeadlineMs)
@@ -20039,7 +20064,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
