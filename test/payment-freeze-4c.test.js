@@ -2972,6 +2972,79 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
   assert.ok(src.indexOf('maybeStartComputeSupply({ cfg: cfgForHealth') > firstBoot && src.indexOf('await ensureComputeController(state, cfg);') > firstBoot, 'and every other controller is created after it');
 });
 
+// ── Item 24a: adoptLiveRentals is single-flight ──
+// onExpiredLeaseKept → adopt could overlap the boot adoption: both passed the "not active yet"
+// check for the same lease across their awaits, and the edge was attached twice.
+test('item 24a: an adoption asked for while one runs (an expired lease kept during the boot adoption) runs once after it — a rental is adopted and its edge attached once, and a lease that became adoptable meanwhile is adopted too', async () => {
+  const h = jail({ edge: true });
+  h.state.active = new Map(); // a fresh process: nothing adopted yet
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let sessions = 0;
+  const getSession = async () => { sessions++; await gate; return h.state._testAgentSession; };
+  const opts = { state: h.state, getSession, persist() {}, attachEdge: h.state._paymentDeps.attachEdge, signMessage: () => 's', outboundSshV1: true };
+  let res = null;
+  await captureLogs(async () => {
+    const first = rw.adoptLiveRentals(opts);
+    await until(() => sessions === 1);
+    // kept by the expiry check while the first adoption waits on the platform
+    h.ctrl._injectBoundLease({ ...leaseOf(h), id: `${h.leaseId}-kept`, jobId: `${h.jobId}-kept`, expiresAt: Date.now() + 3_600_000 }, new HomeGpuProvider(h.cfg.compute.providers.home), h.agentInfo.id);
+    const second = rw.adoptLiveRentals(opts);
+    await sleep(20);
+    assert.equal(sessions, 1, 'the second adoption does not run beside the first');
+    release();
+    res = await Promise.all([first, second]);
+  });
+  assert.equal(h.attaches.filter((a) => a.jobId === h.jobId).length, 1, 'one edge for the rental, not two');
+  assert.equal(h.attaches.filter((a) => a.jobId === `${h.jobId}-kept`).length, 1, 'the kept lease is adopted by the run after');
+  assert.ok(h.state.active.has(h.jobId) && h.state.active.has(`${h.jobId}-kept`));
+  assert.deepEqual(res, [2, 2], 'both callers see the whole adoption');
+  // idle again: the next call runs at once
+  const n = await captureLogs(() => rw.adoptLiveRentals(opts));
+  assert.ok(Array.isArray(n));
+});
+
+// ── Item 24b: the 10-second cleanup asks too ──
+// _cleanupCompletedJobs released an active rental at its LOCAL expiry without asking the platform
+// about paid extensions (the reconcile tick asks; R3b). It now goes through the same check.
+function expiredActiveRental(ask) {
+  const h = jail();
+  const clock = { t: Date.now() };
+  const ctrl = supply.createSupplyController({ cfg: h.cfg, agentConfigs: new Map(), now: () => clock.t, paidExtensionsOf: ask });
+  const lease = { ...leaseOf(h), expiresAt: Date.now() - 1_000, rentalPeriodMin: 60, rentalPeriodAmount: 5 };
+  ctrl._injectBoundLease(lease, new HomeGpuProvider(h.cfg.compute.providers.home), h.agentInfo.id);
+  h.state.computeSupply = ctrl;
+  return { h, ctrl, lease, clock };
+}
+test('item 24b: the cleanup does not tear down a rental at its local expiry before the platform was asked — paid time keeps it, nothing paid releases it, an unreachable platform keeps it for the 10-minute grace only; a cancelled rental is torn down without asking', async () => {
+  const paid = expiredActiveRental(async () => [{ extensionId: 'ext-late', ms: 3_600_000 }]);
+  await captureLogs(() => cli._cleanupCompletedJobs(paid.h.state));
+  assert.ok(paid.h.state.active.has(paid.h.jobId), 'kept: the platform shows paid time');
+  assert.equal(paid.ctrl.getLeases()[0].expiresAt, paid.lease.expiresAt + 3_600_000);
+  const none = expiredActiveRental(async () => []);
+  await captureLogs(() => cli._cleanupCompletedJobs(none.h.state));
+  assert.equal(none.h.state.active.has(none.h.jobId), false, 'nothing more paid: torn down');
+  assert.equal(none.ctrl.getLeases()[0].state, 'released');
+  const down = expiredActiveRental(async () => { throw new Error('ECONNRESET'); });
+  await captureLogs(() => cli._cleanupCompletedJobs(down.h.state));
+  assert.ok(down.h.state.active.has(down.h.jobId), 'the platform could not be asked: not yet');
+  down.clock.t += supply.EXPIRY_VERIFY_GRACE_MS;
+  await captureLogs(() => cli._cleanupCompletedJobs(down.h.state));
+  assert.equal(down.h.state.active.has(down.h.jobId), false, 'after the grace the local expiry stands');
+  let asked = 0;
+  const yank = expiredActiveRental(async () => { asked++; return [{ extensionId: 'ext-late', ms: 3_600_000 }]; });
+  yank.h.be.db.status = 'cancelled';
+  await captureLogs(() => cli._cleanupCompletedJobs(yank.h.state));
+  assert.equal(yank.h.state.active.has(yank.h.jobId), false);
+  assert.equal(asked, 0, 'a cancelled rental is not a question of paid time');
+  // a lease the reconcile already released is not asked about either
+  const gone = expiredActiveRental(async () => { asked++; return [{ extensionId: 'ext-late', ms: 3_600_000 }]; });
+  await captureLogs(() => gone.ctrl.releaseLease(gone.ctrl.getLeases()[0]));
+  await captureLogs(() => cli._cleanupCompletedJobs(gone.h.state));
+  assert.equal(gone.h.state.active.has(gone.h.jobId), false);
+  assert.equal(asked, 0, 'released: nothing to ask');
+});
+
 // ── Item 23 (Task 4c review, probe DC): a re-created rental lease starts with the paid extensions
 // its length already counts. The lease length is job.leaseHours, which the platform grows with
 // every paid extension; the new lease used to start with no appliedExtensions, so after a restart

@@ -795,7 +795,36 @@ function rentalDeliverableForAdopt(lease) {
  * The lease itself survives a restart intact (it is persisted whole, including the period
  * and the applied-extension ids), so re-adoption needs no platform state to reconstruct.
  */
-async function adoptLiveRentals({
+// Item 24a: single-flight per state. onExpiredLeaseKept (a lease kept by the expiry check) adopts
+// too, and could run beside the boot adoption: both passed the "not active yet" check for the
+// same lease across their awaits and attached its edge twice. An adoption asked for while one
+// runs is run once more after it (with the latest options), and every caller meanwhile shares
+// that promise, which answers the total adopted by both runs. A lease that became adoptable
+// during the first run is picked up by the second.
+function adoptLiveRentals(opts = {}) {
+  const state = opts && opts.state;
+  if (!state || typeof state !== 'object') return adoptLiveRentalsOnce(opts);
+  const flight = state._rentalAdoption || (state._rentalAdoption = { running: null, again: null });
+  if (flight.running) { flight.again = opts; return flight.running; }
+  flight.running = (async () => {
+    try {
+      let total = 0;
+      let next = opts;
+      while (next) {
+        flight.again = null;
+        total += await adoptLiveRentalsOnce(next);
+        next = flight.again;
+      }
+      return total;
+    } finally {
+      flight.running = null;
+      flight.again = null;
+    }
+  })();
+  return flight.running;
+}
+
+async function adoptLiveRentalsOnce({
   state, getSession, now = Date.now(), persist,
   outboundSshV1, signMessage, attachEdge, connect,
 } = {}) {
@@ -1173,6 +1202,19 @@ function rentalLeaseGoneOrExpired(lease, now = Date.now()) {
   return false;
 }
 
+// Item 24b: a rental the cleanup would tear down only for its LOCAL expiry is first asked about
+// as the reconcile tick asks (R3b: compute-supply expiryVerdict): 'keep' (the platform shows paid
+// time it had not recorded: applied), 'wait' (the platform could not be asked; for at most the
+// 10-minute grace), or 'release'. Anything that is not a live job lease on a controller that can
+// ask is 'release', as before.
+async function rentalExpiryVerdict(state, jobId, active) {
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (!lease || !lease.jobId || lease.state === 'released' || lease.state === 'release-pending') return 'release';
+  if (!ctrl || typeof ctrl.expiryVerdict !== 'function') return 'release';
+  return ctrl.expiryVerdict(lease);
+}
+
 function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {
   if (job && YANK_RENTAL_STATUSES.includes(job.status)) return true;
   const ctrl = resolveComputeController(state);
@@ -1236,6 +1278,7 @@ module.exports = {
   decideRentalExtension,
   applyRentalExtension,
   paidExtensionsInLeaseHours,
+  rentalExpiryVerdict,
   revertRentalExtension,
   holdRentalForPayment,
   releaseRentalPaymentHold,

@@ -145,7 +145,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -16898,6 +16898,11 @@ async function _cleanupCompletedJobs(state) {
         job = await session.client.getJob(jobId);
       } catch { /* fall through to lease expiry / gone */ }
       if (shouldTeardownRental({ state, jobId, active, job })) {
+        // Item 24b: torn down only for its local expiry → ask about paid time first (R3b).
+        if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
+          const verdict = await rentalExpiryVerdict(state, jobId, active);
+          if (verdict === 'keep' || verdict === 'wait') continue;
+        }
         await stopRentalJob(state, jobId);
         removeActiveJobFromAllowlist(jobId);
       }

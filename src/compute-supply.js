@@ -841,6 +841,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
     releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
+    expiryVerdict, // item 24b: the cleanup's local-expiry teardown asks through it too
   };
 }
 
