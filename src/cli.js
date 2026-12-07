@@ -8693,8 +8693,10 @@ program
       console.error(`[Dispatcher] Unhandled rejection (non-fatal):`, reason?.message || reason);
     });
 
-    // Drain any pending refunds left over from a previous crash mid-loop
-    await drainPendingRefunds(state, { startup: true });
+    // Drain any pending refunds left over from a previous crash mid-loop. Bounded (fix round 1,
+    // M2): the Poll, Cleanup and RefundDrain timers above are already running, so an unbounded
+    // drain here delayed crash recovery and rental re-adoption past the first periodic poll.
+    await bootRefundDrain(state);
     sweepDisputesForRefund(state).catch(e =>
       console.error(`[DisputeSweep] Boot sweep failed (non-fatal): ${e.message}`)
     );
@@ -8711,7 +8713,10 @@ program
     // earned) and then cleared active-jobs.json, and the job poll only fetches
     // requested/accepted/in_progress. Without this the dispatcher forgets a box the renter
     // is still on: paid extensions stop reaching the lease, and the next boot's orphan
-    // sweep releases it early. Runs BEFORE the first poll so the teardown sweep sees it.
+    // sweep releases it early. Runs before the explicit first poll below. The periodic Poll timer
+    // registered above is already running, though: with the default interval (60 s or more) its
+    // first tick comes after this unless boot takes longer, which is why the boot refund drain is
+    // bounded (bootRefundDrain, M2).
     if (cfg.compute && cfg.compute.enabled) {
       try {
         await ensureComputeController(state, cfg);
@@ -12598,6 +12603,23 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
  * @param {object} [opts]
  * @param {string} [opts.ledgerPath] — override ledger file path (tests / custom installs).
  */
+/**
+ * Fix round 1, M2: the boot drain gets BOOT_REFUND_DRAIN_BUDGET_MS in all. It starts no new send
+ * once that is spent (the periodic drain sends the rest), and boot waits for it no longer than
+ * that: a send still out goes on in the background, and the drain lock (_refundDrainRunning) keeps
+ * the periodic drain from starting meanwhile.
+ */
+const BOOT_REFUND_DRAIN_BUDGET_MS = 45_000;
+async function bootRefundDrain(state, { budgetMs = BOOT_REFUND_DRAIN_BUDGET_MS } = {}) {
+  const r = await withDeadline(drainPendingRefunds(state, { startup: true, budgetMs }), budgetMs);
+  if (r.state === 'timeout') {
+    console.warn(`[RefundDrain] boot drain still finishing a send after ${Math.round(budgetMs / 1000)}s — boot goes on; it completes in the background`);
+  } else if (r.state === 'error') {
+    console.error(`[RefundDrain] boot drain failed (non-fatal; the periodic drain retries): ${r.error && r.error.message}`);
+  }
+  return r;
+}
+
 async function drainPendingRefunds(state, opts = {}) {
   // Item 21: a drain can now outlast its 5-minute interval (each send may wait up to
   // REFUND_SEND_DEADLINE_MS, each record up to REFUND_RECORD_DEADLINE_MS). One at a time.
@@ -12619,6 +12641,9 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   // watching a healthy daemon saw "Startup drain" every five minutes and could
   // only conclude it was restart-looping.
   const isStartup = opts.startup === true;
+  const startedAt = Date.now();
+  const budgetMs = Number(opts.budgetMs) > 0 ? Number(opts.budgetMs) : 0;
+  const overBudget = () => budgetMs > 0 && Date.now() - startedAt >= budgetMs;
   const ledgerPath = (opts && opts.ledgerPath) || PENDING_REFUNDS_PATH;
   const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : REFUND_SEND_DEADLINE_MS;
   const pending = loadPendingRefunds(ledgerPath);
@@ -12628,6 +12653,7 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   // Item 19: an ambiguous send whose txid is known, and which the chain now shows, did leave:
   // record it instead of keeping it blocked.
   for (const id of jobIds) {
+    if (overBudget()) break;
     const m = readRefundInflight(id);
     if (m && isTxid(m.txid) && pending[id].status === 'approved') {
       await resolveInflightRefund(state, id, pending[id], m, ledgerPath);
@@ -12666,7 +12692,11 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   console.log(`\n⚠️  ${isStartup ? 'Startup' : 'Periodic'} refund drain: ${approvedIds.length} approved refund(s) to send` +
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : ''));
 
-  for (const jobId of approvedIds) {
+  for (const [i, jobId] of approvedIds.entries()) {
+    if (overBudget()) {
+      console.log(`  [refund] boot budget (${Math.round(budgetMs / 1000)}s) spent — ${approvedIds.length - i} refund(s) left for the periodic drain`);
+      break;
+    }
     // Read each entry fresh: a drain can run for minutes, and the sweep, `refunds approve` or
     // `refunds reject` may have changed the file since it started.
     const entry = loadPendingRefunds(ledgerPath)[jobId];
@@ -19749,7 +19779,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

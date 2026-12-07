@@ -630,3 +630,38 @@ test('I1: a marker left "running" by a process that is gone is not running: unbl
   assert.equal(inflightSendRunning({ running: true, pid: process.pid, nonce: sg.BOOT_NONCE === '0123456789abcdef' ? 'fedcba9876543210' : '0123456789abcdef', ns: sg.PID_NS }), false, 'a previous run with our pid (Docker PID 1)');
   assert.equal(inflightSendRunning({ running: false, pid: process.pid, nonce: sg.BOOT_NONCE, ns: sg.PID_NS }), false);
 });
+
+// ── Fix round 1, M2: the boot drain is bounded ──
+
+test('M2: the boot drain starts no send once its budget is spent; the rest stay approved for the periodic drain', async () => {
+  reset({ 'job-b1': entry({ disputeId: undefined }), 'job-b2': entry({ disputeId: undefined }), 'job-b3': entry({ disputeId: undefined }) });
+  let n = 0;
+  const sess = session({ send: async () => { n += 1; await new Promise((r) => setTimeout(r, 80)); return String(n).padStart(2, '0').repeat(32); } });
+  await drainPendingRefunds(stateWith(sess), { startup: true, budgetMs: 40, sendDeadlineMs: 5000 });
+  assert.equal(sess.calls.send, 1, 'one send started inside the budget, none after it');
+  assert.equal(Object.values(ledger()).filter((e) => e.status === 'approved').length, 2);
+  // Without a budget (the periodic drain) the rest go out.
+  await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
+  assert.equal(sess.calls.send, 3);
+});
+
+test('M2: boot waits for the drain no longer than its budget; a send still out finishes in the background', async () => {
+  const { bootRefundDrain } = require('../src/cli.js');
+  reset({ 'job-b4': entry({ disputeId: undefined }) });
+  const h = hangingSend();
+  const sess = session({ send: h.send });
+  const state = stateWith(sess);
+  const warn = console.warn;
+  console.warn = () => {};
+  const t0 = Date.now();
+  let r;
+  try { r = await bootRefundDrain(state, { budgetMs: 150 }); } finally { console.warn = warn; }
+  assert.equal(r.state, 'timeout');
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(state._refundDrainRunning, true, 'the periodic drain stays off while it finishes');
+  h.release.resolve(TX);
+  for (let i = 0; i < 300 && state._refundDrainRunning; i++) await new Promise((res) => setTimeout(res, 10));
+  assert.equal(state._refundDrainRunning, false);
+  assert.equal(sess.calls.send, 1);
+  assert.ok(refunded().includes('job-b4'));
+});
