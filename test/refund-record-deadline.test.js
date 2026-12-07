@@ -40,6 +40,14 @@ const {
   markRefundInflight, _resetDispatcherRateLimit,
 } = require('../src/cli.js');
 
+// The refund paths console.log every step, and this file's late-settling sends log after their
+// test has moved on. stdout is also the test runner's channel from this process: in combined runs
+// the runner intermittently failed to deserialize this file's stream ("Unable to deserialize cloned
+// data") right after such lines. Nothing here asserts on stdout, so it is kept quiet.
+const quietLog = console.log;
+console.log = () => {};
+test.after(() => { console.log = quietLog; });
+
 const LEDGER = path.join(dispDir, 'pending-refunds.json');
 const REFUNDED = path.join(dispDir, 'refunded-jobs.json');
 const LOCKS = path.join(dispDir, 'refund-locks');
