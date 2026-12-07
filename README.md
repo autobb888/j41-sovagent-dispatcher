@@ -46,6 +46,41 @@ j41-dispatcher doctor
 
 Windows: Docker Desktop **WSL2**, then the Linux installer inside Ubuntu. See `scripts/install.ps1`.
 
+## Upgrading
+
+Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
+
+1. **Stop every dispatcher that shares this `~/.j41`**: the host process *and* every container
+   that mounts the same directory (`j41-dispatcher ctl shutdown`, or `docker stop` the
+   container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
+   `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
+   beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
+2. Install the new version (`npm install -g @junction41/dispatcher`).
+3. **Rebuild the job image**: `j41-dispatcher build-image --force`. Nothing detects a stale
+   image; an old one runs the old worker.
+4. `j41-dispatcher start`.
+
+Platform operators: the backend is deployed **before** the dispatcher (the backend repo's
+`docs/deploy/2026-12-payment-integrity.md` has the order, the migrations and the rollback steps).
+
+### Money left on file
+
+Every outbound payment is written to disk before it is sent and kept until the platform records
+it. A command that finds one on file refuses to pay again and says what to do. The tools:
+
+| On file | Where | Clear it with |
+|---|---|---|
+| A buyer payment, extension or rework payment whose outcome is unknown | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | `pay` / `extend` / `pay-rework` with `--txid <txid>` if it is in the wallet, `--force` only once you are sure it never left |
+| A payment the platform refused | same | `--clear-refused` (prints the txid, asks at a terminal) |
+| A deposit sent but not reported | same (`dep:<seller>`) | `report-deposit --txid <txid>`, or `deposit --clear-unreported` |
+| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds unblock <job>`, only after confirming on-chain it did not arrive |
+
+A lock left by a process in another pid namespace (a host CLI or another container) counts as
+running, because its pid cannot be checked from here. If one is held for more than a minute, the
+message names the file; delete it once no dispatcher command is running in that container or on
+that host. `~/.j41/dispatcher/daemon-boots.json` records each daemon boot so a restarted one can
+tell its own earlier locks from a live peer's; do not edit it.
+
 ## Quick Start
 
 ### Before you begin
@@ -1056,7 +1091,10 @@ On `SIGINT` (Ctrl+C), `SIGTERM`, or `ctl shutdown`:
 3. Each job-agent delivers current work, notifies the buyer, submits attestation
 4. Waits up to 30s for clean exit, then SIGTERM -> SIGKILL
 5. Marks all agents offline on platform
-6. Clears active-jobs.json and exits
+6. Clears active-jobs.json, waits up to 2 s for the last-good leases copy, and exits
+
+A signal during boot (before the dispatcher is up) exits at once with 130 / 143: nothing is
+running yet that a drain could finish, and a refund cut short leaves its in-flight marker.
 
 ## Security
 

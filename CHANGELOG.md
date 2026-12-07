@@ -1,8 +1,108 @@
 # Changelog
 
-## Next (not yet released): payment integrity 3.6
+## 2.38.0 — unreleased: payment integrity
 
-The dispatcher stops, resumes and queues on the backend's payment signals (payment integrity 3.6).
+Money paths that fail closed, pay once and never lose a txid; the dispatcher acting on the
+backend's payment signals; priced reworks; rentals that give back payment-hold time.
+
+### Upgrade (read first)
+
+- **Stop every dispatcher that shares this `~/.j41` before you start 2.38.0**: the host process
+  and every container that mounts the same directory. Never run two versions on one `~/.j41`.
+  A daemon older than this one binds its control socket late and unlinks `control.sock` at exit
+  without checking whose it is, so a new `start` can see no socket and run beside it; the two
+  then misjudge each other's locks. 2.38.0 itself refuses to start beside another 2.38.0.
+- **Deploy order: backend first, then the dispatcher.** The backend (with migrations 087–100) and
+  the dashboard ship together; the dispatcher is released after the backend is up. This
+  supersedes the earlier "dispatcher first" note. A new dispatcher on an old backend reopens a
+  dead-hire lift. The backend deploy notes (`docs/deploy/2026-12-payment-integrity.md` in the
+  backend repo) hold the full checklist, including the hand procedure to roll back migration 100
+  (`services.period_min`); there is no down-migration.
+- **Rebuild the job image** after upgrading: `j41-dispatcher build-image --force`. Nothing
+  detects a stale image; an old one runs the old worker.
+- SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
+  resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
+  in transit"), so moving the pin later is a no-op for them.
+
+### New and changed commands
+
+- `pay-rework <buyer> <job>`: pays an approved rework invoice (seller leg, fee leg, or both, as the
+  invoice still needs) once, with the same intent, ambiguous-outcome and same-txid discipline as
+  `pay`. `--txid <txid>` records a payment found in the wallet (sends nothing); `--force` replaces
+  an intent on file whose txid is unknown and whose sender is gone; `--clear-refused` removes a
+  payment the platform refused (prints its txid, asks at a terminal). A late invoice
+  (`status: unpaid`) is never paid again.
+- `rework-accept` reads the job, shows the rework price and asks before accepting. Under
+  `--yes --json` (or headless) a priced rework passes the spend gate first. It prints the
+  invoice and warns when the invoiced amount differs from the quoted cost. `--json` answers
+  `{ ok, jobId, status, reworkCost, fee, reworkInvoice }`.
+- `deposit` puts its intent on file (one open deposit per seller) before it sends and is never
+  sent twice: a deposit on file and unreported refuses a new one and names
+  `report-deposit --txid`; an ambiguous one refuses until checked. `--amount` is checked at run
+  time, so `deposit --clear-unreported` (asks at a terminal, sends nothing) works without it.
+  `report-deposit`, once accepted, clears the deposit on file.
+- `pay`, `extend`: `--txid <txid>` records a payment found in the wallet (sends nothing);
+  `--force` replaces only a payment whose txid is unknown; `--clear-refused` removes a payment the
+  platform refused, so a later run may pay again. `extend` pays the fee of the extension's own
+  amount (the job's fee rate), not the hire's.
+- `refunds unblock <job>` refuses a marker that names a txid (that money may have moved).
+
+### Money paths
+
+- Every external send (buyer pay, extension, rework, deposit, refund) writes its intent to disk
+  and fsyncs it, with its directory, before the broadcast. A rerun after a crash, a timeout or an
+  unknown outcome refuses rather than pays again, and the platform record is retried with the
+  same txid until it lands (`409 ALREADY_SUBMITTED` counts as recorded).
+- Refusals: `TXID_REUSED` (refund-txid) and `TXID_ALREADY_USED` (pay routes) are definite.
+  `INVALID_STATE` and `INVALID_STATUS` (extension payment) are status races, judged by what the
+  platform now shows.
+- A refund that fails before broadcast clears only the in-flight marker its own attempt created.
+- `refunded-jobs.json` is written under its lock and is never overwritten when unreadable.
+- A lock held by a process in another pid namespace (a host CLI, another container) counts as
+  running, since its pid cannot be checked. When such a holder has held a microsecond lock for
+  over a minute, the dispatcher stops spinning on it and prints the file to delete once nothing
+  is running there. Lock tokens with no namespace are foreign too.
+
+### Platform answers lost in transit
+
+- A delivery or extension answer whose reply was lost (no status, 5xx, 408, 429) is judged again
+  on the next poll instead of being dropped. A rental delivery is sent once more and then checked
+  against the job's status.
+
+### Start and shutdown
+
+- `start` runs its cheap refusals (local mode, job image, jail image, clock) before it binds the
+  control socket, writes `dispatcher.pid` or records its boot in `daemon-boots.json`, so a
+  restart loop on one of them no longer evicts the last real boot.
+- `start` signals the pid in `dispatcher.pid` only when it is a dispatcher (its command line, or
+  a boot record of that pid in this namespace). Any other process is left alone, with a warning.
+- No job starts before crash recovery has finished, and the orphans it keeps survive later writes
+  of `active-jobs.json`.
+- `SIGINT` / `SIGTERM` during boot exit at once (exit 130 / 143). As PID 1 they used to be ignored
+  until the end of boot, so `docker stop` ended in `SIGKILL`.
+- An orderly shutdown waits up to 2 s for the last-good leases copy (`leases.json.prev`) before it
+  exits.
+
+### Rentals
+
+- **Payment-hold time is given back to the renter.** While a rental's payment reads late or
+  missing, its box is paused, the renter's access revoked and the lease clock stopped. When the
+  hold lifts, the lease end moves by the time held (from the hold signal to the lift). The
+  backend moves the rental's review window, which is its lease end, by the same time: it credits
+  each payment-watch sweep that finds the hire payment still unpaid, from the sweep that reads it
+  late to the sweep that reads it mined (backend `creditRentalHoldTime`, for delivered, disputed
+  and rework rentals). The two clocks differ by at most the signal's delivery delay at each end.
+  The dispatcher also gives back the time of a hold on an unpaid **rework** invoice; the backend
+  credits hire-payment holds only so far, so after a rework-payment hold the backend's window can
+  end before the lease does (open item for the backend).
+- Expired rentals are asked about paid time one after another; one 30 s deadline now covers a
+  whole pass (a boot, shared by both controllers of the boot; a reconcile tick; a cleanup pass).
+  A rental reached after the deadline is kept and asked on the next pass, within the same 10-minute
+  grace.
+
+### Payment integrity 3.6
+
+The dispatcher stops, resumes and queues on the backend's payment signals.
 
 - A payment hold (`job.payment.late`, `job.paused` with `pauseReason` `PAYMENT_NOT_MINED`, or a poll that sees that `pauseReason`) stops a labour worker the way a pause does, keeping the work. A gpu-rental keeps its box but its credentials are revoked and its lease clock is frozen. A dataset door issues no queries while the payment is held or failed.
 - `job.payment.mined`, or a poll that no longer sees the hold, resumes the job. A rental gets the held time added back to its expiry.
