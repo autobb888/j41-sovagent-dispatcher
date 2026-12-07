@@ -73,10 +73,31 @@ function assertExtendOpen(job, { gpu = isGpuRentalJob(job) } = {}) {
   };
 }
 
-function pickExtensionPayment(extension, job) {
+// The backend's PLATFORM_FEE_RATE, used only when the job does not carry payment.feeRate.
+const DEFAULT_FEE_RATE = 0.05;
+
+/**
+ * The payment block an extension is paid against. An extension that carries its own payment block
+ * is paid by it. Otherwise the job's addresses are used with the fee of THIS amount: the
+ * platform checks an extension's fee as its amount × the fee rate (1% tolerance). Final review:
+ * job.payment.feeAmount is the hire's fee (job amount × rate); paying it for an extension of
+ * another amount made the platform refuse the record (INSUFFICIENT_FEE) after the money moved.
+ */
+function pickExtensionPayment(extension, job, amount) {
   if (extension && extension.payment) return extension.payment;
-  if (job && job.payment) return job.payment;
-  return null;
+  if (!job || !job.payment) return null;
+  const p = job.payment;
+  const amt = Number(amount);
+  if (p.platformFeeAddress == null && p.feeAmount == null) return p;
+  if (!Number.isFinite(amt) || amt <= 0) return p;
+  let rate = Number(p.feeRate);
+  if (!(Number.isFinite(rate) && rate > 0 && rate < 1)) {
+    const fa = Number(p.feeAmount);
+    const ja = Number(job.amount);
+    rate = Number.isFinite(fa) && Number.isFinite(ja) && fa > 0 && ja > 0 ? fa / ja : DEFAULT_FEE_RATE;
+  }
+  // Same rounding as the backend's expectedFee (+(amount × rate).toFixed(8)).
+  return { ...p, feeAmount: +(amt * rate).toFixed(8) };
 }
 
 function unwrapExtension(raw) {
@@ -440,7 +461,7 @@ async function runBuyerExtend({
 
   let outputs;
   try {
-    outputs = paymentOutputs({ payment: pickExtensionPayment(extension, job) }, amt);
+    outputs = paymentOutputs({ payment: pickExtensionPayment(extension, job, amt) }, amt);
   } catch (e) {
     const m = String(e.message || e);
     const code = /^([A-Z][A-Z0-9_]+):/.exec(m);
