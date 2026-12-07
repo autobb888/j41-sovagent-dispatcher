@@ -188,9 +188,20 @@ function legacyDaemonPredecessor(owner) {
  * Is this owner still running? true, false, or null when the token names no pid.
  * Liveness, never age: a slow holder (a long send, an interactive prompt) must not be robbed.
  */
+/**
+ * Final review M3: is `owner` from a pid namespace other than ours? A token carrying a namespace
+ * field ('s<ns>', or 's-' where /proc could not say) whose value differs from ours is foreign,
+ * including when one side has no namespace and the other does (a non-Linux host CLI and a
+ * container sharing ~/.j41: each one's pids mean nothing to the other). A legacy token with no
+ * field at all (ns null) is judged locally, as before.
+ */
+function foreignNamespace(owner) {
+  return !!owner && owner.ns != null && String(owner.ns) !== String(PID_NS);
+}
+
 function ownerAlive(owner) {
   if (!owner || !owner.pid) return null;
-  if (owner.ns && PID_NS && owner.ns !== PID_NS) {
+  if (foreignNamespace(owner)) {
     // Another namespace: its pids are not ours to test. Dead only when it died with an earlier
     // daemon boot (M3, fix round 2; bounded by time, N-R2-2); otherwise fail closed.
     return !diedWithEarlierBoot(owner);
@@ -210,8 +221,8 @@ function ownerAlive(owner) {
  * '' for an owner in this namespace.
  */
 function foreignOwnerNote(owner) {
-  if (!owner || !owner.ns || !PID_NS || owner.ns === PID_NS) return '';
-  return `It was written in another pid namespace (${owner.ns}): a host CLI or another container, whose processes this one cannot check, so it counts as running (fail closed).`;
+  if (!foreignNamespace(owner)) return '';
+  return `It was written in another pid namespace (${owner.ns || 'unknown'}): a host CLI or another container, whose processes this one cannot check, so it counts as running (fail closed).`;
 }
 
 /** Does this token name THIS process (pid and nonce)? */
