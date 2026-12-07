@@ -2985,8 +2985,9 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
   // wiring: set in the start command before its first controller boots (a start cannot run here)
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const set = src.indexOf('setRentalLeaseHooks(rentalLeaseHooks(state));');
-  const firstBoot = src.indexOf('await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot();');
-  assert.ok(set > 0 && firstBoot > set && firstBoot - set < 200, 'set immediately before the first boot release');
+  // (final review, ledger 169/173: the first boot release now carries the boot's one expiry budget)
+  const firstBoot = src.indexOf('await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot(undefined, { expiryBudget: state._bootExpiryBudget });');
+  assert.ok(set > 0 && firstBoot > set && firstBoot - set < 500, 'set immediately before the first boot release');
   assert.ok(src.indexOf('maybeStartComputeSupply({ cfg: cfgForHealth') > firstBoot && src.indexOf('await ensureComputeController(state, cfg);') > firstBoot, 'and every other controller is created after it');
 });
 

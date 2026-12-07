@@ -79,13 +79,25 @@ function withoutSavedKeys(lease) {
 // whether more time was paid for, and how long one such question may take.
 const EXPIRY_VERIFY_GRACE_MS = 10 * 60_000;
 const EXPIRY_VERIFY_TIMEOUT_MS = 30_000;
+// Final review (ledger 169/173): the expired leases of one pass (a boot, a reconcile tick, the
+// cleanup) are asked one after another. Each ask had its own 30 s bound, so a hung platform held
+// one pass for N x 30 s (twice at boot). Now one deadline covers the whole pass: an ask gets what
+// is left of it, and a lease reached once it has run out is not asked at all on that pass. It
+// counts as unanswered ('wait', on the same grace clock), so the next pass asks it, and after
+// EXPIRY_VERIFY_GRACE_MS the local expiry stands, as for any unanswered ask.
+const EXPIRY_PASS_BUDGET_MS = 30_000;
+
+/** A fresh per-pass deadline for expiryVerdict. */
+function expiryPassBudget(budgetMs = EXPIRY_PASS_BUDGET_MS, now = Date.now) {
+  return { deadlineAt: now() + budgetMs };
+}
 // Set once by the CLI at start-up (setRentalLeaseHooks): every controller it creates then asks
 // the platform through them. { paidExtensionsOf(lease) → [{ extensionId, ms }] (throws when the
 // platform cannot be reached), onExpiredLeaseKept(lease) }.
 let rentalLeaseHooks = {};
 function setRentalLeaseHooks(hooks) { rentalLeaseHooks = hooks && typeof hooks === 'object' ? hooks : {}; }
 
-function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensionsOf = null, onExpiredLeaseKept = null, expiryVerifyTimeoutMs = EXPIRY_VERIFY_TIMEOUT_MS }) {
+function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensionsOf = null, onExpiredLeaseKept = null, expiryVerifyTimeoutMs = EXPIRY_VERIFY_TIMEOUT_MS, expiryPassBudgetMs = EXPIRY_PASS_BUDGET_MS }) {
   const hook = (name, own) => (typeof own === 'function' ? own : (typeof rentalLeaseHooks[name] === 'function' ? rentalLeaseHooks[name] : null));
   const leases = new Map();        // leaseId -> lease
   const bound = new Map();         // leaseId -> { provider, agentId, jobId }
@@ -306,15 +318,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   //              expiry stands, so an unpaid renter cannot keep the box by the platform being
   //              unreachable.
   const expiryUnverified = new Map(); // leaseId -> when the first unanswered question was asked
-  async function expiryVerdict(lease) {
+  async function expiryVerdict(lease, { budget = null } = {}) {
     const ask = hook('paidExtensionsOf', paidExtensionsOf);
     if (!ask || !lease || !lease.jobId) return 'release';
     let list;
     let timer = null;
+    // The pass's deadline (expiryPassBudget): this ask gets what is left of it, at most its own bound.
+    const left = budget && Number.isFinite(Number(budget.deadlineAt)) ? Number(budget.deadlineAt) - now() : Infinity;
+    const timeoutMs = Math.max(0, Math.min(expiryVerifyTimeoutMs, left));
     try {
+      if (!(timeoutMs > 0)) throw new Error('this pass ran out of time to ask (asked on the next pass)');
       list = await Promise.race([
         Promise.resolve().then(() => ask(lease)),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${expiryVerifyTimeoutMs / 1000} s`)), expiryVerifyTimeoutMs); if (timer.unref) timer.unref(); }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s`)), timeoutMs); if (timer.unref) timer.unref(); }),
       ]);
       if (!Array.isArray(list)) throw new Error('no list of paid extensions');
     } catch (e) {
@@ -661,6 +677,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         }
         return;
       }
+      const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now); // one deadline for this tick's asks
       for (const id of [...leases.keys()]) {
         // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
         // extension or a hold written meanwhile must be what expiry is decided on.
@@ -674,7 +691,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
           // Round 5 (R3b): an expired job lease is released only once the platform has been
           // asked about paid extensions this dispatcher may have lost (expiryVerdict).
           if (lease.state !== 'release-pending' && lease.jobId) {
-            const verdict = await expiryVerdict(lease);
+            const verdict = await expiryVerdict(lease, { budget: expiryBudget });
             if (verdict === 'wait') continue;
             if (verdict === 'keep') {
               // it was expired, so it may never have been adopted after a restart
@@ -754,7 +771,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // (C1). Release terminal-job + non-job leases; a release failure keeps the lease as
   // release-pending. A still-active rental is REHYDRATED (kept in the map + file), not
   // wiped, so reconcile can expire/release it later (C3).
-  async function releaseOrphansOnBoot(isJobActive) {
+  async function releaseOrphansOnBoot(isJobActive, { expiryBudget: bootBudget = null } = {}) {
     const activeSet = typeof isJobActive === 'function' ? null : new Set(Object.keys(loadActiveJobs()));
     const active = isJobActive || ((jobId) => activeSet.has(jobId));
     // Round 4 (I-1a): a MISSING file is a fresh install (no leases). An UNREADABLE one is not
@@ -777,6 +794,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     }
     const persisted = file.leases;
     const keep = new Map();
+    // One deadline for the boot's asks; the caller passes the same one to every controller of a boot.
+    const expiryBudget = bootBudget || expiryPassBudget(expiryPassBudgetMs, now);
     for (const [id, lease] of Object.entries(persisted)) {
       if (!lease || !lease.state || lease.state === 'released') continue;
       // A delivered rental is wiped from active-jobs.json by crash recovery
@@ -803,7 +822,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
       if (lease.jobId && lease.state === 'ready' && Number.isFinite(expiresAt)) {
         leases.set(id, lease);
         bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
-        const verdict = await expiryVerdict(lease);
+        const verdict = await expiryVerdict(lease, { budget: expiryBudget });
         if (verdict !== 'release') { keep.set(id, leases.get(id)); continue; }
         leases.delete(id);
         bound.delete(id);
@@ -849,10 +868,10 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
 let current = null;
 function getCurrentController() { return current; }
 
-async function maybeStartComputeSupply({ cfg, agentConfigs }) {
+async function maybeStartComputeSupply({ cfg, agentConfigs, expiryBudget = null }) {
   if (!cfg || !cfg.compute || cfg.compute.enabled !== true) { current = null; return null; }
   const ctrl = createSupplyController({ cfg, agentConfigs });
-  try { await ctrl.releaseOrphansOnBoot(); } catch { /* boot best-effort */ }
+  try { await ctrl.releaseOrphansOnBoot(undefined, { expiryBudget }); } catch { /* boot best-effort */ }
   try {
     const { reclaimStaleHomeGpuLocks } = require('./providers/home-gpu');
     // Round 4 (I-1a): with an unreadable lease file no card lock is known to be stale.
@@ -868,4 +887,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs }) {
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, EXPIRY_PASS_BUDGET_MS, expiryPassBudget, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };

@@ -1207,12 +1207,14 @@ function rentalLeaseGoneOrExpired(lease, now = Date.now()) {
 // time it had not recorded: applied), 'wait' (the platform could not be asked; for at most the
 // 10-minute grace), or 'release'. Anything that is not a live job lease on a controller that can
 // ask is 'release', as before.
-async function rentalExpiryVerdict(state, jobId, active) {
+// Final review (ledger 169/173): `budget` is the cleanup pass's one deadline (compute-supply
+// expiryPassBudget), so N expired rentals cannot hold one pass for N x 30 s.
+async function rentalExpiryVerdict(state, jobId, active, { budget = null } = {}) {
   const ctrl = resolveComputeController(state);
   const lease = findRentalLease(ctrl, active, jobId);
   if (!lease || !lease.jobId || lease.state === 'released' || lease.state === 'release-pending') return 'release';
   if (!ctrl || typeof ctrl.expiryVerdict !== 'function') return 'release';
-  return ctrl.expiryVerdict(lease);
+  return ctrl.expiryVerdict(lease, { budget });
 }
 
 function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {

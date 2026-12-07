@@ -8299,7 +8299,10 @@ program
         // Round 5 (R3b): set BEFORE the first controller boots. Every controller of this process
         // then asks the platform about paid extensions before it releases an expired rental.
         setRentalLeaseHooks(rentalLeaseHooks(state));
-        await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot();
+        // Final review (ledger 169/173): one deadline for every expiry ask of this boot, shared
+        // with the webhook-mode controller's own boot pass below.
+        state._bootExpiryBudget = require('./compute-supply').expiryPassBudget();
+        await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot(undefined, { expiryBudget: state._bootExpiryBudget });
       } catch (e) { console.error('  Compute: boot orphan-recovery failed:', e.message); }
     }
 
@@ -8732,7 +8735,7 @@ program
         // [compute] enabled=true, so default behaviour is byte-for-byte unchanged.
         try {
           const { maybeStartComputeSupply } = require('./compute-supply');
-          proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs });
+          proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs, expiryBudget: state._bootExpiryBudget || null });
           if (proxyContext.computeSupply) {
             const n = proxyContext.computeSupply.getLeases().length;
             const secs = Math.round((cfgForHealth.compute.reconcile_ms || 60000) / 1000);
@@ -17799,6 +17802,7 @@ async function cleanupCompletedJobs(state) {
 }
 
 async function _cleanupCompletedJobs(state) {
+  let expiryBudget = null; // one deadline for this pass's expiry asks, from its first ask (ledger 169/173)
   for (const [jobId, active] of state.active) {
     if (active && active.kind === 'gpu-rental') {
       let job = null;
@@ -17809,7 +17813,8 @@ async function _cleanupCompletedJobs(state) {
       if (shouldTeardownRental({ state, jobId, active, job })) {
         // Item 24b: torn down only for its local expiry → ask about paid time first (R3b).
         if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
-          const verdict = await rentalExpiryVerdict(state, jobId, active);
+          if (!expiryBudget) expiryBudget = require('./compute-supply').expiryPassBudget();
+          const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
           if (verdict === 'keep' || verdict === 'wait') continue;
         }
         await stopRentalJob(state, jobId);
