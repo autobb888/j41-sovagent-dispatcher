@@ -168,6 +168,7 @@ class ExitCalled extends Error {
  * @param {boolean}       [scenario.asRoot]         stub process.getuid() === 0
  * @param {boolean}       [scenario.tty]            stub process.stdin.isTTY
  * @param {object}        [scenario.secureSetup]    { setup, quickCheck } overrides
+ * @param {(home: string) => (void|Promise<void>)} [scenario.beforeStart] runs after the fixture is written
  * @returns {Promise<object>} result — see the returned object's fields
  */
 async function runStart(scenario = {}) {
@@ -191,6 +192,8 @@ async function runStart(scenario = {}) {
       skipSecurityMarker: scenario.skipSecurityMarker,
     });
   }
+  // A scenario may lay down more of ~/.j41 (a pid file, a live control socket) before `start` runs.
+  if (typeof scenario.beforeStart === 'function') await scenario.beforeStart(home);
 
   const sideEffects = [];
 
@@ -219,6 +222,8 @@ async function runStart(scenario = {}) {
   let sdk = null;
   let startError = null;
   let tornDown = false;
+  // Set once the state sweep below exists; see the './daemon-guard' interception.
+  let kickSweep = () => {};
 
   function restoreConsole() {
     console.log = realConsole.log;
@@ -368,6 +373,22 @@ async function runStart(scenario = {}) {
         };
       }
       if (request === 'dockerode') return DockerStub;
+      if (request === './daemon-guard' || request === './daemon-guard.js') {
+        // NOT A STUB: the real control-socket probe runs (fix round 3, (d)). It is the one real I/O
+        // wait before `start` builds its state literal, so the action resumes from it inside an I/O
+        // callback and can run from there to startupComplete in one microtask drain, while the
+        // state sweep below is parked on a macrotask: onStateReady would arrive too late. Starting a
+        // sweep as the probe resolves puts the sweep back in the same drain as the action.
+        const real = realLoad.call(this, rawRequest, parent, isMain);
+        return {
+          ...real,
+          probeControlSocket: async (...args) => {
+            const result = await real.probeControlSocket(...args);
+            kickSweep();
+            return result;
+          },
+        };
+      }
       if (request === 'child_process') {
         const real = realLoad.call(this, request, parent, isMain);
         return new Proxy(real, {
@@ -469,6 +490,7 @@ async function runStart(scenario = {}) {
       }
     };
 
+    kickSweep = () => { seedIfReady().catch((e) => { if (!startError) startError = e; }); };
     await seedIfReady();
     while (performance.now() < deadline) {
       await seedIfReady();

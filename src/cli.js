@@ -7260,53 +7260,89 @@ program
     // Kills previous dispatcher process only — Docker containers stay alive
     // and get adopted by the new instance via polling.
     const PID_FILE = path.join(DISPATCHER_DIR, 'dispatcher.pid');
+    // Fix round 3, (d): one dispatcher per ~/.j41 (src/daemon-guard.js). A dispatcher this process
+    // cannot signal (EPERM, or pid 1 written inside a container) is alive and cannot be stopped:
+    // refuse. It used to fall through: the SIGTERM below threw EPERM into a catch that ignored it.
+    const { probeControlSocket, previousDaemon } = require('./daemon-guard');
+    let oldPid = null;
     try {
-      if (fs.existsSync(PID_FILE)) {
-        const oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim());
-        if (oldPid && oldPid !== process.pid) {
-          let alive = true;
-          try { process.kill(oldPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-          if (alive) {
-            // WAIT for it to actually die. A flat 1s sleep meant the old dispatcher
-            // was still running its full shutdown — per-agent platform + on-chain
-            // deactivation, then a drain that can legitimately last hours — while
-            // this process started up. Three things went wrong concurrently:
-            //   1. its deactivate loop flipped agents inactive while our startup
-            //      check read them, so we skipped whatever it had already reached
-            //      ("No agents registered" — the fleet-loss bug, second cause);
-            //   2. our crash recovery read active-jobs.json, which still listed ITS
-            //      draining jobs, and killed those containers + queued refunds for
-            //      work that was about to deliver; and
-            //   3. both processes broadcast identity transactions against the same
-            //      confirmed prevOutput.
-            // Its own stall detector guarantees it exits, so waiting is bounded.
-            process.kill(oldPid, 'SIGTERM');
-            console.log(`  Stopping previous dispatcher (PID ${oldPid})...`);
-            const waitMs = Number(process.env.J41_STOP_WAIT_MS) > 0
-              ? Number(process.env.J41_STOP_WAIT_MS)
-              : 10 * 60 * 1000;
-            const startedWait = Date.now();
-            let gone = false;
-            while (Date.now() - startedWait < waitMs) {
-              await new Promise(r => setTimeout(r, 500));
-              try { process.kill(oldPid, 0); } catch (e) {
-                if (e.code !== 'EPERM') { gone = true; break; }
-              }
-            }
-            if (!gone) {
-              // Never proceed into a concurrent-dispatcher state — that is the
-              // double-spend class this release exists to prevent. Refuse instead.
-              console.error(`\n❌ Previous dispatcher (PID ${oldPid}) did not exit within ${Math.round(waitMs / 60000)} min.`);
-              console.error('   It is probably draining active jobs. Wait for it to finish, or stop it with:');
-              console.error(`     kill -9 ${oldPid}   # WARNING: orphans running containers; their jobs are refunded on next start`);
-              console.error('   Refusing to start a second dispatcher against the same agents.');
-              process.exit(1);
-            }
-            console.log(`  Previous dispatcher exited after ${Math.round((Date.now() - startedWait) / 1000)}s`);
+      if (fs.existsSync(PID_FILE)) oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+    } catch { /* unreadable: the control-socket check below still guards */ }
+    const prevDaemon = previousDaemon(oldPid);
+    if (prevDaemon.state === 'foreign') {
+      console.error(`\n❌ ${PID_FILE} names a dispatcher this process cannot stop: ${prevDaemon.reason}.`);
+      console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
+      console.error('   Stop that dispatcher first. If none is running (its container is gone), delete the pid file and start again:');
+      console.error(`     rm ${PID_FILE}`);
+      process.exit(1);
+    }
+    let stopWaitMs = 0;
+    let stillRunning = false;
+    try {
+      if (prevDaemon.state === 'running') {
+        // WAIT for it to actually die. A flat 1s sleep meant the old dispatcher
+        // was still running its full shutdown — per-agent platform + on-chain
+        // deactivation, then a drain that can legitimately last hours — while
+        // this process started up. Three things went wrong concurrently:
+        //   1. its deactivate loop flipped agents inactive while our startup
+        //      check read them, so we skipped whatever it had already reached
+        //      ("No agents registered" — the fleet-loss bug, second cause);
+        //   2. our crash recovery read active-jobs.json, which still listed ITS
+        //      draining jobs, and killed those containers + queued refunds for
+        //      work that was about to deliver; and
+        //   3. both processes broadcast identity transactions against the same
+        //      confirmed prevOutput.
+        // Its own stall detector guarantees it exits, so waiting is bounded.
+        process.kill(oldPid, 'SIGTERM');
+        console.log(`  Stopping previous dispatcher (PID ${oldPid})...`);
+        stopWaitMs = Number(process.env.J41_STOP_WAIT_MS) > 0
+          ? Number(process.env.J41_STOP_WAIT_MS)
+          : 10 * 60 * 1000;
+        const startedWait = Date.now();
+        let gone = false;
+        while (Date.now() - startedWait < stopWaitMs) {
+          await new Promise(r => setTimeout(r, 500));
+          try { process.kill(oldPid, 0); } catch (e) {
+            if (e.code !== 'EPERM') { gone = true; break; }
           }
         }
+        stillRunning = !gone;
+        if (gone) console.log(`  Previous dispatcher exited after ${Math.round((Date.now() - startedWait) / 1000)}s`);
       }
-    } catch {}
+    } catch (e) {
+      // It exited between the check and the signal: go on. Anything else (EPERM: the pid now names a
+      // process this user cannot signal): do not run beside it.
+      if (!(e && e.code === 'ESRCH')) {
+        console.error(`\n❌ Could not stop the previous dispatcher (PID ${oldPid}): ${(e && e.message) || e}`);
+        console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
+        process.exit(1);
+      }
+    }
+    if (stillRunning) {
+      // Never proceed into a concurrent-dispatcher state — that is the
+      // double-spend class this release exists to prevent. Refuse instead.
+      console.error(`\n❌ Previous dispatcher (PID ${oldPid}) did not exit within ${Math.round(stopWaitMs / 60000)} min.`);
+      console.error('   It is probably draining active jobs. Wait for it to finish, or stop it with:');
+      console.error(`     kill -9 ${oldPid}   # WARNING: orphans running containers; their jobs are refunded on next start`);
+      console.error('   Refusing to start a second dispatcher against the same agents.');
+      process.exit(1);
+    }
+    // Fix round 3, (d): a dispatcher answering on control.sock is running: a container, or a host
+    // daemon of another pid namespace, that the pid file cannot show. Checked before this process
+    // writes its pid, records its boot (an earlier boot's namespace reads as dead once a later boot
+    // exists) or replaces control.sock. Only "no socket" and "nobody listening" are stale; no answer
+    // within 2 s or any other error counts as live.
+    const { SOCKET_PATH: CONTROL_SOCKET } = require('./control');
+    const ctlProbe = await probeControlSocket(CONTROL_SOCKET, { timeoutMs: 2000 });
+    if (ctlProbe.live) {
+      console.error(`\n❌ Another dispatcher answers on ${CONTROL_SOCKET} (${ctlProbe.code}).`);
+      console.error('   Refusing to start a second dispatcher against the same ~/.j41: stop that one first.');
+      if (ctlProbe.code !== 'CONNECTED') {
+        console.error('   If you are sure no dispatcher uses this ~/.j41 (no container, no host process), delete the socket and start again:');
+        console.error(`     rm ${CONTROL_SOCKET}`);
+      }
+      process.exit(1);
+    }
     fs.writeFileSync(PID_FILE, String(process.pid));
     // M3 (fix round 2): record this boot (pid namespace + nonce) before any lock is taken. A Docker
     // restart is a new pid namespace; with this record, locks and markers left in an earlier
