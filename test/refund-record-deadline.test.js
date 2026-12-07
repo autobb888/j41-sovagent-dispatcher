@@ -756,3 +756,33 @@ test('M3 r2: `refunds unblock` on a marker from an earlier daemon boot\'s namesp
   assert.match(r.stdout + r.stderr, /Blocked refund for job-ns4/);
   clearRefundInflight('job-ns4');
 });
+
+// ── Fix round 2 (minor): `refunds unblock` on a marker that names a txid ──
+// finalize keeps the marker, with the txid and sentAt, when the local writes after a send fail.
+// That refund was SENT: unblocking it would let the next drain pay it again.
+
+test('minor: `refunds unblock` refuses a marker that names a txid, and shows the txid and when it was sent', () => {
+  reset({ 'job-tx1': entry({ disputeId: undefined }) });
+  const sentAt = Date.UTC(2026, 11, 7, 10, 0, 0);
+  markRefundInflight('job-tx1', { running: false, txid: TX, sentAt, amount: 1, buyerAddress: 'iBuyerTest' });
+  const r = runUnblock('job-tx1');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const text = r.stdout + r.stderr;
+  assert.ok(text.includes(TX), 'shows the txid');
+  assert.ok(text.includes(new Date(sentAt).toISOString()), 'shows when it was sent');
+  assert.match(text, /was sent/i);
+  assert.doesNotMatch(text, /Type "yes" to unblock/, 'never offers to unblock it');
+  assert.ok(readRefundInflight('job-tx1'), 'the marker stays');
+  clearRefundInflight('job-tx1');
+});
+
+test('minor: `refunds unblock` refuses a marker whose ambiguous send named a txid (it may still land)', () => {
+  reset({ 'job-tx2': entry({ disputeId: undefined }) });
+  markRefundInflight('job-tx2', { running: false, txid: TX2, failedAt: Date.now(), lastError: 'socket hang up', amount: 1, buyerAddress: 'iBuyerTest' });
+  const r = runUnblock('job-tx2');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok((r.stdout + r.stderr).includes(TX2));
+  assert.doesNotMatch(r.stdout + r.stderr, /Type "yes" to unblock/);
+  assert.ok(readRefundInflight('job-tx2'));
+  clearRefundInflight('job-tx2');
+});

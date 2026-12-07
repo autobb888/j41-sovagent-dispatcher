@@ -282,32 +282,6 @@ function leaveStealGate(gate) {
 }
 
 /**
- * Replace the file at `filePath` with `content`, but only if it still holds exactly
- * `expectedRaw`, inside the steal gate of `filePath`. rename() never leaves the path empty, so a
- * plain publishExclusive creator cannot slip in; the gate makes this the only replacer.
- * Returns true when replaced.
- */
-function replaceIfUnchanged(filePath, expectedRaw, content, gateOpts = {}) {
-  const gate = enterStealGate(`${filePath}.steal`, gateOpts);
-  if (!gate) return false;
-  try {
-    let cur;
-    try { cur = String(fs.readFileSync(filePath, 'utf8')); } catch { return false; }
-    if (cur !== expectedRaw) return false;
-    const tmp = `${filePath}.new.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-    fs.writeFileSync(tmp, content, { mode: 0o600 });
-    fs.renameSync(tmp, filePath);
-    let back = null;
-    try { back = String(fs.readFileSync(filePath, 'utf8')); } catch { back = null; }
-    return back === content;
-  } catch {
-    return false;
-  } finally {
-    leaveStealGate(gate);
-  }
-}
-
-/**
  * Take over a lock whose holder `isStale(raw)` judged dead, or prove we must not. Inside the
  * steal gate: re-read the lock; a FREE path is competed for with publishExclusive (never an
  * unlink, which deleted a lock a plain acquirer had just taken); a still-stale holder is replaced
@@ -341,6 +315,6 @@ function takeOverStaleLock(lockPath, token, isStale, gateOpts = {}) {
 
 module.exports = {
   BOOT_NONCE, PID_NS, ownerToken, parseOwner, ownerAlive, ownedByMe, foreignOwnerNote,
-  publishExclusive, enterStealGate, leaveStealGate, replaceIfUnchanged, takeOverStaleLock, successorOf,
+  publishExclusive, enterStealGate, leaveStealGate, takeOverStaleLock, successorOf,
   recordDaemonBoot, readDaemonBoots, daemonBootsPath, DAEMON_BOOTS_KEPT, _resetDaemonBoot,
 };

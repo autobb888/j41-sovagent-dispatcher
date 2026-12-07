@@ -19568,10 +19568,26 @@ program
         for (const line of foreignHolderAdvice(jobId, markerOwner(m))) console.error(`   ${line}`);
         process.exit(1);
       }
+      // Fix round 2 (minor): a marker naming a txid is never unblocked. With sentAt, finalize kept it
+      // because the local writes after a SENT refund failed; without, an ambiguous send named its
+      // txid and may still land. Either way unblocking lets the next drain pay it again.
+      if (isTxid(m.txid)) {
+        const sentAt = Number.isFinite(Number(m.sentAt)) && m.sentAt ? new Date(Number(m.sentAt)).toISOString() : null;
+        console.error(`❌ ${jobId.substring(0, 8)}: not unblocked. This refund's marker names txid ${m.txid}${sentAt ? `, sent ${sentAt}` : ''}.`);
+        if (sentAt) {
+          console.error('   The refund was sent; only the local bookkeeping after it failed (a disk or permission error). Fix the disk,');
+          console.error('   and the next drain records it once the chain shows this txid, then clears the marker. Nothing is sent again.');
+        } else {
+          console.error(`   A send of this refund broadcast as ${m.txid} and its outcome is not known: it may still land. The next drain`);
+          console.error('   records it once the chain shows this txid. Unblocking would let the drain pay it a second time.');
+        }
+        process.exit(1);
+      }
       console.log(`\n[refunds] Blocked refund for ${jobId}`);
       console.log(`  Amount:  ${m.amount} ${m.currency || ''}`);
       console.log(`  To:      ${untrusted(m.buyerAddress, 60)}`);
       console.log(`  Marked:  ${new Date(m.at).toISOString()}${m.failedAt ? ` (failed ${new Date(m.failedAt).toISOString()})` : ''}`);
+      console.log(`  Txid:    none on file${m.sentAt ? ` (sent ${new Date(Number(m.sentAt)).toISOString()})` : ''}`);
       if (m.lastError) console.log(`  Error:   ${m.lastError}`);
       console.log('\n  Unblocking allows this refund to be SENT AGAIN on the next drain.');
       console.log(`  Confirm on-chain that ${untrusted(m.buyerAddress, 60)} did NOT receive ${m.amount} before continuing.\n`);

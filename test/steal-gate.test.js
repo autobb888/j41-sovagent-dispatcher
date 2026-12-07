@@ -109,16 +109,8 @@ test('publishExclusive: exclusive with link, and still exclusive where hard link
   assert.deepEqual(fs.readdirSync(dir).sort(), ['x', 'y'], 'no temp files left');
 });
 
-test('replaceIfUnchanged replaces only the bytes it was given, and never an absent file', () => {
-  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'rep-'));
-  const f = path.join(dir, 'e');
-  fs.writeFileSync(f, 'old');
-  assert.equal(sg.replaceIfUnchanged(f, 'other', 'new'), false);
-  assert.equal(fs.readFileSync(f, 'utf8'), 'old');
-  assert.equal(sg.replaceIfUnchanged(f, 'old', 'new'), true);
-  assert.equal(fs.readFileSync(f, 'utf8'), 'new');
-  assert.equal(sg.replaceIfUnchanged(path.join(dir, 'none'), '', 'x'), false);
-  assert.equal(fs.existsSync(path.join(dir, 'none')), false);
+test('minor: steal-gate exports no unused replaceIfUnchanged', () => {
+  assert.equal(sg.replaceIfUnchanged, undefined);
 });
 
 test('M9: the send-history lock never deletes a gate whose owner is alive, however old the gate is', () => {
