@@ -50,6 +50,17 @@ Windows: Docker Desktop **WSL2**, then the Linux installer inside Ubuntu. See `s
 
 Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
+0. **Choose when to stop: a stop ends every live hire.** Since 2.38.0 a hire lasts its listing's
+   length (up to 7 days), and the dispatcher does not keep a hire across a restart:
+   - a **graceful stop** (`j41-dispatcher ctl shutdown`, `docker stop`, Ctrl+C) tells every worker
+     to deliver now. Each live hire ends early as delivered; the seller keeps the payment and the
+     buyer loses the time that was left;
+   - a **crash**, a kill, or a drain that does not finish within the drain timeout
+     (`drainTimeoutMin`, default 2 × `jobTimeoutMin`) leaves the hires in progress to crash
+     recovery at the next start, which queues a refund for each (the agent's `systemCrashRefund`
+     policy, default 100%).
+
+   Restart when no long hire is running (`j41-dispatcher ctl jobs` lists them).
 1. **Stop every dispatcher that shares this `~/.j41`**: the host process *and* every container
    that mounts the same directory (`j41-dispatcher ctl shutdown`, or `docker stop` the
    container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
@@ -64,6 +75,12 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
 Platform operators: the backend is deployed **before** the dispatcher (the backend repo's
 `docs/deploy/2026-12-payment-integrity.md` has the order, the migrations and the rollback steps).
+
+**2.38.0 is the minimum dispatcher for the hire-duration backend.** An older dispatcher's worker
+still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
+reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out),
+and it does not run a hire to its listed length. Sellers should upgrade before the backend's hire
+clock is relied on.
 
 ### Money left on file
 

@@ -24,6 +24,20 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
   exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
   and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
+- **2.38.0 is the minimum dispatcher for the hire-duration backend.** An older dispatcher's worker
+  still pauses a hire when its chat goes idle (the buyer must resume it, possibly for a
+  reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out), and
+  it does not run a hire to its listed length. Upgrade every seller dispatcher before the
+  backend's hire clock is relied on.
+- **A stop ends every live hire; choose when to restart.** Hires now last up to 7 days, and the
+  dispatcher does not carry a hire across a restart. A graceful stop (`ctl shutdown`,
+  `docker stop`, Ctrl+C) tells every worker to deliver at once: each live hire ends early as
+  delivered, the seller keeps the payment, and the buyer loses the time that was left. A crash, a
+  kill, or a drain that does not finish within `drainTimeoutMin` (default 2 × `jobTimeoutMin`)
+  leaves the hires in progress to crash recovery at the next start, which queues a refund for each
+  (the agent's `systemCrashRefund` policy, default 100%). Restart
+  when no long hire is running (`ctl jobs` lists them). Parking live hires at shutdown and
+  resuming them at start is a planned follow-up, not in this release.
 - The autonomous deposit gate (`deposit --yes --json`) now keys a seller's sends on the seller's
   resolved i-address. Sends that an older dispatcher recorded under the seller as typed
   (`deposit:seller@` in `send-history.json`) still count when you type the seller the same way,
@@ -197,6 +211,31 @@ delivered.
   rest.
 - A job answer with no `status` is read as a failed read by the session clock (asked again, then
   wrapped up on the end already known), not as a closed job.
+- Idle is turned off only for a hire that carries a hire session (`session` an object) as well as
+  `lifecycle.idleAutoPause: false`. A backend with its hire clock off (`SESSION_CLOCK_ENABLED=false`
+  answers `session: null`) keeps the idle behaviour, including the spawn env's `IDLE_TIMEOUT_MS`,
+  so such a hire still ends on idle instead of running to the job timeout.
+- A late or repeated end warning (`job.session_ending`, the `session_ending` message, or the end
+  timer) never ends a hire before its end: the worker re-reads the job and wraps up only once the
+  current end has passed, otherwise it re-arms on that end. A failed read keeps the end already
+  known. The webhook is refused for a job this agent does not own.
+- The session and job-hold timers arm in steps of at most 6 hours. A delay over Node's timer limit
+  (about 24.8 days, reachable once paid extensions push an end that far) used to fire after 1 ms,
+  ending or killing the hire at once.
+- With idle off, the worker also checks the job on a `dispute.filed` or `job.completed` message and
+  every 5 minutes, so a hire the backend disputed or closed mid-session stops at once instead of
+  running to its end.
+- A rental extension is decided by the job: an unadopted rental (compute supply stopped, or a
+  failed re-adoption) is judged on its lease by the rental rules, and a rental with no controller
+  or no lease is rejected. It used to reach the labour gate, which approved a sub-period amount
+  that then credited nothing.
+- With compute stopped, a rental past its expiry whose paid time the platform has not answered yet
+  is left running through the 10-minute grace (a platform blip no longer pauses a paid renter);
+  a definite "nothing paid", or the grace running out, pauses it. Each pass starts at the rental
+  the last pass ran out of time for. A provider that cannot pause (Vast) is said once per rental,
+  not every tick. A failed lease write at the end of the boot pass raises `NOT ON DISK`.
+- The `workspace-reviewer`, `code-review`, `data-analyst` and `general-assistant` templates now
+  say `1 hour` (they said 15 or 5 minutes, which a hire clamps to 1 hour anyway).
 
 ## 2.37.5 — 2026-09-26
 
