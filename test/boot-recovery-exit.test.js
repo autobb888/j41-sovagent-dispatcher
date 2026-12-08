@@ -1,0 +1,104 @@
+'use strict';
+// Hire-duration Task 2, carried N1 (WS4/WS5 final review, DISP re-review):
+//  - a throw in boot recovery (handleCrashRecovery, or anything up to finishBootRecovery) landed in
+//    the start action's rejection, which the unhandledRejection handler logs as "non-fatal". The
+//    daemon stayed up with bootRecovered false forever: no polls, webhooks held then dropped past
+//    BOOT_DEFER_MAX, the control socket answering "starting", the healthcheck green. Recovery that
+//    cannot finish now exits 1, so the supervisor restarts it, loudly.
+//  - loadActiveJobs absorbed a file holding a non-object (`null`, `[]`, `5`, `"x"`): null threw at
+//    Object.keys, the others read as "no orphans" (no refunds for jobs in flight at the crash) or as
+//    orphans named '0', '1', ... It now refuses them (fail closed, loud).
+//
+// The exit is proven on the REAL start action (test/helpers/dispatcher-harness.js).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { runStart } = require('./helpers/dispatcher-harness');
+
+const AGENT = [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active' }];
+
+test('N1: boot recovery that throws (active-jobs.json holds null) exits 1 and never opens the gate', async (t) => {
+  const r = await runStart({
+    agents: AGENT,
+    beforeStart: (home) => {
+      fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'active-jobs.json'), 'null');
+    },
+  });
+  t.after(() => r.teardown());
+  assert.equal(r.startError, null, `no rejection escapes to the "non-fatal" handler: ${r.startError && r.startError.message}`);
+  assert.deepEqual(r.exits, [1], 'exits 1 so the supervisor restarts it');
+  assert.equal(r.state && r.state.bootRecovered, false, 'the gate never opened');
+  assert.ok(r.logged('Boot recovery failed'), 'and says why');
+  assert.ok(r.logged('active-jobs.json'), 'naming the file');
+});
+
+test('N1: a clean boot still opens the gate and completes', async (t) => {
+  const r = await runStart({ agents: AGENT });
+  t.after(() => r.teardown());
+  assert.equal(r.startError, null);
+  assert.deepEqual(r.exits, []);
+  assert.equal(r.state.bootRecovered, true);
+  assert.equal(r.state.startupComplete, true);
+});
+
+test('N1: bootRecoveryFailed logs loudly and exits 1', async () => {
+  process.env.NODE_ENV = 'test';
+  const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-boot-exit-'));
+  const realHome = os.homedir;
+  const realEnvHome = process.env.HOME;
+  os.homedir = () => HOME;
+  process.env.HOME = HOME;
+  const SRC = path.resolve(__dirname, '..', 'src') + path.sep;
+  for (const k of Object.keys(require.cache)) if (k.startsWith(SRC)) delete require.cache[k];
+  const cli = require('../src/cli.js');
+  os.homedir = realHome;
+  process.env.HOME = realEnvHome;
+  const codes = [];
+  const lines = [];
+  const err = console.error;
+  console.error = (...a) => lines.push(a.join(' '));
+  try {
+    await cli.bootRecoveryFailed(new Error('boom'), { exit: (c) => { codes.push(c); } });
+  } finally { console.error = err; }
+  assert.deepEqual(codes, [1]);
+  assert.ok(lines.some((l) => /Boot recovery failed: boom/.test(l)));
+});
+
+// ── loadActiveJobs refuses a non-object ──
+
+function withActiveJobs(content, fn) {
+  const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-active-shape-'));
+  const realHome = os.homedir;
+  os.homedir = () => HOME;
+  const key = require.resolve('../src/config.js');
+  delete require.cache[key];
+  try {
+    const config = require('../src/config.js');
+    fs.mkdirSync(path.dirname(config.ACTIVE_JOBS_PATH), { recursive: true });
+    if (content !== undefined) fs.writeFileSync(config.ACTIVE_JOBS_PATH, content);
+    return fn(config);
+  } finally {
+    os.homedir = realHome;
+    delete require.cache[key];
+  }
+}
+
+for (const bad of ['null', '[]', '5', '"abc"', 'true']) {
+  test(`N1: loadActiveJobs refuses ${bad} (fail closed, loud)`, () => {
+    withActiveJobs(bad, (config) => {
+      assert.throws(() => config.loadActiveJobs(), (e) => /active-jobs\.json/.test(e.message) && /not an object/.test(e.message));
+    });
+  });
+}
+
+test('N1: loadActiveJobs still reads an object, and a missing file is no orphans', () => {
+  withActiveJobs(JSON.stringify({ 'job-1': { agentId: 'a' } }), (config) => {
+    assert.deepEqual(Object.keys(config.loadActiveJobs()), ['job-1']);
+  });
+  withActiveJobs(undefined, (config) => {
+    assert.deepEqual(config.loadActiveJobs(), {});
+  });
+});

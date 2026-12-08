@@ -121,14 +121,24 @@ function persistActiveJobs(activeMap) {
 }
 
 function loadActiveJobs() {
+  let jobs;
   try {
-    if (fs.existsSync(ACTIVE_JOBS_PATH)) {
-      return JSON.parse(fs.readFileSync(ACTIVE_JOBS_PATH, 'utf8'));
-    }
+    if (!fs.existsSync(ACTIVE_JOBS_PATH)) return {};
+    jobs = JSON.parse(fs.readFileSync(ACTIVE_JOBS_PATH, 'utf8'));
   } catch {
     // corrupted
+    return {};
   }
-  return {};
+  // Hire-duration Task 2, carried N1: a file that parses to something other than a map of job
+  // rows (null, an array, a number, a string) is refused, never read as "no orphans": that would
+  // drop the refunds of every job in flight at the crash (and a string reads as orphans '0', '1',
+  // ...). Thrown inside boot recovery it ends the process with code 1 (cli.js bootRecoveryFailed).
+  if (!jobs || typeof jobs !== 'object' || Array.isArray(jobs)) {
+    const what = jobs === null ? 'null' : (Array.isArray(jobs) ? 'an array' : typeof jobs);
+    throw new Error(`${ACTIVE_JOBS_PATH} is not an object (${what}). It is the crash-recovery refund input, so it is not read as empty: ` +
+      'check it (it may have named jobs that were running), then fix or remove it');
+  }
+  return jobs;
 }
 
 function persistReactivationQueue(arr) {
