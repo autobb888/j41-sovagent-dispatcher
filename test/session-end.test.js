@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS, SESSION_HOLD_PAST_END_MS, SESSION_EXTENSION_WAIT_MS } = require('../src/session-end-clock');
+const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS, SESSION_HOLD_PAST_END_MS, SESSION_EXTENSION_WAIT_MS, EXTENSION_WAIT_PAST_END_MS } = require('../src/session-end-clock');
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
@@ -615,6 +615,7 @@ function extClock(ft, { endsAt, reads, exts }) {
 test('I1 clock: the hold past the end covers the grace and the extension wait (70 min)', () => {
   assert.equal(SESSION_EXTENSION_WAIT_MS, 60 * MIN);
   assert.equal(SESSION_HOLD_PAST_END_MS, 70 * MIN);
+  assert.equal(EXTENSION_WAIT_PAST_END_MS, 60 * MIN, 'N2: the wait itself stops a grace before the hold');
 });
 
 test('I1 clock: approved and unpaid at the end — wait, re-checked every 30 s; paid, the moved end re-arms', async () => {
@@ -699,7 +700,7 @@ test('I1 clock: an unreadable extension list is waited on, inside the same bound
   const ft2 = fakeTimers();
   const w = extClock(ft2, { endsAt: iso(end), reads: [live(end)], exts: [{ throws: 'down' }] });
   w.clock.start();
-  await ft2.advance(MIN + SESSION_EXTENSION_WAIT_MS - 1000);
+  await ft2.advance(MIN + EXTENSION_WAIT_PAST_END_MS - 1000);
   assert.deepEqual(w.seen.ended, []);
   await ft2.advance(1000);
   assert.deepEqual(w.seen.ended, ['timer'], 'still unreadable at the bound: delivered');
@@ -746,7 +747,7 @@ test('I1 clock: the wait ends AT the bound even when its checks do not land on i
   // The first read at the end fails (asked again 20 s later), so the 30 s checks run off the bound.
   const { clock, seen } = extClock(ft, { endsAt: iso(end), reads: [{ throws: 'down' }, live(end)], exts: [APPROVED] });
   clock.start();
-  const bound = end + SESSION_EXTENSION_WAIT_MS;
+  const bound = end + EXTENSION_WAIT_PAST_END_MS;
   await ft.advance(bound - T0 - 1000);
   assert.deepEqual(seen.ended, []);
   await ft.advance(2000);
@@ -785,7 +786,7 @@ test('I1 clock: the session_ending IPC with no end known takes the end from the 
   assert.equal(seen.holds[seen.holds.length - 1], end + SESSION_HOLD_PAST_END_MS, 'and the job clock held for it');
   assert.equal(extReads(), 1);
   assert.deepEqual(seen.ended, [], 'an approved extension still holds the wrap-up');
-  await ft.advance(end + SESSION_EXTENSION_WAIT_MS - T0 + 1000);
+  await ft.advance(end + EXTENSION_WAIT_PAST_END_MS - T0 + 1000);
   assert.deepEqual(seen.ended, ['timer'], 'bounded from the end the job reported');
 });
 
@@ -801,4 +802,97 @@ test('I1 clock: the IPC on a job with no end at all wraps up at once (nothing to
     assert.deepEqual(seen.endsAt, [], 'no end made up');
     assert.deepEqual(seen.holds, [], 'and no hold');
   }
+});
+
+// ── Fix round 2, N5: an answer with no status is unreadable, not gone ──
+//
+// sessionEndVerdict read a missing status as `gone` (status 'unknown'), so a getJob answer that
+// carried no status (a partial body, a proxy's empty 200) ended the worker without delivering.
+// It is now a failed read: asked again, and after the same number of tries wrapped up on the end
+// already known.
+
+test('N5 clock: an answer with no status at the end is asked again, then wraps up on the end it knows (as for a failed read)', async () => {
+  for (const noStatus of [{}, { session: { endsAt: iso(T0 + 60 * MIN) } }, { status: null }, { status: '' }, null]) {
+    const ft = fakeTimers();
+    const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [noStatus], retryMs: 20_000, maxReadFailures: 3 });
+    clock.start();
+    await ft.advance(60 * MIN);
+    assert.equal(seen.reads, 1);
+    assert.deepEqual(seen.gone, [], `${JSON.stringify(noStatus)} is not gone`);
+    assert.deepEqual(seen.ended, [], 'asked again');
+    await ft.advance(40_000);
+    assert.equal(seen.reads, 3);
+    assert.deepEqual(seen.ended, ['timer'], `${JSON.stringify(noStatus)}: delivered on the known end`);
+    assert.deepEqual(seen.gone, []);
+  }
+});
+
+test('N5 clock: one answer with no status, then a live one — the live answer decides (an end moved later re-arms)', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 60 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: iso(end), reads: [{}, live(end + 30 * MIN), live(end + 30 * MIN)] });
+  clock.start();
+  await ft.advance(60 * MIN + 20_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.ended, []);
+  assert.deepEqual(seen.endsAt, [end, end + 30 * MIN]);
+  await ft.advance(30 * MIN);
+  assert.deepEqual(seen.ended, ['timer']);
+  assert.deepEqual(seen.gone, []);
+});
+
+test('N5 clock: a no-status answer counts toward the failure bound like a thrown read, and resets after a good one', async () => {
+  const ft = fakeTimers();
+  const end1 = T0 + MIN;
+  const end2 = T0 + 10 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: iso(end1), reads: [{ throws: 'a' }, {}, live(end2), {}, live(end2)] });
+  clock.start();
+  await ft.advance(MIN + 40_000);
+  assert.equal(seen.reads, 3);
+  assert.deepEqual(seen.endsAt, [end1, end2]);
+  await ft.advance(end2 - ft.now());
+  assert.deepEqual(seen.ended, [], 'one no-status answer after a good read is asked again');
+  await ft.advance(20_000);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('N5 C1 clock: waiting for the start, an answer with no status is asked again, not gone', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 2 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: null, pendingMinutes: 60, reads: [{}, null, live(end), live(end)] });
+  clock.start();
+  await ft.advance(30_000);
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.gone, [], 'no status is not gone');
+  await ft.advance(30_000);
+  assert.deepEqual(seen.endsAt, [end], 'the clock arms once a live answer comes');
+  await ft.advance(end - ft.now());
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('N5: sessionEndVerdict on an answer with no status says unreadable; a closed status is still gone', () => {
+  const k = T0 + 60 * MIN;
+  assert.deepEqual(sessionEndVerdict({}, k), { action: 'unreadable' });
+  assert.deepEqual(sessionEndVerdict({ status: undefined, session: { endsAt: iso(k) } }, k), { action: 'unreadable' });
+  assert.deepEqual(sessionEndVerdict(null, k), { action: 'unreadable' });
+  assert.deepEqual(sessionEndVerdict({ status: 7 }, k), { action: 'unreadable' });
+  assert.deepEqual(sessionEndVerdict({ status: 'cancelled' }, k), { action: 'gone', status: 'cancelled' });
+});
+
+test('N5 clock: a no-status answer that carries an end is not trusted for it — the IPC with no end known acts as on a failed read', async () => {
+  const end = T0 - 2 * MIN;
+  const outcome = async (reads) => {
+    const ft = fakeTimers();
+    const { clock, seen } = extClock(ft, { endsAt: null, reads, exts: [APPROVED] });
+    clock.start();
+    await clock.check('ipc');
+    await ft.advance(60_000);
+    return { endsAt: seen.endsAt, ended: seen.ended, gone: seen.gone };
+  };
+  const noStatus = await outcome([{ session: { endsAt: iso(end) } }]);
+  const thrown = await outcome([{ throws: 'down' }]);
+  assert.deepEqual(noStatus, thrown, 'the same as a failed read');
+  assert.deepEqual(noStatus.endsAt, [], 'no end taken from an answer with no status');
+  assert.equal(noStatus.ended.length, 1, 'nothing to wait from: wrapped up once, after the tries');
 });

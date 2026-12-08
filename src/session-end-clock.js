@@ -71,11 +71,15 @@ function parseEndsAt(v) {
  *   { action: 'end' }             live, and the end has not moved (or the row has none)
  *   { action: 'paused' }          held or paused: ask again later
  *   { action: 'gone', status }    not live any more (the backend closed or ended it)
+ *   { action: 'unreadable' }      no status in the answer: not an answer (fix round 2, N5)
  */
 function sessionEndVerdict(job, knownEndsAtMs) {
   const status = job && job.status;
+  // N5: an answer with no status (a partial body, an empty 200) says nothing about the job. It
+  // used to read as `gone`, which ended the worker without delivering; it is a failed read.
+  if (typeof status !== 'string' || !status) return { action: 'unreadable' };
   if (status === 'paused') return { action: 'paused' };
-  if (!LIVE_STATUSES.has(status)) return { action: 'gone', status: status || 'unknown' };
+  if (!LIVE_STATUSES.has(status)) return { action: 'gone', status };
   const fresh = parseEndsAt(job.session && job.session.endsAt);
   if (fresh != null && knownEndsAtMs != null && fresh > knownEndsAtMs) return { action: 'wait', endsAtMs: fresh };
   return { action: 'end' };
@@ -145,8 +149,10 @@ function createSessionEndClock({
     let job = null;
     try {
       job = await readJob();
+      if (sessionEndVerdict(job, knownEndsAtMs).action === 'unreadable') throw new Error('the answer carried no job status');
       readFailures = 0;
     } catch (e) {
+      job = null; // N5: a no-status answer is no answer
       readFailures += 1;
       if (done) return;
       if (readFailures < maxReadFailures) {
@@ -234,13 +240,14 @@ function createSessionEndClock({
     try { job = await readJob(); } catch (e) { error = e; }
     if (done) return; // stop(), or the IPC check wrapped it up, meanwhile
     // (an IPC check still running re-arms or finishes after this: each arm() replaces the last)
+    if (!error && sessionEndVerdict(job, null).action === 'unreadable') error = new Error('the answer carried no job status'); // N5
     if (error) {
       log.warn(`[SESSION] Could not read the job for its start (${error && error.message}) — asking again in ${Math.round(startPollMs / 1000)}s`);
       arm(now() + startPollMs, startPoll);
       return;
     }
     const status = job && job.status;
-    if (status !== 'paused' && !LIVE_STATUSES.has(status)) { finish(onGone, status || 'unknown'); return; }
+    if (status !== 'paused' && !LIVE_STATUSES.has(status)) { finish(onGone, status); return; }
     const fresh = parseEndsAt(job.session && job.session.endsAt);
     if (fresh == null) { arm(now() + startPollMs, startPoll); return; }
     knowEnd(fresh);
