@@ -85,6 +85,9 @@ COPY src/model-outage.js ./
 # Reversed extension payments: job-agent.js requires it at load for the budget
 # messages. Omitting it crashes every container with MODULE_NOT_FOUND.
 COPY src/budget-reversal.js ./
+# Hire duration: the session-end clock (wrap-up at the hire's end time). job-agent.js
+# requires it at load. Omitting it crashes every container with MODULE_NOT_FOUND.
+COPY src/session-end-clock.js ./
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────

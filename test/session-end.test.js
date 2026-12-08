@@ -1,0 +1,442 @@
+'use strict';
+// Hire duration (J41 2026-12-06 plan, Task 2): the worker wraps up at the hire's end time, and a
+// hire the backend runs without idle pause (lifecycle.idleAutoPause === false) is never paused,
+// idled or quiet-closed by the worker.
+//
+//  - createSessionEndClock: the clock itself, on injected timers (unit).
+//  - processJob: the REAL worker loop on node:test mock timers with a fake agent and executor, so
+//    the idle gate, the end clock and the session_ending IPC are proven where they are wired.
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS } = require('../src/session-end-clock');
+
+const MIN = 60_000;
+const T0 = Date.parse('2026-12-08T10:00:00.000Z');
+const iso = (ms) => new Date(ms).toISOString();
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+
+function fakeTimers(start = T0) {
+  let now = start;
+  const timers = [];
+  return {
+    now: () => now,
+    setTimer: (fn, ms) => { const t = { at: now + ms, fn, ms }; timers.push(t); return t; },
+    clearTimer: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
+    timers,
+    async advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        timers.sort((a, b) => a.at - b.at);
+        const t = timers[0];
+        if (!t || t.at > end) break;
+        timers.shift();
+        now = t.at;
+        t.fn();
+        await flush();
+      }
+      now = end;
+      await flush();
+    },
+  };
+}
+
+const quiet = { log() {}, warn() {}, info() {} };
+
+function clockWith(ft, { endsAt, reads, ...rest } = {}) {
+  const seen = { reads: 0, ended: [], gone: [], endsAt: [] };
+  const plan = (reads || []).slice();
+  const clock = createSessionEndClock({
+    endsAt,
+    readJob: async () => {
+      seen.reads += 1;
+      const next = plan.length > 1 ? plan.shift() : plan[0];
+      if (next && next.throws) throw new Error(next.throws);
+      return next;
+    },
+    onEnd: (source) => seen.ended.push(source),
+    onGone: (status) => seen.gone.push(status),
+    onEndsAt: (ms) => seen.endsAt.push(ms),
+    now: ft.now, setTimer: ft.setTimer, clearTimer: ft.clearTimer, log: quiet,
+    ...rest,
+  });
+  return { clock, seen };
+}
+
+const live = (endsAtMs, status = 'in_progress') => ({ status, session: { endsAt: iso(endsAtMs) } });
+
+// ── the clock ──
+
+test('clock: at the end it re-reads; an end that moved later reschedules, the same end wraps up once', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(T0 + 60 * MIN),
+    reads: [live(T0 + 90 * MIN), live(T0 + 90 * MIN)],
+  });
+  clock.start();
+  await ft.advance(59 * MIN);
+  assert.equal(seen.reads, 0, 'nothing is read before the end');
+  await ft.advance(1 * MIN);
+  assert.equal(seen.reads, 1, 'read at the end');
+  assert.deepEqual(seen.ended, [], 'the end moved later: no wrap-up');
+  assert.deepEqual(seen.endsAt, [T0 + 60 * MIN, T0 + 90 * MIN], 'the later end is reported');
+  await ft.advance(29 * MIN);
+  assert.equal(seen.reads, 1);
+  await ft.advance(1 * MIN);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.ended, ['timer'], 'wrapped up once, at the new end');
+  await ft.advance(600 * MIN);
+  assert.deepEqual(seen.ended, ['timer'], 'and never again');
+  assert.equal(ft.timers.length, 0);
+});
+
+test('clock: the session_ending check (IPC) wraps up at once when the end has not moved', async () => {
+  const ft = fakeTimers();
+  // The backend warns on its own clock; this worker's clock may still read a little before the end.
+  const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
+  clock.start();
+  await ft.advance(59 * MIN + 50_000);
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, ['ipc']);
+  assert.equal(ft.timers.length, 0, 'the timer is gone');
+});
+
+test('clock: the session_ending check reschedules when the re-read end moved later', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(T0 + 60 * MIN),
+    reads: [live(T0 + 120 * MIN), live(T0 + 120 * MIN)],
+  });
+  clock.start();
+  await ft.advance(60 * MIN - 1000);
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(60 * MIN);
+  assert.deepEqual(seen.ended, [], 'not before the new end');
+  await ft.advance(1000);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('clock: a job the backend already closed is gone, not wrapped up', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [{ status: 'delivered', session: { endsAt: iso(T0 + 60 * MIN) } }] });
+  clock.start();
+  await ft.advance(60 * MIN);
+  assert.deepEqual(seen.ended, []);
+  assert.deepEqual(seen.gone, ['delivered']);
+});
+
+test('clock: a paused job is asked again later; its credited end then reschedules', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(T0 + 60 * MIN),
+    reads: [{ status: 'paused', session: { endsAt: iso(T0 + 60 * MIN) } }, live(T0 + 75 * MIN), live(T0 + 75 * MIN)],
+    pausedRecheckMs: 5 * MIN,
+  });
+  clock.start();
+  await ft.advance(60 * MIN);
+  assert.deepEqual(seen.ended, [], 'paused: no wrap-up');
+  await ft.advance(5 * MIN);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(10 * MIN);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('clock: an unreadable job is asked again, then wraps up on the end it knows', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(T0 + 60 * MIN),
+    reads: [{ throws: 'platform down' }],
+    retryMs: 20_000, maxReadFailures: 3,
+  });
+  clock.start();
+  await ft.advance(60 * MIN);
+  assert.equal(seen.reads, 1);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(20_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(20_000);
+  assert.equal(seen.reads, 3);
+  assert.deepEqual(seen.ended, ['timer'], 'inside the 10-minute grace');
+});
+
+test('clock: a far end is armed in capped steps (setTimeout fires at once past 2^31-1 ms)', async () => {
+  const ft = fakeTimers();
+  const far = T0 + 30 * 24 * 60 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: iso(far), reads: [live(far)] });
+  clock.start();
+  assert.ok(ft.timers[0].ms <= MAX_ARM_MS && ft.timers[0].ms <= 2 ** 31 - 1, 'the armed delay is capped');
+  await ft.advance(29 * 24 * 60 * MIN);
+  assert.equal(seen.reads, 0, 'a capped step re-arms without reading');
+  await ft.advance(24 * 60 * MIN);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('clock: the timer and the IPC at the same time wrap up once', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
+  clock.start();
+  const ipc = clock.check('ipc');
+  await ft.advance(60 * MIN);
+  await ipc;
+  await clock.check('ipc');
+  assert.equal(seen.ended.length, 1);
+  const ft2 = fakeTimers();
+  const b = clockWith(ft2, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
+  b.clock.start();
+  await Promise.all([b.clock.check('ipc'), b.clock.check('ipc')]);
+  assert.equal(b.seen.reads, 1, 'two checks at once share one read');
+  assert.equal(b.seen.ended.length, 1);
+});
+
+test('clock: stop() disarms; no end known arms nothing, and the IPC alone still ends it', async () => {
+  const ft = fakeTimers();
+  const a = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
+  a.clock.start();
+  a.clock.stop();
+  await ft.advance(120 * MIN);
+  assert.equal(a.seen.reads, 0);
+  assert.deepEqual(a.seen.ended, []);
+
+  const b = clockWith(ft, { endsAt: null, reads: [{ status: 'in_progress', session: null }] });
+  b.clock.start();
+  assert.equal(ft.timers.length, 0, 'no end known: nothing armed');
+  await b.clock.check('ipc');
+  assert.deepEqual(b.seen.ended, ['ipc'], 'the backend said the session is ending');
+});
+
+test('clock: stop() while a read is in flight — the late answer ends nothing', async () => {
+  const ft = fakeTimers();
+  let answer;
+  const seen = { ended: [], gone: [] };
+  const clock = createSessionEndClock({
+    endsAt: iso(T0 + 60 * MIN),
+    readJob: () => new Promise((r) => { answer = r; }),
+    onEnd: (s) => seen.ended.push(s), onGone: (s) => seen.gone.push(s),
+    now: ft.now, setTimer: ft.setTimer, clearTimer: ft.clearTimer, log: quiet,
+  });
+  clock.start();
+  const pending = clock.check('ipc');
+  clock.stop(); // the session ended another way (the buyer ended it, budget, shutdown)
+  answer(live(T0 + 60 * MIN));
+  await pending;
+  assert.deepEqual(seen.ended, []);
+  assert.deepEqual(seen.gone, []);
+  assert.equal(ft.timers.length, 0);
+});
+
+test('sessionEndVerdict: moved later = a re-read end after the end the clock knew', () => {
+  const k = T0 + 60 * MIN;
+  assert.deepEqual(sessionEndVerdict(live(k + 1), k), { action: 'wait', endsAtMs: k + 1 });
+  assert.deepEqual(sessionEndVerdict(live(k), k), { action: 'end' });
+  assert.deepEqual(sessionEndVerdict(live(k - MIN), k), { action: 'end' }, 'an earlier re-read end is not a reason to wait');
+  assert.deepEqual(sessionEndVerdict(live(k + MIN, 'accepted'), k), { action: 'wait', endsAtMs: k + MIN });
+  assert.deepEqual(sessionEndVerdict({ status: 'paused' }, k), { action: 'paused' });
+  assert.deepEqual(sessionEndVerdict({ status: 'completed' }, k), { action: 'gone', status: 'completed' });
+  assert.deepEqual(sessionEndVerdict({ status: 'in_progress', session: null }, k), { action: 'end' });
+  assert.deepEqual(sessionEndVerdict({ status: 'in_progress', session: { endsAt: 'garbage' } }, k), { action: 'end' });
+  assert.equal(SESSION_GRACE_MS, 10 * MIN);
+});
+
+// ── the worker loop (processJob), wired ──
+
+const jobAgent = require('../src/job-agent.js');
+const { processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil } = jobAgent;
+
+function fakeWorld({ status = 'in_progress', session = null, lifecycle, description = 'Review my crate', reads } = {}) {
+  const calls = { pauseJob: 0, getJob: 0, chat: [], finalize: 0 };
+  const plan = (reads || []).slice();
+  const agent = {
+    iAddress: 'iSeller', identityName: 'seller@',
+    listFiles: async () => ({ data: [] }),
+    sendChatMessage: async (_id, text) => { calls.chat.push(text); },
+    onChatMessage: () => {},
+    authenticate: async () => {}, connectChat: async () => {}, joinJobChat: () => {},
+    client: {
+      getChatMessages: async () => ({ data: [] }),
+      getWorkspaceStatus: async () => { throw new Error('none'); },
+      pauseJob: async () => { calls.pauseJob += 1; },
+      getJob: async () => {
+        calls.getJob += 1;
+        const next = plan.length > 1 ? plan.shift() : plan[0];
+        return next || { status };
+      },
+    },
+  };
+  const executor = {
+    conversationLog: [],
+    setBudget() {}, budgetExhaustedSince: () => null, getTokenUsage: () => ({ totalTokens: 0 }),
+    init: async () => {},
+    handleMessage: async () => {
+      const reply = 'The crate name is FujiKeeper. pong';
+      executor.conversationLog.push({ role: 'assistant', content: reply });
+      return reply;
+    },
+    finalize: async () => { calls.finalize += 1; return { content: 'work' }; },
+  };
+  const job = {
+    id: 'job-session-1', description, buyer: 'iBuyer', buyerVerusId: 'iBuyer', amount: '1', currency: 'VRSC',
+    status, sellerVerusId: 'iSeller', deliveryHash: null,
+    ...(lifecycle !== undefined ? { lifecycle } : {}),
+    session,
+  };
+  return { agent, executor, job, calls };
+}
+
+// An older backend sends the listing's idle fields and no idleAutoPause.
+const OLD_LIFECYCLE = { idleTimeout: 8, pauseTTL: 60, reactivationFee: 0 };
+
+async function runWorker(t, world, { envEndsAt } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: T0 });
+  if (envEndsAt) process.env.SESSION_ENDS_AT = envEndsAt; else delete process.env.SESSION_ENDS_AT;
+  t.after(() => { delete process.env.SESSION_ENDS_AT; });
+  let done = false;
+  const p = processJob(world.job, world.agent, 'soul', world.executor, () => {}).then((r) => { done = true; return r; });
+  await flush();
+  return {
+    p,
+    isDone: () => done,
+    async advance(ms, step = 10_000) {
+      for (let left = ms; left > 0; left -= step) {
+        t.mock.timers.tick(Math.min(step, left));
+        await flush();
+      }
+    },
+  };
+}
+
+test('worker: idleAutoPause false — no pauseJob, no idle line, no quiet close, however long it is quiet', async (t) => {
+  const w = fakeWorld({ lifecycle: { idleAutoPause: false } });
+  const run = await runWorker(t, w);
+  await run.advance(30 * MIN);
+  assert.equal(w.calls.pauseJob, 0, 'never paused on idle');
+  assert.ok(!w.calls.chat.some((c) => /^Session going idle/.test(c)), 'never the idle line');
+  assert.equal(w.calls.getJob, 0, 'the quiet-close status read never ran');
+  assert.equal(run.isDone(), false, 'the hire is still open');
+  await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id });
+  await run.advance(10_000);
+  await run.p;
+});
+
+test('worker: idleAutoPause undefined (old backend) — the answered hire still quiet-closes as before', async (t) => {
+  const w = fakeWorld({ lifecycle: OLD_LIFECYCLE });
+  const run = await runWorker(t, w);
+  await run.advance(2 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'idle-pause-refused');
+});
+
+test('worker: idleAutoPause undefined (old backend) — an idle hire with no answer is still paused, with the idle line', async (t) => {
+  const w = fakeWorld({ description: '', lifecycle: OLD_LIFECYCLE, reads: [{ status: 'in_progress' }] });
+  const run = await runWorker(t, w);
+  await run.advance(9 * MIN);
+  assert.equal(w.calls.pauseJob, 1, 'paused on idle as before');
+  assert.ok(w.calls.chat.some((c) => /^Session going idle/.test(c)));
+  await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id }); // no session: the IPC alone ends it
+  await run.advance(10_000);
+  await run.p;
+});
+
+test('worker: SESSION_ENDS_AT passes — re-read, moved later reschedules, then one wrap-up line and session-ended', async (t) => {
+  const end1 = T0 + 60 * MIN;
+  const end2 = T0 + 90 * MIN;
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    reads: [{ status: 'in_progress', session: { endsAt: iso(end2) } }],
+  });
+  const run = await runWorker(t, w, { envEndsAt: iso(end1) });
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end1 + SESSION_GRACE_MS, 'the worker clock holds for the session');
+  await run.advance(61 * MIN);
+  assert.equal(w.calls.getJob, 1, 're-read at the end');
+  assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE), 'moved later: no wrap-up yet');
+  assert.equal(run.isDone(), false);
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end2 + SESSION_GRACE_MS, 'the hold follows the later end');
+  await run.advance(30 * MIN);
+  const result = await run.p;
+  assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1, 'one wrap-up line');
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended');
+  assert.equal(jobAgent.__sessionState().skipDelivery, false, 'the deliver path runs');
+  assert.equal(w.calls.finalize, 1);
+  assert.equal(result.content, 'The crate name is FujiKeeper. pong');
+  assert.equal(jobAgent.__sessionState().holdUntilMs, 0, 'a session that ended holds nothing');
+});
+
+test('worker: the end comes from job.session.endsAt when SESSION_ENDS_AT is absent, and the later of the two wins', async (t) => {
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    session: { endsAt: iso(T0 + 45 * MIN) },
+    reads: [{ status: 'in_progress', session: { endsAt: iso(T0 + 45 * MIN) } }],
+  });
+  const run = await runWorker(t, w, { envEndsAt: iso(T0 + 30 * MIN) });
+  await run.advance(44 * MIN);
+  assert.equal(w.calls.getJob, 0, 'not read at the earlier env end');
+  await run.advance(2 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended');
+});
+
+test('worker: the session_ending IPC wraps up at once; another job\'s IPC is ignored', async (t) => {
+  const end = T0 + 60 * MIN;
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    reads: [{ status: 'in_progress', session: { endsAt: iso(end) } }],
+  });
+  const run = await runWorker(t, w, { envEndsAt: iso(end) });
+  await run.advance(5 * MIN);
+  await handleSessionEndingIpc({ type: 'session_ending', jobId: 'some-other-job' });
+  await run.advance(10_000);
+  assert.equal(run.isDone(), false, 'not this job');
+  assert.equal(w.calls.getJob, 0);
+  await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id });
+  await run.advance(10_000);
+  await run.p;
+  assert.equal(w.calls.getJob, 1);
+  assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1);
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended');
+});
+
+test('worker: a job the backend closed before the end is not delivered again', async (t) => {
+  const end = T0 + 60 * MIN;
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    reads: [{ status: 'delivered', session: { endsAt: iso(end) } }],
+  });
+  const run = await runWorker(t, w, { envEndsAt: iso(end) });
+  await run.advance(61 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'backend-ended');
+  assert.equal(jobAgent.__sessionState().skipDelivery, true);
+  assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE));
+});
+
+test('worker: the wrap-up line is a canned line, not the hire answer', () => {
+  assert.match(SESSION_WRAP_UP_LINE, /^This hire has reached its listed length/);
+  assert.equal(jobAgent.skipsFirstWork({
+    status: 'in_progress', messages: [{ senderVerusId: 'iSeller', content: SESSION_WRAP_UP_LINE }], speakerIds: ['iSeller'], hasDelivery: false,
+  }), false);
+});
+
+test('worker clock: a live session holds the job timeout like a dispute does', () => {
+  assert.equal(workerClockHoldUntil({ disputeHoldUntilMs: 0, sessionHoldUntilMs: 5 }), 5);
+  assert.equal(workerClockHoldUntil({ disputeHoldUntilMs: 9, sessionHoldUntilMs: 5 }), 9);
+  assert.equal(workerClockHoldUntil({}), 0);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'job-agent.js'), 'utf8');
+  const hard = src.slice(src.indexOf('const _hardTimeout = async'), src.indexOf("console.error('⏰ Job timeout! Signing"));
+  assert.match(hard, /workerClockHoldUntil\(\)/, 'the hard timeout defers for the session');
+  const warn = src.slice(src.indexOf('// Soft timeout warning'), src.indexOf('// Timeout protection (J4'));
+  assert.match(warn, /jobTimeoutWarningDue\(Date\.now\(\), workerClockHoldUntil\(\)\)/, 'the soft warning is skipped for the session');
+});
+
+test('wiring: main() hands the job its lifecycle and session, and the IPC switch routes session_ending', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'job-agent.js'), 'utf8');
+  const main = src.slice(src.indexOf('const _isPostDeliveryReconnect = isPostDeliveryReconnect('), src.indexOf('result = await processJob(job, agent'));
+  assert.match(main, /job\.lifecycle = fullJob\.lifecycle/);
+  assert.match(main, /job\.session = fullJob\.session/);
+  const ipc = src.slice(src.indexOf('async function handleIpcMessage('), src.indexOf("// Local mode — direct IPC via process.send"));
+  assert.match(ipc, /case 'session_ending':\s*\n\s*await handleSessionEndingIpc\(msg\);/);
+});

@@ -24,6 +24,7 @@ const {
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
+const { createSessionEndClock, parseEndsAt, SESSION_GRACE_MS } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -60,6 +61,28 @@ const IDLE_TIMEOUT_MS = parseInt(process.env.IDLE_TIMEOUT_MS || '480000'); // id
 // and the long idle still pauses that chat.
 const ACCEPTED_QUIET_MS = 90_000;
 const ACCEPTED_IDLE_NOTE = 'This job is still accepted, so it cannot be paused. Delivering the work so far.';
+
+// Hire duration (J41 2026-12-06 plan, Task 2). An agent or data hire lasts its listing's length:
+// the backend warns at the end (job.session_ending → IPC session_ending) and closes a hire still
+// open as delivered 10 minutes later. The worker wraps up at the end with this line and delivers.
+const SESSION_WRAP_UP_LINE = 'This hire has reached its listed length — wrapping up and delivering the work. Thank you!';
+
+/**
+ * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false): idle never
+ * pauses it, sends the idle line, or quiet-closes it; it runs to its end time. Undefined (an older
+ * backend) keeps the idle behaviour.
+ */
+function idleAutoPauseOff(job) {
+  return !!(job && job.lifecycle && job.lifecycle.idleAutoPause === false);
+}
+
+/** The later of two ISO end times (SESSION_ENDS_AT, job.session.endsAt): an end only moves later. */
+function laterEndsAt(a, b) {
+  const pa = parseEndsAt(a);
+  const pb = parseEndsAt(b);
+  const ms = pa == null ? pb : (pb == null ? pa : Math.max(pa, pb));
+  return ms == null ? null : new Date(ms).toISOString();
+}
 
 function isOutageReply(text) {
   return isModelOutageText(text);
@@ -101,6 +124,7 @@ function isCannedWorkerLine(text) {
   const s = String(text || '').trim();
   if (!s) return true;
   if (/^Session going idle\b/.test(s)) return true;
+  if (/^This hire has reached its listed length\b/.test(s)) return true;
   if (/^📎 Uploaded file:/.test(s) || /^Uploaded file:/.test(s)) return true;
   if (s.startsWith('⚠️')) return true;
   if (/^\[DISPUTE\b/.test(s)) return true;
@@ -286,6 +310,13 @@ async function sendChatChunked(agent, jobId, text, maxLen = CHAT_MAX_LEN, gapMs 
 // three attempts it gave up permanently — leaving a live dispute with no worker and no
 // respawn. Extending one timer and not the other was the whole defect.
 let _disputeHoldUntilMs = 0;
+// Hire duration Task 2: the live session's end plus its grace (0 when there is none). Set by the
+// session-end clock, cleared when the session ends.
+let _sessionHoldUntilMs = 0;
+// { jobId, check } while processJob's session-end clock runs; the session_ending IPC calls check.
+let _sessionEnd = null;
+// Why the last session ended (the sessionPromise value). Read by tests.
+let _sessionEndReason = null;
 
 // Rooms this process has explicitly joined. Only consulted when the SDK does not
 // expose `chatClient.joinedRooms`; see ensureChatConnected.
@@ -389,6 +420,16 @@ function planDisputeHold({ deadlineIso, now, currentSafetyMs = 0, maxMs, graceMs
 
 function jobTimeoutWarningDue(now, holdUntilMs) {
   return !(Number(holdUntilMs) > now);
+}
+
+/**
+ * Until when the job clock (the soft warning and the hard timeout) is held: the later of an open
+ * dispute's hold and a live hire session's end plus its grace. Hire duration Task 2: a hire can
+ * last up to 7 days plus paid extensions, far past JOB_TIMEOUT_MS; the session clock ends it.
+ */
+function workerClockHoldUntil(holds) {
+  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs };
+  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0);
 }
 
 // Item C — worker self-reports attach to the platform. Gated on non-reconnect
@@ -1065,6 +1106,9 @@ async function main() {
           // safeResolve makes this idempotent if the session already ended.
           if (_postDeliveryHandler) await _postDeliveryHandler(msg);
           break;
+        case 'session_ending':
+          await handleSessionEndingIpc(msg);
+          break;
         case 'dispute_policy':
           _disputePolicy = msg.disputePolicy || null;
           _agentMarkup = msg.agentMarkup || 15;
@@ -1117,6 +1161,9 @@ async function main() {
     job.status = fullJob.status; // pass current status so processJob knows if this is a reconnect
     job.deliveryHash = fullJob && fullJob.delivery && fullJob.delivery.hash ? fullJob.delivery.hash : null;
     job.sellerVerusId = fullJob && fullJob.sellerVerusId ? fullJob.sellerVerusId : null;
+    // Hire duration Task 2: the idle switch and the session end (null on an older backend).
+    job.lifecycle = fullJob.lifecycle || null;
+    job.session = fullJob.session || null;
     result = await processJob(job, agent, soulPrompt, executor, (resolve) => { setSessionEndResolve(resolve); });
     log.info('Work completed', { jobId: JOB_ID });
 
@@ -1327,6 +1374,25 @@ async function handleBudgetDelivery(executor, { deliver, endSession }) {
   const out = await executor.finalize();
   await deliver(out);
   await endSession('budget-exhausted');
+}
+
+/**
+ * Hire duration Task 2: the dispatcher's session_ending IPC (from the backend's job.session_ending
+ * webhook at the end time). Checks the session-end clock at once; with no live session (already
+ * delivering, or not started) there is nothing to wrap up.
+ */
+async function handleSessionEndingIpc(msg) {
+  const cur = _sessionEnd;
+  if (!cur) {
+    console.log('[SESSION] session_ending arrived with no live session — nothing to wrap up');
+    return;
+  }
+  if (msg && msg.jobId && msg.jobId !== cur.jobId) {
+    console.warn(`[SESSION] session_ending for another job (${String(msg.jobId).substring(0, 8)}) — ignored`);
+    return;
+  }
+  console.log('[SESSION] The platform says this hire is at its end time — checking');
+  await cur.check('ipc');
 }
 
 async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve) {
@@ -1759,6 +1825,31 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
   scheduleHireBackoff();
 
+  // Hire duration Task 2: wrap up at the hire's end time. The clock re-reads the job at the end
+  // (or at once on the session_ending IPC): an end that moved later re-arms it, otherwise one
+  // wrap-up line and the normal delivery. A job the backend already closed is not delivered again.
+  const _noIdlePause = idleAutoPauseOff(job);
+  const _sessionClock = createSessionEndClock({
+    endsAt: laterEndsAt(process.env.SESSION_ENDS_AT, job.session && job.session.endsAt),
+    readJob: () => agent.client.getJob(job.id),
+    onEndsAt: (ms) => { _sessionHoldUntilMs = ms + SESSION_GRACE_MS; },
+    onEnd: (source) => {
+      if (sessionEnded) return;
+      log.info('Hire reached its end time — wrapping up', { jobId: job.id, source });
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, SESSION_WRAP_UP_LINE)).catch(() => {});
+      resolveSession('session-ended');
+    },
+    onGone: (status) => {
+      if (sessionEnded) return;
+      log.warn('Hire is no longer live at its end time — ending without delivery', { jobId: job.id, status });
+      _skipDelivery = true;
+      resolveSession('backend-ended');
+    },
+    log,
+  });
+  _sessionEnd = { jobId: job.id, check: (source) => _sessionClock.check(source) };
+  _sessionClock.start();
+
   // Idle timer — check periodically if we should pause (not auto-deliver)
   _idleMessageSent = false;
   let _idlePauseUnsupported = false;
@@ -1769,6 +1860,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       hireAnswered = true;
       _lastActivityAt = Date.now();
     }
+    // Hire duration Task 2: idle never pauses, idles or quiet-closes a hire the backend runs to
+    // its length. Its end time closes it (the session-end clock above).
+    if (_noIdlePause) return;
     if (_answeringHire || holdOpenForModelOutage({ hireAnswered, outage: _holdForModelOutage })) {
       return;
     }
@@ -1869,8 +1963,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }, 10000);
 
   // Wait for session end or idle timeout
-  await sessionPromise;
+  _sessionEndReason = await sessionPromise;
   sessionEnded = true;
+  _sessionClock.stop();
+  if (_sessionEnd && _sessionEnd.jobId === job.id) _sessionEnd = null;
+  _sessionHoldUntilMs = 0;
   clearInterval(idleCheck);
   clearInterval(budgetCheck);
   clearInterval(_msgPoll); // stop message-poll fallback — session ended
@@ -2173,8 +2270,8 @@ const _warningRemainingMs = Math.round((TIMEOUT_MS - _warningMs) / 60000);
 // still firing when the process stays alive (normal job-agent runtime).
 if (require.main === module) {
   setTimeout(() => {
-    if (!jobTimeoutWarningDue(Date.now(), _disputeHoldUntilMs)) {
-      console.log('⏳ Job clock warning skipped — an open dispute is holding this worker');
+    if (!jobTimeoutWarningDue(Date.now(), workerClockHoldUntil())) {
+      console.log('⏳ Job clock warning skipped — an open dispute or a live hire session is holding this worker');
       return;
     }
     console.warn(`⚠️  Job approaching timeout — ${_warningRemainingMs} minute(s) remaining`);
@@ -2192,9 +2289,10 @@ if (require.main === module) {
     // An open dispute outranks the job clock. Re-arm rather than exit, so a worker
     // that announced a multi-hour hold actually survives it. The hold itself is
     // bounded (J41_DISPUTE_HOLD_MAX_MS, 6h default), so this cannot extend forever.
-    const remaining = _disputeHoldUntilMs - Date.now();
+    // Hire duration Task 2: a live hire session holds it too, until its end plus the grace.
+    const remaining = workerClockHoldUntil() - Date.now();
     if (remaining > 0) {
-      console.log(`⏰ Job timeout reached, but an open dispute is being held for another ` +
+      console.log(`⏰ Job timeout reached, but an open dispute or a live hire session is being held for another ` +
         `${Math.round(remaining / 60000)} min — deferring exit.`);
       setTimeout(_hardTimeout, remaining + 1000);
       return;
@@ -2856,5 +2954,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS };
+  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS,
+    processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, idleAutoPauseOff, laterEndsAt,
+    __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

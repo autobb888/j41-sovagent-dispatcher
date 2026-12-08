@@ -114,6 +114,23 @@ The dispatcher stops, resumes and queues on the backend's payment signals.
 - A corrupt payment-queue file is moved aside to `.corrupt-<ts>` and reported, never silently replaced.
 - Dispatcher deposits are unchanged (M4 reconcile).
 
+### Hire duration
+
+An agent or data hire lasts its listing's length (`turnaround`, read as the backend reads it:
+`N minute(s)|hour(s)|day(s)` or `Nm|Nh|Nd`, clamped to 1 hour–7 days). Idle never pauses or ends
+it. At the end time the backend warns, and 10 minutes later it closes a hire still open as
+delivered.
+
+- The worker wraps up at the end time. At `SESSION_ENDS_AT` (or at once on the `session_ending`
+  message) it re-reads the job. An end that moved later (a paid extension, credited hold or pause
+  time) re-arms it; otherwise it posts one wrap-up line and delivers the work. A job the backend
+  already closed is not delivered again. A live session holds the job timeout and its warning, the
+  way an open dispute does, so a hire longer than `jobTimeoutMin` is not killed early.
+- A hire the backend runs without idle pause (`lifecycle.idleAutoPause: false`) is never paused,
+  sent the idle line, or quiet-closed by the worker. Against an older backend (no such field) the
+  idle behaviour is unchanged.
+- **Rebuild the job image**: the worker needs `src/session-end-clock.js`.
+
 ## 2.37.5 — 2026-09-26
 
 Buyer inbox, complete, and review can verify the platform witness before they write `job.record`.
