@@ -74,10 +74,11 @@ function stateWith({ active, getJob } = {}) {
 
 function captureLogs() {
   const lines = [];
-  const orig = { log: console.log, warn: console.warn };
+  const orig = { log: console.log, warn: console.warn, error: console.error };
   console.log = (...a) => lines.push(a.join(' '));
   console.warn = (...a) => lines.push(a.join(' '));
-  return { lines, restore: () => { console.log = orig.log; console.warn = orig.warn; } };
+  console.error = (...a) => lines.push(a.join(' '));
+  return { lines, restore: () => { console.log = orig.log; console.warn = orig.warn; console.error = orig.error; } };
 }
 
 test('webhook job.session_ending with a live worker sends the session_ending IPC and records the end', async () => {
@@ -108,6 +109,29 @@ test('webhook job.session_ending for a worker that is not reachable (no process,
     await handleWebhookEvent(h.state, AGENT.id, { event: 'job.session_ending', data: { jobId: h.jobId, endsAt: iso(Date.now()) } });
   } finally { cap.restore(); }
   assert.ok(cap.lines.some((l) => /no live worker/.test(l)), cap.lines.join('\n'));
+});
+
+// Final review B-I1: the same owner bind as job.cancelled (T3). One agent's webhook secret must not
+// end another agent's hire, nor move the end its job timeout holds for.
+test('B-I1 webhook job.session_ending from an agent that does not own the job is refused: no IPC, no end recorded', async () => {
+  const OTHER = { id: 'agent-se-2', identity: 'other@', iAddress: 'iOther', address: 'Rother' };
+  const h = stateWith();
+  h.state.agents.push(OTHER);
+  const known = h.entry.sessionEndsAt;
+  const cap = captureLogs();
+  try {
+    await handleWebhookEvent(h.state, OTHER.id, { event: 'job.session_ending', data: { jobId: h.jobId, endsAt: iso(Date.now() + 9 * 60 * MIN) } });
+  } finally { cap.restore(); }
+  assert.deepEqual(h.sent, [], 'the worker is not told to wrap up');
+  assert.equal(h.entry.sessionEndsAt, known, 'the end the job timeout holds for is unchanged');
+  assert.ok(cap.lines.some((l) => /not owned by this agent/.test(l)), cap.lines.join('\n'));
+  // the owner's own warning still goes through (bound by agentId as well as agentInfo)
+  const g = stateWith({ active: { agentInfo: undefined } });
+  const cap2 = captureLogs();
+  try {
+    await handleWebhookEvent(g.state, AGENT.id, { event: 'job.session_ending', data: { jobId: g.jobId, endsAt: iso(Date.now()) } });
+  } finally { cap2.restore(); }
+  assert.deepEqual(g.sent, [{ type: 'session_ending', jobId: g.jobId }]);
 });
 
 // ── the job timeout holds for a live session ──

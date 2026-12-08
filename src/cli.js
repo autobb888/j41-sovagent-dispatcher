@@ -15565,6 +15565,13 @@ async function handleWebhookEvent(state, agentId, payload) {
       if (!jobId) break;
       const id8 = jobId.substring(0, 8);
       const endingInfo = state.active.get(jobId);
+      // Final review B-I1: the same bind as job.cancelled (T3). A captured secret for another agent
+      // must not end this agent's hire, nor move the end its job timeout holds for. (The worker
+      // also re-reads the job and acts only once its end has come.)
+      if (endingInfo && !(endingInfo.agentInfo?.id === agentInfo.id || endingInfo.agentId === agentInfo.id)) {
+        console.error(`[Webhook] ${agentInfo.id} sent job.session_ending for ${id8} not owned by this agent — refusing`);
+        return;
+      }
       if (endingInfo && data?.endsAt) {
         const prev = parseEndsAt(endingInfo.sessionEndsAt);
         const next = parseEndsAt(data.endsAt);

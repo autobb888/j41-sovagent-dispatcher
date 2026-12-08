@@ -172,7 +172,7 @@ function createSessionEndClock({
         arm(now() + retryMs);
         return;
       }
-      log.warn(`[SESSION] The job is still unreadable after ${readFailures} tries — wrapping up on the end time already known`);
+      log.warn(`[SESSION] The job is still unreadable after ${readFailures} tries — going by the end time already known`);
     }
     if (done) return;
     const verdict = job ? sessionEndVerdict(job, knownEndsAtMs) : { action: 'end' };
@@ -190,9 +190,25 @@ function createSessionEndClock({
       finish(onGone, verdict.status);
       return;
     }
+    const readEndMs = job ? parseEndsAt(job.session && job.session.endsAt) : null;
+    // Final review B-I1: never wrap up before the hire's end. A late or duplicate session_ending
+    // (the backend retries a webhook; the dispatcher does not dedup) can reach a clock whose end
+    // has since moved later: the re-read end then equals the known one, which read as "not moved"
+    // and delivered at once, however far away that end was. Act only once now has reached the
+    // job's current end: the re-read one, or on a failed read the end already known. Otherwise arm
+    // at it (the read-failure count starts over, so the end gets the full retries). A clock that
+    // runs a little behind J41's wraps up at its own reading of the end; the backend closes only
+    // at end + grace. (On the timer this never holds: it fires at the known end.)
+    const currentEndMs = readEndMs != null ? readEndMs : knownEndsAtMs;
+    if (currentEndMs != null && now() < currentEndMs) {
+      if (knownEndsAtMs == null) knowEnd(currentEndMs);
+      readFailures = 0;
+      log.info(`[SESSION] Asked to wrap up (${source}) before the hire's end — it ends at ${new Date(currentEndMs).toISOString()}; wrapping up then`);
+      arm(currentEndMs);
+      return;
+    }
     // The IPC reached a clock with no end yet: the job read carries the backend's end, which bounds
     // the extension wait and the job clock's hold.
-    const readEndMs = job ? parseEndsAt(job.session && job.session.endsAt) : null;
     if (knownEndsAtMs == null && readEndMs != null) knowEnd(readEndMs);
     const waitUntilMs = await extensionWaitUntil();
     if (done) return;

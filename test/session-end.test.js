@@ -94,15 +94,97 @@ test('clock: at the end it re-reads; an end that moved later reschedules, the sa
   assert.equal(ft.timers.length, 0);
 });
 
-test('clock: the session_ending check (IPC) wraps up at once when the end has not moved', async () => {
-  const ft = fakeTimers();
-  // The backend warns on its own clock; this worker's clock may still read a little before the end.
+test('clock: the session_ending check (IPC) wraps up at once when the end has not moved and has come', async () => {
+  // The backend warns at the end, on its tick: the IPC arrives at or after it.
+  const ft = fakeTimers(T0 + 60 * MIN + 2000);
   const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
   clock.start();
-  await ft.advance(59 * MIN + 50_000);
   await clock.check('ipc');
   assert.deepEqual(seen.ended, ['ipc']);
   assert.equal(ft.timers.length, 0, 'the timer is gone');
+});
+
+// ── Final review B-I1: a late or duplicate session_ending never ends a hire early ──
+//
+// The backend retries a webhook (5 attempts with backoff) and the dispatcher does not dedup. The
+// warning for E1 fails once; the worker's own timer at E1 waits on an approved extension; the buyer
+// pays and the end moves to E2 (hours on); the retried warning arrives. The re-read end equalled
+// the end the clock knew (E2), which read as "not moved" and delivered at once.
+
+test('B-I1 clock: the reviewer\'s probe — the clock knows E2 three hours ahead; an IPC reading E2 does not wrap up', async () => {
+  const ft = fakeTimers();
+  const e2 = T0 + 3 * 60 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: iso(e2), reads: [live(e2)] });
+  clock.start();
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, [], 'not before its end');
+  assert.equal(seen.reads, 1, 'the job was re-read');
+  assert.equal(ft.timers.length, 1, 're-armed');
+  assert.equal(ft.timers[0].at, T0 + Math.min(3 * 60 * MIN, MAX_ARM_MS), 'at the end (in capped steps)');
+  await ft.advance(3 * 60 * MIN - 1000);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(1000);
+  assert.deepEqual(seen.ended, ['timer'], 'wrapped up at the end, once');
+});
+
+test('B-I1 clock: a duplicate warning after a paid extension moved the end hours ahead — no delivery until the new end', async () => {
+  const ft = fakeTimers();
+  const e1 = T0 + 60 * MIN;
+  const e2 = e1 + 4 * 60 * MIN;
+  const { clock, seen } = extClock(ft, {
+    endsAt: iso(e1),
+    // E1: unmoved, an approved extension waits; E1 + 4 min: paid, the end is E2; then E2 throughout
+    reads: [live(e1), live(e1), live(e1), live(e1), live(e1), live(e1), live(e1), live(e1), live(e1), live(e2)],
+    exts: [APPROVED, APPROVED, APPROVED, APPROVED, APPROVED, APPROVED, APPROVED, APPROVED, APPROVED, []],
+  });
+  clock.start();
+  await ft.advance(60 * MIN + 4 * MIN + 30_000);
+  assert.deepEqual(seen.ended, []);
+  assert.equal(clock.endsAtMs, e2, 'the paid extension moved the end');
+  const readsBefore = seen.reads;
+  // the retried warning for E1 arrives at E1 + 6 min
+  await ft.advance(90_000);
+  await clock.check('ipc');
+  await clock.check('ipc'); // and once more
+  assert.deepEqual(seen.ended, [], 'the late warning does not end the paid hire');
+  assert.equal(seen.reads, readsBefore + 2, 'each warning re-read the job');
+  await ft.advance(e2 - ft.now() - 1000);
+  assert.deepEqual(seen.ended, [], 'not before E2');
+  await ft.advance(1000);
+  assert.deepEqual(seen.ended, ['timer'], 'at E2, once');
+});
+
+test('B-I1 clock: an IPC whose read fails keeps the known end — re-armed there, not delivered; the full retries at the end', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 2 * 60 * MIN;
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(end),
+    reads: [{ throws: 'a' }, { throws: 'b' }, { throws: 'c' }, { throws: 'd' }, live(end)],
+    retryMs: 20_000, maxReadFailures: 3,
+  });
+  clock.start();
+  await clock.check('ipc');
+  await ft.advance(40_000);
+  assert.equal(seen.reads, 3, 'asked the usual number of times');
+  assert.deepEqual(seen.ended, [], 'the end already known is two hours on: not delivered');
+  assert.equal(ft.timers.length, 1);
+  await ft.advance(end - ft.now());
+  assert.equal(seen.reads, 4, 'read at the end');
+  assert.deepEqual(seen.ended, [], 'one failure at the end is asked again (the count started over)');
+  await ft.advance(20_000);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('B-I1 clock: a worker clock a little behind the backend\'s — the IPC re-arms at the end and wraps up there', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 60 * MIN;
+  const { clock, seen } = clockWith(ft, { endsAt: iso(end), reads: [live(end)] });
+  clock.start();
+  await ft.advance(60 * MIN - 10_000); // the backend's warning arrives 10 s before this clock's end
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, [], 'not before the end by this clock');
+  await ft.advance(10_000);
+  assert.deepEqual(seen.ended, ['timer'], 'at the end, 10 s later (the backend closes at end + 10 min)');
 });
 
 test('clock: the session_ending check reschedules when the re-read end moved later', async () => {
@@ -207,7 +289,7 @@ test('clock: the timer and the IPC at the same time wrap up once', async () => {
   await ipc;
   await clock.check('ipc');
   assert.equal(seen.ended.length, 1);
-  const ft2 = fakeTimers();
+  const ft2 = fakeTimers(T0 + 60 * MIN); // at the end (B-I1: an IPC before it re-arms instead)
   const b = clockWith(ft2, { endsAt: iso(T0 + 60 * MIN), reads: [live(T0 + 60 * MIN)] });
   b.clock.start();
   await Promise.all([b.clock.check('ipc'), b.clock.check('ipc')]);
@@ -443,7 +525,7 @@ test('worker: the end comes from job.session.endsAt when SESSION_ENDS_AT is abse
   assert.equal(jobAgent.__sessionState().reason, 'session-ended');
 });
 
-test('worker: the session_ending IPC wraps up at once; another job\'s IPC is ignored', async (t) => {
+test('worker: another job\'s session_ending is ignored; this job\'s before its end re-arms (B-I1); at the end, one wrap-up', async (t) => {
   const end = T0 + 60 * MIN;
   const w = fakeWorld({
     lifecycle: { idleAutoPause: false },
@@ -452,14 +534,19 @@ test('worker: the session_ending IPC wraps up at once; another job\'s IPC is ign
   });
   const run = await runWorker(t, w, { envEndsAt: iso(end) });
   await run.advance(5 * MIN);
+  let reads = w.calls.getJob;
   await handleSessionEndingIpc({ type: 'session_ending', jobId: 'some-other-job' });
   await run.advance(10_000);
   assert.equal(run.isDone(), false, 'not this job');
-  assert.equal(w.calls.getJob, 0);
+  assert.equal(w.calls.getJob, reads, 'and not read');
+  reads = w.calls.getJob;
   await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id });
   await run.advance(10_000);
+  assert.equal(w.calls.getJob, reads + 1, 'this job\'s warning re-reads it');
+  assert.equal(run.isDone(), false, 'a warning 55 minutes before the end delivers nothing');
+  assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE));
+  await run.advance(55 * MIN);
   await run.p;
-  assert.equal(w.calls.getJob, 1);
   assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1);
   assert.equal(jobAgent.__sessionState().reason, 'session-ended');
 });
@@ -565,11 +652,21 @@ test('C1 clock: a job on hold before its start is read again, not gone', async (
 
 test('C1 clock: the session_ending IPC during the start wait still ends it', async () => {
   const ft = fakeTimers();
-  const { clock, seen } = clockWith(ft, { endsAt: null, pendingMinutes: 60, reads: [live(T0 + MIN)] });
+  const { clock, seen } = clockWith(ft, { endsAt: null, pendingMinutes: 60, reads: [live(T0)] });
   clock.start();
   await clock.check('ipc');
   assert.deepEqual(seen.ended, ['ipc']);
   assert.equal(ft.timers.length, 0, 'the start poll is gone');
+  // B-I1: an IPC whose read shows the end still ahead arms at it (the start poll is replaced)
+  const ft2 = fakeTimers();
+  const b = clockWith(ft2, { endsAt: null, pendingMinutes: 60, reads: [live(T0 + MIN)] });
+  b.clock.start();
+  await b.clock.check('ipc');
+  assert.deepEqual(b.seen.ended, []);
+  assert.deepEqual(b.seen.endsAt, [T0 + MIN], 'the end read from the job');
+  assert.equal(ft2.timers.length, 1);
+  await ft2.advance(MIN);
+  assert.deepEqual(b.seen.ended, ['timer']);
 });
 
 test('C1 clock: stop() while the start read is in flight — the late answer arms nothing', async () => {
@@ -745,11 +842,11 @@ test('I1 clock: an unreadable extension list is waited on, inside the same bound
 
 test('I1 clock: the session_ending IPC waits on an approved extension the same way', async () => {
   const ft = fakeTimers();
-  const end = T0 + MIN;
-  const { clock, seen } = extClock(ft, { endsAt: iso(end), reads: [live(end)], exts: [APPROVED, []] });
+  const end = T0 - 5000; // the IPC arrives 5 s after the end (B-I1: never before it)
+  const { clock, seen, extReads } = extClock(ft, { endsAt: iso(end), reads: [live(end)], exts: [APPROVED, []] });
   clock.start();
-  await ft.advance(MIN - 5000);
   await clock.check('ipc');
+  assert.equal(extReads(), 1, 'the extensions were read');
   assert.deepEqual(seen.ended, []);
   await ft.advance(30_000);
   assert.deepEqual(seen.ended, ['timer']);
