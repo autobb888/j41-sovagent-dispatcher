@@ -98,8 +98,9 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   end before the lease does (open item for the backend).
 - Expired rentals are asked about paid time one after another; one 30 s deadline now covers a
   whole pass (a boot, shared by both controllers of the boot; a reconcile tick; a cleanup pass).
-  A rental reached after the deadline is kept and asked on the next pass, within the same 10-minute
-  grace.
+  A rental reached after the deadline is kept and asked first on the next pass (each pass starts at
+  the rental the previous one ran out of time for). Being skipped never starts the 10-minute
+  grace, so a rental is never released on its local expiry without having been asked.
 
 ### Payment integrity 3.6
 

@@ -17843,26 +17843,34 @@ async function cleanupCompletedJobs(state) {
 }
 
 async function _cleanupCompletedJobs(state) {
+  // Rentals first. N3 (hire-duration Task 2, carried): in an order that starts at the rental the
+  // previous pass ran out of time to ask about (state._rentalExpiryResumeAt), so with many expired
+  // rentals and a slow platform the ones late in the list are asked too, in turn.
+  const { expiryPassBudget, rotateFrom } = require('./compute-supply');
   let expiryBudget = null; // one deadline for this pass's expiry asks, from its first ask (ledger 169/173)
-  for (const [jobId, active] of state.active) {
-    if (active && active.kind === 'gpu-rental') {
-      let job = null;
-      try {
-        const session = await getAgentSession(state, active.agentInfo);
-        job = await session.client.getJob(jobId);
-      } catch { /* fall through to lease expiry / gone */ }
-      if (shouldTeardownRental({ state, jobId, active, job })) {
-        // Item 24b: torn down only for its local expiry → ask about paid time first (R3b).
-        if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
-          if (!expiryBudget) expiryBudget = require('./compute-supply').expiryPassBudget();
-          const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
-          if (verdict === 'keep' || verdict === 'wait') continue;
-        }
-        await stopRentalJob(state, jobId);
-        removeActiveJobFromAllowlist(jobId);
+  const rentalIds = [...state.active].filter(([, a]) => a && a.kind === 'gpu-rental').map(([id]) => id);
+  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) {
+    const active = state.active.get(jobId);
+    if (!active || active.kind !== 'gpu-rental') continue; // stopped meanwhile
+    let job = null;
+    try {
+      const session = await getAgentSession(state, active.agentInfo);
+      job = await session.client.getJob(jobId);
+    } catch { /* fall through to lease expiry / gone */ }
+    if (shouldTeardownRental({ state, jobId, active, job })) {
+      // Item 24b: torn down only for its local expiry → ask about paid time first (R3b).
+      if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
+        if (!expiryBudget) expiryBudget = expiryPassBudget();
+        const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
+        if (verdict === 'keep' || verdict === 'wait') continue;
       }
-      continue;
+      await stopRentalJob(state, jobId);
+      removeActiveJobFromAllowlist(jobId);
     }
+  }
+  state._rentalExpiryResumeAt = (expiryBudget && expiryBudget.firstSkipped && expiryBudget.firstSkipped.jobId) || null;
+  for (const [jobId, active] of state.active) {
+    if (active && active.kind === 'gpu-rental') continue; // handled above
     if (RUNTIME === 'local') {
       // Local mode: check if child process exited
       if (active.process && active.process.exitCode !== null) {

@@ -91,6 +91,16 @@ const EXPIRY_PASS_BUDGET_MS = 30_000;
 function expiryPassBudget(budgetMs = EXPIRY_PASS_BUDGET_MS, now = Date.now) {
   return { deadlineAt: now() + budgetMs };
 }
+
+// Hire-duration Task 2, carried N3: a pass that runs out of time records, on its budget, the first
+// lease it could not ask (budget.firstSkipped = { leaseId, jobId }); the next pass of that kind
+// starts there (rotateFrom), so the leases late in the list are asked too, in turn.
+/** `ids` in the same cyclic order, starting at `startId` (unchanged when it is not there). */
+function rotateFrom(ids, startId) {
+  const list = Array.isArray(ids) ? ids : [];
+  const i = startId == null ? -1 : list.indexOf(startId);
+  return i > 0 ? [...list.slice(i), ...list.slice(0, i)] : list;
+}
 // Set once by the CLI at start-up (setRentalLeaseHooks): every controller it creates then asks
 // the platform through them. { paidExtensionsOf(lease) → [{ extensionId, ms }] (throws when the
 // platform cannot be reached), onExpiredLeaseKept(lease) }.
@@ -318,6 +328,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   //              expiry stands, so an unpaid renter cannot keep the box by the platform being
   //              unreachable.
   const expiryUnverified = new Map(); // leaseId -> when the first unanswered question was asked
+  let expiryResumeAt = null; // N3: the lease the last pass ran out of time for; the next tick starts there
   async function expiryVerdict(lease, { budget = null } = {}) {
     const ask = hook('paidExtensionsOf', paidExtensionsOf);
     if (!ask || !lease || !lease.jobId) return 'release';
@@ -326,14 +337,26 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     // The pass's deadline (expiryPassBudget): this ask gets what is left of it, at most its own bound.
     const left = budget && Number.isFinite(Number(budget.deadlineAt)) ? Number(budget.deadlineAt) - now() : Infinity;
     const timeoutMs = Math.max(0, Math.min(expiryVerifyTimeoutMs, left));
+    const outOfTime = !(timeoutMs > 0);
     try {
-      if (!(timeoutMs > 0)) throw new Error('this pass ran out of time to ask (asked on the next pass)');
+      if (outOfTime) throw new Error('this pass ran out of time to ask (asked first on the next pass)');
       list = await Promise.race([
         Promise.resolve().then(() => ask(lease)),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s`)), timeoutMs); if (timer.unref) timer.unref(); }),
       ]);
       if (!Array.isArray(list)) throw new Error('no list of paid extensions');
     } catch (e) {
+      // N3 (hire-duration Task 2, carried): a lease this pass ran out of time for was not asked. Its
+      // grace clock does not start here (it started on the first such skip, so a lease late in a
+      // long list was released without ever being asked); the next pass starts at it instead. A
+      // clock a real unanswered ask already started keeps running, and still runs out below.
+      if (outOfTime) {
+        if (budget && !budget.firstSkipped) budget.firstSkipped = { leaseId: lease.id, jobId: lease.jobId };
+        if (!expiryUnverified.has(lease.id)) {
+          console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry, but this pass ran out of time to ask the platform about paid time — not released; asked first on the next pass`);
+          return 'wait';
+        }
+      }
       const first = expiryUnverified.has(lease.id) ? expiryUnverified.get(lease.id) : now();
       expiryUnverified.set(lease.id, first);
       if (now() - first >= EXPIRY_VERIFY_GRACE_MS) {
@@ -678,7 +701,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         return;
       }
       const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now); // one deadline for this tick's asks
-      for (const id of [...leases.keys()]) {
+      // N3: start at the lease the previous pass ran out of time for (rotateFrom).
+      for (const id of rotateFrom([...leases.keys()], expiryResumeAt)) {
         // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
         // extension or a hold written meanwhile must be what expiry is decided on.
         let lease = leases.get(id);
@@ -758,6 +782,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         leases.set(id, { ...lease, state: 'degraded' });
         unpublishUpstream(agentId);
       }
+      expiryResumeAt = expiryBudget.firstSkipped ? expiryBudget.firstSkipped.leaseId : null; // N3
       persist();
       sayUnsaved(); // R3a: every tick while a paid extension or a hold change is not on disk
       // Round 3 (M2): then the jails no lease names.
@@ -837,6 +862,9 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         keep.set(id, pend);
       }
     }
+    // N3: the first reconcile tick starts at the lease this boot ran out of time for.
+    const skipped = expiryBudget.firstSkipped && expiryBudget.firstSkipped.leaseId;
+    expiryResumeAt = skipped && leases.has(skipped) ? skipped : null;
     persistLeases(keep);
     // Round 3 (M2): then the jails no lease names at all.
     try { await sweepOrphanJails(); } catch { /* best-effort */ }
@@ -887,4 +915,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs, expiryBudget = null 
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, EXPIRY_PASS_BUDGET_MS, expiryPassBudget, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, EXPIRY_PASS_BUDGET_MS, expiryPassBudget, rotateFrom, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
