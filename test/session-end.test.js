@@ -338,17 +338,51 @@ async function runWorker(t, world, { envEndsAt } = {}) {
   };
 }
 
-test('worker: idleAutoPause false — no pauseJob, no idle line, no quiet close, however long it is quiet', async (t) => {
-  const w = fakeWorld({ lifecycle: { idleAutoPause: false } });
+test('worker: idleAutoPause false with a session — no pauseJob, no idle line, no quiet close, however long it is quiet', async (t) => {
+  const end = T0 + 60 * MIN;
+  const w = fakeWorld({ lifecycle: { idleAutoPause: false }, session: { minutes: 60, endsAt: iso(end) }, reads: [live(end)] });
   const run = await runWorker(t, w);
   await run.advance(30 * MIN);
   assert.equal(w.calls.pauseJob, 0, 'never paused on idle');
   assert.ok(!w.calls.chat.some((c) => /^Session going idle/.test(c)), 'never the idle line');
-  assert.equal(w.calls.getJob, 0, 'the quiet-close status read never ran');
-  assert.equal(run.isDone(), false, 'the hire is still open');
+  assert.equal(run.isDone(), false, 'the hire is still open (no quiet close)');
+  await run.advance(31 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended', 'its end time closed it, not idle');
+});
+
+// Final review B-C1: the backend sends idleAutoPause false for EVERY job, and session null for a job
+// with no length (a bounty award; every job when SESSION_CLOCK_ENABLED=false). With no clock to end
+// such a hire, idle stays on: it was the only thing that ever delivered it.
+test('B-C1 worker: idleAutoPause false but session null (a bounty award, the clock switched off) — the answered hire quiet-closes as before', async (t) => {
+  const w = fakeWorld({ lifecycle: { idleAutoPause: false, idleTimeout: 8 }, session: null });
+  const run = await runWorker(t, w);
+  await run.advance(2 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'idle-pause-refused', 'the legacy quiet close delivered it');
+  assert.equal(jobAgent.__sessionState().skipDelivery, false);
+});
+
+test('B-C1 worker: idleAutoPause false but session null — an idle hire with no answer is paused, with the idle line', async (t) => {
+  const w = fakeWorld({ description: '', lifecycle: { idleAutoPause: false }, session: null, reads: [{ status: 'in_progress', session: null }] });
+  const run = await runWorker(t, w);
+  await run.advance(9 * MIN);
+  assert.equal(w.calls.pauseJob, 1, 'paused on idle, as before the plan');
+  assert.ok(w.calls.chat.some((c) => /^Session going idle/.test(c)));
   await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id });
   await run.advance(10_000);
   await run.p;
+});
+
+test('B-C1: idleAutoPauseOff needs both the switch and a session object', () => {
+  const { idleAutoPauseOff } = jobAgent;
+  assert.equal(idleAutoPauseOff({ lifecycle: { idleAutoPause: false }, session: { minutes: 60, endsAt: null } }), true);
+  assert.equal(idleAutoPauseOff({ lifecycle: { idleAutoPause: false }, session: null }), false, 'no session: idle stays on');
+  assert.equal(idleAutoPauseOff({ lifecycle: { idleAutoPause: false } }), false);
+  assert.equal(idleAutoPauseOff({ lifecycle: { idleAutoPause: false }, session: 'x' }), false, 'not an object');
+  assert.equal(idleAutoPauseOff({ lifecycle: {}, session: { minutes: 60 } }), false, 'an older backend');
+  assert.equal(idleAutoPauseOff({ lifecycle: { idleAutoPause: true }, session: { minutes: 60 } }), false);
+  assert.equal(idleAutoPauseOff(null), false);
 });
 
 test('worker: idleAutoPause undefined (old backend) — the answered hire still quiet-closes as before', async (t) => {
@@ -375,6 +409,7 @@ test('worker: SESSION_ENDS_AT passes — re-read, moved later reschedules, then 
   const end2 = T0 + 90 * MIN;
   const w = fakeWorld({
     lifecycle: { idleAutoPause: false },
+    session: { minutes: 60, endsAt: iso(end1) },
     reads: [{ status: 'in_progress', session: { endsAt: iso(end2) } }],
   });
   const run = await runWorker(t, w, { envEndsAt: iso(end1) });
@@ -412,6 +447,7 @@ test('worker: the session_ending IPC wraps up at once; another job\'s IPC is ign
   const end = T0 + 60 * MIN;
   const w = fakeWorld({
     lifecycle: { idleAutoPause: false },
+    session: { minutes: 60, endsAt: iso(end) },
     reads: [{ status: 'in_progress', session: { endsAt: iso(end) } }],
   });
   const run = await runWorker(t, w, { envEndsAt: iso(end) });
@@ -432,6 +468,7 @@ test('worker: a job the backend closed before the end is not delivered again', a
   const end = T0 + 60 * MIN;
   const w = fakeWorld({
     lifecycle: { idleAutoPause: false },
+    session: { minutes: 60, endsAt: iso(end) },
     reads: [{ status: 'delivered', session: { endsAt: iso(end) } }],
   });
   const run = await runWorker(t, w, { envEndsAt: iso(end) });

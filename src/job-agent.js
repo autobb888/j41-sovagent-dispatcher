@@ -24,7 +24,7 @@ const {
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
-const { createSessionEndClock, parseEndsAt } = require('./session-end-clock');
+const { createSessionEndClock, parseEndsAt, runsToSessionEnd } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -68,12 +68,14 @@ const ACCEPTED_IDLE_NOTE = 'This job is still accepted, so it cannot be paused. 
 const SESSION_WRAP_UP_LINE = 'This hire has reached its listed length — wrapping up and delivering the work. Thank you!';
 
 /**
- * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false): idle never
- * pauses it, sends the idle line, or quiet-closes it; it runs to its end time. Undefined (an older
- * backend) keeps the idle behaviour.
+ * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false) AND it has a
+ * session (the clock that ends it): idle never pauses it, sends the idle line, or quiet-closes it;
+ * it runs to its end time. Undefined (an older backend) keeps the idle behaviour, and so does a
+ * job with session null (final review B-C1: a bounty award, or the backend's clock switched off
+ * with SESSION_CLOCK_ENABLED=false): nothing else would ever end it (see runsToSessionEnd).
  */
 function idleAutoPauseOff(job) {
-  return !!(job && job.lifecycle && job.lifecycle.idleAutoPause === false);
+  return runsToSessionEnd(job);
 }
 
 /** The later of two ISO end times (SESSION_ENDS_AT, job.session.endsAt): an end only moves later. */

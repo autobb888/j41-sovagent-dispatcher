@@ -389,7 +389,7 @@ const {
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
 const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
-const { parseEndsAt, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
+const { parseEndsAt, runsToSessionEnd, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
 
 // ── Hire duration (J41 2026-12-06 plan, Task 2) ──
 // An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
@@ -16583,7 +16583,9 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   // Hire duration Task 2: a hire the backend runs without idle pause gets no idle timeout (the
   // worker never idles it; its end time closes it). An older backend sends no idleAutoPause and
   // keeps the idle timeout. The pause-TTL stays for legacy idle-paused jobs.
-  if (job.lifecycle?.idleTimeout && job.lifecycle?.idleAutoPause !== false) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
+  // Final review B-C1: only a hire WITH a session runs without idle (runsToSessionEnd); session
+  // null (a bounty award, the backend clock switched off) keeps the listing's idle timeout.
+  if (job.lifecycle?.idleTimeout && !runsToSessionEnd(job)) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
   if (job.lifecycle?.pauseTTL) env.PAUSE_TTL_MS = String(job.lifecycle.pauseTTL * 60000);
   // Hire duration Task 2: the hire's end time, for the worker's wrap-up clock.
   if (parseEndsAt(job.session?.endsAt) != null) env.SESSION_ENDS_AT = String(job.session.endsAt);

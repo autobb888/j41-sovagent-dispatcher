@@ -37,8 +37,14 @@ test('spawn env: SESSION_ENDS_AT from job.session.endsAt; none without a session
 });
 
 test('spawn env: no IDLE_TIMEOUT_MS when idleAutoPause is false; an older backend keeps it', () => {
-  const off = env({ id: 'job-e', lifecycle: { idleAutoPause: false, idleTimeout: 10, pauseTTL: 60 } });
+  const off = env({ id: 'job-e', lifecycle: { idleAutoPause: false, idleTimeout: 10, pauseTTL: 60 }, session: { minutes: 60, endsAt: null } });
   assert.equal(off.IDLE_TIMEOUT_MS, undefined);
+  // B-C1: session null (a bounty award; SESSION_CLOCK_ENABLED=false) has no clock to end it, so the
+  // worker keeps idle on, with the listing's idle timeout.
+  for (const session of [null, undefined]) {
+    const noClock = env({ id: 'job-e2', lifecycle: { idleAutoPause: false, idleTimeout: 10 }, session });
+    assert.equal(noClock.IDLE_TIMEOUT_MS, String(10 * MIN), `session ${session}: the idle timeout is kept`);
+  }
   assert.equal(off.PAUSE_TTL_MS, String(60 * MIN), 'the pause-TTL machinery stays for legacy idle-paused jobs');
   const old = env({ id: 'job-f', lifecycle: { idleTimeout: 10, pauseTTL: 60 } });
   assert.equal(old.IDLE_TIMEOUT_MS, String(10 * MIN));

@@ -66,6 +66,18 @@ function parseEndsAt(v) {
 }
 
 /**
+ * Final review B-C1: the backend runs this hire to its end time with idle off. That takes BOTH the
+ * switch (lifecycle.idleAutoPause === false, which the backend sends for every job) AND a session
+ * object (the clock that ends it). session null (a bounty award has no length; every job while
+ * the backend's SESSION_CLOCK_ENABLED=false) has no clock: idle stays on, as before the plan, for
+ * idle was the only thing that ever delivered such a hire. An older backend sends neither.
+ */
+function runsToSessionEnd(job) {
+  return !!(job && job.lifecycle && job.lifecycle.idleAutoPause === false
+    && job.session && typeof job.session === 'object');
+}
+
+/**
  * What a fresh read of the job means for a clock that knew `knownEndsAtMs`:
  *   { action: 'wait', endsAtMs }  live, and the re-read end is later than the known one
  *   { action: 'end' }             live, and the end has not moved (or the row has none)
@@ -286,6 +298,7 @@ module.exports = {
   START_POLL_MS,
   MAX_ARM_MS,
   parseEndsAt,
+  runsToSessionEnd,
   sessionEndVerdict,
   createSessionEndClock,
 };
