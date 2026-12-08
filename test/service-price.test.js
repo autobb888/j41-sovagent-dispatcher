@@ -27,7 +27,10 @@ test('service-price checks the floor before --yes and updates the price field on
   assert.match(block, /--price <amount>/);
   const check = block.indexOf('assertServicePrice(options.price)');
   const preview = block.indexOf('if (!options.yes)');
-  const update = block.indexOf('updateService(serviceId, { price })');
+  // Hire duration Task 2: the body is the price, plus the hire length only when --turnaround is
+  // given (a legacy agent listing with no readable length cannot be edited without one).
+  const update = block.indexOf('updateService(serviceId, update)');
   assert.ok(check > 0 && preview > check && update > preview);
+  assert.match(block, /const update = options\.turnaround !== undefined \? \{ price, turnaround: options\.turnaround \} : \{ price \};/);
   assert.equal(block.includes('acceptedCurrencies'), false);
 });
