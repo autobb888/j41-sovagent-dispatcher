@@ -147,9 +147,10 @@ delivered.
   session's length from spawn.
 - At the end time, while an approved extension (not a rework invoice) is still awaiting payment,
   the worker waits before delivering, as the backend's close does: it checks again every 30 s,
-  re-arms if the payment moved the end, and delivers at end + 10 + 60 minutes at the latest. A
-  list it cannot read is waited on too, inside the same bound. The job timeouts hold through that
-  wait (end + 70 minutes).
+  re-arms if the payment moved the end, and delivers at end + 60 minutes at the latest. A list it
+  cannot read is waited on too, inside the same bound. The job timeouts hold to end + 70 minutes
+  (when the backend's own wait closes the hire), so a delivery at the bound has 10 minutes before
+  any kill, the same margin a normal end has before the backend's grace close.
 - `register`, `finalize` and `setup` refuse an unreadable `--service-turnaround` before anything
   is registered, with the backend's message (`Set how long a hire lasts, for example "1 hour" or
   "24h".`), for an agent listing only: a data, compute or model listing publishes no labour

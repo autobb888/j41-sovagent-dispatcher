@@ -44,13 +44,19 @@ const MAX_READ_FAILURES = 3;
 const PAUSED_RECHECK_MS = 60 * 1000;
 // C1: how often a worker spawned before the backend stamped the end reads the job for it.
 const START_POLL_MS = 30 * 1000;
-// I1: how long past the grace end the wrap-up waits for an approved extension awaiting payment
-// (the backend's SESSION_EXTENSION_WAIT_MIN), and how often it checks again meanwhile.
+// I1: how long past the grace end the backend keeps a hire with an approved extension awaiting
+// payment open (its SESSION_EXTENSION_WAIT_MIN), and how often the wrap-up checks again meanwhile.
+// The wrap-up itself stops waiting earlier: EXTENSION_WAIT_PAST_END_MS below.
 const SESSION_EXTENSION_WAIT_MS = 60 * 60 * 1000;
 const EXTENSION_RECHECK_MS = 30 * 1000;
 // How long past the end the job clock is held (the job timeout's kill deferred): the grace and the
 // extension wait, so neither the worker's own timeout nor the dispatcher's kills a waiting hire.
 const SESSION_HOLD_PAST_END_MS = SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
+// Fix round 2 (N2): when the wait for an unpaid extension gives up and delivers. Not at the hold
+// (end + 70): that is when the worker's timeout, the dispatcher's kill and the backend's close all
+// fire, so a delivery then races its own kill. It stops a grace earlier (end + 60), the same
+// 10-minute margin a normal end (delivered at the end, closed by the backend at end + grace) has.
+const EXTENSION_WAIT_PAST_END_MS = SESSION_HOLD_PAST_END_MS - SESSION_GRACE_MS;
 
 const LIVE_STATUSES = new Set(['accepted', 'in_progress']);
 
@@ -189,7 +195,7 @@ function createSessionEndClock({
    */
   async function extensionWaitUntil() {
     if (typeof readExtensions !== 'function' || knownEndsAtMs == null) return null;
-    const boundMs = knownEndsAtMs + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
+    const boundMs = knownEndsAtMs + EXTENSION_WAIT_PAST_END_MS;
     if (now() >= boundMs) return null;
     let list;
     try {
@@ -268,6 +274,7 @@ function createSessionEndClock({
 module.exports = {
   SESSION_GRACE_MS,
   SESSION_HOLD_PAST_END_MS,
+  EXTENSION_WAIT_PAST_END_MS,
   SESSION_EXTENSION_WAIT_MS,
   START_POLL_MS,
   MAX_ARM_MS,
