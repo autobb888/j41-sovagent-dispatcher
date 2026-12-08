@@ -79,6 +79,9 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   a boot record of that pid in this namespace). Any other process is left alone, with a warning.
 - No job starts before crash recovery has finished, and the orphans it keeps survive later writes
   of `active-jobs.json`.
+- Crash recovery that throws (for example an `active-jobs.json` holding `null`, `[]` or a number,
+  which is now refused instead of read as "no jobs") exits 1 with the reason, so the supervisor
+  restarts it. It used to leave a daemon that polled nothing behind a green healthcheck.
 - `SIGINT` / `SIGTERM` during boot exit at once (exit 130 / 143). As PID 1 they used to be ignored
   until the end of boot, so `docker stop` ended in `SIGKILL`.
 - An orderly shutdown waits up to 2 s for the last-good leases copy (`leases.json.prev`) before it
