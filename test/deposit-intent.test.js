@@ -439,3 +439,16 @@ test('N4 CLI control: legacy rows under ANOTHER seller do not count, and a new s
   assert.equal((perJob[`deposit:${SELLER_I}`] || []).length, 1);
   assert.equal(perJob[`deposit:${SELLER}`], undefined, 'nothing new under the legacy key');
 });
+
+test('fix round 3, R2-4: the legacy key is the seller exactly as typed — a mixed-case name is counted as typed, not folded', () => {
+  const home = buyerHome();
+  const typed = 'Seller1@';
+  const old = Date.now() - 2 * 3600_000;
+  const file = path.join(home, '.j41', 'dispatcher', 'send-history.json');
+  fs.writeFileSync(file, JSON.stringify({ global: [], perJob: { [`deposit:${typed}`]: [0, 1, 2].map((i) => ({ timestamp: old + i, amount: 1 })) } }));
+  fs.writeFileSync(path.join(agentDir(home), 'access', 'Seller1_.json'), JSON.stringify({ seller: typed, apiKey: 'k', endpointUrl: 'http://seller.test/j41/proxy/v1' }));
+  const r = drive(home, ['deposit', 'buyer1', typed, '--amount', '1', '--yes', '--json'], { send: { txid: TX } });
+  assert.equal(r.out && r.out.code, 'SPEND_DENIED', r.stdout + r.stderr);
+  assert.match(r.out.message || r.out.reason || r.stdout, /Max sends per job/);
+  assert.equal(sends(r), 0);
+});
