@@ -1276,6 +1276,8 @@ module.exports = {
   agentIsRentalSlot,
   resolveRentalProvider,
   ensureComputeController,
+  resolveComputeController,
+  findRentalLease,
   YANK_RENTAL_STATUSES,
   decideRentalExtension,
   applyRentalExtension,

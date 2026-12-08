@@ -151,7 +151,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, isApiEndpointJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -14254,8 +14254,23 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
   // Host CPU load and free RAM are irrelevant to whether it can be held for another period,
   // so the labour gate below would reject an extendable rental purely because this machine
   // is busy — and on a home-gpu box, the rental itself is part of what makes it busy.
+  //
+  // Final review B-I4 (ruling R3-2): the branch is chosen by the JOB, not by state.active alone. A
+  // stopped compute supply (boot pass refused) adopts nothing, and a failed boot re-adoption leaves
+  // a rental unadopted too; its extension then reached the labour gate, which approved what the
+  // rental price rules reject (a sub-period amount is paid and credits nothing). A rental is: an
+  // adopted one, a lease for this job on the controller (the refused state loads them), or a rental
+  // job (the same test startJobOrRental starts it by). No controller or no lease → rejected by
+  // decideRentalExtension. Money path: never the labour gate.
   const rentalActive = state && state.active && state.active.get(jobId);
-  if (rentalActive && rentalActive.kind === 'gpu-rental') {
+  const rentalCtrl = resolveComputeController(state);
+  const rentalLease = findRentalLease(rentalCtrl, rentalActive, jobId);
+  const rentalServices = servicesForAgent(state, agentInfo, loadAgentConfig);
+  const isRental = (rentalActive && rentalActive.kind === 'gpu-rental')
+    || !!rentalLease
+    || isGpuRentalJob(rentalActive && rentalActive.job, rentalServices)
+    || (rentalServices || []).some((s) => s && s.serviceType === 'gpu-rental');
+  if (isRental) {
     let extAmount = amount;
     if (extAmount == null) {
       // The webhook carries the amount; the poll path passes it. This is the last resort.
@@ -14266,11 +14281,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
         extAmount = found ? found.amount : null;
       } catch { /* decided as unpriced below — fails closed */ }
     }
-    const ctrl = state.computeSupply || (state.proxyContext && state.proxyContext.computeSupply) || null;
-    const leases = ctrl && typeof ctrl.getLeases === 'function' ? (ctrl.getLeases() || []) : [];
-    const lease = leases.find((l) => l && l.id === rentalActive.leaseId)
-      || leases.find((l) => l && l.jobId === jobId)
-      || null;
+    const lease = rentalLease;
     const decision = decideRentalExtension({ lease, amount: extAmount });
     try {
       const agent = await getAgentSession(state, agentInfo);
