@@ -714,15 +714,22 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // its expiry because compute is stopped. Each tick, for every rental it knows (see
   // loadForReversibleUse):
   //  - past its expiry: the platform is asked about paid time (expiryVerdict; a paid extension
-  //    moves the end in memory). Shown paid: as below. Not shown paid (nothing paid, or no answer):
-  //    the box is PAUSED, which is undone by an unpause (a later answer showing paid time, or the
-  //    restart's own boot pass). The renter's keys are not revoked: their restore copy could not
-  //    be saved, and a restart would lose it;
+  //    moves the end in memory). Shown paid: as below. A definite "nothing paid" ('release': the
+  //    answer showed none, or the grace for an unanswered ask ran out): the box is PAUSED, which is
+  //    undone by an unpause (a later answer showing paid time, or the restart's own boot pass). The
+  //    renter's keys are not revoked: their restore copy could not be saved, and a restart would
+  //    lose it;
+  //  - final review B-I5 (ruling R3-1): no answer yet ('wait': inside the normal grace, or this
+  //    pass ran out of time to ask) leaves it as it is, as the normal tick does: a platform blip
+  //    never pauses a paid renter, and once the grace runs out expiryVerdict says 'release'. Only a
+  //    payment hold's own pause still applies (healFreeze on a held lease only pauses);
   //  - otherwise the unreadable-file mode's reversible step: a held box that runs is paused, a
   //    box that is not held and is paused is unpaused (healFreeze).
+  // B-I5: the walk starts at the lease the last pass ran out of time for (rotateFrom, firstSkipped),
+  // like the normal tick, so a lease late in a long list is asked too, in turn.
   async function refusedReversibleTick() {
     const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now);
-    for (const id of [...leases.keys()]) {
+    for (const id of rotateFrom([...leases.keys()], expiryResumeAt)) {
       const lease = leases.get(id);
       if (!lease || !lease.jobId || lease.state === 'released' || lease.state === 'release-pending' || lease.state === 'pending') continue;
       try {
@@ -733,6 +740,10 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
           const verdict = await expiryVerdict(cur, { budget: expiryBudget });
           cur = leases.get(id);
           if (!cur) continue;
+          if (verdict === 'wait') { // R3-1: no answer yet, inside the grace
+            if (cur.paymentHoldAt) await healFreeze(cur, health);
+            continue;
+          }
           if (verdict !== 'keep' || !(Number(cur.expiresAt) > now())) {
             if (health.paused === true || cur.frozen) continue; // already paused: left paused
             const r = await freezeLease(cur);
@@ -744,6 +755,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         if (cur) await healFreeze(cur, health);
       } catch { /* the next tick tries again */ }
     }
+    expiryResumeAt = expiryBudget.firstSkipped ? expiryBudget.firstSkipped.leaseId : null; // B-I5 (N3)
   }
 
   async function reconcileTick() {

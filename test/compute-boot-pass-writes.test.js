@@ -206,3 +206,70 @@ test('R2-3: refused — a rental the pass already released is not loaded back fo
   await config.flushLeasePrev();
   assert.deepEqual(files(), before);
 });
+
+// ── Final review B-I5 (ruling R3-1): the refused tick pauses at once on a definite "no paid time",
+// and on an unanswered ask only once the normal grace has run out; and it rotates like the normal
+// tick (rotateFrom + firstSkipped), so a lease late in a long list is not starved. ──
+
+function refusedAt(extraLeases, paidExtensionsOf, { budgetMs } = {}) {
+  const clock = { t: Date.now() };
+  const before = lay({ 'old:bad': lease('old:bad', { provider: 'bogus' }), ...extraLeases });
+  const ctrl = supply.createSupplyController({
+    cfg: CFG, agentConfigs: new Map(), paidExtensionsOf, now: () => clock.t,
+    ...(budgetMs ? { expiryPassBudgetMs: budgetMs } : {}),
+  });
+  return { before, ctrl, clock };
+}
+
+test('B-I5 (R3-1): refused — no answer about paid time: not paused inside the grace; paused once it has run out', async () => {
+  resetBox();
+  const { ctrl, clock } = refusedAt({ 'home:exp': expired('home:exp') }, async () => { throw new Error('platform down'); });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, [], 'an unanswered ask never pauses at once (a platform blip must not pause a paid renter)');
+  clock.t += supply.EXPIRY_VERIFY_GRACE_MS - 60_000;
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, [], 'still inside the grace');
+  clock.t += 60_000;
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:exp'], 'the grace ran out: paused');
+  assert.deepEqual(box.release, [], 'never released while refused');
+});
+
+test('B-I5 (R3-1): refused — both directions on one tick: a definite "nothing paid" pauses at once, an unanswered one waits', async () => {
+  resetBox();
+  const { ctrl } = refusedAt({ 'home:none': expired('home:none'), 'home:ask': expired('home:ask') },
+    async (l) => { if (l.id === 'home:ask') throw new Error('no answer'); return []; });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:none']);
+});
+
+test('B-I5: refused — unanswered, but on a payment hold and running: the hold still pauses it (nothing else moves)', async () => {
+  resetBox();
+  box.paused.add('home:paused');
+  const { ctrl } = refusedAt({
+    'home:held': expired('home:held', { paymentHoldAt: Date.now() - 1000 }),
+    'home:paused': expired('home:paused'), // paused earlier for no paid time; now the platform is down
+  }, async () => { throw new Error('platform down'); });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:held'], 'the held box is paused');
+  assert.deepEqual(box.unfreeze, [], 'an unanswered ask never unpauses an expired box');
+});
+
+test('B-I5: refused — a pass that runs out of time starts the next at the first lease it skipped (no starving)', async () => {
+  resetBox();
+  let clockRef = null;
+  const ask = async () => { clockRef.t += 2000; return []; }; // each ask outlasts the 1 s pass budget
+  const r = refusedAt({ 'home:a': expired('home:a'), 'home:b': expired('home:b'), 'home:c': expired('home:c') }, ask, { budgetMs: 1000 });
+  clockRef = r.clock;
+  await quietly(() => assert.rejects(() => r.ctrl.releaseOrphansOnBoot()));
+  await quietly(() => r.ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:a'], 'one ask fits the pass; b and c were skipped (and not paused unasked)');
+  await quietly(() => r.ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:a', 'home:b'], 'the next pass starts at b, not at a again');
+  await quietly(() => r.ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:a', 'home:b', 'home:c'], 'and then c');
+  assert.deepEqual(box.release, []);
+});
