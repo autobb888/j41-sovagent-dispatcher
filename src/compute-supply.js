@@ -142,6 +142,17 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
       : '';
     console.error(`[Compute] ${LEASES_PATH} cannot be read (${leaseFileUnreadable}). The rentals it recorded are unknown, so nothing is released or swept, no new rental or paid box is started, and the file is left as it is.${prev} Repair it (it is JSON) and restart the dispatcher. Remove it ONLY if no rental is running: with no lease file the next start treats every rental jail of this install as leftover and removes it.`);
   }
+  // Hire-duration fix round 2 (N1): the boot pass could not read its other input (active-jobs.json,
+  // the jobs in flight at the crash), or it failed part-way. Either way the lease map in memory
+  // is not the one on disk (empty, or partial), so a write would erase rentals from leases.json
+  // AND, through it, from the last-good copy. Until the restart: nothing is written, released,
+  // swept or acquired, and no reconcile runs. Crash recovery stops on the same active-jobs.json
+  // and the boot exits 1.
+  let bootPassRefused = null;
+  function sayBootPassRefused() {
+    console.error(`[Compute] ${bootPassRefused}. The rentals in ${LEASES_PATH} were not loaded, so nothing is written (the lease file and its last-good copy are left as they are), released, swept or acquired until the dispatcher restarts with this fixed.`);
+  }
+  function writesRefused() { return leaseFileUnreadable || bootPassRefused; }
   // Round 5 (R3a): paid extensions and hold changes whose write failed. They exist only in this
   // process's memory until a later write goes through (every write carries the whole lease map).
   const unsaved = new Map(); // leaseId -> Set of what
@@ -151,14 +162,14 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     console.error(`[Compute] NOT ON DISK (${what}). The lease file could not be written, so this exists only in the running dispatcher's memory. Do NOT restart the dispatcher until the lease file can be written again: a restart would act on the old lease data (a paid extension would be lost and the box released at its old expiry; a payment hold would be forgotten).`);
   }
   function noteUnsaved(leaseId, what) {
-    if (leaseFileUnreadable) return; // said by the unreadable-file line, every tick
+    if (writesRefused()) return; // said by the unreadable-file line, every tick
     if (!unsaved.has(leaseId)) unsaved.set(leaseId, new Set());
     unsaved.get(leaseId).add(what);
     sayUnsaved();
   }
   // true when the lease file was written (I-1b).
   function persist() {
-    if (leaseFileUnreadable) return false;
+    if (writesRefused()) return false;
     let ok = false;
     try { ok = persistLeases(leases) === true; } catch { ok = false; }
     if (ok) unsaved.clear();
@@ -232,8 +243,9 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // right now is left for the next tick: its new jail may not be on its lease yet.
   async function sweepOrphanJails() {
     const out = { removed: [], failed: [] };
-    // Round 4 (I-1a): with an unreadable lease file every jail is "a jail no lease knows".
-    if (leaseFileUnreadable) return out;
+    // Round 4 (I-1a): with an unreadable lease file every jail is "a jail no lease knows" (and with
+    // the boot pass refused (N1), the rentals were never loaded).
+    if (writesRefused()) return out;
     for (const [name, pcfg] of Object.entries(provCfgs)) {
       if (!pcfg || pcfg.type !== 'home-gpu') continue;
       let provider;
@@ -261,6 +273,10 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // Fix round 3 (M2): the renter's saved authorized_keys copy (only ever for a lift) is dropped
   // with the rental, either way.
   async function tryRelease(lease, provider) {
+    if (bootPassRefused) {
+      console.error(`[Compute] ${lease.id} is NOT released: ${bootPassRefused}.`);
+      return false;
+    }
     // Round 5 (R2): with leases.json unreadable every lease this process knows comes from the
     // last-good copy, and a release cannot be undone. Nothing is released on its word.
     if (leaseFileUnreadable) {
@@ -580,8 +596,9 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   async function acquireUnderCeiling(provider, candidate, opts = {}) {
     // Round 4 (I-1a): with the lease file unreadable the committed spend is unknown and the new
     // lease could not be written: nothing is acquired.
-    if (leaseFileUnreadable) {
-      const err = new Error(`LEASE_FILE_UNREADABLE: ${LEASES_PATH} cannot be read (${leaseFileUnreadable}); nothing is acquired until it is repaired and the dispatcher restarted`);
+    if (writesRefused()) {
+      const why = leaseFileUnreadable ? `${LEASES_PATH} cannot be read (${leaseFileUnreadable})` : bootPassRefused;
+      const err = new Error(`LEASE_FILE_UNREADABLE: ${why}; nothing is acquired until it is repaired and the dispatcher restarted`);
       err.code = 'LEASE_FILE_UNREADABLE';
       throw err;
     }
@@ -684,6 +701,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
     try {
+      if (bootPassRefused) { sayBootPassRefused(); return; } // N1: no tick until the restart
       if (leaseFileUnreadable) {
         sayLeaseFileUnreadable(); // I-1a: every tick, until it is repaired
         // Round 5 (R2): rentals known from the last-good copy get the reversible part of the
@@ -796,7 +814,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // (C1). Release terminal-job + non-job leases; a release failure keeps the lease as
   // release-pending. A still-active rental is REHYDRATED (kept in the map + file), not
   // wiped, so reconcile can expire/release it later (C3).
-  async function releaseOrphansOnBoot(isJobActive, { expiryBudget: bootBudget = null } = {}) {
+  async function releaseOrphansOnBoot(isJobActive, opts = {}) {
+    try {
+      return await releaseOrphansOnBootPass(isJobActive, opts);
+    } catch (e) {
+      // N1: the map in memory is empty or partial; nothing may be written from it.
+      // (an unreadable active-jobs.json says so, naming the file, in its own message)
+      bootPassRefused = `The compute boot pass stopped: ${(e && e.message) || e}`;
+      sayBootPassRefused();
+      throw e;
+    }
+  }
+
+  async function releaseOrphansOnBootPass(isJobActive, { expiryBudget: bootBudget = null } = {}) {
     const activeSet = typeof isJobActive === 'function' ? null : new Set(Object.keys(loadActiveJobs()));
     const active = isJobActive || ((jobId) => activeSet.has(jobId));
     // Round 4 (I-1a): a MISSING file is a fresh install (no leases). An UNREADABLE one is not
@@ -873,6 +903,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   function getLeases() { return [...leases.values()]; }
   // Round 4 (I-1a): why the lease file could not be read at boot, or null.
   function leaseFileProblem() { return leaseFileUnreadable; }
+  // N1: why the boot pass refused (its inputs unreadable, or it failed part-way), or null.
+  function bootInputProblem() { return bootPassRefused; }
 
   // Test/compat seams.
   function _injectBoundLease(lease, provider, agentId) {
@@ -885,7 +917,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   }
 
   return {
-    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem,
+    attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem, bootInputProblem,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
     releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
     expiryVerdict, // item 24b: the cleanup's local-expiry teardown asks through it too
@@ -899,7 +931,12 @@ function getCurrentController() { return current; }
 async function maybeStartComputeSupply({ cfg, agentConfigs, expiryBudget = null }) {
   if (!cfg || !cfg.compute || cfg.compute.enabled !== true) { current = null; return null; }
   const ctrl = createSupplyController({ cfg, agentConfigs });
-  try { await ctrl.releaseOrphansOnBoot(undefined, { expiryBudget }); } catch { /* boot best-effort */ }
+  try { await ctrl.releaseOrphansOnBoot(undefined, { expiryBudget }); } catch { /* said by the controller (N1 below) */ }
+  // Hire-duration fix round 2 (N1): a boot pass that could not read its inputs, or failed part-way,
+  // stops the start here: no card lock reclaimed, nothing attached, no reconcile loop, and the
+  // controller refuses every write. (An empty lease map persisted by the attach steps used to
+  // wipe leases.json and its last-good copy before the boot exited 1.)
+  if (ctrl.bootInputProblem()) { current = ctrl; return ctrl; }
   try {
     const { reclaimStaleHomeGpuLocks } = require('./providers/home-gpu');
     // Round 4 (I-1a): with an unreadable lease file no card lock is known to be stale.

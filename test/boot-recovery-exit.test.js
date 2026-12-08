@@ -135,3 +135,25 @@ test('M2: a file removed between the existence check and the read is still "no o
     } finally { fs.existsSync = realExists; }
   });
 });
+
+test('fix round 2, N1: a torn active-jobs.json with compute on — boot exits 1 and leases.json and .prev are unchanged', async (t) => {
+  let LEASES; let PREV; let body; let prev;
+  const r = await runStart({
+    agents: AGENT,
+    configLines: ['', '[compute]', 'enabled = true', 'max_usd_per_hour = 5'],
+    beforeStart: (home) => {
+      const dir = path.join(home, '.j41', 'dispatcher');
+      LEASES = path.join(dir, 'leases.json');
+      PREV = path.join(dir, 'leases.json.prev');
+      body = JSON.stringify({ 'home:live': { id: 'home:live', provider: 'home-gpu', state: 'ready', jobId: 'job-live', boundAgentId: 'gpu-1', expiresAt: Date.now() + 3600_000, usdPerHour: 0, meta: {} } }, null, 2);
+      prev = `${body}\n`;
+      fs.writeFileSync(LEASES, body);
+      fs.writeFileSync(PREV, prev);
+      fs.writeFileSync(path.join(dir, 'active-jobs.json'), '{"job-live": {"agentId"');
+    },
+  });
+  t.after(() => r.teardown());
+  assert.deepEqual(r.exits, [1]);
+  assert.equal(fs.readFileSync(LEASES, 'utf8'), body, 'leases.json unchanged');
+  assert.equal(fs.readFileSync(PREV, 'utf8'), prev, 'leases.json.prev unchanged');
+});
