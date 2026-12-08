@@ -9,6 +9,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { planPayJob } = require('../scripts/pay-jobs.js');
 
+// The killed run's token: a dead pid in THIS pid namespace (M3: another or an unknown namespace is
+// foreign and counts as running, so only a local pid can be judged dead).
+const DEAD_LOCAL_OWNER = `999999:1:b0123456789abcdef:s${require('../src/steal-gate').PID_NS || '-'}:aaaaaaaaaaaa`;
+
 test('no stated fee → a single agent output (never a computed 5%)', () => {
   const p = planPayJob({ amount: '10', payment: { address: 'iAGENT' } }, { platformFeeAddress: 'iFEE' });
   assert.equal(p.gate.allowed, true);
@@ -117,7 +121,7 @@ test('payOneJob: a next-SDK ambiguous send is recorded by err.txid', async () =>
 test('I5: a run killed mid-send leaves its intent; the next run pays nothing and says why (no --force here)', async () => {
   const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
   // The killed run: its intent is on file, naming a process that is gone.
-  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa' });
+  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: DEAD_LOCAL_OWNER });
   const h = payOneHarness({ send: async () => PJ_TX, store });
   const out = await h.run();
   assert.equal(out.code, 'PAY_AMBIGUOUS');
@@ -176,7 +180,7 @@ test('M1: sendHistoryReadable tells absent and valid from corrupt', () => {
 
 test('mutant 3: a job with a payment on file is refused before the gate and before any "sending" line', async () => {
   const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')));
-  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa' });
+  store.cas('job-pj-1', null, { txid: null, inflight: true, startedAt: 1, at: 1, kind: 'hire-pay', amount: 10, owner: DEAD_LOCAL_OWNER });
   const gate = [];
   const lines = [];
   const out = await payOneJob({

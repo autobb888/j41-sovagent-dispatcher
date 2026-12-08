@@ -391,7 +391,9 @@ test('M4a: through the CLI, the SDK capability decides: flagged SDK → PAY_FAIL
 const { runBuyerExtend } = require('../src/buyer-extend');
 const sg = require('../src/steal-gate');
 const freshStore = () => unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-unrec-unit-')));
-const deadOwner = '999999:1:b0123456789abcdef:s-:aaaaaaaaaaaa';
+// A dead sender in THIS pid namespace (M3: a token from another or an unknown namespace is foreign,
+// so it counts as running; only a local pid can be judged dead).
+const deadOwner = `999999:1:b0123456789abcdef:s${require('../src/steal-gate').PID_NS || '-'}:aaaaaaaaaaaa`;
 const BUYER_KEYS = { identity: 'buyer1@', iAddress: 'iBuyer1111111111111111111111111', address: 'RBuyer1111111111111111111111111', wif: 'x' };
 
 function extClient(calls) {
