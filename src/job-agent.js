@@ -24,7 +24,7 @@ const {
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
-const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs } = require('./session-end-clock');
+const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -315,7 +315,8 @@ let _disputeHoldUntilMs = 0;
 // Hire duration Task 2: the live session's end plus its grace (0 when there is none). Set by the
 // session-end clock, cleared when the session ends.
 let _sessionHoldUntilMs = 0;
-// { jobId, check } while processJob's session-end clock runs; the session_ending IPC calls check.
+// { jobId, check, probe } while processJob's session-end clock runs; the session_ending IPC calls
+// check, a dispute.filed / job.completed IPC calls probe (final review B-I6).
 let _sessionEnd = null;
 // Why the last session ended (the sessionPromise value). Read by tests.
 let _sessionEndReason = null;
@@ -1133,6 +1134,9 @@ async function main() {
           // registered post-delivery handler. Fall back to the queue only if
           // the handler isn't registered yet (waitForPostDelivery drains the
           // queue on entry).
+          // Final review B-I6: during a hire, a dispute.filed / job.completed first checks
+          // whether the job is still live (a job no longer live ends without delivery).
+          await probeSessionOnStatusIpc(msg);
           if (_postDeliveryHandler) {
             await _postDeliveryHandler(msg);
           } else {
@@ -1408,7 +1412,26 @@ async function handleSessionEndingIpc(msg) {
   await cur.check('ipc');
 }
 
-async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve) {
+/**
+ * Final review B-I6: while a hire runs (processJob), dispute.filed and job.completed only queue for
+ * the post-delivery wait. With idle off nothing else noticed that the job left in_progress until its
+ * end, which can be days away. Probe the clock: a job no longer live ends the session with no
+ * delivery (the dispute reconciler respawns into the dispute; a completed job frees the slot).
+ * The message is still routed as before by the caller. true when this hire was probed.
+ */
+async function probeSessionOnStatusIpc(msg) {
+  const cur = _sessionEnd;
+  if (!cur || !msg || (msg.type !== 'dispute.filed' && msg.type !== 'job.completed')) return false;
+  const id = (msg.data && msg.data.jobId) || msg.jobId;
+  if (id && id !== cur.jobId) return false;
+  console.log(`[SESSION] ${msg.type} arrived during the hire — checking it is still live`);
+  await cur.probe(msg.type);
+  return true;
+}
+
+// sessionProbeMs: how often a hire with idle off checks that it is still live (B-I6); main() passes
+// nothing (SESSION_PROBE_MS). 0 turns it off (only the end-clock tests do, for sequenced reads).
+async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve, { sessionProbeMs = SESSION_PROBE_MS } = {}) {
   _lastActivityAt = Date.now();
   _paused = false;
   let sessionEnded = false;
@@ -1858,14 +1881,20 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     },
     onGone: (status) => {
       if (sessionEnded) return;
-      log.warn('Hire is no longer live at its end time — ending without delivery', { jobId: job.id, status });
+      log.warn('Hire is no longer live — ending without delivery', { jobId: job.id, status });
       _skipDelivery = true;
       resolveSession('backend-ended');
     },
     log,
   });
-  _sessionEnd = { jobId: job.id, check: (source) => _sessionClock.check(source) };
+  _sessionEnd = { jobId: job.id, check: (source) => _sessionClock.check(source), probe: (source) => _sessionClock.probe(source) };
   _sessionClock.start();
+  // Final review B-I6: with idle off, idle no longer finds out that the job left in_progress (a
+  // dispute, an early completion, a backend close). Check every SESSION_PROBE_MS; the
+  // dispute.filed / job.completed IPCs check at once (probeSessionOnStatusIpc).
+  const _sessionProbe = _noIdlePause && sessionProbeMs > 0
+    ? setInterval(() => { _sessionClock.probe('interval').catch(() => {}); }, sessionProbeMs)
+    : null;
 
   // Idle timer — check periodically if we should pause (not auto-deliver)
   _idleMessageSent = false;
@@ -1983,6 +2012,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   _sessionEndReason = await sessionPromise;
   sessionEnded = true;
   _sessionClock.stop();
+  if (_sessionProbe) clearInterval(_sessionProbe);
   if (_sessionEnd && _sessionEnd.jobId === job.id) _sessionEnd = null;
   _sessionHoldUntilMs = 0;
   clearInterval(idleCheck);
@@ -2974,6 +3004,6 @@ if (require.main === module) {
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
   module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS,
-    processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
+    processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

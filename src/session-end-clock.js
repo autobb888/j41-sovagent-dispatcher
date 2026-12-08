@@ -68,6 +68,9 @@ const SESSION_HOLD_PAST_END_MS = SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
 // fire, so a delivery then races its own kill. It stops a grace earlier (end + 60), the same
 // 10-minute margin a normal end (delivered at the end, closed by the backend at end + grace) has.
 const EXTENSION_WAIT_PAST_END_MS = SESSION_HOLD_PAST_END_MS - SESSION_GRACE_MS;
+// Final review B-I6: how often a worker running a hire with idle off checks that the job is still
+// live (probe()). The idle path used to notice a dispute or an early completion within ~10 min.
+const SESSION_PROBE_MS = 5 * 60 * 1000;
 
 const LIVE_STATUSES = new Set(['accepted', 'in_progress']);
 
@@ -271,6 +274,33 @@ function createSessionEndClock({
     return checking;
   }
 
+  /**
+   * Final review B-I6: is the job still live? Re-read it and act ONLY on `gone` (the backend
+   * disputed, completed, cancelled or closed it): onGone, which ends the worker without delivering.
+   * Live, paused, unreadable or a failed read: nothing changes, the end clock keeps its course (a
+   * probe never moves the end and never delivers). Concurrent probes share one read.
+   */
+  let probing = null;
+  function probe(source = 'probe') {
+    if (done) return Promise.resolve();
+    if (probing) return probing;
+    probing = (async () => {
+      let job;
+      try { job = await readJob(); } catch (e) {
+        log.warn(`[SESSION] Could not read the job to check it is still live (${source}: ${e && e.message}) — no change`);
+        return;
+      }
+      if (done) return;
+      const verdict = sessionEndVerdict(job, knownEndsAtMs);
+      if (verdict.action !== 'gone') return;
+      log.info(`[SESSION] The hire is no longer live (${verdict.status}), noticed on ${source}`);
+      finish(onGone, verdict.status);
+    })()
+      .catch((e) => { log.warn(`[SESSION] Liveness check failed (${e && e.message}) — no change`); })
+      .finally(() => { probing = null; });
+    return probing;
+  }
+
   // C1: no end yet. Read the job until the backend stamps one, then arm at it. A job no longer live
   // is gone; an unreadable, paused or not-yet-started one is read again.
   async function pollStart() {
@@ -311,6 +341,7 @@ function createSessionEndClock({
       arm(now() + startPollMs, startPoll);
     },
     check,
+    probe,
     stop() { done = true; disarm(); },
     get endsAtMs() { return knownEndsAtMs; },
     get done() { return done; },
@@ -323,6 +354,7 @@ module.exports = {
   EXTENSION_WAIT_PAST_END_MS,
   SESSION_EXTENSION_WAIT_MS,
   START_POLL_MS,
+  SESSION_PROBE_MS,
   MAX_ARM_MS,
   armDelayMs,
   parseEndsAt,

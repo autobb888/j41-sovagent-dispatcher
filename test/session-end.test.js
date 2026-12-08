@@ -401,12 +401,17 @@ function fakeWorld({ status = 'in_progress', session = null, lifecycle, descript
 // An older backend sends the listing's idle fields and no idleAutoPause.
 const OLD_LIFECYCLE = { idleTimeout: 8, pauseTTL: 60, reactivationFee: 0 };
 
-async function runWorker(t, world, { envEndsAt } = {}) {
+// probe: false turns off the 5-minute liveness probe (B-I6) for the tests of the end clock itself,
+// whose fake getJob answers in sequence; true runs processJob exactly as main() calls it.
+async function runWorker(t, world, { envEndsAt, probe = false, beforeStart } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: T0 });
+  if (typeof beforeStart === 'function') beforeStart();
   if (envEndsAt) process.env.SESSION_ENDS_AT = envEndsAt; else delete process.env.SESSION_ENDS_AT;
   t.after(() => { delete process.env.SESSION_ENDS_AT; });
   let done = false;
-  const p = processJob(world.job, world.agent, 'soul', world.executor, () => {}).then((r) => { done = true; return r; });
+  const args = [world.job, world.agent, 'soul', world.executor, () => {}];
+  if (!probe) args.push({ sessionProbeMs: 0 });
+  const p = processJob(...args).then((r) => { done = true; return r; });
   await flush();
   return {
     p,
@@ -1062,4 +1067,163 @@ test('N5 clock: a no-status answer that carries an end is not trusted for it —
   assert.deepEqual(noStatus, thrown, 'the same as a failed read');
   assert.deepEqual(noStatus.endsAt, [], 'no end taken from an answer with no status');
   assert.equal(noStatus.ended.length, 1, 'nothing to wait from: wrapped up once, after the tries');
+});
+
+// ── Final review B-I6: with idle off, the worker notices a job that left in_progress mid-hire ──
+//
+// The idle path was also how a worker found out its job was no longer live (pause refused →
+// re-read → backend-ended). With idle off nothing replaced it: dispute.filed and job.completed only
+// queue for the post-delivery wait, so a buyer's mid-hire dispute surfaced only at the hire's end
+// (days), and an early completion held the slot to end + 71 min. The clock's probe() re-reads and
+// acts only on `gone`: the worker ends without delivering; the dispute reconciler respawns into
+// the dispute, and a completed job's slot is freed.
+
+const { SESSION_PROBE_MS } = require('../src/session-end-clock');
+
+test('B-I6 clock: probe() on a job no longer live ends it as gone (no delivery) and disarms', async () => {
+  for (const status of ['disputed', 'completed', 'cancelled', 'delivered']) {
+    const ft = fakeTimers();
+    const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 3 * 60 * MIN), reads: [{ status, session: { endsAt: iso(T0 + 3 * 60 * MIN) } }] });
+    clock.start();
+    await clock.probe('dispute.filed');
+    assert.deepEqual(seen.gone, [status]);
+    assert.deepEqual(seen.ended, [], `${status}: never a delivery`);
+    assert.equal(ft.timers.length, 0, 'the end timer is gone');
+    assert.equal(clock.done, true);
+  }
+});
+
+test('B-I6 clock: probe() on a live, paused or unreadable job changes nothing — the end clock keeps its course', async () => {
+  for (const answer of [live(T0 + 60 * MIN), live(T0 + 90 * MIN), { status: 'paused' }, {}, null, { throws: 'down' }]) {
+    const ft = fakeTimers();
+    const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [answer, live(T0 + 60 * MIN)] });
+    clock.start();
+    await clock.probe('interval');
+    assert.equal(seen.reads, 1, `${JSON.stringify(answer)}: read once`);
+    assert.deepEqual(seen.gone, []);
+    assert.deepEqual(seen.ended, [], 'nothing delivered');
+    assert.deepEqual(seen.endsAt, [T0 + 60 * MIN], 'the end is not moved by a probe');
+    assert.equal(ft.timers.length, 1, 'still armed');
+    await ft.advance(60 * MIN);
+    assert.deepEqual(seen.ended, ['timer'], 'and it wraps up at its end as before');
+  }
+});
+
+test('B-I6 clock: probes at once share one read; a probe after the end does not read', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, { endsAt: iso(T0 + 60 * MIN), reads: [{ status: 'disputed' }] });
+  clock.start();
+  await Promise.all([clock.probe('a'), clock.probe('b')]);
+  assert.equal(seen.reads, 1);
+  assert.deepEqual(seen.gone, ['disputed']);
+  await clock.probe('c');
+  assert.equal(seen.reads, 1, 'done: nothing read');
+  // stop() while a probe read is in flight: the late answer ends nothing
+  let answer;
+  const ft2 = fakeTimers();
+  const s2 = { gone: [] };
+  const c2 = createSessionEndClock({
+    endsAt: iso(T0 + 60 * MIN), readJob: () => new Promise((r) => { answer = r; }),
+    onEnd() {}, onGone: (s) => s2.gone.push(s), now: ft2.now, setTimer: ft2.setTimer, clearTimer: ft2.clearTimer, log: quiet,
+  });
+  c2.start();
+  const pending = c2.probe('x');
+  c2.stop();
+  answer({ status: 'disputed' });
+  await pending;
+  assert.deepEqual(s2.gone, []);
+});
+
+test('B-I6: the probe runs every 5 minutes', () => {
+  assert.equal(SESSION_PROBE_MS, 5 * MIN);
+});
+
+function probeWorld(reads) {
+  const end = T0 + 3 * 60 * MIN;
+  return fakeWorld({ lifecycle: { idleAutoPause: false }, session: { minutes: 180, endsAt: iso(end) }, reads });
+}
+
+test('B-I6 worker: dispute.filed mid-hire — the worker ends without delivering', async (t) => {
+  const { probeSessionOnStatusIpc } = jobAgent;
+  const w = probeWorld([live(T0 + 3 * 60 * MIN), { status: 'disputed', session: { endsAt: iso(T0 + 3 * 60 * MIN) } }]);
+  const run = await runWorker(t, w, { probe: true });
+  await run.advance(MIN);
+  assert.equal(await probeSessionOnStatusIpc({ type: 'dispute.filed', data: { jobId: 'another-job' } }), false, 'another job\'s event is not this hire\'s');
+  assert.equal(w.calls.getJob, 0);
+  await probeSessionOnStatusIpc({ type: 'dispute.filed', data: { jobId: w.job.id, reason: 'not what I asked' } });
+  await run.advance(10_000);
+  assert.equal(run.isDone(), false, 'the first read still showed it live (the event raced the status)');
+  await probeSessionOnStatusIpc({ type: 'dispute.filed', data: { jobId: w.job.id } });
+  await run.advance(10_000);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'backend-ended');
+  assert.equal(jobAgent.__sessionState().skipDelivery, true, 'no delivery: the reconciler respawns into the dispute');
+  assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE));
+  assert.equal(w.calls.finalize, 1, 'the session closed normally (finalize runs; main() skips the deliver)');
+});
+
+test('B-I6 worker: job.completed mid-hire — the worker ends, freeing the slot', async (t) => {
+  const { probeSessionOnStatusIpc } = jobAgent;
+  const w = probeWorld([{ status: 'completed' }]);
+  const run = await runWorker(t, w, { probe: true });
+  await run.advance(MIN);
+  await probeSessionOnStatusIpc({ type: 'job.completed', data: { jobId: w.job.id } });
+  await run.advance(10_000);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'backend-ended');
+  assert.equal(jobAgent.__sessionState().skipDelivery, true);
+  assert.equal(jobAgent.__sessionState().holdUntilMs, 0, 'the job clock is no longer held: the worker exits');
+});
+
+test('B-I6 worker: with idle off, a job that left in_progress with no event is noticed within 5 minutes; the probe stops at exit', async (t) => {
+  const w = probeWorld([live(T0 + 3 * 60 * MIN), { status: 'disputed' }]);
+  // Watch the probe's interval handle (the mocked timers have no public count; a stopped clock's
+  // probe reads nothing, so a leaked interval shows no extra read).
+  const made = [];
+  const cleared = new Set();
+  let restore = () => {};
+  const beforeStart = () => {
+    const si = globalThis.setInterval;
+    const ci = globalThis.clearInterval;
+    globalThis.setInterval = (fn, ms, ...a) => { const h = si(fn, ms, ...a); made.push({ h, ms }); return h; };
+    globalThis.clearInterval = (h) => { cleared.add(h); return ci(h); };
+    restore = () => { globalThis.setInterval = si; globalThis.clearInterval = ci; };
+  };
+  try {
+    const run = await runWorker(t, w, { probe: true, beforeStart });
+    await run.advance(5 * MIN - 10_000);
+    assert.equal(w.calls.getJob, 0, 'not read before the first probe');
+    await run.advance(10_000);
+    assert.equal(w.calls.getJob, 1, 'the 5-minute probe');
+    assert.equal(run.isDone(), false, 'still live');
+    await run.advance(5 * MIN);
+    await run.p;
+    assert.equal(w.calls.getJob, 2);
+    assert.equal(jobAgent.__sessionState().reason, 'backend-ended');
+    const reads = w.calls.getJob;
+    await run.advance(60 * MIN);
+    assert.equal(w.calls.getJob, reads, 'no read after the session ended');
+    const probes = made.filter((x) => x.ms === SESSION_PROBE_MS);
+    assert.equal(probes.length, 1, 'one probe interval');
+    assert.ok(cleared.has(probes[0].h), 'the interval is cleared when the session ends');
+  } finally { restore(); }
+});
+
+test('B-I6 worker: no probe interval while idle is on (the idle path still notices)', async (t) => {
+  const w = fakeWorld({ description: '', lifecycle: OLD_LIFECYCLE, session: null, reads: [{ status: 'in_progress' }] });
+  const run = await runWorker(t, w, { probe: true });
+  await run.advance(7 * MIN);
+  assert.equal(w.calls.getJob, 0, 'no 5-minute read');
+  await run.advance(2 * MIN);
+  assert.equal(w.calls.pauseJob, 1, 'the idle path as before');
+  await handleSessionEndingIpc({ type: 'session_ending', jobId: w.job.id });
+  await run.advance(10_000);
+  await run.p;
+});
+
+test('B-I6 wiring: the IPC switch probes on dispute.filed / job.completed before queueing them', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'job-agent.js'), 'utf8');
+  const ipc = src.slice(src.indexOf('async function handleIpcMessage('), src.indexOf('// Local mode — direct IPC via process.send'));
+  const dflt = ipc.slice(ipc.indexOf('default:'));
+  assert.match(dflt, /await probeSessionOnStatusIpc\(msg\);[\s\S]*if \(_postDeliveryHandler\)[\s\S]*ipcQueue\.push\(msg\)/, 'probed, then routed as before');
 });
