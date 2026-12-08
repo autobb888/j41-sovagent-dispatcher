@@ -16388,6 +16388,17 @@ async function runInboxSweep(state) {
 }
 
 /**
+ * The dispatcher's deferred kill comes this long after the session hold ends: the worker holds its
+ * own job clock to the same time, so a worker that wraps up or times out cleanly (signing its
+ * deletion attestation) then finishes before the dispatcher kills it. The same offset as the first
+ * timer's (JOB_TIMEOUT_MS + 60 s).
+ */
+const SESSION_KILL_SLACK_MS = 60_000;
+function sessionKillDelayMs(sessionHoldMs) {
+  return sessionHoldMs + SESSION_KILL_SLACK_MS;
+}
+
+/**
  * Hire duration Task 2: how long the job timeout must still wait for a live hire session, in ms
  * (0: kill as before). The end is the later of what the dispatcher knows (the spawn job's
  * session.endsAt, a job.session_ending webhook) and a fresh read; an extension can have moved it.
@@ -17169,7 +17180,7 @@ async function startJobContainer(state, job, agentInfo) {
       if (sessionHoldMs > 0) {
         console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
           `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
-        live._timeoutTimer = setTimeout(_onJobTimeout, sessionHoldMs + 60000);
+        live._timeoutTimer = setTimeout(_onJobTimeout, sessionKillDelayMs(sessionHoldMs));
         return;
       }
       live._killed = true;
@@ -17666,7 +17677,7 @@ async function startJobLocal(state, job, agentInfo) {
       if (sessionHoldMs > 0) {
         console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
           `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
-        live._timeoutTimer = setTimeout(_onLocalJobTimeout, sessionHoldMs + 60000);
+        live._timeoutTimer = setTimeout(_onLocalJobTimeout, sessionKillDelayMs(sessionHoldMs));
         return;
       }
       live._killed = true;
@@ -20698,7 +20709,7 @@ if (process.env.NODE_ENV === 'test') {
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
     buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError, mergeOnboardingAnswers,
-    sessionHoldBeforeKillMs,
+    sessionHoldBeforeKillMs, sessionKillDelayMs, SESSION_KILL_SLACK_MS,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.

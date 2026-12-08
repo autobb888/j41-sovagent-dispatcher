@@ -210,3 +210,44 @@ test('I1 job timeout: the kill hold covers the grace AND the extension wait (end
   h.entry.job.session.endsAt = iso(now + 20 * MIN);
   assert.equal(await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }), 90 * MIN);
 });
+
+// ── Fix round 1, M1: the guards that survived mutation ──
+
+const sessionEnding = (h, data) => handleWebhookEvent(h.state, AGENT.id, { event: 'job.session_ending', data: { jobId: h.jobId, ...data } });
+
+test('M1 webhook: the end kept for the job timeout only moves later; an unreadable end is not kept', async () => {
+  const now = Date.now();
+  const h = stateWith();
+  const cap = captureLogs();
+  try {
+    await sessionEnding(h, { endsAt: iso(now + 90 * MIN) });
+    assert.equal(h.entry.sessionEndsAt, iso(now + 90 * MIN));
+    await sessionEnding(h, { endsAt: iso(now + 30 * MIN) }); // a late, stale delivery of an earlier warning
+    assert.equal(h.entry.sessionEndsAt, iso(now + 90 * MIN), 'an earlier end never replaces a later one');
+    await sessionEnding(h, { endsAt: iso(now + 120 * MIN) });
+    assert.equal(h.entry.sessionEndsAt, iso(now + 120 * MIN), 'a later one does');
+    const g = stateWith();
+    await sessionEnding(g, { endsAt: 'not a time' });
+    assert.equal(g.entry.sessionEndsAt, undefined, 'garbage is not kept as an end');
+  } finally { cap.restore(); }
+});
+
+test('M1 webhook: a rental worker is not told to wrap up (a lease has no hire session)', async () => {
+  const h = stateWith({ active: { kind: 'gpu-rental' } });
+  const cap = captureLogs();
+  try { await sessionEnding(h, { endsAt: iso(Date.now()) }); } finally { cap.restore(); }
+  assert.deepEqual(h.sent, [], 'no session_ending IPC to a rental');
+  assert.ok(cap.lines.some((l) => /no live worker/.test(l)), cap.lines.join('\n'));
+});
+
+test('M1 job timeout: a deferred kill re-arms a minute past the hold, so the worker\'s own clock ends it first', () => {
+  assert.equal(cli.SESSION_KILL_SLACK_MS, 60_000);
+  assert.equal(cli.sessionKillDelayMs(5 * MIN), 5 * MIN + 60_000);
+  assert.equal(cli.sessionKillDelayMs(0), 60_000);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  for (const [fn, killer] of [['_onJobTimeout', 'await stopJobContainer(state, job.id);'], ['_onLocalJobTimeout', 'await stopJobLocal(state, job.id);']]) {
+    const at = src.indexOf(`async function ${fn}()`);
+    const body = src.slice(at, src.indexOf(killer, at));
+    assert.match(body, new RegExp(`live\\._timeoutTimer = setTimeout\\(${fn}, sessionKillDelayMs\\(sessionHoldMs\\)\\);`), `${fn} re-arms through sessionKillDelayMs`);
+  }
+});

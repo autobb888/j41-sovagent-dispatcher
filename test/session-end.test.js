@@ -166,6 +166,26 @@ test('clock: an unreadable job is asked again, then wraps up on the end it knows
   assert.deepEqual(seen.ended, ['timer'], 'inside the 10-minute grace');
 });
 
+test('clock: the read-failure count starts again after a read that worked (M1)', async () => {
+  const ft = fakeTimers();
+  const end1 = T0 + MIN;
+  const end2 = T0 + 10 * MIN;
+  // At end1: two failures, then a read with a later end. At end2 a single failure must be asked
+  // again, not count as the third of the earlier run (which wraps up on the end it knows).
+  const { clock, seen } = clockWith(ft, {
+    endsAt: iso(end1), reads: [{ throws: 'a' }, { throws: 'b' }, live(end2), { throws: 'c' }, live(end2)],
+  });
+  clock.start();
+  await ft.advance(MIN + 40_000);
+  assert.equal(seen.reads, 3);
+  assert.deepEqual(seen.endsAt, [end1, end2]);
+  await ft.advance(end2 - ft.now());
+  assert.equal(seen.reads, 4);
+  assert.deepEqual(seen.ended, [], 'one failure after a good read is asked again');
+  await ft.advance(20_000);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
 test('clock: a far end is armed in capped steps (setTimeout fires at once past 2^31-1 ms)', async () => {
   const ft = fakeTimers();
   const far = T0 + 30 * 24 * 60 * MIN;
