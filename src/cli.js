@@ -389,6 +389,7 @@ const {
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
 const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
+const { parseEndsAt, SESSION_GRACE_MS } = require('./session-end-clock');
 
 // ── Hire duration (J41 2026-12-06 plan, Task 2) ──
 // An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
@@ -15482,6 +15483,28 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'job.session_ending': {
+      // Hire duration Task 2: the backend warns at the hire's end time and closes it as delivered
+      // at grace end (data.graceEndsAt). A live worker is told to wrap up (it re-reads the job and
+      // delivers unless the end moved later). With no live worker there is nothing to tell: the
+      // backend closes the job itself, so this only logs.
+      if (!jobId) break;
+      const id8 = jobId.substring(0, 8);
+      const endingInfo = state.active.get(jobId);
+      if (endingInfo && data?.endsAt) {
+        const prev = parseEndsAt(endingInfo.sessionEndsAt);
+        const next = parseEndsAt(data.endsAt);
+        if (next != null && (prev == null || next > prev)) endingInfo.sessionEndsAt = new Date(next).toISOString();
+      }
+      const graceAt = data?.graceEndsAt || 'grace end';
+      if (endingInfo && endingInfo.kind !== 'gpu-rental' && sendToJobAgent(endingInfo, { type: 'session_ending', jobId })) {
+        console.log(`[Webhook] Job ${id8} reached its end time — the worker is wrapping up (the platform closes it at ${graceAt})`);
+      } else {
+        console.log(`[Webhook] Job ${id8} reached its end time with no live worker — the platform closes it as delivered at ${graceAt}`);
+      }
+      break;
+    }
+
     case 'job.paused': {
       if (data?.pauseReason === paySig.PAYMENT_HOLD_REASON) {
         // Payment hold: a rental keeps its box (credentials revoked), labour is paused.
@@ -16357,6 +16380,35 @@ async function runInboxSweep(state) {
   pruneInboxFailures(state._inboxFailures, seenInboxIds, completeView);
 }
 
+/**
+ * Hire duration Task 2: how long the job timeout must still wait for a live hire session, in ms
+ * (0: kill as before). The end is the later of what the dispatcher knows (the spawn job's
+ * session.endsAt, a job.session_ending webhook) and a fresh read; an extension can have moved it.
+ * A job the platform no longer runs (delivered, completed, cancelled...) holds nothing; an
+ * unreadable one holds on the known end. No session (an older backend, a rental) holds nothing and
+ * costs no read. Bounded: the end only moves with paid time, and the backend closes the hire at
+ * its end plus the grace.
+ */
+async function sessionHoldBeforeKillMs(state, active, jobId, { now = Date.now } = {}) {
+  if (!active) return 0;
+  const a = parseEndsAt(active.sessionEndsAt);
+  const b = parseEndsAt(active.job && active.job.session && active.job.session.endsAt);
+  let endMs = a == null ? b : (b == null ? a : Math.max(a, b));
+  if (endMs == null) return 0;
+  try {
+    const agentInfo = active.agentInfo || (state.agents || []).find((x) => x.id === active.agentId);
+    const fresh = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
+    const status = fresh && fresh.status;
+    if (status && !['accepted', 'in_progress', 'paused'].includes(status)) return 0;
+    const f = parseEndsAt(fresh && fresh.session && fresh.session.endsAt);
+    if (f != null && f > endMs) endMs = f;
+  } catch (e) {
+    console.warn(`[Timeout] could not read job ${String(jobId).substring(0, 8)} (${e.message}) — holding on the end already known`);
+  }
+  active.sessionEndsAt = new Date(endMs).toISOString();
+  return Math.max(0, endMs + SESSION_GRACE_MS - now());
+}
+
 // Load per-agent config (agent-config.json with fallback to executor fields in keys.json).
 // Returns {} if nothing is set. Used by both getExecutorEnvVars() and buildContainerEnv().
 function loadAgentConfig(agentId) {
@@ -16430,8 +16482,13 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   }
 
   // Per-job lifecycle from service config (not from cfg)
-  if (job.lifecycle?.idleTimeout) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
+  // Hire duration Task 2: a hire the backend runs without idle pause gets no idle timeout (the
+  // worker never idles it; its end time closes it). An older backend sends no idleAutoPause and
+  // keeps the idle timeout. The pause-TTL stays for legacy idle-paused jobs.
+  if (job.lifecycle?.idleTimeout && job.lifecycle?.idleAutoPause !== false) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
   if (job.lifecycle?.pauseTTL) env.PAUSE_TTL_MS = String(job.lifecycle.pauseTTL * 60000);
+  // Hire duration Task 2: the hire's end time, for the worker's wrap-up clock.
+  if (parseEndsAt(job.session?.endsAt) != null) env.SESSION_ENDS_AT = String(job.session.endsAt);
 
   // Optional MCP / executor-specific
   if (cfg.executor.mcp_command) env.J41_MCP_COMMAND = cfg.executor.mcp_command;
@@ -17085,6 +17142,16 @@ async function startJobContainer(state, job, agentInfo) {
       }
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
+      // Hire duration Task 2: a hire session still running outranks the job clock (a hire can last
+      // up to 7 days plus paid extensions). The container defers its own timeout the same way.
+      const sessionHoldMs = await sessionHoldBeforeKillMs(state, live, job.id);
+      if (!jobTimeoutStillOwns(state.active.get(job.id), timeoutGeneration)) return;
+      if (sessionHoldMs > 0) {
+        console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
+          `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
+        live._timeoutTimer = setTimeout(_onJobTimeout, sessionHoldMs + 60000);
+        return;
+      }
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing container`);
       await stopJobContainer(state, job.id);
@@ -17570,9 +17637,18 @@ async function startJobLocal(state, job, agentInfo) {
     // Same generation rule as the container path. A pause drops this timer.
     // A callback from the previous process must not kill the resumed one.
     const timeoutGeneration = (state._jobTimeoutSeq = (state._jobTimeoutSeq || 0) + 1);
-    const _timeoutTimer = setTimeout(async () => {
+    const _timeoutTimer = setTimeout(async function _onLocalJobTimeout() {
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
+      // Hire duration Task 2: as the container path — a live hire session defers the kill.
+      const sessionHoldMs = await sessionHoldBeforeKillMs(state, live, job.id);
+      if (!jobTimeoutStillOwns(state.active.get(job.id), timeoutGeneration)) return;
+      if (sessionHoldMs > 0) {
+        console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
+          `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
+        live._timeoutTimer = setTimeout(_onLocalJobTimeout, sessionHoldMs + 60000);
+        return;
+      }
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing process`);
       await stopJobLocal(state, job.id);
@@ -20602,6 +20678,7 @@ if (process.env.NODE_ENV === 'test') {
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
     buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError,
+    sessionHoldBeforeKillMs,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.

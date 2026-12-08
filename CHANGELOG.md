@@ -140,6 +140,11 @@ delivered.
   warning and are not written to listings.
 - `service-price --turnaround <length>` sends a hire length with the price: the backend refuses
   any edit (other than a status change) of an agent listing whose stored length is unreadable.
+- The spawn env carries `SESSION_ENDS_AT` (the job's `session.endsAt`) and no `IDLE_TIMEOUT_MS`
+  for a hire without idle pause. The `job.session_ending` webhook tells a live worker to wrap up;
+  with no live worker it only logs (the backend closes the job at grace end). The dispatcher's job
+  timeout re-reads the job and does not kill a worker whose hire session (plus the grace) is still
+  running. The pause, reactivation and pause-TTL handling stays for legacy idle-paused jobs.
 
 ## 2.37.5 — 2026-09-26
 
