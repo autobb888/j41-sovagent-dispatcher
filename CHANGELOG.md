@@ -186,9 +186,15 @@ delivered.
   compute on, the compute start (which in webhook mode runs before crash recovery) then writes
   nothing: `leases.json` and its last-good copy are left as they are, no card lock is reclaimed
   and no rental is released, swept or acquired. The same holds when the compute boot pass fails
-  part-way (a lease of an unknown provider, say): compute stays stopped, saying why every
-  reconcile tick, until the cause is fixed and the dispatcher restarted. `status` (local runtime)
-  warns, naming the file, and shows the rest.
+  part-way (a lease of an unknown provider, say; the message names the lease): compute stays
+  stopped, saying why every reconcile tick and in the start banner (`Compute supply: STOPPED`,
+  webhook and poll mode), until the cause is fixed and the dispatcher restarted. No rental is
+  re-adopted from it. Only reversible steps run meanwhile: a rental past its expiry that the
+  platform does not show paid is paused (unpaused if paid time appears), and a payment hold's
+  pause is kept in line. The boot pass also writes the lease file only once, at its end: a paid
+  extension it finds no longer writes the leases processed so far (which a later failure or a
+  kill left as the whole file). `status` (local runtime) warns, naming the file, and shows the
+  rest.
 - A job answer with no `status` is read as a failed read by the session clock (asked again, then
   wrapped up on the end already known), not as a closed job.
 
