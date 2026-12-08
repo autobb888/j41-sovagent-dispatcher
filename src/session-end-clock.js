@@ -12,11 +12,15 @@
  *    delivery grace) → armed again at the new end;
  *  - otherwise → onEnd once: the worker posts its wrap-up line and delivers.
  *
- * "Moved later" compares the re-read end with the end the clock knew, not with this machine's clock,
- * so a worker whose clock runs a little behind J41's still wraps up when the backend says the end has
- * come. A paused job (payment hold, seller pause) is asked again later: the backend credits the held
- * time to the end. A job that is no longer live (the backend closed it) is gone: nothing to deliver.
- * A job that cannot be read is asked again a few times, then the known end stands, inside the grace.
+ * The worker wraps up only once its own clock has reached the job's current end (final review B-I1):
+ * the end it re-reads, or on a failed read the end it already knows. A late or repeated end warning
+ * that arrives before that end re-arms the clock at it instead. So a worker whose clock runs behind
+ * J41's wraps up at its own reading of the end; the backend closes a hire still open at the end plus
+ * the 10-minute grace, so a worker more than the grace behind is closed by the backend before it
+ * delivers (there is no skew allowance). A paused job (payment hold, seller pause) is asked again
+ * later: the backend credits the held time to the end. A job that is no longer live (the backend
+ * closed it) is gone: nothing to deliver. A job that cannot be read is asked again a few times, then
+ * the known end stands, inside the grace.
  *
  * Fix round 1 (C1): the worker usually spawns BEFORE the end exists. job.started fires at the
  * in_progress transition and the dispatcher spawns at once; the backend stamps session_started_at /

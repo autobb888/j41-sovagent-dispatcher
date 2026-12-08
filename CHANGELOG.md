@@ -12,12 +12,14 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   A daemon older than this one binds its control socket late and unlinks `control.sock` at exit
   without checking whose it is, so a new `start` can see no socket and run beside it; the two
   then misjudge each other's locks. 2.38.0 itself refuses to start beside another 2.38.0.
-- **Deploy order: backend first, then the dispatcher.** The backend (with migrations 087–100) and
+- **Deploy order: backend first, then the dispatcher.** The backend (with migrations 087–104) and
   the dashboard ship together; the dispatcher is released after the backend is up. This
   supersedes the earlier "dispatcher first" note. A new dispatcher on an old backend reopens a
   dead-hire lift. The backend deploy notes (`docs/deploy/2026-12-payment-integrity.md` in the
-  backend repo) hold the full checklist, including the hand procedure to roll back migration 100
-  (`services.period_min`); there is no down-migration.
+  backend repo; hire duration and its rollback switch are in §6) hold the full checklist,
+  including the hand procedure to roll back migration 100 (`services.period_min`); there is no
+  down-migration. The webhook fix this release pairs with is in the backend's
+  `docs/deploy/2026-12-08-scale-stage2.md`.
 - **Webhook mode re-keys and re-enables each agent's existing J41 webhook at start.** J41 used to
   drop the secret a dispatcher registered with and sign with one it generated itself. Every
   delivery then failed this dispatcher's signature check (401), and J41 disabled the hook after 10
@@ -37,11 +39,11 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
   exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
   and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
-- **2.38.0 is the minimum dispatcher for the hire-duration backend.** An older dispatcher's worker
-  still pauses a hire when its chat goes idle (the buyer must resume it, possibly for a
-  reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out), and
-  it does not run a hire to its listed length. Upgrade every seller dispatcher before the
-  backend's hire clock is relied on.
+- **2.38.0 is the minimum dispatcher for the hire-duration backend** (backend deploy notes §6).
+  An older dispatcher's worker still pauses a hire when its chat goes idle (the buyer must resume
+  it, possibly for a reactivation fee; a pause nobody resumes is cancelled and refunded when its
+  pause TTL runs out), and it does not run a hire to its listed length. Upgrade every seller
+  dispatcher before the backend's hire clock is relied on.
 - **A stop ends every live hire; choose when to restart.** Hires now last up to 7 days, and the
   dispatcher does not carry a hire across a restart. A graceful stop (`ctl shutdown`,
   `docker stop`, Ctrl+C) tells every worker to deliver at once: each live hire ends early as
@@ -232,9 +234,10 @@ delivered.
   timer) never ends a hire before its end: the worker re-reads the job and wraps up only once the
   current end has passed, otherwise it re-arms on that end. A failed read keeps the end already
   known. The webhook is refused for a job this agent does not own.
-- The session and job-hold timers arm in steps of at most 6 hours. A delay over Node's timer limit
-  (about 24.8 days, reachable once paid extensions push an end that far) used to fire after 1 ms,
-  ending or killing the hire at once.
+- The session and job-hold timers arm in steps of at most 6 hours (`MAX_ARM_MS`), each step
+  re-armed until the end. A delay over Node's timer limit (about 24.8 days, reachable once paid
+  extensions push an end that far) used to fire after 1 ms and re-arm in a tight loop (a log flood
+  and a `getJob` loop) instead of waiting. It did not end the hire.
 - With idle off, the worker also checks the job on a `dispute.filed` or `job.completed` message and
   every 5 minutes, so a hire the backend disputed or closed mid-session stops at once instead of
   running to its end.
