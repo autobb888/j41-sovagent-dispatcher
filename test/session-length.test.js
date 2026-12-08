@@ -72,3 +72,28 @@ test('M6 sessionLengthError: an empty service_type is a type, as on the backend 
   assert.notEqual(sessionLengthError({ turnaround: 'fast' }), null, 'no type: an agent listing');
   assert.equal(sessionLengthError({ serviceType: 'gpu-rental', turnaround: 'fast' }), null, 'a camelCase listing (the SDK\'s) is typed too');
 });
+
+// Final review B-M3: a template's listing length is the length its hire really lasts. A readable
+// value under an hour is clamped to 60 minutes, so "15 minutes" in the listing text disagreed with
+// the hire. Every template that lists a labour service states a length in [1 hour, 7 days] as is.
+test('B-M3: every template states a readable hire length of at least 1 hour (no silent clamp)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const dir = path.join(__dirname, '..', 'templates');
+  const raw = (v) => {
+    const m = /^(\d+) ?(minutes?|hours?|days?|m|h|d)$/.exec(String(v).trim().toLowerCase());
+    return m ? Number(m[1]) * ({ m: 1, h: 60, d: 1440 }[m[2][0]]) : null;
+  };
+  let checked = 0;
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name, 'config.json');
+    if (!fs.existsSync(file)) continue;
+    const svc = JSON.parse(fs.readFileSync(file, 'utf8')).service;
+    if (!svc || svc.turnaround == null) continue;
+    checked += 1;
+    const minutes = sessionMinutesFromTurnaround(svc.turnaround);
+    assert.notEqual(minutes, null, `${name}: "${svc.turnaround}" is readable`);
+    assert.equal(raw(svc.turnaround), minutes, `${name}: "${svc.turnaround}" is the length the hire lasts (not clamped)`);
+  }
+  assert.ok(checked >= 5, `${checked} templates checked`);
+});
