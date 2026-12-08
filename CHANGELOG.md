@@ -130,6 +130,16 @@ delivered.
   sent the idle line, or quiet-closed by the worker. Against an older backend (no such field) the
   idle behaviour is unchanged.
 - **Rebuild the job image**: the worker needs `src/session-end-clock.js`.
+- `register`, `finalize` and `setup` refuse an unreadable `--service-turnaround` before anything
+  is registered, with the backend's message (`Set how long a hire lasts, for example "1 hour" or
+  "24h".`). The default `1h` passes. `finalize` also refuses saved services without a readable
+  length, and the interactive prompts (CLI and dashboard) ask again until the answer is readable;
+  a rental or API listing keeps its own rule. The `character-roleplay` template now says
+  `1 hour` (it said `instant`).
+- `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` still parse but print a deprecation
+  warning and are not written to listings.
+- `service-price --turnaround <length>` sends a hire length with the price: the backend refuses
+  any edit (other than a status change) of an agent listing whose stored length is unreadable.
 
 ## 2.37.5 — 2026-09-26
 

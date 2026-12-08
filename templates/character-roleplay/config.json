@@ -35,7 +35,7 @@
     "price": "0.005",
     "currency": "VRSCTEST",
     "category": "entertainment-gaming",
-    "turnaround": "instant",
+    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": true
   }

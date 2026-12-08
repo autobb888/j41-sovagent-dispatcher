@@ -1,0 +1,184 @@
+'use strict';
+// Hire duration (J41 2026-12-06 plan, Task 2): every agent listing the dispatcher writes carries a
+// readable hire length. The backend refuses an agent or dataset listing create/update whose
+// turnaround it cannot read (SESSION_LENGTH_REQUIRED); the CLI refuses the same values first, with
+// the same message, before anything is registered. The idle/pause/reactivation listing fields are
+// gone: the options still parse, print a deprecation warning and are not written.
+//
+// The CLI runs in its own process with HOME under os.tmpdir() and J41_API_URL on a closed local
+// port, so nothing can reach a platform.
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const CLI_SRC = fs.readFileSync(path.join(ROOT, 'src', 'cli.js'), 'utf8');
+const DASH_SRC = fs.readFileSync(path.join(ROOT, 'src', 'dashboard.js'), 'utf8');
+const { SESSION_LENGTH_REQUIRED_MESSAGE, turnaroundPromptValidate, sessionMinutesFromTurnaround } = require('../src/session-length');
+
+function freshHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-listing-len-'));
+  fs.mkdirSync(path.join(home, '.j41'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.j41', 'dispatcher-security-initialized'), 'test');
+  return home;
+}
+
+function runCli(home, args) {
+  // A closed local port; J41_ALLOW_INSECURE lets the SDK construct against it (nothing listens).
+  const env = { ...process.env, HOME: home, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1' };
+  delete env.NODE_ENV;
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), ...args], { env, encoding: 'utf8', timeout: 30000 });
+  return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+function writeAgent(home, id, { identity = 'seller1@', services } = {}) {
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({
+    address: 'RTestAddr', wif: 'UtestWif', network: 'verustest', identity, iAddress: 'iTestSeller', kind: 'agent',
+  }));
+  if (services) {
+    fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({
+      profile: { name: 'Seller', type: 'autonomous', description: 'A seller that reviews code.' },
+      services,
+    }));
+  }
+}
+
+for (const [cmd, args] of [
+  ['register', ['register', 'agent-x', 'sellerx', '--service-turnaround', 'fast']],
+  ['finalize', ['finalize', 'agent-x', '--service-turnaround', '1.5 hours']],
+  ['setup', ['setup', 'agent-x', 'sellerx', '--service-turnaround', 'instant']],
+]) {
+  test(`${cmd}: an unreadable --service-turnaround is refused first, with the backend's message`, () => {
+    const home = freshHome();
+    const r = runCli(home, args);
+    assert.equal(r.status, 1, r.out);
+    assert.ok(r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+    assert.ok(!/not found|Step 1\/4/.test(r.out), `refused before anything else ran: ${r.out}`);
+  });
+}
+
+test('register: the default turnaround (1h) passes the check', () => {
+  const home = freshHome();
+  const r = runCli(home, ['register', 'agent-x', 'sellerx']);
+  assert.ok(!r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+  assert.match(r.out, /Agent agent-x not found/, 'it went on to the next step');
+});
+
+test('register: --idle-timeout, --pause-ttl and --reactivation-fee parse, warn that they are deprecated, and go on', () => {
+  const home = freshHome();
+  const r = runCli(home, ['register', 'agent-x', 'sellerx', '--idle-timeout', '10', '--pause-ttl', '60', '--reactivation-fee', '0']);
+  assert.ok(!/unknown option/.test(r.out), r.out);
+  for (const flag of ['--idle-timeout', '--pause-ttl', '--reactivation-fee']) {
+    assert.match(r.out, new RegExp(`${flag} is deprecated and ignored`), `${flag}: ${r.out}`);
+  }
+  assert.match(r.out, /Agent agent-x not found/);
+});
+
+test('finalize: a saved service with an unreadable turnaround is refused before anything is published', () => {
+  const home = freshHome();
+  writeAgent(home, 'agent-y', { services: [{ name: 'Code Review', price: 1, currency: 'VRSCTEST', turnaround: '15 min' }] });
+  const r = runCli(home, ['finalize', 'agent-y']);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /Service "Code Review"/);
+  assert.ok(r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+  assert.ok(!/Finalize stage|Finalize failed/.test(r.out), `nothing was sent: ${r.out}`);
+});
+
+test('service-price: an unreadable --turnaround is refused before anything is sent', () => {
+  const home = freshHome();
+  const r = runCli(home, ['service-price', 'agent-x', 'svc-1', '--price', '1', '--turnaround', 'fast', '--yes']);
+  assert.equal(r.status, 1, r.out);
+  assert.ok(r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+  assert.ok(!/not registered/.test(r.out), r.out);
+});
+
+// ── the builders ──
+
+const cli = require('../src/cli.js');
+
+test('buildServiceFromOptions: no idle, pause or reactivation fields on a new listing; turnaround defaults to 1h', () => {
+  const [svc] = cli.buildServiceFromOptions({
+    serviceName: 'Review', servicePrice: '1', idleTimeout: '10', pauseTtl: '60', reactivationFee: '0',
+  });
+  assert.equal(svc.turnaround, '1h');
+  assert.equal(sessionMinutesFromTurnaround(svc.turnaround), 60);
+  for (const k of ['idleTimeout', 'pauseTTL', 'reactivationFee']) assert.ok(!(k in svc), `${k} is not written`);
+});
+
+test('servicesSessionLengthError: names the first agent service with no readable length; rentals and API access are exempt', () => {
+  assert.equal(cli.servicesSessionLengthError([{ name: 'A', turnaround: '2h' }]), null);
+  assert.match(cli.servicesSessionLengthError([{ name: 'A', turnaround: '2h' }, { name: 'B', turnaround: '15 min' }]), /^Service "B": /);
+  assert.ok(cli.servicesSessionLengthError([{ name: 'C' }]).includes(SESSION_LENGTH_REQUIRED_MESSAGE));
+  assert.equal(cli.servicesSessionLengthError([{ name: 'R', serviceType: 'gpu-rental', turnaround: 'fast' }]), null);
+  assert.equal(cli.servicesSessionLengthError([{ name: 'P', serviceType: 'api-endpoint', turnaround: 'real-time' }]), null);
+  assert.equal(cli.servicesSessionLengthError([]), null);
+  assert.equal(cli.servicesSessionLengthError(null), null);
+});
+
+test('askTurnaround: asks again until the answer is readable', async () => {
+  const answers = ['15 min', 'instant', '2 hours'];
+  const asked = [];
+  const lines = [];
+  const err = console.error;
+  console.error = (...a) => lines.push(a.join(' '));
+  let got;
+  try {
+    got = await cli.askTurnaround(async (q, def) => { asked.push([q, def]); return answers.shift(); }, 'How long does a hire last?', '1 hour');
+  } finally { console.error = err; }
+  assert.equal(got, '2 hours');
+  assert.equal(asked.length, 3);
+  assert.equal(asked[0][1], '1 hour', 'the default is readable');
+  assert.equal(lines.filter((l) => l.includes(SESSION_LENGTH_REQUIRED_MESSAGE)).length, 2);
+});
+
+test('turnaroundPromptValidate: true for a readable length, the backend message otherwise; rentals and API listings are not held to it', () => {
+  assert.equal(turnaroundPromptValidate('15 minutes'), true);
+  assert.equal(turnaroundPromptValidate('fast'), SESSION_LENGTH_REQUIRED_MESSAGE);
+  assert.equal(turnaroundPromptValidate(''), SESSION_LENGTH_REQUIRED_MESSAGE);
+  const { turnaroundValidatorFor } = require('../src/session-length');
+  assert.equal(turnaroundValidatorFor(null)('fast'), SESSION_LENGTH_REQUIRED_MESSAGE);
+  assert.equal(turnaroundValidatorFor('agent')('fast'), SESSION_LENGTH_REQUIRED_MESSAGE);
+  assert.equal(turnaroundValidatorFor('dataset')('fast'), SESSION_LENGTH_REQUIRED_MESSAGE);
+  assert.equal(turnaroundValidatorFor('api-endpoint')('real-time'), true);
+  assert.equal(turnaroundValidatorFor('gpu-rental')('fast'), true);
+});
+
+test('wiring: both interactive CLI prompts ask through askTurnaround; the dashboard prompts validate', () => {
+  const profileSetup = CLI_SRC.slice(CLI_SRC.indexOf('async function interactiveProfileSetup('), CLI_SRC.indexOf('function buildServiceFromOptions('));
+  assert.match(profileSetup, /const svcTurnaround = await askTurnaround\(ask, /);
+  const onboardingAt = CLI_SRC.indexOf('async function interactiveOnboarding(');
+  const onboarding = CLI_SRC.slice(onboardingAt, CLI_SRC.indexOf('\n}\n', onboardingAt));
+  assert.match(onboarding, /serviceTurnaround = await askTurnaround\(ask, /);
+  const prompts = DASH_SRC.match(/name: '(svcTurnaround|newTurnaround)'[^\n]*/g) || [];
+  assert.equal(prompts.length, 3, 'three dashboard turnaround prompts');
+  for (const p of prompts) assert.match(p, /validate: (turnaroundPromptValidate|turnaroundValidatorFor\(lengthKind\))/, p);
+});
+
+test('wiring: register, finalize and setup check the options first; finalize, register and setup check the services', () => {
+  const register = CLI_SRC.slice(CLI_SRC.indexOf(".command('register <agent-id>"), CLI_SRC.indexOf(".command('finalize <agent-id>"));
+  const finalize = CLI_SRC.slice(CLI_SRC.indexOf(".command('finalize <agent-id>"), CLI_SRC.indexOf(".command('recover <agent-id>"));
+  const setupAt = CLI_SRC.indexOf(".command('setup <agent-id>");
+  const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
+  for (const [name, body] of [['register', register], ['finalize', finalize], ['setup', setup]]) {
+    assert.match(body, /\.option\('--idle-timeout <minutes>'/, `${name} parses --idle-timeout`);
+    assert.match(body, /checkListingOptions\(options\);/, `${name} checks its options`);
+    assert.match(body, /exitOnServicesSessionLength\(/, `${name} checks the services it publishes`);
+  }
+});
+
+test('every template carries a readable hire length', () => {
+  const dir = path.join(ROOT, 'templates');
+  for (const name of fs.readdirSync(dir)) {
+    const p = path.join(dir, name, 'config.json');
+    if (!fs.existsSync(p)) continue;
+    const tpl = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!tpl.service) continue;
+    assert.notEqual(sessionMinutesFromTurnaround(tpl.service.turnaround), null, `${name}: "${tpl.service.turnaround}"`);
+  }
+});

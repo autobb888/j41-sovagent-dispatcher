@@ -388,6 +388,77 @@ const {
   assertApiSetupKind,
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
+const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
+
+// ── Hire duration (J41 2026-12-06 plan, Task 2) ──
+// An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
+// dataset listing create/update whose turnaround it cannot read (SESSION_LENGTH_REQUIRED); these
+// refuse the same values first, with the same message, before anything is registered. The idle,
+// pause-TTL and reactivation-fee listing fields are gone: idle never pauses a hire.
+const DEPRECATED_LIFECYCLE_OPTIONS = [
+  ['idleTimeout', '--idle-timeout'],
+  ['pauseTtl', '--pause-ttl'],
+  ['reactivationFee', '--reactivation-fee'],
+];
+
+const DEPRECATED_IDLE_HELP = 'Deprecated, ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it';
+const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days)';
+
+/** The --service-turnaround refusal, or null. The default (1h) is readable. */
+function sessionLengthOptionError(options) {
+  const v = options && options.serviceTurnaround;
+  if (v === undefined || v === null) return null;
+  return sessionMinutesFromTurnaround(String(v)) === null
+    ? `--service-turnaround "${v}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`
+    : null;
+}
+
+/** Warn once per deprecated lifecycle option given; they are never written to a listing. */
+function warnDeprecatedLifecycleOptions(options) {
+  const given = DEPRECATED_LIFECYCLE_OPTIONS.filter(([key]) => options && options[key] !== undefined);
+  for (const [, flag] of given) {
+    console.warn(`⚠️  ${flag} is deprecated and ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it.`);
+  }
+  return given.map(([, flag]) => flag);
+}
+
+/** register / finalize / setup: warn on deprecated options, refuse an unreadable length (exit 1). */
+function checkListingOptions(options) {
+  warnDeprecatedLifecycleOptions(options);
+  const err = sessionLengthOptionError(options);
+  if (err) {
+    console.error(`❌ ${err}`);
+    process.exit(1);
+  }
+}
+
+/** The first agent or dataset service with no readable length, as a message; null when all are fine. */
+function servicesSessionLengthError(services) {
+  for (const svc of Array.isArray(services) ? services : []) {
+    if (!svc) continue;
+    const err = sessionLengthError({ service_type: svc.serviceType || svc.service_type || null, turnaround: svc.turnaround });
+    if (err) return `Service "${svc.name || '?'}": ${err.message}`;
+  }
+  return null;
+}
+
+/** Refuse (exit 1) before publishing services the backend would refuse. */
+function exitOnServicesSessionLength(services, hint) {
+  const err = servicesSessionLengthError(services);
+  if (!err) return;
+  console.error(`❌ ${err}`);
+  if (hint) console.error(`   ${hint}`);
+  process.exit(1);
+}
+
+/** Interactive turnaround prompt: asks again until the answer is a readable hire length. */
+async function askTurnaround(ask, question, def = '1 hour') {
+  for (;;) {
+    const answer = await ask(question, def);
+    if (sessionMinutesFromTurnaround(answer) !== null) return answer;
+    console.error(`  ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+  }
+}
 
 function assertDataDescriptions(kind, identity, descriptions) {
   const err = refuseDataListingDescriptions({ kind, identity, descriptions });
@@ -999,7 +1070,7 @@ async function interactiveProfileSetup(keys, soulContent) {
       if (!svcName) break;
       const svcDesc = await ask('    What does the buyer get?', description);
       const svcPrice = parseFloat(await ask(`    Price in ${NATIVE_COIN}`, '0.5')) || 0.5;
-      const svcTurnaround = await ask('    How long does it take? (e.g. "15 min", "1 hour")', '15 min');
+      const svcTurnaround = await askTurnaround(ask, '    How long does a hire last? (e.g. "1 hour", "24h", "2 days")', '1 hour');
 
       services.push({
         name: svcName,
@@ -1154,13 +1225,8 @@ function buildServiceFromOptions(options, descriptionFallback) {
       console.warn(`⚠️  Invalid --refund-policy JSON: ${e.message}`);
     }
   }
-  // Service lifecycle fields
-  const idleTimeout = parseInt(options.idleTimeout, 10);
-  if (idleTimeout >= 5 && idleTimeout <= 2880) svc.idleTimeout = idleTimeout;
-  const pauseTtl = parseInt(options.pauseTtl, 10);
-  if (pauseTtl >= 15 && pauseTtl <= 10080) svc.pauseTTL = pauseTtl;
-  const reactivationFee = parseFloat(options.reactivationFee);
-  if (reactivationFee >= 0 && reactivationFee <= 1000) svc.reactivationFee = reactivationFee;
+  // Hire duration: no idle / pause-TTL / reactivation-fee fields. A hire lasts its turnaround and
+  // idle never pauses it; the deprecated options are warned about and not written.
   return [svc];
 }
 
@@ -1174,16 +1240,13 @@ function addServiceOptions(cmd) {
     .option('--service-price <price>', 'Service price')
     .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
     .option('--service-category <cat>', 'Service category')
-    .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+    .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
     .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay|split)', 'prepay')
     .option('--service-private-mode', 'Enable private mode for this service')
     .option('--service-sovguard', 'Require SovGuard protection (default: true)')
     .option('--service-accepted-currencies <json>', 'Accepted currencies as JSON array: [{"currency":"VRSC","price":10}]')
     .option('--resolution-window <minutes>', 'Resolution window in minutes (default: 60)', '60')
-    .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}')
-    .option('--idle-timeout <minutes>', 'Minutes before auto-idle (5-2880, default: 10)', '10')
-    .option('--pause-ttl <minutes>', 'Minutes paused before auto-cancel (15-10080, default: 60)', '60')
-    .option('--reactivation-fee <amount>', 'Cost to wake idle agent (0-1000, default: 0)', '0');
+    .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}');
 }
 
 /**
@@ -1240,7 +1303,7 @@ async function interactiveOnboarding(identityName, kind) {
     servicePrice = await ask('Primary price', '0.5');
     serviceCurrency = await ask('Primary currency', NATIVE_COIN);
     serviceCategory = await ask('Service category', 'development');
-    serviceTurnaround = await ask('Turnaround time', '5 minutes');
+    serviceTurnaround = await askTurnaround(ask, 'How long does a hire last? (e.g. "1 hour", "24h")', '1 hour');
     servicePaymentTerms = await ask('Payment terms (prepay|postpay|split)', 'prepay');
     servicePrivateMode = await ask('Private mode? (y/N)', 'N');
     serviceSovguard = await ask('Require SovGuard? (Y/n)', 'Y');
@@ -1895,7 +1958,10 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -1914,6 +1980,7 @@ program
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .action(async (agentId, identityName, options) => {
+    checkListingOptions(options); // hire duration: refused before anything is registered
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -1988,6 +2055,7 @@ program
       }
 
       serviceData = labourServicesOrEmpty(kind, keys.identity, serviceData);
+      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: j41-dispatcher finalize ${agentId} --service-turnaround "1 hour"`);
       assertDataDescriptions(kind, keys.identity || preview, [
         profileData && profileData.description,
         ...(serviceData || []).map((s) => s && s.description),
@@ -2112,7 +2180,10 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -2126,6 +2197,7 @@ program
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .action(async (agentId, options) => {
+    checkListingOptions(options); // hire duration: refused before anything is published
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -2185,6 +2257,7 @@ program
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
+    exitOnServicesSessionLength(services, `Set it with --service-turnaround, or edit agents/${agentId}/profile.json. Nothing was published.`);
     assertDataDescriptions(keys.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -6397,7 +6470,10 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -6441,6 +6517,8 @@ program
         }
       }
     }
+
+    checkListingOptions(options); // hire duration: refused before keys, identity or listing
 
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Agent Setup                      ║');
@@ -6569,6 +6647,7 @@ program
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
+    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: j41-dispatcher finalize ${agentId} --service-turnaround "1 hour"`);
     assertDataDescriptions(keys.kind || options.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -6881,6 +6960,7 @@ program
   .command('service-price <agent-id> <service-id>')
   .description('Set one service price via PUT /v1/me/services/:id. Refuses a price below 0.0001. On a dataset service this price is per returned row.')
   .requiredOption('--price <amount>', 'Price in the service currency')
+  .option('--turnaround <length>', 'Also set how long a hire lasts ("1 hour", "24h"). An agent listing without a readable length cannot be edited until it has one')
   .option('--yes', 'Send the update')
   .action(async (agentId, serviceId, options) => {
     const { assertServicePrice } = require('./service-price');
@@ -6891,8 +6971,13 @@ program
       console.error(`❌ ${e.message}`);
       process.exit(1);
     }
+    if (options.turnaround !== undefined && sessionMinutesFromTurnaround(options.turnaround) === null) {
+      console.error(`❌ --turnaround "${options.turnaround}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+      process.exit(1);
+    }
+    const update = options.turnaround !== undefined ? { price, turnaround: options.turnaround } : { price };
     if (!options.yes) {
-      console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}.`);
+      console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}${update.turnaround ? ` and its hire length to ${update.turnaround}` : ''}.`);
       return;
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -6910,10 +6995,13 @@ program
     });
     try {
       await agent.authenticate();
-      await agent.client.updateService(serviceId, { price });
-      console.log(`✅ Service ${serviceId} price set to ${price}`);
+      await agent.client.updateService(serviceId, update);
+      console.log(`✅ Service ${serviceId} price set to ${price}${update.turnaround ? `, hire length ${update.turnaround}` : ''}`);
     } catch (e) {
       console.error(`❌ ${e.message}`);
+      if (/SESSION_LENGTH_REQUIRED/.test(`${e && e.code} ${e && e.message}`) || String(e && e.message).includes(SESSION_LENGTH_REQUIRED_MESSAGE)) {
+        console.error('   This listing has no readable hire length. Send one with the price: --turnaround "1 hour"');
+      }
       process.exit(1);
     } finally {
       try { agent.stop?.(); } catch {}
@@ -20512,6 +20600,8 @@ if (process.env.NODE_ENV === 'test') {
   module.exports = { finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
+    // Hire duration Task 2: listing length checks.
+    buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.

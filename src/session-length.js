@@ -54,7 +54,22 @@ function sessionLengthError(listing) {
     : null;
 }
 
+/** An inquirer `validate`: true for a readable length, else the backend's message. */
+function turnaroundPromptValidate(value) {
+  return sessionMinutesFromTurnaround(value) === null ? SESSION_LENGTH_REQUIRED_MESSAGE : true;
+}
+
+/**
+ * The prompt validator for a listing of `serviceType`: agent / dataset (or no type) need a readable
+ * length; a gpu-rental or an api-endpoint listing keeps its own rule, so anything goes here.
+ */
+function turnaroundValidatorFor(serviceType) {
+  return serviceType == null || SESSION_SERVICE_TYPES.has(serviceType) ? turnaroundPromptValidate : () => true;
+}
+
 module.exports = {
+  turnaroundPromptValidate,
+  turnaroundValidatorFor,
   SESSION_MIN_MINUTES,
   SESSION_MAX_MINUTES,
   SESSION_LENGTH_REQUIRED_MESSAGE,
