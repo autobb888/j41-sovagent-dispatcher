@@ -59,12 +59,18 @@ const CFG = { compute: { enabled: true, max_usd_per_hour: 5, providers: { box: {
 
 test('N1: a torn active-jobs.json — the compute start writes no lease file, .prev included, and stops', async () => {
   const before = lay({ 'home:a': live('home:a'), 'home:b': live('home:b') }, '{"job-a": {"agentId"');
+  // home:a's card lock (device 0): with no rental loaded every lock looks stale
+  const lockDir = path.join(TEST_HOME, '.j41', 'dispatcher', 'locks');
+  fs.mkdirSync(lockDir, { recursive: true });
+  fs.writeFileSync(path.join(lockDir, 'gpu-0.lock'), 'home:a');
   const { value: ctrl, lines } = await quietly(() => supply.maybeStartComputeSupply({ cfg: CFG, agentConfigs: new Map() }));
   await config.flushLeasePrev();
   assert.deepEqual(now(), before, 'leases.json and leases.json.prev unchanged, byte for byte');
+  assert.ok(fs.existsSync(path.join(lockDir, 'gpu-0.lock')), 'the live rental\'s card lock is not reclaimed');
+  fs.rmSync(lockDir, { recursive: true, force: true });
   assert.ok(ctrl, 'the controller is kept, refusing');
   assert.match(String(ctrl.bootInputProblem()), /active-jobs\.json/);
-  assert.equal(ctrl._timer, undefined, 'no reconcile loop is started');
+  clearInterval(ctrl._timer); // the loop runs, saying the refusal each tick (tested below)
   assert.ok(lines.some((l) => /active-jobs\.json/.test(l) && /nothing is written/.test(l)), lines.join('\n'));
   // and it stays refusing: no write, no acquire, no sweep, no tick that writes
   assert.equal(ctrl.recordLeaseChecked({ id: 'local:x', provider: 'local', state: 'ready' }, null, null).saved, false);
@@ -94,7 +100,7 @@ test('N1: a boot pass that fails part-way (an unknown provider) leaves the parti
   await config.flushLeasePrev();
   assert.deepEqual(now(), before, 'nothing written');
   assert.match(String(ctrl.bootInputProblem()), /no-such-provider/);
-  assert.equal(ctrl._timer, undefined);
+  clearInterval(ctrl._timer);
   assert.ok(lines.some((l) => /no-such-provider/.test(l)), lines.join('\n'));
 });
 
@@ -114,6 +120,7 @@ test('N1: a refused controller releases nothing and sweeps no jail (its rentals 
   lay({ 'home:a': live('home:a'), 'old:b': live('old:b', { provider: 'no-such-provider' }), 'home:c': live('home:c') }, '{}');
   const { value: ctrl } = await quietly(() => supply.maybeStartComputeSupply({ cfg: CFG, agentConfigs: new Map() }));
   assert.ok(ctrl.bootInputProblem());
+  clearInterval(ctrl._timer);
   asked.release.length = 0; asked.sweep = 0;
   const a = ctrl.getLeases().find((l) => l.id === 'home:a');
   assert.ok(a, 'home:a was loaded before the pass failed');
@@ -136,6 +143,8 @@ test('N1 control: an unrefused controller does sweep its home-gpu jails (the sta
 test('N1: a refused controller runs no reconcile (no provider asked) and says why; a write it cannot make is not "NOT ON DISK"', async () => {
   lay({ 'home:a': live('home:a'), 'old:b': live('old:b', { provider: 'no-such-provider' }) }, '{}');
   const { value: ctrl } = await quietly(() => supply.maybeStartComputeSupply({ cfg: CFG, agentConfigs: new Map() }));
+  clearInterval(ctrl._timer);
+  assert.ok(ctrl._timer, 'the reconcile loop runs (each tick says the refusal), as for an unreadable lease file');
   asked.probe = 0;
   const tick = await quietly(() => ctrl.reconcileTick());
   assert.equal(asked.probe, 0, 'no rental is probed, healed or released on a partial map');

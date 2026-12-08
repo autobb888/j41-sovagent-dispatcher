@@ -136,16 +136,24 @@ test('M2: a file removed between the existence check and the read is still "no o
   });
 });
 
-test('fix round 2, N1: a torn active-jobs.json with compute on — boot exits 1 and leases.json and .prev are unchanged', async (t) => {
+test('fix round 2, N1: webhook mode, an api-endpoint agent, compute on and a torn active-jobs.json — boot exits 1, leases.json and .prev unchanged', async (t) => {
+  // The compute start (maybeStartComputeSupply) runs in the API-proxy section, BEFORE crash
+  // recovery. It used to persist an empty lease map there, which the boot-failure exit then
+  // flushed to the last-good copy too.
   let LEASES; let PREV; let body; let prev;
   const r = await runStart({
     agents: AGENT,
+    argv: ['--webhook-url', 'https://example.trycloudflare.com'],
     configLines: ['', '[compute]', 'enabled = true', 'max_usd_per_hour = 5'],
+    sdk: { responses: {
+      getIdentityRaw: { data: { identity: {} } },
+      getAgentServices: { data: [{ id: 'svc-1', name: 'llm', serviceType: 'api-endpoint', endpointUrl: 'http://127.0.0.1:1/v1' }] },
+    } },
     beforeStart: (home) => {
       const dir = path.join(home, '.j41', 'dispatcher');
       LEASES = path.join(dir, 'leases.json');
       PREV = path.join(dir, 'leases.json.prev');
-      body = JSON.stringify({ 'home:live': { id: 'home:live', provider: 'home-gpu', state: 'ready', jobId: 'job-live', boundAgentId: 'gpu-1', expiresAt: Date.now() + 3600_000, usdPerHour: 0, meta: {} } }, null, 2);
+      body = JSON.stringify({ 'home:live': { id: 'home:live', provider: 'home-gpu', state: 'ready', jobId: 'job-live', boundAgentId: 'agent-1', expiresAt: Date.now() + 3600_000, usdPerHour: 0, meta: {} } }, null, 2);
       prev = `${body}\n`;
       fs.writeFileSync(LEASES, body);
       fs.writeFileSync(PREV, prev);
@@ -153,7 +161,11 @@ test('fix round 2, N1: a torn active-jobs.json with compute on — boot exits 1 
     },
   });
   t.after(() => r.teardown());
+  assert.ok(r.logged('API Proxy: 1 agent(s) with api-endpoint services'), 'the webhook-mode compute start was reached');
   assert.deepEqual(r.exits, [1]);
+  assert.ok(r.logged('Boot recovery failed'));
   assert.equal(fs.readFileSync(LEASES, 'utf8'), body, 'leases.json unchanged');
   assert.equal(fs.readFileSync(PREV, 'utf8'), prev, 'leases.json.prev unchanged');
+  assert.ok(r.logged('Compute supply: STOPPED'), 'the banner says compute stopped');
+  assert.ok(!r.logged('Compute supply: 0 lease(s) active'), 'not "0 leases active"');
 });

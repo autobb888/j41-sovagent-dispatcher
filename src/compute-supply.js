@@ -933,17 +933,21 @@ async function maybeStartComputeSupply({ cfg, agentConfigs, expiryBudget = null 
   const ctrl = createSupplyController({ cfg, agentConfigs });
   try { await ctrl.releaseOrphansOnBoot(undefined, { expiryBudget }); } catch { /* said by the controller (N1 below) */ }
   // Hire-duration fix round 2 (N1): a boot pass that could not read its inputs, or failed part-way,
-  // stops the start here: no card lock reclaimed, nothing attached, no reconcile loop, and the
-  // controller refuses every write. (An empty lease map persisted by the attach steps used to
-  // wipe leases.json and its last-good copy before the boot exited 1.)
-  if (ctrl.bootInputProblem()) { current = ctrl; return ctrl; }
-  try {
-    const { reclaimStaleHomeGpuLocks } = require('./providers/home-gpu');
-    // Round 4 (I-1a): with an unreadable lease file no card lock is known to be stale.
-    if (!ctrl.leaseFileProblem()) reclaimStaleHomeGpuLocks(ctrl.getLeases());
-  } catch { /* lock reclaim is best-effort */ }
-  await ctrl.attachLocalLeases();
-  await ctrl.attachVastLeases();
+  // stops the start here: no card lock reclaimed (no lock is known to be stale), nothing attached,
+  // and the controller refuses every write. (An empty lease map persisted by the attach steps used
+  // to wipe leases.json and its last-good copy before the boot exited 1.) The reconcile loop still
+  // runs, and each tick only says the refusal, as for an unreadable lease file: a daemon that
+  // stays up (crash recovery could read active-jobs.json) keeps saying why compute is stopped.
+  const refused = !!ctrl.bootInputProblem();
+  if (!refused) {
+    try {
+      const { reclaimStaleHomeGpuLocks } = require('./providers/home-gpu');
+      // Round 4 (I-1a): with an unreadable lease file no card lock is known to be stale.
+      if (!ctrl.leaseFileProblem()) reclaimStaleHomeGpuLocks(ctrl.getLeases());
+    } catch { /* lock reclaim is best-effort */ }
+    await ctrl.attachLocalLeases();
+    await ctrl.attachVastLeases();
+  }
   const ms = Number(cfg.compute.reconcile_ms) || 60000;
   const timer = setInterval(() => { ctrl.reconcileTick().catch(() => {}); }, ms);
   if (timer.unref) timer.unref();

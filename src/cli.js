@@ -8890,7 +8890,10 @@ program
         try {
           const { maybeStartComputeSupply } = require('./compute-supply');
           proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs, expiryBudget: state._bootExpiryBudget || null });
-          if (proxyContext.computeSupply) {
+          if (proxyContext.computeSupply && proxyContext.computeSupply.bootInputProblem()) {
+            // Fix round 2 (N1): the boot pass stopped; the rentals were not loaded (said above).
+            console.log('  Compute supply: STOPPED (the boot pass could not finish; see the [Compute] line above)');
+          } else if (proxyContext.computeSupply) {
             const n = proxyContext.computeSupply.getLeases().length;
             const secs = Math.round((cfgForHealth.compute.reconcile_ms || 60000) / 1000);
             console.log(`  Compute supply: ${n} lease(s) active (reconcile every ${secs}s)`);
