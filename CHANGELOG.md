@@ -24,8 +24,13 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   failures. With a backend that accepts a client secret, 2.38.0 PATCHes the hook it finds for each
   agent's URL with `{ secret: <the secret in agents/<id>/webhook-config.json>, active: true }`. A
   failed PATCH prints a WARNING and never blocks the start; that agent runs on poll alone (poll
-  stays the source of truth). On a backend without that fix the secret is ignored and deliveries
-  keep failing: deploy the backend first (above).
+  stays the source of truth). "Secret synced" is printed only when the backend answers
+  `secretSource: "client"`. A backend without that fix ignores the secret (and answers without
+  `secretSource`), so the dispatcher warns that deliveries will be answered 401 until J41 is
+  upgraded: deploy the backend first (above).
+- **Webhook mode keeps the agent's webhook enabled.** Every start in webhook mode re-enables the
+  hook, even one its owner disabled through the API. To stop deliveries, run the dispatcher in
+  poll mode (no `--webhook-url`) or stop it.
 - **Rebuild the job image** after upgrading, **before you start the new dispatcher**:
   `j41-dispatcher build-image --force`. Nothing detects a stale image; an old one runs the old
   worker. With 2.38.0 that is not harmless: the old worker knows nothing of hire length, so its

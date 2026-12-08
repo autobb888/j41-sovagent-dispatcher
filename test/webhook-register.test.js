@@ -27,16 +27,21 @@ const { verifyInboundWebhook } = require('../src/webhook-server.js');
 const URL_ = 'https://hooks.example/webhook/agent-1';
 const SECRET = 'ab'.repeat(32);
 
-function fakeClient({ list = [], updateError = null } = {}) {
+// A current backend answers secretSource: 'client' when it applied the secret the dispatcher sent;
+// an older backend sends no secretSource (and dropped the secret).
+function fakeClient({ list = [], updateError = null, oldBackend = false } = {}) {
   const calls = { register: [], update: [] };
   return {
     calls,
     listWebhooks: async () => list,
-    registerWebhook: async (...a) => { calls.register.push(a); return { id: 'wh-new' }; },
+    registerWebhook: async (...a) => {
+      calls.register.push(a);
+      return oldBackend ? { id: 'wh-new', secret: 'f'.repeat(64) } : { id: 'wh-new', secret: a[2], secretSource: 'client' };
+    },
     updateWebhook: async (...a) => {
       calls.update.push(a);
       if (updateError) throw updateError;
-      return { updated: true };
+      return oldBackend ? { success: true } : { success: true, secretSource: 'client' };
     },
   };
 }
@@ -63,6 +68,27 @@ test('no hook for this URL: register it with the local secret, no PATCH', async 
   assert.deepEqual(r, { action: 'registered' });
   assert.deepEqual(client.calls.register, [[URL_, ['*'], SECRET]]);
   assert.deepEqual(client.calls.update, []);
+});
+
+// Fix round 2, N3: "synced" only when the backend says it applied the client secret.
+test('an older backend that ignored the secret on PATCH: a warning, not "synced"', async () => {
+  const client = fakeClient({ list: [{ id: 'wh-1', url: URL_ }], oldBackend: true });
+  const warned = [];
+  const r = await syncAgentWebhook(client, { url: URL_, secret: SECRET, label: 'agent-1', warn: (m) => warned.push(m) });
+  assert.deepEqual(r, { action: 'backend-too-old', id: 'wh-1' });
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /WARNING agent-1/);
+  assert.match(warned[0], /older than/);
+  assert.match(warned[0], /401/);
+});
+
+test('an older backend that ignored the secret on POST: a warning, not "registered"', async () => {
+  const client = fakeClient({ list: [], oldBackend: true });
+  const warned = [];
+  const r = await syncAgentWebhook(client, { url: URL_, secret: SECRET, label: 'agent-1', warn: (m) => warned.push(m) });
+  assert.deepEqual(r, { action: 'backend-too-old', id: 'wh-new' });
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /older than/);
 });
 
 test('a failed PATCH is a loud warning, not a throw', async () => {
@@ -119,4 +145,6 @@ test('cli.js webhook mode syncs each agent hook through syncAgentWebhook', () =>
   assert.match(cli, /require\('\.\/webhook-register(\.js)?'\)/);
   assert.match(cli, /await syncAgentWebhook\(agent\.client, \{ url: agentWebhookUrl, secret: whConfig\.secret, label: agentInfo\.id \}\)/);
   assert.doesNotMatch(cli, /webhook exists \(\$\{found\.status\}\)/);
+  // "secret synced" is printed only for the synced action.
+  assert.match(cli, /else if \(sync\.action === 'synced'\) console\.log\(`[^`]*secret synced/);
 });

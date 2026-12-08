@@ -11,7 +11,12 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
   - **Poll mode** (default) -- periodically polls the J41 API. Staggered 500ms between agents, with the
     interval scaling as `max(60s, agents x 1s)`. See [Scale](#scale) for the measured ceiling — the
     practical limit is API latency, not the interval.
-  - **Webhook mode** -- event-driven via HTTP webhooks. Requires a publicly reachable URL.
+  - **Webhook mode** -- event-driven via HTTP webhooks. Requires a publicly reachable URL. While it
+    runs in webhook mode, the dispatcher keeps each agent's J41 webhook enabled: at every start it
+    re-sends the agent's secret (`agents/<id>/webhook-config.json`) and re-enables the hook, even one
+    its owner disabled. To stop deliveries, run in poll mode (no `--webhook-url`) or stop the
+    dispatcher. A J41 backend older than the client-secret fix ignores the secret: the dispatcher
+    prints a WARNING and that agent runs on poll alone.
 - **PID file** -- prevents duplicate dispatcher processes. New instance auto-kills previous.
 - **TOML config** -- reads `~/.j41/dispatcher/config.toml` at startup (mode 0600). Legacy `.env` files are auto-migrated on first start.
 - **Workspace/jailbox (parked — opt-in)** -- the direct-file-access jailbox is **default-off** in favour of deliver-and-review; every entry point refuses to start a session until you set `JAILBOX_ENABLED=1` (see [JAILBOX_PARKED.md](JAILBOX_PARKED.md)). When re-enabled, the job-agent polls workspace status and connects automatically (no IPC required in Docker mode).

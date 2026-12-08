@@ -8530,7 +8530,8 @@ program
               }
             }
             // 2.38.0: an existing hook gets the local secret and active: true
-            // (src/webhook-register.js); a failed PATCH warns, never throws.
+            // (src/webhook-register.js). A failed PATCH, or a backend that did
+            // not confirm the secret (secretSource), warns; nothing throws.
             const sync = await syncAgentWebhook(agent.client, { url: agentWebhookUrl, secret: whConfig.secret, label: agentInfo.id });
             if (sync.action === 'registered') console.log(`  ${agentInfo.id}: webhook registered`);
             else if (sync.action === 'synced') console.log(`  ${agentInfo.id}: webhook exists (secret synced, enabled)`);
