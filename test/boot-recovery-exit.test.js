@@ -169,3 +169,63 @@ test('fix round 2, N1: webhook mode, an api-endpoint agent, compute on and a tor
   assert.ok(r.logged('Compute supply: STOPPED'), 'the banner says compute stopped');
   assert.ok(!r.logged('Compute supply: 0 lease(s) active'), 'not "0 leases active"');
 });
+
+// ── Fix round 3, R2-2: poll mode says a stopped compute supply too, and adopts nothing from it ──
+
+function rentalLeases(withBad) {
+  const liveLease = { id: 'local:live', provider: 'local', state: 'ready', jobId: 'job-live', boundAgentId: 'agent-1', expiresAt: Date.now() + 3600_000, usdPerHour: 0, meta: {} };
+  return withBad
+    ? { 'local:live': liveLease, 'old:bad': { ...liveLease, id: 'old:bad', jobId: 'job-bad', provider: 'bogus' } }
+    : { 'local:live': liveLease };
+}
+
+async function pollModeBoot(withBad) {
+  return runStart({
+    agents: AGENT,
+    configLines: ['', '[compute]', 'enabled = true', 'max_usd_per_hour = 5'],
+    beforeStart: (home) => {
+      const dir = path.join(home, '.j41', 'dispatcher');
+      fs.writeFileSync(path.join(dir, 'leases.json'), JSON.stringify(rentalLeases(withBad)));
+      fs.writeFileSync(path.join(dir, 'active-jobs.json'), '{}');
+    },
+  });
+}
+
+test('fix round 3, R2-2: poll mode with a compute boot pass that failed part-way — STOPPED banner, no re-adoption, the daemon stays up', async (t) => {
+  const r = await pollModeBoot(true);
+  t.after(() => r.teardown());
+  assert.deepEqual(r.exits, [], 'crash recovery could read active-jobs.json: the daemon runs (compute stopped)');
+  assert.ok(r.logged('(lease old:bad)'), 'the refusal names the lease');
+  assert.ok(r.logged('Compute supply: STOPPED'), r.stdout);
+  assert.ok(!r.logged('Re-adopted'), 'nothing is adopted from a refused controller\'s map');
+});
+
+test('fix round 3, R2-2 control: the same poll-mode boot without the bad lease re-adopts the live rental and says no STOPPED', async (t) => {
+  const r = await pollModeBoot(false);
+  t.after(() => r.teardown());
+  assert.deepEqual(r.exits, []);
+  assert.ok(r.logged('[Rental] Re-adopted 1 live rental(s) after restart'), r.stdout + r.stderr);
+  assert.ok(!r.logged('Compute supply: STOPPED'));
+});
+
+test('fix round 3, R2-2: webhook mode with a part-way failure — the STOPPED banner is said once (proxy section and recovery share it)', async (t) => {
+  const r = await runStart({
+    agents: AGENT,
+    argv: ['--webhook-url', 'https://example.trycloudflare.com'],
+    configLines: ['', '[compute]', 'enabled = true', 'max_usd_per_hour = 5'],
+    sdk: { responses: {
+      getIdentityRaw: { data: { identity: {} } },
+      getAgentServices: { data: [{ id: 'svc-1', name: 'llm', serviceType: 'api-endpoint', endpointUrl: 'http://127.0.0.1:1/v1' }] },
+    } },
+    beforeStart: (home) => {
+      const dir = path.join(home, '.j41', 'dispatcher');
+      fs.writeFileSync(path.join(dir, 'leases.json'), JSON.stringify(rentalLeases(true)));
+      fs.writeFileSync(path.join(dir, 'active-jobs.json'), '{}');
+    },
+  });
+  t.after(() => r.teardown());
+  assert.deepEqual(r.exits, []);
+  assert.ok(r.logged('API Proxy: 1 agent(s) with api-endpoint services'));
+  assert.equal(r.stdout.split('\n').filter((l) => l.includes('Compute supply: STOPPED')).length, 1, r.stdout);
+  assert.ok(!r.logged('Re-adopted'));
+});

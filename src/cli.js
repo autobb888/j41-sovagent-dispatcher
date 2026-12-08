@@ -8891,8 +8891,7 @@ program
           const { maybeStartComputeSupply } = require('./compute-supply');
           proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs, expiryBudget: state._bootExpiryBudget || null });
           if (proxyContext.computeSupply && proxyContext.computeSupply.bootInputProblem()) {
-            // Fix round 2 (N1): the boot pass stopped; the rentals were not loaded (said above).
-            console.log('  Compute supply: STOPPED (the boot pass could not finish; see the [Compute] line above)');
+            sayComputeStopped(state); // Fix round 2 (N1): the boot pass stopped (said above)
           } else if (proxyContext.computeSupply) {
             const n = proxyContext.computeSupply.getLeases().length;
             const secs = Math.round((cfgForHealth.compute.reconcile_ms || 60000) / 1000);
@@ -9228,18 +9227,24 @@ program
       // bounded (bootRefundDrain, M2).
       if (cfg.compute && cfg.compute.enabled) {
         try {
-          await ensureComputeController(state, cfg);
-          const { createLocalSigner } = require('./job-signer');
-          const readopted = await adoptLiveRentals({
-            state,
-            getSession: (ai) => getAgentSession(state, ai),
-            outboundSshV1: !!state.outboundSshV1,
-            signMessage: (message, agentInfo) => {
-              const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
-              return signer.signMessage(message);
-            },
-          });
-          if (readopted) console.log(`[Rental] Re-adopted ${readopted} live rental(s) after restart`);
+          const computeCtrl = await ensureComputeController(state, cfg);
+          // Fix round 3 (R2-2): a controller whose boot pass was refused knows a partial map (or
+          // none); nothing is adopted from it, and poll mode says it is stopped as webhook mode does.
+          if (computeCtrl && typeof computeCtrl.bootInputProblem === 'function' && computeCtrl.bootInputProblem()) {
+            sayComputeStopped(state);
+          } else {
+            const { createLocalSigner } = require('./job-signer');
+            const readopted = await adoptLiveRentals({
+              state,
+              getSession: (ai) => getAgentSession(state, ai),
+              outboundSshV1: !!state.outboundSshV1,
+              signMessage: (message, agentInfo) => {
+                const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
+                return signer.signMessage(message);
+              },
+            });
+            if (readopted) console.log(`[Rental] Re-adopted ${readopted} live rental(s) after restart`);
+          }
         } catch (e) {
           console.error(`[Rental] Boot re-adoption failed (a live rental may be untracked): ${e.message}`);
         }
@@ -15045,6 +15050,13 @@ const BOOT_DEFER_EXEMPT = new Set(['proxy.access_revoked']);
 // try/catch around recovery in `start`). Logged loudly, then exit 1 so the supervisor restarts it;
 // staying up would leave a daemon that polls nothing behind a green healthcheck. The lease
 // last-good copy is flushed first (exitAfterLeaseFlush), as on every orderly exit.
+// Fix round 3 (R2-2): one line, once per start, in webhook and poll mode alike.
+function sayComputeStopped(state) {
+  if (state && state._computeStoppedSaid) return;
+  if (state) state._computeStoppedSaid = true;
+  console.log('  Compute supply: STOPPED (the boot pass could not finish; see the [Compute] line above)');
+}
+
 async function bootRecoveryFailed(e, { exit = (code) => exitAfterLeaseFlush(code) } = {}) {
   console.error(`\n❌ Boot recovery failed: ${(e && e.message) || e}`);
   console.error('   The dispatcher cannot take jobs until crash recovery has finished. Exiting with code 1 so');
