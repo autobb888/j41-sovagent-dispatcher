@@ -584,6 +584,39 @@ test('worker clock: a live session holds the job timeout like a dispute does', (
   assert.match(warn, /jobTimeoutWarningDue\(Date\.now\(\), workerClockHoldUntil\(\)\)/, 'the soft warning is skipped for the session');
 });
 
+// Final review B-I2: Node runs a setTimeout whose delay is past 2^31-1 ms (~24.8 days) after 1 ms.
+// The backend caps no granted minutes, so a buyer can push an end that far (a 3 VRSC extension on
+// a 0.005/hour listing is 25 days). The hard timeout's re-arm then fired every millisecond (the
+// reviewer's probe: 825 re-arms in one second, a log line each).
+const NODE_TIMER_MAX = 2 ** 31 - 1;
+const nodeDelay = (ms) => (ms > NODE_TIMER_MAX || !(ms >= 1) ? 1 : ms); // what Node does with a delay
+const DAY = 24 * 60 * MIN;
+
+test('B-I2 worker: a hold 30 days out defers the hard timeout in capped steps — no spin, a bounded number of arms', () => {
+  const { jobClockDeferMs } = jobAgent;
+  const hold = T0 + 30 * DAY + SESSION_HOLD_PAST_END_MS;
+  let now = T0;
+  let arms = 0;
+  for (;;) {
+    const d = jobClockDeferMs(hold, now);
+    if (!(d > 0)) break;
+    assert.ok(d <= NODE_TIMER_MAX, `an arm Node can keep (${d} ms)`);
+    arms += 1;
+    now += nodeDelay(d);
+    assert.ok(arms <= 200, 'spinning');
+  }
+  assert.ok(now >= hold, 'it stops deferring only once the hold has passed');
+  assert.ok(arms <= Math.ceil((hold - T0) / MAX_ARM_MS) + 1, `${arms} arms`);
+  assert.equal(jobClockDeferMs(0, now), 0, 'no hold: the timeout runs');
+  assert.equal(jobClockDeferMs(now - 1, now), 0, 'a passed hold: the timeout runs');
+  assert.equal(jobClockDeferMs(now + 5 * MIN, now), 5 * MIN + 1000, 'a near hold: its remaining time plus 1 s, as before');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'job-agent.js'), 'utf8');
+  const hard = src.slice(src.indexOf('const _hardTimeout = async'), src.indexOf("console.error('⏰ Job timeout! Signing"));
+  assert.match(hard, /jobClockDeferMs\(workerClockHoldUntil\(\), Date\.now\(\)\)/, 'the hard timeout asks jobClockDeferMs');
+  assert.match(hard, /setTimeout\(_hardTimeout, deferMs\)/, 'and re-arms with its capped delay');
+  assert.ok(!/setTimeout\(_hardTimeout, remaining/.test(hard), 'never with the raw remaining time');
+});
+
 test('wiring: main() hands the job its lifecycle and session, and the IPC switch routes session_ending', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'job-agent.js'), 'utf8');
   const main = src.slice(src.indexOf('const _isPostDeliveryReconnect = isPostDeliveryReconnect('), src.indexOf('result = await processJob(job, agent'));

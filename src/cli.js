@@ -389,7 +389,7 @@ const {
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
 const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
-const { parseEndsAt, runsToSessionEnd, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
+const { parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
 
 // ── Hire duration (J41 2026-12-06 plan, Task 2) ──
 // An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
@@ -16466,10 +16466,12 @@ async function runInboxSweep(state) {
  * own job clock to the same time, so a worker that wraps up or times out cleanly (signing its
  * deletion attestation) then finishes before the dispatcher kills it. The same offset as the first
  * timer's (JOB_TIMEOUT_MS + 60 s).
+ * Final review B-I2: armed in capped steps (armDelayMs). A hold past Node's 2^31-1 ms limit fired
+ * after 1 ms and looped on getJob; each step's handler re-reads the hold and arms again.
  */
 const SESSION_KILL_SLACK_MS = 60_000;
 function sessionKillDelayMs(sessionHoldMs) {
-  return sessionHoldMs + SESSION_KILL_SLACK_MS;
+  return armDelayMs(sessionHoldMs + SESSION_KILL_SLACK_MS);
 }
 
 /**

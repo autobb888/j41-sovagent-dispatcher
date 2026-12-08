@@ -39,6 +39,17 @@ const SESSION_GRACE_MS = 10 * 60 * 1000;
 // setTimeout fires at once for a delay past 2^31-1 ms (~24.8 days); a session plus its extensions
 // can run longer, so a far end is armed in steps, each re-armed without a read.
 const MAX_ARM_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Final review B-I2: a delay any session or hold timer can be armed with: at most MAX_ARM_MS (well
+ * under Node's 2^31-1 ms limit, past which setTimeout fires after 1 ms and the re-arm spins). A
+ * longer wait is armed in steps; every handler re-checks the hold when it fires. The worker's hard
+ * timeout and both dispatcher kill timers arm through this.
+ */
+function armDelayMs(ms) {
+  const n = Number(ms);
+  return Math.max(0, Math.min(Number.isFinite(n) ? n : 0, MAX_ARM_MS));
+}
 const READ_RETRY_MS = 20 * 1000;
 const MAX_READ_FAILURES = 3;
 const PAUSED_RECHECK_MS = 60 * 1000;
@@ -313,6 +324,7 @@ module.exports = {
   SESSION_EXTENSION_WAIT_MS,
   START_POLL_MS,
   MAX_ARM_MS,
+  armDelayMs,
   parseEndsAt,
   runsToSessionEnd,
   sessionEndVerdict,

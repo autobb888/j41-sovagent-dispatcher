@@ -282,6 +282,36 @@ test('M1 job timeout: a deferred kill re-arms a minute past the hold, so the wor
   }
 });
 
+// Final review B-I2: Node runs a setTimeout whose delay is past 2^31-1 ms (~24.8 days) after 1 ms.
+// Both kill timers re-armed with the whole hold, so a hire with an end that far away looped on
+// getJob (burning the seller's API rate limit for every other job).
+test('B-I2 job timeout: a hire 30 days out re-arms the kill in capped steps — no spin, a bounded number of reads', async () => {
+  const NODE_TIMER_MAX = 2 ** 31 - 1;
+  const DAY = 24 * 60 * MIN;
+  const { MAX_ARM_MS } = require('../src/session-end-clock');
+  let now = Date.now();
+  const start = now;
+  const end = now + 30 * DAY;
+  let reads = 0;
+  const h = stateWith({ getJob: async () => { reads += 1; return { status: 'in_progress', session: { endsAt: iso(end) } }; } });
+  h.entry.job.session.endsAt = iso(end);
+  let arms = 0;
+  for (;;) {
+    const hold = await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now });
+    if (!(hold > 0)) break;
+    const d = cli.sessionKillDelayMs(hold);
+    assert.ok(d >= 1 && d <= NODE_TIMER_MAX, `an arm Node can keep (${d} ms)`);
+    arms += 1;
+    now += d > NODE_TIMER_MAX ? 1 : d; // what Node does with the delay
+    assert.ok(arms <= 200, 'spinning');
+  }
+  assert.ok(now >= end + HOLD_PAST_END, 'the kill comes only after the end plus the hold');
+  const bound = Math.ceil((end + HOLD_PAST_END - start) / MAX_ARM_MS) + 1;
+  assert.ok(arms <= bound, `${arms} arms (bound ${bound})`);
+  assert.ok(reads <= bound + 1, `${reads} reads`);
+  assert.equal(cli.sessionKillDelayMs(40 * DAY), MAX_ARM_MS, 'a hold past the cap arms one capped step');
+});
+
 // ── Fix round 1, concern 2: a reopened hire gets its stranded-revive starts back ──
 //
 // A hire the clock closed and a late extension reopened (job.resumed, reason

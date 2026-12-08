@@ -24,7 +24,7 @@ const {
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
-const { createSessionEndClock, parseEndsAt, runsToSessionEnd } = require('./session-end-clock');
+const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -432,6 +432,17 @@ function jobTimeoutWarningDue(now, holdUntilMs) {
 function workerClockHoldUntil(holds) {
   const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs };
   return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0);
+}
+
+/**
+ * How long the hard job timeout defers for a hold (0: the hold has passed, the timeout runs): the
+ * hold's remaining time plus a second, armed in capped steps (final review B-I2: a delay past
+ * 2^31-1 ms fires after 1 ms, and a hold 25+ days out re-armed every millisecond).
+ */
+function jobClockDeferMs(holdUntilMs, nowMs) {
+  const remaining = Number(holdUntilMs) - nowMs;
+  if (!(remaining > 0)) return 0;
+  return armDelayMs(remaining + 1000);
 }
 
 // Item C — worker self-reports attach to the platform. Gated on non-reconnect
@@ -2296,11 +2307,13 @@ if (require.main === module) {
     // that announced a multi-hour hold actually survives it. The hold itself is
     // bounded (J41_DISPUTE_HOLD_MAX_MS, 6h default), so this cannot extend forever.
     // Hire duration Task 2: a live hire session holds it too, until its end plus the grace.
-    const remaining = workerClockHoldUntil() - Date.now();
-    if (remaining > 0) {
+    // Final review B-I2: re-armed in capped steps (jobClockDeferMs), never with a delay Node drops.
+    const deferMs = jobClockDeferMs(workerClockHoldUntil(), Date.now());
+    if (deferMs > 0) {
+      const remaining = workerClockHoldUntil() - Date.now();
       console.log(`⏰ Job timeout reached, but an open dispute or a live hire session is being held for another ` +
         `${Math.round(remaining / 60000)} min — deferring exit.`);
-      setTimeout(_hardTimeout, remaining + 1000);
+      setTimeout(_hardTimeout, deferMs);
       return;
     }
     console.error('⏰ Job timeout! Signing deletion attestation and exiting.');
@@ -2961,6 +2974,6 @@ if (require.main === module) {
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
   module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS,
-    processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, idleAutoPauseOff, laterEndsAt,
+    processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }
