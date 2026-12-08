@@ -15046,17 +15046,18 @@ const WEBHOOK_EVENT_MAP = {
 const BOOT_DEFER_MAX = 1000;
 const BOOT_DEFER_EXEMPT = new Set(['proxy.access_revoked']);
 
-// Hire-duration Task 2, carried N1: a boot whose recovery threw never opens the gate (see the
-// try/catch around recovery in `start`). Logged loudly, then exit 1 so the supervisor restarts it;
-// staying up would leave a daemon that polls nothing behind a green healthcheck. The lease
-// last-good copy is flushed first (exitAfterLeaseFlush), as on every orderly exit.
-// Fix round 3 (R2-2): one line, once per start, in webhook and poll mode alike.
+// Fix round 3 (R2-2): a compute supply whose boot pass was refused, said in one line, once per
+// start, in webhook and poll mode alike.
 function sayComputeStopped(state) {
   if (state && state._computeStoppedSaid) return;
   if (state) state._computeStoppedSaid = true;
   console.log('  Compute supply: STOPPED (the boot pass could not finish; see the [Compute] line above)');
 }
 
+// Hire-duration Task 2, carried N1: a boot whose recovery threw never opens the gate (see the
+// try/catch around recovery in `start`). Logged loudly, then exit 1 so the supervisor restarts it;
+// staying up would leave a daemon that polls nothing behind a green healthcheck. The lease
+// last-good copy is flushed first (exitAfterLeaseFlush), as on every orderly exit.
 async function bootRecoveryFailed(e, { exit = (code) => exitAfterLeaseFlush(code) } = {}) {
   console.error(`\n❌ Boot recovery failed: ${(e && e.message) || e}`);
   console.error('   The dispatcher cannot take jobs until crash recovery has finished. Exiting with code 1 so');

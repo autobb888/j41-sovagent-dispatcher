@@ -25,17 +25,24 @@ const config = require('../src/config');
 const supply = require('../src/compute-supply');
 
 // A stand-in home-gpu provider (this test process only): no Docker; releases, pauses and unpauses
-// are recorded, and `paused` is what its probe reports.
-const box = { release: [], freeze: [], unfreeze: [], paused: new Set() };
+// are recorded, and `paused` is what its probe reports (`unhealthy` ones probe as not running).
+const box = { release: [], freeze: [], unfreeze: [], paused: new Set(), unhealthy: new Set() };
 require('../src/providers').registerProvider('home-gpu', () => ({
   get capabilities() { return { canProvision: true, canSsh: true, isElastic: false }; },
-  async probe(l) { return { healthy: true, paused: box.paused.has(l.id) }; },
+  async probe(l) { return { healthy: !box.unhealthy.has(l.id), paused: box.paused.has(l.id) }; },
   async release(l) { box.release.push(l.id); return { ...l, state: 'released' }; },
   async freeze(l) { box.freeze.push(l.id); box.paused.add(l.id); },
   async unfreeze(l) { box.unfreeze.push(l.id); box.paused.delete(l.id); },
   async sweepOrphanJails() { return { removed: [], failed: [] }; },
 }));
-function resetBox() { box.release.length = 0; box.freeze.length = 0; box.unfreeze.length = 0; box.paused.clear(); }
+// A provider that cannot pause a box (as Vast): no freeze/unfreeze.
+require('../src/providers').registerProvider('nofreeze-test', () => ({
+  get capabilities() { return { canProvision: true, canSsh: true, isElastic: false }; },
+  async probe() { return { healthy: true, paused: false }; },
+  async release(l) { box.release.push(l.id); return { ...l, state: 'released' }; },
+  async sweepOrphanJails() { return { removed: [], failed: [] }; },
+}));
+function resetBox() { box.release.length = 0; box.freeze.length = 0; box.unfreeze.length = 0; box.paused.clear(); box.unhealthy.clear(); }
 
 const HOUR = 3600_000;
 const lease = (id, extra = {}) => ({
@@ -272,4 +279,60 @@ test('B-I5: refused — a pass that runs out of time starts the next at the firs
   await quietly(() => r.ctrl.reconcileTick());
   assert.deepEqual(box.freeze, ['home:a', 'home:b', 'home:c'], 'and then c');
   assert.deepEqual(box.release, []);
+});
+
+// ── B-M5 (R3-4): an expired rental whose provider cannot pause says so once per lease ──
+
+test('B-M5 (R3-4): refused — an expired rental on a provider with no pause (Vast) says "could NOT be paused" once, not every tick', async () => {
+  resetBox();
+  const { ctrl } = refusedWith({ 'vast:x': expired('vast:x', { provider: 'nofreeze-test' }), 'vast:y': expired('vast:y', { provider: 'nofreeze-test' }) }, async () => []);
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  const all = [];
+  for (let i = 0; i < 4; i++) {
+    const { lines } = await quietly(() => ctrl.reconcileTick());
+    all.push(...lines);
+  }
+  for (const id of ['vast:x', 'vast:y']) {
+    const said = all.filter((l) => l.includes(id) && /could NOT be paused/.test(l));
+    assert.equal(said.length, 1, `${id}: said once\n${all.join('\n')}`);
+  }
+  assert.deepEqual(box.release, [], 'nothing released');
+});
+
+// ── B-M6 (R3-5): the refused tick leaves a rental whose probe says it is not running alone ──
+
+test('B-M6 (R3-5): refused — an expired unpaid rental that probes unhealthy is neither paused nor released', async () => {
+  resetBox();
+  box.unhealthy.add('home:sick');
+  let asked = 0;
+  const { ctrl } = refusedWith({ 'home:sick': expired('home:sick'), 'home:ok': expired('home:ok') }, async (l) => { if (l.id === 'home:sick') asked += 1; return []; });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:ok'], 'only the running one');
+  assert.equal(asked, 0, 'the platform is not even asked about a box that is not running');
+  assert.deepEqual(box.release, []);
+});
+
+// ── B-M4 (R3-3): a boot pass whose final lease write fails raises the NOT ON DISK alarm ──
+
+test('B-M4 (R3-3): the boot pass\'s final lease write fails — NOT ON DISK is raised; a later write that lands clears it', async () => {
+  resetBox();
+  lay({ 'home:l1': expired('home:l1'), 'home:l2': lease('home:l2') });
+  const blocker = `${config.LEASES_PATH}.tmp`;
+  fs.mkdirSync(blocker); // the write's temp file cannot be created
+  let ctrl;
+  try {
+    ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+    const { lines } = await quietly(() => ctrl.releaseOrphansOnBoot());
+    assert.equal(ctrl.bootInputProblem(), null, 'the pass itself finished (not a refusal)');
+    assert.ok(lines.some((l) => /NOT ON DISK/.test(l)), lines.join('\n'));
+    const { lines: tick } = await quietly(() => ctrl.reconcileTick());
+    assert.ok(tick.some((l) => /NOT ON DISK/.test(l)), 'said on every tick while the file cannot be written');
+  } finally {
+    fs.rmdirSync(blocker);
+  }
+  const { lines: later } = await quietly(() => ctrl.reconcileTick());
+  assert.ok(!later.some((l) => /NOT ON DISK/.test(l)), later.join('\n'));
+  await config.flushLeasePrev();
+  assert.deepEqual(onDisk()['home:l1'].appliedExtensions, ['ext-1'], 'the boot pass\'s extension reached the file');
 });

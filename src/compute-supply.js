@@ -727,6 +727,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   //    box that is not held and is paused is unpaused (healFreeze).
   // B-I5: the walk starts at the lease the last pass ran out of time for (rotateFrom, firstSkipped),
   // like the normal tick, so a lease late in a long list is asked too, in turn.
+  const noFreezeSaid = new Set(); // B-M5 (R3-4): expired rentals already said to be unpausable
   async function refusedReversibleTick() {
     const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now);
     for (const id of rotateFrom([...leases.keys()], expiryResumeAt)) {
@@ -748,7 +749,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
             if (health.paused === true || cur.frozen) continue; // already paused: left paused
             const r = await freezeLease(cur);
             if (r.ok) console.warn(`[Compute] ${id} (job ${cur.jobId}) is past its expiry with no paid time shown, and compute is stopped (nothing is released): PAUSED. It is unpaused if paid time is shown; the restart's boot pass decides the rest.`);
-            else console.error(`[Compute] ${id} (job ${cur.jobId}) is past its expiry with no paid time shown, and could NOT be paused (${r.reason}); compute is stopped, so it is not released either.`);
+            else if (r.code !== NO_FREEZE_CONTROL || !noFreezeSaid.has(id)) {
+              // B-M5 (R3-4): a provider that cannot pause (Vast) is said once per lease, not every tick
+              if (r.code === NO_FREEZE_CONTROL) noFreezeSaid.add(id);
+              console.error(`[Compute] ${id} (job ${cur.jobId}) is past its expiry with no paid time shown, and could NOT be paused (${r.reason}); compute is stopped, so it is not released either.${r.code === NO_FREEZE_CONTROL ? ' Said once for this rental.' : ''}`);
+            }
             continue;
           }
         }
@@ -954,7 +959,16 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     // N3: the first reconcile tick starts at the lease this boot ran out of time for.
     const skipped = expiryBudget.firstSkipped && expiryBudget.firstSkipped.leaseId;
     expiryResumeAt = skipped && leases.has(skipped) ? skipped : null;
-    persistLeases(keep);
+    // Final review B-M4 (R3-3): the pass's one write. noteUnsaved is off during the pass (its
+    // writes are carried by this one), so a failure here is said here: what the pass decided (a
+    // paid extension found, a release-pending mark) exists only in memory until a later write lands
+    // (every reconcile tick tries, and says NOT ON DISK until one does).
+    let wrote = false;
+    try { wrote = persistLeases(keep) === true; } catch { wrote = false; }
+    if (!wrote) {
+      unsaved.set('boot pass', new Set([`the lease map it decided (${keep.size} rental(s) kept)`]));
+      sayUnsaved();
+    }
     // Round 3 (M2): then the jails no lease names at all.
     try { await sweepOrphanJails(); } catch { /* best-effort */ }
   }
