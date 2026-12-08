@@ -402,7 +402,8 @@ async function sendDepositWithIntent({
     try { savePending({ txid, at: now(), kind: 'deposit', amount, ...amb }); } catch (e) { writeErrors.push(`wallet-pending.json could not be written (${e.message})`); }
   }
   if (typeof recordSpend === 'function') {
-    try { recordSpend({ kind: 'deposit', jobId: seller, toAddress, amount, txid }); } catch (e) { writeErrors.push(`the spend ledger could not be written (${e.message})`); }
+    // Fix round 1 (I3): keyed on the resolved address (the gate's key), never the seller as typed.
+    try { recordSpend({ kind: 'deposit', jobId: toAddress, toAddress, amount, txid }); } catch (e) { writeErrors.push(`the spend ledger could not be written (${e.message})`); }
   }
   const writeNote = writeErrors.length ? ` Also: ${writeErrors.join('; ')}.` : '';
   if (!txid) {

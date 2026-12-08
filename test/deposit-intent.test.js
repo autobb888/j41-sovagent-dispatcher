@@ -356,3 +356,40 @@ test('N2 CLI: a deposit typed as the i-address is cleared by --clear-unreported 
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(storeOf(home).get(depKey(SELLER_I)), null);
 });
+
+// ── Fix round 1, I3: the deposit spend gate and ledger key on the seller's RESOLVED address ──
+//
+// gateExternalSend and recordSpend took `jobId: seller` as typed, so `seller1@` and its i-address
+// had separate per-seller caps, value ceilings and cooldowns: typing the seller the other way
+// split the limits.
+
+test('I3 unit: the ledger line of a deposit typed by name is keyed on the resolved address', async () => {
+  const store = memStore();
+  const spends = [];
+  const r = await sendDepositWithIntent(base(store, {
+    seller: SELLER,
+    send: async () => TX,
+    recordSpend: (l) => spends.push(l),
+    report: async () => ({ ok: true, credited: true }),
+  }));
+  assert.equal(r.ok, true);
+  assert.equal(spends.length, 1);
+  assert.equal(spends[0].jobId, SELLER_I, 'one ledger key per seller, however it was typed');
+});
+
+test('I3 CLI: a seller typed by name and by i-address share one spend gate (the cooldown binds) and one ledger key', () => {
+  const home = buyerHome();
+  const first = drive(home, DEPOSIT, { send: { txid: TX }, depositReport: [{ status: 200, body: { credited: true } }] });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.equal(sends(first), 1);
+  fs.rmSync(walletPendingFile(home), { force: true });
+
+  const other = drive(home, ['deposit', 'buyer1', SELLER_I, '--amount', '1', '--yes', '--json'], { send: { txid: TX2 } });
+  assert.equal(other.status, 1, other.stdout + other.stderr);
+  assert.equal(other.out && other.out.code, 'SPEND_DENIED', other.stdout + other.stderr);
+  assert.equal(sends(other), 0, 'the same seller typed the other way is the same budget');
+
+  const keys = ledgerLines(home).filter((l) => l.kind === 'deposit').map((l) => l.jobId);
+  assert.ok(keys.length >= 2, JSON.stringify(keys));
+  assert.deepEqual([...new Set(keys)], [SELLER_I], 'every gate decision and outcome under the resolved address');
+});

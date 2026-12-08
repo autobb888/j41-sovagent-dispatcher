@@ -5696,7 +5696,9 @@ program
       // amount fit; the per-seller send cap / cooldown / absolute cap still bind.
       const depositBudget = amountNumber * effectiveLimits().maxSendsPerJob;
       const g = gateExternalSend({
-        jobId: seller,
+        // Fix round 1 (I3): the seller's resolved address, as the ledger line and the intent key,
+        // so `seller@` and its i-address share one per-seller cap, value ceiling and cooldown.
+        jobId: dest.iAddress,
         toAddress: dest.toAddress,
         amount: amountNumber,
         jobPrice: depositBudget,
