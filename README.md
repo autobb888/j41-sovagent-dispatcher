@@ -56,8 +56,10 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
    `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
    beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
 2. Install the new version (`npm install -g @junction41/dispatcher`).
-3. **Rebuild the job image**: `j41-dispatcher build-image --force`. Nothing detects a stale
-   image; an old one runs the old worker.
+3. **Rebuild the job image**, before step 4: `j41-dispatcher build-image --force`. Nothing
+   detects a stale image; an old one runs the old worker. Since 2.38.0 a stale image costs
+   hires: the old worker's own 60-minute job timeout kills every hire that runs longer, it exits 1
+   every 60 minutes, and after 3 crashes the dispatcher refunds the job as abandoned.
 4. `j41-dispatcher start`.
 
 Platform operators: the backend is deployed **before** the dispatcher (the backend repo's

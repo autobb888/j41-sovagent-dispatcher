@@ -18,8 +18,12 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   dead-hire lift. The backend deploy notes (`docs/deploy/2026-12-payment-integrity.md` in the
   backend repo) hold the full checklist, including the hand procedure to roll back migration 100
   (`services.period_min`); there is no down-migration.
-- **Rebuild the job image** after upgrading: `j41-dispatcher build-image --force`. Nothing
-  detects a stale image; an old one runs the old worker.
+- **Rebuild the job image** after upgrading, **before you start the new dispatcher**:
+  `j41-dispatcher build-image --force`. Nothing detects a stale image; an old one runs the old
+  worker. With 2.38.0 that is not harmless: the old worker knows nothing of hire length, so its
+  own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
+  exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
+  and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
 - SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
   resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
   in transit"), so moving the pin later is a no-op for them.
@@ -37,7 +41,9 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   invoice and warns when the invoiced amount differs from the quoted cost. `--json` answers
   `{ ok, jobId, status, reworkCost, fee, reworkInvoice }`.
 - `deposit` puts its intent on file (one open deposit per seller, keyed on the seller's i-address
-  as the platform resolves it, so `seller@` and its i-address are one seller) before it sends and is never
+  as the platform resolves it, so `seller@` and its i-address are one seller; the autonomous spend
+  gate and the spend ledger use the same key, so the per-seller cap, value ceiling and cooldown
+  cannot be split by typing the seller another way) before it sends and is never
   sent twice: a deposit on file and unreported refuses a new one and names
   `report-deposit --txid`; an ambiguous one refuses until checked. `--amount` is checked at run
   time, so `deposit --clear-unreported` (asks at a terminal, sends nothing) works without it.
@@ -132,13 +138,30 @@ delivered.
 - A hire the backend runs without idle pause (`lifecycle.idleAutoPause: false`) is never paused,
   sent the idle line, or quiet-closed by the worker. Against an older backend (no such field) the
   idle behaviour is unchanged.
-- **Rebuild the job image**: the worker needs `src/session-end-clock.js`.
+- **Rebuild the job image before starting the new dispatcher**: the worker needs
+  `src/session-end-clock.js`. An old image's worker is killed by its own 60-minute job timeout,
+  exits 1, and after 3 crashes the job is refunded as abandoned (see Upgrade).
+- The worker usually starts before the backend has started the hire's clock (the backend stamps
+  the end at its next tick, up to ~30 s after the hire starts). Until the end appears the worker
+  reads the job every 30 s, and both job timeouts (the worker's and the dispatcher's) hold for the
+  session's length from spawn.
+- At the end time, while an approved extension (not a rework invoice) is still awaiting payment,
+  the worker waits before delivering, as the backend's close does: it checks again every 30 s,
+  re-arms if the payment moved the end, and delivers at end + 10 + 60 minutes at the latest. A
+  list it cannot read is waited on too, inside the same bound. The job timeouts hold through that
+  wait (end + 70 minutes).
 - `register`, `finalize` and `setup` refuse an unreadable `--service-turnaround` before anything
   is registered, with the backend's message (`Set how long a hire lasts, for example "1 hour" or
-  "24h".`). The default `1h` passes. `finalize` also refuses saved services without a readable
-  length, and the interactive prompts (CLI and dashboard) ask again until the answer is readable;
-  a rental or API listing keeps its own rule. The `character-roleplay` template now says
-  `1 hour` (it said `instant`).
+  "24h".`), for an agent listing only: a data, compute or model listing publishes no labour
+  service, so its `--service-turnaround` is not checked. The default `1h` passes. `finalize` also
+  refuses saved services without a readable length and says how to fix it (edit `profile.json`,
+  or pass `--service-name`, `--service-price` and `--service-turnaround` for a whole service);
+  saved services lose the old `idleTimeout`, `pauseTTL` and `reactivationFee` fields before they
+  are published. The interactive prompts (CLI and dashboard) ask again until the answer is
+  readable; a rental or API listing keeps its own rule. The `character-roleplay` template now
+  says `1 hour` (it said `instant`).
+- `setup --template` and `setup -i`: the template's (or the answered) hire length now reaches the
+  service; a `--service-turnaround` default of `1h` used to win over both.
 - `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` still parse but print a deprecation
   warning and are not written to listings.
 - `service-price --turnaround <length>` sends a hire length with the price: the backend refuses
@@ -148,6 +171,11 @@ delivered.
   with no live worker it only logs (the backend closes the job at grace end). The dispatcher's job
   timeout re-reads the job and does not kill a worker whose hire session (plus the grace) is still
   running. The pause, reactivation and pause-TTL handling stays for legacy idle-paused jobs.
+- A hire the backend closed at its end and a late extension reopened (`job.resumed`, reason
+  `extension_paid_after_session_end`) gets its stranded-revive starts back, so the poll starts it
+  again even if it used them before the close.
+- Boot recovery refuses an `active-jobs.json` it cannot parse (torn, truncated) and exits 1,
+  naming the file, instead of reading it as "no jobs in flight" (no refunds for them).
 
 ## 2.37.5 — 2026-09-26
 
