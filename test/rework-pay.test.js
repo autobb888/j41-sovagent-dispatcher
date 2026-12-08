@@ -145,6 +145,27 @@ test('I7: an invoice already paid, or late on chain (unpaid), is never paid agai
   }
 });
 
+test('I7: a leg recorded between the first read and the send: nothing is sent, the intent is taken back', async () => {
+  const { runBuyerPayRework } = require('../src/buyer-rework');
+  const store = unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rework-unit-')));
+  let reads = 0;
+  let sent = 0;
+  const client = {
+    getJob: async () => JSON.parse(JSON.stringify(JOB)),
+    // first read: both legs open; the read after the claim: the agent leg was recorded meanwhile
+    getExtensions: async () => { reads++; return [reads === 1 ? { ...EXT } : { ...EXT, agentTxid: TX2 }]; },
+  };
+  const r = await runBuyerPayRework({
+    client, keys: { identity: 'buyer1@' }, jobId: 'job-1', yes: true, store,
+    sendMultiPayment: async () => { sent++; return TX; },
+  });
+  assert.equal(reads, 2, 'read again after the claim');
+  assert.equal(r.code, 'REWORK_CHANGED', JSON.stringify(r));
+  assert.equal(r.broadcast, false);
+  assert.equal(sent, 0);
+  assert.equal(store.get(rwKey('job-1')), null, 'this run\'s intent is taken back');
+});
+
 test('I7: a killed send leaves the intent; the rerun pays nothing (REWORK_PAY_AMBIGUOUS)', () => {
   const home = buyerHome();
   const killed = drive(home, PAY, { send: { kill: true, txid: TX } });

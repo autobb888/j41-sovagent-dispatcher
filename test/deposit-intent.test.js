@@ -118,6 +118,26 @@ test('I4 unit: a deposit on file refuses before any send (with txid: DEPOSIT_UNR
   assert.match(r.message, /report-deposit buyer1 seller1@ --txid/);
 });
 
+test('I4 unit: every refusal and every unknown outcome is ok:false (the CLI exits 1 on !ok)', async () => {
+  const store = memStore();
+  let sent = 0;
+  const first = await sendDepositWithIntent(base(store, { send: async () => { sent++; throw new Error('socket hang up'); }, report: async () => ({ ok: true }) }));
+  assert.equal(first.code, 'DEPOSIT_AMBIGUOUS');
+  assert.equal(first.ok, false, 'a deposit that may have left is not a success');
+  // the entry on file (no txid, its sender gone) refuses the next deposit, also as a failure
+  store.update(depKey(SELLER), { owner: null });
+  const again = await sendDepositWithIntent(base(store, { send: async () => { sent++; return TX2; }, report: async () => ({ ok: true }) }));
+  assert.equal(again.code, 'DEPOSIT_AMBIGUOUS');
+  assert.equal(again.ok, false);
+  assert.equal(again.broadcast, false);
+  assert.equal(sent, 1, 'nothing sent again');
+  store.update(depKey(SELLER), { txid: TX });
+  const unreported = await sendDepositWithIntent(base(store, { send: async () => { sent++; return TX2; }, report: async () => ({ ok: true }) }));
+  assert.equal(unreported.code, 'DEPOSIT_UNREPORTED');
+  assert.equal(unreported.ok, false);
+  assert.equal(sent, 1);
+});
+
 test('I4 unit: an unreadable store refuses with nothing sent', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-dep-unit-'));
   fs.writeFileSync(path.join(dir, 'unrecorded-payments.json'), '{ torn');
