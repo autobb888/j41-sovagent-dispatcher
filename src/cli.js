@@ -1573,9 +1573,18 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
   };
 }
 
+// The running jobs, or null when they cannot be known (status says so; fix round 2, N3).
 function getActiveJobs() {
   if (RUNTIME === 'local') {
-    const jobs = loadActiveJobs();
+    let jobs;
+    try {
+      jobs = loadActiveJobs();
+    } catch (e) {
+      // A torn active-jobs.json (fix round 1, M2: loadActiveJobs throws rather than read it as
+      // empty). The message names the file; the rest of the status is still shown.
+      console.warn(`⚠️  ${(e && e.message) || e}`);
+      return Promise.resolve(null);
+    }
     return Promise.resolve(
       Object.entries(jobs)
         .filter(([_, info]) => {
@@ -10444,7 +10453,7 @@ program
     ensureDirs();
     
     const identityRows = classifyIdentities(AGENTS_DIR);
-    const activeJobs = await getActiveJobs();
+    let activeJobs = await getActiveJobs();
     const queueFiles = fs.existsSync(QUEUE_DIR) ? fs.readdirSync(QUEUE_DIR) : [];
     
     console.log('\n╔══════════════════════════════════════════╗');
@@ -10454,7 +10463,12 @@ program
     const finalized = identityRows.filter(a => a.finalized).length;
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
-    console.log(`Active jobs: ${activeJobs.length}/${MAX_AGENTS}`);
+    if (activeJobs) {
+      console.log(`Active jobs: ${activeJobs.length}/${MAX_AGENTS}`);
+    } else {
+      console.log(`Active jobs: unknown (active-jobs.json could not be read; see the warning above)`);
+      activeJobs = [];
+    }
     console.log(`Queue: ${queueFiles.length} pending\n`);
     
     if (activeJobs.length > 0) {
