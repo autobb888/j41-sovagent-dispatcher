@@ -102,3 +102,36 @@ test('N1: loadActiveJobs still reads an object, and a missing file is no orphans
     assert.deepEqual(config.loadActiveJobs(), {});
   });
 });
+
+// ── Fix round 1, M2: an unparseable file is refused too, never read as "no orphans" ──
+
+test('M2: loadActiveJobs refuses a file that is not JSON (torn, truncated) — loud, naming the file', () => {
+  for (const bad of ['{"job-1": {"agentId": "a"', '', 'not json']) {
+    withActiveJobs(bad, (config) => {
+      assert.throws(() => config.loadActiveJobs(), (e) => /active-jobs\.json/.test(e.message) && /could not be read/.test(e.message), `content ${JSON.stringify(bad)}`);
+    });
+  }
+});
+
+test('M2: boot recovery on an unparseable active-jobs.json exits 1 and never opens the gate', async (t) => {
+  const r = await runStart({
+    agents: AGENT,
+    beforeStart: (home) => {
+      fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'active-jobs.json'), '{"job-1": {"agentId"');
+    },
+  });
+  t.after(() => r.teardown());
+  assert.deepEqual(r.exits, [1]);
+  assert.equal(r.state && r.state.bootRecovered, false);
+  assert.ok(r.logged('active-jobs.json'), 'naming the file');
+});
+
+test('M2: a file removed between the existence check and the read is still "no orphans" (ENOENT)', () => {
+  withActiveJobs(undefined, (config) => {
+    const realExists = fs.existsSync;
+    fs.existsSync = (p) => (p === config.ACTIVE_JOBS_PATH ? true : realExists(p));
+    try {
+      assert.deepEqual(config.loadActiveJobs(), {});
+    } finally { fs.existsSync = realExists; }
+  });
+});

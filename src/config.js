@@ -106,9 +106,9 @@ function persistActiveJobs(activeMap) {
     jobs[jobId] = activeJobRow(active);
   }
   try {
-    // Atomic write: this is the crash-recovery refund input. A torn bare write →
-    // loadActiveJobs absorbs it as {} → handleCrashRecovery sees zero orphans →
-    // NO refunds for jobs in-flight at the crash. tmp→rename (same pattern as
+    // Atomic write: this is the crash-recovery refund input. A torn bare write once
+    // read as {} → zero orphans → NO refunds for jobs in-flight at the crash (loadActiveJobs
+    // now refuses a torn file, so the boot exits 1 instead). tmp→rename (same pattern as
     // persistReactivationQueue below) makes the replace atomic. mkdirSync mirrors
     // persistReactivationQueue too — the prior bare write assumed the dir existed.
     fs.mkdirSync(DISPATCHER_DIR, { recursive: true });
@@ -125,9 +125,12 @@ function loadActiveJobs() {
   try {
     if (!fs.existsSync(ACTIVE_JOBS_PATH)) return {};
     jobs = JSON.parse(fs.readFileSync(ACTIVE_JOBS_PATH, 'utf8'));
-  } catch {
-    // corrupted
-    return {};
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return {}; // removed since the check: a fresh start, no orphans
+    // Fix round 1 (M2): a torn or unreadable file is not "no orphans" either (that drops the
+    // refunds of every job in flight at the crash). Thrown inside boot recovery it exits 1 (N1).
+    throw new Error(`${ACTIVE_JOBS_PATH} could not be read (${(e && e.message) || e}). It is the crash-recovery refund input, so it is not read as empty: ` +
+      'check it (it may have named jobs that were running), then fix or remove it');
   }
   // Hire-duration Task 2, carried N1: a file that parses to something other than a map of job
   // rows (null, an array, a number, a string) is refused, never read as "no orphans": that would
