@@ -314,3 +314,44 @@ test('deposit kind allows a second similar top-up when jobPrice equals this send
   });
   assert.equal(pay2.allowed, false, 'payment still uses the single-pay 1.1x ceiling');
 });
+
+test('fix round 2, N4: a deposit gate counts the legacy key it is given with its own (cap, value, cooldown); a record goes under its own key only', () => {
+  SP._resetDispatcherRateLimit(false);
+  const iAddr = 'iN4Seller';
+  const now = Date.now();
+  // the old version: 3 deposits under the seller as typed
+  for (let i = 0; i < 3; i++) SP.recordSendOutcome({ kind: 'deposit', jobId: 'n4seller@', toAddress: iAddr, amount: 1, now: now - 7200_000 + i });
+  const gate = (extra = {}) => SP.gateExternalSend({
+    jobId: iAddr, toAddress: iAddr, amount: 1, jobPrice: 3, kind: 'deposit', expectedRecipients: [iAddr], now, ...extra,
+  });
+  assert.equal(gate().allowed, true, 'control: the new key alone has no history');
+  const g = gate({ alsoCount: ['n4seller@'] });
+  assert.equal(g.allowed, false);
+  assert.match(g.reason, /Max sends per job/);
+  // the value ceiling sums both keys' amounts: one legacy send of 3 under an explicit price of 3
+  SP._resetDispatcherRateLimit(false);
+  SP.recordSendOutcome({ kind: 'deposit', jobId: 'n4seller@', toAddress: iAddr, amount: 30, now: now - 7200_000 });
+  const v = gate({ alsoCount: ['n4seller@'], amount: 0.5, jobPrice: 0.5 });
+  assert.equal(v.allowed, true, 'the value budget and the history count the same keys: a deposit\'s budget grows with what was sent (depositScopedJobPrice), the legacy 30 included');
+  // cooldown from the legacy key's last row
+  SP._resetDispatcherRateLimit(false);
+  SP.recordSendOutcome({ kind: 'deposit', jobId: 'n4seller@', toAddress: iAddr, amount: 1, now: now - 1000 });
+  const c = gate({ alsoCount: ['n4seller@'] });
+  assert.equal(c.allowed, false);
+  assert.match(c.reason, /Cooldown/);
+  // the cooldown reads the LATEST row of both keys, wherever it is: here under the new key
+  SP._resetDispatcherRateLimit(false);
+  SP.recordSendOutcome({ kind: 'deposit', jobId: iAddr, toAddress: iAddr, amount: 1, now: now - 1000 });
+  SP.recordSendOutcome({ kind: 'deposit', jobId: 'n4seller@', toAddress: iAddr, amount: 1, now: now - 7200_000 });
+  const c2 = gate({ alsoCount: ['n4seller@'] });
+  assert.equal(c2.allowed, false, 'naming the legacy key must not lift the new key\'s cooldown');
+  assert.match(c2.reason, /Cooldown/);
+  // the legacy key equal to the new key is counted once, not twice
+  SP._resetDispatcherRateLimit(false);
+  for (let i = 0; i < 2; i++) SP.recordSendOutcome({ kind: 'deposit', jobId: iAddr, toAddress: iAddr, amount: 1, now: now - 7200_000 + i });
+  assert.equal(gate({ alsoCount: [iAddr] }).allowed, true, '2 rows under one key, named twice, are still 2');
+  // alsoCount is a deposit-only upgrade path: a payment ignores it
+  SP._resetDispatcherRateLimit(false);
+  for (let i = 0; i < 3; i++) SP.recordSendOutcome({ kind: 'payment', jobId: 'legacy-job', toAddress: iAddr, amount: 1, now: now - 7200_000 + i });
+  assert.equal(SP.gateExternalSend({ jobId: 'job-new', toAddress: iAddr, amount: 1, jobPrice: 10, kind: 'payment', expectedRecipients: [iAddr], now, alsoCount: ['legacy-job'] }).allowed, true);
+});

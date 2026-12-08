@@ -24,6 +24,12 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
   exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
   and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
+- The autonomous deposit gate (`deposit --yes --json`) now keys a seller's sends on the seller's
+  resolved i-address. Sends that an older dispatcher recorded under the seller as typed
+  (`deposit:seller@` in `send-history.json`) still count when you type the seller the same way,
+  so the per-seller lifetime cap, value ceiling and cooldown do not reset on upgrade. New sends are
+  recorded under the i-address only. Older sends recorded under a different spelling than the one
+  you type now are not counted.
 - SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
   resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
   in transit"), so moving the pin later is a no-op for them.

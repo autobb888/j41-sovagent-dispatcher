@@ -393,3 +393,49 @@ test('I3 CLI: a seller typed by name and by i-address share one spend gate (the 
   assert.ok(keys.length >= 2, JSON.stringify(keys));
   assert.deepEqual([...new Set(keys)], [SELLER_I], 'every gate decision and outcome under the resolved address');
 });
+
+// ── Fix round 2, N4 (owner ruling): the deposit cap keeps its history across the upgrade ──
+//
+// Before fix round 1 a deposit's sends were counted under `deposit:<seller as typed>`; now under
+// `deposit:<resolved i-address>`. Counting only the new key would hand every seller a fresh
+// lifetime cap on upgrade. The gate counts both (fail closed); new sends are recorded under the
+// new key only.
+
+function layLegacyHistory(home, rows) {
+  const file = path.join(home, '.j41', 'dispatcher', 'send-history.json');
+  fs.writeFileSync(file, JSON.stringify({ global: [], perJob: { [`deposit:${SELLER}`]: rows } }));
+  return file;
+}
+
+test('N4 CLI: three deposits recorded by the old version under the seller as typed still fill the per-seller cap', () => {
+  const home = buyerHome();
+  const old = Date.now() - 2 * 3600_000; // past the cooldown and the hourly window
+  layLegacyHistory(home, [{ timestamp: old, amount: 1 }, { timestamp: old + 1000, amount: 1 }, { timestamp: old + 2000, amount: 1 }]);
+  const r = drive(home, DEPOSIT, { send: { txid: TX } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.out && r.out.code, 'SPEND_DENIED', r.stdout + r.stderr);
+  assert.match(r.out.message || r.out.reason || r.stdout, /Max sends per job/);
+  assert.equal(sends(r), 0, 'the lifetime cap did not reset on upgrade');
+});
+
+test('N4 CLI: a deposit the old version sent a moment ago still holds the cooldown', () => {
+  const home = buyerHome();
+  layLegacyHistory(home, [{ timestamp: Date.now() - 1000, amount: 1 }]);
+  const r = drive(home, DEPOSIT, { send: { txid: TX } });
+  assert.equal(r.out && r.out.code, 'SPEND_DENIED', r.stdout + r.stderr);
+  assert.match(r.out.message || r.out.reason || r.stdout, /Cooldown/);
+  assert.equal(sends(r), 0);
+});
+
+test('N4 CLI control: legacy rows under ANOTHER seller do not count, and a new send is recorded under the resolved address only', () => {
+  const home = buyerHome();
+  const file = path.join(home, '.j41', 'dispatcher', 'send-history.json');
+  const old = Date.now() - 2 * 3600_000;
+  fs.writeFileSync(file, JSON.stringify({ global: [], perJob: { 'deposit:other@': [1, 2, 3].map((i) => ({ timestamp: old + i, amount: 1 })) } }));
+  const r = drive(home, DEPOSIT, { send: { txid: TX }, depositReport: [{ status: 200, body: { credited: true } }] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(sends(r), 1);
+  const perJob = JSON.parse(fs.readFileSync(file, 'utf8')).perJob;
+  assert.equal((perJob[`deposit:${SELLER_I}`] || []).length, 1);
+  assert.equal(perJob[`deposit:${SELLER}`], undefined, 'nothing new under the legacy key');
+});

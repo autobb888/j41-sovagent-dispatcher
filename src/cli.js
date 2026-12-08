@@ -5736,6 +5736,9 @@ program
         // Fix round 1 (I3): the seller's resolved address, as the ledger line and the intent key,
         // so `seller@` and its i-address share one per-seller cap, value ceiling and cooldown.
         jobId: dest.iAddress,
+        // Fix round 2, N4: the pre-round-1 key (the seller as typed) counts too, so the lifetime cap
+        // does not reset on upgrade.
+        alsoCount: [seller],
         toAddress: dest.toAddress,
         amount: amountNumber,
         jobPrice: depositBudget,

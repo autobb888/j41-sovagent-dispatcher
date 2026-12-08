@@ -329,7 +329,7 @@ function dispatcherRateLimits() {
  *   outage suspension) from "this will never pass without operator action"
  *   (per-job cap, value ceiling). Callers must not drop a retryable refund.
  */
-function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
+function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), { alsoCount = [] } = {}) {
   // effectiveLimits() clamps the configured limits to the compiled hard ceilings
   // (P2) — this is the single place the value-multiplier / per-job / hourly caps
   // are enforced, so clamping here is what closes the config-widen gap.
@@ -343,7 +343,7 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
     };
   }
   const H = loadSendHistory();
-  const jobHistory = H.perJob[jobId] || [];
+  const jobHistory = historyFor(H, jobId, alsoCount);
 
   if (jobHistory.length >= LIM.maxSendsPerJob) {
     return { allowed: false, retryable: false, reason: `Max sends per job (${LIM.maxSendsPerJob})` };
@@ -380,6 +380,15 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
   }
 
   return { allowed: true };
+}
+
+// The sends counted for a limiter key: its own rows, and those of any other keys named for it
+// (fix round 2, N4: a deposit's pre-upgrade key), each key once, oldest first (the cooldown reads
+// the last row).
+function historyFor(H, jobId, alsoCount = []) {
+  const keys = [...new Set([jobId, ...(Array.isArray(alsoCount) ? alsoCount : [])])];
+  const rows = keys.flatMap((k) => (Array.isArray(H.perJob[k]) ? H.perJob[k] : []));
+  return keys.length === 1 ? rows : rows.slice().sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 }
 
 function recordDispatcherSend(jobId, amount, now = Date.now()) {
@@ -614,9 +623,9 @@ function depositScopedJobPrice(amount, jobPrice, alreadySent = 0) {
   return Math.max(given, scoped, covered);
 }
 
-function depositAlreadySent(limiterKey) {
+function depositAlreadySent(limiterKey, alsoCount = []) {
   try {
-    const rows = (loadSendHistory().perJob || {})[limiterKey] || [];
+    const rows = historyFor(loadSendHistory(), limiterKey, alsoCount);
     return rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
   } catch {
     return 0;
@@ -629,7 +638,7 @@ function depositAlreadySent(limiterKey) {
  *   `retryable` distinguishes "wait and retry" from "needs operator action";
  *   callers must not drop a retryable send.
  */
-function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, now = Date.now() }) {
+function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, alsoCount, now = Date.now() }) {
   const checks = {
     suspension: 'skip', counterparty: 'skip', perJobCap: 'skip',
     valueCeiling: 'skip', hourlyCap: 'skip', cooldown: 'skip', absoluteCap: 'skip',
@@ -663,6 +672,13 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // OTHER external kind gets its own namespace so a payment can never deplete a refund's
   // per-job / value-ceiling / cooldown budget for the same job (or vice versa).
   const limiterKey = kind === 'refund' ? jobId : `${kind}:${jobId}`;
+  // Fix round 2, N4 (owner ruling): a deposit's sends were keyed on the seller as typed before
+  // fix round 1 (now on the resolved i-address). The caller names that older key and its sends
+  // count too, so the per-seller lifetime cap, value ceiling and cooldown carry across the upgrade
+  // (fail closed). New sends are recorded under limiterKey only. A deposit-only path.
+  const alsoCountKeys = kind === 'deposit' && Array.isArray(alsoCount)
+    ? alsoCount.filter((k) => typeof k === 'string' && k).map((k) => `${kind}:${k}`)
+    : [];
 
   // For external kinds, coerce+validate the amount up front: the rate-family math and the
   // cap both need a finite positive number, and a string would corrupt the ceiling
@@ -692,9 +708,9 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // 2. Suspension + rate family.
   if (external) {
     const priceForLimit = kind === 'deposit'
-      ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey))
+      ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey, alsoCountKeys))
       : jobPrice;
-    const rl = checkDispatcherRateLimit(limiterKey, amtNum, priceForLimit, now);
+    const rl = checkDispatcherRateLimit(limiterKey, amtNum, priceForLimit, now, { alsoCount: alsoCountKeys });
     if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
     checks.suspension = 'pass';
     checks.perJobCap = 'pass'; checks.valueCeiling = 'pass';
