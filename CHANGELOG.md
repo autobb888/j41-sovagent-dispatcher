@@ -182,7 +182,15 @@ delivered.
   `extension_paid_after_session_end`) gets its stranded-revive starts back, so the poll starts it
   again even if it used them before the close.
 - Boot recovery refuses an `active-jobs.json` it cannot parse (torn, truncated) and exits 1,
-  naming the file, instead of reading it as "no jobs in flight" (no refunds for them).
+  naming the file, instead of reading it as "no jobs in flight" (no refunds for them). With
+  compute on, the compute start (which in webhook mode runs before crash recovery) then writes
+  nothing: `leases.json` and its last-good copy are left as they are, no card lock is reclaimed
+  and no rental is released, swept or acquired. The same holds when the compute boot pass fails
+  part-way (a lease of an unknown provider, say): compute stays stopped, saying why every
+  reconcile tick, until the cause is fixed and the dispatcher restarted. `status` (local runtime)
+  warns, naming the file, and shows the rest.
+- A job answer with no `status` is read as a failed read by the session clock (asked again, then
+  wrapped up on the end already known), not as a closed job.
 
 ## 2.37.5 — 2026-09-26
 
