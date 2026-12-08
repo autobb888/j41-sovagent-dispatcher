@@ -246,3 +246,53 @@ test('I2 wiring: setup merges the interactive answers through mergeOnboardingAns
   const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
   assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
 });
+
+// ── Fix round 1, M5: finalize's refusal points at a fix that works; saved services lose the old fields ──
+
+test('M5 finalize: a refused saved service names a fix that works — edit profile.json, or pass a whole service', () => {
+  const home = freshHome();
+  writeAgent(home, 'agent-y', { services: [{ name: 'Code Review', price: 1, currency: 'VRSCTEST', turnaround: '15 min' }] });
+  const r = runCli(home, ['finalize', 'agent-y']);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /agents\/agent-y\/profile\.json/);
+  assert.match(r.out, /--service-name .*--service-price .*--service-turnaround/, r.out);
+  // --service-turnaround alone does not replace a saved service: the hint must not suggest it.
+  const alone = runCli(home, ['finalize', 'agent-y', '--service-turnaround', '1 hour']);
+  assert.ok(alone.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), 'the saved service is still the one published');
+  // The fix the hint names works: a whole service on the command line replaces the saved one.
+  const fixed = runCli(home, ['finalize', 'agent-y', '--service-name', 'Code Review', '--service-price', '1', '--service-turnaround', '1 hour']);
+  assert.ok(!fixed.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), fixed.out);
+  assert.match(fixed.out, /Finalizing agent-y/);
+});
+
+test('M5 finalize: a saved service keeps no idle, pause or reactivation fields when it is published', () => {
+  const home = freshHome();
+  writeAgent(home, 'agent-z', {
+    services: [{ name: 'Code Review', price: 1, currency: 'VRSCTEST', turnaround: '2 hours', idleTimeout: 10, pauseTTL: 60, reactivationFee: 0.5 }],
+  });
+  const r = runCli(home, ['finalize', 'agent-z']);
+  assert.ok(!r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+  // finalize saves what it publishes (profile.json) before the platform call.
+  const saved = JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'agent-z', 'profile.json'), 'utf8'));
+  assert.equal(saved.services.length, 1);
+  assert.equal(saved.services[0].turnaround, '2 hours');
+  for (const k of ['idleTimeout', 'pauseTTL', 'reactivationFee']) assert.ok(!(k in saved.services[0]), `${k} is dropped`);
+});
+
+test('M5: withoutDeprecatedServiceFields drops only the three old fields', () => {
+  const svc = { name: 'A', price: 1, turnaround: '1h', idleTimeout: 5, pauseTTL: 15, reactivationFee: 0 };
+  const [out] = cli.withoutDeprecatedServiceFields([svc]);
+  assert.deepEqual(out, { name: 'A', price: 1, turnaround: '1h' });
+  assert.equal(svc.idleTimeout, 5, 'the input is not changed');
+  assert.deepEqual(cli.withoutDeprecatedServiceFields(undefined), []);
+  assert.deepEqual(cli.withoutDeprecatedServiceFields([null]), [null], 'a hole stays a hole (servicesSessionLengthError skips it)');
+});
+
+test('M5: register, setup and finalize all point at a whole service, not --service-turnaround alone', () => {
+  const calls = CLI_SRC.match(/exitOnServicesSessionLength\((serviceData|services), `[^`]*`\);/g) || [];
+  assert.equal(calls.length, 3, calls.join('\n'));
+  for (const c of calls) assert.match(c, /\$\{wholeServiceHint\(agentId\)\}/, c);
+  const at = CLI_SRC.indexOf('function wholeServiceHint(');
+  const body = CLI_SRC.slice(at, CLI_SRC.indexOf('\n}\n', at));
+  assert.match(body, /finalize \$\{agentId\} --service-name <name> --service-price <price> --service-turnaround "1 hour"/);
+});

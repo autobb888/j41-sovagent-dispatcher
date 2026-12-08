@@ -448,6 +448,26 @@ function servicesSessionLengthError(services) {
   return null;
 }
 
+/**
+ * The idle / pause-TTL / reactivation-fee service fields are gone (a hire lasts its length and idle
+ * never pauses it). A profile.json saved by an older dispatcher still carries them: they are
+ * dropped before publishing (fix round 1, M5). Copies; the input is not changed.
+ */
+const DEPRECATED_SERVICE_FIELDS = ['idleTimeout', 'pauseTTL', 'reactivationFee'];
+function withoutDeprecatedServiceFields(services) {
+  return (Array.isArray(services) ? services : []).map((svc) => {
+    if (!svc || typeof svc !== 'object') return svc;
+    const out = { ...svc };
+    for (const k of DEPRECATED_SERVICE_FIELDS) delete out[k];
+    return out;
+  });
+}
+
+/** The way to publish a listing whose services were refused for their hire length: a whole service. */
+function wholeServiceHint(agentId) {
+  return `j41-dispatcher finalize ${agentId} --service-name <name> --service-price <price> --service-turnaround "1 hour"`;
+}
+
 /** Refuse (exit 1) before publishing services the backend would refuse. */
 function exitOnServicesSessionLength(services, hint) {
   const err = servicesSessionLengthError(services);
@@ -2069,7 +2089,7 @@ program
       }
 
       serviceData = labourServicesOrEmpty(kind, keys.identity, serviceData);
-      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: j41-dispatcher finalize ${agentId} --service-turnaround "1 hour"`);
+      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
       assertDataDescriptions(kind, keys.identity || preview, [
         profileData && profileData.description,
         ...(serviceData || []).map((s) => s && s.description),
@@ -2271,8 +2291,10 @@ program
       }
     }
 
-    services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
-    exitOnServicesSessionLength(services, `Set it with --service-turnaround, or edit agents/${agentId}/profile.json. Nothing was published.`);
+    services = withoutDeprecatedServiceFields(labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services));
+    // --service-turnaround alone does not replace a saved service (a flag service needs a name and
+    // a price), so the fix named is the saved file or a whole service (fix round 1, M5).
+    exitOnServicesSessionLength(services, `Edit the service's "turnaround" in agents/${agentId}/profile.json, or publish a whole service in its place: ${wholeServiceHint(agentId)}. Nothing was published.`);
     assertDataDescriptions(keys.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -6661,7 +6683,7 @@ program
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
-    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: j41-dispatcher finalize ${agentId} --service-turnaround "1 hour"`);
+    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
     assertDataDescriptions(keys.kind || options.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -20715,7 +20737,7 @@ if (process.env.NODE_ENV === 'test') {
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
     buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError, mergeOnboardingAnswers,
-    sessionHoldBeforeKillMs, sessionKillDelayMs, SESSION_KILL_SLACK_MS,
+    sessionHoldBeforeKillMs, sessionKillDelayMs, SESSION_KILL_SLACK_MS, withoutDeprecatedServiceFields,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
