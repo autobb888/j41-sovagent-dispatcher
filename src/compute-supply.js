@@ -150,9 +150,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // and the boot exits 1.
   let bootPassRefused = null;
   function sayBootPassRefused() {
-    console.error(`[Compute] ${bootPassRefused}. The rentals in ${LEASES_PATH} were not loaded, so nothing is written (the lease file and its last-good copy are left as they are), released, swept or acquired until the dispatcher restarts with this fixed.`);
+    console.error(`[Compute] ${bootPassRefused}. The rentals in ${LEASES_PATH} were not all loaded, so nothing is written (the lease file and its last-good copy are left as they are), released, swept or acquired until the dispatcher restarts with this fixed. Only reversible steps run: a rental past its expiry with no paid time shown is paused, and a payment hold's pause is kept in line.`);
   }
   function writesRefused() { return leaseFileUnreadable || bootPassRefused; }
+  // Fix round 3 (R2-1): true while the boot pass runs. The pass writes the lease file once, at
+  // its end, with the whole map (persistLeases(keep)). A write in between (a paid extension the
+  // pass finds through expiryVerdict → extendLease) wrote the map built SO FAR: a later lease
+  // that threw, or a kill during a later lease's question, left leases.json and its last-good
+  // copy holding only the leases before it. During the pass persist() writes nothing and nothing
+  // is reported unsaved (the final write carries it).
+  let bootPassRunning = false;
+  // R2-3: the leases the pass reached (kept, released or thrown on), so a refusal does not load
+  // one it released back from the file for the reversible step.
+  const bootPassSeen = new Set();
   // Round 5 (R3a): paid extensions and hold changes whose write failed. They exist only in this
   // process's memory until a later write goes through (every write carries the whole lease map).
   const unsaved = new Map(); // leaseId -> Set of what
@@ -163,6 +173,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   }
   function noteUnsaved(leaseId, what) {
     if (writesRefused()) return; // said by the unreadable-file line, every tick
+    if (bootPassRunning) return; // R2-1: the pass's final write carries it
     if (!unsaved.has(leaseId)) unsaved.set(leaseId, new Set());
     unsaved.get(leaseId).add(what);
     sayUnsaved();
@@ -170,6 +181,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // true when the lease file was written (I-1b).
   function persist() {
     if (writesRefused()) return false;
+    if (bootPassRunning) return false; // R2-1: the pass writes once, at its end
     let ok = false;
     try { ok = persistLeases(leases) === true; } catch { ok = false; }
     if (ok) unsaved.clear();
@@ -697,11 +709,52 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     }
   }
 
+  // Fix round 3 (R2-3, owner ruling): a controller whose boot pass was refused does nothing
+  // irreversible (no release, no write, no sweep), but an unpaid renter does not keep the box past
+  // its expiry because compute is stopped. Each tick, for every rental it knows (see
+  // loadForReversibleUse):
+  //  - past its expiry: the platform is asked about paid time (expiryVerdict; a paid extension
+  //    moves the end in memory). Shown paid: as below. Not shown paid (nothing paid, or no answer):
+  //    the box is PAUSED, which is undone by an unpause (a later answer showing paid time, or the
+  //    restart's own boot pass). The renter's keys are not revoked: their restore copy could not
+  //    be saved, and a restart would lose it;
+  //  - otherwise the unreadable-file mode's reversible step: a held box that runs is paused, a
+  //    box that is not held and is paused is unpaused (healFreeze).
+  async function refusedReversibleTick() {
+    const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now);
+    for (const id of [...leases.keys()]) {
+      const lease = leases.get(id);
+      if (!lease || !lease.jobId || lease.state === 'released' || lease.state === 'release-pending' || lease.state === 'pending') continue;
+      try {
+        const health = await reconstructProvider(lease).probe(lease);
+        if (!health || !health.healthy) continue;
+        let cur = leases.get(id);
+        if (cur && Number.isFinite(Number(cur.expiresAt)) && Number(cur.expiresAt) <= now()) {
+          const verdict = await expiryVerdict(cur, { budget: expiryBudget });
+          cur = leases.get(id);
+          if (!cur) continue;
+          if (verdict !== 'keep' || !(Number(cur.expiresAt) > now())) {
+            if (health.paused === true || cur.frozen) continue; // already paused: left paused
+            const r = await freezeLease(cur);
+            if (r.ok) console.warn(`[Compute] ${id} (job ${cur.jobId}) is past its expiry with no paid time shown, and compute is stopped (nothing is released): PAUSED. It is unpaused if paid time is shown; the restart's boot pass decides the rest.`);
+            else console.error(`[Compute] ${id} (job ${cur.jobId}) is past its expiry with no paid time shown, and could NOT be paused (${r.reason}); compute is stopped, so it is not released either.`);
+            continue;
+          }
+        }
+        if (cur) await healFreeze(cur, health);
+      } catch { /* the next tick tries again */ }
+    }
+  }
+
   async function reconcileTick() {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
     try {
-      if (bootPassRefused) { sayBootPassRefused(); return; } // N1: no tick until the restart
+      if (bootPassRefused) { // N1: nothing irreversible until the restart
+        sayBootPassRefused();
+        await refusedReversibleTick();
+        return;
+      }
       if (leaseFileUnreadable) {
         sayLeaseFileUnreadable(); // I-1a: every tick, until it is repaired
         // Round 5 (R2): rentals known from the last-good copy get the reversible part of the
@@ -815,14 +868,36 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   // release-pending. A still-active rental is REHYDRATED (kept in the map + file), not
   // wiped, so reconcile can expire/release it later (C3).
   async function releaseOrphansOnBoot(isJobActive, opts = {}) {
+    bootPassRunning = true;
     try {
       return await releaseOrphansOnBootPass(isJobActive, opts);
     } catch (e) {
       // N1: the map in memory is empty or partial; nothing may be written from it.
-      // (an unreadable active-jobs.json says so, naming the file, in its own message)
+      // (an unreadable active-jobs.json says so, naming the file, in its own message; a lease
+      // that threw is named in it, R2-2)
       bootPassRefused = `The compute boot pass stopped: ${(e && e.message) || e}`;
       sayBootPassRefused();
+      loadForReversibleUse();
       throw e;
+    } finally {
+      bootPassRunning = false;
+    }
+  }
+
+  // R2-3: after a refusal, the rentals of a readable lease file that the pass did not reach are
+  // known for the reversible tick only (as the last-good copy's are in the unreadable-file mode):
+  // delivered rentals, whose provider can be built. A lease the pass reached is not loaded back.
+  function loadForReversibleUse() {
+    let file;
+    try { file = readLeaseFile(); } catch { return; }
+    if (!file || file.unreadable) return;
+    for (const [id, l] of Object.entries(file.leases || {})) {
+      if (bootPassSeen.has(id) || leases.has(id)) continue;
+      if (!l || !l.jobId || (l.state !== 'ready' && l.state !== 'degraded')) continue;
+      let provider;
+      try { provider = reconstructProvider(l); } catch { continue; }
+      leases.set(id, l);
+      bound.set(id, { provider, agentId: l.boundAgentId || null, jobId: l.jobId });
     }
   }
 
@@ -852,7 +927,30 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     // One deadline for the boot's asks; the caller passes the same one to every controller of a boot.
     const expiryBudget = bootBudget || expiryPassBudget(expiryPassBudgetMs, now);
     for (const [id, lease] of Object.entries(persisted)) {
-      if (!lease || !lease.state || lease.state === 'released') continue;
+      bootPassSeen.add(id);
+      try {
+        await bootPassLease(id, lease, keep, active, expiryBudget);
+      } catch (e) {
+        // R2-2: the refusal names the lease that stopped the pass
+        if (e && typeof e === 'object') {
+          if (!e.bootPassLeaseId) { e.bootPassLeaseId = id; e.message = `${e.message} (lease ${id})`; }
+          throw e;
+        }
+        throw new Error(`${e} (lease ${id})`);
+      }
+    }
+    // N3: the first reconcile tick starts at the lease this boot ran out of time for.
+    const skipped = expiryBudget.firstSkipped && expiryBudget.firstSkipped.leaseId;
+    expiryResumeAt = skipped && leases.has(skipped) ? skipped : null;
+    persistLeases(keep);
+    // Round 3 (M2): then the jails no lease names at all.
+    try { await sweepOrphanJails(); } catch { /* best-effort */ }
+  }
+
+  // One lease of the boot pass (kept, asked about paid time, or released).
+  async function bootPassLease(id, lease, keep, active, expiryBudget) {
+    {
+      if (!lease || !lease.state || lease.state === 'released') return;
       // A delivered rental is wiped from active-jobs.json by crash recovery
       // before poll-mode boots the controller. active-jobs is therefore the
       // wrong signal. An unexpired job lease is still paid time — keep the
@@ -868,7 +966,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         leases.set(id, lease);
         bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
         keep.set(id, lease);
-        continue;
+        return;
       }
       // Round 5 (R3b): a delivered rental past its LOCAL expiry. The extension that paid for
       // more may never have reached this file (its write failed, then the restart). The
@@ -878,7 +976,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         leases.set(id, lease);
         bound.set(id, { provider: reconstructProvider(lease), agentId: lease.boundAgentId || null, jobId: lease.jobId });
         const verdict = await expiryVerdict(lease, { budget: expiryBudget });
-        if (verdict !== 'release') { keep.set(id, leases.get(id)); continue; }
+        if (verdict !== 'release') { keep.set(id, leases.get(id)); return; }
         leases.delete(id);
         bound.delete(id);
       }
@@ -892,12 +990,6 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         keep.set(id, pend);
       }
     }
-    // N3: the first reconcile tick starts at the lease this boot ran out of time for.
-    const skipped = expiryBudget.firstSkipped && expiryBudget.firstSkipped.leaseId;
-    expiryResumeAt = skipped && leases.has(skipped) ? skipped : null;
-    persistLeases(keep);
-    // Round 3 (M2): then the jails no lease names at all.
-    try { await sweepOrphanJails(); } catch { /* best-effort */ }
   }
 
   function getLeases() { return [...leases.values()]; }

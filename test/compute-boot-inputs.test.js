@@ -140,14 +140,19 @@ test('N1 control: an unrefused controller does sweep its home-gpu jails (the sta
   assert.equal(asked.sweep, 1);
 });
 
-test('N1: a refused controller runs no reconcile (no provider asked) and says why; a write it cannot make is not "NOT ON DISK"', async () => {
-  lay({ 'home:a': live('home:a'), 'old:b': live('old:b', { provider: 'no-such-provider' }) }, '{}');
+test('N1: a refused controller\'s reconcile releases and writes nothing and says why; a write it cannot make is not "NOT ON DISK"', async () => {
+  // (fix round 3, R2-3: the tick does run the reversible step, so rentals are probed; see
+  // test/compute-boot-pass-writes.test.js)
+  await config.flushLeasePrev(); // an earlier test's last-good-copy write lands before this one lays its files
+  const before = lay({ 'home:a': live('home:a', { expiresAt: Date.now() - 60_000 }), 'old:b': live('old:b', { provider: 'no-such-provider' }) }, '{}');
   const { value: ctrl } = await quietly(() => supply.maybeStartComputeSupply({ cfg: CFG, agentConfigs: new Map() }));
   clearInterval(ctrl._timer);
   assert.ok(ctrl._timer, 'the reconcile loop runs (each tick says the refusal), as for an unreadable lease file');
-  asked.probe = 0;
+  asked.release.length = 0;
   const tick = await quietly(() => ctrl.reconcileTick());
-  assert.equal(asked.probe, 0, 'no rental is probed, healed or released on a partial map');
+  assert.deepEqual(asked.release, [], 'an expired rental is not released on a refused controller');
+  await config.flushLeasePrev();
+  assert.deepEqual(now(), before, 'nothing written by the tick');
   assert.ok(tick.lines.some((l) => /compute boot pass stopped/.test(l)), tick.lines.join('\n'));
   // A paid extension on a refused controller: memory only, and the restart IS the fix, so the
   // "do NOT restart, NOT ON DISK" alarm (meant for a failing disk) must not be raised.

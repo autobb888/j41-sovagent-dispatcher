@@ -1,0 +1,208 @@
+'use strict';
+// Hire-duration Task 2, fix round 3.
+//
+// R2-1: the boot pass wrote the lease file in the middle. Its expiry branch asks the platform
+// about paid time (expiryVerdict); a paid extension found there went through extendLease →
+// persist(), which wrote the map built SO FAR (the leases already processed) to leases.json and,
+// through it, to the last-good copy. A later lease that then threw (an unknown provider) left
+// both files holding only the leases before it; and on a healthy boot a kill during a later
+// lease's question left the same partial file. Now nothing is written during the pass: its one
+// write is the final whole map (which carries the extension).
+//
+// R2-3 (owner ruling): a controller whose boot pass was refused still pauses (reversibly) a rental
+// past its expiry that the platform does not show paid, so an unpaid renter does not keep the box
+// because compute is stopped. Nothing is released or written.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-boot-pass-writes-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+const config = require('../src/config');
+const supply = require('../src/compute-supply');
+
+// A stand-in home-gpu provider (this test process only): no Docker; releases, pauses and unpauses
+// are recorded, and `paused` is what its probe reports.
+const box = { release: [], freeze: [], unfreeze: [], paused: new Set() };
+require('../src/providers').registerProvider('home-gpu', () => ({
+  get capabilities() { return { canProvision: true, canSsh: true, isElastic: false }; },
+  async probe(l) { return { healthy: true, paused: box.paused.has(l.id) }; },
+  async release(l) { box.release.push(l.id); return { ...l, state: 'released' }; },
+  async freeze(l) { box.freeze.push(l.id); box.paused.add(l.id); },
+  async unfreeze(l) { box.unfreeze.push(l.id); box.paused.delete(l.id); },
+  async sweepOrphanJails() { return { removed: [], failed: [] }; },
+}));
+function resetBox() { box.release.length = 0; box.freeze.length = 0; box.unfreeze.length = 0; box.paused.clear(); }
+
+const HOUR = 3600_000;
+const lease = (id, extra = {}) => ({
+  id, provider: 'home-gpu', state: 'ready', jobId: `job-${id}`, boundAgentId: 'gpu-1',
+  expiresAt: Date.now() + HOUR, usdPerHour: 0, meta: {}, ...extra,
+});
+const expired = (id, extra = {}) => lease(id, { expiresAt: Date.now() - 60_000, ...extra });
+
+function lay(leases, activeJobs = '{}') {
+  fs.mkdirSync(path.dirname(config.LEASES_PATH), { recursive: true });
+  const body = JSON.stringify(leases, null, 2);
+  const prev = `${body}\n`;
+  fs.writeFileSync(config.LEASES_PATH, body);
+  fs.writeFileSync(config.LEASES_PREV_PATH, prev);
+  fs.writeFileSync(config.ACTIVE_JOBS_PATH, activeJobs);
+  return { body, prev };
+}
+const files = () => ({ body: fs.readFileSync(config.LEASES_PATH, 'utf8'), prev: fs.readFileSync(config.LEASES_PREV_PATH, 'utf8') });
+const onDisk = () => JSON.parse(fs.readFileSync(config.LEASES_PATH, 'utf8'));
+
+async function quietly(fn) {
+  const lines = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = console.warn = console.error = (...a) => lines.push(a.join(' '));
+  try { return { value: await fn(), lines }; } finally { Object.assign(console, orig); }
+}
+
+const CFG = { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } };
+const paidOnce = (leaseId, extensionId = 'ext-1', ms = 2 * HOUR) => async (l) => (l.id === leaseId ? [{ extensionId, ms }] : []);
+
+test('R2-1: expired-and-paid L1, then an unknown provider (L2), then live L3 — both files byte-identical (the reviewer\'s case)', async () => {
+  resetBox();
+  const before = lay({ 'home:l1': expired('home:l1'), 'old:l2': lease('old:l2', { provider: 'bogus' }), 'home:l3': lease('home:l3') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  const { lines } = await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await config.flushLeasePrev();
+  assert.deepEqual(files(), before, 'leases.json and .prev unchanged, byte for byte');
+  // R2-2: the refusal names the lease
+  assert.match(String(ctrl.bootInputProblem()), /unknown compute provider: bogus \(lease old:l2\)/);
+  assert.ok(lines.some((l) => /\(lease old:l2\)/.test(l)), lines.join('\n'));
+});
+
+test('R2-1 control: the same boot without the bad lease saves L1\'s paid extension in its final write', async () => {
+  resetBox();
+  const l1 = expired('home:l1');
+  lay({ 'home:l1': l1, 'home:l3': lease('home:l3') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  await quietly(() => ctrl.releaseOrphansOnBoot());
+  await config.flushLeasePrev();
+  const disk = onDisk();
+  assert.deepEqual(Object.keys(disk).sort(), ['home:l1', 'home:l3']);
+  assert.deepEqual(disk['home:l1'].appliedExtensions, ['ext-1'], 'the extension found by the boot is on disk');
+  assert.equal(disk['home:l1'].expiresAt, l1.expiresAt + 2 * HOUR);
+  assert.deepEqual(JSON.parse(fs.readFileSync(config.LEASES_PREV_PATH, 'utf8')), disk, 'and in the last-good copy');
+  assert.equal(ctrl.bootInputProblem(), null);
+  assert.deepEqual(box.release, []);
+});
+
+test('R2-1: a healthy boot writes nothing while it waits on a later lease\'s question (a kill then leaves the old file)', async () => {
+  resetBox();
+  const before = lay({ 'home:l1': expired('home:l1'), 'home:l2': expired('home:l2'), 'home:l3': lease('home:l3') });
+  let answerL2;
+  const asked = new Promise((resolve) => { answerL2 = resolve; });
+  let l2Asked;
+  const l2AskedP = new Promise((resolve) => { l2Asked = resolve; });
+  const ctrl = supply.createSupplyController({
+    cfg: CFG, agentConfigs: new Map(),
+    paidExtensionsOf: async (l) => {
+      if (l.id === 'home:l1') return [{ extensionId: 'ext-1', ms: 2 * HOUR }];
+      l2Asked();
+      return asked;
+    },
+  });
+  const pass = quietly(() => ctrl.releaseOrphansOnBoot());
+  await l2AskedP;
+  await config.flushLeasePrev();
+  assert.deepEqual(files(), before, 'mid-pass (L1 extended in memory, L2 being asked): nothing written');
+  answerL2([]); // nothing paid for L2: released
+  await pass;
+  await config.flushLeasePrev();
+  const disk = onDisk();
+  assert.deepEqual(Object.keys(disk).sort(), ['home:l1', 'home:l3'], 'the final write: the whole map');
+  assert.deepEqual(disk['home:l1'].appliedExtensions, ['ext-1']);
+  assert.deepEqual(box.release, ['home:l2']);
+});
+
+test('R2-1: a paid extension found by the boot pass raises no "NOT ON DISK" alarm (it is written at the end of the pass)', async () => {
+  resetBox();
+  lay({ 'home:l1': expired('home:l1') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  const { lines } = await quietly(() => ctrl.releaseOrphansOnBoot());
+  assert.ok(!lines.some((l) => /NOT ON DISK/.test(l)), lines.join('\n'));
+  // after the pass, writes go through again
+  assert.equal(ctrl.recordLeaseChecked({ id: 'local:after', provider: 'local', state: 'ready' }, null, null).saved, true);
+  await config.flushLeasePrev(); // that write's last-good copy lands before the next test lays its files
+});
+
+// ── R2-3: the refused controller's reversible expiry step ──
+
+function refusedWith(extraLeases, paidExtensionsOf) {
+  // the bad lease comes FIRST, so every rental after it was never processed by the pass
+  const before = lay({ 'old:bad': lease('old:bad', { provider: 'bogus' }), ...extraLeases });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf });
+  return { before, ctrl };
+}
+
+test('R2-3: refused — a rental past its expiry with nothing paid is paused (reversible), not released; nothing is written', async () => {
+  resetBox();
+  const { before, ctrl } = refusedWith({ 'home:exp': expired('home:exp'), 'home:live': lease('home:live') }, async () => []);
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  assert.ok(ctrl.bootInputProblem());
+  const { lines } = await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:exp'], 'the unpaid rental is paused; the live one is not');
+  assert.deepEqual(box.release, [], 'nothing released');
+  assert.ok(lines.some((l) => /home:exp/.test(l) && /paused/.test(l)), lines.join('\n'));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:exp'], 'paused once; a paused box is left paused (not unpaused)');
+  assert.deepEqual(box.unfreeze, []);
+  await config.flushLeasePrev();
+  assert.deepEqual(files(), before, 'no write');
+});
+
+test('R2-3: refused — a rental past its expiry the platform shows paid is not paused; once paid later, a paused one is unpaused', async () => {
+  resetBox();
+  let paid = false;
+  const { ctrl } = refusedWith({ 'home:exp': expired('home:exp') }, async (l) => (paid ? [{ extensionId: 'ext-late', ms: 2 * HOUR }] : []));
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:exp']);
+  paid = true;
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.unfreeze, ['home:exp'], 'paid now: unpaused');
+  assert.deepEqual(box.release, []);
+});
+
+test('R2-3: refused — the unreadable-file mode\'s reversible step runs too: a held running rental is paused, an unheld paused one unpaused', async () => {
+  resetBox();
+  const { ctrl } = refusedWith({ 'home:held': lease('home:held', { paymentHoldAt: Date.now() - 1000 }), 'home:stale': lease('home:stale') }, async () => []);
+  box.paused.add('home:stale');
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:held']);
+  assert.deepEqual(box.unfreeze, ['home:stale']);
+  assert.deepEqual(box.release, []);
+});
+
+test('R2-3: refused on a torn active-jobs.json — the rentals of the readable lease file still get the reversible step', async () => {
+  resetBox();
+  const before = lay({ 'home:exp': expired('home:exp') }, '{"torn"');
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: async () => [] });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot(), /active-jobs\.json/));
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, ['home:exp']);
+  assert.deepEqual(box.release, []);
+  await config.flushLeasePrev();
+  assert.deepEqual(files(), before);
+});
+
+test('R2-3: refused — a rental the pass already released is not loaded back for the reversible step', async () => {
+  resetBox();
+  // gone:x is expired and unpaid: the pass releases it, THEN the bad lease throws
+  const before = lay({ 'home:gone': expired('home:gone'), 'old:bad': lease('old:bad', { provider: 'bogus' }) });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: async () => [] });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  assert.deepEqual(box.release, ['home:gone']);
+  await quietly(() => ctrl.reconcileTick());
+  assert.deepEqual(box.freeze, [], 'a released rental is not paused');
+  await config.flushLeasePrev();
+  assert.deepEqual(files(), before);
+});
