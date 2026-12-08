@@ -1,0 +1,52 @@
+'use strict';
+/**
+ * Register an agent's J41 webhook, or bring the one already registered for
+ * its URL back in line (2.38.0).
+ *
+ * The dispatcher verifies every delivery with the secret in
+ * agents/<id>/webhook-config.json. J41 used to drop the secret a client sent
+ * and generate its own, so a hook registered before that backend fix holds a
+ * different secret and every delivery to it fails the signature check (401).
+ * The same bug also auto-disabled those hooks after 10 failures. So when the
+ * hook for this URL already exists, its secret is PATCHed to the local one
+ * and it is re-enabled (`active: true` also resets its failure count).
+ *
+ * A failed PATCH is a loud warning, never a throw. Webhook delivery is
+ * best-effort; poll still runs and stays the source of truth, so a hook the
+ * PATCH could not fix only means this agent runs on poll alone.
+ */
+
+/**
+ * @param {object} client  SDK client: listWebhooks, registerWebhook, updateWebhook.
+ * @param {object} opts
+ * @param {string} opts.url     the agent's webhook URL
+ * @param {string} opts.secret  the local secret (64 lowercase hex)
+ * @param {string} [opts.label] the agent id, for log lines
+ * @param {(msg: string) => void} [opts.warn]
+ * @returns {Promise<{action: 'registered'|'synced'|'sync-failed', id?: string, error?: string}>}
+ *   Rejects only if listing or registering fails (the caller logs and skips).
+ */
+async function syncAgentWebhook(client, { url, secret, label = '', warn = (m) => console.warn(m) }) {
+  const list = await client.listWebhooks();
+  const found = (Array.isArray(list) ? list : []).find((w) => w && w.url === url);
+  if (!found) {
+    await client.registerWebhook(url, ['*'], secret);
+    return { action: 'registered' };
+  }
+  const id = found.id || found.webhookId;
+  try {
+    if (!id) throw new Error('the listed webhook has no id');
+    await client.updateWebhook(id, { secret, active: true });
+    return { action: 'synced', id };
+  } catch (e) {
+    const error = (e && e.message) || String(e);
+    warn(
+      `  WARNING ${label}: webhook ${url} exists but its secret could not be synced or the hook re-enabled (${error}). ` +
+      'J41 may sign deliveries with a secret this dispatcher does not hold (every delivery answered 401), ' +
+      'or keep the hook disabled. Webhook mode is degraded to poll for this agent until the next start.',
+    );
+    return { action: 'sync-failed', id, error };
+  }
+}
+
+module.exports = { syncAgentWebhook };

@@ -18,6 +18,14 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   dead-hire lift. The backend deploy notes (`docs/deploy/2026-12-payment-integrity.md` in the
   backend repo) hold the full checklist, including the hand procedure to roll back migration 100
   (`services.period_min`); there is no down-migration.
+- **Webhook mode re-keys and re-enables each agent's existing J41 webhook at start.** J41 used to
+  drop the secret a dispatcher registered with and sign with one it generated itself. Every
+  delivery then failed this dispatcher's signature check (401), and J41 disabled the hook after 10
+  failures. With a backend that accepts a client secret, 2.38.0 PATCHes the hook it finds for each
+  agent's URL with `{ secret: <the secret in agents/<id>/webhook-config.json>, active: true }`. A
+  failed PATCH prints a WARNING and never blocks the start; that agent runs on poll alone (poll
+  stays the source of truth). On a backend without that fix the secret is ignored and deliveries
+  keep failing: deploy the backend first (above).
 - **Rebuild the job image** after upgrading, **before you start the new dispatcher**:
   `j41-dispatcher build-image --force`. Nothing detects a stale image; an old one runs the old
   worker. With 2.38.0 that is not harmless: the old worker knows nothing of hire length, so its

@@ -8475,6 +8475,7 @@ program
       const webhookPort = parseInt(options.webhookPort) || 9841;
       const webhookUrl = options.webhookUrl.replace(/\/+$/, '');
       const { generateWebhookSecret } = require('@junction41/sovagent-sdk/dist/webhook/verify.js');
+      const { syncAgentWebhook } = require('./webhook-register.js');
 
       const pollSecs = Math.round(pollInterval / 1000);
       console.log(`Mode: WEBHOOK + poll (${pollSecs}s). J41 webhooks are best-effort; poll is the source of truth.`);
@@ -8528,14 +8529,11 @@ program
                 }
               }
             }
-            const after = await agent.client.listWebhooks();
-            const found = (Array.isArray(after) ? after : []).find((w) => w && w.url === agentWebhookUrl);
-            if (!found) {
-              await agent.client.registerWebhook(agentWebhookUrl, ['*'], whConfig.secret);
-              console.log(`  ${agentInfo.id}: webhook registered`);
-            } else {
-              console.log(`  ${agentInfo.id}: webhook exists (${found.status})`);
-            }
+            // 2.38.0: an existing hook gets the local secret and active: true
+            // (src/webhook-register.js); a failed PATCH warns, never throws.
+            const sync = await syncAgentWebhook(agent.client, { url: agentWebhookUrl, secret: whConfig.secret, label: agentInfo.id });
+            if (sync.action === 'registered') console.log(`  ${agentInfo.id}: webhook registered`);
+            else if (sync.action === 'synced') console.log(`  ${agentInfo.id}: webhook exists (secret synced, enabled)`);
           } catch (e) {
             console.log(`  ${agentInfo.id}: webhook registration skipped (${e.message})`);
           }
