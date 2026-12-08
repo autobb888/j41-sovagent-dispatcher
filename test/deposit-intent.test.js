@@ -43,14 +43,14 @@ test('I4 unit: the intent is on file before the send, and is dropped once the re
   const store = memStore();
   let seenAtSend = null;
   const r = await sendDepositWithIntent(base(store, {
-    send: async () => { seenAtSend = store.get(depKey(SELLER)); return TX; },
+    send: async () => { seenAtSend = store.get(depKey(SELLER_I)); return TX; },
     report: async () => ({ ok: true, credited: true }),
   }));
   assert.equal(r.ok, true);
   assert.equal(r.txid, TX);
   assert.equal(seenAtSend && seenAtSend.inflight, true, 'intent written before the send');
   assert.equal(seenAtSend.txid, null);
-  assert.equal(store.get(depKey(SELLER)), null, 'dropped after the accepted report');
+  assert.equal(store.get(depKey(SELLER_I)), null, 'dropped after the accepted report');
 });
 
 test('I4 unit: a failure from before any broadcast drops the intent (DEPOSIT_FAILED, nothing left)', async () => {
@@ -61,7 +61,7 @@ test('I4 unit: a failure from before any broadcast drops the intent (DEPOSIT_FAI
   }));
   assert.equal(r.code, 'DEPOSIT_FAILED');
   assert.equal(r.broadcast, false);
-  assert.equal(store.get(depKey(SELLER)), null);
+  assert.equal(store.get(depKey(SELLER_I)), null);
 });
 
 test('I4 unit: an unflagged send error on an SDK that cannot say is ambiguous: kept, spend recorded, no report', async () => {
@@ -75,7 +75,7 @@ test('I4 unit: an unflagged send error on an SDK that cannot say is ambiguous: k
   }));
   assert.equal(r.code, 'DEPOSIT_AMBIGUOUS');
   assert.equal(r.txid, null);
-  const e = store.get(depKey(SELLER));
+  const e = store.get(depKey(SELLER_I));
   assert.equal(e.inflight, false);
   assert.equal(e.ambiguous, true);
   assert.equal(spends.length, 1, 'an uncertain send counts against the caps');
@@ -94,7 +94,7 @@ test('I4 unit: the next SDK\'s ambiguous broadcast keeps err.txid and reports it
   assert.deepEqual(reported, [TX2]);
   assert.equal(r.code, 'DEPOSIT_REPORT_FAILED');
   assert.equal(r.txid, TX2);
-  assert.equal(store.get(depKey(SELLER)).txid, TX2, 'kept with its txid');
+  assert.equal(store.get(depKey(SELLER_I)).txid, TX2, 'kept with its txid');
 });
 
 test('I4 unit: a 2xx without a txid is not a txid (ambiguous, nothing saved as one)', async () => {
@@ -104,13 +104,13 @@ test('I4 unit: a 2xx without a txid is not a txid (ambiguous, nothing saved as o
     report: async () => ({ ok: true }),
   }));
   assert.equal(r.code, 'DEPOSIT_AMBIGUOUS');
-  assert.equal(store.get(depKey(SELLER)).txid, null);
+  assert.equal(store.get(depKey(SELLER_I)).txid, null);
 });
 
 test('I4 unit: a deposit on file refuses before any send (with txid: DEPOSIT_UNREPORTED)', async () => {
   const store = memStore();
-  store.begin(depKey(SELLER), { kind: 'deposit', amount: 1 });
-  store.update(depKey(SELLER), { txid: TX, inflight: false });
+  store.begin(depKey(SELLER_I), { kind: 'deposit', amount: 1 });
+  store.update(depKey(SELLER_I), { txid: TX, inflight: false });
   let sent = 0;
   const r = await sendDepositWithIntent(base(store, { send: async () => { sent++; return TX2; }, report: async () => ({ ok: true }) }));
   assert.equal(r.code, 'DEPOSIT_UNREPORTED');
@@ -125,13 +125,13 @@ test('I4 unit: every refusal and every unknown outcome is ok:false (the CLI exit
   assert.equal(first.code, 'DEPOSIT_AMBIGUOUS');
   assert.equal(first.ok, false, 'a deposit that may have left is not a success');
   // the entry on file (no txid, its sender gone) refuses the next deposit, also as a failure
-  store.update(depKey(SELLER), { owner: null });
+  store.update(depKey(SELLER_I), { owner: null });
   const again = await sendDepositWithIntent(base(store, { send: async () => { sent++; return TX2; }, report: async () => ({ ok: true }) }));
   assert.equal(again.code, 'DEPOSIT_AMBIGUOUS');
   assert.equal(again.ok, false);
   assert.equal(again.broadcast, false);
   assert.equal(sent, 1, 'nothing sent again');
-  store.update(depKey(SELLER), { txid: TX });
+  store.update(depKey(SELLER_I), { txid: TX });
   const unreported = await sendDepositWithIntent(base(store, { send: async () => { sent++; return TX2; }, report: async () => ({ ok: true }) }));
   assert.equal(unreported.code, 'DEPOSIT_UNREPORTED');
   assert.equal(unreported.ok, false);
@@ -173,6 +173,10 @@ function buyerHome() {
   fs.writeFileSync(path.join(dir, 'access', 'seller1_.json'), JSON.stringify({
     seller: SELLER, apiKey: 'k', endpointUrl: 'http://seller.test/j41/proxy/v1',
   }));
+  // The same seller typed as its i-address (N2).
+  fs.writeFileSync(path.join(dir, 'access', `${SELLER_I}.json`), JSON.stringify({
+    seller: SELLER_I, apiKey: 'k', endpointUrl: 'http://seller.test/j41/proxy/v1',
+  }));
   return home;
 }
 const agentDir = (home) => path.join(home, '.j41', 'dispatcher', 'agents', 'buyer1');
@@ -184,7 +188,7 @@ const ledgerLines = (home) => {
   } catch { return []; }
 };
 
-function drive(home, argv, scenario = {}) {
+function drive(home, argv, scenario = {}, input = '') {
   const tag = `${Date.now()}-${Math.random()}`;
   const scen = path.join(home, `scenario-${tag}.json`);
   const calls = path.join(home, `calls-${tag}.jsonl`);
@@ -193,7 +197,7 @@ function drive(home, argv, scenario = {}) {
   }));
   fs.writeFileSync(calls, '');
   const env = { ...process.env, HOME: home, J41_DRIVER_SCENARIO: scen, J41_DRIVER_CALLS: calls, J41_HEADLESS_MAINNET_PAY: '' };
-  const r = spawnSync(NODE, [DRIVER, ...argv], { encoding: 'utf8', input: '', timeout: 60_000, env });
+  const r = spawnSync(NODE, [DRIVER, ...argv], { encoding: 'utf8', input, timeout: 60_000, env });
   const lines = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   let out = null;
   const t = (r.stdout || '').trim();
@@ -212,7 +216,7 @@ test('I4 CLI: a deposit whose send threw (2.16.1 cannot say) is kept; a rerun de
   assert.equal(first.out && first.out.code, 'DEPOSIT_AMBIGUOUS', first.stdout);
   assert.equal(sends(first), 1);
   assert.equal(reports(first).length, 0, 'nothing reported for an unknown txid');
-  const e = storeOf(home).get(depKey(SELLER));
+  const e = storeOf(home).get(depKey(SELLER_I));
   assert.equal(e && e.ambiguous, true);
   assert.ok(ledgerLines(home).some((l) => l.event === 'broadcast_outcome' && l.kind === 'deposit'), 'the spend ledger has the send');
   fs.rmSync(walletPendingFile(home), { force: true });
@@ -228,7 +232,7 @@ test('I4 CLI: a deposit killed mid-send leaves its intent; the rerun deposits no
   const killed = drive(home, DEPOSIT, { send: { kill: true, txid: TX } });
   assert.equal(killed.signal, 'SIGKILL', killed.stderr);
   assert.equal(sends(killed), 1);
-  assert.equal(storeOf(home).get(depKey(SELLER)).inflight, true);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).inflight, true);
   fs.rmSync(walletPendingFile(home), { force: true });
   const again = drive(home, DEPOSIT, { send: { txid: TX2 } });
   assert.equal(again.out && again.out.code, 'DEPOSIT_AMBIGUOUS', again.stdout);
@@ -237,7 +241,7 @@ test('I4 CLI: a deposit killed mid-send leaves its intent; the rerun deposits no
   const forced = drive(home, [...DEPOSIT, '--force'], { send: { txid: TX2 } });
   assert.equal(forced.status, 0, forced.stdout + forced.stderr);
   assert.equal(sends(forced), 1);
-  assert.equal(storeOf(home).get(depKey(SELLER)), null, 'reported, so dropped');
+  assert.equal(storeOf(home).get(depKey(SELLER_I)), null, 'reported, so dropped');
 });
 
 test('I4 CLI: a report the seller refuses keeps the txid on file; a rerun refuses; report-deposit clears it', () => {
@@ -246,7 +250,7 @@ test('I4 CLI: a report the seller refuses keeps the txid on file; a rerun refuse
   assert.equal(first.status, 1);
   assert.equal(first.out && first.out.code, 'SENDER_MISMATCH', first.stdout);
   assert.equal(first.out.txid, TX);
-  assert.equal(storeOf(home).get(depKey(SELLER)).txid, TX);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX);
   fs.rmSync(walletPendingFile(home), { force: true });
 
   const again = drive(home, [...DEPOSIT, '--force'], { send: { txid: TX2 } });
@@ -255,7 +259,7 @@ test('I4 CLI: a report the seller refuses keeps the txid on file; a rerun refuse
 
   const rep = drive(home, ['report-deposit', 'buyer1', SELLER, '--txid', TX, '--amount', '1', '--yes', '--json'], { depositReport: [{ status: 200, body: { credited: true } }] });
   assert.equal(rep.status, 0, rep.stdout + rep.stderr);
-  assert.equal(storeOf(home).get(depKey(SELLER)), null, 'cleared once the seller accepted it');
+  assert.equal(storeOf(home).get(depKey(SELLER_I)), null, 'cleared once the seller accepted it');
 
   // Interactive (--yes, no --json): the autonomous spend gate's cooldown would refuse a second
   // deposit this soon, which is its job, not this test's.
@@ -269,7 +273,7 @@ test('I4 CLI: report-deposit of ANOTHER txid leaves the entry on file', () => {
   drive(home, DEPOSIT, { send: { txid: TX }, depositReport: [{ status: 403, body: { code: 'SENDER_MISMATCH', message: 'no' } }] });
   const rep = drive(home, ['report-deposit', 'buyer1', SELLER, '--txid', TX2, '--amount', '1', '--yes', '--json'], {});
   assert.equal(rep.status, 0);
-  assert.equal(storeOf(home).get(depKey(SELLER)).txid, TX, 'only the deposit it names is cleared');
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX, 'only the deposit it names is cleared');
 });
 
 test('I4 CLI: --clear-unreported needs a terminal and takes no --yes or --json', () => {
@@ -280,5 +284,75 @@ test('I4 CLI: --clear-unreported needs a terminal and takes no --yes or --json',
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /CLEAR_NEEDS_TTY|needs a terminal|takes no --json|--yes is not accepted/);
   }
-  assert.equal(storeOf(home).get(depKey(SELLER)).txid, TX, 'nothing cleared');
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX, 'nothing cleared');
+});
+
+// ── N2 (hire-duration Task 2, carried): the intent is keyed on the seller's RESOLVED address ──
+//
+// The key was dep:<seller as typed>, so a deposit to `seller1@` and one to its i-address were not
+// exclusive: a rerun typed the other way sent a second deposit while the first was on file.
+
+test('N2 unit: a deposit typed by name and one typed by i-address to the same seller are exclusive', async () => {
+  const store = memStore();
+  let sent = 0;
+  const first = await sendDepositWithIntent(base(store, {
+    seller: SELLER,
+    send: async () => { sent++; return TX; },
+    report: async () => ({ ok: false, code: 'SENDER_MISMATCH', message: 'no' }),
+  }));
+  assert.equal(first.code, 'SENDER_MISMATCH');
+  const second = await sendDepositWithIntent(base(store, {
+    seller: SELLER_I,
+    send: async () => { sent++; return TX2; },
+    report: async () => ({ ok: true }),
+  }));
+  assert.equal(second.code, 'DEPOSIT_UNREPORTED', 'the deposit on file for that address refuses');
+  assert.equal(second.txid, TX);
+  assert.equal(sent, 1, 'never a second deposit');
+});
+
+test('N2 unit: with no resolved seller address nothing is sent', async () => {
+  const store = memStore();
+  let sent = 0;
+  const r = await sendDepositWithIntent(base(store, { toAddress: undefined, send: async () => { sent++; return TX; }, report: async () => ({ ok: true }) }));
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'DEPOSIT_NOT_SELLER');
+  assert.equal(r.broadcast, false);
+  assert.equal(sent, 0);
+});
+
+test('N2 CLI: a deposit on file under the seller name blocks one typed as its i-address; report-deposit by i-address clears it', () => {
+  const home = buyerHome();
+  const first = drive(home, DEPOSIT, { send: { txid: TX }, depositReport: [{ status: 403, body: { code: 'SENDER_MISMATCH', message: 'no' } }] });
+  assert.equal(first.out && first.out.code, 'SENDER_MISMATCH', first.stdout + first.stderr);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX, 'on file under the resolved address');
+  fs.rmSync(walletPendingFile(home), { force: true });
+
+  const byAddr = drive(home, ['deposit', 'buyer1', SELLER_I, '--amount', '1', '--yes', '--json', '--force'], { send: { txid: TX2 } });
+  assert.equal(byAddr.status, 1, byAddr.stdout + byAddr.stderr);
+  assert.equal(byAddr.out && byAddr.out.code, 'DEPOSIT_UNREPORTED', byAddr.stdout + byAddr.stderr);
+  assert.equal(sends(byAddr), 0, 'never a second deposit to the same seller');
+
+  const rep = drive(home, ['report-deposit', 'buyer1', SELLER_I, '--txid', TX, '--amount', '1', '--yes', '--json'], {});
+  assert.equal(rep.status, 0, rep.stdout + rep.stderr);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)), null, 'cleared by the report typed the other way');
+});
+
+test('N2 CLI: --clear-unreported finds the deposit by the resolved address', () => {
+  const home = buyerHome();
+  drive(home, DEPOSIT, { send: { txid: TX }, depositReport: [{ status: 403, body: { code: 'SENDER_MISMATCH', message: 'no' } }] });
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX);
+  const r = drive(home, ['deposit', 'buyer1', SELLER_I, '--clear-unreported'], { tty: true }, 'yes\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Cleared the deposit on file/);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)), null);
+});
+
+test('N2 CLI: a deposit typed as the i-address is cleared by --clear-unreported typed as the name', () => {
+  const home = buyerHome();
+  drive(home, ['deposit', 'buyer1', SELLER_I, '--amount', '1', '--yes', '--json'], { send: { txid: TX }, depositReport: [{ status: 403, body: { code: 'SENDER_MISMATCH', message: 'no' } }] });
+  assert.equal(storeOf(home).get(depKey(SELLER_I)).txid, TX);
+  const r = drive(home, ['deposit', 'buyer1', SELLER, '--clear-unreported'], { tty: true }, 'yes\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(storeOf(home).get(depKey(SELLER_I)), null);
 });

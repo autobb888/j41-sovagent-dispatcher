@@ -5500,6 +5500,25 @@ async function buyerDepositReportAndWait({
   });
 }
 
+/**
+ * The seller of a deposit, resolved by the platform: { ok: true, iAddress, toAddress,
+ * expectedRecipients, payInfo } or { ok: false, code, reason }. The i-address is where the deposit
+ * goes and what its unrecorded-payments entry is keyed on (depKey; carried N2), so `deposit`,
+ * `report-deposit` and `deposit --clear-unreported` find one entry however the seller was typed.
+ */
+async function resolveDepositSeller({ client, seller, listing = null }) {
+  const { resolveDepositDestination } = require('./buyer-deposit');
+  let payInfo = null;
+  try {
+    const sellerId = (listing && (listing.id || listing.verusId || listing.iAddress)) || seller;
+    payInfo = await client.getAgentPaymentAddress(sellerId);
+  } catch (e) {
+    return { ok: false, code: 'DEPOSIT_NOT_SELLER', reason: `Cannot resolve seller i-address: ${(e && e.message) || e}` };
+  }
+  const dest = resolveDepositDestination({ payInfo, listing });
+  return dest.ok ? { ...dest, payInfo } : dest;
+}
+
 program
   .command('deposit <buyer-id> <seller>')
   .description('Send VRSC to the seller i-address and POST /j41/deposit/report (API credit)')
@@ -5521,26 +5540,11 @@ program
     }
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const {
-      parseDepositAmount, resolveDepositDestination, planBuyerDeposit,
+      parseDepositAmount, planBuyerDeposit,
       resolveDepositReportUrl, depKey, depositOnFileRefusal, sendDepositWithIntent,
     } = require('./buyer-deposit');
-    // Final review I4: a deposit to this seller on file decides first (before any prompt): with a
-    // txid it is reported again, never paid again; without one a sender still running refuses, and a
-    // gone one may have paid, so it refuses unless --force says it never left.
     let store;
     try { store = unrecordedPayments(buyerAgentId); } catch (e) { fail('BUYER_NOT_FOUND', e.message); }
-    let replaceDeposit = null;
-    {
-      let onFile = null;
-      try { onFile = store.get(depKey(seller)); } catch (e) {
-        fail('DEPOSIT_PENDING', `${UNRECORDED_FILE} is unreadable (${e.message}). Refusing to deposit (fail closed): it may name a deposit to this seller.`);
-      }
-      if (onFile) {
-        const refusal = depositOnFileRefusal(onFile, { seller, buyer: buyerAgentId });
-        if (refusal.code !== 'DEPOSIT_AMBIGUOUS' || !options.force) fail(refusal.code, refusal.message, { txid: refusal.txid || null });
-        replaceDeposit = onFile;
-      }
-    }
     const parsed = parseDepositAmount(options.amount);
     if (!parsed.ok) fail(parsed.code, parsed.reason);
     const amount = parsed.amount;
@@ -5559,15 +5563,26 @@ program
       grant, listing, buyerId: buyerAgentId, seller,
     });
     if (!urlRes.ok) fail(urlRes.code || 'DEPOSIT_NO_PUBLIC_URL', urlRes.message);
-    let payInfo = null;
-    try {
-      const sellerId = (listing && (listing.id || listing.verusId || listing.iAddress)) || seller;
-      payInfo = await agent.client.getAgentPaymentAddress(sellerId);
-    } catch (e) {
-      fail('DEPOSIT_NOT_SELLER', `Cannot resolve seller i-address: ${e.message}`);
-    }
-    const dest = resolveDepositDestination({ payInfo, listing });
+    const dest = await resolveDepositSeller({ client: agent.client, seller, listing });
     if (!dest.ok) fail(dest.code || 'DEPOSIT_NOT_SELLER', dest.reason);
+    const payInfo = dest.payInfo;
+    // Final review I4: a deposit to this seller on file decides first (before any prompt): with a
+    // txid it is reported again, never paid again; without one a sender still running refuses, and a
+    // gone one may have paid, so it refuses unless --force says it never left.
+    // Carried N2: looked up by the seller's resolved i-address, so `seller@` and its i-address name
+    // one entry (it was the seller as typed, and a rerun typed the other way paid again).
+    let replaceDeposit = null;
+    {
+      let onFile = null;
+      try { onFile = store.get(depKey(dest.iAddress)); } catch (e) {
+        fail('DEPOSIT_PENDING', `${UNRECORDED_FILE} is unreadable (${e.message}). Refusing to deposit (fail closed): it may name a deposit to this seller.`);
+      }
+      if (onFile) {
+        const refusal = depositOnFileRefusal(onFile, { seller, buyer: buyerAgentId });
+        if (refusal.code !== 'DEPOSIT_AMBIGUOUS' || !options.force) fail(refusal.code, refusal.message, { txid: refusal.txid || null });
+        replaceDeposit = onFile;
+      }
+    }
     if (options.wait && !options.force) {
       let pending = loadWalletPending(buyerAgentId);
       const deadline = Date.now() + 180000;
@@ -5700,7 +5715,10 @@ program
     try {
       const { depKey } = require('./buyer-deposit');
       const store = unrecordedPayments(buyerAgentId);
-      const key = depKey(seller);
+      // Carried N2: the entry is keyed on the seller's resolved i-address.
+      const dest = await resolveDepositSeller({ client: agent.client, seller, listing });
+      if (!dest.ok) throw new Error(dest.reason);
+      const key = depKey(dest.iAddress);
       const onFile = store.get(key);
       if (onFile && (onFile.txid == null || String(onFile.txid).toLowerCase() === txid.toLowerCase())) {
         if (store.cas(key, onFile, null).ok) say(`   The deposit on file for ${seller} is cleared.`);
@@ -19057,7 +19075,13 @@ async function clearUnreportedDeposit({ buyerAgentId, seller, options }) {
   const { depKey } = require('./buyer-deposit');
   let store;
   try { store = unrecordedPayments(buyerAgentId); } catch (e) { buyerCliFail(options, 'BUYER_NOT_FOUND', e.message); }
-  const key = depKey(seller);
+  // Carried N2: the entry is keyed on the seller's resolved i-address, so the platform is asked.
+  const { agent } = await loadBuyerSession(buyerAgentId, options);
+  let listing = null;
+  try { listing = await agent.client.getAgent(seller); } catch { listing = null; }
+  const dest = await resolveDepositSeller({ client: agent.client, seller, listing });
+  if (!dest.ok) buyerCliFail(options, dest.code || 'DEPOSIT_NOT_SELLER', `${dest.reason}. Nothing was cleared.`);
+  const key = depKey(dest.iAddress);
   let entry;
   try { entry = store.get(key); } catch (e) {
     buyerCliFail(options, 'DEPOSIT_PENDING', `${UNRECORDED_FILE} cannot be read (${e.message}). Nothing was cleared.`);

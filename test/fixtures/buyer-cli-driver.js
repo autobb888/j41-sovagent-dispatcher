@@ -36,6 +36,8 @@
 //   depositReport  outcomes of the seller's POST /j41/deposit/report (deposit, report-deposit), in
 //                order; each { status, body } or { throws: message }. Past the end: 200 { credited: true }.
 //                Logged as { call: 'depositReport', url, txid }. Final review I4.
+//   tty          true: process.stdin reads as a terminal, so a command that asks (deposit
+//                --clear-unreported) takes its answer from the spawn's input. N2.
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -174,6 +176,8 @@ const fake = Object.create(real);
 Object.defineProperty(fake, 'J41Agent', { value: FakeAgent, enumerable: true });
 if (scenario.sdkFlagged) Object.defineProperty(fake, 'BROADCAST_OUTCOME_FLAGGED', { value: true, enumerable: true });
 require.cache[sdkPath].exports = fake;
+
+if (scenario.tty) Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
 
 const cli = require('../../src/cli.js');
 cli.program.parseAsync(['node', 'cli.js', ...process.argv.slice(2)]).then(

@@ -292,8 +292,10 @@ async function waitForDepositCredit({
 // saved as a txid (JSON.stringify(body)), and an autonomous caller that reran after a timeout sent
 // a second deposit. Now, like buyer-pay.payJobAndRecord:
 //  - an intent is written to the buyer's unrecorded-payments store BEFORE the send, exclusively
-//    per seller (key dep:<seller>): a kill during the send leaves it, and two concurrent deposits
-//    to one seller make one send;
+//    per seller (key dep:<seller's resolved i-address>, the deposit destination; hire-duration
+//    Task 2, carried N2: it was the seller as typed, so `seller@` and its i-address were not
+//    exclusive): a kill during the send leaves it, and two concurrent deposits to one seller make
+//    one send;
 //  - a send that threw is judged by money-outcome.sendFailure: nothing left (the intent goes) or
 //    ambiguous (kept, with err.txid when the SDK knows it); a non-txid return is ambiguous;
 //  - the store, wallet-pending and the spend ledger are each written whatever happens to the
@@ -306,9 +308,14 @@ async function waitForDepositCredit({
 const { isTxid, sendFailure } = require('./money-outcome');
 const { ownerRunning, FILENAME: UNRECORDED_FILENAME } = require('./unrecorded-payments');
 
-/** The unrecorded-payments key of a deposit to `seller` (one open deposit per seller). */
-function depKey(seller) {
-  return `dep:${String(seller == null ? '' : seller).trim().toLowerCase()}`;
+/**
+ * The unrecorded-payments key of a deposit to the seller at `sellerAddress` (one open deposit per
+ * seller). Pass the seller's RESOLVED i-address (resolveDepositDestination's iAddress, which is
+ * the deposit destination), never the seller as typed: a name and an i-address for one seller
+ * must name one entry (carried N2).
+ */
+function depKey(sellerAddress) {
+  return `dep:${String(sellerAddress == null ? '' : sellerAddress).trim().toLowerCase()}`;
 }
 
 /** A deposit to this seller is on file: the refusal that says what it is. */
@@ -354,7 +361,11 @@ async function sendDepositWithIntent({
   if (!store || typeof store.begin !== 'function') {
     return { ok: false, code: 'DEPOSIT_PENDING', broadcast: false, message: 'Nothing was sent: no store for the deposit intent (a deposit is never sent without one).' };
   }
-  const key = depKey(seller);
+  // Carried N2: keyed on the destination, the seller's resolved i-address. No address, no deposit.
+  if (typeof toAddress !== 'string' || !toAddress.trim()) {
+    return { ok: false, code: 'DEPOSIT_NOT_SELLER', broadcast: false, message: 'Nothing was sent: the seller i-address is not resolved (a deposit is keyed and sent to it).' };
+  }
+  const key = depKey(toAddress);
   let claim;
   try {
     claim = store.begin(key, { kind: 'deposit', amount, seller, toAddress, at: now() }, replace);

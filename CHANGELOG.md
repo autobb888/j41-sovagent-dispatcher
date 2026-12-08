@@ -36,7 +36,8 @@ backend's payment signals; priced reworks; rentals that give back payment-hold t
   `--yes --json` (or headless) a priced rework passes the spend gate first. It prints the
   invoice and warns when the invoiced amount differs from the quoted cost. `--json` answers
   `{ ok, jobId, status, reworkCost, fee, reworkInvoice }`.
-- `deposit` puts its intent on file (one open deposit per seller) before it sends and is never
+- `deposit` puts its intent on file (one open deposit per seller, keyed on the seller's i-address
+  as the platform resolves it, so `seller@` and its i-address are one seller) before it sends and is never
   sent twice: a deposit on file and unreported refuses a new one and names
   `report-deposit --txid`; an ambiguous one refuses until checked. `--amount` is checked at run
   time, so `deposit --clear-unreported` (asks at a terminal, sends nothing) works without it.
