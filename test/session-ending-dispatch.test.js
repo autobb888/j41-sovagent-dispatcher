@@ -16,6 +16,7 @@ os.homedir = () => TEST_HOME;
 process.env.NODE_ENV = 'test';
 
 const cli = require('../src/cli.js');
+const { SESSION_HOLD_PAST_END_MS: HOLD_PAST_END } = require('../src/session-end-clock');
 const { handleWebhookEvent, buildContainerEnv, sessionHoldBeforeKillMs } = cli;
 
 const MIN = 60_000;
@@ -111,7 +112,7 @@ test('job timeout: a session still running holds the kill until its (re-read) en
   const h = stateWith({ getJob: async () => ({ status: 'in_progress', session: { endsAt: iso(later) } }) });
   h.entry.job.session.endsAt = iso(now + 30 * MIN);
   const ms = await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now });
-  assert.equal(ms, 90 * MIN + GRACE, 'the later end the platform reports');
+  assert.equal(ms, 90 * MIN + HOLD_PAST_END, 'the later end the platform reports');
   assert.equal(h.entry.sessionEndsAt, iso(later), 'and it is kept');
 });
 
@@ -128,7 +129,7 @@ test('job timeout: an unreadable job holds on the end already known', async () =
   const cap = captureLogs();
   let ms;
   try { ms = await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }); } finally { cap.restore(); }
-  assert.equal(ms, 20 * MIN + GRACE);
+  assert.equal(ms, 20 * MIN + HOLD_PAST_END);
 });
 
 test('job timeout: no session (older backend, rental) holds nothing and reads nothing; a passed end holds nothing', async () => {
@@ -138,8 +139,8 @@ test('job timeout: no session (older backend, rental) holds nothing and reads no
   delete h.entry.job.session;
   assert.equal(await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }), 0);
   assert.equal(reads, 0);
-  const g = stateWith({ getJob: async () => ({ status: 'in_progress', session: { endsAt: iso(now - GRACE - MIN) } }) });
-  g.entry.job.session.endsAt = iso(now - GRACE - MIN);
+  const g = stateWith({ getJob: async () => ({ status: 'in_progress', session: { endsAt: iso(now - HOLD_PAST_END - MIN) } }) });
+  g.entry.job.session.endsAt = iso(now - HOLD_PAST_END - MIN);
   assert.equal(await sessionHoldBeforeKillMs(g.state, g.entry, g.jobId, { now: () => now }), 0);
   assert.equal(await sessionHoldBeforeKillMs(g.state, null, g.jobId, { now: () => now }), 0);
 });
@@ -171,4 +172,34 @@ test('resume: a hire the clock closed and a late extension reopened is started a
   };
   const verdict = shouldReviveStrandedJob(reopened, { seen: new Map([['job-reopened', Date.now()]]), active: new Map() });
   assert.equal(verdict.revive, true, verdict.why);
+});
+
+// ── Fix round 1, C1: the session had not started when the worker spawned ──
+
+test('C1 job timeout: no end at spawn — read fresh; the end the backend stamped since then holds', async () => {
+  const now = Date.now();
+  const h = stateWith({ getJob: async () => ({ status: 'in_progress', session: { minutes: 120, endsAt: iso(now + 59 * MIN) } }) });
+  h.entry.job.session = { minutes: 120, startedAt: null, endsAt: null, graceEndsAt: null };
+  assert.equal(await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }), 59 * MIN + HOLD_PAST_END);
+  assert.equal(h.entry.sessionEndsAt, iso(now + 59 * MIN));
+});
+
+test('C1 job timeout: still no end (or unreadable) — hold for the session length from spawn', async () => {
+  const now = Date.now();
+  const h = stateWith({ getJob: async () => ({ status: 'in_progress', session: { minutes: 120, endsAt: null } }) });
+  h.entry.job.session = { minutes: 120, startedAt: null, endsAt: null };
+  h.entry.startedAt = now - 61 * MIN;
+  assert.equal(await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }), 59 * MIN + HOLD_PAST_END);
+  const u = stateWith({ getJob: async () => { throw new Error('ECONNRESET'); } });
+  u.entry.job.session = { minutes: 120, startedAt: null, endsAt: null };
+  u.entry.startedAt = now - 61 * MIN;
+  const cap = captureLogs();
+  try { assert.equal(await sessionHoldBeforeKillMs(u.state, u.entry, u.jobId, { now: () => now }), 59 * MIN + HOLD_PAST_END); } finally { cap.restore(); }
+  const c = stateWith({ getJob: async () => ({ status: 'cancelled', session: { minutes: 120, endsAt: null } }) });
+  c.entry.job.session = { minutes: 120, endsAt: null };
+  assert.equal(await sessionHoldBeforeKillMs(c.state, c.entry, c.jobId, { now: () => now }), 0, 'a job no longer live holds nothing');
+  const m = stateWith({ getJob: async () => ({ status: 'in_progress', session: {} }) });
+  m.entry.job.session = {};
+  m.entry.startedAt = now;
+  assert.equal(await sessionHoldBeforeKillMs(m.state, m.entry, m.jobId, { now: () => now }), 0, 'a session with no length and no end holds nothing');
 });

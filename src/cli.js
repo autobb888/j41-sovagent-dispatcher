@@ -389,7 +389,7 @@ const {
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
 const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
-const { parseEndsAt, SESSION_GRACE_MS } = require('./session-end-clock');
+const { parseEndsAt, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
 
 // ── Hire duration (J41 2026-12-06 plan, Task 2) ──
 // An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
@@ -16391,10 +16391,16 @@ async function runInboxSweep(state) {
  */
 async function sessionHoldBeforeKillMs(state, active, jobId, { now = Date.now } = {}) {
   if (!active) return 0;
+  const session = active.job && active.job.session;
   const a = parseEndsAt(active.sessionEndsAt);
-  const b = parseEndsAt(active.job && active.job.session && active.job.session.endsAt);
+  const b = parseEndsAt(session && session.endsAt);
   let endMs = a == null ? b : (b == null ? a : Math.max(a, b));
-  if (endMs == null) return 0;
+  // Fix round 1 (C1): the worker spawns at job.started, before the backend stamps the end (its next
+  // tick, up to ~30 s later), so the spawn job's session is { minutes, endsAt: null }. A session
+  // object is read fresh even with no end known; while the end is still unknown the hold is the
+  // session's length from spawn.
+  const hasSession = !!session && typeof session === 'object';
+  if (endMs == null && !hasSession) return 0;
   try {
     const agentInfo = active.agentInfo || (state.agents || []).find((x) => x.id === active.agentId);
     const fresh = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
@@ -16405,8 +16411,14 @@ async function sessionHoldBeforeKillMs(state, active, jobId, { now = Date.now } 
   } catch (e) {
     console.warn(`[Timeout] could not read job ${String(jobId).substring(0, 8)} (${e.message}) — holding on the end already known`);
   }
+  if (endMs == null) {
+    const minutes = Number(session.minutes);
+    const fromMs = Number.isFinite(active.startedAt) ? active.startedAt : now();
+    if (session.minutes == null || !Number.isFinite(minutes) || minutes <= 0) return 0;
+    return Math.max(0, fromMs + minutes * 60_000 + SESSION_HOLD_PAST_END_MS - now());
+  }
   active.sessionEndsAt = new Date(endMs).toISOString();
-  return Math.max(0, endMs + SESSION_GRACE_MS - now());
+  return Math.max(0, endMs + SESSION_HOLD_PAST_END_MS - now());
 }
 
 // Load per-agent config (agent-config.json with fallback to executor fields in keys.json).

@@ -17,6 +17,14 @@
  * come. A paused job (payment hold, seller pause) is asked again later: the backend credits the held
  * time to the end. A job that is no longer live (the backend closed it) is gone: nothing to deliver.
  * A job that cannot be read is asked again a few times, then the known end stands, inside the grace.
+ *
+ * Fix round 1 (C1): the worker usually spawns BEFORE the end exists. job.started fires at the
+ * in_progress transition and the dispatcher spawns at once; the backend stamps session_started_at /
+ * session_ends_at at its next worker tick, up to ~30 s later (wt-j41-pi session-clock.ts). The spawn
+ * job then carries session { minutes, endsAt: null }. Given those minutes (pendingMinutes) the clock
+ * reads the job every START_POLL_MS until the end appears, then arms at it; meanwhile it holds the
+ * job clock for the whole session from now (onHold), so the job timeout never kills a hire that has
+ * not started its clock yet.
  */
 
 const SESSION_GRACE_MS = 10 * 60 * 1000;
@@ -26,6 +34,10 @@ const MAX_ARM_MS = 6 * 60 * 60 * 1000;
 const READ_RETRY_MS = 20 * 1000;
 const MAX_READ_FAILURES = 3;
 const PAUSED_RECHECK_MS = 60 * 1000;
+// C1: how often a worker spawned before the backend stamped the end reads the job for it.
+const START_POLL_MS = 30 * 1000;
+// How long past the end the job clock is held (the job timeout's kill deferred): the grace.
+const SESSION_HOLD_PAST_END_MS = SESSION_GRACE_MS;
 
 const LIVE_STATUSES = new Set(['accepted', 'in_progress']);
 
@@ -52,16 +64,19 @@ function sessionEndVerdict(job, knownEndsAtMs) {
 
 function createSessionEndClock({
   endsAt,
+  pendingMinutes = null,
   readJob,
   onEnd,
   onGone,
   onEndsAt,
+  onHold,
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   retryMs = READ_RETRY_MS,
   maxReadFailures = MAX_READ_FAILURES,
   pausedRecheckMs = PAUSED_RECHECK_MS,
+  startPollMs = START_POLL_MS,
   maxArmMs = MAX_ARM_MS,
   log = console,
 } = {}) {
@@ -75,15 +90,25 @@ function createSessionEndClock({
     if (timer) { clearTimer(timer); timer = null; }
   }
 
-  function arm(atMs) {
+  function hold(untilMs) {
+    if (typeof onHold === 'function') onHold(untilMs);
+  }
+
+  function knowEnd(ms) {
+    knownEndsAtMs = ms;
+    if (typeof onEndsAt === 'function') onEndsAt(ms);
+    hold(ms + SESSION_HOLD_PAST_END_MS);
+  }
+
+  function arm(atMs, fire = () => check('timer')) {
     disarm();
     if (done) return;
     const delay = Math.max(0, Math.min(atMs - now(), maxArmMs));
     timer = setTimer(() => {
       timer = null;
       if (done) return;
-      if (now() < atMs) { arm(atMs); return; } // a capped step, not the end yet
-      check('timer');
+      if (now() < atMs) { arm(atMs, fire); return; } // a capped step, not the end yet
+      fire();
     }, delay);
     if (timer && typeof timer.unref === 'function') timer.unref();
   }
@@ -112,8 +137,7 @@ function createSessionEndClock({
     if (done) return;
     const verdict = job ? sessionEndVerdict(job, knownEndsAtMs) : { action: 'end' };
     if (verdict.action === 'wait') {
-      knownEndsAtMs = verdict.endsAtMs;
-      if (typeof onEndsAt === 'function') onEndsAt(knownEndsAtMs);
+      knowEnd(verdict.endsAtMs);
       log.info(`[SESSION] The hire's end moved later, to ${new Date(knownEndsAtMs).toISOString()}`);
       arm(knownEndsAtMs);
       return;
@@ -143,11 +167,43 @@ function createSessionEndClock({
     return checking;
   }
 
+  // C1: no end yet. Read the job until the backend stamps one, then arm at it. A job no longer live
+  // is gone; an unreadable, paused or not-yet-started one is read again.
+  async function pollStart() {
+    let job = null;
+    let error = null;
+    try { job = await readJob(); } catch (e) { error = e; }
+    if (done) return; // stop(), or the IPC check wrapped it up, meanwhile
+    // (an IPC check still running re-arms or finishes after this: each arm() replaces the last)
+    if (error) {
+      log.warn(`[SESSION] Could not read the job for its start (${error && error.message}) — asking again in ${Math.round(startPollMs / 1000)}s`);
+      arm(now() + startPollMs, startPoll);
+      return;
+    }
+    const status = job && job.status;
+    if (status !== 'paused' && !LIVE_STATUSES.has(status)) { finish(onGone, status || 'unknown'); return; }
+    const fresh = parseEndsAt(job.session && job.session.endsAt);
+    if (fresh == null) { arm(now() + startPollMs, startPoll); return; }
+    knowEnd(fresh);
+    log.info(`[SESSION] The hire's clock started; it ends at ${new Date(fresh).toISOString()}`);
+    arm(fresh);
+  }
+
+  function startPoll() {
+    pollStart().catch((e) => {
+      log.warn(`[SESSION] Start check failed (${e && e.message}) — asking again in ${Math.round(startPollMs / 1000)}s`);
+      if (!done) arm(now() + startPollMs, startPoll);
+    });
+  }
+
   return {
     start() {
-      if (done || knownEndsAtMs == null) return;
-      if (typeof onEndsAt === 'function') onEndsAt(knownEndsAtMs);
-      arm(knownEndsAtMs);
+      if (done) return;
+      if (knownEndsAtMs != null) { knowEnd(knownEndsAtMs); arm(knownEndsAtMs); return; }
+      const minutes = Number(pendingMinutes);
+      if (pendingMinutes == null || !Number.isFinite(minutes) || minutes <= 0) return; // no session: only the IPC ends it
+      hold(now() + minutes * 60 * 1000 + SESSION_HOLD_PAST_END_MS);
+      arm(now() + startPollMs, startPoll);
     },
     check,
     stop() { done = true; disarm(); },
@@ -158,6 +214,8 @@ function createSessionEndClock({
 
 module.exports = {
   SESSION_GRACE_MS,
+  SESSION_HOLD_PAST_END_MS,
+  START_POLL_MS,
   MAX_ARM_MS,
   parseEndsAt,
   sessionEndVerdict,

@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS } = require('../src/session-end-clock');
+const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS, SESSION_HOLD_PAST_END_MS } = require('../src/session-end-clock');
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
@@ -47,7 +47,7 @@ function fakeTimers(start = T0) {
 const quiet = { log() {}, warn() {}, info() {} };
 
 function clockWith(ft, { endsAt, reads, ...rest } = {}) {
-  const seen = { reads: 0, ended: [], gone: [], endsAt: [] };
+  const seen = { reads: 0, ended: [], gone: [], endsAt: [], holds: [] };
   const plan = (reads || []).slice();
   const clock = createSessionEndClock({
     endsAt,
@@ -60,6 +60,7 @@ function clockWith(ft, { endsAt, reads, ...rest } = {}) {
     onEnd: (source) => seen.ended.push(source),
     onGone: (status) => seen.gone.push(status),
     onEndsAt: (ms) => seen.endsAt.push(ms),
+    onHold: (ms) => seen.holds.push(ms),
     now: ft.now, setTimer: ft.setTimer, clearTimer: ft.clearTimer, log: quiet,
     ...rest,
   });
@@ -350,12 +351,12 @@ test('worker: SESSION_ENDS_AT passes — re-read, moved later reschedules, then 
     reads: [{ status: 'in_progress', session: { endsAt: iso(end2) } }],
   });
   const run = await runWorker(t, w, { envEndsAt: iso(end1) });
-  assert.equal(jobAgent.__sessionState().holdUntilMs, end1 + SESSION_GRACE_MS, 'the worker clock holds for the session');
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end1 + SESSION_HOLD_PAST_END_MS, 'the worker clock holds for the session');
   await run.advance(61 * MIN);
   assert.equal(w.calls.getJob, 1, 're-read at the end');
   assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE), 'moved later: no wrap-up yet');
   assert.equal(run.isDone(), false);
-  assert.equal(jobAgent.__sessionState().holdUntilMs, end2 + SESSION_GRACE_MS, 'the hold follows the later end');
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end2 + SESSION_HOLD_PAST_END_MS, 'the hold follows the later end');
   await run.advance(30 * MIN);
   const result = await run.p;
   assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1, 'one wrap-up line');
@@ -439,4 +440,122 @@ test('wiring: main() hands the job its lifecycle and session, and the IPC switch
   assert.match(main, /job\.session = fullJob\.session/);
   const ipc = src.slice(src.indexOf('async function handleIpcMessage('), src.indexOf("// Local mode — direct IPC via process.send"));
   assert.match(ipc, /case 'session_ending':\s*\n\s*await handleSessionEndingIpc\(msg\);/);
+});
+
+// ── Fix round 1, C1: the worker spawns before the backend stamps the session's end ──
+//
+// job.started fires at the in_progress transition and the dispatcher spawns at once; the backend
+// stamps session_started_at / session_ends_at at its next worker tick (up to 30 s later). The spawn
+// job has session { minutes, endsAt: null }: the clock must wait for the end, not give up.
+
+const notStarted = (minutes = 60) => ({ status: 'in_progress', session: { minutes, startedAt: null, endsAt: null, graceEndsAt: null } });
+
+test('C1 clock: no end yet — re-read every 30 s until the backend stamps it, holding the job clock meanwhile', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 60 * MIN + 45_000;
+  const { clock, seen } = clockWith(ft, { endsAt: null, pendingMinutes: 60, reads: [notStarted(), live(end), live(end)] });
+  clock.start();
+  assert.equal(seen.reads, 0);
+  assert.deepEqual(seen.holds, [T0 + 60 * MIN + SESSION_HOLD_PAST_END_MS], 'held for the whole session from now');
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 1);
+  assert.deepEqual(seen.endsAt, [], 'still not started');
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.endsAt, [end], 'armed at the stamped end');
+  assert.equal(seen.holds[seen.holds.length - 1], end + SESSION_HOLD_PAST_END_MS);
+  await ft.advance(60 * MIN);
+  assert.equal(seen.reads, 3);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('C1 clock: waiting for the start, an unreadable job is asked again and a closed one is gone', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, {
+    endsAt: null, pendingMinutes: 60, reads: [{ throws: 'down' }, notStarted(), { status: 'cancelled', session: null }],
+  });
+  clock.start();
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 1);
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.gone, []);
+  await ft.advance(30_000);
+  assert.deepEqual(seen.gone, ['cancelled']);
+  assert.deepEqual(seen.ended, []);
+  assert.equal(ft.timers.length, 0);
+});
+
+test('C1 clock: a job on hold before its start is read again, not gone', async () => {
+  const ft = fakeTimers();
+  const end = T0 + 2 * MIN + 60 * MIN;
+  const { clock, seen } = clockWith(ft, {
+    endsAt: null, pendingMinutes: 60, reads: [{ status: 'paused', session: { minutes: 60, endsAt: null } }, live(end)],
+  });
+  clock.start();
+  await ft.advance(30_000);
+  assert.deepEqual(seen.gone, [], 'a payment hold is not the end of the hire');
+  await ft.advance(30_000);
+  assert.deepEqual(seen.endsAt, [end]);
+});
+
+test('C1 clock: the session_ending IPC during the start wait still ends it', async () => {
+  const ft = fakeTimers();
+  const { clock, seen } = clockWith(ft, { endsAt: null, pendingMinutes: 60, reads: [live(T0 + MIN)] });
+  clock.start();
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, ['ipc']);
+  assert.equal(ft.timers.length, 0, 'the start poll is gone');
+});
+
+test('C1 clock: stop() while the start read is in flight — the late answer arms nothing', async () => {
+  const ft = fakeTimers();
+  let release;
+  const seen = { endsAt: [] };
+  const clock = createSessionEndClock({
+    endsAt: null, pendingMinutes: 60,
+    readJob: () => new Promise((r) => { release = r; }),
+    onEnd() {}, onGone() {}, onEndsAt: (ms) => seen.endsAt.push(ms),
+    now: ft.now, setTimer: ft.setTimer, clearTimer: ft.clearTimer, log: quiet,
+  });
+  clock.start();
+  await ft.advance(30_000);
+  clock.stop();
+  release(live(T0 + MIN));
+  await flush();
+  assert.deepEqual(seen.endsAt, []);
+  assert.equal(ft.timers.length, 0);
+});
+
+test('C1 clock: a start callback that throws is asked again, not dropped', async () => {
+  const ft = fakeTimers();
+  let throws = 1;
+  const end = T0 + 60 * MIN;
+  const { clock, seen } = clockWith(ft, {
+    endsAt: null, pendingMinutes: 60, reads: [live(end)],
+    onEndsAt: (ms) => { if (throws-- > 0) throw new Error('boom'); seen.endsAt.push(ms); },
+  });
+  clock.start();
+  await ft.advance(30_000);
+  assert.deepEqual(seen.endsAt, []);
+  await ft.advance(30_000);
+  assert.deepEqual(seen.endsAt, [end], 'asked again and armed');
+});
+
+test('C1 worker: spawned before the end was stamped — the clock arms once it appears, then wraps up there', async (t) => {
+  const end = T0 + 60 * MIN + 30_000;
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    session: { minutes: 60, startedAt: null, endsAt: null, graceEndsAt: null },
+    reads: [{ status: 'in_progress', session: { minutes: 60, endsAt: iso(end) } }],
+  });
+  const run = await runWorker(t, w);
+  assert.ok(jobAgent.__sessionState().holdUntilMs >= T0 + 60 * MIN + SESSION_HOLD_PAST_END_MS, 'the job clock is held before the start');
+  await run.advance(40_000);
+  assert.equal(w.calls.getJob, 1, 'the start poll read the job');
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end + SESSION_HOLD_PAST_END_MS, 'then held for the stamped end');
+  await run.advance(61 * MIN);
+  await run.p;
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended');
+  assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1);
 });

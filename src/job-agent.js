@@ -24,7 +24,7 @@ const {
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
-const { createSessionEndClock, parseEndsAt, SESSION_GRACE_MS } = require('./session-end-clock');
+const { createSessionEndClock, parseEndsAt } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -1831,8 +1831,10 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   const _noIdlePause = idleAutoPauseOff(job);
   const _sessionClock = createSessionEndClock({
     endsAt: laterEndsAt(process.env.SESSION_ENDS_AT, job.session && job.session.endsAt),
+    // C1 (fix round 1): spawned before the backend stamped the end, the clock reads it from the job.
+    pendingMinutes: job.session && typeof job.session === 'object' ? job.session.minutes : null,
     readJob: () => agent.client.getJob(job.id),
-    onEndsAt: (ms) => { _sessionHoldUntilMs = ms + SESSION_GRACE_MS; },
+    onHold: (untilMs) => { _sessionHoldUntilMs = untilMs; },
     onEnd: (source) => {
       if (sessionEnded) return;
       log.info('Hire reached its end time — wrapping up', { jobId: job.id, source });
