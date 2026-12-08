@@ -423,9 +423,14 @@ function warnDeprecatedLifecycleOptions(options) {
   return given.map(([, flag]) => flag);
 }
 
-/** register / finalize / setup: warn on deprecated options, refuse an unreadable length (exit 1). */
-function checkListingOptions(options) {
+/**
+ * register / finalize / setup: warn on deprecated options, refuse an unreadable length (exit 1).
+ * Only a kind that publishes a labour service (agent) has a hire length to refuse (fix round 1,
+ * M4): a data, compute or model listing publishes none, so its --service-turnaround is never sent.
+ */
+function checkListingOptions(options, { kind, identity } = {}) {
   warnDeprecatedLifecycleOptions(options);
+  if (!labourServicesAllowed(kind, identity)) return;
   const err = sessionLengthOptionError(options);
   if (err) {
     console.error(`❌ ${err}`);
@@ -1989,7 +1994,7 @@ program
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .action(async (agentId, identityName, options) => {
-    checkListingOptions(options); // hire duration: refused before anything is registered
+    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before anything is registered
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -2206,7 +2211,6 @@ program
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .action(async (agentId, options) => {
-    checkListingOptions(options); // hire duration: refused before anything is published
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -2219,6 +2223,8 @@ program
       console.error(`❌ Agent ${agentId} has no platform identity. Run register first.`);
       process.exit(1);
     }
+    // Hire duration: refused before anything is published. The listing kind is the agent's own.
+    checkListingOptions(options, { kind: keys.kind || options.kind, identity: keys.identity });
 
     const { J41Agent, finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
     const agent = new J41Agent({
@@ -6526,7 +6532,7 @@ program
       mergeOnboardingAnswers(answers, options);
     }
 
-    checkListingOptions(options); // hire duration: refused before keys, identity or listing
+    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before keys, identity or listing
 
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Agent Setup                      ║');

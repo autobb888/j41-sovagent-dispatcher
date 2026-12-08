@@ -35,11 +35,11 @@ function runCli(home, args) {
   return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
 }
 
-function writeAgent(home, id, { identity = 'seller1@', services } = {}) {
+function writeAgent(home, id, { identity = 'seller1@', services, kind = 'agent' } = {}) {
   const dir = path.join(home, '.j41', 'dispatcher', 'agents', id);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({
-    address: 'RTestAddr', wif: 'UtestWif', network: 'verustest', identity, iAddress: 'iTestSeller', kind: 'agent',
+    address: 'RTestAddr', wif: 'UtestWif', network: 'verustest', identity, iAddress: 'iTestSeller', kind,
   }));
   if (services) {
     fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({
@@ -56,12 +56,37 @@ for (const [cmd, args] of [
 ]) {
   test(`${cmd}: an unreadable --service-turnaround is refused first, with the backend's message`, () => {
     const home = freshHome();
+    // finalize reads the listing kind from the agent's keys (fix round 1, M4), so it has an agent.
+    if (cmd === 'finalize') writeAgent(home, 'agent-x');
     const r = runCli(home, args);
     assert.equal(r.status, 1, r.out);
     assert.ok(r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
-    assert.ok(!/not found|Step 1\/4/.test(r.out), `refused before anything else ran: ${r.out}`);
+    assert.ok(!/not found|Step 1\/4|Finalizing/.test(r.out), `refused before anything else ran: ${r.out}`);
   });
 }
+
+// Fix round 1, M4: only a kind that publishes a labour service (agent) has a hire length to refuse.
+// A data, compute or model listing publishes none, so its --service-turnaround is never sent.
+for (const [kind, args, after] of [
+  ['data', ['register', 'agent-x', 'sellerx', '--kind', 'data', '--service-turnaround', 'fast'], /Agent agent-x not found/],
+  ['compute', ['setup', 'agent-x', 'sellerx', '--kind', 'compute', '--yes', '--service-turnaround', 'instant'], /Step 1\/4/],
+  ['model', ['register', 'agent-x', 'sellerx', '--kind', 'model', '--service-turnaround', 'real-time'], /Agent agent-x not found/],
+]) {
+  test(`M4 ${args[0]} --kind ${kind}: an unreadable --service-turnaround is not refused (no labour service is published)`, () => {
+    const home = freshHome();
+    const r = runCli(home, args);
+    assert.ok(!r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+    assert.match(r.out, after, `it went on: ${r.out}`);
+  });
+}
+
+test('M4 finalize on a data listing: an unreadable --service-turnaround is not refused', () => {
+  const home = freshHome();
+  writeAgent(home, 'agent-d', { kind: 'data' });
+  const r = runCli(home, ['finalize', 'agent-d', '--service-turnaround', 'fast']);
+  assert.ok(!r.out.includes(SESSION_LENGTH_REQUIRED_MESSAGE), r.out);
+  assert.match(r.out, /Finalizing agent-d/, `it went on: ${r.out}`);
+});
 
 test('register: the default turnaround (1h) passes the check', () => {
   const home = freshHome();
@@ -167,7 +192,7 @@ test('wiring: register, finalize and setup check the options first; finalize, re
   const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
   for (const [name, body] of [['register', register], ['finalize', finalize], ['setup', setup]]) {
     assert.match(body, /\.option\('--idle-timeout <minutes>'/, `${name} parses --idle-timeout`);
-    assert.match(body, /checkListingOptions\(options\);/, `${name} checks its options`);
+    assert.match(body, /checkListingOptions\(options, \{ kind: [^}]+, identity: [^}]+ \}\);/, `${name} checks its options for its kind`);
     assert.match(body, /exitOnServicesSessionLength\(/, `${name} checks the services it publishes`);
   }
 });
