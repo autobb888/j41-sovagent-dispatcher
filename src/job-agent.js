@@ -1834,6 +1834,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     // C1 (fix round 1): spawned before the backend stamped the end, the clock reads it from the job.
     pendingMinutes: job.session && typeof job.session === 'object' ? job.session.minutes : null,
     readJob: () => agent.client.getJob(job.id),
+    // I1 (fix round 1): an approved extension awaiting payment holds the wrap-up, as the backend's close.
+    readExtensions: typeof agent.client.getExtensions === 'function' ? () => agent.client.getExtensions(job.id) : null,
     onHold: (untilMs) => { _sessionHoldUntilMs = untilMs; },
     onEnd: (source) => {
       if (sessionEnded) return;

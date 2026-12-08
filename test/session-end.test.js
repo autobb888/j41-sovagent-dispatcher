@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS, SESSION_HOLD_PAST_END_MS } = require('../src/session-end-clock');
+const { createSessionEndClock, sessionEndVerdict, SESSION_GRACE_MS, MAX_ARM_MS, SESSION_HOLD_PAST_END_MS, SESSION_EXTENSION_WAIT_MS } = require('../src/session-end-clock');
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
@@ -249,8 +249,9 @@ test('sessionEndVerdict: moved later = a re-read end after the end the clock kne
 const jobAgent = require('../src/job-agent.js');
 const { processJob, handleSessionEndingIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil } = jobAgent;
 
-function fakeWorld({ status = 'in_progress', session = null, lifecycle, description = 'Review my crate', reads } = {}) {
-  const calls = { pauseJob: 0, getJob: 0, chat: [], finalize: 0 };
+function fakeWorld({ status = 'in_progress', session = null, lifecycle, description = 'Review my crate', reads, extensions } = {}) {
+  const calls = { pauseJob: 0, getJob: 0, chat: [], finalize: 0, getExtensions: [] };
+  const extPlan = (extensions || []).slice();
   const plan = (reads || []).slice();
   const agent = {
     iAddress: 'iSeller', identityName: 'seller@',
@@ -267,6 +268,12 @@ function fakeWorld({ status = 'in_progress', session = null, lifecycle, descript
         const next = plan.length > 1 ? plan.shift() : plan[0];
         return next || { status };
       },
+      ...(extensions ? {
+        getExtensions: async (id) => {
+          calls.getExtensions.push(id);
+          return extPlan.length > 1 ? extPlan.shift() : extPlan[0];
+        },
+      } : {}),
     },
   };
   const executor = {
@@ -558,4 +565,204 @@ test('C1 worker: spawned before the end was stamped — the clock arms once it a
   await run.p;
   assert.equal(jobAgent.__sessionState().reason, 'session-ended');
   assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1);
+});
+
+// ── Fix round 1, I1: an approved extension still awaiting payment holds the wrap-up ──
+//
+// The backend's close waits while an approved (non-rework) extension awaits payment, up to
+// SESSION_EXTENSION_WAIT_MIN (60) past the grace end. The worker waits the same way before it
+// delivers: re-checked every 30 s; a paid extension moves the end (re-armed); past the bound it
+// delivers. An unreadable list is waited on too, inside the same bound.
+
+const APPROVED = [{ id: 'x1', status: 'approved', kind: 'extension', amount: '1' }];
+const PAID = [{ id: 'x1', status: 'paid', kind: 'extension', amount: '1' }];
+
+function extClock(ft, { endsAt, reads, exts }) {
+  const extPlan = exts.slice();
+  let extReads = 0;
+  const r = clockWith(ft, {
+    endsAt, reads,
+    readExtensions: async () => {
+      extReads += 1;
+      const next = extPlan.length > 1 ? extPlan.shift() : extPlan[0];
+      if (next && next.throws) throw new Error(next.throws);
+      return next;
+    },
+  });
+  return { ...r, extReads: () => extReads };
+}
+
+test('I1 clock: the hold past the end covers the grace and the extension wait (70 min)', () => {
+  assert.equal(SESSION_EXTENSION_WAIT_MS, 60 * MIN);
+  assert.equal(SESSION_HOLD_PAST_END_MS, 70 * MIN);
+});
+
+test('I1 clock: approved and unpaid at the end — wait, re-checked every 30 s; paid, the moved end re-arms', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  const end2 = T0 + 31 * MIN;
+  const { clock, seen, extReads } = extClock(ft, {
+    endsAt: iso(end), reads: [live(end), live(end), live(end2), live(end2)], exts: [APPROVED, APPROVED, PAID],
+  });
+  clock.start();
+  await ft.advance(MIN);
+  assert.equal(seen.reads, 1);
+  assert.equal(extReads(), 1);
+  assert.deepEqual(seen.ended, [], 'not delivered while the extension settles');
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 2);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(30_000);
+  assert.equal(seen.reads, 3, 're-read the job');
+  assert.deepEqual(seen.endsAt, [end, end2], 'the paid extension moved the end: re-armed');
+  assert.equal(seen.holds[seen.holds.length - 1], end2 + SESSION_HOLD_PAST_END_MS);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(30 * MIN);
+  assert.deepEqual(seen.ended, ['timer'], 'wrapped up at the new end');
+});
+
+test('I1 clock: still unpaid at end + grace + 60 min — delivers then, not before', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  const { clock, seen } = extClock(ft, { endsAt: iso(end), reads: [live(end)], exts: [APPROVED] });
+  clock.start();
+  await ft.advance(MIN + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS - 1000);
+  assert.deepEqual(seen.ended, [], 'waits the whole bound');
+  await ft.advance(1000);
+  assert.deepEqual(seen.ended, ['timer'], 'delivers at the bound');
+  assert.equal(ft.timers.length, 0);
+});
+
+test('I1 clock: a rework invoice, a paid or a rejected extension does not hold the wrap-up', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  const { clock, seen, extReads } = extClock(ft, {
+    endsAt: iso(end), reads: [live(end)],
+    exts: [[{ status: 'approved', kind: 'rework' }, { status: 'paid', kind: 'extension' }, { status: 'rejected', kind: 'extension' }]],
+  });
+  clock.start();
+  await ft.advance(MIN);
+  assert.equal(extReads(), 1);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('I1 clock: an unreadable extension list is waited on, inside the same bound', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  const { clock, seen, extReads } = extClock(ft, { endsAt: iso(end), reads: [live(end)], exts: [{ throws: 'ECONNRESET' }, 'not a list', []] });
+  clock.start();
+  await ft.advance(MIN);
+  assert.deepEqual(seen.ended, [], 'a failed read is not "none approved"');
+  await ft.advance(30_000);
+  assert.deepEqual(seen.ended, [], 'nor is an answer that is not a list');
+  await ft.advance(25_000);
+  assert.equal(extReads(), 2, 'waited on like an approved one: asked again at 30 s, not sooner');
+  await ft.advance(5_000);
+  assert.equal(extReads(), 3);
+  assert.deepEqual(seen.ended, ['timer'], 'none approved: delivered');
+  const ft2 = fakeTimers();
+  const w = extClock(ft2, { endsAt: iso(end), reads: [live(end)], exts: [{ throws: 'down' }] });
+  w.clock.start();
+  await ft2.advance(MIN + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS - 1000);
+  assert.deepEqual(w.seen.ended, []);
+  await ft2.advance(1000);
+  assert.deepEqual(w.seen.ended, ['timer'], 'still unreadable at the bound: delivered');
+});
+
+test('I1 clock: the session_ending IPC waits on an approved extension the same way', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  const { clock, seen } = extClock(ft, { endsAt: iso(end), reads: [live(end)], exts: [APPROVED, []] });
+  clock.start();
+  await ft.advance(MIN - 5000);
+  await clock.check('ipc');
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(30_000);
+  assert.deepEqual(seen.ended, ['timer']);
+});
+
+test('I1 worker: an approved extension holds the wrap-up; once paid the hire runs on to its new end', async (t) => {
+  const end = T0 + 60 * MIN;
+  const end2 = T0 + 120 * MIN;
+  const w = fakeWorld({
+    lifecycle: { idleAutoPause: false },
+    session: { minutes: 60, startedAt: iso(T0), endsAt: iso(end) },
+    reads: [{ status: 'in_progress', session: { endsAt: iso(end) } }, { status: 'in_progress', session: { endsAt: iso(end) } },
+      { status: 'in_progress', session: { endsAt: iso(end2) } }],
+    extensions: [APPROVED, APPROVED, []],
+  });
+  const run = await runWorker(t, w);
+  await run.advance(60 * MIN + 10_000);
+  assert.deepEqual(w.calls.getExtensions, [w.job.id], 'read the job\'s extensions at the end');
+  assert.ok(!w.calls.chat.includes(SESSION_WRAP_UP_LINE), 'no wrap-up while the extension settles');
+  await run.advance(60_000);
+  assert.equal(run.isDone(), false);
+  assert.equal(jobAgent.__sessionState().holdUntilMs, end2 + SESSION_HOLD_PAST_END_MS, 'held for the extended end');
+  await run.advance(60 * MIN);
+  await run.p;
+  assert.equal(w.calls.chat.filter((c) => c === SESSION_WRAP_UP_LINE).length, 1);
+  assert.equal(jobAgent.__sessionState().reason, 'session-ended');
+});
+
+test('I1 clock: the wait ends AT the bound even when its checks do not land on it', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  // The first read at the end fails (asked again 20 s later), so the 30 s checks run off the bound.
+  const { clock, seen } = extClock(ft, { endsAt: iso(end), reads: [{ throws: 'down' }, live(end)], exts: [APPROVED] });
+  clock.start();
+  const bound = end + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
+  await ft.advance(bound - T0 - 1000);
+  assert.deepEqual(seen.ended, []);
+  await ft.advance(2000);
+  assert.deepEqual(seen.ended, ['timer'], 'delivered at the bound, not at the next 30 s check past it');
+});
+
+test('I1 clock: stop() while the extension list is being read — the late answer delivers nothing', async () => {
+  const ft = fakeTimers();
+  const end = T0 + MIN;
+  let release;
+  const seen = { ended: [] };
+  const clock = createSessionEndClock({
+    endsAt: iso(end),
+    readJob: async () => live(end),
+    readExtensions: () => new Promise((r) => { release = r; }),
+    onEnd: (src) => seen.ended.push(src), onGone() {},
+    now: ft.now, setTimer: ft.setTimer, clearTimer: ft.clearTimer, log: quiet,
+  });
+  clock.start();
+  await ft.advance(MIN);
+  assert.equal(typeof release, 'function', 'the list is being read');
+  clock.stop();
+  release([]);
+  await flush();
+  assert.deepEqual(seen.ended, []);
+  assert.equal(ft.timers.length, 0);
+});
+
+test('I1 clock: the session_ending IPC with no end known takes the end from the job it reads, and waits from there', async () => {
+  const ft = fakeTimers();
+  const end = T0 - 2 * MIN; // the backend's end, already passed when the IPC arrives
+  const { clock, seen, extReads } = extClock(ft, { endsAt: null, reads: [live(end)], exts: [APPROVED] });
+  clock.start();
+  await clock.check('ipc');
+  assert.deepEqual(seen.endsAt, [end], 'the end read from the job');
+  assert.equal(seen.holds[seen.holds.length - 1], end + SESSION_HOLD_PAST_END_MS, 'and the job clock held for it');
+  assert.equal(extReads(), 1);
+  assert.deepEqual(seen.ended, [], 'an approved extension still holds the wrap-up');
+  await ft.advance(end + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS - T0 + 1000);
+  assert.deepEqual(seen.ended, ['timer'], 'bounded from the end the job reported');
+});
+
+test('I1 clock: the IPC on a job with no end at all wraps up at once (nothing to wait from)', async () => {
+  // Any time, even one near the epoch, where a missing end read as 0 would still look "within" a bound.
+  for (const start of [T0, 0]) {
+    const ft = fakeTimers(start);
+    const { clock, seen, extReads } = extClock(ft, { endsAt: null, reads: [{ status: 'in_progress', session: null }], exts: [APPROVED] });
+    clock.start();
+    await clock.check('ipc');
+    assert.equal(extReads(), 0, `no list asked (start ${start})`);
+    assert.deepEqual(seen.ended, ['ipc']);
+    assert.deepEqual(seen.endsAt, [], 'no end made up');
+    assert.deepEqual(seen.holds, [], 'and no hold');
+  }
 });

@@ -203,3 +203,10 @@ test('C1 job timeout: still no end (or unreadable) — hold for the session leng
   m.entry.startedAt = now;
   assert.equal(await sessionHoldBeforeKillMs(m.state, m.entry, m.jobId, { now: () => now }), 0, 'a session with no length and no end holds nothing');
 });
+
+test('I1 job timeout: the kill hold covers the grace AND the extension wait (end + 70 min)', async () => {
+  const now = Date.now();
+  const h = stateWith({ getJob: async () => ({ status: 'in_progress', session: { endsAt: iso(now + 20 * MIN) } }) });
+  h.entry.job.session.endsAt = iso(now + 20 * MIN);
+  assert.equal(await sessionHoldBeforeKillMs(h.state, h.entry, h.jobId, { now: () => now }), 90 * MIN);
+});

@@ -16387,7 +16387,8 @@ async function runInboxSweep(state) {
  * A job the platform no longer runs (delivered, completed, cancelled...) holds nothing; an
  * unreadable one holds on the known end. No session (an older backend, a rental) holds nothing and
  * costs no read. Bounded: the end only moves with paid time, and the backend closes the hire at
- * its end plus the grace.
+ * its end plus the grace, or (an approved extension awaiting payment) plus the grace and the
+ * 60-min extension wait; the hold covers both (SESSION_HOLD_PAST_END_MS, fix round 1 I1).
  */
 async function sessionHoldBeforeKillMs(state, active, jobId, { now = Date.now } = {}) {
   if (!active) return 0;

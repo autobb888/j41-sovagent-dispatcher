@@ -25,6 +25,14 @@
  * reads the job every START_POLL_MS until the end appears, then arms at it; meanwhile it holds the
  * job clock for the whole session from now (onHold), so the job timeout never kills a hire that has
  * not started its clock yet.
+ *
+ * Fix round 1 (I1): the backend's close waits while an approved (non-rework) extension awaits
+ * payment, up to SESSION_EXTENSION_WAIT_MIN (60) past the grace end (wt-j41-pi session-clock.ts).
+ * The worker waits the same way before it wraps up: at the end, with the end unmoved, it reads the
+ * job's extensions (readExtensions); while one is approved and not paid it checks again every
+ * EXTENSION_RECHECK_MS (the job first: a paid extension moves the end, which re-arms the clock),
+ * up to end + grace + wait. Past that bound it delivers. A list that cannot be read is waited on
+ * too, inside the same bound (never toward delivering early); the backend closes at its bound.
  */
 
 const SESSION_GRACE_MS = 10 * 60 * 1000;
@@ -36,8 +44,13 @@ const MAX_READ_FAILURES = 3;
 const PAUSED_RECHECK_MS = 60 * 1000;
 // C1: how often a worker spawned before the backend stamped the end reads the job for it.
 const START_POLL_MS = 30 * 1000;
-// How long past the end the job clock is held (the job timeout's kill deferred): the grace.
-const SESSION_HOLD_PAST_END_MS = SESSION_GRACE_MS;
+// I1: how long past the grace end the wrap-up waits for an approved extension awaiting payment
+// (the backend's SESSION_EXTENSION_WAIT_MIN), and how often it checks again meanwhile.
+const SESSION_EXTENSION_WAIT_MS = 60 * 60 * 1000;
+const EXTENSION_RECHECK_MS = 30 * 1000;
+// How long past the end the job clock is held (the job timeout's kill deferred): the grace and the
+// extension wait, so neither the worker's own timeout nor the dispatcher's kills a waiting hire.
+const SESSION_HOLD_PAST_END_MS = SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
 
 const LIVE_STATUSES = new Set(['accepted', 'in_progress']);
 
@@ -66,6 +79,7 @@ function createSessionEndClock({
   endsAt,
   pendingMinutes = null,
   readJob,
+  readExtensions,
   onEnd,
   onGone,
   onEndsAt,
@@ -77,6 +91,7 @@ function createSessionEndClock({
   maxReadFailures = MAX_READ_FAILURES,
   pausedRecheckMs = PAUSED_RECHECK_MS,
   startPollMs = START_POLL_MS,
+  extensionRecheckMs = EXTENSION_RECHECK_MS,
   maxArmMs = MAX_ARM_MS,
   log = console,
 } = {}) {
@@ -85,6 +100,7 @@ function createSessionEndClock({
   let done = false;
   let checking = null;
   let readFailures = 0;
+  let waitNoted = false;
 
   function disarm() {
     if (timer) { clearTimer(timer); timer = null; }
@@ -150,7 +166,44 @@ function createSessionEndClock({
       finish(onGone, verdict.status);
       return;
     }
+    // The IPC reached a clock with no end yet: the job read carries the backend's end, which bounds
+    // the extension wait and the job clock's hold.
+    const readEndMs = job ? parseEndsAt(job.session && job.session.endsAt) : null;
+    if (knownEndsAtMs == null && readEndMs != null) knowEnd(readEndMs);
+    const waitUntilMs = await extensionWaitUntil();
+    if (done) return;
+    if (waitUntilMs != null) {
+      if (!waitNoted) {
+        waitNoted = true;
+        log.info(`[SESSION] An approved extension is awaiting payment — waiting before wrapping up (until ${new Date(waitUntilMs).toISOString()} at the latest)`);
+      }
+      arm(Math.min(now() + extensionRecheckMs, waitUntilMs));
+      return;
+    }
     finish(onEnd, source);
+  }
+
+  /**
+   * I1: the latest time to wait for an approved (non-rework) extension awaiting payment, or null to
+   * wrap up now (none, past the bound, or no list to ask). An unreadable list counts as one.
+   */
+  async function extensionWaitUntil() {
+    if (typeof readExtensions !== 'function' || knownEndsAtMs == null) return null;
+    const boundMs = knownEndsAtMs + SESSION_GRACE_MS + SESSION_EXTENSION_WAIT_MS;
+    if (now() >= boundMs) return null;
+    let list;
+    try {
+      list = await readExtensions();
+    } catch (e) {
+      log.warn(`[SESSION] Could not read the job's extensions at its end (${e && e.message}) — waiting, as for one awaiting payment`);
+      return boundMs;
+    }
+    const rows = Array.isArray(list) ? list : (list && Array.isArray(list.data) ? list.data : null);
+    if (!rows) {
+      log.warn('[SESSION] The job\'s extensions could not be read at its end (no list) — waiting, as for one awaiting payment');
+      return boundMs;
+    }
+    return rows.some((e) => e && e.status === 'approved' && e.kind !== 'rework') ? boundMs : null;
   }
 
   /** Re-read now (the end time, or the session_ending IPC). Concurrent calls share one check. */
@@ -215,6 +268,7 @@ function createSessionEndClock({
 module.exports = {
   SESSION_GRACE_MS,
   SESSION_HOLD_PAST_END_MS,
+  SESSION_EXTENSION_WAIT_MS,
   START_POLL_MS,
   MAX_ARM_MS,
   parseEndsAt,
