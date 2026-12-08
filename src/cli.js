@@ -15491,6 +15491,13 @@ async function handleWebhookEvent(state, agentId, payload) {
         await liftPaymentHoldOnJob(state, jobId, resumedJob, 'PAYMENT_MINED release');
         break;
       }
+      // Hire duration fix round 1 (concern 2): a hire the session clock closed and a late extension
+      // reopened has new paid time; the stranded-revive poll is what starts it again, so starts it
+      // used before the close must not leave it with none (MAX_STRANDED_REVIVES).
+      if (data?.reason === 'extension_paid_after_session_end' && jobId) {
+        if (state._strandedRevives) state._strandedRevives.delete(jobId);
+        if (state._strandedCapLogged) state._strandedCapLogged.delete(jobId);
+      }
       if (rq.markReady(state.reactivationQueue, jobId)) {
         persistReactivationQueue(state.reactivationQueue);
         await respawnReadyResumes(state);

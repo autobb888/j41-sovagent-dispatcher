@@ -251,3 +251,33 @@ test('M1 job timeout: a deferred kill re-arms a minute past the hold, so the wor
     assert.match(body, new RegExp(`live\\._timeoutTimer = setTimeout\\(${fn}, sessionKillDelayMs\\(sessionHoldMs\\)\\);`), `${fn} re-arms through sessionKillDelayMs`);
   }
 });
+
+// ── Fix round 1, concern 2: a reopened hire gets its stranded-revive starts back ──
+//
+// A hire the clock closed and a late extension reopened (job.resumed, reason
+// extension_paid_after_session_end) is started again by the stranded-revive poll, which stops
+// after MAX_STRANDED_REVIVES starts per job. Starts used before the close must not leave the
+// reopened hire (new paid time) with none.
+
+test('concern 2: job.resumed for a hire reopened by a late extension resets its stranded-revive count', async () => {
+  const h = stateWith({ active: null });
+  h.state._strandedRevives = new Map([[h.jobId, 3], ['other-job', 2]]);
+  h.state._strandedCapLogged = new Set([h.jobId]);
+  const cap = captureLogs();
+  try {
+    await handleWebhookEvent(h.state, AGENT.id, { event: 'job.resumed', data: { jobId: h.jobId, reason: 'extension_paid_after_session_end' } });
+  } finally { cap.restore(); }
+  assert.equal(h.state._strandedRevives.has(h.jobId), false, 'the reopened hire may be started again');
+  assert.equal(h.state._strandedCapLogged.has(h.jobId), false, 'and its cap is logged again if it is reached again');
+  assert.equal(h.state._strandedRevives.get('other-job'), 2, 'other jobs keep theirs');
+});
+
+test('concern 2: any other job.resumed leaves the stranded-revive count alone', async () => {
+  const h = stateWith({ active: null });
+  h.state._strandedRevives = new Map([[h.jobId, 3]]);
+  const cap = captureLogs();
+  try {
+    await handleWebhookEvent(h.state, AGENT.id, { event: 'job.resumed', data: { jobId: h.jobId, reason: 'seller_resumed' } });
+  } finally { cap.restore(); }
+  assert.equal(h.state._strandedRevives.get(h.jobId), 3);
+});
