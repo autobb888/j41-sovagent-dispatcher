@@ -1250,6 +1250,14 @@ function addServiceOptions(cmd) {
     .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}');
 }
 
+/** Merge setup's interactive answers into its options: an answer fills only an option still empty (a flag wins). */
+function mergeOnboardingAnswers(answers, options) {
+  for (const [key, value] of Object.entries(answers || {})) {
+    if (options[key] == null) options[key] = value;
+  }
+  return options;
+}
+
 /**
  * Interactive walkthrough — prompts for all profile and service fields.
  * Used by setup --interactive.
@@ -6471,7 +6479,9 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  // No default here (fix round 1, I2): it outranked the template's and the interactive answer's
+  // length, which only fill an empty option. buildServiceFromOptions falls back to 1h.
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP)
   .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
@@ -6511,12 +6521,7 @@ program
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
       const answers = await interactiveOnboarding(identityName, options.kind);
-      // Merge interactive answers into options (CLI flags take precedence)
-      for (const [key, value] of Object.entries(answers)) {
-        if (options[key] == null || options[key] === undefined) {
-          options[key] = value;
-        }
-      }
+      mergeOnboardingAnswers(answers, options);
     }
 
     checkListingOptions(options); // hire duration: refused before keys, identity or listing
@@ -20690,7 +20695,7 @@ if (process.env.NODE_ENV === 'test') {
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
-    buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError,
+    buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError, mergeOnboardingAnswers,
     sessionHoldBeforeKillMs,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what

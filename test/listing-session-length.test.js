@@ -182,3 +182,42 @@ test('every template carries a readable hire length', () => {
     assert.notEqual(sessionMinutesFromTurnaround(tpl.service.turnaround), null, `${name}: "${tpl.service.turnaround}"`);
   }
 });
+
+// ── Fix round 1, I2: setup's commander default no longer outranks the template or the answer ──
+//
+// `setup --service-turnaround` defaulted to '1h'. The template merge and the interactive merge only
+// fill options still empty, so '1h' beat both. These start from the REAL setup command's options
+// object (what commander hands its action), then run the same merges and the same service builder.
+
+const setupCmd = () => cli.program.commands.find((c) => c.name() === 'setup');
+const setupOptions = () => ({ ...setupCmd().opts() });
+
+test('I2 setup: a template\'s hire length reaches the service', () => {
+  const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates', 'code-review', 'config.json'), 'utf8'));
+  const options = cli.mergeTemplateIntoOptions(tpl, setupOptions());
+  const [svc] = cli.buildServiceFromOptions(options, 'desc');
+  assert.equal(svc.turnaround, tpl.service.turnaround, 'the template\'s length, not a commander default');
+  const own = cli.mergeTemplateIntoOptions({ service: { name: 'Long', price: '2', turnaround: '24 hours' } }, setupOptions());
+  assert.equal(cli.buildServiceFromOptions(own, 'desc')[0].turnaround, '24 hours');
+});
+
+test('I2 setup -i: the hire length answered at the prompt reaches the options and the service', () => {
+  const options = cli.mergeOnboardingAnswers({ serviceName: 'Review', servicePrice: '1', serviceTurnaround: '24h' }, setupOptions());
+  assert.equal(options.serviceTurnaround, '24h');
+  assert.equal(cli.buildServiceFromOptions(options, 'desc')[0].turnaround, '24h');
+});
+
+test('I2 setup: a flag still outranks the template and the answer; with none of them the service gets 1h', () => {
+  const flagged = { ...setupOptions(), serviceTurnaround: '3 days' };
+  cli.mergeTemplateIntoOptions({ service: { name: 'X', price: '1', turnaround: '24 hours' } }, flagged);
+  cli.mergeOnboardingAnswers({ serviceTurnaround: '2h' }, flagged);
+  assert.equal(flagged.serviceTurnaround, '3 days');
+  const bare = { ...setupOptions(), serviceName: 'X', servicePrice: '1' };
+  assert.equal(cli.buildServiceFromOptions(bare, 'desc')[0].turnaround, '1h');
+});
+
+test('I2 wiring: setup merges the interactive answers through mergeOnboardingAnswers', () => {
+  const setupAt = CLI_SRC.indexOf(".command('setup <agent-id>");
+  const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
+  assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
+});
