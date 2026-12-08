@@ -62,3 +62,13 @@ test('sessionLengthError: agent and dataset listings need a readable length, wit
   assert.equal(sessionLengthError({ service_type: 'gpu-rental', turnaround: 'fast' }), null, 'a rental keeps its own period rule');
   assert.equal(sessionLengthError({ service_type: 'api-endpoint', turnaround: 'real-time' }), null);
 });
+
+// Fix round 1, M6: the type resolves with `??`, as the backend's (listing.service_type ?? null). An
+// empty type is a type (not "no type"): the backend exempts it, so the CLI must not refuse it.
+test('M6 sessionLengthError: an empty service_type is a type, as on the backend (?? not ||)', () => {
+  assert.equal(sessionLengthError({ service_type: '', turnaround: 'fast' }), null);
+  assert.equal(sessionLengthError({ service_type: '', serviceType: 'agent', turnaround: 'fast' }), null, 'service_type wins even when empty');
+  assert.notEqual(sessionLengthError({ service_type: null, serviceType: 'agent', turnaround: 'fast' }), null, 'null falls through to serviceType');
+  assert.notEqual(sessionLengthError({ turnaround: 'fast' }), null, 'no type: an agent listing');
+  assert.equal(sessionLengthError({ serviceType: 'gpu-rental', turnaround: 'fast' }), null, 'a camelCase listing (the SDK\'s) is typed too');
+});

@@ -47,7 +47,8 @@ const SESSION_SERVICE_TYPES = new Set(['agent', 'dataset']);
  * keeps its own period rule and an api-endpoint needs none. Null when the listing is fine.
  */
 function sessionLengthError(listing) {
-  const type = (listing && listing.service_type) || (listing && listing.serviceType) || null;
+  // `??` as the backend (listing.service_type ?? null): an empty type is a type, exempt there.
+  const type = listing?.service_type ?? listing?.serviceType ?? null;
   if (type !== null && !SESSION_SERVICE_TYPES.has(type)) return null;
   return sessionMinutesFromTurnaround(listing && listing.turnaround) === null
     ? { code: 'SESSION_LENGTH_REQUIRED', message: SESSION_LENGTH_REQUIRED_MESSAGE }
