@@ -100,17 +100,30 @@ test('without a record, every field on chain keeps the chain\'s value; the file 
   assert.deepEqual(svc.modelPricing, [{ model: 'm' }]);
   assert.deepEqual(p.keptFromChain, []);
   assert.deepEqual(p.notApplied, [{ name: 'Code review', fields: ['status', 'description', 'pricing', 'turnaround', 'paymentTerms', 'sovguard'] }]);
-  assert.ok(publishSummaryLines(p).some((l) => /NOT applied .*Publish again to apply them/.test(l)));
-  // The record keeps what was written for the file's fields, so a second publish applies the file's values.
-  const rec = p.record[0];
-  assert.equal(rec.description, 'Edited on chain.');
-  assert.deepEqual(Object.keys(rec).sort(), Object.keys(baselineOf([fileSvc()])[0]).sort(), 'only the file\'s fields are recorded');
-  const again = planPublishWrite(identityData({ services: [svc] }), {
-    additions: buildAgentContentMultimap(PROFILE, [fileSvc({ description: 'From the file.' })]),
-    baseline: p.record,
+  assert.ok(publishSummaryLines(p).some((l) => /NOT applied .*will not be applied later/.test(l)));
+  // The record is the file as published (ruling on concern 1).
+  assert.deepEqual(p.record, baselineOf([fileSvc({ description: 'From the file.' })]));
+});
+
+test('after a publish with no record, a stale profile.json value never applies; an edit made after it does', () => {
+  const onChain = chainSvc({ description: 'Edited on chain.', turnaround: '2h' });
+  const stale = fileSvc({ description: 'Stale file words.' });
+  const first = planPublishWrite(identityData({ services: [onChain] }), { additions: buildAgentContentMultimap(PROFILE, [stale]) });
+  assert.equal(written(first)[0].description, 'Edited on chain.');
+  // Second publish, same (stale) file: the chain still wins.
+  const second = planPublishWrite(identityData({ services: written(first) }), {
+    additions: buildAgentContentMultimap(PROFILE, [stale]),
+    baseline: first.record,
   });
-  assert.equal(written(again)[0].description, 'From the file.');
-  assert.equal(written(again)[0].sovguard, true);
+  assert.equal(written(second)[0].description, 'Edited on chain.', 'the stale value is not applied');
+  assert.equal(written(second)[0].turnaround, '2h');
+  // An edit made after the first publish applies; the untouched stale field still does not.
+  const third = planPublishWrite(identityData({ services: written(second) }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc({ description: 'Stale file words.', turnaround: '3h' })]),
+    baseline: first.record,
+  });
+  assert.equal(written(third)[0].turnaround, '3h', 'the fresh edit applies');
+  assert.equal(written(third)[0].description, 'Edited on chain.');
 });
 
 test('a record entry is per service: a service added elsewhere and now added to the file follows the no-record rule', () => {
@@ -225,14 +238,13 @@ test('runProfilePublish: real write keeps the private address and other keys, re
     assert.match(Buffer.from(statusHex, 'hex').toString('utf8'), /invite/);
     const svcText = (h) => Buffer.from(identityOfTx(h).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
     assert.match(svcText(hex), /"amount":"2"/);
-    assert.deepEqual(readPublishedBaseline(dir).services[0].pricing, [{ currency: 'VRSCTEST', amount: '2' }], 'the record holds what was written');
+    assert.deepEqual(readPublishedBaseline(dir).services, baselineOf([fileSvc()]), 'the record is the file as published');
     assert.ok(publishSummaryLines(r1.planned).some((l) => /kept as on chain: invite/.test(l)));
 
-    // Publishing again applies the difference the first publish reported (the ruling: the next publish applies it).
+    // Publishing the same (stale) file again does not apply its price.
     chain = realIdentityData(chainCmm({ status: 'invite', services: [chainSvc({ pricing: [{ currency: 'VRSCTEST', amount: '2' }] })] }), key, { privateaddress: z });
     await run([fileSvc()]);
-    assert.match(svcText(hex), /"amount":"0.5"/);
-    assert.deepEqual(readPublishedBaseline(dir).services, baselineOf([fileSvc()]), 'with a record entry, the record is the file');
+    assert.match(svcText(hex), /"amount":"2"/);
 
     // J41's editor reprices to 7 later; publishing the same file again keeps 7 (the file did not change).
     chain = realIdentityData(chainCmm({ status: 'active', services: [chainSvc({ pricing: [{ currency: 'VRSCTEST', amount: '7' }] })] }), key, { privateaddress: z });

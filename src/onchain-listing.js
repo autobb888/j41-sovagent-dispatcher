@@ -306,7 +306,7 @@ function firstPriceRuleError(entry) {
  *       value; every other field keeps the chain's (a reprice or pause made on chain, or in J41's editor, survives);
  *     - with no record entry (pre-upgrade agents, or a service added elsewhere and now added to the file), every
  *       field present on chain keeps the chain's value and the file only adds fields the chain lacks. The differences
- *       not applied are reported, and the record keeps the chain's value for them, so publishing again applies them.
+ *       not applied are reported; the record is the file, so they are never applied later (only later edits are).
  *    Fields only on chain (serviceType, modelPricing, anything unknown) are always carried.
  *  - with a record, a service in the record but not in the file was removed (or renamed) by the operator: it is taken
  *    out of the services value. A chain service in neither (added elsewhere, e.g. J41's "Edit on chain") is kept.
@@ -398,15 +398,9 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     }
     all[found.index] = merged;
     if (kept.length > 0) (B ? result.keptFromChain : result.notApplied).push({ name: P.name, fields: kept });
-    if (B) {
-      record.push(P);
-    } else {
-      // Record what was written for the file's fields: a difference not applied now counts as the operator's change
-      // at the next publish (the ruling: "the next publish applies deliberate edits").
-      const rec = {};
-      for (const f of Object.keys(P)) rec[f] = f === 'name' ? P.name : JSON.parse(JSON.stringify(merged[f]));
-      record.push(rec);
-    }
+    // The record is the file as published, with or without a record entry before (ruling on fix round 2 concern 1):
+    // a stale value the operator ignored is never applied later; only edits made after this publish are.
+    record.push(P);
   }
   // Deliberate removals and renames (in the record, not in the file).
   const drop = new Set();

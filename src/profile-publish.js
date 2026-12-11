@@ -47,7 +47,8 @@ function publishSummaryLines(planned) {
   }
   for (const k of planned.notApplied || []) {
     lines.push(`"${k.name}": profile.json's ${k.fields.join(', ')} NOT applied — no record of an earlier publish from `
-      + 'this machine, so the chain wins. Publish again to apply them, or copy the chain\'s values into profile.json.');
+      + 'this machine, so the chain wins. They will not be applied later either; to change them, edit profile.json again '
+      + 'after this publish and publish.');
   }
   if ((planned.removed || []).length > 0) {
     lines.push(`Removed from your identity's services (no longer in profile.json): ${planned.removed.join(', ')}.`);
