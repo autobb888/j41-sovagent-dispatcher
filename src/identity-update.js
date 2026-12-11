@@ -117,7 +117,10 @@ function assertIdentityCarried(prev, next, { ownedKeys, revocationauthority, rec
     if (!sameJson(ac[k], bc[k])) changed.push(`contentmultimap:${k}`);
   }
   for (const k of Object.keys(bc)) {
-    if (!owned.has(k) && !Object.prototype.hasOwnProperty.call(ac, k)) changed.push(`contentmultimap:${k} (added)`);
+    if (owned.has(k)) continue;
+    // A removal instruction is never carried forward: replayed, it would remove again what was written since.
+    if (k === MULTIMAPREMOVE_KEY) changed.push(`contentmultimap:${k} (removal instruction carried forward)`);
+    else if (!Object.prototype.hasOwnProperty.call(ac, k)) changed.push(`contentmultimap:${k} (added)`);
   }
   if (changed.length > 0) {
     throw refuse(`Refusing to broadcast an identity update that would change what it does not own: ${changed.join(', ')}. `

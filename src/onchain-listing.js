@@ -260,9 +260,6 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
 
 // ── publish (profile.json → identity) ─────────────────────────────────────
 
-/** Without a record of the last publish, the chain wins for these (what price, pause and J41's editor change). */
-const CHAIN_WINS_WITHOUT_BASELINE = new Set(['status', 'pricing']);
-
 function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   if (v && typeof v === 'object') {
@@ -298,17 +295,25 @@ function firstPriceRuleError(entry) {
 }
 
 /**
- * Plan a publish of profile.json (Task 3 review I-2). `additions` is what buildAgentContentMultimap made from the
- * file; this carries the chain over it where the file is stale:
+ * Plan a publish of profile.json (Task 3 review I-2, fix round 2 R-1/R-2). `additions` is what
+ * buildAgentContentMultimap made from the file; `baseline` is the last-publish record (published-listing.json: what
+ * the file held when this dispatcher last published), or null when there is none. The chain always wins where the
+ * file is stale:
  *  - the agent status already on chain is kept as it is (a publish never flips inactive or invite to active; only
  *    activate / sales-mode change it). An identity with no status yet gets the file's.
- *  - each service of the file is written over the entry of the same name on chain (J41's carry rule): a field the
- *    operator changed in the file since the last publish (`baseline`, what the file held then) takes the file's
- *    value; every other field keeps the chain's (a reprice or pause made on chain, or in J41's editor, survives).
- *    Without a baseline, status and pricing keep the chain's and the file wins for the rest. Fields only on chain
- *    (serviceType, modelPricing, anything unknown) are carried.
- *  - services on chain that the file does not list are kept, in place. New services are appended.
- * Refuses an unreadable services entry, a name the chain lists twice, and a changed price the rule does not allow.
+ *  - each service of the file is written over the entry of the same name on chain:
+ *     - with a record entry for it, a field the operator changed in the file since that publish takes the file's
+ *       value; every other field keeps the chain's (a reprice or pause made on chain, or in J41's editor, survives);
+ *     - with no record entry (pre-upgrade agents, or a service added elsewhere and now added to the file), every
+ *       field present on chain keeps the chain's value and the file only adds fields the chain lacks. The differences
+ *       not applied are reported, and the record keeps the chain's value for them, so publishing again applies them.
+ *    Fields only on chain (serviceType, modelPricing, anything unknown) are always carried.
+ *  - with a record, a service in the record but not in the file was removed (or renamed) by the operator: it is taken
+ *    out of the services value. A chain service in neither (added elsewhere, e.g. J41's "Edit on chain") is kept.
+ *    With no record nothing is removed. New services are appended.
+ * Refuses an unreadable services entry, a name the chain or the file lists twice, and a changed price the rule does
+ * not allow. Returns the additions, what was kept / not applied / removed, and `record` (what to record once broadcast,
+ * or null for nothing).
  */
 function planPublishWrite(identityData, { additions, baseline = null }) {
   if (!identityData || !identityData.identity) {
@@ -322,29 +327,43 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     const values = Array.isArray(cmm[STATUS_KEY]) ? cmm[STATUS_KEY] : [cmm[STATUS_KEY]];
     statusCarried = values.length ? (valueText(values[values.length - 1]) || '(unreadable)') : '(empty)';
   }
+  const hasRecord = Array.isArray(baseline);
+  const result = {
+    ok: true, vdxfAdditions: out, statusCarried, hasRecord,
+    keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], profileServices: [], record: null,
+  };
 
-  const result = { ok: true, vdxfAdditions: out, statusCarried, keptFromChain: [], keptServices: [], added: [], profileServices: [] };
-  if (!out[SERVICES_KEY]) return result; // the file lists no service: the chain's services are carried as they are
-
-  let profileServices;
-  try {
-    profileServices = JSON.parse(valueText(out[SERVICES_KEY][0]));
-  } catch {
-    profileServices = null;
+  let profileServices = [];
+  if (out[SERVICES_KEY]) {
+    try {
+      profileServices = JSON.parse(valueText(out[SERVICES_KEY][0]));
+    } catch {
+      profileServices = null;
+    }
+    if (!Array.isArray(profileServices)) return fail('PLAN_FAILED', 'The services built from profile.json could not be read back.');
   }
-  if (!Array.isArray(profileServices)) return fail('PLAN_FAILED', 'The services built from profile.json could not be read back.');
   result.profileServices = profileServices;
+  const fileNames = new Set();
+  for (const P of profileServices) {
+    if (fileNames.has(P.name)) {
+      return fail('SERVICE_NAME_AMBIGUOUS',
+        `profile.json lists the service "${P.name}" more than once. Nothing was written. Give the services distinct names.`);
+    }
+    fileNames.add(P.name);
+  }
+  const baseByName = new Map();
+  for (const b of hasRecord ? baseline : []) {
+    if (isServiceObject(b) && !baseByName.has(b.name)) baseByName.set(b.name, b);
+  }
+  const removing = [...baseByName.keys()].filter((n) => !fileNames.has(n));
+  // Nothing in the file and nothing it deliberately removed: the chain's services are carried as they are.
+  if (profileServices.length === 0 && removing.length === 0) return result;
 
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
   const all = read.present ? [...read.all] : [];
-  const baseByName = new Map();
-  for (const b of Array.isArray(baseline) ? baseline : []) {
-    if (isServiceObject(b) && !baseByName.has(b.name)) baseByName.set(b.name, b);
-  }
-  const fileNames = new Set();
+  const record = [];
   for (const P of profileServices) {
-    fileNames.add(P.name);
     const found = findOne(all, P.name);
     if (!found.ok) return found;
     if (found.index < 0) {
@@ -352,6 +371,7 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
       if (err) return err;
       all.push(P);
       result.added.push(P.name);
+      record.push(P);
       continue;
     }
     const C = all[found.index];
@@ -362,12 +382,13 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     const fields = new Set([...Object.keys(P), ...(B ? Object.keys(B) : [])]);
     fields.delete('name');
     for (const f of fields) {
-      const operatorChanged = B ? !sameField(f, P[f], B[f]) : !CHAIN_WINS_WITHOUT_BASELINE.has(f);
-      if (operatorChanged) {
+      // With a record: the operator's change since the last publish. Without: only what the chain does not have.
+      const fileWins = B ? !sameField(f, P[f], B[f]) : (C[f] === undefined && P[f] !== undefined);
+      if (fileWins) {
         if (P[f] === undefined) delete merged[f];
         else merged[f] = JSON.parse(JSON.stringify(P[f]));
         if (f === 'pricing') priceChanged = true;
-      } else if (!sameField(f, C[f], P[f])) {
+      } else if (P[f] !== undefined && !sameField(f, C[f], P[f])) {
         kept.push(f);
       }
     }
@@ -376,10 +397,33 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
       if (err) return err;
     }
     all[found.index] = merged;
-    if (kept.length > 0) result.keptFromChain.push({ name: P.name, fields: kept });
+    if (kept.length > 0) (B ? result.keptFromChain : result.notApplied).push({ name: P.name, fields: kept });
+    if (B) {
+      record.push(P);
+    } else {
+      // Record what was written for the file's fields: a difference not applied now counts as the operator's change
+      // at the next publish (the ruling: "the next publish applies deliberate edits").
+      const rec = {};
+      for (const f of Object.keys(P)) rec[f] = f === 'name' ? P.name : JSON.parse(JSON.stringify(merged[f]));
+      record.push(rec);
+    }
   }
-  for (const s of read.services) if (!fileNames.has(s.name)) result.keptServices.push(s.name);
-  out[SERVICES_KEY] = servicesAdditions(all)[SERVICES_KEY];
+  // Deliberate removals and renames (in the record, not in the file).
+  const drop = new Set();
+  for (const name of removing) {
+    const found = findOne(all, name);
+    if (!found.ok) return found;
+    if (found.index >= 0) {
+      drop.add(found.index);
+      result.removed.push(name);
+    }
+  }
+  const finalAll = all.filter((_, i) => !drop.has(i));
+  for (const s of read.services) {
+    if (!fileNames.has(s.name) && !removing.includes(s.name)) result.keptServices.push(s.name);
+  }
+  out[SERVICES_KEY] = servicesAdditions(finalAll)[SERVICES_KEY];
+  result.record = record;
   return result;
 }
 

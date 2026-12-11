@@ -97,3 +97,64 @@ test('the guard compares serialized values: a re-encoded key it does not own is 
   assert.throws(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [STATUS] }), /contentmultimap:/);
   assert.doesNotThrow(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [REVIEW] }));
 });
+
+// ── fix round 2: the guard, field by field, on crafted identities (m-a) ──────
+
+function craft(mutate, { prevCmm } = {}) {
+  const { Identity } = require('verus-typescript-primitives');
+  const key = testKey();
+  const data = realIdentityData(prevCmm || { [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')] }, key);
+  const prev = idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex);
+  const json = prev.toJson();
+  delete json.identityaddress;
+  mutate(json);
+  return { prev, next: Identity.fromJson(json) };
+}
+
+test('the guard refuses each change it does not own: timelock, content map, an added key, a removal carried forward', () => {
+  const MMR = idUpdate.MULTIMAPREMOVE_KEY;
+  const cases = {
+    timelock: [(j) => { j.timelock = 5; }, /timelock/],
+    contentmap: [(j) => { j.contentmap = { ['a'.repeat(40)]: 'b'.repeat(64) }; }, /contentmap/],
+    'an added key it does not own': [(j) => { j.contentmultimap[VDXF_KEYS.agent.description] = [makeSubDD(VDXF_KEYS.agent.description, 'x')]; }, /\(added\)/],
+  };
+  for (const [label, [mutate, re]] of Object.entries(cases)) {
+    const { prev, next } = craft(mutate);
+    assert.throws(() => idUpdate.assertIdentityCarried(prev, next, { ownedKeys: [STATUS] }), (e) => e.code === 'IDENTITY_WRITE_REFUSED' && re.test(e.message), label);
+  }
+  // A removal instruction in the spent output is never carried forward, and is refused if a builder carries it.
+  const withRemoval = { [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')], [MMR]: ['00'] };
+  const carried = craft(() => {}, { prevCmm: withRemoval });
+  assert.throws(() => idUpdate.assertIdentityCarried(carried.prev, carried.next, { ownedKeys: [STATUS] }), /removal instruction carried forward/);
+  const dropped = craft((j) => { delete j.contentmultimap[MMR]; }, { prevCmm: withRemoval });
+  assert.doesNotThrow(() => idUpdate.assertIdentityCarried(dropped.prev, dropped.next, { ownedKeys: [STATUS] }));
+  // The guarded builder drops it from what it carries.
+  const key = testKey();
+  const data = realIdentityData(withRemoval, key);
+  const hex = idUpdate.buildIdentityUpdateTx({ wif: key.wif, identityData: data, utxos: utxosFor(key).utxos, network: 'verustest', vdxfAdditions: { [STATUS]: [makeSubDD(STATUS, 'active')] } });
+  assert.equal(identityOfTx(hex).contentmultimap[MMR], undefined);
+});
+
+test('a passed authority must be written as passed', () => {
+  const asked = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad';
+  for (const f of ['revocationauthority', 'recoveryauthority']) {
+    const wrong = craft((j) => { j[f] = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; });
+    assert.throws(() => idUpdate.assertIdentityCarried(wrong.prev, wrong.next, { ownedKeys: [], [f]: asked }), new RegExp(f));
+    const right = craft((j) => { j[f] = asked; });
+    assert.doesNotThrow(() => idUpdate.assertIdentityCarried(right.prev, right.next, { ownedKeys: [], [f]: asked }));
+  }
+});
+
+test('daemon-written bytes (21-key fixture): decode, re-encode and carry are byte-identical (m-g)', () => {
+  const { Identity, IdentityScript } = require('verus-typescript-primitives');
+  const { scriptHex } = require('./fixtures/identity-output-21-keys.json');
+  const prev = idUpdate.decodeIdentityScriptHex(scriptHex);
+  const json = prev.toJson();
+  assert.equal(Object.keys(json.contentmultimap).length, 21);
+  delete json.identityaddress;
+  assert.equal(IdentityScript.fromIdentity(Identity.fromJson(json)).toBuffer().toString('hex'), scriptHex);
+  // A write of one key over those bytes passes the guard, and every other key is unchanged.
+  json.contentmultimap[STATUS] = [Buffer.from('replaced').toString('hex')];
+  assert.doesNotThrow(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [STATUS] }));
+  assert.throws(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [] }), /contentmultimap:/);
+});

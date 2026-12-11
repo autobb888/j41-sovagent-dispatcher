@@ -198,7 +198,9 @@ function applyLocalPauseState(agentDir, { paused, result, keepServices = false }
   const { recordStatusChange, addPausedNames, clearPausedNames } = require('./listing-local-state');
   const names = [...result.chainChanged, ...result.apiChanged];
   if (names.length > 0) recordStatusChange(agentDir, names, paused ? 'inactive' : 'active');
-  if (paused && !keepServices) addPausedNames(agentDir, names);
+  // Always a record on pause, even an empty one (--keep-services pauses no listing): activate then brings back
+  // only what a deactivate paused, never a listing the seller paused on purpose (fix round 2, m-c).
+  if (paused) addPausedNames(agentDir, keepServices ? [] : names);
   if (!paused && result.apiErrors.length === 0) clearPausedNames(agentDir);
 }
 

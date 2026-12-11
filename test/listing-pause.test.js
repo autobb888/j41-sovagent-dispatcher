@@ -318,6 +318,9 @@ test('applyLocalPauseState: profile.json and the baseline follow; deactivate rec
     applyLocalPauseState(dir, { paused: false, result: { chainChanged: [], apiChanged: ['C'], apiErrors: [] } });
     assert.equal(st.readPausedNames(dir), null);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), 'utf8')).services.map((s) => s.status), ['active', 'active']);
+    // deactivate --keep-services on a clean slate still writes a (empty) record: activate revives no listing.
+    applyLocalPauseState(dir, { paused: true, keepServices: true, result: { chainChanged: [], apiChanged: [], apiErrors: [] } });
+    assert.deepEqual(st.readPausedNames(dir), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

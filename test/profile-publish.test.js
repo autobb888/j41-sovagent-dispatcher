@@ -79,14 +79,90 @@ test('a field the operator changed in the file since the last publish takes the 
   assert.equal(svc.status, 'inactive', 'not changed in the file: the chain wins');
 });
 
-test('without a record of the last publish, status and pricing keep the chain\'s; the file wins for the rest', () => {
-  const p = planPublishWrite(identityData({ services: [chainSvc({ status: 'inactive', description: 'Old.', pricing: [{ currency: 'VRSCTEST', amount: '2' }] })] }), {
+test('without a record, every field on chain keeps the chain\'s value; the file only adds what is absent (R-1)', () => {
+  const onChain = chainSvc({
+    status: 'inactive', description: 'Edited on chain.', sovguard: false, turnaround: '2h', paymentTerms: 'postpay',
+    pricing: [{ currency: 'VRSCTEST', amount: '2' }], serviceType: 'agent', modelPricing: [{ model: 'm' }],
+  });
+  delete onChain.category; // the chain lacks it: the file adds it
+  const p = planPublishWrite(identityData({ services: [onChain] }), {
     additions: buildAgentContentMultimap(PROFILE, [fileSvc({ description: 'From the file.' })]),
   });
   const [svc] = written(p);
+  assert.equal(svc.description, 'Edited on chain.');
+  assert.equal(svc.sovguard, false);
+  assert.equal(svc.turnaround, '2h');
+  assert.equal(svc.paymentTerms, 'postpay');
   assert.equal(svc.status, 'inactive');
   assert.deepEqual(svc.pricing, [{ currency: 'VRSCTEST', amount: '2' }]);
-  assert.equal(svc.description, 'From the file.');
+  assert.equal(svc.category, 'development', 'a field the chain lacks comes from the file');
+  assert.equal(svc.serviceType, 'agent', 'a chain-only field is carried');
+  assert.deepEqual(svc.modelPricing, [{ model: 'm' }]);
+  assert.deepEqual(p.keptFromChain, []);
+  assert.deepEqual(p.notApplied, [{ name: 'Code review', fields: ['status', 'description', 'pricing', 'turnaround', 'paymentTerms', 'sovguard'] }]);
+  assert.ok(publishSummaryLines(p).some((l) => /NOT applied .*Publish again to apply them/.test(l)));
+  // The record keeps what was written for the file's fields, so a second publish applies the file's values.
+  const rec = p.record[0];
+  assert.equal(rec.description, 'Edited on chain.');
+  assert.deepEqual(Object.keys(rec).sort(), Object.keys(baselineOf([fileSvc()])[0]).sort(), 'only the file\'s fields are recorded');
+  const again = planPublishWrite(identityData({ services: [svc] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc({ description: 'From the file.' })]),
+    baseline: p.record,
+  });
+  assert.equal(written(again)[0].description, 'From the file.');
+  assert.equal(written(again)[0].sovguard, true);
+});
+
+test('a record entry is per service: a service added elsewhere and now added to the file follows the no-record rule', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc({ description: 'Chain words.' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc({ description: 'File words.' })]),
+    baseline: [{ name: 'Something else', status: 'active' }],
+  });
+  assert.equal(written(p)[0].description, 'Chain words.');
+});
+
+test('with a record: a service removed from the file is removed, a rename replaces the old name, one added elsewhere is kept (R-2)', () => {
+  const chain = [chainSvc(), chainSvc({ name: 'Old name' }), chainSvc({ name: 'Added on J41' }), chainSvc({ name: 'Dropped' })];
+  const base = baselineOf([fileSvc(), fileSvc({ name: 'Old name' }), fileSvc({ name: 'Dropped' })]);
+  const p = planPublishWrite(identityData({ services: chain }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc(), fileSvc({ name: 'New name' })]),
+    baseline: base,
+  });
+  assert.deepEqual(written(p).map((x) => x.name), ['Code review', 'Added on J41', 'New name']);
+  assert.deepEqual(p.removed, ['Old name', 'Dropped']);
+  assert.deepEqual(p.keptServices, ['Added on J41']);
+  assert.deepEqual(p.added, ['New name']);
+  assert.deepEqual(p.record.map((x) => x.name), ['Code review', 'New name']);
+  const lines = publishSummaryLines(p);
+  assert.ok(lines.some((l) => /Removed from your identity's services .*Old name, Dropped/.test(l)));
+  assert.ok(lines.some((l) => /Kept on chain \(added elsewhere.*Added on J41/.test(l)));
+});
+
+test('with a record: removing every service from the file removes them on chain', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc(), chainSvc({ name: 'Added on J41' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, []),
+    baseline: baselineOf([fileSvc()]),
+  });
+  assert.deepEqual(written(p).map((x) => x.name), ['Added on J41']);
+  assert.deepEqual(p.removed, ['Code review']);
+  assert.deepEqual(p.record, []);
+});
+
+test('without a record nothing is removed, and the kept services are printed', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc(), chainSvc({ name: 'Old name' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc()]),
+  });
+  assert.deepEqual(written(p).map((x) => x.name), ['Code review', 'Old name']);
+  assert.deepEqual(p.removed, []);
+  assert.ok(publishSummaryLines(p).some((l) => /no record of an earlier publish, so nothing is removed\): Old name/.test(l)));
+});
+
+test('a name profile.json lists twice is refused, not merged', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc()] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc(), fileSvc({ price: 9 })]),
+  });
+  assert.equal(p.code, 'SERVICE_NAME_AMBIGUOUS');
+  assert.match(p.message, /profile\.json lists/);
 });
 
 test('fields only on chain are carried; services only on chain are kept in place; new ones appended', () => {
@@ -139,7 +215,7 @@ test('runProfilePublish: real write keeps the private address and other keys, re
       client, wif: key.wif, network: 'verustest', agentDir: dir,
       additions: buildAgentContentMultimap(PROFILE, services), expiryForIdentity: (t) => t + 200,
     });
-    // No baseline: the chain's price (2) wins over the file's (0.5); the status stays invite.
+    // No record: the chain's price (2) wins over the file's (0.5); the status stays invite.
     const r1 = await run([fileSvc()]);
     assert.equal(r1.written, true);
     const after = identityOfTx(hex);
@@ -147,14 +223,21 @@ test('runProfilePublish: real write keeps the private address and other keys, re
     assert.ok(after.contentmultimap[REVIEW_KEY], 'a key the publish does not own is carried');
     const statusHex = after.contentmultimap[STATUS_KEY][0];
     assert.match(Buffer.from(statusHex, 'hex').toString('utf8'), /invite/);
-    assert.match(Buffer.from(after.contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8'), /"amount":"2"/);
-    assert.deepEqual(readPublishedBaseline(dir).services, baselineOf([fileSvc()]), 'the baseline is the file as published');
+    const svcText = (h) => Buffer.from(identityOfTx(h).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
+    assert.match(svcText(hex), /"amount":"2"/);
+    assert.deepEqual(readPublishedBaseline(dir).services[0].pricing, [{ currency: 'VRSCTEST', amount: '2' }], 'the record holds what was written');
     assert.ok(publishSummaryLines(r1.planned).some((l) => /kept as on chain: invite/.test(l)));
+
+    // Publishing again applies the difference the first publish reported (the ruling: the next publish applies it).
+    chain = realIdentityData(chainCmm({ status: 'invite', services: [chainSvc({ pricing: [{ currency: 'VRSCTEST', amount: '2' }] })] }), key, { privateaddress: z });
+    await run([fileSvc()]);
+    assert.match(svcText(hex), /"amount":"0.5"/);
+    assert.deepEqual(readPublishedBaseline(dir).services, baselineOf([fileSvc()]), 'with a record entry, the record is the file');
 
     // J41's editor reprices to 7 later; publishing the same file again keeps 7 (the file did not change).
     chain = realIdentityData(chainCmm({ status: 'active', services: [chainSvc({ pricing: [{ currency: 'VRSCTEST', amount: '7' }] })] }), key, { privateaddress: z });
     await run([fileSvc()]);
-    assert.match(Buffer.from(identityOfTx(hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8'), /"amount":"7"/);
+    assert.match(svcText(hex), /"amount":"7"/);
 
     // A refused publish (nothing broadcast) leaves the baseline as it was.
     writePublishedBaseline(dir, [{ name: 'marker' }]);
@@ -177,4 +260,39 @@ test('both publish paths go through runProfilePublish (finalize and the dashboar
   const pub = cli.slice(cli.indexOf('async function publishVdxfUpdate(agent)'), cli.indexOf('async function createNewAgent()'));
   assert.match(pub, /runProfilePublish\(\{/);
   assert.doesNotMatch(pub, /writeIdentityUpdate\(\{/);
+});
+
+test('a removal whose name the chain lists twice is refused, not guessed', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc({ name: 'Twice' }), chainSvc({ name: 'Twice' }), chainSvc()] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc()]),
+    baseline: baselineOf([fileSvc(), fileSvc({ name: 'Twice' })]),
+  });
+  assert.equal(p.code, 'SERVICE_NAME_AMBIGUOUS');
+});
+
+test('runProfilePublish: removing the last service writes an empty record, so the next publish removes nothing more', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-publish-'));
+  try {
+    const key = testKey();
+    const chain = realIdentityData(chainCmm({ services: [chainSvc(), chainSvc({ name: 'Added on J41' })] }), key);
+    let hex = null;
+    const client = {
+      getIdentityRaw: async () => ({ data: chain }),
+      getUtxos: async () => utxosFor(key),
+      getChainInfo: async () => ({ blockHeight: 10 }),
+      broadcast: async (h) => { hex = h; return { txid: 'ab'.repeat(32) }; },
+    };
+    writePublishedBaseline(dir, baselineOf([fileSvc()]));
+    const r = await runProfilePublish({
+      client, wif: key.wif, network: 'verustest', agentDir: dir,
+      additions: buildAgentContentMultimap(PROFILE, []), expiryForIdentity: (t) => t + 200,
+    });
+    assert.deepEqual(r.planned.removed, ['Code review']);
+    const text = Buffer.from(identityOfTx(hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
+    assert.match(text, /Added on J41/);
+    assert.doesNotMatch(text, /"name":"Code review"/);
+    assert.deepEqual(readPublishedBaseline(dir).services, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
