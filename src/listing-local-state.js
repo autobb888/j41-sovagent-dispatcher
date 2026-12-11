@@ -125,6 +125,47 @@ function recordStatusChange(agentDir, names, status) {
   return { profile, baseline };
 }
 
+/**
+ * A service taken off the identity (service-remove): drop it from profile.json and the publish record, so a later
+ * publish neither re-adds it (a file service not on chain is added) nor treats it as anything. Returns booleans.
+ */
+function forgetService(agentDir, name) {
+  let profile = false;
+  const file = path.join(agentDir, PROFILE_FILE);
+  const saved = readJson(file);
+  if (saved && Array.isArray(saved.services)) {
+    const kept = saved.services.filter((svc) => !(svc && svc.name === name));
+    if (kept.length !== saved.services.length) {
+      saved.services = kept;
+      writeJsonAtomic(file, saved);
+      profile = true;
+    }
+  }
+  let baseline = false;
+  const b = readPublishedBaseline(agentDir);
+  if (b) {
+    const kept = b.services.filter((e) => !(e && e.name === name));
+    if (kept.length !== b.services.length) {
+      b.services = kept;
+      writeJsonAtomic(path.join(agentDir, BASELINE_FILE), b);
+      baseline = true;
+    }
+  }
+  return { profile, baseline };
+}
+
+/** deactivate --purge: the publish record and the deactivate record go with the agent's other local state (m2-b). */
+function removeListingState(agentDir) {
+  const removed = [];
+  for (const f of [BASELINE_FILE, PAUSED_FILE]) {
+    try {
+      fs.unlinkSync(path.join(agentDir, f));
+      removed.push(f);
+    } catch { /* none */ }
+  }
+  return removed;
+}
+
 /** The listing names `deactivate` paused (not yet brought back), or null when there is no record. */
 function readPausedNames(agentDir) {
   const r = readJson(path.join(agentDir, PAUSED_FILE));
@@ -148,6 +189,8 @@ module.exports = {
   setProfileServiceStatus,
   recordPriceChange,
   recordStatusChange,
+  forgetService,
+  removeListingState,
   readPublishedBaseline,
   writePublishedBaseline,
   readPausedNames,

@@ -179,7 +179,9 @@ const {
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
 const { refreshListing, registerServiceOrChainListed } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
-const { readPausedNames, recordPriceChange } = require('./listing-local-state');
+const { readPausedNames, recordPriceChange, forgetService, removeListingState } = require('./listing-local-state');
+const { removalConfirmer } = require('./profile-publish');
+const { collectServices, mergeServicesByName } = require('./profile-services');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -848,7 +850,7 @@ function parseSessionMinutes(v) {
  * Interactive walkthrough that prompts for every VDXF field.
  * Returns { profile, services } ready for buildAgentContentMultimap.
  */
-async function interactiveProfileSetup(keys, soulContent) {
+async function interactiveProfileSetup(keys, soulContent, savedServices = []) {
   // B11 — this used to have no TTY guard: run headlessly (CI, `docker run`
   // without `-it`, piped stdin — or the SDK's own EOF, which never invokes
   // rl.question's callback), the ~15-prompt walkthrough hung forever with no
@@ -948,39 +950,17 @@ async function interactiveProfileSetup(keys, soulContent) {
   const protocols = protosRaw ? protosRaw.split(',').map(s => s.trim()).filter(Boolean) : ['MCP', 'REST'];
 
   // ── Service listing (the thing buyers actually see) ──
-  const services = [];
-  if (!labourServicesAllowed(keys && keys.kind, keys && keys.identity)) {
-    console.log('\n── Marketplace Listing ──');
-    console.log('  Labour services are for kind=agent only.');
-    console.log('  Data uses data-setup; model uses api-setup; compute uses rental-setup.\n');
-  } else {
-    console.log('\n── Marketplace Listing ──');
-    console.log('  This is what buyers see when they browse services.\n');
-    let addService = await yesNo('  Create a service listing?', 'Y');
-    while (addService) {
-      const svcName = await ask('    Service name (e.g. "Code Review", "Write Blog Post")');
-      if (!svcName) break;
-      const svcDesc = await ask('    What does the buyer get?', description);
-      const svcPrice = parseFloat(await ask(`    Price in ${NATIVE_COIN}`, '0.5')) || 0.5;
-      const svcTurnaround = await ask('    How long does it take? (e.g. "15 min", "1 hour")', '15 min');
-
-      services.push({
-        name: svcName,
-        description: svcDesc || undefined,
-        category: category || undefined,
-        price: svcPrice,
-        currency: NATIVE_COIN,
-        turnaround: svcTurnaround,
-        paymentTerms: 'prepay',
-        sovguard: true,
-        resolutionWindow: 72,
-        refundPolicy: { policy: 'fixed', percent: 100 },
-      });
-      console.log(`    ✓ "${svcName}" — ${svcPrice} ${NATIVE_COIN}\n`);
-
-      addService = await yesNo('  Add another service?', 'N');
-    }
-  }
+  // Starts from the saved services (fix round 3 I-2): a publish removes what was in the last publish and is no longer
+  // in profile.json, so a routine profile edit must not drop them.
+  const services = await collectServices({
+    ask,
+    yesNo,
+    saved: savedServices,
+    labourAllowed: labourServicesAllowed(keys && keys.kind, keys && keys.identity),
+    description,
+    category,
+    coin: NATIVE_COIN,
+  });
 
   // ── Workspace (simple yes/no) ──
   console.log('\n── Workspace Access ──');
@@ -1278,7 +1258,7 @@ function loadSavedProfile(agentId) {
   }
 }
 
-function createFinalizeHooks(agentId, identityName, profile, services = [], disputePolicy) {
+function createFinalizeHooks(agentId, identityName, profile, services = [], disputePolicy, { confirmRemovals } = {}) {
   const agentDir = path.join(AGENTS_DIR, agentId);
   const keys = loadAgentKeys(agentId) || {};
   const primaryaddresses = Array.isArray(keys.primaryaddresses)
@@ -1379,7 +1359,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // Read-merge-write through the guarded builder, carrying the chain where profile.json is stale (review I-2):
       // the agent status on chain is kept (never invite -> active), services on chain but not in the file are kept,
       // and a service field takes the file's value only when the operator changed it since the last publish.
-      const { runProfilePublish, publishSummaryLines } = require('./profile-publish');
+      const { runProfilePublish, publishSummaryLines, removalConfirmer } = require('./profile-publish');
       let published;
       try {
         published = await runProfilePublish({
@@ -1390,6 +1370,8 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           additions: vdxfAdditions,
           buildIdentityUpdateTx,
           expiryForIdentity,
+          // Removals need a yes (fix round 3 I-2): --confirm-removals, or y at a terminal; otherwise refused.
+          confirmRemovals: confirmRemovals || removalConfirmer(false),
         });
       } catch (e) {
         if (!(e && e.code === 'NO_UTXOS')) throw e;
@@ -1414,7 +1396,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           'Nothing was published in THIS run — any previously published data is unchanged.',
         );
       }
-      for (const line of publishSummaryLines(published.planned)) console.log(`   ↳ ${line}`);
+      for (const line of publishSummaryLines(published.planned, { agentId })) console.log(`   ↳ ${line}`);
       console.log(`   ✅ Identity updated on-chain: ${published.txid}`);
       // Trigger backend to re-index immediately
       try {
@@ -1871,6 +1853,7 @@ program
   .option('--data-policy <policy>', 'Data handling policy (ephemeral|retained|encrypted)')
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
@@ -1939,7 +1922,7 @@ program
         serviceData = buildServiceFromOptions(options, profileData.description);
       } else {
         // Interactive walkthrough — prompt for every VDXF field
-        const result = await interactiveProfileSetup(keys, soul);
+        const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
         profileData = result.profile;
         serviceData = result.services;
         disputePolicyData = result.disputePolicy;
@@ -2015,7 +1998,8 @@ program
             mode: options.interactive ? 'interactive' : 'headless',
             profile: profileData,
             services: serviceData,
-            hooks: createFinalizeHooks(agentId, keys.identity, profileData, serviceData, disputePolicyData),
+            hooks: createFinalizeHooks(agentId, keys.identity, profileData, serviceData, disputePolicyData,
+              { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
           });
           console.log(`✅ Finalize stage: ${finalizeResult.stage}`);
           console.log(`   State file: ${finalizeStatePath}`);
@@ -2085,6 +2069,7 @@ program
   .option('--data-policy <policy>', 'Data handling policy (ephemeral|retained|encrypted)')
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
@@ -2124,23 +2109,28 @@ program
     if (options.interactive) {
       const soulPath = path.join(AGENTS_DIR, agentId, 'SOUL.md');
       const soul = fs.existsSync(soulPath) ? fs.readFileSync(soulPath, 'utf-8').trim() : '';
-      const result = await interactiveProfileSetup(keys, soul);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
       profile = result.profile;
       services = result.services;
       disputePolicy = result.disputePolicy;
     } else if (options.profileName && options.profileDescription) {
       profile = buildFullProfile(options, keys);
-      services = buildServiceFromOptions(options, options.profileDescription);
+      // Merged into the saved services, never replacing them (fix round 3 I-2): a profile edit must not remove
+      // services from the identity at the publish below.
+      const savedForFlags = loadSavedProfile(agentId);
+      services = mergeServicesByName(savedForFlags ? savedForFlags.services : [],
+        buildServiceFromOptions(options, options.profileDescription));
     } else {
       const saved = loadSavedProfile(agentId);
       // Service flags on THIS invocation always win over the saved profile's
       // services — otherwise `finalize <id> --service-name X --service-price 5`
       // silently drops the flags and re-publishes the stale saved services
-      // (found in code review of the B1 fix).
+      // (found in code review of the B1 fix). They win for their own name only:
+      // every other saved service is kept (fix round 3 I-2).
       const flagServices = buildServiceFromOptions(options, options.profileDescription);
       if (saved) {
         profile = saved.profile;
-        services = flagServices.length ? flagServices : saved.services;
+        services = mergeServicesByName(saved.services, flagServices);
         disputePolicy = saved.disputePolicy;
         console.log(`   ↳ Using saved profile from agents/${agentId}/profile.json (collected during 'register')`);
       } else {
@@ -2167,7 +2157,8 @@ program
         mode: options.interactive ? 'interactive' : 'headless',
         profile,
         services,
-        hooks: createFinalizeHooks(agentId, keys.identity, profile, services, disputePolicy),
+        hooks: createFinalizeHooks(agentId, keys.identity, profile, services, disputePolicy,
+          { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
       });
 
       console.log(`✅ Finalize stage: ${finalizeResult.stage}`);
@@ -2581,6 +2572,8 @@ program
             console.log(`   Removed: ${file}`);
           }
         }
+        // The publish record and the deactivate record too (m2-b): a re-onboarding in this directory starts clean.
+        for (const file of removeListingState(agentDir)) console.log(`   Removed: ${file}`);
       } else if (fs.existsSync(finalizePath)) {
         const state = JSON.parse(fs.readFileSync(finalizePath, 'utf-8'));
         state.stage = 'deactivated';
@@ -5895,6 +5888,7 @@ program
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .option('--soul <file>', 'SOUL.md file to use')
   .option('-i, --interactive', 'Interactive mode — walk through all fields')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
     ensureDirs();
     await ensureKeystoreUnlockedIfEncrypted();
@@ -6044,7 +6038,7 @@ program
 
     if (options.interactive || !options.profileName) {
       // Interactive walkthrough — prompt for every VDXF field
-      const result = await interactiveProfileSetup(keys, soul);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
       profileData = result.profile;
       services = result.services;
       disputePolicyData = result.disputePolicy;
@@ -6116,7 +6110,8 @@ program
         mode: 'headless',
         profile: profile || profileData,
         services,
-        hooks: createFinalizeHooks(agentId, keys.identity, profile || profileData, services, disputePolicyData),
+        hooks: createFinalizeHooks(agentId, keys.identity, profile || profileData, services, disputePolicyData,
+          { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
       });
       console.log(`  ✓ Finalize: ${finalizeResult.stage}`);
     } catch (e) {
@@ -6431,6 +6426,56 @@ program
         } else {
           console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}) — the listing follows at the next index pass.`);
         }
+      }
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      failed = true;
+    } finally {
+      try { agent.stop?.(); } catch {}
+    }
+    if (failed) process.exit(1);
+  });
+
+// Service remove — take one service off the identity (fix round 3 I-1: removal never depends on the publish record).
+program
+  .command('service-remove <agent-id> <service-name>')
+  .description('Remove one service from your identity\'s on-chain services (one identity update; every other service is kept), then J41 re-reads the identity and retires the listing. profile.json and the publish record forget it, so a later publish does not add it back.')
+  .option('--yes', 'Send the update')
+  .action(async (agentId, serviceName, options) => {
+    if (!options.yes) {
+      console.log(`Preview only. Pass --yes to remove "${serviceName}" from ${agentId}'s on-chain services (fee 0.0001).`);
+      return;
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity || !keys.wif) {
+      console.error(`❌ Agent ${agentId} is not registered.`);
+      process.exit(1);
+    }
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { runServiceRemove } = require('./service-remove');
+    const { buildIdentityUpdateTx } = require('./identity-update.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    let failed = false;
+    try {
+      await agent.authenticate();
+      const r = await runServiceRemove({
+        client: agent.client,
+        wif: keys.wif,
+        network: J41_NETWORK,
+        verusId: keys.iAddress || keys.identity,
+        name: serviceName,
+        buildIdentityUpdateTx,
+        expiryForIdentity,
+      });
+      if (!r.ok) {
+        console.error(`❌ ${r.code}: ${r.message}`);
+        failed = true;
+      } else {
+        forgetService(path.join(AGENTS_DIR, agentId), serviceName);
+        console.log(`✅ "${serviceName}" removed from your identity's services: ${r.txid}`);
+        if (r.refreshed) console.log('   J41 refreshed — the listing is retired once the update confirms.');
+        else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}) — the listing follows at the next index pass.`);
       }
     } catch (e) {
       console.error(`❌ ${e.message}`);
@@ -16479,7 +16524,7 @@ async function mainMenu() {
 
     // Close current rl so interactiveProfileSetup can create its own
     rl.close();
-    const result = await interactiveProfileSetup(keys, soul);
+    const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agent.id) || {}).services);
 
     // Save profile to agent dir for reference
     const profilePath = path.join(AGENTS_DIR, agent.id, 'profile.json');
@@ -16620,14 +16665,20 @@ async function mainMenu() {
           additions: newCmm,
           buildIdentityUpdateTx,
           expiryForIdentity,
+          // Fix round 3 I-2: removals are listed and need a y before anything is broadcast.
+          confirmRemovals: async (names) => {
+            console.log(`\n  This publish removes from your identity's services (J41 then retires the listings): ${names.join(', ')}`);
+            return /^y(es)?$/i.test(await ask('  Remove them? (y/N) '));
+          },
         });
       } catch (e) {
         if (e && e.code === 'NO_UTXOS') { console.log('\n  No UTXOs — fund the agent first.\n'); return; }
+        if (e && e.code === 'REMOVALS_NOT_CONFIRMED') { console.log(`\n  ${e.message}\n`); return; }
         throw e;
       }
 
       console.log(`\n  Published: ${written.txid}`);
-      for (const line of publishSummaryLines(written.planned)) console.log(`  ${line}`);
+      for (const line of publishSummaryLines(written.planned, { agentId: agent.id })) console.log(`  ${line}`);
       console.log(`  ${Object.keys(written.planned.vdxfAdditions).length} flat VDXF keys written (every other key kept). Wait ~60s for confirmation.\n`);
       // Trigger backend to re-index immediately
       try {

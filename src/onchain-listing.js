@@ -345,6 +345,9 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   result.profileServices = profileServices;
   const fileNames = new Set();
   for (const P of profileServices) {
+    if (!isServiceObject(P) || typeof P.name !== 'string' || !P.name.trim()) {
+      return fail('SERVICE_NAME_MISSING', 'profile.json lists a service with no name. Nothing was written. Name it or remove it.');
+    }
     if (fileNames.has(P.name)) {
       return fail('SERVICE_NAME_AMBIGUOUS',
         `profile.json lists the service "${P.name}" more than once. Nothing was written. Give the services distinct names.`);
@@ -353,7 +356,8 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   }
   const baseByName = new Map();
   for (const b of hasRecord ? baseline : []) {
-    if (isServiceObject(b) && !baseByName.has(b.name)) baseByName.set(b.name, b);
+    // A record entry with no name can never be matched (fix round 3, m2-a): never a removal.
+    if (isServiceObject(b) && typeof b.name === 'string' && b.name.trim() && !baseByName.has(b.name)) baseByName.set(b.name, b);
   }
   const removing = [...baseByName.keys()].filter((n) => !fileNames.has(n));
   // Nothing in the file and nothing it deliberately removed: the chain's services are carried as they are.
@@ -421,6 +425,24 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   return result;
 }
 
+/**
+ * Plan taking one service off the identity's services value (j41-dispatcher service-remove; fix round 3 I-1: removal
+ * never depends on the publish record). Every other entry is carried as it is, in place. Refuses an unreadable services
+ * entry, a name the identity lists twice, and a name it does not list.
+ */
+function planRemoveService(identityData, { name }) {
+  if (typeof name !== 'string' || !name.trim()) return fail('SERVICE_NAME_MISSING', 'Give the name of the service to remove.');
+  const read = readOnChainServices(identityData);
+  if (!read.ok) return read;
+  const found = findOne(read.present ? read.all : [], name);
+  if (!found.ok) return found;
+  if (found.index < 0) {
+    return fail('NOT_ON_CHAIN', `Your identity's services list no service named "${name}", so there is nothing to remove on chain.`);
+  }
+  const services = read.all.filter((_, i) => i !== found.index);
+  return { ok: true, vdxfAdditions: servicesAdditions(services), removed: read.all[found.index] };
+}
+
 // ── the write ──────────────────────────────────────────────────────────────
 
 /**
@@ -429,13 +451,18 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
  * plan with nothing to write broadcasts nothing. Returns { written, txid, planned }.
  */
 async function writeIdentityUpdate({
-  client, wif, network, plan, buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity,
+  client, wif, network, plan, buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, confirm = null,
 }) {
   const raw = await client.getIdentityRaw();
   const identityData = (raw && raw.data) || raw;
   const planned = plan(identityData);
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
+  // A plan that needs the operator's yes (a publish that removes services) asks here, before any UTXO is read.
+  // `confirm` throws its own refusal, or returns false for the generic one.
+  if (confirm && !(await confirm(planned))) {
+    throw errorOf(fail('NOT_CONFIRMED', 'The identity update was not confirmed; nothing was written.'));
+  }
 
   const utxoResp = await client.getUtxos();
   const utxos = (utxoResp && (utxoResp.utxos || utxoResp)) || [];
@@ -532,6 +559,7 @@ module.exports = {
   planReprice,
   planPauseWrite,
   planPublishWrite,
+  planRemoveService,
   repriceEntry,
   writeIdentityUpdate,
   refreshListing,

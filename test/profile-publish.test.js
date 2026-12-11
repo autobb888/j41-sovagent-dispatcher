@@ -148,7 +148,8 @@ test('with a record: a service removed from the file is removed, a rename replac
   assert.deepEqual(p.record.map((x) => x.name), ['Code review', 'New name']);
   const lines = publishSummaryLines(p);
   assert.ok(lines.some((l) => /Removed from your identity's services .*Old name, Dropped/.test(l)));
-  assert.ok(lines.some((l) => /Kept on chain \(added elsewhere.*Added on J41/.test(l)));
+  assert.ok(lines.some((l) => /Kept on chain, not in profile\.json or the last publish: Added on J41/.test(l)));
+  assert.ok(lines.some((l) => /service-remove <agent-id> "Added on J41" --yes/.test(l)));
 });
 
 test('with a record: removing every service from the file removes them on chain', () => {
@@ -298,6 +299,7 @@ test('runProfilePublish: removing the last service writes an empty record, so th
     const r = await runProfilePublish({
       client, wif: key.wif, network: 'verustest', agentDir: dir,
       additions: buildAgentContentMultimap(PROFILE, []), expiryForIdentity: (t) => t + 200,
+      confirmRemovals: async () => true,
     });
     assert.deepEqual(r.planned.removed, ['Code review']);
     const text = Buffer.from(identityOfTx(hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
@@ -307,4 +309,98 @@ test('runProfilePublish: removing the last service writes an empty record, so th
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── fix round 3 ────────────────────────────────────────────────────────────
+
+function publishHarness(chainServices, { record } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-publish-'));
+  const key = testKey();
+  const calls = [];
+  const state = { chain: realIdentityData(chainCmm({ services: chainServices }), key), hex: null };
+  const client = {
+    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: state.chain }; },
+    getUtxos: async () => { calls.push('getUtxos'); return utxosFor(key); },
+    getChainInfo: async () => ({ blockHeight: 10 }),
+    broadcast: async (h) => { calls.push('broadcast'); state.hex = h; return { txid: 'ab'.repeat(32) }; },
+  };
+  if (record) writePublishedBaseline(dir, record);
+  const run = (services, opts = {}) => runProfilePublish({
+    client, wif: key.wif, network: 'verustest', agentDir: dir,
+    additions: buildAgentContentMultimap(PROFILE, services), expiryForIdentity: (t) => t + 200, ...opts,
+  });
+  const chainNames = () => JSON.parse(Buffer.from(identityOfTx(state.hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8')
+    .replace(/^[\s\S]*?(\[\{)/, '$1').replace(/(\}\])[^\]]*$/, '$1')).map((x) => x.name);
+  return { dir, calls, state, run, chainNames, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('I-2 probe (X/Y/Z): a publish that would remove services is refused without a yes; nothing is read or broadcast', async () => {
+  const h = publishHarness([chainSvc({ name: 'X' }), chainSvc({ name: 'Y' }), chainSvc({ name: 'Z' })],
+    { record: baselineOf([fileSvc({ name: 'X' }), fileSvc({ name: 'Y' }), fileSvc({ name: 'Z' })]) });
+  try {
+    const recordBefore = readPublishedBaseline(h.dir).services;
+    // The default (finalize without --confirm-removals off a terminal) and an operator answering N.
+    for (const opts of [{}, { confirmRemovals: async () => false }]) {
+      await assert.rejects(h.run([fileSvc({ name: 'X' })], opts), (e) => e.code === 'REMOVALS_NOT_CONFIRMED'
+        && /would remove from your identity's services: Y, Z/.test(e.message) && /--confirm-removals/.test(e.message));
+    }
+    assert.equal(h.calls.includes('getUtxos'), false, 'refused before any UTXO is read');
+    assert.equal(h.calls.includes('broadcast'), false);
+    assert.deepEqual(readPublishedBaseline(h.dir).services, recordBefore, 'the record is untouched');
+    // A yes removes them, and is asked with the list.
+    let asked = null;
+    const r = await h.run([fileSvc({ name: 'X' })], { confirmRemovals: async (names) => { asked = names; return true; } });
+    assert.deepEqual(asked, ['Y', 'Z']);
+    assert.deepEqual(r.planned.removed, ['Y', 'Z']);
+    assert.deepEqual(h.chainNames(), ['X']);
+  } finally { h.done(); }
+});
+
+test('a publish that removes nothing never asks', async () => {
+  const h = publishHarness([chainSvc({ name: 'X' })], { record: baselineOf([fileSvc({ name: 'X' })]) });
+  try {
+    const r = await h.run([fileSvc({ name: 'X' })], { confirmRemovals: async () => { throw new Error('must not ask'); } });
+    assert.equal(r.written, true);
+  } finally { h.done(); }
+});
+
+test('removalConfirmer: the flag says yes; a terminal asks; no terminal and no flag refuses', async () => {
+  const { removalConfirmer } = require('../src/profile-publish');
+  assert.equal(await removalConfirmer(true, { isTTY: () => false })(['Y']), true);
+  assert.equal(await removalConfirmer(false, { isTTY: () => false, prompt: async () => true })(['Y']), false);
+  const shown = [];
+  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => true, log: (l) => shown.push(l) })(['Y', 'Z']), true);
+  assert.match(shown[0], /removes from your identity's services .*: Y, Z/);
+  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => false, log: () => {} })(['Y']), false);
+});
+
+test('I-1 probe: a service dropped from profile.json before any record is never removed by publishing, and the publish names service-remove', async () => {
+  const h = publishHarness([chainSvc({ name: 'X' }), chainSvc({ name: 'Y' })]);
+  try {
+    const r1 = await h.run([fileSvc({ name: 'X' })]);
+    assert.deepEqual(h.chainNames(), ['X', 'Y']);
+    const l1 = publishSummaryLines(r1.planned, { agentId: 'agent-1' });
+    assert.ok(l1.some((l) => /no record of an earlier publish, so nothing is removed\): Y/.test(l)));
+    assert.ok(l1.some((l) => /j41-dispatcher service-remove agent-1 "Y" --yes/.test(l)));
+    const r2 = await h.run([fileSvc({ name: 'X' })]);
+    assert.deepEqual(h.chainNames(), ['X', 'Y'], 'a second publish does not remove it either');
+    const l2 = publishSummaryLines(r2.planned, { agentId: 'agent-1' });
+    assert.ok(l2.some((l) => /not in profile\.json or the last publish: Y/.test(l)));
+    assert.equal(l2.some((l) => /added elsewhere, never in profile\.json/.test(l)), false, 'no false claim about where Y came from');
+    assert.ok(l2.some((l) => /service-remove agent-1 "Y"/.test(l)));
+  } finally { h.done(); }
+});
+
+test('m2-a: a nameless service in the file is refused; a nameless record entry never removes a nameless chain entry', () => {
+  const additions = buildAgentContentMultimap(PROFILE, [fileSvc()]);
+  const list = JSON.parse(additions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+  list.push({ status: 'active' });
+  additions[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(list))];
+  assert.equal(planPublishWrite(identityData({ services: [chainSvc()] }), { additions }).code, 'SERVICE_NAME_MISSING');
+  const p = planPublishWrite(identityData({ services: [chainSvc(), { status: 'active', note: 'nameless' }] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc()]),
+    baseline: [...baselineOf([fileSvc()]), { status: 'active' }],
+  });
+  assert.deepEqual(p.removed, []);
+  assert.equal(written(p).length, 2, 'the nameless chain entry is kept');
 });

@@ -1,0 +1,77 @@
+'use strict';
+/**
+ * The services the dispatcher's own editors put in profile.json (fix round 3 I-2). Since a publish removes a service
+ * that was in the last publish but is no longer in profile.json, an editor must start from the saved services, not
+ * from nothing: a routine profile edit must not take live services off the identity as a side effect.
+ */
+
+/**
+ * The walkthrough's service step. Each saved service is offered first (kept unless the operator says no), then new
+ * ones. For a kind without labour services the saved services are returned unchanged (never []).
+ * @param {{ask:Function, yesNo:Function, saved:object[], labourAllowed:boolean, description?:string,
+ *   category?:string, coin:string, log?:Function}} p
+ */
+async function collectServices({ ask, yesNo, saved = [], labourAllowed, description, category, coin, log = console.log }) {
+  const savedList = Array.isArray(saved) ? saved.filter((s) => s && typeof s === 'object') : [];
+  if (!labourAllowed) {
+    log('\n── Marketplace Listing ──');
+    log('  Labour services are for kind=agent only.');
+    log('  Data uses data-setup; model uses api-setup; compute uses rental-setup.\n');
+    return savedList;
+  }
+  log('\n── Marketplace Listing ──');
+  log('  This is what buyers see when they browse services.\n');
+  const services = [];
+  for (const svc of savedList) {
+    const price = svc.price != null ? ` — ${svc.price} ${svc.currency || coin}` : '';
+    if (await yesNo(`  Keep "${svc.name}"${price}? (no = it is removed from your identity at the next publish)`, 'Y')) {
+      services.push(svc);
+    } else {
+      log(`    "${svc.name}" will be removed at the next publish (it asks before removing).`);
+    }
+  }
+  let addService = await yesNo(services.length ? '  Add another service?' : '  Create a service listing?', services.length ? 'N' : 'Y');
+  while (addService) {
+    const svcName = await ask('    Service name (e.g. "Code Review", "Write Blog Post")');
+    if (!svcName) break;
+    if (services.some((s) => s.name === svcName)) {
+      log(`    "${svcName}" is already listed; give the new service another name.`);
+      addService = await yesNo('  Add another service?', 'N');
+      continue;
+    }
+    const svcDesc = await ask('    What does the buyer get?', description);
+    const svcPrice = parseFloat(await ask(`    Price in ${coin}`, '0.5')) || 0.5;
+    const svcTurnaround = await ask('    How long does it take? (e.g. "15 min", "1 hour")', '15 min');
+    services.push({
+      name: svcName,
+      description: svcDesc || undefined,
+      category: category || undefined,
+      price: svcPrice,
+      currency: coin,
+      turnaround: svcTurnaround,
+      paymentTerms: 'prepay',
+      sovguard: true,
+      resolutionWindow: 72,
+      refundPolicy: { policy: 'fixed', percent: 100 },
+    });
+    log(`    ✓ "${svcName}" — ${svcPrice} ${coin}\n`);
+    addService = await yesNo('  Add another service?', 'N');
+  }
+  return services;
+}
+
+/**
+ * finalize's --service-* flags merged into the saved services: a flag service replaces the saved one of the same name
+ * (in place); every other saved service is kept; a new name is appended.
+ */
+function mergeServicesByName(saved, incoming) {
+  const out = Array.isArray(saved) ? saved.slice() : [];
+  for (const svc of Array.isArray(incoming) ? incoming : []) {
+    const i = out.findIndex((s) => s && s.name === svc.name);
+    if (i >= 0) out[i] = svc;
+    else out.push(svc);
+  }
+  return out;
+}
+
+module.exports = { collectServices, mergeServicesByName };

@@ -74,7 +74,7 @@ test('B1: standalone finalize falls back to the saved profile, not silent undefi
   const recoverStart = CLI.indexOf(".command('recover <agent-id>')");
   const finalizeBody = CLI.slice(finalizeStart, recoverStart);
   assert.match(finalizeBody, /loadSavedProfile\(agentId\)/);
-  assert.match(finalizeBody, /interactiveProfileSetup\(keys, soul\)/, '--interactive must collect the profile itself, not defer to the SDK');
+  assert.match(finalizeBody, /interactiveProfileSetup\(keys, soul[,)]/, '--interactive must collect the profile itself, not defer to the SDK');
 });
 
 test('B1 fix follow-up: finalize --service-* flags win over a saved profile\'s services', () => {
@@ -87,7 +87,8 @@ test('B1 fix follow-up: finalize --service-* flags win over a saved profile\'s s
   const finalizeBody = CLI.slice(finalizeStart, recoverStart);
   const elseBranch = finalizeBody.slice(finalizeBody.indexOf('} else {\n      const saved = loadSavedProfile'));
   assert.match(elseBranch, /const flagServices = buildServiceFromOptions\(options, options\.profileDescription\);/);
-  assert.match(elseBranch, /services = flagServices\.length \? flagServices : saved\.services;/);
+  // Fix round 3 I-2: the flags win for their own name, merged into the saved services (never replacing them).
+  assert.match(elseBranch, /services = mergeServicesByName\(saved\.services, flagServices\);/);
 });
 
 // ── B2: rental-setup must not default to a free listing ───────────────────
@@ -242,5 +243,5 @@ test('B11: finalize --interactive resolves the profile itself before finalizeOnb
   const recoverStart = CLI.indexOf(".command('recover <agent-id>')");
   const finalizeBody = CLI.slice(finalizeStart, recoverStart);
   assert.match(finalizeBody, /if \(options\.interactive\) \{/);
-  assert.match(finalizeBody, /interactiveProfileSetup\(keys, soul\)/);
+  assert.match(finalizeBody, /interactiveProfileSetup\(keys, soul[,)]/);
 });
