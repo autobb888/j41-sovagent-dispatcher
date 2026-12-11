@@ -750,3 +750,76 @@ test('poll mode does not log recovered job (no webhook)', async (t) => {
   assert.ok(!r.logged('(no webhook)'),
     'the recovered-job log is webhook-mode only — poll is already the source of truth');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Task 4 fix round 1 (I-1): `availability off` survives a restart.
+//
+// Stop posts `inactive` for every agent and records it in the shutdown marker;
+// start used to restore every one of them. An agent whose operator ran
+// `j41-dispatcher availability <id> off` carries availability-off.json, and
+// start must leave its live availability off — while still polling it for the
+// jobs it already has — and say why. Its unmarked neighbour restarts as before.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const OFF_MARK = { 'availability-off.json': { since: '2026-12-11T10:00:00.000Z' } };
+
+test('availability off → restart → still off; the unmarked neighbour comes back on', async (t) => {
+  const agents = [
+    { id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'inactive', files: OFF_MARK },
+    { id: 'agent-2', identity: 'agent2@', iAddress: 'iAgent2', chainStatus: 'active', platformStatus: 'inactive' },
+  ];
+  const r = await started({
+    agents,
+    shutdownMarker: { at: '2026-12-11T11:00:00.000Z', agents: ['agent-1', 'agent-2'], txids: {} },
+  });
+  t.after(() => r.teardown());
+
+  assert.equal(r.chain.rejections.length, 0);
+  const activates = r.sdk.byAgent('activate');
+  assert.equal(activates.get('agent-1'), undefined, 'the marked agent is not switched back on');
+  assert.equal(activates.get('agent-2'), 1, 'the unmarked agent restarts as before');
+  assert.deepEqual(r.chain.hireable(), ['agent-2']);
+  assert.ok(r.logged('agent-1: live availability is off'), 'start says why it left it off');
+  assert.ok(r.logged('j41-dispatcher availability agent-1 on'), 'and how to turn it on');
+  assert.ok(r.state.available.some((a) => a.id === 'agent-1'), 'still polled for the jobs it already has');
+  assert.deepEqual(r.agentFile('agent-1', 'availability-off.json'), OFF_MARK['availability-off.json'], 'the marker stays');
+  assert.equal(r.shutdownMarker(), null, 'both agents were dealt with');
+});
+
+test('availability on (no marker) → restart → on', async (t) => {
+  const r = await started({
+    agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'inactive' }],
+    shutdownMarker: { at: '2026-12-11T11:00:00.000Z', agents: ['agent-1'], txids: {} },
+  });
+  t.after(() => r.teardown());
+  assert.equal(r.sdk.byAgent('activate').get('agent-1'), 1);
+  assert.deepEqual(r.chain.hireable(), ['agent-1']);
+  assert.equal(r.logged('live availability is off'), false);
+});
+
+test('a marker whose switch was turned on elsewhere (J41 reads active) is cleared, not enforced', async (t) => {
+  const r = await started({
+    agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active', files: OFF_MARK }],
+  });
+  t.after(() => r.teardown());
+  assert.equal(r.agentFile('agent-1', 'availability-off.json'), null, 'the stale marker is removed');
+  assert.ok(r.logged('agent-1: live availability was turned on elsewhere'));
+  assert.deepEqual(r.chain.hireable(), ['agent-1']);
+  assert.equal(r.sdk.count('activate'), 0, 'already on: nothing to write');
+});
+
+test('a deactivate made while the dispatcher ran (marker, chain inactive) is not undone by the next start', async (t) => {
+  const r = await started({
+    agents: [
+      { id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'inactive', platformStatus: 'inactive', files: OFF_MARK },
+      { id: 'agent-2', identity: 'agent2@', iAddress: 'iAgent2', chainStatus: 'active', platformStatus: 'inactive' },
+    ],
+    shutdownMarker: { at: '2026-12-11T11:00:00.000Z', agents: ['agent-1', 'agent-2'], txids: {} },
+  });
+  t.after(() => r.teardown());
+  assert.equal(r.chain.rejections.length, 0);
+  assert.equal(r.sdk.byAgent('setOnChainStatus').get('agent-1'), undefined, 'no chain repair for a deactivated sovagent');
+  assert.equal(r.sdk.byAgent('activate').get('agent-1'), undefined);
+  assert.equal(r.chain.snapshot()['agent-1'].writes, 0);
+  assert.deepEqual(r.chain.hireable(), ['agent-2']);
+});

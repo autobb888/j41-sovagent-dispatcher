@@ -24,11 +24,28 @@ function identity({ services, status = 'active' }, key) {
   return realIdentityData(cmm, key, { name: 't' });
 }
 
-function harness({ listings = [], chain, over = {}, agentOver = {} }) {
+function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessage }) {
   const calls = [];
   const builds = [];
+  const signed = [];
   const key = testKey();
   const client = {
+    // J41's live availability switch (Task 4 fix round 1, concern 2): the server builds the J41-STATUS message.
+    request: async (method, p, body) => {
+      const m = p.match(/^\/v1\/agents\/([^/]+)\/status\/message\?status=(\w+)$/);
+      if (method === 'GET' && m) {
+        const agent = decodeURIComponent(m[1]);
+        const status = m[2];
+        if (statusMessage) return statusMessage(agent, status);
+        const ts = Math.floor(Date.now() / 1000);
+        return { data: { message: `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${ts}|Nonce:n-1`, status, timestamp: ts, nonce: 'n-1', signer: agent } };
+      }
+      if (method === 'POST' && /^\/v1\/agents\/[^/]+\/status$/.test(p)) {
+        calls.push(`POST status:${body.status}`);
+        return { data: { status: 'active', platformStatus: body.status } };
+      }
+      throw new Error(`unexpected ${method} ${p}`);
+    },
     getMyServices: async () => { calls.push('getMyServices'); return { data: listings }; },
     getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identity(chain, key) }; },
     getUtxos: async () => utxosFor(key),
@@ -45,14 +62,15 @@ function harness({ listings = [], chain, over = {}, agentOver = {} }) {
     ...agentOver,
   };
   const run = (opts) => runListingPause({
-    agent, client, wif: key.wif, network: 'verustest', verusId: 'iSeller',
+    agent, client, wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
+    signMessage: async (m) => { signed.push(m); return 'AW1Bsig'; },
     buildIdentityUpdateTx: (args) => { builds.push(args); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
     inspectChainSalesStatus,
     shouldWriteChainActiveOnActivate,
     ...opts,
   });
-  return { calls, builds, run };
+  return { calls, builds, signed, run };
 }
 
 const statusOf = (additions) => additions[STATUS_KEY] && additions[STATUS_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message;
@@ -79,9 +97,9 @@ test('pause: one identity write sets the agent and its chain services inactive; 
   assert.deepEqual(r.apiErrors, []);
   assert.ok(h.calls.includes('updateService:c:inactive'));
   assert.equal(h.calls.some((c) => c.startsWith('updateService:a')), false, 'a chain listing is never edited through the API');
-  assert.ok(h.calls.includes('deactivate:{"onChain":false,"removeServices":false}'), 'the platform toggle never writes on chain a second time');
+  assert.ok(h.calls.includes('POST status:inactive'), 'the platform switch: J41\'s own message, never a second chain write');
   assert.ok(h.calls.includes('refreshAgent'));
-  assert.ok(h.calls.indexOf('broadcast') < h.calls.indexOf('deactivate:{"onChain":false,"removeServices":false}'));
+  assert.ok(h.calls.indexOf('broadcast') < h.calls.indexOf('POST status:inactive'));
 });
 
 test('a chain listing matched by name is not edited through the API even when J41 has no source field', async () => {
@@ -118,16 +136,17 @@ test('pause: a failed chain write stops before the platform toggle and the API e
     over: { broadcast: async () => { throw new Error('No spendable R-address UTXOs for fee'); } },
   });
   await assert.rejects(h.run({ paused: true, onChain: true }), /No spendable/);
-  assert.equal(h.calls.some((c) => c.startsWith('deactivate') || c.startsWith('updateService')), false);
+  assert.equal(h.calls.some((c) => c.startsWith('POST status') || c.startsWith('updateService')), false);
 });
 
 test('pause: a platform toggle failure after the chain write is thrown with the txid', async () => {
   const h = harness({
     chain: { services: [svc('Chain A', 'active')] },
-    agentOver: { deactivate: async () => { throw new Error('signature rejected'); } },
+    statusMessage: () => { throw Object.assign(new Error('signature rejected'), { code: 'INVALID_SIGNATURE', statusCode: 400 }); },
   });
   await assert.rejects(h.run({ paused: true, onChain: true }), (err) => {
     assert.match(err.message, /signature rejected/);
+    assert.equal(err.code, 'INVALID_SIGNATURE');
     assert.equal(err.txid, 'ab'.repeat(32));
     return true;
   });
@@ -175,7 +194,7 @@ test('unpause: inactive chain services and the status go active in one write; re
   assert.deepEqual(servicesOf(h.builds[0].vdxfAdditions).map((s) => s.status), ['active', 'deprecated']);
   assert.equal(r.statusWritten, true);
   assert.deepEqual(r.apiChanged, ['Api D']);
-  assert.ok(h.calls.includes('activate:{"onChain":false}'));
+  assert.ok(h.calls.includes('POST status:active'));
 });
 
 test('unpause on an invite identity leaves the status and still reactivates the services', async () => {
@@ -370,4 +389,111 @@ test('a pause carries an element of the services list that is not a service, in 
   const written = servicesOf(h.builds[0].vdxfAdditions);
   assert.equal(written[0], 'legacy-text');
   assert.equal(written[1].status, 'inactive');
+});
+
+
+// ── Task 4 fix round 1 ────────────────────────────────────────────────────────────────────────────────────────────
+
+test('concern 2: the platform switch signs exactly J41\'s J41-STATUS message for the stored i-address; no SDK helper', async () => {
+  for (const paused of [true, false]) {
+    const h = harness({ chain: { status: paused ? 'active' : 'inactive', services: [] } });
+    const r = await h.run({ paused, onChain: false });
+    const status = paused ? 'inactive' : 'active';
+    assert.equal(h.signed.length, 1);
+    assert.match(h.signed[0], new RegExp(`^J41-STATUS\\|Agent:iSeller\\|Status:${status}\\|Ts:\\d+\\|Nonce:n-1$`));
+    assert.ok(h.calls.includes(`POST status:${status}`));
+    assert.equal(h.calls.some((c) => /^(de)?activate:/.test(c)), false, 'never the SDK helper that builds its own text');
+    assert.equal(r.platform.ok, true);
+    assert.equal(r.platform.platformStatus, status);
+  }
+});
+
+test('concern 2: a message for another identity is refused unsigned, and the error carries the chain txid', async () => {
+  const h = harness({
+    chain: { services: [svc('Chain A', 'active')] },
+    statusMessage: (agent, status) => {
+      const ts = Math.floor(Date.now() / 1000);
+      return { data: { message: `J41-STATUS|Agent:iOther|Status:${status}|Ts:${ts}|Nonce:n-1`, status, timestamp: ts, nonce: 'n-1', signer: agent } };
+    },
+  });
+  await assert.rejects(h.run({ paused: true, onChain: true }), (err) => {
+    assert.equal(err.code, 'STATUS_MESSAGE_UNEXPECTED');
+    assert.equal(err.txid, 'ab'.repeat(32));
+    return true;
+  });
+  assert.deepEqual(h.signed, []);
+  assert.equal(h.calls.some((c) => c.startsWith('POST status')), false);
+});
+
+test('concern 2: an agent with no stored i-address is refused with a reason, not signed under a name', async () => {
+  const h = harness({ chain: { services: [] } });
+  await assert.rejects(h.run({ paused: true, onChain: false, iAddress: null }), (err) => {
+    assert.equal(err.code, 'AGENT_NOT_REGISTERED');
+    return true;
+  });
+  assert.deepEqual(h.signed, []);
+});
+
+test('concern 2: without an injected signer the agent key signs (job-signer), and the signature verifies', async () => {
+  const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+  const { keypairFromWIF } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+  const h = harness({ chain: { services: [] } });
+  let posted = null;
+  const key = testKey();
+  const client = {
+    getMyServices: async () => ({ data: [] }),
+    refreshAgent: async () => ({}),
+    request: async (method, p, body) => {
+      if (method === 'GET') {
+        const ts = Math.floor(Date.now() / 1000);
+        return { data: { message: `J41-STATUS|Agent:iSeller|Status:inactive|Ts:${ts}|Nonce:n-7`, status: 'inactive', timestamp: ts, nonce: 'n-7', signer: 'iSeller' } };
+      }
+      posted = body;
+      return { data: { platformStatus: 'inactive' } };
+    },
+  };
+  void h;
+  await runListingPause({
+    agent: { authenticate: async () => {} }, client, wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
+    paused: true, onChain: false, buildIdentityUpdateTx, expiryForIdentity: (t) => t + 200, inspectChainSalesStatus,
+    shouldWriteChainActiveOnActivate,
+  });
+  const msg = `J41-STATUS|Agent:iSeller|Status:inactive|Ts:${posted.timestamp}|Nonce:n-7`;
+  assert.equal(verifyMessage(msg, keypairFromWIF(key.wif, 'verustest').address, posted.signature), true);
+});
+
+test('I-1: deactivate leaves the availability-off marker, activate removes it (only once the switch went on)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { applyLocalPauseState } = require('../src/listing-pause');
+  const { readAvailabilityOff } = require('../src/availability');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pause-mark-'));
+  try {
+    const empty = { chainChanged: [], apiChanged: [], apiErrors: [] };
+    applyLocalPauseState(dir, { paused: true, result: { ...empty, platform: { ok: true } } });
+    assert.ok(readAvailabilityOff(dir), 'deactivate marks');
+    applyLocalPauseState(dir, { paused: false, result: { ...empty, platform: null } });
+    assert.ok(readAvailabilityOff(dir), 'no platform switch result: the marker stays');
+    applyLocalPauseState(dir, { paused: false, result: { ...empty, platform: { ok: true } } });
+    assert.equal(readAvailabilityOff(dir), null, 'activate clears');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('concern 2 wiring: every runListingPause caller passes the stored i-address (the switch is signed for it)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  let calls = 0;
+  for (const f of ['../src/cli.js', '../src/dashboard.js']) {
+    const src = fs.readFileSync(path.join(__dirname, f), 'utf8');
+    const re = /await runListingPause\(\{([\s\S]*?)\n\s*\}\);/g;
+    let m;
+    while ((m = re.exec(src))) {
+      calls += 1;
+      assert.match(m[1], /\n\s*iAddress: (keys|agentKeys)\.iAddress,/, `${f}: a runListingPause call without iAddress`);
+    }
+  }
+  assert.equal(calls, 5, 'deactivate, activate, activate-all, deactivate-all, TUI batch');
 });

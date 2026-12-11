@@ -98,11 +98,11 @@ function diagnoseAgent(input) {
     blockers.push({
       code: 'agent_inactive',
       problem: `agent is ${platformStatus} on the platform; buyers cannot hire it`,
-      // Must be a REAL on-chain activate. --platform-only only flips the indexer
-      // flag, which the indexer then reverts on its next chain read.
+      // Must be a REAL on-chain activate. --platform-only sets only J41's live availability (platform_status, which
+      // the indexer never writes); an on-chain status that reads inactive keeps blocking hires (Task 4 fix round 1).
       fix:
         `node src/cli.js activate ${agentId} — this must be a real on-chain activate ` +
-        `(without --platform-only, which only flips the indexer flag and gets reverted on the next chain read)`,
+        `(without --platform-only, which sets only J41's live availability and leaves an inactive on-chain status blocking hires)`,
     });
   } else if (platformStatus === 'revoked') {
     blockers.push({

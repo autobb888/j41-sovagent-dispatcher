@@ -111,6 +111,10 @@ function writeFixture(home, opts) {
       wif: a.wif || 'UwifPlaceholderNotUsedByTheStub',
     }), { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
+    // Extra per-agent files, e.g. { 'availability-off.json': { since } } (Task 4 fix round 1).
+    for (const [name, body] of Object.entries(a.files || {})) {
+      fs.writeFileSync(path.join(dir, name), typeof body === 'string' ? body : JSON.stringify(body), { mode: 0o600 });
+    }
   }
 
   const cfg = [
@@ -506,6 +510,11 @@ async function runStart(scenario = {}) {
        * This one reads the live buffer so post-return output is searchable.
        */
       logged: (needle) => output.some((o) => o.text.includes(needle)),
+      /** Contents of an agent's file after the run, or null (e.g. 'availability-off.json'). */
+      agentFile(agentId, name) {
+        const p = path.join(home, '.j41', 'dispatcher', 'agents', agentId, name);
+        try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; }
+      },
       /** Contents of shutdown-deactivated.json after the run, or null. */
       shutdownMarker() {
         const p = path.join(home, '.j41', 'dispatcher', 'shutdown-deactivated.json');

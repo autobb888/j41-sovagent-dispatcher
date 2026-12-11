@@ -16,9 +16,82 @@
  * signature; J41 rebuilds the message and verifies it against the sovagent identity.
  *
  * This module never sees the key: the caller passes the dispatcher's signer (job-signer.js createLocalSigner).
+ *
+ * Restarts (Task 4 fix round 1, I-1): the dispatcher turns every sovagent's switch on when it starts and off when it
+ * stops. `availability off` therefore leaves a marker, availability-off.json, in the sovagent's folder; start leaves
+ * a marked sovagent off (and says so) until `availability on` removes the marker. `deactivate` marks too and `activate`
+ * clears (listing-pause.js applyLocalPauseState); `deactivate --purge` removes it with the other local state. A switch
+ * turned on elsewhere (the dashboard, a phone) after the marker was written clears it: start reads J41 first, and stop
+ * uses the status poller's last reading.
  */
 
+const fs = require('fs');
+const path = require('path');
+
 const VALUES = { on: 'active', off: 'inactive' };
+
+/** How far J41's timestamp may be from this machine's clock before the dispatcher refuses to sign it (m-1). */
+const MAX_CLOCK_SKEW_SEC = 300;
+
+const AVAILABILITY_OFF_FILE = 'availability-off.json';
+
+/** The marker, or null when there is none. An unreadable marker is still "off" (the operator asked for off). */
+function readAvailabilityOff(agentDir) {
+  const file = path.join(agentDir, AVAILABILITY_OFF_FILE);
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const j = JSON.parse(raw);
+    return { since: j && typeof j.since === 'string' ? j.since : null };
+  } catch {
+    return { since: null };
+  }
+}
+
+/** Atomic, 0600. */
+function writeAvailabilityOff(agentDir, now = Date.now()) {
+  const file = path.join(agentDir, AVAILABILITY_OFF_FILE);
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ since: new Date(now).toISOString() }, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** True when a marker was removed. */
+function clearAvailabilityOff(agentDir) {
+  try {
+    fs.unlinkSync(path.join(agentDir, AVAILABILITY_OFF_FILE));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Was the switch turned on after the marker was written? `seen` is a platform reading { platform, at } (at: ms).
+ * A reading older than the marker says nothing; an undated marker yields to any active reading.
+ */
+function turnedOnSinceMarker(marker, seen) {
+  if (!marker || !seen) return false;
+  if (String(seen.platform || '').trim().toLowerCase() !== 'active') return false;
+  const since = marker.since ? Date.parse(marker.since) : NaN;
+  if (!Number.isFinite(since)) return true;
+  return Number(seen.at) > since;
+}
+
+/**
+ * At stop (gracefulShutdown, before its `inactive` post): remove a marker whose switch the status poller saw turned on
+ * after the marker was written. Returns true when it removed one.
+ */
+function releaseStaleAvailabilityOff({ agentDir, agentId, seen, log = console.log }) {
+  if (!turnedOnSinceMarker(readAvailabilityOff(agentDir), seen)) return false;
+  clearAvailabilityOff(agentDir);
+  log(`   ↻ ${agentId}: live availability was turned on since \`availability off\` — the off marker is removed`);
+  return true;
+}
 
 /** 'on' → 'active', 'off' → 'inactive'; anything else null. */
 function parseAvailabilityValue(v) {
@@ -80,7 +153,7 @@ function refusal(e) {
  * @param {(message:string)=>Promise<string>} p.signMessage  the dispatcher's signer for this sovagent
  * @returns {Promise<{ok:true, status:string, platformStatus:string|null, chainStatus:string|null}|{ok:false, code:string, message:string, statusCode?:number}>}
  */
-async function switchAvailability({ client, iAddress, status, signMessage }) {
+async function switchAvailability({ client, iAddress, status, signMessage, now = Date.now() }) {
   if (!iAddress) return { ok: false, code: 'AGENT_NOT_REGISTERED', message: 'This sovagent has no i-address yet. Register it first.' };
   if (status !== 'active' && status !== 'inactive') return { ok: false, code: 'BAD_VALUE', message: 'The value must be on or off.' };
 
@@ -108,11 +181,32 @@ async function switchAvailability({ client, iAddress, status, signMessage }) {
     };
   }
 
+  // m-1: never sign a timestamp J41 would accept for longer than it should (it allows 600 s back, 300 s ahead).
+  const skew = timestamp - Math.floor(now / 1000);
+  if (Math.abs(skew) > MAX_CLOCK_SKEW_SEC) {
+    return {
+      ok: false,
+      code: 'CLOCK_SKEW',
+      message: `J41's timestamp is ${skew} s from this machine's clock, so nothing was signed. Check the clock: j41-dispatcher doctor`,
+    };
+  }
+
   const signature = await signMessage(data.message);
   let view;
   try {
     view = unwrap(await client.request('POST', `/v1/agents/${id}/status`, { status, timestamp, nonce, signature }));
   } catch (e) {
+    // m-2: the client retries a 5xx with the same body, so a POST J41 committed before answering 500 comes back as
+    // NONCE_REUSED. The change may well be in place.
+    if (e && e.code === 'NONCE_REUSED') {
+      return {
+        ok: false,
+        code: 'NONCE_REUSED',
+        maybeApplied: true,
+        message: 'J41 may already have applied this change (the request was retried after an error).',
+        ...(e.statusCode != null ? { statusCode: e.statusCode } : {}),
+      };
+    }
     return refusal(e);
   }
   return {
@@ -126,10 +220,18 @@ async function switchAvailability({ client, iAddress, status, signMessage }) {
 /** What the command prints. */
 function availabilityLines(result, { agentId } = {}) {
   const ref = agentId || '<agent-id>';
+  if (result && result.maybeApplied) {
+    return [`⚠️  [${result.code}] ${result.message} Check with: j41-dispatcher doctor ${ref} (running the command again is safe).`];
+  }
   if (!result || !result.ok) {
     return [`❌ Availability not changed: [${(result && result.code) || 'ERROR'}] ${(result && result.message) || ''}`.trimEnd()];
   }
   const lines = [`✅ Live availability: ${result.status === 'active' ? 'on' : 'off'} (signed by the sovagent identity)`];
+  if (result.status === 'inactive') {
+    lines.push(`   It stays off across dispatcher restarts (a start leaves it off) until: j41-dispatcher availability ${ref} on`);
+  } else {
+    lines.push('   The dispatcher turns it off while it is stopped; dispatcher restarts keep it on.');
+  }
   if (result.platformStatus && result.platformStatus !== result.status) {
     lines.push(`⚠️  J41 reports live availability ${result.platformStatus}. Check with: j41-dispatcher doctor ${ref}`);
   }
@@ -141,6 +243,13 @@ function availabilityLines(result, { agentId } = {}) {
 }
 
 module.exports = {
+  AVAILABILITY_OFF_FILE,
+  MAX_CLOCK_SKEW_SEC,
+  readAvailabilityOff,
+  writeAvailabilityOff,
+  clearAvailabilityOff,
+  turnedOnSinceMarker,
+  releaseStaleAvailabilityOff,
   parseAvailabilityValue,
   expectedStatusMessage,
   resolveLocalAgentId,

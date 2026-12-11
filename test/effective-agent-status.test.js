@@ -251,3 +251,28 @@ test('a backend that answers with garbage fails CLOSED too', async () => {
     await new Promise(r => srv.close(r));
   }
 });
+
+// ── Task 4 fix round 1 (I-1): `availability off` survives a restart ─────────────────────────────────────────────────
+
+test('availability off (marker): start leaves the platform switch off, whatever the axes, and writes nothing', () => {
+  for (const axes of [
+    { platformStatus: 'inactive', chainStatus: 'active' },
+    { platformStatus: 'inactive', chainStatus: 'inactive' },
+    { platformStatus: 'inactive', chainStatus: 'unknown' },
+  ]) {
+    for (const toggleOnChain of [false, true]) {
+      const plan = planAgentActivation({ ...axes, availabilityOff: true }, { toggleOnChain });
+      assert.equal(plan.skip, true, JSON.stringify(axes));
+      assert.equal(plan.keepOff, true);
+      assert.equal(plan.onChain, false);
+      assert.equal(plan.repairChain, false);
+      assert.match(plan.reason, /availability off/);
+    }
+  }
+});
+
+test('no marker: the routine restart is unchanged (platform inactive → platform write)', () => {
+  const plan = planAgentActivation({ platformStatus: 'inactive', chainStatus: 'active', availabilityOff: false }, { toggleOnChain: false });
+  assert.equal(plan.skip, false);
+  assert.equal(plan.keepOff, undefined);
+});

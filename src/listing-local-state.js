@@ -157,7 +157,9 @@ function forgetService(agentDir, name) {
 /** deactivate --purge: the publish record and the deactivate record go with the agent's other local state (m2-b). */
 function removeListingState(agentDir) {
   const removed = [];
-  for (const f of [BASELINE_FILE, PAUSED_FILE]) {
+  // The availability-off marker too (Task 4 fix round 1, I-1): deactivate --purge leaves no local state behind.
+  const { AVAILABILITY_OFF_FILE } = require('./availability');
+  for (const f of [BASELINE_FILE, PAUSED_FILE, AVAILABILITY_OFF_FILE]) {
     try {
       fs.unlinkSync(path.join(agentDir, f));
       removed.push(f);

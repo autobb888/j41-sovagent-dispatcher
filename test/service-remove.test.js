@@ -88,7 +88,10 @@ test('forgetService drops it from profile.json and the record; removeListingStat
     assert.deepEqual(st.readPublishedBaseline(dir).services, [{ name: 'A' }]);
     assert.deepEqual(st.forgetService(dir, 'nope'), { profile: false, baseline: false });
     st.addPausedNames(dir, ['A']);
-    assert.deepEqual(st.removeListingState(dir).sort(), ['paused-by-deactivate.json', 'published-listing.json']);
+    // Task 4 fix round 1 (I-1): deactivate --purge also removes the availability-off marker.
+    require('../src/availability').writeAvailabilityOff(dir);
+    assert.deepEqual(st.removeListingState(dir).sort(), ['availability-off.json', 'paused-by-deactivate.json', 'published-listing.json']);
+    assert.equal(require('../src/availability').readAvailabilityOff(dir), null);
     assert.equal(st.readPublishedBaseline(dir), null);
     assert.equal(st.readPausedNames(dir), null);
   } finally {

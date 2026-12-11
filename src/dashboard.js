@@ -3336,6 +3336,7 @@ async function batchActivateScreen(inquirer, activate) {
           wif: agentKeys.wif,
           network,
           verusId: agentKeys.iAddress || agentKeys.identity,
+          iAddress: agentKeys.iAddress,
           paused: !activate,
           onChain,
           onlyNames: pausedNames ? new Set(pausedNames) : null,

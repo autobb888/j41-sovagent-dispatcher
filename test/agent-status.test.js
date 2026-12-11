@@ -453,3 +453,20 @@ test('formatDoctorReport: blocked row → anyBlocked true, blocker line, no foot
   );
   assert.ok(!out.lines.some((l) => /as of last indexer pass/i.test(l)), 'no footer when refreshed');
 });
+
+test('Task 4 fix round 1 (concern 3): --platform-only is described truly — J41 keeps it, the on-chain status still gates hires', () => {
+  const d = diagnoseAgent({
+    platformStatus: 'inactive',
+    network: 'verustest',
+    services: [{ status: 'active', currency: 'VRSCTEST', price: '5' }],
+    refresh: okRefresh,
+  });
+  const b = d.blockers.find((x) => x.code === 'agent_inactive');
+  assert.doesNotMatch(b.fix, /revert/i, 'the indexer never writes platform_status');
+  assert.match(b.fix, /on-chain status/);
+  const fs = require('fs');
+  const path = require('path');
+  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.doesNotMatch(cli, /indexer will REVERT/i);
+  assert.match(cli, /--platform-only: set only J41's live availability/);
+});

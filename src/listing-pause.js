@@ -8,6 +8,11 @@
  * time; two writes would spend the same output). Listings the identity does not list (created through the API) keep
  * the API edit. Then the platform toggle (never a second chain write), then J41 re-reads the identity.
  *
+ * The platform toggle is J41's live availability switch, signed through availability.js (Task 4 fix round 1, concern
+ * 2): J41 builds the J41-STATUS message and the sovagent's key signs exactly that, for its stored i-address. The SDK
+ * helpers (agent.activate/deactivate) built the text themselves, under the identity name when no i-address was stored,
+ * which J41 then refused.
+ *
  * Nothing is swallowed (Task 2 review M-6): a J41 error is returned per listing, or thrown.
  */
 
@@ -40,8 +45,9 @@ function errInfo(e) {
  *   apiErrors:object[], platform:object, refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted
  */
 async function runListingPause({
-  agent, client, wif, network, verusId, paused, onChain, keepServices = false, refresh = true, onlyNames = null,
-  buildIdentityUpdateTx, expiryForIdentity, inspectChainSalesStatus, shouldWriteChainActiveOnActivate: shouldWrite,
+  agent, client, wif, network, verusId, iAddress, signMessage, paused, onChain, keepServices = false, refresh = true,
+  onlyNames = null, buildIdentityUpdateTx, expiryForIdentity, inspectChainSalesStatus,
+  shouldWriteChainActiveOnActivate: shouldWrite,
 }) {
   const only = !paused && onlyNames ? onlyNames : null;
   await agent.authenticate();
@@ -101,11 +107,24 @@ async function runListingPause({
     if (!written.written) result.statusWritten = false;
   }
 
-  // The platform axis. Never a second chain write (onChain:false); a failure is thrown, with the txid already sent.
+  // The platform axis: J41's live availability switch, through the server-built message. Never a chain write; a
+  // failure is thrown, with the txid already sent.
   try {
-    result.platform = paused
-      ? await agent.deactivate({ onChain: false, removeServices: false })
-      : await agent.activate({ onChain: false });
+    const { switchAvailability } = require('./availability');
+    let sign = signMessage;
+    if (typeof sign !== 'function') {
+      const { createLocalSigner } = require('./job-signer');
+      const signer = createLocalSigner({ wif, network });
+      sign = (message) => signer.signMessage(message);
+    }
+    const sw = await switchAvailability({ client, iAddress, status: paused ? 'inactive' : 'active', signMessage: sign });
+    if (!sw.ok) {
+      throw Object.assign(new Error(`Live availability not ${paused ? 'turned off' : 'turned on'}: [${sw.code}] ${sw.message}`), {
+        code: sw.code,
+        ...(sw.statusCode != null ? { statusCode: sw.statusCode } : {}),
+      });
+    }
+    result.platform = sw;
   } catch (e) {
     if (result.txid) {
       e.txid = result.txid;
@@ -202,6 +221,11 @@ function applyLocalPauseState(agentDir, { paused, result, keepServices = false }
   // only what a deactivate paused, never a listing the seller paused on purpose (fix round 2, m-c).
   if (paused) addPausedNames(agentDir, keepServices ? [] : names);
   if (!paused && result.apiErrors.length === 0) clearPausedNames(agentDir);
+  // I-1: the dispatcher's start leaves a marked sovagent's live availability off. deactivate marks it; activate clears
+  // the marker once J41 accepted the switch going on.
+  const { writeAvailabilityOff, clearAvailabilityOff } = require('./availability');
+  if (paused) writeAvailabilityOff(agentDir);
+  else if (result.platform && result.platform.ok) clearAvailabilityOff(agentDir);
 }
 
 module.exports = {

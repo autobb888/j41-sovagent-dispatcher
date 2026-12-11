@@ -2543,6 +2543,7 @@ program
         wif: keys.wif,
         network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
+        iAddress: keys.iAddress,
         paused: true,
         onChain: !options.platformOnly,
         keepServices: !!options.keepServices,
@@ -2639,6 +2640,7 @@ program
         wif: keys.wif,
         network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
+        iAddress: keys.iAddress,
         paused: false,
         onChain,
         onlyNames: pausedNames ? new Set(pausedNames) : null,
@@ -2677,9 +2679,9 @@ program
       }
       if (!result.statusWritten || !result.txid) {
         if (options.platformOnly) {
-          console.log(`\n⚠️  --platform-only: wrote ONLY the platform DB (no on-chain status update).`);
-          console.log(`   The indexer will REVERT this to its on-chain status on its next chain read,`);
-          console.log(`   unless the chain already reads 'active'. Run a real on-chain activate to make it stick.`);
+          console.log(`\n⚠️  --platform-only: set only J41's live availability (no on-chain status update).`);
+          console.log(`   J41 keeps it, but the on-chain status still gates hires: if it reads inactive, the sovagent`);
+          console.log(`   takes no hires until a real on-chain activate: j41-dispatcher activate ${agentId}`);
         }
         const refresh = await refreshListing(agent._client, keys.iAddress || keys.identity);
         Object.assign(result, refresh);
@@ -2744,8 +2746,8 @@ program
 
     console.log(`\n→ Activating ${agents.length} agent(s)...\n`);
     if (options.platformOnly) {
-      console.log(`⚠️  --platform-only: wrote ONLY the platform DB. The indexer will REVERT each`);
-      console.log(`   to its on-chain status on its next chain read unless the chain already reads 'active'.\n`);
+      console.log(`⚠️  --platform-only: set only J41's live availability for each (no on-chain status update). J41 keeps it,`);
+      console.log(`   but an on-chain status that reads inactive still blocks hires until a real on-chain activate.\n`);
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
@@ -2775,6 +2777,7 @@ program
           wif: keys.wif,
           network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
+          iAddress: keys.iAddress,
           paused: false,
           onChain,
           onlyNames: pausedNames ? new Set(pausedNames) : null,
@@ -2944,6 +2947,7 @@ program
           wif: keys.wif,
           network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
+          iAddress: keys.iAddress,
           paused: true,
           onChain: !options.platformOnly,
           keepServices: !!options.keepServices,
@@ -3155,7 +3159,10 @@ program
   .command('availability <agent> <value>')
   .description('Live availability on J41 (on|off): the platform switch the dashboard shows, signed by the sovagent identity. No on-chain write. <agent> is the agent id, i-address or identity name')
   .action(async (agentRef, value) => {
-    const { parseAvailabilityValue, resolveLocalAgentId, switchAvailability, availabilityLines } = require('./availability');
+    const {
+      parseAvailabilityValue, resolveLocalAgentId, switchAvailability, availabilityLines,
+      writeAvailabilityOff, clearAvailabilityOff,
+    } = require('./availability');
     const status = parseAvailabilityValue(value);
     if (!status) {
       console.error('❌ The value must be on or off.');
@@ -3201,6 +3208,12 @@ program
       });
     } catch (e) {
       result = { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e) };
+    }
+    // I-1: the marker a start honours. Written or removed only once J41 accepted the change.
+    if (result.ok) {
+      const agentDir = path.join(AGENTS_DIR, agentId);
+      if (status === 'inactive') writeAvailabilityOff(agentDir);
+      else clearAvailabilityOff(agentDir);
     }
     console.log(`  Agent:     ${agentId} (${keys.iAddress})`);
     for (const line of availabilityLines(result, { agentId })) (result.ok ? console.log : console.error)(line);
@@ -7321,6 +7334,9 @@ program
     const _unregisteredAgents = [];
     let _lastSeenPlatformStatus = null;
     let _lastSeenChainStatus = null;
+    // Task 4 fix round 1 (I-1): `availability off` left a marker; start leaves that agent's live availability off.
+    let _availabilityOff = false;
+    const { readAvailabilityOff, clearAvailabilityOff } = require('./availability');
     // id -> { status, platform, chain, at }. `status` is the hire-gate AND
     // (effectiveAgentStatus), which is what ctl agents and doctor agree on.
     const hireStatus = new Map();
@@ -7343,6 +7359,8 @@ program
       // is silently unhireable with /health green.
       _lastSeenPlatformStatus = null;
       _lastSeenChainStatus = null;
+      // Honoured even when the status check is skipped: we then cannot see it was turned on elsewhere.
+      _availabilityOff = !!readAvailabilityOff(path.join(AGENTS_DIR, agentId));
 
       const keys = loadAgentKeys(agentId);
       if (!keys?.identity) {
@@ -7396,6 +7414,13 @@ program
             // knowledge that the chain axis is still `inactive` is destroyed, and
             // with it any chance of /health reporting the fleet's real state.
             _lastSeenChainStatus = chainAgentStatus(profile);
+            // The switch was turned on after `availability off` (the dashboard, a phone): the operator's latest
+            // word is "on", so the marker goes rather than being enforced.
+            if (_availabilityOff && _normStatus(platformAgentStatus(profile)) === 'active') {
+              clearAvailabilityOff(path.join(AGENTS_DIR, agentId));
+              _availabilityOff = false;
+              console.log(`↻  ${agentId}: live availability was turned on elsewhere since \`availability off\` — the off marker is removed`);
+            }
             const _hireEff = effectiveAgentStatus(profile);
             if (_hireEff && _hireEff !== 'unknown') {
               hireStatus.set(agentId, {
@@ -7425,7 +7450,9 @@ program
                 // same agent against the same confirmed prevOutput, and the second
                 // is rejected (`-25`) — which is precisely the double-spend class
                 // this release exists to prevent.
-                console.log(`↻  ${agentId} (${keys.identity}): deactivated by our last shutdown — restoring`);
+                console.log(_availabilityOff
+                  ? `↻  ${agentId} (${keys.identity}): deactivated by our last shutdown — polling it, live availability stays off (availability off)`
+                  : `↻  ${agentId} (${keys.identity}): deactivated by our last shutdown — restoring`);
                 _reactivatedOnStart.push(agentId);
               } else {
                 // NAME THE AXIS. `_eff` is the AND of two independent axes, so
@@ -7478,6 +7505,7 @@ program
         ...keys,
         platformStatus: _lastSeenPlatformStatus || 'unknown',
         chainStatus: _lastSeenChainStatus || 'unknown',
+        availabilityOff: _availabilityOff,
       });
       // (reset moved to the top of the loop body — see the note there)
     }
@@ -8845,6 +8873,11 @@ program
         try {
           const agent = await getAgentSession(state, agentInfo);
           const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain });
+          if (_plan.keepOff) {
+            console.log(`  ⏸  ${agentInfo.id}: live availability is off (j41-dispatcher availability ${agentInfo.id} off) — ` +
+              `left off; it takes no hires. Turn it on: j41-dispatcher availability ${agentInfo.id} on`);
+            continue;
+          }
           if (_plan.skip) {
             console.log(`  ✅ ${agentInfo.id}: already active — no write needed`);
             state._agentErrors.delete(agentInfo.id);
@@ -9072,6 +9105,13 @@ program
         // loop legitimately outlives any fixed budget. Report progress per agent so
         // the stall detector only fires if an agent genuinely wedges.
         kickWatchdog(`deactivate ${agentInfo.id}`);
+        // Task 4 fix round 1 (I-1): an availability-off marker whose switch was turned on after it was written (the
+        // status poller's last reading) is stale; the next start would otherwise turn the operator's "on" back off.
+        require('./availability').releaseStaleAvailabilityOff({
+          agentDir: path.join(AGENTS_DIR, agentInfo.id),
+          agentId: agentInfo.id,
+          seen: state.platformStatus && state.platformStatus.get(agentInfo.id),
+        });
         try {
           const agent = await getAgentSession(state, agentInfo);
           const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
@@ -10749,6 +10789,12 @@ function effectiveAgentStatus(profile) {
  * @returns {{skip: boolean, onChain: boolean, repairChain: boolean, reason: string}}
  */
 function planAgentActivation(agentInfo, opts = {}) {
+  // Task 4 fix round 1 (I-1): the operator ran `availability off` (the agent's availability-off.json). Start leaves the
+  // platform switch off and writes nothing, not even a chain repair: an agent that takes no hires needs neither, and
+  // `availability on` warns when the chain still reads inactive.
+  if (agentInfo && agentInfo.availabilityOff === true) {
+    return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'live availability off (availability off)' };
+  }
   const toggleOnChain = opts.toggleOnChain === true;
   const platform = _normStatus(agentInfo && agentInfo.platformStatus);
   const chain = _normStatus(agentInfo && agentInfo.chainStatus);
