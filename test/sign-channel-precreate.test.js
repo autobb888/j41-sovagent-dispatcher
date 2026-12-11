@@ -175,21 +175,25 @@ test('CLASS: production wiring passes the host prefix into the container client'
   );
 });
 
-test('replaced host slot (unlink + new inode, same name) is ignored', async () => {
+test('replaced host slot (new inode swapped in under the same name) is ignored', async () => {
   const { host, channelDir, calls } = await makeHost();
   await host.start();
   try {
     const id = host.expect('cafebabe');
     const reqPath = path.join(channelDir, 'req', `${id}.json`);
-    // Move the original aside rather than unlink it: while it exists its inode can't be handed to the replacement.
-    // An unlink let the filesystem reuse the same inode number at once (more often under a busy full-suite run), and
-    // a replacement with the original's inode is, to the host, the original.
-    await fsp.rename(reqPath, `${reqPath}.moved-aside`);
-    await fsp.writeFile(reqPath, JSON.stringify({
+    // Replace the slot atomically, so the name never goes missing (a gap would release the slot and the name check
+    // alone would ignore the replacement): a hard link keeps the original inode allocated, so the replacement must
+    // get a new inode number, then rename() swaps it in under the same name. Only the host's inode check can refuse
+    // it now (fix round 2, m-f: the test fails when that check is deleted).
+    await fsp.link(reqPath, path.join(channelDir, 'original-slot.hold'));
+    const staged = path.join(channelDir, 'replacement.staged');
+    await fsp.writeFile(staged, JSON.stringify({
       id,
       method: 'executeOnChain',
       params: { kind: 'ping' },
     }));
+    assert.notEqual((await fsp.stat(staged)).ino, (await fsp.stat(reqPath)).ino);
+    await fsp.rename(staged, reqPath);
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 3 + 200));
     assert.equal(calls.handle, 0, 'replacement inode must not be processed');
     assert.equal(calls.executors, 0);
