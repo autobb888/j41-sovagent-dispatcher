@@ -181,7 +181,10 @@ test('replaced host slot (unlink + new inode, same name) is ignored', async () =
   try {
     const id = host.expect('cafebabe');
     const reqPath = path.join(channelDir, 'req', `${id}.json`);
-    await fsp.unlink(reqPath);
+    // Move the original aside rather than unlink it: while it exists its inode can't be handed to the replacement.
+    // An unlink let the filesystem reuse the same inode number at once (more often under a busy full-suite run), and
+    // a replacement with the original's inode is, to the host, the original.
+    await fsp.rename(reqPath, `${reqPath}.moved-aside`);
     await fsp.writeFile(reqPath, JSON.stringify({
       id,
       method: 'executeOnChain',
