@@ -2686,7 +2686,8 @@ async function refundsScreen(inquirer) {
       choices: [
         { name: '  Approve a refund', value: 'approve' },
         { name: '  Reject a refund', value: 'reject' },
-        { name: '  Unblock a stuck refund', value: 'unblock' },
+        { name: '  Record a refund that was paid (txid)', value: 'report' },
+        { name: '  Unblock a blocked send that did NOT arrive', value: 'unblock' },
         new inquirer.Separator(),
         { name: '  ← Back', value: '__back' },
       ],
@@ -2695,8 +2696,15 @@ async function refundsScreen(inquirer) {
     const { jobId } = await promptWithEsc(inquirer, [{ type: 'input', name: 'jobId', message: 'Job id:' }]);
     const id = String(jobId || '').trim();
     if (!id) continue;
+    let extra = [];
+    if (action === 'report') {
+      const { txid } = await promptWithEsc(inquirer, [{ type: 'input', name: 'txid', message: 'Transaction id of the refund:' }]);
+      const t = String(txid || '').trim();
+      if (!t) continue;
+      extra = [t];
+    }
     console.log('');
-    await runDispatcherCli(['refunds', action, id]);
+    await runDispatcherCli(['refunds', action, id, ...extra]);
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to continue' }]);
   }
 }

@@ -26,8 +26,15 @@ const path = require('path');
 
 const STRANDED_PREFIX = 'stranded:';
 const STRANDED_REASON = 'stranded payment';
-const PAGE_SIZE = 50;
-/** A stop for a server that never ends its pages. 2,000 pages is 100,000 legs for one seller. */
+/** J41's largest page. A sovagent owing 7,500 legs is walked in 75 requests (J41 allows 300 a minute). */
+const PAGE_SIZE = 100;
+/**
+ * A refund transaction reported and still not seen by J41 after this long has most likely expired (a transaction that
+ * is not mined leaves the mempool within the hour). `refunds list` flags it, and `refunds report` then accepts another
+ * transaction in its place once J41 answers that the recorded one is not on chain.
+ */
+const STALE_REPORT_MS = 2 * 60 * 60 * 1000;
+/** A stop for a server that never ends its pages. 2,000 pages is 200,000 legs for one seller. */
 const MAX_PAGES = 2000;
 const LEG_ID_RE = /^(ext|react):[A-Za-z0-9_-]{1,80}$/;
 const TXID_RE = /^[0-9a-f]{64}$/i;
@@ -73,18 +80,35 @@ function parseLeg(raw) {
  * retries on its next tick) and on a cursor that does not move.
  */
 async function fetchStrandedLegs(client, opts = {}) {
+  const legs = [];
+  await walkStrandedLegs(client, { ...opts, onPage: (page) => { legs.push(...page); } });
+  return legs;
+}
+
+/**
+ * The same walk, a page at a time: `onPage(legs, after)` is awaited for each page before the next is read, so the legs
+ * of the pages already read are handled even when a later page fails. `after` is the cursor the page was read from;
+ * `opts.after` starts the walk there (the caller resumes a walk that failed). `onPage` returning false stops the walk.
+ * A failed page throws with `error.after` set to that page's cursor. Returns true when the walk reached the end.
+ */
+async function walkStrandedLegs(client, opts = {}) {
   const pageSize = opts.pageSize || PAGE_SIZE;
   const maxPages = opts.maxPages || MAX_PAGES;
-  const legs = [];
   const seen = new Set();
-  let after = '';
+  let after = typeof opts.after === 'string' ? opts.after : '';
   for (let page = 0; page < maxPages; page++) {
     const query = new URLSearchParams({ limit: String(pageSize) });
     if (after) query.set('after', after);
-    const res = await client.request('GET', `/v1/me/stranded-refunds?${query}`);
-    const rows = res && Array.isArray(res.data) ? res.data : null;
-    if (!rows) throw new Error('stranded-refunds: unreadable page');
-    for (const raw of rows) {
+    let res;
+    try {
+      res = await client.request('GET', `/v1/me/stranded-refunds?${query}`);
+      if (!res || !Array.isArray(res.data)) throw new Error('stranded-refunds: unreadable page');
+    } catch (e) {
+      e.after = after;
+      throw e;
+    }
+    const legs = [];
+    for (const raw of res.data) {
       const leg = parseLeg(raw);
       if (!leg) {
         (opts.log || console.error)(`skipped an unreadable stranded leg: ${JSON.stringify(raw && raw.legId)}`);
@@ -94,12 +118,13 @@ async function fetchStrandedLegs(client, opts = {}) {
       seen.add(leg.legId);
       legs.push(leg);
     }
+    if (opts.onPage && (await opts.onPage(legs, after)) === false) return false;
     const next = res.meta && typeof res.meta.nextCursor === 'string' && res.meta.nextCursor ? res.meta.nextCursor : null;
-    if (!next) return legs;
-    if (next === after) throw new Error('stranded-refunds: cursor did not advance');
+    if (!next) return true;
+    if (next === after) { const e = new Error('stranded-refunds: cursor did not advance'); e.after = ''; throw e; }
     after = next;
   }
-  throw new Error(`stranded-refunds: more than ${maxPages} pages`);
+  const e = new Error(`stranded-refunds: more than ${maxPages} pages`); e.after = ''; throw e;
 }
 
 /**
@@ -165,7 +190,7 @@ async function claimStrandedLeg(client, legId, claimId) {
   } catch (e) {
     const status = e && e.statusCode;
     const definite = status === 404 || status === 409;
-    return { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e), retryable: !definite };
+    return { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e), retryable: !definite, status: typeof status === 'number' ? status : null };
   }
 }
 
@@ -224,10 +249,31 @@ function loadClaimId(file) {
   return claimId;
 }
 
-/** Refund transactions sent for stranded legs and not yet recorded by J41, keyed by ledger key. */
+/**
+ * Refund transactions sent for stranded legs and not yet recorded by J41, keyed by ledger key.
+ *
+ * Throws when the file is there and cannot be read. It is the only record that a refund was sent and is waiting for
+ * J41: read as empty, a leg whose refund is on its way would be filed and could be paid a second time. Every caller
+ * that would file or send stops instead.
+ */
 function loadStrandedReports(file) {
-  const cur = readJson(file, {});
-  return cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {};
+  if (!fs.existsSync(file)) return {};
+  let cur;
+  try {
+    cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new Error(`unreadable stranded-reports file ${file} (${e.message}) — fix or restore it; it records refunds already sent`);
+  }
+  if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
+    throw new Error(`unreadable stranded-reports file ${file} (not an object) — fix or restore it; it records refunds already sent`);
+  }
+  return cur;
+}
+
+/** How long a queued report has waited, in ms (0 when it has no readable date). */
+function reportAgeMs(report, now = Date.now()) {
+  const at = Date.parse(report && report.queuedAt);
+  return Number.isFinite(at) ? Math.max(0, now - at) : 0;
 }
 
 function queueStrandedReport(file, key, report) {
@@ -246,9 +292,9 @@ function settleStrandedReport(file, key, patch) {
 }
 
 module.exports = {
-  STRANDED_PREFIX, STRANDED_REASON, PAGE_SIZE,
+  STRANDED_PREFIX, STRANDED_REASON, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
   strandedKey, isStrandedEntry, amountSats, parseLeg,
-  fetchStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
-  loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport,
+  loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, reportAgeMs,
 };

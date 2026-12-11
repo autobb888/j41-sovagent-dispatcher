@@ -233,7 +233,7 @@ from an ordinary failure.
 | `wallet show <agent-id>` | One agent: both addresses and its per-UTXO breakdown |
 | `wallet sweep <agent-id>\|--all` | Force an i-address → R-address sweep now (self-funding; no floor) |
 | `wallet send <from> <to> <amt>` | Move VRSC between two fleet agents' R-addresses |
-| `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `unblock <job-id>`. Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
+| `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
@@ -765,11 +765,24 @@ j41-dispatcher refunds list --all         # include refunded/rejected entries to
 j41-dispatcher refunds approve <job-id>   # re-verify the buyer address, then send
 j41-dispatcher refunds approve --all      # approve every pending_approval entry
 j41-dispatcher refunds reject <job-id> --reason "text"
+j41-dispatcher refunds report <id> <txid> # record a refund that was PAID (by hand, or by a
+                                          # send the dispatcher could not confirm); sends NO money
 j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only after
                                           # confirming on-chain the send did NOT arrive
-j41-dispatcher refunds report <stranded-id> <txid>   # stranded payments only — tells J41
-                                          # which transaction refunded the leg; sends NO money
 ```
+
+**A blocked send (an in-flight marker).** A send that failed in a way that cannot
+say whether it was broadcast is never retried by itself. Look at the buyer's address
+on chain, then one of two things:
+
+- **It arrived:** `refunds report <id> <txid>`. Nothing is sent. For a stranded
+  payment or a dispute refund J41 checks the transaction on chain; once J41 has
+  recorded it the entry reads refunded and the block is lifted. While J41 answers
+  "not yet" (the refund needs one confirmation) or refuses the transaction, the block
+  stays, and a stranded txid is kept and reported again by itself.
+- **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
+  next drain, so never unblock a send that may have landed. `unblock` refuses when a
+  refund transaction is already on record for the entry.
 
 **Stranded payments.** Every 5 minutes (and at start) the dispatcher reads
 `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files
@@ -784,10 +797,14 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   `~/.j41/dispatcher/instance.json` and claims the leg on J41
   (`POST /v1/me/stranded-refunds/claim`) before filing it, so a second dispatcher run
   for the same sovagent files nothing. Keep `instance.json` when you move the
-  dispatcher; a new id cannot take over the old one's claims.
+  dispatcher; a new id cannot take over the old one's claims. **Never copy
+  `instance.json` to a second dispatcher:** two dispatchers with the same id both
+  hold every claim, and both can pay the same leg.
 - **`needs_review`.** No single paying address, a pay address that is one of our own,
   or a coin this dispatcher does not send. `approve` refuses it. Pay it by hand, then
-  `refunds report <stranded-id> <txid>`.
+  `refunds report <stranded-id> <txid>`. If J41 answers "not yet" (unconfirmed), the
+  txid is kept and reported again by itself, and the entry cannot be approved while
+  it waits.
 - **Approve.** `refunds approve <stranded-id>` re-claims the leg on J41 right before
   the send (and again on the drain path) and compares amount, address and coin. Any
   difference, `ALREADY_REFUNDED`, `CLAIMED_ELSEWHERE`, or J41 unreachable: nothing is
@@ -799,7 +816,18 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   `~/.j41/dispatcher/stranded-reports.json` and is reported again each sweep. A
   final refusal is kept there, shown by `refunds list`, and not retried: the money
   was sent, so never approve or pay that leg again — check the transaction, then
-  `refunds report`.
+  `refunds report`. If `stranded-reports.json` cannot be read, the dispatcher files
+  and sends nothing for stranded payments until it is repaired: it is the only record
+  of refunds sent and not yet recorded.
+- **A refund that never confirms.** `refunds list` shows how long each paid refund
+  has waited. After two hours without J41 seeing it, it says so: look the transaction
+  up on chain. If it is not there it expired and the buyer was not paid: pay the
+  buyer, then `refunds report <stranded-id> <new txid>`. A different transaction is
+  accepted only once J41 says the recorded one does not count (refused, missing for
+  two hours, or a hand-typed txid J41 cannot find).
+- **Scale.** The list is read 100 legs a page and each page is filed before the next
+  is read. A failed page, or J41 rate-limiting claims, stops the sweep where it is;
+  the next sweep goes on from that page.
 - **Needs a J41 backend with the stranded-refund routes.** Against an older backend
   the list read fails with 404 and the sweep files nothing (logged, retried).
 

@@ -22,7 +22,7 @@ const dispDir = path.join(j41Dir, 'dispatcher');
 fs.mkdirSync(dispDir, { recursive: true });
 
 const {
-  sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, refundsReject, refundsReport, drainPendingRefunds,
+  sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, refundsReject, refundsReport, refundsUnblockRefusal, drainPendingRefunds,
   markRefundInflight, clearRefundInflight, readRefundInflight, acquireSendLock, releaseSendLock,
   _resetDispatcherRateLimit, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, NATIVE_COIN,
 } = require('../src/cli.js');
@@ -52,6 +52,7 @@ function fakeJ41(legs) {
         if (j.down) throw new Error('fetch failed');
         const url = new URL(p, 'http://j41');
         if (method === 'GET' && url.pathname === '/v1/me/stranded-refunds') {
+          if (j.onList) { const hooked = j.onList(url); if (hooked) throw hooked; }
           const after = url.searchParams.get('after') || '';
           const limit = Number(url.searchParams.get('limit'));
           j.pageSizes.push(limit);
@@ -60,6 +61,7 @@ function fakeJ41(legs) {
           return { data: page.map((l) => ({ ...j.view(l), ...(j.staleList ? { claimId: null } : {}) })), meta: { nextCursor: owed.length > limit ? page[page.length - 1].legId : null } };
         }
         if (method === 'POST' && url.pathname === '/v1/me/stranded-refunds/claim') {
+          if (j.onClaim) { const hooked = j.onClaim(body); if (hooked) throw hooked; }
           const l = j.legs.get(body.legId);
           if (!l) throw j41Error(404, 'NOT_FOUND');
           if (l.status === 'refunded') throw j41Error(409, 'ALREADY_REFUNDED');
@@ -68,7 +70,8 @@ function fakeJ41(legs) {
           return { data: j.view(l) };
         }
         if (method === 'POST' && url.pathname === '/v1/me/stranded-refunds/refund-txid') {
-          if (j.reportAnswer) throw j.reportAnswer;
+          const refusal = typeof j.reportAnswer === 'function' ? j.reportAnswer(body) : j.reportAnswer;
+          if (refusal) throw refusal;
           const l = j.legs.get(body.legId);
           if (!l) throw j41Error(404, 'NOT_FOUND');
           if (l.status === 'refunded' && l.refundTxid !== body.txid) throw j41Error(409, 'ALREADY_REFUNDED');
@@ -183,8 +186,8 @@ test('W5: 120 stranded legs are all filed (the cursor is followed; no newest-N w
   const l = ledger();
   assert.equal(Object.keys(l).length, 120);
   assert.equal(l['stranded:ext:leg-0119'].refundAmount, 2.19);
-  assert.equal(j.calls.filter((c) => c.method === 'GET').length, 3);
-  assert.ok(j.pageSizes.every((n) => n === 50));
+  assert.equal(j.calls.filter((c) => c.method === 'GET').length, 2);
+  assert.ok(j.pageSizes.every((n) => n === 100));
   assert.equal(sends.length, 0);
 });
 
@@ -328,9 +331,9 @@ test('W11: J41 refuses the transaction for good: kept as refused, shown by `refu
   assert.equal(j.calls.filter((c) => c.path.endsWith('/refund-txid')).length, before);
   assert.equal(sends.length, 1);
   const listed = await quiet(() => refundsList(state, {}));
-  assert.match(listed.text, /SENT and not yet recorded by J41/);
+  assert.match(listed.text, /PAID and not yet recorded by J41/);
   assert.match(listed.text, /J41 REFUSED it \(INSUFFICIENT_REFUND: /);
-  assert.match(listed.text, /Do NOT pay it again/);
+  assert.match(listed.text, /Do NOT approve it again/);
   // The owner checks and reports it by hand once J41 will take it.
   j.reportAnswer = null;
   const done = await quiet(() => refundsReport(state, KEY_A, TX('1')));
@@ -357,7 +360,8 @@ test('W13: `refunds report` for a needs_review leg paid by hand: J41 records it,
   const j = fakeJ41([{ ...LEG_A, payAddress: null }]); const sends = []; const state = makeState(j, sends);
   await quiet(() => sweepStrandedRefunds(state));
   // A wrong id, a bad txid: refused before J41 is asked.
-  await assert.rejects(() => refundsReport(state, 'job-not-stranded', TX('c')), /not a stranded payment/);
+  await assert.rejects(() => refundsReport(state, 'job-not-stranded', TX('c')), /No pending refund entry/);
+  await assert.rejects(() => refundsReport(state, 'stranded:nonsense', TX('c')), /not a stranded payment id/);
   await assert.rejects(() => refundsReport(state, KEY_A, 'abc'), /64-character transaction id/);
   // J41 says no: nothing changes here.
   j.reportAnswer = j41Error(403, 'REFUND_NOT_SELLER_FUNDED');
@@ -374,20 +378,28 @@ test('W13: `refunds report` for a needs_review leg paid by hand: J41 records it,
   assert.equal(sends.length, 0);
 });
 
-test('W14: `refunds report` refuses another txid than the one this dispatcher sent, and an entry with an in-flight send', async () => {
+test('W14: `refunds report` takes no other txid while the one this dispatcher sent may still count', async () => {
   reset();
   const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
   await quiet(() => sweepStrandedRefunds(state));
   j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
   await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
-  j.reportAnswer = null;
-  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /report that transaction, not another/);
+  // Still unconfirmed: it may yet count.
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /could not say that it will not count \(REFUND_UNCONFIRMED\)/);
+  // Not seen by J41, minutes after the send: it may still confirm.
+  j.reportAnswer = j41Error(400, 'TX_NOT_FOUND');
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /may still confirm/);
+  // J41 unreachable: no answer is not "it will not count".
+  j.reportAnswer = j41Error(503, 'UNAVAILABLE');
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /could not say that it will not count/);
   assert.equal(j.legs.get(LEG_A.legId).status, 'owed');
-  markRefundInflight(KEY_A, { buyerAddress: PAYER_R, amount: 2.5, currency: NATIVE_COIN });
-  await assert.rejects(() => refundsReport(state, KEY_A, TX('1')), /in-flight send/);
-  clearRefundInflight(KEY_A);
+  assert.equal(reports()[KEY_A].txid, TX('1'));
+  // J41 takes the recorded one after all: that is the refund, and the other txid is not used.
+  j.reportAnswer = null;
+  const done = await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.deepEqual(done.out, { recorded: true, txid: TX('1') });
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('1'));
 });
-
 test('W15: the in-flight lock still applies: a marker blocks approve and the drain; a held send lock blocks the send', async () => {
   reset();
   const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
@@ -460,24 +472,48 @@ test('W18: two dispatchers that both read the list before either claimed: J41\'s
   assert.match(text, /not filed — CLAIMED_ELSEWHERE/);
 });
 
-test('W19: after a send, the paid key alone stops a second filing, and so does the waiting report alone', async () => {
-  for (const lose of [[LEDGER, STRANDED_REPORTS_PATH], [LEDGER, REFUNDED]]) {
-    reset();
-    const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
-    await quiet(() => sweepStrandedRefunds(state));
-    j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
-    await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
-    assert.equal(sends.length, 1);
-    for (const f of lose) fs.unlinkSync(f);
-    j.reportAnswer = j41Error(503, 'UNAVAILABLE'); // J41 keeps listing the leg as owed
-    _resetDispatcherRateLimit(false);
-    await quiet(() => sweepStrandedRefunds(makeState(j, sends)));
-    assert.deepEqual(ledger(), {}, `lost ${lose.map((f) => path.basename(f))}: the leg must not be filed again`);
-    assert.equal(sends.length, 1);
-  }
-});
+test('W19: after a send, the waiting report alone stops a second filing; the paid key alone files a "may already be paid" notice that cannot be sent', async () => {
+  // The waiting report alone (ledger and paid key lost).
+  reset();
+  let j = fakeJ41([LEG_A]); let sends = []; let state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(sends.length, 1);
+  for (const f of [LEDGER, REFUNDED]) fs.unlinkSync(f);
+  j.reportAnswer = j41Error(503, 'UNAVAILABLE'); // J41 keeps listing the leg as owed
+  _resetDispatcherRateLimit(false);
+  await quiet(() => sweepStrandedRefunds(makeState(j, sends)));
+  assert.deepEqual(ledger(), {}, 'the leg must not be filed again');
+  assert.equal(sends.length, 1);
 
-test('W20: `refunds report` with only the waiting report left (the ledger entry is gone) still refuses another txid', async () => {
+  // The paid key alone (review M-3: a crash between the paid record and the report record).
+  reset();
+  j = fakeJ41([LEG_A]); sends = []; state = makeState(j, sends);
+  fs.writeFileSync(REFUNDED, JSON.stringify([KEY_A]));
+  const first = await quiet(() => sweepStrandedRefunds(state));
+  assert.match(first.text, /record says it REFUNDED this payment, but it has no transaction id and J41 still lists it as owed/);
+  assert.match(first.text, new RegExp(`refunds report ${KEY_A.replace(/[:.]/g, '.')} <txid>`));
+  assert.equal(ledger()[KEY_A].status, 'needs_review');
+  assert.equal(ledger()[KEY_A].paidKeyNoTxid, true);
+  assert.deepEqual(state.events.map((e) => e.t), ['refund.needs_review']);
+  assert.equal(j.calls.filter((c) => c.path.endsWith('/claim')).length, 0, 'a notice, not a claim');
+  const listed = await quiet(() => refundsList(state, {}));
+  assert.match(listed.text, /MAY ALREADY BE PAID/);
+  // Said once, not every five minutes; and it cannot be approved or drained.
+  const again = await quiet(() => sweepStrandedRefunds(state));
+  assert.doesNotMatch(again.text, /REFUNDED this payment/);
+  assert.equal(state.events.length, 1);
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  await quiet(() => drainPendingRefunds(state));
+  assert.equal(sends.length, 0);
+  // The owner finds the transaction and reports it: J41 records it.
+  const done = await quiet(() => refundsReport(state, KEY_A, TX('c')));
+  assert.equal(done.out.recorded, true);
+  assert.equal(ledger()[KEY_A].status, 'refunded');
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('c'));
+});
+test('W20: `refunds report` with only the ledger entry, or only the waiting report, left still refuses another txid while the first may count', async () => {
   reset();
   const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
   await quiet(() => sweepStrandedRefunds(state));
@@ -487,12 +523,14 @@ test('W20: `refunds report` with only the waiting report left (the ledger entry 
   // Only the ledger entry left (the report file is lost): its recorded txid is the one that may be reported.
   const keptReports = fs.readFileSync(STRANDED_REPORTS_PATH, 'utf8');
   fs.unlinkSync(STRANDED_REPORTS_PATH);
-  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /report that transaction, not another/);
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /this dispatcher has 1{64} for /);
   assert.equal(j.legs.get(LEG_A.legId).status, 'owed');
   fs.writeFileSync(STRANDED_REPORTS_PATH, keptReports);
   fs.unlinkSync(LEDGER);
-  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /report that transaction, not another/);
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('d')), /this dispatcher has 1{64} for /);
   assert.equal(j.legs.get(LEG_A.legId).status, 'owed');
+  j.reportAnswer = null;
   const ok = await quiet(() => refundsReport(state, KEY_A, TX('1')));
   assert.equal(ok.out.recorded, true);
   assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('1'));
@@ -507,4 +545,474 @@ test('W21: approve never sends a stranded refund to one of this dispatcher\'s ow
   assert.equal(sends.length, 0);
   assert.match(r.text, /no usable pay address/);
   assert.equal(ledger()[KEY_A].status, 'needs_review');
+});
+
+// ── Fix round 1 (review of Task 5) ───────────────────────────────────────────
+
+/** A send that broadcasts and then loses the connection: the dispatcher cannot tell it landed. */
+function landedThenThrew(sends) {
+  return async (addr, amt) => { sends.push({ addr, amt }); if (sends.length === 1) throw new Error('socket hang up'); return TX('2'); };
+}
+
+test('W22 (I-1): a send that LANDED but looked failed: `refunds report` records it on the blocked entry, and the next drain sends nothing more', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = [];
+  const state = makeState(j, sends, landedThenThrew(sends));
+  await quiet(() => sweepStrandedRefunds(state));
+  const approved = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(sends.length, 1);
+  assert.ok(readRefundInflight(KEY_A), 'blocked in flight');
+  assert.equal(ledger()[KEY_A].status, 'approved');
+  // What it tells the owner: the "it arrived" branch first, `unblock` only for "did NOT arrive".
+  assert.match(approved.text, new RegExp(`it ARRIVED: +j41-dispatcher refunds report ${KEY_A} <txid>`));
+  assert.ok(approved.text.indexOf('it ARRIVED') < approved.text.indexOf('refunds unblock'));
+
+  // The owner finds the transaction on chain and reports it. No money moves.
+  const r = await quiet(() => refundsReport(state, KEY_A, TX('c')));
+  assert.equal(r.out.recorded, true);
+  assert.doesNotMatch(r.text, /unblock/);
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('c'));
+  assert.equal(readRefundInflight(KEY_A), null, 'the block is lifted once J41 has the refund');
+  assert.match(refunded(), new RegExp(KEY_A));
+  assert.equal(ledger()[KEY_A].status, 'refunded');
+  assert.equal(ledger()[KEY_A].refundTxid, TX('c'));
+
+  for (let i = 0; i < 3; i++) { _resetDispatcherRateLimit(false); await quiet(() => drainPendingRefunds(state)); await quiet(() => sweepStrandedRefunds(state)); }
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(sends.length, 1, 'exactly the one send that landed');
+});
+
+test('W23 (I-1): J41 not ready, or refusing: the block STAYS, nothing names unblock, nothing is sent; J41 recording it later lifts the block', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = [];
+  const state = makeState(j, sends, landedThenThrew(sends));
+  await quiet(() => sweepStrandedRefunds(state));
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+
+  // Refused for good (the owner typed some other transaction): nothing kept, still blocked.
+  j.reportAnswer = j41Error(400, 'REFUND_WRONG_RECIPIENT', 'does not pay the buyer');
+  const no = await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.equal(no.out.recorded, false);
+  assert.match(no.text, /J41 REFUSED/);
+  assert.match(no.text, /stays BLOCKED: that send may have landed/);
+  assert.doesNotMatch(no.text, /unblock/);
+  assert.ok(readRefundInflight(KEY_A));
+  assert.deepEqual(reports(), {});
+  assert.doesNotMatch(refunded(), new RegExp(KEY_A));
+
+  // Not yet (one block short): the txid is kept, the block stays.
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  const wait = await quiet(() => refundsReport(state, KEY_A, TX('c')));
+  assert.equal(wait.out.recorded, false);
+  assert.equal(wait.out.queued, true);
+  assert.match(wait.text, /nothing is sent for this payment while it waits/);
+  assert.match(wait.text, /stays BLOCKED/);
+  assert.doesNotMatch(wait.text, /unblock/);
+  assert.ok(readRefundInflight(KEY_A));
+  assert.equal(reports()[KEY_A].txid, TX('c'));
+  assert.equal(reports()[KEY_A].byHand, true);
+  // `unblock` now refuses: a refund transaction is on record.
+  assert.match(refundsUnblockRefusal(KEY_A), /already reported for it and waits for J41/);
+  // Even with the marker gone (someone unblocked by hand), the waiting report stops every send path.
+  assert.ok(acquireSendLock(KEY_A)); clearRefundInflight(KEY_A); releaseSendLock(KEY_A);
+  const drained = await quiet(() => drainPendingRefunds(state));
+  assert.match(drained.text, /NOT sending — a refund transaction \(c{64}\) is already reported/);
+  const reapproved = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.match(reapproved.text, /REFUSED: .*already reported for it/);
+  assert.equal(sends.length, 1);
+  markRefundInflight(KEY_A, { buyerAddress: PAYER_R, amount: 2.5, currency: NATIVE_COIN });
+
+  // The block confirms: the sweep's own re-report records it and lifts the block.
+  j.reportAnswer = null;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('c'));
+  assert.equal(readRefundInflight(KEY_A), null);
+  assert.match(refunded(), new RegExp(KEY_A));
+  assert.equal(ledger()[KEY_A].status, 'refunded');
+  assert.deepEqual(reports(), {});
+  assert.equal(refundsUnblockRefusal(KEY_A), 'a refund transaction (' + TX('c') + ') is recorded for it');
+  _resetDispatcherRateLimit(false);
+  await quiet(() => drainPendingRefunds(state));
+  assert.equal(sends.length, 1);
+});
+
+test('W24 (I-1): no message steers to unblock for a send that may have landed: every surface gives the "it arrived" step first', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = [];
+  const state = makeState(j, sends, landedThenThrew(sends));
+  await quiet(() => sweepStrandedRefunds(state));
+  const surfaces = [
+    await quiet(() => refundsApprove(state, KEY_A, { yes: true })),   // the failed send
+    await quiet(() => refundsApprove(state, KEY_A, { yes: true })),   // approve again: refused
+    await quiet(() => drainPendingRefunds(state)),
+    await quiet(() => refundsList(state, {})),
+  ];
+  for (const s of surfaces) {
+    assert.match(s.text, new RegExp(`refunds report ${KEY_A} <txid>`));
+    assert.match(s.text, /it did NOT arrive: +j41-dispatcher refunds unblock/);
+    assert.ok(s.text.indexOf('it ARRIVED') >= 0 && s.text.indexOf('it ARRIVED') < s.text.indexOf('refunds unblock'));
+  }
+  const all = await quiet(() => refundsApproveAll(state, { yes: true }));
+  assert.match(all.text, /may be on-chain/);
+  assert.doesNotMatch(all.text, /unblock/);
+  assert.equal(sends.length, 1);
+  // The source names the unblock command in ONE place: the two-branch guidance.
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.equal(src.match(/j41-dispatcher refunds unblock/g).length, 1);
+  assert.match(src, /it ARRIVED: {8}j41-dispatcher refunds report \$\{id\} <txid>[^\n]*\n[^\n]*it did NOT arrive: j41-dispatcher refunds unblock \$\{id\}/);
+  assert.doesNotMatch(src, /resolve it with refunds unblock/);
+});
+
+test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report` records it through J41; a refusal keeps the block', async () => {
+  reset();
+  const j = fakeJ41([]); const sends = []; const state = makeState(j, sends);
+  const JOB = 'job-dispute-1';
+  const submitted = []; let answer = null;
+  j.client.submitRefundTxid = async (jobId, txid) => { submitted.push([jobId, txid]); if (answer) throw answer; };
+  const base = { agentInfoId: 'agent-1', orphan: { jobAmount: 10, currency: NATIVE_COIN }, refundAmount: 2.5, refundPercent: 25, buyerAddress: BUYER_I, status: 'approved' };
+  fs.writeFileSync(LEDGER, JSON.stringify({ [JOB]: { ...base, disputeId: 'd-1' }, 'job-crash-1': { ...base }, 'job-crash-2': { ...base } }));
+  markRefundInflight(JOB, { buyerAddress: BUYER_I, amount: 2.5, currency: NATIVE_COIN });
+  markRefundInflight('job-crash-1', { buyerAddress: BUYER_I, amount: 2.5, currency: NATIVE_COIN });
+
+  await assert.rejects(() => refundsReport(state, JOB, 'nope'), /64-character/);
+  answer = j41Error(400, 'REFUND_UNCONFIRMED', 'not yet');
+  const no = await quiet(() => refundsReport(state, JOB, TX('c')));
+  assert.equal(no.out.recorded, false);
+  assert.match(no.text, /stays BLOCKED: that send may have landed/);
+  assert.doesNotMatch(no.text, /unblock/);
+  assert.ok(readRefundInflight(JOB));
+  assert.equal(ledger()[JOB].status, 'approved');
+  assert.doesNotMatch(refunded(), /job-dispute-1/);
+
+  answer = null;
+  const yes = await quiet(() => refundsReport(state, JOB, TX('c')));
+  assert.equal(yes.out.recorded, true);
+  assert.deepEqual(submitted[submitted.length - 1], [JOB, TX('c')]);
+  assert.equal(readRefundInflight(JOB), null);
+  assert.equal(ledger()[JOB].status, 'refunded');
+  assert.equal(ledger()[JOB].refundTxid, TX('c'));
+  assert.match(refunded(), /job-dispute-1/);
+
+  // A refund with no dispute has no platform record: reportable only to resolve a blocked send.
+  const crash = await quiet(() => refundsReport(state, 'job-crash-1', TX('d')));
+  assert.equal(crash.out.recorded, true);
+  assert.equal(readRefundInflight('job-crash-1'), null);
+  assert.match(refunded(), /job-crash-1/);
+  await assert.rejects(() => refundsReport(state, 'job-crash-2', TX('e')), /no blocked send to resolve and no dispute/);
+  assert.equal(ledger()['job-crash-2'].status, 'approved');
+  assert.equal(sends.length, 0);
+  // J41 already holding a refund for the dispute (its watcher saw the payment) is "recorded" too.
+  fs.writeFileSync(LEDGER, JSON.stringify({ 'job-dispute-2': { ...base, disputeId: 'd-2' } }));
+  markRefundInflight('job-dispute-2', { buyerAddress: BUYER_I, amount: 2.5, currency: NATIVE_COIN });
+  answer = j41Error(409, 'ALREADY_SUBMITTED');
+  assert.equal((await quiet(() => refundsReport(state, 'job-dispute-2', TX('f')))).out.recorded, true);
+  assert.equal(readRefundInflight('job-dispute-2'), null);
+});
+
+test('W26 (M-1): a sent refund that never confirms is flagged by `refunds list`, and a replacement paid by hand can then be reported', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = (body) => (body.txid === TX('1') ? j41Error(400, 'TX_NOT_FOUND') : null);
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(sends.length, 1);
+  const fresh = await quiet(() => refundsList(state, {}));
+  assert.match(fresh.text, /sent by this dispatcher, waiting \d+m\)/);
+  assert.match(fresh.text, /reports it again by itself/);
+  assert.doesNotMatch(fresh.text, /it expired/);
+  // Minutes after the send, "not on chain" may only mean "not seen yet": no replacement.
+  await assert.rejects(() => refundsReport(state, KEY_A, TX('e')), /may still confirm/);
+  assert.equal(j.legs.get(LEG_A.legId).status, 'owed');
+
+  // Three hours on.
+  const all = reports(); all[KEY_A].queuedAt = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  fs.writeFileSync(STRANDED_REPORTS_PATH, JSON.stringify(all));
+  const stale = await quiet(() => refundsList(state, {}));
+  assert.match(stale.text, /waiting 3h\)/);
+  assert.match(stale.text, /J41 has not recorded it after 3h/);
+  assert.match(stale.text, new RegExp(`refunds report ${KEY_A} <new txid>`));
+  const done = await quiet(() => refundsReport(state, KEY_A, TX('e')));
+  assert.equal(done.out.recorded, true);
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('e'));
+  assert.equal(ledger()[KEY_A].refundTxid, TX('e'));
+  assert.equal(ledger()[KEY_A].replacedRefundTxid, TX('1'));
+  assert.deepEqual(reports(), {});
+  assert.equal(sends.length, 1, 'the report never sends');
+});
+
+test('W27 (M-2): a refund paid by hand and reported before it confirmed is kept and re-reported; the entry cannot be approved meanwhile', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(ledger()[KEY_A].status, 'pending_approval');
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  const r = await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.deepEqual([r.out.recorded, r.out.queued], [false, true]);
+  assert.equal(reports()[KEY_A].txid, TX('d'));
+  assert.equal(reports()[KEY_A].byHand, true);
+  assert.equal(reports()[KEY_A].agentInfoId, 'agent-1');
+  const queuedAt = reports()[KEY_A].queuedAt;
+  // Reporting the same txid again keeps its age.
+  await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.equal(reports()[KEY_A].queuedAt, queuedAt);
+  // Approve, approve --all, and a drain of an entry forced to approved: none sends.
+  const a = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.match(a.text, /REFUSED/);
+  assert.equal(ledger()[KEY_A].status, 'pending_approval');
+  await quiet(() => refundsApproveAll(state, { yes: true }));
+  const l = ledger(); l[KEY_A].status = 'approved'; fs.writeFileSync(LEDGER, JSON.stringify(l));
+  fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [{ address: PAYER_R }], active_jobs: [] }));
+  await quiet(() => drainPendingRefunds(state));
+  assert.equal(sends.length, 0);
+  assert.ok(ledger()[KEY_A], 'the entry is kept');
+  // A typing error in a hand report can be corrected at once (J41 says the typed one is not on chain).
+  j.reportAnswer = (body) => (body.txid === TX('d') ? j41Error(400, 'TX_NOT_FOUND') : j41Error(400, 'REFUND_UNCONFIRMED'));
+  const fixed = await quiet(() => refundsReport(state, KEY_A, TX('e')));
+  assert.equal(fixed.out.queued, true);
+  assert.deepEqual([reports()[KEY_A].txid, reports()[KEY_A].replaces, reports()[KEY_A].byHand], [TX('e'), TX('d'), true]);
+  // It confirms: the sweep reports it, J41 records it, the entry reads refunded.
+  j.reportAnswer = null;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('e'));
+  assert.equal(ledger()[KEY_A].status, 'refunded');
+  assert.match(refunded(), new RegExp(KEY_A));
+  assert.equal(sends.length, 0);
+});
+
+test('W28 (M-3): a send whose report record was never written (the txid is still in the ledger) is reported by the next sweep', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  fs.unlinkSync(STRANDED_REPORTS_PATH); // the crash: paid key and ledger txid written, the report record not
+  j.reportAnswer = null;
+  const s1 = await quiet(() => sweepStrandedRefunds(state));
+  assert.match(s1.text, /was sent and never reported — reporting it now/);
+  assert.equal(reports()[KEY_A].txid, TX('1'));
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('1'));
+  assert.deepEqual(reports(), {});
+  assert.equal(sends.length, 1);
+});
+
+test('W29 (M-4): an allowlist block never drops a stranded entry or marks it refunded: it goes back to the owner, once', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  const l = ledger(); l[KEY_A].status = 'approved'; fs.writeFileSync(LEDGER, JSON.stringify(l)); // approved; the address is not on the allowlist
+  const d = await quiet(() => drainPendingRefunds(state));
+  assert.match(d.text, /not in allowlist — nothing was sent/);
+  assert.match(d.text, new RegExp(`refunds approve ${KEY_A}`));
+  assert.equal(ledger()[KEY_A].status, 'pending_approval');
+  assert.match(ledger()[KEY_A].blockedReason, /allowlist/);
+  const claims = j.calls.filter((c) => c.path.endsWith('/claim')).length;
+  for (let i = 0; i < 3; i++) { await quiet(() => drainPendingRefunds(state)); await quiet(() => sweepStrandedRefunds(state)); }
+  assert.equal(state.events.length, 1, 'never filed a second time');
+  assert.equal(j.calls.filter((c) => c.path.endsWith('/claim')).length, claims, 'and no further claim');
+  assert.equal(sends.length, 0);
+  assert.doesNotMatch(refunded(), new RegExp(KEY_A));
+  // The owner approves it again: sent once.
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(sends.length, 1);
+  assert.equal(ledger()[KEY_A].status, 'refunded');
+});
+
+test('W30 (M-4): approve never writes `refunded` for an entry the allowlist dropped without a send', async () => {
+  reset();
+  const j = fakeJ41([]); const sends = [];
+  const state = makeState(j, sends);
+  // The allowlist is emptied between the approval's add and the send (another process rewrote the file).
+  const session = state._testAgentSession; let reads = 0;
+  Object.defineProperty(state, '_testAgentSession', { get() { reads += 1; if (reads >= 3) fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [], active_jobs: [] })); return session; } });
+  fs.writeFileSync(LEDGER, JSON.stringify({ 'job-crash-9': { agentInfoId: 'agent-1', orphan: { jobAmount: 10, currency: NATIVE_COIN }, refundAmount: 2.5, refundPercent: 25, buyerAddress: PAYER_R, status: 'pending_approval' } }));
+  const a = await quiet(() => refundsApprove(state, 'job-crash-9', { yes: true }));
+  assert.equal(sends.length, 0);
+  assert.match(a.text, /not in allowlist/);
+  assert.equal(ledger()['job-crash-9'].status, 'rejected');
+  assert.match(ledger()['job-crash-9'].rejectedReason, /not sent/);
+  assert.equal(ledger()['job-crash-9'].refundTxid, undefined);
+  assert.equal(a.out.status, 'rejected');
+});
+
+test('W31 (M-5): the drain removes only the entry it sent: one filed while the send was in the air survives, and one rejected meanwhile is not sent', async () => {
+  reset();
+  const LEG_B = { ...LEG_A, legId: 'ext:bbbb2222-0000-4000-8000-000000000002', jobId: 'job-bbbb' };
+  const KEY_B = `stranded:${LEG_B.legId}`;
+  const j = fakeJ41([LEG_A, LEG_B]); const sends = [];
+  const state = makeState(j, sends, async (addr, amt) => {
+    sends.push({ addr, amt });
+    // While this send is in the air, another process files a new entry and rejects the next approved one.
+    const now = ledger();
+    now['stranded:ext:filed-meanwhile'] = { kind: 'stranded', legId: 'ext:filed-meanwhile', status: 'pending_approval', refundAmount: 1 };
+    now[KEY_B].status = 'rejected';
+    fs.writeFileSync(LEDGER, JSON.stringify(now));
+    return TX(String(sends.length));
+  });
+  await quiet(() => sweepStrandedRefunds(state));
+  const l = ledger(); l[KEY_A].status = 'approved'; l[KEY_B].status = 'approved'; fs.writeFileSync(LEDGER, JSON.stringify(l));
+  fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [{ address: PAYER_R }], active_jobs: [] }));
+  await quiet(() => drainPendingRefunds(state));
+  assert.equal(sends.length, 1, 'the entry rejected meanwhile is not sent');
+  const after = ledger();
+  assert.equal(after[KEY_A], undefined, 'the sent entry is removed');
+  assert.equal(after['stranded:ext:filed-meanwhile'].status, 'pending_approval', 'the entry filed meanwhile survives');
+  assert.equal(after[KEY_B].status, 'rejected');
+});
+
+test('W32 (M-7): an unreadable stranded-reports.json fails closed: nothing is filed, nothing is sent, and every surface says so', async () => {
+  reset();
+  const LEG_B = { ...LEG_A, legId: 'ext:bbbb2222-0000-4000-8000-000000000002', jobId: 'job-bbbb' };
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.legs.set(LEG_B.legId, { claimId: null, status: 'owed', refundTxid: null, currency: NATIVE_COIN, kind: 'extension', buyerVerusId: BUYER_I, txid: TX('9'), createdAt: '2026-12-11T00:00:00.000Z', ...LEG_B });
+  for (const bad of ['{ "stranded:ext', '[]', 'null']) {
+    fs.writeFileSync(STRANDED_REPORTS_PATH, bad);
+    const calls = j.calls.length;
+    const s = await quiet(() => sweepStrandedRefunds(state));
+    assert.match(s.text, /unreadable stranded-reports file .* nothing filed/);
+    assert.deepEqual(Object.keys(ledger()), [KEY_A], 'the second leg is not filed');
+    assert.equal(j.calls.length, calls, 'J41 is not even asked');
+    const a = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+    assert.match(a.text, /REFUSED: .*unreadable stranded-reports file/);
+    assert.equal(ledger()[KEY_A].status, 'pending_approval');
+    const forced = ledger(); forced[KEY_A].status = 'approved'; fs.writeFileSync(LEDGER, JSON.stringify(forced));
+    fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [{ address: PAYER_R }], active_jobs: [] }));
+    const d = await quiet(() => drainPendingRefunds(state));
+    assert.match(d.text, /NOT sending — unreadable stranded-reports file/);
+    forced[KEY_A].status = 'pending_approval'; fs.writeFileSync(LEDGER, JSON.stringify(forced));
+    assert.equal(sends.length, 0);
+    await assert.rejects(() => refundsReport(state, KEY_A, TX('c')), /unreadable stranded-reports file/);
+    assert.match(refundsUnblockRefusal(KEY_A), /unreadable stranded-reports file/);
+    const listed = await quiet(() => refundsList(state, {}));
+    assert.match(listed.text, /unreadable stranded-reports file/);
+    assert.match(listed.text, /no stranded payment is filed or sent/);
+    assert.equal(fs.readFileSync(STRANDED_REPORTS_PATH, 'utf8'), bad, 'the file is left for the owner to repair');
+  }
+});
+
+test('W33 (M-8): 250 legs are walked 100 a page; a failed page keeps what was read and the next sweep goes on from there', async () => {
+  reset();
+  const many = Array.from({ length: 250 }, (_, i) => ({ legId: `ext:leg-${String(i).padStart(4, '0')}`, jobId: `job-${i}`, payAddress: PAYER_R, amount: 1 }));
+  const j = fakeJ41(many); const sends = []; const state = makeState(j, sends);
+  let fail = true;
+  j.onList = (url) => (fail && url.searchParams.get('after') === 'ext:leg-0099' ? j41Error(429, 'RATE_LIMITED') : null);
+  const s1 = await quiet(() => sweepStrandedRefunds(state));
+  assert.match(s1.text, /could not read stranded payments/);
+  assert.equal(Object.keys(ledger()).length, 100, 'the first page is filed although the second failed');
+  fail = false;
+  let from = j.calls.length;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(Object.keys(ledger()).length, 250);
+  const gets = () => j.calls.slice(from).filter((c) => c.method === 'GET').map((c) => new URL(c.path, 'http://j').searchParams.get('after') || '');
+  assert.deepEqual(gets(), ['ext:leg-0099', 'ext:leg-0199'], 'it resumed at the failed page, not at the start');
+  assert.equal(j.calls.slice(from).filter((c) => c.path.endsWith('/claim')).length, 150);
+  // A finished walk starts over next time, and a quiet sweep claims nothing.
+  from = j.calls.length;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.deepEqual(gets(), ['', 'ext:leg-0099', 'ext:leg-0199']);
+  assert.equal(j.calls.slice(from).filter((c) => c.path.endsWith('/claim')).length, 0);
+  assert.equal(state.events.length, 250);
+  assert.equal(sends.length, 0);
+});
+
+test('W34 (M-8): a rate-limited claim stops the filing for this tick (what was claimed is filed) and the next sweep goes on', async () => {
+  reset();
+  const many = Array.from({ length: 250 }, (_, i) => ({ legId: `ext:leg-${String(i).padStart(4, '0')}`, jobId: `job-${i}`, payAddress: PAYER_R, amount: 1 }));
+  const j = fakeJ41(many); const sends = []; const state = makeState(j, sends);
+  let budget = 130;
+  j.onClaim = () => { budget -= 1; return budget < 0 ? j41Error(429, 'RATE_LIMITED') : null; };
+  const s1 = await quiet(() => sweepStrandedRefunds(state));
+  assert.match(s1.text, /rate-limiting claims — the rest is filed on the next sweep/);
+  assert.equal(Object.keys(ledger()).length, 130);
+  assert.equal(j.calls.filter((c) => c.path.endsWith('/claim')).length, 131, 'it stopped at the first 429');
+  assert.equal(j.calls.filter((c) => c.method === 'GET').length, 2, 'and read no further page');
+  budget = 1000;
+  const from = j.calls.length;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(Object.keys(ledger()).length, 250);
+  assert.equal(new URL(j.calls.slice(from).find((c) => c.method === 'GET').path, 'http://j').searchParams.get('after'), 'ext:leg-0099');
+  assert.equal(j.calls.slice(from).filter((c) => c.path.endsWith('/claim')).length, 120);
+});
+
+test('W35 (M-8): the files are read again before a page is written: an entry another process wrote meanwhile is not overwritten, a paid key is not filed', async () => {
+  reset();
+  const LEG_B = { ...LEG_A, legId: 'ext:bbbb2222-0000-4000-8000-000000000002', jobId: 'job-bbbb' };
+  const LEG_C = { ...LEG_A, legId: 'ext:cccc3333-0000-4000-8000-000000000003', jobId: 'job-cccc' };
+  const KEY_B = `stranded:${LEG_B.legId}`; const KEY_C = `stranded:${LEG_C.legId}`;
+  const j = fakeJ41([LEG_A, LEG_B, LEG_C]); const sends = []; const state = makeState(j, sends);
+  j.onClaim = (body) => {
+    if (body.legId === LEG_C.legId) {
+      // Another process (`refunds report`) settles A and B while this sweep is between its read and its write.
+      fs.writeFileSync(LEDGER, JSON.stringify({ [KEY_A]: { kind: 'stranded', legId: LEG_A.legId, status: 'refunded', refundTxid: TX('7') } }));
+      fs.writeFileSync(REFUNDED, JSON.stringify([KEY_B]));
+    }
+    return null;
+  };
+  await quiet(() => sweepStrandedRefunds(state));
+  const l = ledger();
+  assert.deepEqual(Object.keys(l).sort(), [KEY_A, KEY_C].sort());
+  assert.equal(l[KEY_A].status, 'refunded', 'not overwritten by this sweep\'s pending_approval');
+  assert.equal(l[KEY_A].refundTxid, TX('7'));
+  assert.equal(l[KEY_C].status, 'pending_approval');
+  assert.deepEqual(state.events.map((e) => e.d.jobId), [KEY_C]);
+});
+
+test('W36 (M-11c): a waiting report whose sovagent is no longer in this dispatcher is said out loud by the sweep and by `refunds list`', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  const here = await quiet(() => sweepStrandedRefunds(state));
+  assert.doesNotMatch(here.text, /no longer in this dispatcher/);
+  const gone = makeState(j, sends); gone.agents[0].id = 'agent-2';
+  const s = await quiet(() => sweepStrandedRefunds(gone));
+  assert.match(s.text, new RegExp(`${KEY_A}: its refund 1{64} is NOT reported to J41 — sovagent agent-1 is no longer in this dispatcher`));
+  const listed = await quiet(() => refundsList(gone, {}));
+  assert.match(listed.text, /NOT being reported: sovagent agent-1 is no longer in this dispatcher/);
+  assert.doesNotMatch((await quiet(() => refundsList(state, {}))).text, /NOT being reported/);
+  assert.equal(reports()[KEY_A].txid, TX('1'), 'the record is kept');
+});
+
+test('W37 (M-1): a sent refund J41 refused for good can be replaced by one paid by hand; the refused one is kept on the entry', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = (body) => (body.txid === TX('1') ? j41Error(400, 'INSUFFICIENT_REFUND', 'short') : null);
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.equal(reports()[KEY_A].refusedCode, 'INSUFFICIENT_REFUND');
+  const done = await quiet(() => refundsReport(state, KEY_A, TX('e')));
+  assert.match(done.text, /J41 does not count 1{64} for .* \(INSUFFICIENT_REFUND\); reporting e{64} in its place/);
+  assert.equal(done.out.recorded, true);
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('e'));
+  assert.equal(ledger()[KEY_A].replacedRefundTxid, TX('1'));
+  assert.deepEqual(reports(), {});
+  assert.equal(sends.length, 1);
+});
+
+test('W38: `refunds report` works with nothing left but the id; a waiting hand report J41 then refuses for good is marked refused and not re-reported', async () => {
+  // The ledger entry and the report record are gone (a drained entry, a lost file): the id carries the leg.
+  reset();
+  let j = fakeJ41([LEG_A]); let sends = []; let state = makeState(j, sends);
+  fs.writeFileSync(REFUNDED, JSON.stringify([KEY_A]));
+  const bare = await quiet(() => refundsReport(state, KEY_A, TX('c')));
+  assert.equal(bare.out.recorded, true);
+  assert.equal(j.legs.get(LEG_A.legId).refundTxid, TX('c'));
+
+  reset();
+  j = fakeJ41([LEG_A]); sends = []; state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  j.reportAnswer = j41Error(400, 'REFUND_UNCONFIRMED');
+  await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.equal(reports()[KEY_A].refusedAt, undefined);
+  j.reportAnswer = j41Error(400, 'INSUFFICIENT_REFUND', 'short');
+  const no = await quiet(() => refundsReport(state, KEY_A, TX('d')));
+  assert.equal(no.out.recorded, false);
+  assert.equal(reports()[KEY_A].refusedCode, 'INSUFFICIENT_REFUND');
+  const before = j.calls.filter((c) => c.path.endsWith('/refund-txid')).length;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(j.calls.filter((c) => c.path.endsWith('/refund-txid')).length, before, 'a refused report is not sent in a loop');
+  assert.match((await quiet(() => refundsList(state, {}))).text, /J41 REFUSED it \(INSUFFICIENT_REFUND/);
+  assert.equal(sends.length, 0);
 });

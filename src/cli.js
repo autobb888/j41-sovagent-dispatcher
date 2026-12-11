@@ -11664,6 +11664,21 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // Terminal. Preserve the historical differential: an allowlist block DROPS the
       // entry (it will never pass), a rate/value block KEEPS it for operator review.
       if (_gate.checks.counterparty === 'fail') {
+        if (isStrandedEntry(entry)) {
+          // A stranded payment is owed until J41 records its refund: an allowlist
+          // block never drops it. Back to the owner, who approves it again (the
+          // approval puts the address on the allowlist).
+          const _al = loadPendingRefunds(ledgerPath);
+          if (_al[jobId]) {
+            _al[jobId].status = 'pending_approval';
+            _al[jobId].blockedReason = 'refund address was not in the allowlist at send time';
+            savePendingRefunds(_al, ledgerPath);
+          }
+          entry.status = 'pending_approval';
+          console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — nothing was sent for ${jobId}.`);
+          console.error(`  [refund]    It is back in the approval queue: j41-dispatcher refunds approve ${jobId}`);
+          return false;
+        }
         console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — skipping refund for ${jobId.substring(0, 8)}`);
         return true;
       }
@@ -11705,7 +11720,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // A stranded payment: tell J41 which transaction refunded the leg. J41 checks
       // it on chain before the leg reads refunded; until it answers, the txid stays
       // in stranded-reports.json and the stranded sweep reports it again.
-      await recordStrandedRefundSent(agent, jobId, entry, txid);
+      await recordStrandedRefundSent(agent, jobId, entry, txid, ledgerPath);
     } else {
       // Only close the dispute on-chain when this refund is tied to a dispute.
       if (entry.disputeId) {
@@ -11748,8 +11763,8 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     } else if (readRefundInflight(jobId)) {
       noteRefundInflightFailure(jobId, e.message);
       console.error(`  [refund] ⛔ ${jobId.substring(0, 8)}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
-      console.error('  [refund]    BLOCKED to avoid paying twice. Verify the buyer address on-chain, then:');
-      console.error(`  [refund]      j41-dispatcher refunds unblock ${jobId}   (after confirming it did NOT arrive)`);
+      console.error('  [refund]    BLOCKED to avoid paying twice.');
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ')) console.error(line);
     } else {
       // We threw BEFORE the marker was written — no session, auth backoff, agent
       // missing, allowlist. Nothing was sent and nothing is blocked, so telling
@@ -11798,8 +11813,8 @@ async function drainPendingRefunds(state, opts = {}) {
       : m.lastError ? `failed mid-send (${m.lastError})` : 'was interrupted mid-send';
     const what = m.unreadable ? 'a refund' : `a refund of ${m.amount} ${m.currency || ''} to ${m.buyerAddress}`;
     console.error(`  [refund] ⛔ ${id.substring(0, 8)}: ${what} ${why}.`);
-    console.error('           NOT re-sending — it may already be on-chain. Verify that address, then:');
-    console.error(`             j41-dispatcher refunds unblock ${id}   (only after confirming it did NOT arrive)`);
+    console.error('           NOT re-sending — it may already be on-chain.');
+    for (const line of refundInflightGuidance(id, '           ')) console.error(line);
   }
 
   const approvedIds = jobIds.filter(id => pending[id].status === 'approved' && !readRefundInflight(id));
@@ -11816,10 +11831,19 @@ async function drainPendingRefunds(state, opts = {}) {
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : ''));
 
   for (const jobId of approvedIds) {
-    const success = await attemptPendingRefund(state, jobId, pending[jobId], ledgerPath);
+    // The ledger is shared with `refunds approve|reject|report` and the sweeps, in
+    // this process and others: read the entry as it is now, and afterwards remove
+    // only this key from the ledger as it is then. Saving the snapshot taken at the
+    // top would wipe an entry filed while a send was in the air.
+    const current = loadPendingRefunds(ledgerPath)[jobId];
+    if (!current || current.status !== 'approved') continue;
+    const success = await attemptPendingRefund(state, jobId, current, ledgerPath);
     if (success) {
-      delete pending[jobId];
-      savePendingRefunds(pending, ledgerPath);
+      const now = loadPendingRefunds(ledgerPath);
+      if (now[jobId]) {
+        delete now[jobId];
+        savePendingRefunds(now, ledgerPath);
+      }
     }
   }
   console.log(`✅ Pending-refunds drain complete\n`);
@@ -11973,9 +11997,9 @@ async function sweepDisputesForRefund(state) {
 // ── Stranded payments → the approval queue ───────────────────────────────────
 
 const {
-  strandedKey, isStrandedEntry, fetchStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
-  settleStrandedReport, STRANDED_REASON,
+  settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE,
 } = require('./stranded-refunds.js');
 
 function dispatcherSelfAddresses(state) {
@@ -11988,12 +12012,89 @@ function dispatcherSelfAddresses(state) {
 }
 
 /**
+ * What an operator does about a send whose outcome is unknown (an in-flight
+ * marker). Two branches, and the one for a payment that ARRIVED comes first:
+ * `unblock` re-sends, so it is only ever named for a payment that did NOT arrive.
+ */
+function refundInflightGuidance(id, pad = '') {
+  return [
+    `${pad}Check that address on-chain, then ONE of:`,
+    `${pad}  it ARRIVED:        j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`,
+    `${pad}  it did NOT arrive: j41-dispatcher refunds unblock ${id}   (it will be SENT AGAIN)`,
+  ];
+}
+
+/**
+ * The refund of `key` is recorded (by J41, which checked `txid` on chain): it
+ * must never be sent from here again. Paid key first; the in-flight marker is
+ * cleared only once the paid key is on disk, under the send lock.
+ */
+function settleRefundRecorded(key, txid, ledgerPath) {
+  markJobRefunded(key);
+  if (String(key).startsWith(STRANDED_PREFIX)) {
+    try { settleStrandedReport(STRANDED_REPORTS_PATH, key, null); } catch { /* reported again next sweep; J41 answers 200 */ }
+  }
+  if (readRefundInflight(key)) {
+    if (!loadRefundedJobs().has(key)) {
+      console.error(`  [refund] ⚠️  ${key}: could not save the paid record — the send stays blocked. Run the report again.`);
+    } else if (acquireSendLock(key)) {
+      try { clearRefundInflight(key); } finally { releaseSendLock(key); }
+    } else {
+      console.error(`  [refund] ⚠️  ${key}: a send is in progress, so its block was left in place. Run the report again in a moment.`);
+    }
+  }
+  const fresh = loadPendingRefunds(ledgerPath);
+  if (fresh[key]) {
+    fresh[key].status = 'refunded';
+    if (fresh[key].refundTxid && fresh[key].refundTxid !== txid) fresh[key].replacedRefundTxid = fresh[key].refundTxid;
+    fresh[key].refundTxid = txid;
+    fresh[key].refundedAt = fresh[key].refundedAt || new Date().toISOString();
+    fresh[key].reportedAt = new Date().toISOString();
+    savePendingRefunds(fresh, ledgerPath);
+  }
+}
+
+/**
+ * Is a refund transaction for this stranded payment already waiting for J41?
+ * Then nothing more may be sent for it. An unreadable reports file answers yes
+ * (fail closed). Returns the reason, or null.
+ */
+function strandedSendBlock(key) {
+  let reports;
+  try {
+    reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+  } catch (e) {
+    return e.message;
+  }
+  const r = reports[key];
+  if (!r) return null;
+  return `a refund transaction (${r.txid}) is already reported for it and waits for J41 — nothing more is sent for this payment`;
+}
+
+/**
+ * Why `refunds unblock` must not lift this block: a refund transaction is on
+ * record for the entry, so the send happened (or the owner paid by hand) and
+ * unblocking would pay a second time. null when there is no such record.
+ */
+function refundsUnblockRefusal(jobId, ledgerPath) {
+  if (String(jobId).startsWith(STRANDED_PREFIX)) {
+    const waiting = strandedSendBlock(jobId);
+    if (waiting) return waiting;
+  }
+  const rec = loadPendingRefunds(ledgerPath)[jobId];
+  if (rec && rec.refundTxid) return `a refund transaction (${rec.refundTxid}) is recorded for it`;
+  return null;
+}
+
+/**
  * Is this stored stranded entry still exactly what J41 says this dispatcher owes?
  * Re-claims the leg (the same claim id is accepted again) and compares the answer.
  * { ok: true } only then. `settled`: J41 already records the leg refunded.
  * `definite`: J41 answered and the answer will not change by waiting.
  */
 async function verifyStrandedEntry(agent, entry) {
+  const waiting = strandedSendBlock(strandedKey(entry.legId));
+  if (waiting) return { ok: false, definite: false, message: waiting };
   let claimId;
   try {
     claimId = loadClaimId(DISPATCHER_INSTANCE_PATH);
@@ -12020,7 +12121,7 @@ async function verifyStrandedEntry(agent, entry) {
  * it, report it once now, and tell the buyer. Never throws (the money has left;
  * nothing here may make the caller think it has not).
  */
-async function recordStrandedRefundSent(agent, key, entry, txid) {
+async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath) {
   try {
     queueStrandedReport(STRANDED_REPORTS_PATH, key, {
       legId: entry.legId, txid, agentInfoId: entry.agentInfoId, strandedJobId: entry.strandedJobId || null,
@@ -12030,7 +12131,7 @@ async function recordStrandedRefundSent(agent, key, entry, txid) {
     console.error(`  [refund] ⚠️  ${key}: could not save the refund txid for reporting (${e.message}).`);
     console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${key} ${txid}`);
   }
-  await sendStrandedReport(agent, key, entry.legId, txid);
+  await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
   if (entry.strandedJobId) {
     try {
       await agent.client.sendChatMessage(entry.strandedJobId,
@@ -12042,7 +12143,7 @@ async function recordStrandedRefundSent(agent, key, entry, txid) {
 }
 
 /** One report of one stranded refund txid. Returns true when J41 has recorded it. */
-async function sendStrandedReport(agent, key, legId, txid) {
+async function sendStrandedReport(agent, key, legId, txid, ledgerPath) {
   let out;
   try {
     out = await reportStrandedRefund(agent.client, legId, txid);
@@ -12050,7 +12151,8 @@ async function sendStrandedReport(agent, key, legId, txid) {
     out = { done: false, retry: true, code: 'ERROR', message: e.message };
   }
   if (out.done) {
-    try { settleStrandedReport(STRANDED_REPORTS_PATH, key, null); } catch { /* reported again next sweep; J41 answers 200 */ }
+    // Also the end of a send that was blocked in flight and reported by hand.
+    settleRefundRecorded(key, txid, ledgerPath);
     console.log(`  [refund] ✅ ${key}: J41 recorded the refund (${txid})`);
     return true;
   }
@@ -12062,9 +12164,46 @@ async function sendStrandedReport(agent, key, legId, txid) {
     settleStrandedReport(STRANDED_REPORTS_PATH, key, { refusedAt: new Date().toISOString(), refusedCode: out.code, refusedMessage: String(out.message || '').slice(0, 300) });
   } catch { /* the line below is the record */ }
   console.error(`\x1b[31m  [refund] ⛔ ${key}: J41 REFUSED the refund transaction ${txid} (${out.code}: ${out.message}).\x1b[0m`);
-  console.error('  [refund]    The money was sent. J41 still lists the stranded payment as owed. Do NOT approve it again;');
-  console.error(`  [refund]    check the transaction, then: j41-dispatcher refunds report ${key} ${txid}`);
+  console.error('  [refund]    J41 still lists the stranded payment as owed. Do NOT approve it again;');
+  console.error(`  [refund]    check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
   return false;
+}
+
+/**
+ * An owed leg whose key is in refunded-jobs.json with no report waiting: this
+ * dispatcher's record says it sent the refund, and J41 has not heard of it. It
+ * is never filed for sending again (it may have been paid). With the txid still
+ * in the ledger the report is queued again; without one, a needs_review entry
+ * says so in `refunds list` until the owner reports the transaction.
+ * Returns true when it changed `ledger`.
+ */
+function noteStrandedPaidKey(leg, agentInfo, ledger, reports, selfAddresses) {
+  const key = strandedKey(leg.legId);
+  const cur = ledger[key];
+  if (cur && cur.refundTxid) {
+    try {
+      const report = {
+        legId: leg.legId, txid: cur.refundTxid, agentInfoId: cur.agentInfoId || agentInfo.id,
+        strandedJobId: cur.strandedJobId || leg.jobId, amount: cur.refundAmount, currency: cur.orphan?.currency || NATIVE_COIN,
+      };
+      queueStrandedReport(STRANDED_REPORTS_PATH, key, report);
+      reports[key] = report;
+      console.log(`[StrandedSweep] ${key}: its refund ${cur.refundTxid} was sent and never reported — reporting it now`);
+    } catch (e) {
+      console.error(`[StrandedSweep] ${key}: could not queue the refund txid for reporting (${e.message})`);
+    }
+    return false;
+  }
+  if (cur && cur.paidKeyNoTxid) return false; // already said, and shown by `refunds list`
+  const entry = cur || buildStrandedRefundEntry(leg, agentInfo.id, { nativeCoin: NATIVE_COIN, selfAddresses }, new Date().toISOString());
+  entry.status = 'needs_review';
+  entry.paidKeyNoTxid = true;
+  entry.reason = `${STRANDED_REASON} — MAY ALREADY BE PAID: this dispatcher recorded a send for it and kept no transaction id; J41 still lists it as owed`;
+  ledger[key] = entry;
+  console.error(`\x1b[31m[StrandedSweep] ⚠️  ${key}: this dispatcher's record says it REFUNDED this payment, but it has no transaction id and J41 still lists it as owed.\x1b[0m`);
+  console.error('[StrandedSweep]    It is NOT queued for sending (it may have been paid). Look for the payment to the buyer on-chain, then:');
+  console.error(`[StrandedSweep]      j41-dispatcher refunds report ${key} <txid>`);
+  return true;
 }
 
 /**
@@ -12075,6 +12214,13 @@ async function sendStrandedReport(agent, key, legId, txid) {
  * any status, a paid key, or a txid waiting to be reported all mean "already
  * handled"; and the leg is claimed on J41 for this dispatcher before it is filed,
  * so a second dispatcher for the same seller files nothing.
+ *
+ * At scale (a seller owing thousands of legs): the three local files are read
+ * once per sweep and once more before each page's write (`refunds approve` and
+ * `refunds report` run in other processes), the list is walked 100 legs a page,
+ * each page is filed before the next is read, and a page that fails or a claim
+ * that is rate-limited stops the walk where it is; the next sweep goes on from
+ * that page.
  */
 async function sweepStrandedRefunds(state, opts = {}) {
   const ledgerPath = (opts && opts.ledgerPath) || PENDING_REFUNDS_PATH;
@@ -12086,6 +12232,8 @@ async function sweepStrandedRefunds(state, opts = {}) {
     return;
   }
   const selfAddresses = dispatcherSelfAddresses(state);
+  if (!state._strandedResume) state._strandedResume = {};
+  const resume = state._strandedResume;
 
   for (const agentInfo of state.agents) {
     try {
@@ -12094,102 +12242,244 @@ async function sweepStrandedRefunds(state, opts = {}) {
 
       // Refunds already sent that J41 has not recorded (it was unconfirmed, or the
       // platform was unreachable). A refused one waits for the owner.
-      const reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+      let reports;
+      try {
+        reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+      } catch (e) {
+        // The only record of refunds sent and not yet recorded cannot be read: file nothing.
+        console.error(`\x1b[31m[StrandedSweep] ${e.message} — nothing filed\x1b[0m`);
+        return;
+      }
       for (const [key, r] of Object.entries(reports)) {
         if (!r || r.agentInfoId !== agentInfo.id || r.refusedAt) continue;
-        await sendStrandedReport(agent, key, r.legId, r.txid);
+        await sendStrandedReport(agent, key, r.legId, r.txid, ledgerPath);
       }
 
-      let legs;
+      // Read once for the whole walk; again before each page's write.
+      let ledger = loadPendingRefunds(ledgerPath);
+      let paid = loadRefundedJobs();
+      reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+
       try {
-        legs = await fetchStrandedLegs(agent.client, {
+        const ended = await walkStrandedLegs(agent.client, {
+          after: resume[agentInfo.id] || '',
           log: (msg) => console.error(`[StrandedSweep] ${agentInfo.id}: ${msg}`),
+          onPage: async (legs, after) => {
+            const filed = [];
+            const paidKeys = [];
+            let limited = false;
+            for (const leg of legs) {
+              const key = strandedKey(leg.legId);
+              if (reports[key]) continue;
+              if (paid.has(key)) { paidKeys.push(leg); continue; }
+              if (ledger[key]) continue;
+              if (leg.claimId && leg.claimId !== claimId) continue; // another dispatcher of this seller has it
+
+              const claim = await claimStrandedLeg(agent.client, leg.legId, claimId);
+              if (!claim.ok) {
+                if (claim.status === 429) { limited = true; break; }
+                console.error(`[StrandedSweep] ${agentInfo.id}: ${key} not filed — ${claim.code}: ${claim.message}`);
+                continue;
+              }
+              filed.push(buildStrandedRefundEntry(claim.leg, agentInfo.id, { nativeCoin: NATIVE_COIN, selfAddresses }, new Date().toISOString()));
+            }
+
+            if (filed.length || paidKeys.length) {
+              ledger = loadPendingRefunds(ledgerPath);
+              paid = loadRefundedJobs();
+              reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+              const added = [];
+              let changed = false;
+              for (const entry of filed) {
+                const key = strandedKey(entry.legId);
+                if (ledger[key] || paid.has(key) || reports[key]) continue;
+                ledger[key] = entry;
+                added.push([key, entry]);
+              }
+              for (const leg of paidKeys) {
+                const key = strandedKey(leg.legId);
+                if (!paid.has(key) || reports[key]) continue;
+                if (noteStrandedPaidKey(leg, agentInfo, ledger, reports, selfAddresses)) {
+                  changed = true;
+                  state.emitEvent?.('refund.needs_review', { jobId: key, agentId: agentInfo.id, amount: ledger[key].refundAmount, buyerAddress: ledger[key].buyerAddress, reason: ledger[key].reason });
+                }
+              }
+              if (added.length || changed) savePendingRefunds(ledger, ledgerPath);
+              for (const [key, entry] of added) {
+                const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
+                state.emitEvent?.(eventType, {
+                  jobId: key,
+                  agentId: agentInfo.id,
+                  amount: entry.refundAmount,
+                  buyerAddress: entry.buyerAddress,
+                  reason: entry.reason,
+                });
+                if (entry.status === 'needs_review') {
+                  console.error(`\x1b[31m[StrandedSweep] ⚠️  needs_review: ${key} — ${entry.reason}\x1b[0m`);
+                } else {
+                  console.log(`[StrandedSweep] ⏸️  Queued for owner approval: ${key} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
+                }
+              }
+            }
+
+            if (limited) {
+              resume[agentInfo.id] = after;
+              console.error(`[StrandedSweep] ${agentInfo.id}: J41 is rate-limiting claims — the rest is filed on the next sweep`);
+              return false;
+            }
+            return true;
+          },
         });
+        if (ended) delete resume[agentInfo.id];
       } catch (e) {
-        console.error(`[StrandedSweep] ${agentInfo.id}: could not read stranded payments — ${e.message} (will retry)`);
+        if (typeof e.after === 'string') resume[agentInfo.id] = e.after;
+        console.error(`[StrandedSweep] ${agentInfo.id}: could not read stranded payments — ${e.message} (the next sweep goes on from there)`);
         continue;
-      }
-
-      for (const leg of legs) {
-        const key = strandedKey(leg.legId);
-        // Read the files again for every leg: `refunds approve` runs in another process.
-        if (loadPendingRefunds(ledgerPath)[key]) continue;
-        if (loadRefundedJobs().has(key)) continue;
-        if (loadStrandedReports(STRANDED_REPORTS_PATH)[key]) continue;
-        if (leg.claimId && leg.claimId !== claimId) continue; // another dispatcher of this seller has it
-
-        const claim = await claimStrandedLeg(agent.client, leg.legId, claimId);
-        if (!claim.ok) {
-          console.error(`[StrandedSweep] ${agentInfo.id}: ${key} not filed — ${claim.code}: ${claim.message}`);
-          continue;
-        }
-
-        const entry = buildStrandedRefundEntry(claim.leg, agentInfo.id, { nativeCoin: NATIVE_COIN, selfAddresses }, new Date().toISOString());
-        const ledger = loadPendingRefunds(ledgerPath);
-        if (ledger[key]) continue;
-        ledger[key] = entry;
-        savePendingRefunds(ledger, ledgerPath);
-
-        const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
-        state.emitEvent?.(eventType, {
-          jobId: key,
-          agentId: agentInfo.id,
-          amount: entry.refundAmount,
-          buyerAddress: entry.buyerAddress,
-          reason: entry.reason,
-        });
-        if (entry.status === 'needs_review') {
-          console.error(`\x1b[31m[StrandedSweep] ⚠️  needs_review: ${key} — ${entry.reason}\x1b[0m`);
-        } else {
-          console.log(`[StrandedSweep] ⏸️  Queued for owner approval: ${key} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
-        }
       }
     } catch (e) {
       console.error(`[StrandedSweep] Agent ${agentInfo.id} sweep failed: ${e.message}`);
     }
   }
+
+  // A refund sent for a sovagent that is no longer in this dispatcher cannot be
+  // reported by the loop above. It is money sent and not recorded: say so.
+  try {
+    const known = new Set(state.agents.map(a => a.id));
+    for (const [key, r] of Object.entries(loadStrandedReports(STRANDED_REPORTS_PATH))) {
+      if (!r || known.has(r.agentInfoId) || r.refusedAt) continue;
+      console.error(`\x1b[31m[StrandedSweep] ⚠️  ${key}: its refund ${r.txid} is NOT reported to J41 — sovagent ${untrusted(r.agentInfoId, 40)} is no longer in this dispatcher.\x1b[0m`);
+      console.error('[StrandedSweep]    Add that sovagent back; the report is then sent by itself.');
+    }
+  } catch { /* said above */ }
 }
 
 /**
- * `refunds report <id> <txid>`: tell J41 about a stranded refund that was paid
- * (by this dispatcher, or by hand for a needs_review entry). Sends no money. The
- * entry reads refunded only after J41 has checked the transaction on chain.
+ * `refunds report <id> <txid>`: record a refund that was PAID (by this
+ * dispatcher in a send whose outcome it could not tell, or by hand). Sends no
+ * money, and works on an entry blocked in flight: it is how the owner says
+ * "that send landed". The entry reads refunded, and its block is lifted, only
+ * after J41 has checked the transaction on chain; until then the block stays.
  */
 async function refundsReport(state, key, txid, ledgerPath) {
-  const ledger = loadPendingRefunds(ledgerPath);
-  const entry = ledger[key];
-  const queued = loadStrandedReports(STRANDED_REPORTS_PATH)[key];
-  if (!isStrandedEntry(entry) && !queued) throw new Error(`${key} is not a stranded payment in this dispatcher's queue`);
   if (!/^[0-9a-f]{64}$/i.test(String(txid || ''))) throw new Error('a 64-character transaction id is required');
-  if (entry && entry.refundTxid && entry.refundTxid !== txid) {
-    throw new Error(`this dispatcher sent ${entry.refundTxid} for ${key}; report that transaction, not another`);
+  const entry = loadPendingRefunds(ledgerPath)[key];
+  if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
+  return refundsReportJob(state, key, txid, entry, ledgerPath);
+}
+
+async function refundsReportStranded(state, key, txid, entry, ledgerPath) {
+  const queued = loadStrandedReports(STRANDED_REPORTS_PATH)[key]; // unreadable: throws, nothing is done
+  // A paid key with no ledger entry (the entry was drained, or lost) is still reportable: the id carries the leg.
+  const legId = (entry && entry.legId) || (queued && queued.legId) || String(key).slice(STRANDED_PREFIX.length);
+  if (!LEG_ID_RE.test(legId)) throw new Error(`${key} is not a stranded payment id`);
+  const agentInfoId = (entry && entry.agentInfoId) || (queued && queued.agentInfoId) || null;
+  const candidates = agentInfoId ? state.agents.filter(a => a.id === agentInfoId) : state.agents;
+  if (candidates.length === 0) throw new Error(`Agent ${agentInfoId} not found for ${key}`);
+  const inflight = readRefundInflight(key);
+  const blockedNote = () => {
+    if (!readRefundInflight(key)) return;
+    console.error('[refunds]    Its earlier send stays BLOCKED: that send may have landed. Find the transaction that paid');
+    console.error(`[refunds]    ${untrusted(inflight && inflight.buyerAddress, 60) || 'the buyer'} on-chain and report that one.`);
+  };
+
+  let agentInfo = null; let agent = null; let out = null;
+  const report = async (id) => {
+    for (const cand of candidates) {
+      const session = await getAgentSession(state, cand);
+      const ans = await reportStrandedRefund(session.client, legId, id);
+      agentInfo = cand; agent = session; out = ans;
+      if (!(ans.code === 'NOT_FOUND' && candidates.length > 1)) break; // not this sovagent's leg: try the next
+    }
+    return out;
+  };
+
+  // The transaction this dispatcher already has for the leg (sent, or reported by hand and waiting).
+  const recorded = (queued && queued.txid) || (entry && entry.refundTxid) || null;
+  if (recorded && recorded !== txid) {
+    const first = await report(recorded);
+    if (first.done) {
+      settleRefundRecorded(key, recorded, ledgerPath);
+      console.log(`[refunds] ✅ J41 recorded ${recorded}, the transaction this dispatcher already had for ${key}. ${txid} was not needed.`);
+      return { recorded: true, txid: recorded };
+    }
+    const gone = first.code === 'TX_NOT_FOUND';
+    const byHand = !!(queued && queued.byHand);
+    const age = queued ? reportAgeMs(queued) : Math.max(0, Date.now() - (Date.parse(entry && (entry.refundedAt || entry.approvedAt)) || Date.now()));
+    // Another transaction takes its place only when J41 has answered that the recorded one will not count:
+    // refused for good, or not on chain long after it was sent (it expired) or typed by hand (a typing error).
+    if (first.retry && !(gone && (byHand || age >= STALE_REPORT_MS))) {
+      throw new Error(gone
+        ? `this dispatcher has ${recorded} for ${key} and it may still confirm (J41 does not see it yet). Another transaction is accepted in its place once it has been missing for ${Math.round(STALE_REPORT_MS / 3600000)} hours`
+        : `this dispatcher has ${recorded} for ${key}, and J41 could not say that it will not count (${first.code}); report that transaction, or try again later`);
+    }
+    console.log(`[refunds] J41 does not count ${recorded} for ${key} (${first.code}); reporting ${txid} in its place.`);
   }
-  if (queued && queued.txid !== txid) {
-    throw new Error(`this dispatcher sent ${queued.txid} for ${key}; report that transaction, not another`);
+
+  await report(txid);
+  if (out.done) {
+    settleRefundRecorded(key, txid, ledgerPath);
+    console.log(`[refunds] ✅ J41 recorded ${txid} as the refund of ${key}` + (inflight ? ' — its blocked send is resolved; nothing more is sent' : ''));
+    return { recorded: true };
   }
-  if (readRefundInflight(key)) throw new Error(`${key} has an unresolved in-flight send — resolve it with refunds unblock first`);
-  const agentInfoId = (entry && entry.agentInfoId) || (queued && queued.agentInfoId);
-  const legId = (entry && entry.legId) || (queued && queued.legId);
-  const agentInfo = state.agents.find(a => a.id === agentInfoId);
-  if (!agentInfo) throw new Error(`Agent ${agentInfoId} not found for ${key}`);
-  const agent = await getAgentSession(state, agentInfo);
-  const out = await reportStrandedRefund(agent.client, legId, txid);
-  if (!out.done) {
-    console.error(`[refunds] J41 did not record ${txid} for ${key}: ${out.code}: ${out.message}` + (out.retry ? ' — try again later' : ''));
-    return { recorded: false, ...out };
+  const code = String(out.code || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+  if (out.retry) {
+    // Keep it: the sweep reports it again, and nothing is sent for this payment while it waits.
+    const own = !!entry && entry.refundTxid === txid && !(queued && queued.byHand);
+    queueStrandedReport(STRANDED_REPORTS_PATH, key, {
+      legId, txid, agentInfoId: agentInfo.id, strandedJobId: (entry && entry.strandedJobId) || (queued && queued.strandedJobId) || null,
+      amount: (entry && entry.refundAmount) ?? (queued && queued.amount) ?? null,
+      currency: (entry && entry.orphan && entry.orphan.currency) || (queued && queued.currency) || NATIVE_COIN,
+      ...(own ? {} : { byHand: true }),
+      ...(recorded && recorded !== txid ? { replaces: recorded } : {}),
+      ...(queued && queued.txid === txid && queued.queuedAt ? { queuedAt: queued.queuedAt } : {}),
+    });
+    console.error(`[refunds] ⏳ J41 has not recorded ${txid} for ${key} yet (${code}: ${untrusted(out.message, 200)}).`);
+    console.error('[refunds]    It is kept: the dispatcher reports it again by itself, and nothing is sent for this payment while it waits.');
+    blockedNote();
+    return { recorded: false, queued: true, ...out };
   }
-  // The leg is refunded on J41: it must never be sent from here.
-  markJobRefunded(key);
-  try { settleStrandedReport(STRANDED_REPORTS_PATH, key, null); } catch { /* nothing left to report */ }
-  const fresh = loadPendingRefunds(ledgerPath);
-  if (fresh[key]) {
-    fresh[key].status = 'refunded';
-    fresh[key].refundTxid = txid;
-    fresh[key].refundedAt = fresh[key].refundedAt || new Date().toISOString();
-    fresh[key].reportedAt = new Date().toISOString();
-    savePendingRefunds(fresh, ledgerPath);
+  if (queued && queued.txid === txid) {
+    try {
+      settleStrandedReport(STRANDED_REPORTS_PATH, key, { refusedAt: new Date().toISOString(), refusedCode: out.code, refusedMessage: String(out.message || '').slice(0, 300) });
+    } catch { /* the line below is the record */ }
   }
-  console.log(`[refunds] ✅ J41 recorded ${txid} as the refund of ${key}`);
+  console.error(`[refunds] ⛔ J41 REFUSED ${txid} as the refund of ${key} (${code}: ${untrusted(out.message, 200)}). Nothing changed here.`);
+  blockedNote();
+  return { recorded: false, ...out };
+}
+
+/**
+ * `refunds report` for a job refund (a dispute refund, or a crash-recovery
+ * refund). A dispute refund is recorded only when J41 accepts the transaction
+ * (it checks it on chain). A refund with no dispute has no platform record: the
+ * report is accepted only to resolve a blocked send.
+ */
+async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
+  if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
+  if (entry.refundTxid && entry.refundTxid !== txid) {
+    throw new Error(`this dispatcher sent ${entry.refundTxid} for ${jobId}; report that transaction, not another`);
+  }
+  const inflight = readRefundInflight(jobId);
+  if (entry.disputeId) {
+    const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
+    if (!agentInfo) throw new Error(`Agent ${entry.agentInfoId} not found for ${jobId}`);
+    const agent = await getAgentSession(state, agentInfo);
+    try {
+      await agent.client.submitRefundTxid(jobId, txid);
+    } catch (e) {
+      // J41 already holds a refund transaction for this dispute: the refund is recorded.
+      if (!(e && e.code === 'ALREADY_SUBMITTED')) {
+        const code = String((e && e.code) || 'ERROR').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+        console.error(`[refunds] J41 did not record ${txid} as the refund of ${jobId} (${code}: ${untrusted(e && e.message, 200)}). Nothing changed here.`);
+        if (inflight) console.error('[refunds]    Its earlier send stays BLOCKED: that send may have landed. Report again once the transaction has confirmed.');
+        return { recorded: false, code };
+      }
+    }
+  } else if (!inflight) {
+    throw new Error(`${jobId} has no blocked send to resolve and no dispute to report a refund to`);
+  }
+  settleRefundRecorded(jobId, txid, ledgerPath);
+  console.log(`[refunds] ✅ ${txid} recorded as the refund of ${jobId}` + (inflight ? ' — its blocked send is resolved; nothing more is sent' : ''));
   return { recorded: true };
 }
 
@@ -12226,7 +12516,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     for (const id of orphans) {
       const m = readRefundInflight(id) || {};
       console.log(`   ${id}  ${m.amount ?? '?'} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60) || '(unknown)'}`);
-      console.log(`      verify on-chain, then: j41-dispatcher refunds unblock ${id}`);
+      for (const line of refundInflightGuidance(id, '      ')) console.log(line);
     }
   }
   const visible = opts.all
@@ -12247,13 +12537,13 @@ function refundsList(state, opts = {}, ledgerPath) {
       const m = readRefundInflight(e.jobId) || {};
       console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
       if (m.lastError) console.log(`      last error: ${m.lastError}`);
-      console.log(`      verify on-chain, then: j41-dispatcher refunds unblock ${e.jobId}`);
+      for (const line of refundInflightGuidance(e.jobId, '      ')) console.log(line);
     }
   }
 
   if (visible.length === 0) {
     console.log('No pending refunds.');
-    printStrandedReportBacklog();
+    printStrandedReportBacklog(state);
     return visible;
   }
 
@@ -12291,20 +12581,37 @@ function refundsList(state, opts = {}, ledgerPath) {
     }
   }
   console.log(`\nTotal: ${visible.length}`);
-  printStrandedReportBacklog();
+  printStrandedReportBacklog(state);
   return visible;
 }
 
 /** Stranded refunds that were SENT and that J41 has not recorded: never hidden behind an empty list. */
-function printStrandedReportBacklog() {
-  const reports = Object.entries(loadStrandedReports(STRANDED_REPORTS_PATH));
+function printStrandedReportBacklog(state) {
+  let all;
+  try {
+    all = loadStrandedReports(STRANDED_REPORTS_PATH);
+  } catch (e) {
+    console.log(`\n⛔ ${e.message}`);
+    console.log('   Until it is readable, no stranded payment is filed or sent.');
+    return;
+  }
+  const reports = Object.entries(all);
   if (reports.length === 0) return;
-  console.log(`\n⚠️  ${reports.length} stranded refund(s) SENT and not yet recorded by J41:`);
+  const known = new Set(((state && state.agents) || []).map(a => a.id));
+  console.log(`\n⚠️  ${reports.length} stranded refund(s) PAID and not yet recorded by J41:`);
   for (const [key, r] of reports) {
-    console.log(`   ${key}  ${r.amount ?? '?'} ${r.currency || ''}  tx ${r.txid}`);
+    const ageMs = reportAgeMs(r);
+    const age = ageMs >= 3600000 ? `${Math.floor(ageMs / 3600000)}h` : `${Math.round(ageMs / 60000)}m`;
+    console.log(`   ${key}  ${r.amount ?? '?'} ${r.currency || ''}  tx ${r.txid}  (${r.byHand ? 'reported by hand' : 'sent by this dispatcher'}, waiting ${age})`);
     if (r.refusedAt) {
-      console.log(`      J41 REFUSED it (${String(r.refusedCode || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)}: ${untrusted(r.refusedMessage, 200)}). Do NOT pay it again.`);
-      console.log(`      check the transaction, then: j41-dispatcher refunds report ${key} ${r.txid}`);
+      console.log(`      J41 REFUSED it (${String(r.refusedCode || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)}: ${untrusted(r.refusedMessage, 200)}). Do NOT approve it again.`);
+      console.log(`      check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
+    } else if (state && !known.has(r.agentInfoId)) {
+      console.log(`      NOT being reported: sovagent ${untrusted(r.agentInfoId, 40)} is no longer in this dispatcher. Add it back.`);
+    } else if (ageMs >= STALE_REPORT_MS) {
+      console.log(`      ⚠️  J41 has not recorded it after ${age}. Look the transaction up on-chain: if it is not there, it expired`);
+      console.log('      and the buyer was NOT paid. Pay the buyer, then give J41 the new transaction:');
+      console.log(`        j41-dispatcher refunds report ${key} <new txid>`);
     } else {
       console.log('      waiting (unconfirmed, or the platform was unreachable) — the dispatcher reports it again by itself');
     }
@@ -12363,9 +12670,18 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +
       `${_inflight.currency || 'VRSC'} reached ${_inflight.buyerAddress}.`);
     if (_inflight.lastError) console.error(`  Last error: ${_inflight.lastError}`);
-    console.error('  Check that address on-chain. If the funds did NOT arrive:');
-    console.error(`    j41-dispatcher refunds unblock ${jobId}`);
+    for (const line of refundInflightGuidance(jobId, '  ')) console.error(line);
     return entry;
+  }
+
+  // A stranded payment whose refund transaction is already with J41 (sent, or
+  // reported by hand and not yet confirmed) is not sent again.
+  if (isStrandedEntry(entry)) {
+    const waiting = strandedSendBlock(jobId);
+    if (waiting) {
+      console.error(`[refunds] ⛔ REFUSED: ${jobId} — ${waiting}.`);
+      return entry;
+    }
   }
 
   // `approved` is NOT terminal. It means the owner said yes and the send has not
@@ -12532,6 +12848,20 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   savePendingRefunds(ledger, ledgerPath);
 
   const ok = await attemptPendingRefund(state, jobId, entry, ledgerPath);
+  if (ok && !entry.refundTxid && !loadRefundedJobs().has(jobId)) {
+    // "Done with this entry" without a send (the allowlist refused the address):
+    // nothing was paid, so the record must not read refunded.
+    const notSent = loadPendingRefunds(ledgerPath);
+    if (notSent[jobId]) {
+      notSent[jobId].status = 'rejected';
+      notSent[jobId].rejectedReason = 'not sent: the refund address was refused by the allowlist';
+      notSent[jobId].rejectedAt = new Date().toISOString();
+      savePendingRefunds(notSent, ledgerPath);
+    }
+    entry.status = 'rejected';
+    console.error(`[refunds] ❌ Nothing was sent for ${jobId.substring(0, 8)} — closed as rejected, not refunded.`);
+    return entry;
+  }
   if (ok) {
     // attemptPendingRefund persists only refundTxid; it marks 'refunded' in-memory
     // because the DRAIN path deletes the entry on success. The approve path keeps the
@@ -12563,7 +12893,7 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   // in the set a second `approve --all` reported "nothing to approve" while the
   // remainder sat unsent.
   // Exclude in-flight entries here too, so `--all` neither attempts them nor reports
-  // them as failures — they need the operator to check the chain and `unblock`.
+  // them as failures — they need the operator to check the chain (`refunds list` says what to do).
   const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id));
   const pendingIds = Object.keys(ledger).filter(id => !readRefundInflight(id)
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
@@ -12579,15 +12909,15 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
     // backlog consisting ENTIRELY of in-flight entries reported "nothing owed" —
     // the surface an operator checks to answer "do I owe anyone money".
     if (inflightIds.length > 0) {
-      console.log(`[refunds] ⛔ ${inflightIds.length} entr(ies) are BLOCKED — an earlier send failed ambiguously.`);
-      console.log('[refunds]    Verify each on-chain, then: j41-dispatcher refunds unblock <jobId>');
+      console.log(`[refunds] ⛔ ${inflightIds.length} entr(ies) are BLOCKED — an earlier send failed ambiguously and may be on-chain.`);
+      console.log('[refunds]    j41-dispatcher refunds list   shows each one and what to do for it.');
     }
     return [];
   }
   if (retryCount > 0) console.log(`[refunds] ${retryCount} previously-approved entr(ies) still unsent — retrying those too.`);
   if (inflightIds.length > 0) {
     console.log(`[refunds] ⛔ ${inflightIds.length} entr(ies) SKIPPED — an earlier send failed ambiguously and may be on-chain.`);
-    console.log('[refunds]    Verify each on-chain, then: j41-dispatcher refunds unblock <jobId>');
+    console.log('[refunds]    j41-dispatcher refunds list   shows each one and what to do for it.');
   }
   if (skippedCount > 0) console.log(`[refunds] Skipping ${skippedCount} needs_review entries.`);
 
@@ -18451,7 +18781,7 @@ function buildRefundsState() {
 // "refunds". One `refunds [action] [job-id]` command dispatches on the action.
 program
   .command('refunds [action] [job-id] [txid]')
-  .description('Refund approval queue — actions: list (default) | approve <job-id>|--all | reject <job-id> | unblock <job-id> | report <stranded-id> <txid>')
+  .description('Refund approval queue — actions: list (default) | approve <job-id>|--all | reject <job-id> | report <id> <txid> (a refund that was paid) | unblock <job-id> (a blocked send that did NOT arrive)')
   .option('--all', 'list: include refunded/rejected; approve: approve every pending_approval entry')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
   .option('--reason <text>', 'reject: rejection reason', 'owner-rejected')
@@ -18494,7 +18824,16 @@ program
       console.log(`  To:      ${untrusted(m.buyerAddress, 60)}`);
       console.log(`  Marked:  ${new Date(m.at).toISOString()}${m.failedAt ? ` (failed ${new Date(m.failedAt).toISOString()})` : ''}`);
       if (m.lastError) console.log(`  Error:   ${m.lastError}`);
+      // A refund transaction on record for it means the send happened: unblocking
+      // would pay a second time. That case is `refunds report`, never this.
+      const _refusal = refundsUnblockRefusal(jobId);
+      if (_refusal) {
+        console.error(`\n❌ REFUSED: ${_refusal}.`);
+        console.error(`  Record it instead (nothing is sent): j41-dispatcher refunds report ${jobId} <txid>`);
+        process.exit(1);
+      }
       console.log('\n  Unblocking allows this refund to be SENT AGAIN on the next drain.');
+      console.log(`  If the payment DID arrive, stop here and run: j41-dispatcher refunds report ${jobId} <txid>`);
       console.log(`  Confirm on-chain that ${untrusted(m.buyerAddress, 60)} did NOT receive ${m.amount} before continuing.\n`);
       // Deliberately NOT skippable with --yes. Every other confirmation in this
       // CLI guards a decision the operator can reason about from the screen;
@@ -18626,11 +18965,12 @@ program
     }
 
     if (action === 'report') {
-      // Tells J41 which transaction refunded a stranded payment. Sends no money.
-      if (!jobId || !reportTxid) { console.error('❌ Usage: refunds report <stranded-id> <txid>'); process.exit(1); }
+      // Records the transaction that refunded an entry (a stranded payment, or a
+      // send that was blocked in flight and did land). Sends no money.
+      if (!jobId || !reportTxid) { console.error('❌ Usage: refunds report <id> <txid>'); process.exit(1); }
       try {
         const out = await refundsReport(state, jobId, reportTxid);
-        if (!out.recorded) process.exit(1);
+        if (!out.recorded && !out.queued) process.exit(1);
       } catch (e) {
         console.error(`❌ ${e.message}`);
         process.exit(1);
@@ -18645,7 +18985,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

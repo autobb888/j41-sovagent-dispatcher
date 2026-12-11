@@ -13,6 +13,19 @@ J41 owner decision 2026-12-11: a payment a buyer made toward an extension, top-u
 - The send lock accepts a `stranded:<legId>` key (the colon becomes `+` in the lock file name; no key can contain `+`). Before this the lock refused any id with a colon.
 - The buyer is told in the job's chat with the amount and the txid.
 
+Review fixes (round 1):
+
+- **A send that landed but looked failed is no longer paid twice.** `refunds report <id> <txid>` now works on an entry blocked in flight: it sends nothing, and when J41 has recorded the transaction the entry reads refunded, the paid key is written and the block is lifted. While J41 answers "not yet" or refuses, the block stays. It also takes a dispute refund (through J41's refund-txid check) and, only to resolve a blocked send, a refund with no dispute. Every message about a blocked send now gives both steps, the one for a payment that arrived first; `unblock` is named only for a payment that did not arrive, and it refuses when a refund transaction is on record for the entry.
+- A stranded refund reported before it confirmed (J41 needs one confirmation, also under 2 coins) is kept in `stranded-reports.json` and reported again each sweep, including one paid by hand. While it waits, `refunds approve` and the drain send nothing for that payment.
+- `refunds list` shows how long each paid refund has waited and flags one J41 has not seen after two hours; `refunds report` then accepts another transaction in its place (also at once for a hand-typed txid J41 cannot find, or one J41 refused).
+- A paid key with no transaction on record for a leg J41 still lists as owed is filed as `needs_review` "MAY ALREADY BE PAID" (said once, shown by `refunds list`, never sendable); with the txid still in the ledger it is reported again by itself.
+- An allowlist block no longer drops a stranded entry: it goes back to `pending_approval`. `refunds approve` no longer writes `refunded` for an entry that was dropped without a send (it reads `rejected`, "not sent").
+- The drain reads each entry again before sending it and removes only that entry afterwards (it used to save the ledger as it was when the drain began, wiping an entry filed meanwhile).
+- An unreadable `stranded-reports.json` fails closed: nothing is filed or sent for stranded payments, and `refunds list` says so.
+- The sweep reads its three files once (and again before each page's write), reads 100 legs a page, files each page before the next, and resumes from the page where a failed read or a claim rate limit stopped it. Measured with 7,500 owed legs: 6.7 s to file them all, under 0.1 s for a sweep with nothing new (before: three file reads per leg).
+- A waiting report whose sovagent was removed from the dispatcher is said out loud by the sweep and by `refunds list`.
+- The TUI's refunds screen has "Record a refund that was paid (txid)".
+
 ## Pending (not yet versioned) — chain always wins
 
 Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from the identity's on-chain services at every index pass and refuses API edits of it (409 `CHAIN_SOURCED`), so the dispatcher changes those listings on chain.

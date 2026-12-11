@@ -102,7 +102,8 @@ test('fetchStrandedLegs: follows the cursor to the end (no window): 120 legs ove
   const calls = [];
   const legs = await sr.fetchStrandedLegs(pagedClient(all, calls));
   assert.equal(legs.length, 120);
-  assert.deepEqual(calls.map((c) => c.after), ['', 'ext:leg-0049', 'ext:leg-0099']);
+  assert.deepEqual(calls.map((c) => c.after), ['', 'ext:leg-0099']);
+  assert.deepEqual(calls.map((c) => c.limit), [100, 100]);
   assert.equal(new Set(legs.map((l) => l.legId)).size, 120);
 });
 
@@ -192,4 +193,54 @@ test('the unreported-refund file: queue, patch, settle', () => {
   assert.equal(sr.loadStrandedReports(file)['stranded:ext:a'].refusedAt, 'now');
   sr.settleStrandedReport(file, 'stranded:ext:a', null);
   assert.deepEqual(sr.loadStrandedReports(file), {});
+});
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────────
+
+test('loadStrandedReports: a missing file is empty; an unreadable one THROWS (never read as "nothing waiting")', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-stranded-reports-'));
+  const file = path.join(dir, 'stranded-reports.json');
+  assert.deepEqual(sr.loadStrandedReports(file), {});
+  for (const bad of ['{ "a": ', '[]', 'null', '"text"', '7']) {
+    fs.writeFileSync(file, bad);
+    assert.throws(() => sr.loadStrandedReports(file), /unreadable stranded-reports file/);
+    assert.throws(() => sr.queueStrandedReport(file, 'stranded:ext:a', { txid: 'a'.repeat(64) }), /unreadable stranded-reports file/);
+    assert.equal(fs.readFileSync(file, 'utf8'), bad, 'never overwritten');
+  }
+  fs.writeFileSync(file, '{}');
+  sr.queueStrandedReport(file, 'stranded:ext:a', { txid: 'a'.repeat(64) });
+  assert.equal(sr.loadStrandedReports(file)['stranded:ext:a'].txid, 'a'.repeat(64));
+});
+
+test('walkStrandedLegs: a page at a time; a failed page carries its cursor; the walk resumes from it; onPage false stops', async () => {
+  const all = Array.from({ length: 250 }, (_, i) => ({ ...LEG, legId: `ext:leg-${String(i).padStart(4, '0')}` }));
+  const calls = []; const base = pagedClient(all, calls);
+  let fail = true;
+  const client = { request: async (m, url) => { if (fail && url.includes('after=ext%3Aleg-0099')) throw new Error('boom'); return base.request(m, url); } };
+  const pages = [];
+  await assert.rejects(
+    () => sr.walkStrandedLegs(client, { onPage: (legs, after) => { pages.push([after, legs.length]); } }),
+    (e) => e.message === 'boom' && e.after === 'ext:leg-0099');
+  assert.deepEqual(pages, [['', 100]]);
+  fail = false;
+  assert.equal(await sr.walkStrandedLegs(client, { after: 'ext:leg-0099', onPage: (legs, after) => { pages.push([after, legs.length]); } }), true);
+  assert.deepEqual(pages, [['', 100], ['ext:leg-0099', 100], ['ext:leg-0199', 50]]);
+  const seen = [];
+  assert.equal(await sr.walkStrandedLegs(client, { onPage: (legs, after) => { seen.push(after); return false; } }), false);
+  assert.deepEqual(seen, ['']);
+  assert.equal(sr.PAGE_SIZE, 100);
+});
+
+test('claimStrandedLeg carries the HTTP status (a 429 stops the filing); reportAgeMs; the stale threshold is two hours', async () => {
+  const err = (statusCode, code) => { const e = new Error(code); e.statusCode = statusCode; e.code = code; return e; };
+  const limited = await sr.claimStrandedLeg({ request: async () => { throw err(429, 'RATE_LIMITED'); } }, 'ext:a', 'c'.repeat(32));
+  assert.deepEqual([limited.ok, limited.status, limited.retryable], [false, 429, true]);
+  const net = await sr.claimStrandedLeg({ request: async () => { throw new Error('fetch failed'); } }, 'ext:a', 'c'.repeat(32));
+  assert.deepEqual([net.ok, net.status, net.retryable], [false, null, true]);
+  const now = Date.parse('2026-12-11T12:00:00.000Z');
+  assert.equal(sr.reportAgeMs({ queuedAt: '2026-12-11T09:00:00.000Z' }, now), 3 * 3600 * 1000);
+  assert.equal(sr.reportAgeMs({ queuedAt: 'never' }, now), 0);
+  assert.equal(sr.reportAgeMs({}, now), 0);
+  assert.equal(sr.reportAgeMs({ queuedAt: '2026-12-12T00:00:00.000Z' }, now), 0);
+  assert.equal(sr.STALE_REPORT_MS, 2 * 3600 * 1000);
 });
