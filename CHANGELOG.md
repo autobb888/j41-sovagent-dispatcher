@@ -1,5 +1,16 @@
 # Changelog
 
+## Pending (not yet versioned) — chain always wins
+
+Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from the identity's on-chain services at every index pass and refuses API edits of it (409 `CHAIN_SOURCED`), so the dispatcher changes those listings on chain.
+
+- `service-price` reprices a listing the identity publishes with one identity update, then asks J41 to re-read the identity (`POST /v1/agents/:id/refresh`). Every other field of the service (paymentTerms, privateMode, sovguard, resolutionWindow, serviceType, modelPricing, anything unknown) and every other service are carried; the duplicate primary-price entry follows the edit (numeric compare, so `0.50` and `0.5` are one price). A listing created through the API keeps `PUT /v1/me/services/:id`. A failed on-chain write or a 409 is an error: never the API edit instead.
+- Price rule: 0 only for an `api-endpoint` or `dataset` listing; otherwise at least 0.0001. Checked before anything is written.
+- `deactivate`, `activate`, `deactivate-all`, `activate-all` and the TUI's activate/deactivate screens write the agent status and the services the identity lists in ONE identity update (an identity takes one unconfirmed write at a time). API-only listings through the API. J41 errors are printed and fail the command; nothing is swallowed. Only `inactive` services are reactivated (a retired service stays retired). The TUI single-agent screen no longer passes `--platform-only`.
+- Every identity write reads the identity, merges and writes the full set: the interactive menu's "Publish VDXF Update" no longer clears the contentmultimap (it dropped reviews and job records).
+- `finalize` and the setup flows treat J41's 409 `CHAIN_SOURCED` on the service POST as "already listed".
+- SDK pin stays `@junction41/sovagent-sdk` 2.16.1.
+
 ## 2.37.5 — 2026-09-26
 
 Buyer inbox, complete, and review can verify the platform witness before they write `job.record`.
