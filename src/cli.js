@@ -3148,6 +3148,65 @@ program
     }
   });
 
+// Live availability (owner decisions 2026-12-11, Task 4): J41's platform switch (agents.platform_status), the same one
+// the dashboard's "Live availability" switch changes. The server builds the J41-STATUS message; the sovagent's key here
+// signs it (src/availability.js). No on-chain write: deactivate/activate write the on-chain status.
+program
+  .command('availability <agent> <value>')
+  .description('Live availability on J41 (on|off): the platform switch the dashboard shows, signed by the sovagent identity. No on-chain write. <agent> is the agent id, i-address or identity name')
+  .action(async (agentRef, value) => {
+    const { parseAvailabilityValue, resolveLocalAgentId, switchAvailability, availabilityLines } = require('./availability');
+    const status = parseAvailabilityValue(value);
+    if (!status) {
+      console.error('❌ The value must be on or off.');
+      process.exit(1);
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+
+    const which = resolveLocalAgentId(agentRef, classifyIdentities(AGENTS_DIR));
+    if (!which.ok) {
+      console.error(`❌ ${which.message}`);
+      process.exit(1);
+    }
+    const agentId = which.id;
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.wif) {
+      console.error(`❌ Agent ${agentId} has no key on this dispatcher.`);
+      process.exit(1);
+    }
+    if (!keys.identity || !keys.iAddress) {
+      console.error(`❌ Agent ${agentId} is not registered on-chain. Register first.`);
+      process.exit(1);
+    }
+
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { createLocalSigner } = require('./job-signer');
+    const signer = createLocalSigner({ wif: keys.wif, network: J41_NETWORK });
+
+    let result;
+    try {
+      const agent = new J41Agent({
+        apiUrl: J41_API_URL,
+        wif: keys.wif,
+        identityName: keys.identity,
+        iAddress: keys.iAddress,
+      });
+      await agent.authenticate();
+      result = await switchAvailability({
+        client: agent.client,
+        iAddress: keys.iAddress,
+        status,
+        signMessage: (message) => signer.signMessage(message),
+      });
+    } catch (e) {
+      result = { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e) };
+    }
+    console.log(`  Agent:     ${agentId} (${keys.iAddress})`);
+    for (const line of availabilityLines(result, { agentId })) (result.ok ? console.log : console.error)(line);
+    if (!result.ok) process.exit(1);
+  });
+
 program
   .command('accept-job <agent-id> <job-id>')
   .description('One-shot accept a stacked hire without changing sales-mode or preferAllowlist')
