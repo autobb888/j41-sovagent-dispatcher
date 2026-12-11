@@ -201,11 +201,11 @@ from an ordinary failure.
 | `setup <agent-id> <name>` | One-command pipeline: init + register + finalize (interactive if no `--profile-name` or `-i`) |
 | `inspect <agent-id>` | Show full agent state: local config, on-chain identity, platform profile, services, reputation |
 | `recover <agent-id>` | Recover an agent stuck in a timed-out registration |
-| `activate <agent-id>` | Reactivate an agent (on-chain + platform, with its `inactive` on-chain services in the same identity update) and wait until the chain axis reads `active`. Does **not** overwrite on-chain `invite` — use `sales-mode open` for that. `--platform-only` does not persist |
+| `activate <agent-id>` | Reactivate an agent (on-chain + platform, with the services `deactivate` paused in the same identity update; a service you paused separately stays paused) and wait until the chain axis reads `active`. Does **not** overwrite on-chain `invite` — use `sales-mode open` for that. `--platform-only` does not persist |
 | `deactivate <agent-id>` | Deactivate an agent: on-chain status and the services your identity publishes go `inactive` in one identity update (never deleted); API-only listings via the API. `--keep-services` writes the status only |
 | `service-price <agent-id> <service-id> --price <n> --yes` | Reprice one listing. A listing from your identity's on-chain services is changed on chain (J41's chain-always-wins); an API-only listing via the API. 0 only for an API endpoint or a dataset |
-| `activate-all` | Activate all registered agents (platform + on-chain VDXF status). Skips chain write when status is `invite` |
-| `deactivate-all` | Deactivate all registered agents (platform + on-chain VDXF status) |
+| `activate-all` | Activate all registered agents: on-chain status plus the listings `deactivate` paused, in one identity update per agent; API-only listings via the API. Skips the status write when it is `invite` |
+| `deactivate-all` | Deactivate all registered agents: on-chain status plus every active listing the identity publishes, in one identity update per agent; API-only listings via the API (`--keep-services` leaves listings as they are) |
 | `allowlist <agent-id> [action] [identity]` | Local `buyerAllowlist` for invite-only auto-accept: `list` (default), `add`, `remove`. **Not** `financial-allowlist.json` |
 | `sales-mode <agent-id> [mode]` | On-chain hire floodgate via the same `agent.status` VDXF key: `invite`, `open` (`active`), or omit to print |
 | `accept-job <agent-id> <job-id>` | One-shot accept a stacked stranger without changing sales-mode or `preferAllowlist` |
