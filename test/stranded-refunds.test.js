@@ -1,0 +1,195 @@
+'use strict';
+// Stranded payments, the pure half (src/stranded-refunds.js): what J41 sends is
+// checked, the ledger entry carries exactly J41's amount and pay address, the
+// read follows the cursor to the end, and a stored entry is compared with J41
+// before anything is sent.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const sr = require('../src/stranded-refunds.js');
+
+const LEG = {
+  legId: 'ext:11111111-2222-3333-4444-555555555555', kind: 'extension', jobId: 'job-1',
+  buyerVerusId: 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i', payAddress: 'RBuyerPaidFromThisAddress0000000001',
+  amount: 1.5, currency: 'VRSCTEST', txid: 'a'.repeat(64), createdAt: '2026-12-11T00:00:00.000Z', claimId: null,
+};
+
+test('strandedKey: the ledger key is stranded:<legId>', () => {
+  assert.equal(sr.strandedKey(LEG.legId), 'stranded:ext:11111111-2222-3333-4444-555555555555');
+});
+
+test('parseLeg: a good row; the amount is whole satoshis', () => {
+  const leg = sr.parseLeg({ ...LEG, amount: 0.12345678 });
+  assert.equal(leg.amountSats, 12345678);
+  assert.equal(leg.amount, 0.12345678);
+  assert.equal(leg.payAddress, LEG.payAddress);
+});
+
+test('parseLeg: refuses a row with a bad id, no job, or an unusable amount', () => {
+  assert.equal(sr.parseLeg({ ...LEG, legId: 'job-1' }), null);
+  assert.equal(sr.parseLeg({ ...LEG, legId: 'ext:../../x' }), null);
+  assert.equal(sr.parseLeg({ ...LEG, jobId: '' }), null);
+  for (const amount of [0, -1, NaN, Infinity, 'abc', null, undefined, 0.000000001, 1.000000001]) {
+    assert.equal(sr.parseLeg({ ...LEG, amount }), null, `amount ${amount}`);
+  }
+});
+
+test('parseLeg: an empty pay address is none, never an empty string', () => {
+  assert.equal(sr.parseLeg({ ...LEG, payAddress: '' }).payAddress, null);
+  assert.equal(sr.parseLeg({ ...LEG, payAddress: undefined }).payAddress, null);
+});
+
+test('buildStrandedRefundEntry: pending_approval with exactly the amount and address J41 gave', () => {
+  const e = sr.buildStrandedRefundEntry(sr.parseLeg(LEG), 'agent-1', { nativeCoin: 'VRSCTEST', selfAddresses: new Set() }, '2026-12-11T01:00:00.000Z');
+  assert.equal(e.kind, 'stranded');
+  assert.equal(e.status, 'pending_approval');
+  assert.equal(e.refundAmount, 1.5);
+  assert.equal(e.refundAmountSats, 150000000);
+  assert.equal(e.refundPercent, 100);
+  assert.equal(e.buyerAddress, LEG.payAddress);
+  assert.equal(e.orphan.jobAmount, 1.5);
+  assert.equal(e.orphan.currency, 'VRSCTEST');
+  assert.equal(e.legId, LEG.legId);
+  assert.equal(e.strandedJobId, 'job-1');
+  assert.equal(e.agentInfoId, 'agent-1');
+  assert.ok(e.reason.startsWith('stranded payment'), e.reason);
+  assert.equal(e.disputeId, undefined);
+});
+
+test('buildStrandedRefundEntry: needs_review without a pay address, to a self address, or in another coin', () => {
+  const ctx = { nativeCoin: 'VRSCTEST', selfAddresses: new Set(['RSelf']) };
+  const none = sr.buildStrandedRefundEntry(sr.parseLeg({ ...LEG, payAddress: null }), 'a', ctx);
+  assert.equal(none.status, 'needs_review');
+  assert.equal(none.buyerAddress, null);
+  assert.ok(none.reason.startsWith('stranded payment'));
+  assert.equal(sr.buildStrandedRefundEntry(sr.parseLeg({ ...LEG, payAddress: 'RSelf' }), 'a', ctx).status, 'needs_review');
+  assert.equal(sr.buildStrandedRefundEntry(sr.parseLeg({ ...LEG, currency: 'tBTC.vETH' }), 'a', ctx).status, 'needs_review');
+  assert.equal(sr.buildStrandedRefundEntry(sr.parseLeg({ ...LEG, currency: 'vrsctest' }), 'a', ctx).status, 'pending_approval');
+});
+
+test('strandedLegMismatch: null only when J41 still says the same leg, amount, address and coin', () => {
+  const leg = sr.parseLeg(LEG);
+  const e = sr.buildStrandedRefundEntry(leg, 'a', { nativeCoin: 'VRSCTEST' });
+  assert.equal(sr.strandedLegMismatch(e, leg), null);
+  assert.match(sr.strandedLegMismatch(e, null), /no longer lists/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, legId: 'ext:other' }), /leg id/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, amountSats: leg.amountSats + 1 }), /amount/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, amountSats: leg.amountSats - 1 }), /amount/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, payAddress: 'ROther' }), /pay address/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, payAddress: null }), /pay address/);
+  assert.match(sr.strandedLegMismatch(e, { ...leg, currency: 'VRSC' }), /currency/);
+});
+
+function pagedClient(all, pageCalls) {
+  return {
+    request: async (method, url) => {
+      const q = new URL(url, 'http://x').searchParams;
+      const after = q.get('after') || '';
+      const limit = Number(q.get('limit'));
+      pageCalls.push({ after, limit });
+      const rest = all.filter((l) => l.legId > after).sort((a, b) => (a.legId < b.legId ? -1 : 1));
+      const page = rest.slice(0, limit);
+      return { data: page, meta: { nextCursor: rest.length > limit ? page[page.length - 1].legId : null } };
+    },
+  };
+}
+
+test('fetchStrandedLegs: follows the cursor to the end (no window): 120 legs over three pages', async () => {
+  const all = Array.from({ length: 120 }, (_, i) => ({ ...LEG, legId: `ext:leg-${String(i).padStart(4, '0')}` }));
+  const calls = [];
+  const legs = await sr.fetchStrandedLegs(pagedClient(all, calls));
+  assert.equal(legs.length, 120);
+  assert.deepEqual(calls.map((c) => c.after), ['', 'ext:leg-0049', 'ext:leg-0099']);
+  assert.equal(new Set(legs.map((l) => l.legId)).size, 120);
+});
+
+test('fetchStrandedLegs: a page whose rows are all left out still continues to the next page', async () => {
+  let n = 0;
+  const client = { request: async () => {
+    n += 1;
+    if (n === 1) return { data: [], meta: { nextCursor: 'ext:b' } };
+    return { data: [{ ...LEG, legId: 'ext:c' }], meta: { nextCursor: null } };
+  } };
+  const legs = await sr.fetchStrandedLegs(client);
+  assert.deepEqual(legs.map((l) => l.legId), ['ext:c']);
+});
+
+test('fetchStrandedLegs: throws on an unreadable page, a stuck cursor, and an endless list', async () => {
+  await assert.rejects(sr.fetchStrandedLegs({ request: async () => ({ error: 'x' }) }), /unreadable/);
+  await assert.rejects(sr.fetchStrandedLegs({ request: async () => ({ data: [], meta: { nextCursor: 'ext:a' } }) }), /did not advance/);
+  let i = 0;
+  await assert.rejects(sr.fetchStrandedLegs({ request: async () => ({ data: [], meta: { nextCursor: `ext:${i++}` } }) }, { maxPages: 5 }), /more than 5 pages/);
+  await assert.rejects(sr.fetchStrandedLegs({ request: async () => { throw new Error('503'); } }), /503/);
+});
+
+test('fetchStrandedLegs: an unreadable row is skipped and logged, the rest are returned', async () => {
+  const logs = [];
+  const legs = await sr.fetchStrandedLegs({ request: async () => ({ data: [{ ...LEG, amount: -1 }, LEG], meta: {} }) }, { log: (m) => logs.push(m) });
+  assert.equal(legs.length, 1);
+  assert.equal(logs.length, 1);
+});
+
+const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
+
+test('claimStrandedLeg: ok with the leg; a 409 or 404 is definite; anything else can be retried', async () => {
+  const ok = await sr.claimStrandedLeg({ request: async (m, p, body) => { assert.deepEqual(body, { legId: LEG.legId, claimId: 'c'.repeat(32) }); return { data: LEG }; } }, LEG.legId, 'c'.repeat(32));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.leg.amountSats, 150000000);
+  const elsewhere = await sr.claimStrandedLeg({ request: async () => { throw err(409, 'CLAIMED_ELSEWHERE'); } }, LEG.legId, 'c');
+  assert.deepEqual([elsewhere.ok, elsewhere.code, elsewhere.retryable], [false, 'CLAIMED_ELSEWHERE', false]);
+  const gone = await sr.claimStrandedLeg({ request: async () => { throw err(404, 'NOT_FOUND'); } }, LEG.legId, 'c');
+  assert.equal(gone.retryable, false);
+  const down = await sr.claimStrandedLeg({ request: async () => { throw err(503, 'SERVICE_UNAVAILABLE'); } }, LEG.legId, 'c');
+  assert.equal(down.retryable, true);
+  const net = await sr.claimStrandedLeg({ request: async () => { throw new Error('ECONNREFUSED'); } }, LEG.legId, 'c');
+  assert.equal(net.retryable, true);
+  const other = await sr.claimStrandedLeg({ request: async () => ({ data: { ...LEG, legId: 'ext:other' } }) }, LEG.legId, 'c');
+  assert.equal(other.ok, false);
+});
+
+test('reportStrandedRefund: done on 200; unconfirmed, outage and auth trouble retry; a refusal does not', async () => {
+  const t = 'b'.repeat(64);
+  assert.deepEqual(await sr.reportStrandedRefund({ request: async (m, p, body) => { assert.deepEqual(body, { legId: LEG.legId, txid: t }); return { data: {} }; } }, LEG.legId, t), { done: true });
+  const retry = async (e) => (await sr.reportStrandedRefund({ request: async () => { throw e; } }, LEG.legId, t)).retry;
+  assert.equal(await retry(err(400, 'REFUND_UNCONFIRMED')), true);
+  assert.equal(await retry(err(400, 'TX_NOT_FOUND')), true);
+  assert.equal(await retry(err(503, 'SERVICE_UNAVAILABLE')), true);
+  assert.equal(await retry(err(429, 'RATE_LIMITED')), true);
+  assert.equal(await retry(err(401, 'UNAUTHORIZED')), true);
+  assert.equal(await retry(new Error('socket hang up')), true);
+  assert.equal(await retry(err(400, 'INSUFFICIENT_REFUND')), false);
+  assert.equal(await retry(err(400, 'TX_VERIFICATION_FAILED')), true);
+  assert.equal(await retry(err(409, 'LEG_NOT_READY')), true);
+  assert.equal(await retry(err(403, 'FORBIDDEN')), true); // an expired session
+  assert.equal(await retry(err(403, 'REFUND_NOT_SELLER_FUNDED')), false);
+  assert.equal(await retry(err(409, 'TXID_REUSED')), false);
+  assert.equal(await retry(err(409, 'ALREADY_REFUNDED')), false);
+});
+
+test('loadClaimId: made once and kept; an unreadable file throws rather than minting a new id', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-stranded-id-'));
+  const file = path.join(dir, 'instance.json');
+  const first = sr.loadClaimId(file);
+  assert.match(first, /^[0-9a-f]{48}$/);
+  assert.equal(sr.loadClaimId(file), first);
+  fs.writeFileSync(file, '{not json');
+  assert.throws(() => sr.loadClaimId(file), /unreadable claim id/);
+  fs.writeFileSync(file, JSON.stringify({ claimId: 'short' }));
+  assert.throws(() => sr.loadClaimId(file), /unreadable claim id/);
+});
+
+test('the unreported-refund file: queue, patch, settle', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-stranded-rep-'));
+  const file = path.join(dir, 'stranded-reports.json');
+  assert.deepEqual(sr.loadStrandedReports(file), {});
+  assert.throws(() => sr.queueStrandedReport(file, 'stranded:ext:a', { txid: 'nope' }), /txid/);
+  sr.queueStrandedReport(file, 'stranded:ext:a', { legId: 'ext:a', txid: 'c'.repeat(64), agentInfoId: 'agent-1' });
+  assert.equal(sr.loadStrandedReports(file)['stranded:ext:a'].txid, 'c'.repeat(64));
+  sr.settleStrandedReport(file, 'stranded:ext:a', { refusedAt: 'now' });
+  assert.equal(sr.loadStrandedReports(file)['stranded:ext:a'].refusedAt, 'now');
+  sr.settleStrandedReport(file, 'stranded:ext:a', null);
+  assert.deepEqual(sr.loadStrandedReports(file), {});
+});

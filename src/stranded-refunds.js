@@ -1,0 +1,254 @@
+'use strict';
+/**
+ * Stranded payments: money a buyer paid this sovagent toward a top-up or a
+ * reactivation that could no longer be finished. J41 lists what this seller
+ * received and still owes back (GET /v1/me/stranded-refunds). Each one is filed
+ * into the pending-refunds ledger for the owner to approve.
+ *
+ * Nothing in this file sends money. The only send is `refunds approve`, through
+ * attemptPendingRefund, with the allowlist, the rate gate and the in-flight lock.
+ *
+ * One stranded leg, one refund record, ever:
+ *   - the ledger key is `stranded:<legId>`, so a restart or a re-poll finds the
+ *     entry (whatever its status) and files nothing;
+ *   - a leg already in refunded-jobs.json is never filed again;
+ *   - before filing, this dispatcher claims the leg on J41 with its own
+ *     instance id. A second dispatcher for the same seller is refused the claim
+ *     and files nothing.
+ *
+ * The amount is J41's figure for what this seller received for that leg. The
+ * platform-fee part of a stranded payment is the platform's to return, and is
+ * never listed here.
+ */
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const STRANDED_PREFIX = 'stranded:';
+const STRANDED_REASON = 'stranded payment';
+const PAGE_SIZE = 50;
+/** A stop for a server that never ends its pages. 2,000 pages is 100,000 legs for one seller. */
+const MAX_PAGES = 2000;
+const LEG_ID_RE = /^(ext|react):[A-Za-z0-9_-]{1,80}$/;
+const TXID_RE = /^[0-9a-f]{64}$/i;
+
+function strandedKey(legId) { return STRANDED_PREFIX + legId; }
+function isStrandedEntry(entry) { return !!entry && entry.kind === 'stranded'; }
+
+/** Whole satoshis of a decimal amount, or null when it is not a positive amount of at most 8 places. */
+function amountSats(amount) {
+  const n = typeof amount === 'string' ? Number(amount) : amount;
+  if (typeof n !== 'number' || !Number.isFinite(n) || !(n > 0)) return null;
+  const sats = Math.round(n * 1e8);
+  if (!(sats > 0) || Math.abs(n * 1e8 - sats) > 1e-3) return null;
+  return sats;
+}
+
+/** A leg row as J41 sends it, checked. Returns null for a row this dispatcher must not act on. */
+function parseLeg(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.legId !== 'string' || !LEG_ID_RE.test(raw.legId)) return null;
+  if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
+  const sats = amountSats(raw.amount);
+  if (sats === null) return null;
+  return {
+    legId: raw.legId,
+    kind: raw.kind === 'reactivation' ? 'reactivation' : 'extension',
+    jobId: raw.jobId,
+    buyerVerusId: typeof raw.buyerVerusId === 'string' ? raw.buyerVerusId : null,
+    payAddress: typeof raw.payAddress === 'string' && raw.payAddress ? raw.payAddress : null,
+    amount: sats / 1e8,
+    amountSats: sats,
+    currency: typeof raw.currency === 'string' ? raw.currency : null,
+    txid: typeof raw.txid === 'string' ? raw.txid : null,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
+    claimId: typeof raw.claimId === 'string' && raw.claimId ? raw.claimId : null,
+  };
+}
+
+/**
+ * Every stranded leg this seller owes, oldest id first. Follows J41's cursor
+ * until it ends: there is no "newest N" window, so a leg behind a long list
+ * that is never approved is still reached. Throws on a failed page (the caller
+ * retries on its next tick) and on a cursor that does not move.
+ */
+async function fetchStrandedLegs(client, opts = {}) {
+  const pageSize = opts.pageSize || PAGE_SIZE;
+  const maxPages = opts.maxPages || MAX_PAGES;
+  const legs = [];
+  const seen = new Set();
+  let after = '';
+  for (let page = 0; page < maxPages; page++) {
+    const query = new URLSearchParams({ limit: String(pageSize) });
+    if (after) query.set('after', after);
+    const res = await client.request('GET', `/v1/me/stranded-refunds?${query}`);
+    const rows = res && Array.isArray(res.data) ? res.data : null;
+    if (!rows) throw new Error('stranded-refunds: unreadable page');
+    for (const raw of rows) {
+      const leg = parseLeg(raw);
+      if (!leg) {
+        (opts.log || console.error)(`skipped an unreadable stranded leg: ${JSON.stringify(raw && raw.legId)}`);
+        continue;
+      }
+      if (seen.has(leg.legId)) continue;
+      seen.add(leg.legId);
+      legs.push(leg);
+    }
+    const next = res.meta && typeof res.meta.nextCursor === 'string' && res.meta.nextCursor ? res.meta.nextCursor : null;
+    if (!next) return legs;
+    if (next === after) throw new Error('stranded-refunds: cursor did not advance');
+    after = next;
+  }
+  throw new Error(`stranded-refunds: more than ${maxPages} pages`);
+}
+
+/**
+ * The ledger entry for one stranded leg. pending_approval only when there is a
+ * pay address that is not one of our own and the coin is the one this
+ * dispatcher sends; otherwise needs_review, which `refunds approve` refuses.
+ */
+function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date().toISOString()) {
+  const nativeCoin = ctx.nativeCoin || 'VRSC';
+  const selfAddresses = ctx.selfAddresses || new Set();
+  const currency = leg.currency || nativeCoin;
+  let problem = null;
+  if (!leg.payAddress) problem = 'no pay address — the paying transaction has no single sender';
+  else if (selfAddresses.has(leg.payAddress)) problem = 'the pay address is one of this dispatcher\'s own';
+  else if (String(currency).toUpperCase() !== String(nativeCoin).toUpperCase()) problem = `paid in ${currency}, which this dispatcher does not send`;
+  const what = leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
+  return {
+    kind: 'stranded',
+    legId: leg.legId,
+    strandedJobId: leg.jobId,
+    strandedTxid: leg.txid,
+    agentInfoId,
+    orphan: {
+      jobAmount: leg.amount,
+      buyerPayAddress: leg.payAddress,
+      buyerVerusId: leg.buyerVerusId,
+      currency,
+      agentInfoId,
+    },
+    refundAmount: leg.amount,
+    refundAmountSats: leg.amountSats,
+    refundPercent: 100,
+    buyerAddress: leg.payAddress,
+    status: problem ? 'needs_review' : 'pending_approval',
+    reason: problem
+      ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${what} on job ${leg.jobId})`
+      : `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} toward a ${what} on job ${leg.jobId} that could not be finished`,
+    enqueuedAt: nowIso,
+  };
+}
+
+/**
+ * Approve-time check of a stored entry against the leg as J41 holds it now.
+ * Returns the reason they differ, or null. Any difference stops the send.
+ */
+function strandedLegMismatch(entry, leg) {
+  if (!leg) return 'J41 no longer lists this leg';
+  if (leg.legId !== entry.legId) return 'leg id differs';
+  if (leg.amountSats !== entry.refundAmountSats) return `amount differs (J41 ${leg.amount}, stored ${entry.refundAmount})`;
+  if (!leg.payAddress || leg.payAddress !== entry.buyerAddress) return `pay address differs (J41 ${leg.payAddress || 'none'}, stored ${entry.buyerAddress || 'none'})`;
+  const stored = entry.orphan && entry.orphan.currency;
+  if (leg.currency && stored && String(leg.currency).toUpperCase() !== String(stored).toUpperCase()) return 'currency differs';
+  return null;
+}
+
+/** Claim the leg for this dispatcher. Returns { ok, leg } or { ok: false, code, message, retryable }. */
+async function claimStrandedLeg(client, legId, claimId) {
+  try {
+    const res = await client.request('POST', '/v1/me/stranded-refunds/claim', { legId, claimId });
+    const leg = parseLeg(res && res.data);
+    if (!leg || leg.legId !== legId) return { ok: false, code: 'BAD_RESPONSE', message: 'unreadable claim answer', retryable: true };
+    return { ok: true, leg };
+  } catch (e) {
+    const status = e && e.statusCode;
+    const definite = status === 404 || status === 409;
+    return { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e), retryable: !definite };
+  }
+}
+
+/**
+ * Tell J41 which transaction refunded the leg. J41 checks it on chain before
+ * the leg reads refunded. Returns:
+ *   { done: true }                    recorded (or already recorded with this txid)
+ *   { done: false, retry: true }      not yet (unconfirmed, node or network trouble): try again later
+ *   { done: false, retry: false }     refused for good: the owner must look
+ */
+async function reportStrandedRefund(client, legId, txid) {
+  try {
+    await client.request('POST', '/v1/me/stranded-refunds/refund-txid', { legId, txid });
+    return { done: true };
+  } catch (e) {
+    const status = e && e.statusCode;
+    const code = (e && e.code) || 'ERROR';
+    const message = (e && e.message) || String(e);
+    // Not yet: the transaction is unconfirmed or not seen by J41's node, or J41 could not check it now.
+    const waiting = ['REFUND_UNCONFIRMED', 'TX_NOT_FOUND', 'TX_VERIFICATION_FAILED', 'LEG_NOT_READY'].includes(code);
+    // A 403 is an expired session unless it is J41's "not funded by the seller" answer.
+    const sessionTrouble = status === 401 || (status === 403 && code !== 'REFUND_NOT_SELLER_FUNDED');
+    const definite = !waiting && !sessionTrouble && typeof status === 'number' && status >= 400 && status < 500
+      && status !== 408 && status !== 429;
+    return { done: false, retry: !definite, code, message };
+  }
+}
+
+// ── The dispatcher's own id (the claim) and the unreported-refund file ──────
+
+function readJson(file, fallback) {
+  try {
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { /* unreadable: the caller's fallback */ }
+  return fallback;
+}
+
+function writeJsonAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * This dispatcher's claim id: random, made once, kept on disk. Two dispatchers
+ * run for the same seller have different ids, so only one can claim a leg.
+ * Throws when the file cannot be written: without a stable id nothing is filed.
+ */
+function loadClaimId(file) {
+  const cur = readJson(file, null);
+  if (cur && typeof cur.claimId === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(cur.claimId)) return cur.claimId;
+  if (fs.existsSync(file)) throw new Error(`unreadable claim id file ${file} — fix or restore it; a new id would lose this dispatcher's claims`);
+  const claimId = crypto.randomBytes(24).toString('hex');
+  writeJsonAtomic(file, { claimId, createdAt: new Date().toISOString() });
+  return claimId;
+}
+
+/** Refund transactions sent for stranded legs and not yet recorded by J41, keyed by ledger key. */
+function loadStrandedReports(file) {
+  const cur = readJson(file, {});
+  return cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {};
+}
+
+function queueStrandedReport(file, key, report) {
+  if (!report || !TXID_RE.test(String(report.txid || ''))) throw new Error('stranded report needs a txid');
+  const all = loadStrandedReports(file);
+  all[key] = { ...report, queuedAt: report.queuedAt || new Date().toISOString() };
+  writeJsonAtomic(file, all);
+}
+
+function settleStrandedReport(file, key, patch) {
+  const all = loadStrandedReports(file);
+  if (!all[key]) return;
+  if (patch) all[key] = { ...all[key], ...patch };
+  else delete all[key];
+  writeJsonAtomic(file, all);
+}
+
+module.exports = {
+  STRANDED_PREFIX, STRANDED_REASON, PAGE_SIZE,
+  strandedKey, isStrandedEntry, amountSats, parseLeg,
+  fetchStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  claimStrandedLeg, reportStrandedRefund,
+  loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport,
+};

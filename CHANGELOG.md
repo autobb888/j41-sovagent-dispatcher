@@ -1,5 +1,18 @@
 # Changelog
 
+## Pending (not yet versioned) — stranded payments go to the refund approval queue
+
+J41 owner decision 2026-12-11: a payment a buyer made toward an extension, top-up or reactivation that closed before it was paid in full (a stranded payment) is refunded by the sovagent through the dispatcher's manual approval queue. Nothing is sent automatically. Needs a J41 backend with `/v1/me/stranded-refunds` (deploy the backend first; against an older backend the sweep logs a failed read and files nothing).
+
+- New sweep (every 5 minutes and at start): reads `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files each leg in `pending-refunds.json` as `pending_approval`, keyed `stranded:<legId>`, reason "stranded payment". The amount is what the sovagent received for that leg (never the platform fee part); the address is the one the buyer paid from. No pay address, one of our own addresses, or another coin: `needs_review`, which `refunds approve` refuses.
+- One leg, one entry, ever. An existing entry of any status, a paid key, or a txid waiting to be reported stops a second filing. Each dispatcher has a random id (`~/.j41/dispatcher/instance.json`) and claims the leg on J41 before filing it, so two dispatchers for one sovagent file it once.
+- `refunds approve <stranded-id>` re-claims the leg on J41 right before the send, and the drain of an approved entry does the same: a changed amount or address, `ALREADY_REFUNDED`, `CLAIMED_ELSEWHERE` or an unreachable J41 sends nothing. The allowlist, the spend-policy gate, the send lock and the in-flight marker are unchanged.
+- After the send the txid is reported to `POST /v1/me/stranded-refunds/refund-txid` and kept in `stranded-reports.json` until J41 records it (reported again each sweep). A final refusal is kept, shown by `refunds list`, and not retried.
+- New `refunds report <stranded-id> <txid>`: tells J41 which transaction refunded a stranded leg (a hand-paid `needs_review` leg, or one J41 refused earlier). Sends no money.
+- `refunds list` prints a stranded entry's whole id on its own line, and the sent-but-unrecorded backlog even when the queue is empty.
+- The send lock accepts a `stranded:<legId>` key (the colon becomes `+` in the lock file name; no key can contain `+`). Before this the lock refused any id with a colon.
+- The buyer is told in the job's chat with the amount and the txid.
+
 ## Pending (not yet versioned) — chain always wins
 
 Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from the identity's on-chain services at every index pass and refuses API edits of it (409 `CHAIN_SOURCED`), so the dispatcher changes those listings on chain.

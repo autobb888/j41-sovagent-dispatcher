@@ -738,6 +738,9 @@ the owner approves:
 
 - **Crash recovery** — jobs found orphaned at startup (paid but never delivered).
 - **The dispute sweep** — disputes where the agent has agreed to a refund.
+- **Stranded payments** — a buyer paid the sovagent's part of an extension, top-up
+  or reactivation that then closed before the platform-fee part was paid. J41 lists
+  each one as owed back by the sovagent (see "Stranded payments" below).
 
 Each queued entry emits `refund.pending_approval` on the `/v1/events` feed
 (`refund.needs_review` when the buyer address could not be verified) and logs
@@ -764,9 +767,44 @@ j41-dispatcher refunds approve --all      # approve every pending_approval entry
 j41-dispatcher refunds reject <job-id> --reason "text"
 j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only after
                                           # confirming on-chain the send did NOT arrive
+j41-dispatcher refunds report <stranded-id> <txid>   # stranded payments only — tells J41
+                                          # which transaction refunded the leg; sends NO money
 ```
 
-Job-ids may be typed as unambiguous prefixes from `refunds list` output.
+**Stranded payments.** Every 5 minutes (and at start) the dispatcher reads
+`GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files
+every leg into the same ledger, keyed `stranded:<legId>`, with the reason
+"stranded payment". It sends nothing.
+
+- **Amount and address.** Exactly what the sovagent received for that leg (never the
+  platform-fee part), to the address the buyer paid from.
+- **One leg, one entry, ever.** An entry of any status, a paid key in
+  `refunded-jobs.json`, or a txid waiting in `stranded-reports.json` all mean
+  "already handled". Each dispatcher has a random id in
+  `~/.j41/dispatcher/instance.json` and claims the leg on J41
+  (`POST /v1/me/stranded-refunds/claim`) before filing it, so a second dispatcher run
+  for the same sovagent files nothing. Keep `instance.json` when you move the
+  dispatcher; a new id cannot take over the old one's claims.
+- **`needs_review`.** No single paying address, a pay address that is one of our own,
+  or a coin this dispatcher does not send. `approve` refuses it. Pay it by hand, then
+  `refunds report <stranded-id> <txid>`.
+- **Approve.** `refunds approve <stranded-id>` re-claims the leg on J41 right before
+  the send (and again on the drain path) and compares amount, address and coin. Any
+  difference, `ALREADY_REFUNDED`, `CLAIMED_ELSEWHERE`, or J41 unreachable: nothing is
+  sent. The allowlist, the spend-policy gate, the send lock and the in-flight marker
+  apply unchanged.
+- **Report.** After the send the txid goes to
+  `POST /v1/me/stranded-refunds/refund-txid`; J41 verifies it on chain before the
+  buyer's job reads refunded. Until J41 answers 200 the txid stays in
+  `~/.j41/dispatcher/stranded-reports.json` and is reported again each sweep. A
+  final refusal is kept there, shown by `refunds list`, and not retried: the money
+  was sent, so never approve or pay that leg again — check the transaction, then
+  `refunds report`.
+- **Needs a J41 backend with the stranded-refund routes.** Against an older backend
+  the list read fails with 404 and the sweep files nothing (logged, retried).
+
+Job-ids may be typed as unambiguous prefixes from `refunds list` output; a stranded
+id is printed in full on its own `id:` line.
 `approve` re-verifies the buyer address before sending and **refuses**
 `needs_review` entries — fix the underlying data or `reject` them. Sends go
 through the same hardened outbound-value path as everything else
