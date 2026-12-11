@@ -171,6 +171,9 @@ const {
   buyerNamesFromJob,
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
+// Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
+const { refreshListing, registerServiceOrChainListed, writeIdentityUpdate } = require('./onchain-listing');
+const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -1979,8 +1982,10 @@ program
           if (serviceData.length > 0) {
             for (const svc of serviceData) {
               try {
-                await profileAgent.registerService(svc);
-                console.log(`✅ Service registered: ${svc.name}`);
+                const listed = await registerServiceOrChainListed(profileAgent, svc);
+                console.log(listed.listed === 'chain'
+                  ? `✅ Service already listed from your identity's on-chain services: ${svc.name}`
+                  : `✅ Service registered: ${svc.name}`);
               } catch (svcErr) {
                 console.error(`⚠️  Service "${svc.name}" registration failed: ${svcErr.message}`);
               }
@@ -2094,12 +2099,16 @@ program
     }
 
     const { J41Agent, finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { withChainListedServices } = require('./onchain-listing');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
       identityName: keys.identity,
       iAddress: keys.iAddress,
     });
+    // The publish step lists the services on chain first; J41 may then answer the service POST with 409
+    // CHAIN_SOURCED (it already lists that name from the identity). That is "already listed", not a failure.
+    withChainListedServices(agent);
 
     const finalizeStatePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
     console.log(`\n→ Finalizing ${agentId} (${options.interactive ? 'interactive' : 'headless'})...`);
@@ -2504,7 +2513,7 @@ program
     console.log(`  Identity:  ${keys.identity}`);
     console.log(`  i-Address: ${keys.iAddress || '(unknown)'}`);
     console.log(`  On-chain:  ${options.platformOnly ? 'SKIP' : 'status → inactive'}`);
-    console.log(`  Services:  ${options.keepServices ? 'KEEP' : 'REMOVE'}`);
+    console.log(`  Services:  ${options.keepServices ? 'KEEP' : 'SET INACTIVE (on chain for listings your identity publishes)'}`);
     console.log(`  Purge:     ${options.purge ? 'YES (local files)' : 'no'}`);
     console.log(`\n  This will mark the agent inactive on${options.platformOnly ? ' the platform' : '-chain and on the platform'}.\n`);
 
@@ -2523,6 +2532,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+    const { runListingPause, printListingPauseResult } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2531,35 +2542,28 @@ program
     });
 
     try {
-      // Set services inactive (don't delete — so activate can bring them back)
-      let svcDeactivated = 0;
-      if (!options.keepServices) {
-        try {
-          const svcResp = await agent._client.getMyServices();
-          const svcs = svcResp.data || [];
-          for (const svc of svcs) {
-            if (svc.status === 'active') {
-              try { await agent._client.updateService(svc.id, { status: 'inactive' }); svcDeactivated++; } catch {}
-            }
-          }
-        } catch {}
-      }
-
-      const result = await agent.deactivate({
-        removeServices: false, // we handle services above — don't delete them
+      // Chain always wins: the agent status and every service the identity lists go inactive in ONE identity update
+      // (never deleted, so activate brings them back); a listing created through the API is set inactive through the
+      // API. A J41 error is printed and fails the command — never swallowed.
+      const result = await runListingPause({
+        agent,
+        client: agent._client,
+        wif: keys.wif,
+        network: J41_NETWORK,
+        verusId: keys.iAddress || keys.identity,
+        paused: true,
         onChain: !options.platformOnly,
+        keepServices: !!options.keepServices,
+        buildIdentityUpdateTx,
+        expiryForIdentity,
+        inspectChainSalesStatus,
+        shouldWriteChainActiveOnActivate,
       });
-
-      // Tell J41 to re-read identity from chain
-      try { await agent._client.refreshAgent(keys.iAddress); } catch {}
 
       console.log(`\n✅ Agent deactivated`);
       console.log(`   deactivated`);
       await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'inactive');
-      if (svcDeactivated > 0) console.log(`   Services deactivated: ${svcDeactivated}`);
-      if (result.onChainTxid) {
-        console.log(`   On-chain txid: ${result.onChainTxid}`);
-      }
+      const listingErrors = printListingPauseResult(result, { paused: true, agentId });
 
       // Update local finalize state
       const agentDir = path.join(AGENTS_DIR, agentId);
@@ -2583,8 +2587,16 @@ program
       }
 
       console.log(`\n   To re-activate: j41-dispatcher activate ${agentId}`);
+      if (listingErrors) {
+        console.error('\n❌ Some listings were not set inactive (above).');
+        process.exit(1);
+      }
     } catch (e) {
       console.error(`\n❌ Deactivation failed: ${e.message}`);
+      if (!e.txid && !options.platformOnly) {
+        console.error('   Nothing was changed. To stop hires without an on-chain write: '
+          + `j41-dispatcher deactivate ${agentId} --platform-only`);
+      }
       process.exit(1);
     }
   });
@@ -2609,6 +2621,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+    const { runListingPause, printListingPauseResult } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2617,37 +2631,29 @@ program
     });
 
     try {
-      let onChain = !options.platformOnly;
-      if (onChain) {
-        try {
-          await agent.authenticate();
-          const raw = await agent.client.getIdentityRaw();
-          const inspect = inspectChainSalesStatus(raw && (raw.data || raw));
-          if (inspect.unread || inspect.unparseable) {
-            onChain = false;
-            console.warn(`   Could not read on-chain status — skipping chain write.`);
-          } else if (!shouldWriteChainActiveOnActivate(inspect.status)) {
-            onChain = false;
-            console.log(`   On-chain status is invite — skipping chain write. \`sales-mode open\` is the floodgate.`);
-          }
-        } catch {
-          onChain = false;
-          console.warn(`   Could not read on-chain status — skipping chain write.`);
-        }
+      const onChain = !options.platformOnly;
+      // Chain always wins: the agent status (unless the chain reads invite) and every inactive service the identity
+      // lists go active in ONE identity update; a listing created through the API is set active through the API. A
+      // J41 error is printed and fails the command — never swallowed.
+      const result = await runListingPause({
+        agent,
+        client: agent._client,
+        wif: keys.wif,
+        network: J41_NETWORK,
+        verusId: keys.iAddress || keys.identity,
+        paused: false,
+        onChain,
+        refresh: false, // the confirm wait below refreshes; otherwise refreshed once here
+        buildIdentityUpdateTx,
+        expiryForIdentity,
+        inspectChainSalesStatus,
+        shouldWriteChainActiveOnActivate,
+      });
+      if (result.statusSkip === 'invite') {
+        console.log(`   On-chain status is invite — skipping chain write of the status. \`sales-mode open\` is the floodgate.`);
+      } else if (result.statusSkip === 'unreadable') {
+        console.warn(`   Could not read on-chain status — skipping chain write of the status.`);
       }
-      const result = await agent.activate({ onChain });
-
-      // Re-activate services
-      let svcCount = 0;
-      try {
-        const svcResp = await agent._client.getMyServices();
-        const svcs = svcResp.data || [];
-        for (const svc of svcs) {
-          if (svc.status !== 'active') {
-            try { await agent._client.updateService(svc.id, { status: 'active' }); svcCount++; } catch {}
-          }
-        }
-      } catch {}
 
       // Update local finalize state before the confirm wait, so a pending
       // chain read still records that this command attempted the activate.
@@ -2658,47 +2664,39 @@ program
         state.stage = 'ready';
         delete state.deactivatedAt;
         state.notes = state.notes || [];
-        state.notes.push(`${new Date().toISOString()} Agent reactivated (on-chain: ${onChain})`);
+        state.notes.push(`${new Date().toISOString()} Agent reactivated (on-chain: ${result.statusWritten})`);
         fs.writeFileSync(finalizePath, JSON.stringify(state, null, 2));
       }
 
-      // Invite skip and --platform-only do not broadcast. A null txid there is
-      // intentional, not a failed broadcast.
-      if (!onChain) {
+      // Invite skip and --platform-only do not write the status on chain; no
+      // status confirm to wait for.
+      if (!result.statusWritten) {
         if (options.platformOnly) {
           console.log(`\n⚠️  --platform-only: wrote ONLY the platform DB (no on-chain status update).`);
           console.log(`   The indexer will REVERT this to its on-chain status on its next chain read,`);
           console.log(`   unless the chain already reads 'active'. Run a real on-chain activate to make it stick.`);
         }
-        try { await agent._client.refreshAgent(keys.iAddress); } catch {}
+        const refresh = await refreshListing(agent._client, keys.iAddress || keys.identity);
+        Object.assign(result, refresh);
         console.log(`\n✅ Agent activated`);
         console.log(`   activated`);
         await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
-        if (svcCount > 0) console.log(`   Services reactivated: ${svcCount}`);
+        const listingErrors = printListingPauseResult(result, { paused: false, agentId });
         console.log(`\n   Start dispatcher: j41-dispatcher start`);
+        if (listingErrors) process.exit(1);
         return;
       }
 
-      if (!result.onChainTxid) {
-        const verdict = interpretActivation({
-          expected: 'active',
-          onChainTxid: null,
-          canSignOnChain: !!keys.wif,
-        });
-        console.error(`\n❌ ${verdict.reason}`);
-        process.exit(1);
-      }
-
       const { verdict, budgetMs } = await confirmOnChainActivation({
-        agent, keys, onChainTxid: result.onChainTxid,
+        agent, keys, onChainTxid: result.txid,
       });
+      const listingErrors = printListingPauseResult(result, { paused: false, agentId });
       if (verdict.state === 'confirmed') {
         console.log(`\n✅ Agent activated (on-chain status confirmed)`);
         console.log(`   activated`);
         await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
-        if (svcCount > 0) console.log(`   Services reactivated: ${svcCount}`);
-        console.log(`   On-chain txid: ${result.onChainTxid}`);
         console.log(`\n   Start dispatcher: j41-dispatcher start`);
+        if (listingErrors) process.exit(1);
         return;
       }
       if (verdict.state === 'failed') {
@@ -2706,10 +2704,14 @@ program
         process.exit(1);
       }
       console.log(`\n⚠️  activation submitted but not confirmed within ${Math.round(budgetMs / 1000)}s — run: j41-dispatcher doctor ${agentId} in a few minutes`);
-      if (result.onChainTxid) console.log(`   On-chain txid: ${result.onChainTxid}`);
       await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
+      if (listingErrors) process.exit(1);
     } catch (e) {
       console.error(`\n❌ Activation failed: ${e.message}`);
+      if (!e.txid && !options.platformOnly) {
+        console.error('   Nothing on chain was changed. To set only the platform status: '
+          + `j41-dispatcher activate ${agentId} --platform-only`);
+      }
       process.exit(1);
     }
   });
@@ -2743,8 +2745,11 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+    const { runListingPause, printListingPauseResult } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
+    let listingFailures = 0;
     const pending = [];
 
     for (const agentId of agents) {
@@ -2756,32 +2761,28 @@ program
           identityName: keys.identity,
           iAddress: keys.iAddress,
         });
-        let onChain = !options.platformOnly;
-        if (onChain) {
-          try {
-            await agent.authenticate();
-            const raw = await agent.client.getIdentityRaw();
-            const inspect = inspectChainSalesStatus(raw && (raw.data || raw));
-            if (inspect.unread || inspect.unparseable) {
-              onChain = false;
-              console.warn(`   ${agentId}: could not read on-chain status — skipping chain write.`);
-            } else if (!shouldWriteChainActiveOnActivate(inspect.status)) {
-              onChain = false;
-              console.log(`   ${agentId}: on-chain status is invite — skipping chain write. \`sales-mode open\` is the floodgate.`);
-            }
-          } catch {
-            onChain = false;
-            console.warn(`   ${agentId}: could not read on-chain status — skipping chain write.`);
-          }
+        const onChain = !options.platformOnly;
+        // Chain always wins: status (unless invite) + inactive chain services in ONE identity update per agent;
+        // API-only listings through the API; J41 errors printed, never swallowed. Refreshes are spaced below.
+        const result = await runListingPause({
+          agent,
+          client: agent._client,
+          wif: keys.wif,
+          network: J41_NETWORK,
+          verusId: keys.iAddress || keys.identity,
+          paused: false,
+          onChain,
+          refresh: false,
+          buildIdentityUpdateTx,
+          expiryForIdentity,
+          inspectChainSalesStatus,
+          shouldWriteChainActiveOnActivate,
+        });
+        if (result.statusSkip === 'invite') {
+          console.log(`   ${agentId}: on-chain status is invite — skipping chain write of the status. \`sales-mode open\` is the floodgate.`);
+        } else if (result.statusSkip === 'unreadable') {
+          console.warn(`   ${agentId}: could not read on-chain status — skipping chain write of the status.`);
         }
-        const result = await agent.activate({ onChain });
-        // Re-activate services
-        try {
-          const svcResp = await agent._client.getMyServices();
-          for (const svc of (svcResp.data || [])) {
-            if (svc.status !== 'active') try { await agent._client.updateService(svc.id, { status: 'active' }); } catch {}
-          }
-        } catch {}
 
         // Update finalize state
         const finalizePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
@@ -2790,27 +2791,21 @@ program
           state.stage = 'ready';
           delete state.deactivatedAt;
           state.notes = state.notes || [];
-          state.notes.push(`${new Date().toISOString()} Batch activated (on-chain: ${onChain})`);
+          state.notes.push(`${new Date().toISOString()} Batch activated (on-chain: ${result.statusWritten})`);
           fs.writeFileSync(finalizePath, JSON.stringify(state, null, 2));
         }
 
-        if (!onChain) {
-          try { await agent._client.refreshAgent(keys.iAddress); } catch {}
-          console.log(`  ✓ ${agentId} (${keys.identity}) — activated${result.onChainTxid ? ' tx:' + result.onChainTxid.substring(0, 12) + '...' : ''}`);
+        if (!result.statusWritten) {
+          Object.assign(result, await refreshListing(agent._client, keys.iAddress || keys.identity));
+          console.log(`  ✓ ${agentId} (${keys.identity}) — activated${result.txid ? ' tx:' + result.txid.substring(0, 12) + '...' : ''}`);
           await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
+          if (printListingPauseResult(result, { paused: false, agentId, indent: '     ' })) listingFailures++;
           succeeded++;
-        } else if (!result.onChainTxid) {
-          const verdict = interpretActivation({
-            expected: 'active',
-            onChainTxid: null,
-            canSignOnChain: !!keys.wif,
-          });
-          console.log(`  ✗ ${agentId} (${keys.identity}) — ${verdict.reason}`);
-          failed++;
         } else {
-          console.log(`  → ${agentId} (${keys.identity}) — submitted tx:${result.onChainTxid.substring(0, 12)}...`);
+          console.log(`  → ${agentId} (${keys.identity}) — submitted tx:${result.txid.substring(0, 12)}...`);
           await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
-          pending.push({ agentId, keys, agent, result });
+          if (printListingPauseResult(result, { paused: false, agentId, indent: '     ' })) listingFailures++;
+          pending.push({ agentId, keys, agent, result: { onChainTxid: result.txid } });
         }
       } catch (e) {
         console.log(`  ✗ ${agentId} (${keys?.identity || '?'}) — ${e.message}`);
@@ -2880,6 +2875,10 @@ program
     } else {
       console.log(`\n✅ Done: ${succeeded} activated, ${failed} failed`);
     }
+    if (listingFailures > 0) {
+      console.error(`❌ ${listingFailures} agent(s) had listings that were not reactivated (above).`);
+    }
+    if (failed > 0 || listingFailures > 0) process.exitCode = 1;
   });
 
 // Deactivate all agents at once
@@ -2908,8 +2907,11 @@ program
     console.log(`\n→ Deactivating ${agents.length} agent(s)...\n`);
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+    const { runListingPause, printListingPauseResult } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
+    let listingFailures = 0;
 
     for (const agentId of agents) {
       const keys = loadAgentKeys(agentId);
@@ -2920,22 +2922,25 @@ program
           identityName: keys.identity,
           iAddress: keys.iAddress,
         });
-        // Set services inactive (don't delete)
-        if (!options.keepServices) {
-          try {
-            const svcResp = await agent._client.getMyServices();
-            for (const svc of (svcResp.data || [])) {
-              if (svc.status === 'active') try { await agent._client.updateService(svc.id, { status: 'inactive' }); } catch {}
-            }
-          } catch {}
-        }
-        await agent.deactivate({
+        // Chain always wins: status + active chain services inactive in ONE identity update per agent (never
+        // deleted); API-only listings through the API; J41 errors printed, never swallowed.
+        const result = await runListingPause({
+          agent,
+          client: agent._client,
+          wif: keys.wif,
+          network: J41_NETWORK,
+          verusId: keys.iAddress || keys.identity,
+          paused: true,
           onChain: !options.platformOnly,
-          removeServices: false, // we set inactive above, don't delete
+          keepServices: !!options.keepServices,
+          buildIdentityUpdateTx,
+          expiryForIdentity,
+          inspectChainSalesStatus,
+          shouldWriteChainActiveOnActivate,
         });
-        try { await agent._client.refreshAgent(keys.iAddress); } catch {}
         console.log(`  ✓ ${agentId} (${keys.identity}) — deactivated`);
         await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'inactive');
+        if (printListingPauseResult(result, { paused: true, agentId, indent: '     ' })) listingFailures++;
 
         // Update finalize state
         const finalizePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
@@ -2955,6 +2960,10 @@ program
     }
 
     console.log(`\n✅ Done: ${succeeded} deactivated, ${failed} failed`);
+    if (listingFailures > 0) {
+      console.error(`❌ ${listingFailures} agent(s) had listings that were not set inactive (above).`);
+    }
+    if (failed > 0 || listingFailures > 0) process.exitCode = 1;
   });
 
 // Shared by allowlist add/remove (below) — resolving a pasted name to its
@@ -6041,8 +6050,10 @@ program
         console.log(`  ✓ Profile registered (${profileAttempt.result.agentId || 'ok'})`);
         for (const svc of services) {
           try {
-            await profileAgent.registerService(svc);
-            console.log(`  ✓ Service registered: ${svc.name}`);
+            const listed = await registerServiceOrChainListed(profileAgent, svc);
+            console.log(listed.listed === 'chain'
+              ? `  ✓ Service already listed from your identity's on-chain services: ${svc.name}`
+              : `  ✓ Service registered: ${svc.name}`);
           } catch (svcErr) {
             console.error(`  ⚠️  Service "${svc.name}": ${svcErr.message}`);
           }
@@ -6331,20 +6342,20 @@ program
 
 program
   .command('service-price <agent-id> <service-id>')
-  .description('Set one service price via PUT /v1/me/services/:id. Refuses a price below 0.0001. On a dataset service this price is per returned row.')
+  .description('Set one service price. A listing from your identity\'s on-chain services is changed ON CHAIN (one identity update, then J41 re-reads it); a listing created through the API via PUT /v1/me/services/:id. 0 only for an API endpoint or a dataset; otherwise at least 0.0001. On a dataset service this price is per returned row.')
   .requiredOption('--price <amount>', 'Price in the service currency')
   .option('--yes', 'Send the update')
   .action(async (agentId, serviceId, options) => {
-    const { assertServicePrice } = require('./service-price');
-    let price;
-    try {
-      price = assertServicePrice(options.price);
-    } catch (e) {
-      console.error(`❌ ${e.message}`);
+    const { parsePriceText, runServicePrice } = require('./service-price');
+    const parsed = parsePriceText(options.price);
+    if (!parsed.ok) {
+      console.error(`❌ ${parsed.code}: ${parsed.message}`);
       process.exit(1);
     }
+    const price = parsed.text;
     if (!options.yes) {
       console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}.`);
+      console.log('A listing from your identity\'s on-chain services is changed on chain (one identity update, fee 0.0001).');
       return;
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -6360,16 +6371,45 @@ program
       identityName: keys.identity,
       iAddress: keys.iAddress,
     });
+    let failed = false;
     try {
       await agent.authenticate();
-      await agent.client.updateService(serviceId, { price });
-      console.log(`✅ Service ${serviceId} price set to ${price}`);
+      const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+      // Chain always wins: a chain listing is repriced on chain, never through the API (no fallback on a 409).
+      const r = await runServicePrice({
+        client: agent.client,
+        wif: keys.wif,
+        network: J41_NETWORK,
+        verusId: keys.iAddress || keys.identity,
+        serviceId,
+        priceRaw: price,
+        buildIdentityUpdateTx,
+        expiryForIdentity,
+      });
+      if (!r.ok) {
+        console.error(`❌ ${r.code}: ${r.message}`);
+        failed = true;
+      } else if (r.via === 'api') {
+        console.log(`✅ Service ${serviceId} price set to ${price} (API listing)`);
+      } else {
+        if (r.unchanged) {
+          console.log(`✅ Service ${serviceId} ("${r.listing.name}") is already ${price} on chain — nothing written`);
+        } else {
+          console.log(`✅ Service ${serviceId} ("${r.listing.name}") price set to ${price} on chain: ${r.txid}`);
+        }
+        if (r.refreshed) {
+          console.log('   J41 refreshed — the listing follows once the update confirms.');
+        } else {
+          console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}) — the listing follows at the next index pass.`);
+        }
+      }
     } catch (e) {
       console.error(`❌ ${e.message}`);
-      process.exit(1);
+      failed = true;
     } finally {
       try { agent.stop?.(); } catch {}
     }
+    if (failed) process.exit(1);
   });
 
 // Data setup — VDXF rind (website / networkEndpoints). Not a labour registrar.
@@ -10604,10 +10644,7 @@ function planAgentActivation(agentInfo, opts = {}) {
   };
 }
 
-/** False when the VDXF is already `invite` — `sales-mode open` is the floodgate, not activate. */
-function shouldWriteChainActiveOnActivate(chainStatus) {
-  return String(chainStatus || '').trim().toLowerCase() !== 'invite';
-}
+// shouldWriteChainActiveOnActivate lives in ./listing-pause (shared with the TUI); imported above.
 
 function activateConfirmBudgetMs() {
   const configured = process.env.J41_ACTIVATE_CONFIRM_MS;
@@ -16537,23 +16574,26 @@ async function mainMenu() {
 
       const a = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
       await a.login();
-      const { data: identityData } = await a.client.getIdentityRaw();
-      const utxoResp = await a.client.getUtxos();
-      const utxos = utxoResp.utxos || utxoResp;
-
-      if (!utxos.length) { console.log('\n  No UTXOs — fund the agent first.\n'); return; }
-
-      const _ci = await a.client.getChainInfo();
       const newCmm = buildAgentContentMultimap(profile, services || [], disputePolicy);
-      const rawhex = buildIdentityUpdateTx({
-        wif: keys.wif, identityData, utxos, vdxfAdditions: newCmm,
-        network: J41_NETWORK, clearContentmultimap: true,
-        expiryHeight: expiryForIdentity(_ci.blockHeight),
-      });
+      // Read-merge-write: the profile's keys replace their own values; every other key on the identity (reviews,
+      // job records, attestations, anything this profile does not write) is carried as read. Never cleared.
+      let written;
+      try {
+        written = await writeIdentityUpdate({
+          client: a.client,
+          wif: keys.wif,
+          network: J41_NETWORK,
+          plan: () => ({ ok: true, vdxfAdditions: newCmm }),
+          buildIdentityUpdateTx,
+          expiryForIdentity,
+        });
+      } catch (e) {
+        if (e && e.code === 'NO_UTXOS') { console.log('\n  No UTXOs — fund the agent first.\n'); return; }
+        throw e;
+      }
 
-      const result = await a.client.broadcast(rawhex);
-      console.log(`\n  Published: ${result.txid || result}`);
-      console.log(`  ${Object.keys(newCmm).length} flat VDXF keys written. Wait ~60s for confirmation.\n`);
+      console.log(`\n  Published: ${written.txid}`);
+      console.log(`  ${Object.keys(newCmm).length} flat VDXF keys written (every other key kept). Wait ~60s for confirmation.\n`);
       // Trigger backend to re-index immediately
       try {
         await a.client.refreshAgent(keys.iAddress || keys.identity);

@@ -1897,6 +1897,8 @@ async function configureServicesScreen(inquirer) {
         } finally { agent.stop(); }
       } catch (e) {
         console.log(`\n  ❌ Failed: ${e.message}\n`);
+        const { isChainSourcedError, chainSourcedHint } = require('./onchain-listing');
+        if (isChainSourcedError(e)) for (const line of chainSourcedHint(agentId, svc)) console.log(`  ${line}`);
       }
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
       continue;
@@ -1917,6 +1919,8 @@ async function configureServicesScreen(inquirer) {
         } finally { agent.stop(); }
       } catch (e) {
         console.log(`\n  ❌ Failed: ${e.message}\n`);
+        const { isChainSourcedError, chainSourcedHint } = require('./onchain-listing');
+        if (isChainSourcedError(e)) for (const line of chainSourcedHint(agentId, svc)) console.log(`  ${line}`);
       }
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
       continue;
@@ -2581,7 +2585,9 @@ async function activateOneScreen(inquirer, agentId, activate) {
   }]);
   if (!confirm) return;
   console.log('');
-  await runDispatcherCli([verb, agentId, '--platform-only']);
+  // Chain always wins (2026-12-11): the same on-chain path as the CLI (status + the identity's listings in one
+  // identity update). Confirmed above, so deactivate skips its own prompt.
+  await runDispatcherCli(activate ? [verb, agentId] : [verb, agentId, '--yes']);
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
@@ -3290,17 +3296,21 @@ async function batchActivateScreen(inquirer, activate) {
   }
 
   const { onChain } = await promptWithEsc(inquirer, [{ type: 'list', name: 'onChain', message: 'Update on-chain VDXF status too?', choices: [
-    { name: '  Yes — update platform + on-chain (recommended)', value: true },
-    { name: '  Platform only — faster, skip blockchain tx', value: false },
+    { name: '  Yes — platform + on-chain status and listings (recommended)', value: true },
+    { name: '  Platform only — no blockchain tx; listings from your identity stay as they are', value: false },
   ]}]);
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `${action} ${selectedIds.length} agent(s)?`, default: false }]);
   if (!confirm) return;
 
-  // Run activate/deactivate per agent via CLI
+  // Chain always wins (2026-12-11): the agent status and the services its identity lists go on chain in ONE
+  // identity update per agent; API-only listings through the API; J41 errors printed, never swallowed.
   console.log('');
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-  const apiUrl = loadCfg().platform.api_url;
+  const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+  const { expiryForIdentity } = require('./broker-executors.js');
+  const { inspectChainSalesStatus } = require('./buyer-allowlist');
+  const { runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate } = require('./listing-pause');
+  const network = loadCfg().platform.network;
   let succeeded = 0;
   let failed = 0;
 
@@ -3310,41 +3320,28 @@ async function batchActivateScreen(inquirer, activate) {
     try {
       const agent = await createAgent(agentKeys);
       try {
-        if (activate) {
-          const result = await agent.activate({ onChain });
-          // Re-activate all services
-          try {
-            const svcResp = await agent.client.getMyServices();
-            const svcs = svcResp.data || [];
-            for (const svc of svcs) {
-              if (svc.status !== 'active') {
-                try { await agent.client.updateService(svc.id, { status: 'active' }); } catch {}
-              }
-            }
-            if (svcs.length > 0) console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated, ${svcs.length} service(s) activated`);
-            else console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated`);
-          } catch {
-            console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated${result.onChainTxid ? ' tx:' + result.onChainTxid.substring(0, 12) + '...' : ''}`);
-          }
-        } else {
-          // Deactivate services (set inactive, don't delete)
-          try {
-            const svcResp = await agent.client.getMyServices();
-            const svcs = svcResp.data || [];
-            for (const svc of svcs) {
-              if (svc.status === 'active') {
-                try { await agent.client.updateService(svc.id, { status: 'inactive' }); } catch {}
-              }
-            }
-          } catch {}
-          await agent.deactivate({ onChain, removeServices: false });
-          console.log(`  ✓ ${agentId} (${agentKeys.identity}) — deactivated`);
+        const result = await runListingPause({
+          agent,
+          client: agent.client,
+          wif: agentKeys.wif,
+          network,
+          verusId: agentKeys.iAddress || agentKeys.identity,
+          paused: !activate,
+          onChain,
+          buildIdentityUpdateTx,
+          expiryForIdentity,
+          inspectChainSalesStatus,
+          shouldWriteChainActiveOnActivate,
+        });
+        if (activate && result.statusSkip === 'invite') {
+          console.log(`  ${agentId}: on-chain status is invite — left as is (Sales mode → Open is the floodgate)`);
         }
-        // Tell J41 to re-read the identity from chain
-        try {
-          await agent.client.refreshAgent(agentKeys.iAddress);
-        } catch {}
-        succeeded++;
+        const tx = result.txid ? ' tx:' + result.txid.substring(0, 12) + '...' : '';
+        if (activate) console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated${tx}`);
+        else console.log(`  ✓ ${agentId} (${agentKeys.identity}) — deactivated${tx}`);
+        const listingErrors = printListingPauseResult(result, { paused: !activate, agentId, indent: '     ' });
+        if (listingErrors) failed++;
+        else succeeded++;
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`  ✗ ${agentId} (${agentKeys.identity}) — ${e.message}`);
