@@ -8,7 +8,7 @@ test('the job image copies the modules the worker loads at startup', () => {
   const root = path.join(__dirname, '..');
   const docker = fs.readFileSync(path.join(root, 'Dockerfile.job-agent'), 'utf8');
   const build = fs.readFileSync(path.join(root, 'scripts/build-image.sh'), 'utf8');
-  for (const name of ['chat-outbox.js', 'job-id.js', 'model-outage.js']) {
+  for (const name of ['chat-outbox.js', 'job-id.js', 'model-outage.js', 'identity-update.js']) {
     assert.match(docker, new RegExp(`COPY src/${name.replace('.', '\\.')} \\./`));
     assert.match(build, new RegExp(`src/${name.replace('.', '\\.')}`));
     assert.equal(fs.existsSync(path.join(root, 'src', name)), true);

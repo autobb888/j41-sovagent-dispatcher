@@ -9,25 +9,29 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { runListingPause, shouldWriteChainActiveOnActivate } = require('../src/listing-pause');
+const { runListingPause, shouldWriteChainActiveOnActivate, printListingPauseResult } = require('../src/listing-pause');
 const { SERVICES_KEY, STATUS_KEY } = require('../src/onchain-listing');
 const { inspectChainSalesStatus } = require('../src/buyer-allowlist');
+const { buildIdentityUpdateTx } = require('../src/identity-update');
+const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const svc = (name, status) => ({ name, status, pricing: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: true, resolutionWindow: 60 });
 
-function identity({ services, status = 'active' }) {
+// A real identity (key generated here, never stored): writes are built, signed and guarded for real.
+function identity({ services, status = 'active' }, key) {
   const cmm = { [VDXF_KEYS.agent.status]: [makeSubDD(VDXF_KEYS.agent.status, status)] };
   if (services) cmm[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(services))];
-  return { identity: { name: 't', primaryaddresses: ['RTestOnly'], minimumsignatures: 1, contentmultimap: cmm }, prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex: '00', value: 0 } };
+  return realIdentityData(cmm, key, { name: 't' });
 }
 
 function harness({ listings = [], chain, over = {}, agentOver = {} }) {
   const calls = [];
   const builds = [];
+  const key = testKey();
   const client = {
     getMyServices: async () => { calls.push('getMyServices'); return { data: listings }; },
-    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identity(chain) }; },
-    getUtxos: async () => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 50000 }] }),
+    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identity(chain, key) }; },
+    getUtxos: async () => utxosFor(key),
     getChainInfo: async () => ({ blockHeight: 10 }),
     broadcast: async () => { calls.push('broadcast'); return { txid: 'ab'.repeat(32) }; },
     refreshAgent: async () => { calls.push('refreshAgent'); return {}; },
@@ -41,8 +45,8 @@ function harness({ listings = [], chain, over = {}, agentOver = {} }) {
     ...agentOver,
   };
   const run = (opts) => runListingPause({
-    agent, client, wif: 'placeholder-not-a-key', network: 'verustest', verusId: 'iSeller',
-    buildIdentityUpdateTx: (args) => { builds.push(args); return 'cafe'; },
+    agent, client, wif: key.wif, network: 'verustest', verusId: 'iSeller',
+    buildIdentityUpdateTx: (args) => { builds.push(args); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
     inspectChainSalesStatus,
     shouldWriteChainActiveOnActivate,
@@ -250,4 +254,117 @@ test('every pause/unpause the CLI and TUI offer goes through runListingPause and
   }
   const single = dash.slice(dash.indexOf('async function activateOneScreen'), dash.indexOf('async function buildImageScreen'));
   assert.doesNotMatch(single, /--platform-only/, 'the TUI single-agent screen goes on chain like the CLI');
+});
+
+// ── fix round 1 ────────────────────────────────────────────────────────────
+
+test('activate brings back only what deactivate paused (onlyNames); the rest is left paused and reported (m-9)', async () => {
+  const h = harness({
+    chain: { services: [svc('Paused by deactivate', 'inactive'), svc('Paused by the seller', 'inactive')], status: 'inactive' },
+    listings: [
+      { id: 'a', name: 'Paused by deactivate', source: 'chain', status: 'inactive' },
+      { id: 'b', name: 'Paused by the seller', source: 'chain', status: 'inactive' },
+      { id: 'c', name: 'Api by deactivate', source: 'api', status: 'inactive' },
+      { id: 'd', name: 'Api by the seller', source: 'api', status: 'inactive' },
+    ],
+  });
+  const r = await h.run({ paused: false, onChain: true, onlyNames: new Set(['Paused by deactivate', 'Api by deactivate']) });
+  assert.deepEqual(servicesOf(h.builds[0].vdxfAdditions).map((s) => s.status), ['active', 'inactive']);
+  assert.deepEqual(r.chainChanged, ['Paused by deactivate']);
+  assert.deepEqual(r.apiChanged, ['Api by deactivate']);
+  assert.deepEqual(r.leftPaused.sort(), ['Api by the seller', 'Paused by the seller']);
+  const lines = [];
+  printListingPauseResult(r, { paused: false, agentId: 'a1', log: (l) => lines.push(l), warn: (l) => lines.push(l) });
+  assert.ok(lines.some((l) => /Left paused .*Paused by the seller/.test(l)));
+});
+
+test('a chain listing the identity does not list is reported on pause, not skipped silently (m-3)', async () => {
+  const h = harness({
+    chain: { services: [svc('Listed', 'active')] },
+    listings: [
+      { id: 'a', name: 'Listed', source: 'chain', status: 'active' },
+      { id: 'g', name: 'Gone from identity', source: 'chain', status: 'active' },
+    ],
+  });
+  const r = await h.run({ paused: true, onChain: true });
+  assert.deepEqual(r.chainNotInIdentity, ['Gone from identity']);
+  assert.equal(h.calls.some((c) => c.startsWith('updateService')), false);
+  const warned = [];
+  printListingPauseResult(r, { paused: true, agentId: 'a1', log: () => {}, warn: (l) => warned.push(l) });
+  assert.ok(warned.some((l) => /Left as is \(your identity's services don't list it.*Gone from identity/.test(l)));
+});
+
+test('applyLocalPauseState: profile.json and the baseline follow; deactivate records, activate clears', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { applyLocalPauseState } = require('../src/listing-pause');
+  const st = require('../src/listing-local-state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pause-state-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ services: [{ name: 'A', status: 'active' }, { name: 'C' }] }));
+    st.writePublishedBaseline(dir, [{ name: 'A', status: 'active' }]);
+    const base = { chainChanged: ['A'], apiChanged: ['C'], apiErrors: [] };
+    applyLocalPauseState(dir, { paused: true, result: base });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), 'utf8')).services.map((s) => s.status), ['inactive', 'inactive']);
+    assert.equal(st.readPublishedBaseline(dir).services[0].status, 'inactive');
+    assert.deepEqual(st.readPausedNames(dir), ['A', 'C']);
+    // --keep-services pauses no listing and records none.
+    applyLocalPauseState(dir, { paused: true, keepServices: true, result: { chainChanged: [], apiChanged: [], apiErrors: [] } });
+    assert.deepEqual(st.readPausedNames(dir), ['A', 'C']);
+    // An activate with a listing error keeps the record, so a rerun brings the rest back.
+    applyLocalPauseState(dir, { paused: false, result: { chainChanged: ['A'], apiChanged: [], apiErrors: [{ name: 'C' }] } });
+    assert.deepEqual(st.readPausedNames(dir), ['A', 'C']);
+    applyLocalPauseState(dir, { paused: false, result: { chainChanged: [], apiChanged: ['C'], apiErrors: [] } });
+    assert.equal(st.readPausedNames(dir), null);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), 'utf8')).services.map((s) => s.status), ['active', 'active']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed write shows J41\'s detail and the retry-after-confirm hint (m-4)', () => {
+  const { writeFailureLines } = require('../src/listing-pause');
+  const rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '18: bad-txns-inputs-spent' });
+  const lines = writeFailureLines(rejected, { agentId: 'a1', command: 'deactivate' });
+  assert.ok(lines.some((l) => /Reason: 18: bad-txns-inputs-spent/.test(l)));
+  assert.ok(lines.some((l) => /unconfirmed identity write .* retry after it confirms/.test(l)));
+  assert.ok(lines.some((l) => /deactivate a1 --platform-only/.test(l)));
+  const other = writeFailureLines(Object.assign(new Error('Not authenticated'), { code: 'UNAUTHORIZED' }), { agentId: 'a1', command: 'activate', platformOnly: true });
+  assert.deepEqual(other, [], 'no detail, no rejection, --platform-only: nothing to add');
+  assert.equal(writeFailureLines(Object.assign(new Error('x'), { txid: 'ab' }), { agentId: 'a1', command: 'activate' }).length, 0,
+    'a txid was sent: never "nothing was changed"');
+});
+
+test('the pause commands fail the exit code on a listing error, and keep the local state in step (m-1)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const seg = (a, b) => cli.slice(cli.indexOf(a), cli.indexOf(b, cli.indexOf(a)));
+  const deact = seg(".command('deactivate <agent-id>')", ".command('activate <agent-id>')");
+  assert.match(deact, /if \(listingErrors\) \{\s*console\.error\([^;]*\);\s*process\.exit\(1\);/);
+  assert.match(deact, /applyLocalPauseState\(agentDir, \{ paused: true/);
+  assert.match(deact, /writeFailureLines\(e,/);
+  const act = seg(".command('activate <agent-id>')", ".command('activate-all')");
+  assert.equal((act.match(/if \(listingErrors\) process\.exit\(1\);/g) || []).length, 3, 'every activate outcome fails on a listing error');
+  assert.match(act, /onlyNames: pausedNames \? new Set\(pausedNames\) : null/);
+  assert.match(act, /if \(!result\.statusWritten \|\| !result\.txid\) \{/, 'a null txid is never awaited (m-8)');
+  const actAll = seg(".command('activate-all')", ".command('deactivate-all')");
+  assert.match(actAll, /if \(failed > 0 \|\| listingFailures > 0\) process\.exitCode = 1;/);
+  assert.match(actAll, /if \(!result\.statusWritten \|\| !result\.txid\) \{/, 'activate-all never reads .substring of a null txid (m-8)');
+  const deactAll = seg(".command('deactivate-all')", '// Shared by allowlist add/remove');
+  assert.match(deactAll, /if \(failed > 0 \|\| listingFailures > 0\) process\.exitCode = 1;/);
+  assert.match(deactAll, /if \(printListingPauseResult\([^;]*\)\) listingFailures\+\+;/);
+  const dash = fs.readFileSync(path.join(__dirname, '../src/dashboard.js'), 'utf8');
+  const batch = dash.slice(dash.indexOf('async function batchActivateScreen'), dash.indexOf('async function bountiesMenuScreen'));
+  assert.match(batch, /if \(listingErrors\) failed\+\+;\s*else succeeded\+\+;/, 'the TUI never counts a listing error as done');
+  assert.match(batch, /applyLocalPauseState\(agentDir/);
+});
+
+test('a pause carries an element of the services list that is not a service, in place (m-10)', async () => {
+  const h = harness({ chain: { services: ['legacy-text', svc('A', 'active')] }, listings: [{ id: 'a', name: 'A', source: 'chain', status: 'active' }] });
+  await h.run({ paused: true, onChain: true });
+  const written = servicesOf(h.builds[0].vdxfAdditions);
+  assert.equal(written[0], 'legacy-text');
+  assert.equal(written[1].status, 'inactive');
 });

@@ -10,6 +10,11 @@ if (nodeMajor(process.version) < 20) {
   process.exit(1);
 }
 
+// Every identity write in this process goes through the dispatcher's guarded builder (carries the private address,
+// refuses to change what a write does not own). Requiring it replaces the vendored SDK's builder, so the SDK's own
+// writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
+require('./identity-update.js').installIdentityWriteGuard();
+
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -3306,10 +3311,13 @@ async function batchActivateScreen(inquirer, activate) {
   // Chain always wins (2026-12-11): the agent status and the services its identity lists go on chain in ONE
   // identity update per agent; API-only listings through the API; J41 errors printed, never swallowed.
   console.log('');
-  const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+  const { buildIdentityUpdateTx } = require('./identity-update.js');
   const { expiryForIdentity } = require('./broker-executors.js');
   const { inspectChainSalesStatus } = require('./buyer-allowlist');
-  const { runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate } = require('./listing-pause');
+  const {
+    runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
+  } = require('./listing-pause');
+  const { readPausedNames } = require('./listing-local-state');
   const network = loadCfg().platform.network;
   let succeeded = 0;
   let failed = 0;
@@ -3320,6 +3328,8 @@ async function batchActivateScreen(inquirer, activate) {
     try {
       const agent = await createAgent(agentKeys);
       try {
+        const agentDir = path.join(AGENTS_DIR, agentId);
+        const pausedNames = activate ? readPausedNames(agentDir) : null;
         const result = await runListingPause({
           agent,
           client: agent.client,
@@ -3328,6 +3338,7 @@ async function batchActivateScreen(inquirer, activate) {
           verusId: agentKeys.iAddress || agentKeys.identity,
           paused: !activate,
           onChain,
+          onlyNames: pausedNames ? new Set(pausedNames) : null,
           buildIdentityUpdateTx,
           expiryForIdentity,
           inspectChainSalesStatus,
@@ -3340,11 +3351,16 @@ async function batchActivateScreen(inquirer, activate) {
         if (activate) console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated${tx}`);
         else console.log(`  ✓ ${agentId} (${agentKeys.identity}) — deactivated${tx}`);
         const listingErrors = printListingPauseResult(result, { paused: !activate, agentId, indent: '     ' });
+        // profile.json + the publish baseline follow, and the deactivate record (activate brings back only those).
+        applyLocalPauseState(agentDir, { paused: !activate, result });
         if (listingErrors) failed++;
         else succeeded++;
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`  ✗ ${agentId} (${agentKeys.identity}) — ${e.message}`);
+      for (const line of writeFailureLines(e, { agentId, command: activate ? 'activate' : 'deactivate', platformOnly: !onChain })) {
+        console.log(`     ${line}`);
+      }
       failed++;
     }
   }

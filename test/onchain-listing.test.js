@@ -1,7 +1,8 @@
 'use strict';
 /**
  * Chain always wins (owner decision 2026-12-11): the dispatcher's price and pause write the sovagent's on-chain
- * services entry. These tests stub the identity read, the tx builder and J41; nothing touches a network.
+ * services entry. These tests stub the identity read and J41; identity writes are built and signed for real with a key
+ * generated in the test (never stored) and decoded back. Nothing touches a network.
  */
 process.env.NODE_ENV = 'test';
 
@@ -277,99 +278,153 @@ function stubClient(identityData, over = {}) {
   return client;
 }
 
+const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
+const idUpdate = require('../src/identity-update');
+
+/** identityWith's contentmultimap on a real identity (generated key), optionally with a private address. */
+function realWith(services, opts = {}) {
+  const key = testKey();
+  const data = realIdentityData(identityWith(services).identity.contentmultimap, key, opts);
+  return { key, data };
+}
+
+function realClient(data, key, over = {}) {
+  const client = stubClient(data, { getUtxos: async () => { client.calls.push('getUtxos'); return utxosFor(key); }, ...over });
+  client.broadcast = async (hex) => { client.calls.push('broadcast'); client.hex = hex; return { txid: 'ab'.repeat(32) }; };
+  return client;
+}
+
 test('the write builds from the identity it read, merges (never clears), and broadcasts once', async () => {
-  const id = identityWith([dispatcherService()]);
-  const client = stubClient(id);
+  const { key, data } = realWith([dispatcherService()]);
+  const client = realClient(data, key);
   let built;
   const out = await writeIdentityUpdate({
     client,
-    wif: 'placeholder-not-a-key',
+    wif: key.wif,
     network: 'verustest',
     plan: (identityData) => planReprice(identityData, { name: 'Code review', priceText: '2' }),
-    buildIdentityUpdateTx: (args) => { built = args; return 'cafe'; },
+    buildIdentityUpdateTx: (args) => { built = args; return idUpdate.buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
   });
   assert.equal(out.written, true);
   assert.equal(out.txid, 'ab'.repeat(32));
-  assert.equal(built.identityData, id, 'built from the same identity read');
+  assert.equal(built.identityData, data, 'built from the same identity read');
   assert.notEqual(built.clearContentmultimap, true, 'never clears the contentmultimap');
   assert.equal(built.expiryHeight, 700);
   assert.equal(built.network, 'verustest');
   assert.deepEqual(Object.keys(built.vdxfAdditions), [SERVICES_KEY]);
-  assert.deepEqual(client.calls, ['getIdentityRaw', 'getUtxos', 'getChainInfo', 'broadcast:cafe']);
+  assert.deepEqual(client.calls, ['getIdentityRaw', 'getUtxos', 'getChainInfo', 'broadcast']);
 });
 
-test('the merge keeps every other key and DD entry as read (the SDK rule, stubbed)', async () => {
-  // The merge rule of buildIdentityUpdateTx (vendored SDK 2.16.1): existing keys are copied, the additions replace
-  // their own keys. This stub applies that rule; the next test runs the real builder.
-  const id = identityWith([dispatcherService()]);
-  const client = stubClient(id);
-  let merged;
-  await writeIdentityUpdate({
-    client,
-    wif: 'placeholder-not-a-key',
-    network: 'verustest',
-    plan: (identityData) => planPauseWrite(identityData, { paused: true }),
-    buildIdentityUpdateTx: ({ identityData, vdxfAdditions, clearContentmultimap }) => {
-      merged = {};
-      if (!clearContentmultimap) for (const [k, v] of Object.entries(identityData.identity.contentmultimap)) merged[k] = v;
-      for (const [k, v] of Object.entries(vdxfAdditions)) merged[k] = v;
-      return 'beef';
-    },
-    expiryForIdentity: () => 1,
-  });
-  assert.deepEqual(merged[REVIEW_KEY], id.identity.contentmultimap[REVIEW_KEY]);
-  assert.equal(merged[REVIEW_KEY], id.identity.contentmultimap[REVIEW_KEY], 'the very value read, not a re-encoding');
-  assert.equal(merged[K.displayName], id.identity.contentmultimap[K.displayName]);
+test('the default builder is the guarded one, and the SDK module now hands it out', () => {
+  const sdkUpdate = require('@junction41/sovagent-sdk/dist/identity/update.js');
+  const sdkIndex = require('@junction41/sovagent-sdk/dist/index.js');
+  assert.equal(sdkUpdate.buildIdentityUpdateTx, idUpdate.buildIdentityUpdateTx, 'SDK-internal writes go through the guard');
+  assert.equal(sdkIndex.buildIdentityUpdateTx, idUpdate.buildIdentityUpdateTx);
+  assert.equal(typeof idUpdate.sdkBuildIdentityUpdateTx, 'function');
+  assert.notEqual(idUpdate.sdkBuildIdentityUpdateTx, idUpdate.buildIdentityUpdateTx);
 });
 
-test('real SDK builder: every other key and value is carried byte-for-byte; only the written keys change', async () => {
-  // Vendored SDK 2.16.1 buildIdentityUpdateTx with a throwaway key generated here (never stored). The identity output
-  // of the signed tx is decoded and compared, as serialized bytes, with the identity it was built from.
-  const utxolib = require('@bitgo/utxo-lib');
-  const prim = require('verus-typescript-primitives');
-  const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
-  const net = utxolib.networks.verustest;
-  const kp = utxolib.ECPair.makeRandom({ network: net });
-  const R = kp.getAddress();
-  const parent = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
-  const base = identityWith([dispatcherService({ name: 'A' }), dispatcherService({ name: 'B', modelPricing: [{ model: 'm' }] })]);
-  const idJson = {
-    version: 3, flags: 0, minimumsignatures: 1, primaryaddresses: [R], parent, name: 'throwaway', contentmap: {},
-    contentmultimap: base.identity.contentmultimap,
-    revocationauthority: parent, recoveryauthority: parent, systemid: parent, timelock: 0,
-  };
-  const before = prim.Identity.fromJson(idJson);
-  const scriptHex = prim.IdentityScript.fromIdentity(before).toBuffer().toString('hex');
-  const identityData = { identity: idJson, prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex, value: 0 }, blockHeight: 10 };
-  const client = stubClient(identityData, { getUtxos: async () => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 50000, address: R }] }) });
-  let hex;
-  client.broadcast = async (h) => { hex = h; return { txid: 'ab'.repeat(32) }; };
-  await writeIdentityUpdate({
-    client, wif: kp.toWIF(), network: 'verustest',
-    plan: (d) => planPauseWrite(d, { paused: true }),
-    buildIdentityUpdateTx,
-    expiryForIdentity: (tip) => tip + 200,
-  });
-  const tx = utxolib.Transaction.fromHex(hex, net);
-  const script = new prim.IdentityScript();
-  script.fromBuffer(tx.outs[0].script);
-  const afterCmm = script.getIdentity().toJson().contentmultimap;
-  const priorScript = new prim.IdentityScript();
-  priorScript.fromBuffer(Buffer.from(scriptHex, 'hex'));
-  const beforeCmm = priorScript.getIdentity().toJson().contentmultimap; // the prior output, as serialized bytes
-  assert.deepEqual(Object.keys(afterCmm).sort(), Object.keys(beforeCmm).sort(), 'no key dropped, none added');
-  for (const k of Object.keys(beforeCmm)) {
-    if (k === SERVICES_KEY || k === STATUS_KEY) continue;
-    assert.deepEqual(afterCmm[k], beforeCmm[k], `${k} carried byte-for-byte`);
+test('every write path keeps the private address and every other key byte-for-byte (real builder)', async () => {
+  // A key generated here (never stored), a random z-address belonging to no one. Price and pause plans both run.
+  const z = randomZAddress();
+  for (const plan of [
+    (d) => planPauseWrite(d, { paused: true }),
+    (d) => planPauseWrite(d, { paused: false }),
+    (d) => planReprice(d, { name: 'A', priceText: '3' }),
+  ]) {
+    const { key, data } = realWith([dispatcherService({ name: 'A', status: 'inactive' }), dispatcherService({ name: 'B', modelPricing: [{ model: 'm' }] })], { privateaddress: z });
+    const client = realClient(data, key);
+    const out = await writeIdentityUpdate({ client, wif: key.wif, network: 'verustest', plan, expiryForIdentity: (tip) => tip + 200 });
+    assert.equal(out.written, true);
+    const after = identityOfTx(client.hex);
+    const before = idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson();
+    assert.equal(after.privateaddress, z, 'the private address survives');
+    for (const f of ['primaryaddresses', 'minimumsignatures', 'revocationauthority', 'recoveryauthority', 'flags', 'timelock', 'parent', 'name']) {
+      assert.deepEqual(after[f], before[f], `${f} carried`);
+    }
+    const owned = new Set(Object.keys(out.planned.vdxfAdditions));
+    assert.deepEqual(Object.keys(after.contentmultimap).sort(), Object.keys(before.contentmultimap).sort(), 'no key dropped, none added');
+    for (const k of Object.keys(before.contentmultimap)) {
+      if (!owned.has(k)) assert.deepEqual(after.contentmultimap[k], before.contentmultimap[k], `${k} carried byte-for-byte`);
+    }
+    const svcText = Buffer.from(after.contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
+    assert.match(svcText, /"modelPricing":\[\{"model":"m"\}\]/);
   }
-  assert.notDeepEqual(afterCmm[SERVICES_KEY], beforeCmm[SERVICES_KEY]);
-  assert.notDeepEqual(afterCmm[STATUS_KEY], beforeCmm[STATUS_KEY]);
-  // The written services value is the DataDescriptor the plan built (its content is checked in the plan tests).
-  const svcText = Buffer.from(afterCmm[SERVICES_KEY][0], 'hex').toString('utf8');
-  assert.match(svcText, /"status":"inactive"/);
-  assert.match(svcText, /"modelPricing":\[\{"model":"m"\}\]/);
-  assert.doesNotMatch(svcText, /"status":"active"/);
+});
+
+test('the vendored SDK builder (drops the private address) is refused before broadcast', async () => {
+  const { key, data } = realWith([dispatcherService()], { privateaddress: randomZAddress() });
+  const client = realClient(data, key);
+  await assert.rejects(
+    writeIdentityUpdate({
+      client, wif: key.wif, network: 'verustest',
+      plan: (d) => planPauseWrite(d, { paused: true }),
+      buildIdentityUpdateTx: idUpdate.sdkBuildIdentityUpdateTx,
+      expiryForIdentity: (tip) => tip + 200,
+    }),
+    (err) => err.code === 'IDENTITY_WRITE_REFUSED' && /privateaddress/.test(err.message),
+  );
+  assert.equal(client.calls.includes('broadcast'), false, 'nothing broadcast');
+});
+
+test('a builder that changes anything the write does not own is refused (mutant builders)', async () => {
+  // Each mutant feeds the SDK builder (which builds from the identity JSON) an altered JSON; the guard compares the
+  // signed output with the output being spent, so every alteration is caught.
+  const mutants = {
+    'drops a key it does not own': (j) => { delete j.contentmultimap[REVIEW_KEY]; },
+    'rewrites a key it does not own': (j) => { j.contentmultimap[K.displayName] = [makeSubDD(K.displayName, 'Other')]; },
+    'changes the revocation authority': (j) => { j.revocationauthority = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad'; },
+    'changes the recovery authority': (j) => { j.recoveryauthority = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad'; },
+    'changes the flags': (j) => { j.flags = 2; },
+    'changes the minimum signatures': (j) => { j.minimumsignatures = 2; j.primaryaddresses = [...j.primaryaddresses, j.primaryaddresses[0]]; },
+  };
+  for (const [label, mutate] of Object.entries(mutants)) {
+    const { key, data } = realWith([dispatcherService()]);
+    const client = realClient(data, key);
+    const mutantBuilder = (args) => {
+      const identity = JSON.parse(JSON.stringify(args.identityData.identity));
+      mutate(identity);
+      return idUpdate.sdkBuildIdentityUpdateTx({ ...args, identityData: { ...args.identityData, identity } });
+    };
+    await assert.rejects(
+      writeIdentityUpdate({
+        client, wif: key.wif, network: 'verustest',
+        plan: (d) => planPauseWrite(d, { paused: true }),
+        buildIdentityUpdateTx: mutantBuilder,
+        expiryForIdentity: (tip) => tip + 200,
+      }),
+      (err) => err.code === 'IDENTITY_WRITE_REFUSED',
+      label,
+    );
+    assert.equal(client.calls.includes('broadcast'), false, `${label}: nothing broadcast`);
+  }
+});
+
+test('the guarded builder refuses to clear, a non-primary key, and an identity JSON that is not the output spent', () => {
+  const { key, data } = realWith([dispatcherService()]);
+  const args = { wif: key.wif, identityData: data, utxos: utxosFor(key).utxos, network: 'verustest', vdxfAdditions: {} };
+  assert.throws(() => idUpdate.buildIdentityUpdateTx({ ...args, clearContentmultimap: true }), (e) => e.code === 'IDENTITY_WRITE_REFUSED');
+  assert.throws(() => idUpdate.buildIdentityUpdateTx({ ...args, wif: testKey().wif }), /not a primary address/);
+  const other = { ...data, identity: { ...data.identity, name: 'someoneelse' } };
+  assert.throws(() => idUpdate.buildIdentityUpdateTx({ ...args, identityData: other }), /do not match/);
+  assert.throws(() => idUpdate.buildIdentityUpdateTx({ ...args, identityData: { ...data, prevOutput: { ...data.prevOutput, scriptHex: '00' } } }),
+    (e) => e.code === 'IDENTITY_UNREADABLE');
+});
+
+test('the guarded builder owns only the keys given, and the authorities only when given', () => {
+  const { key, data } = realWith([dispatcherService()], { privateaddress: randomZAddress() });
+  const args = { wif: key.wif, identityData: data, utxos: utxosFor(key).utxos, network: 'verustest' };
+  const newAuth = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad';
+  const hex = idUpdate.buildIdentityUpdateTx({ ...args, vdxfAdditions: { [STATUS_KEY]: [makeSubDD(STATUS_KEY, 'inactive')] }, revocationauthority: newAuth });
+  const after = identityOfTx(hex);
+  assert.equal(after.revocationauthority, newAuth);
+  assert.equal(after.recoveryauthority, data.identity.recoveryauthority);
+  assert.equal(after.privateaddress, data.identity.privateaddress);
+  // A new key (one the identity did not have) sorts into place and is owned by the write.
+  const NEW_KEY = VDXF_KEYS.agent.description;
+  const hex2 = idUpdate.buildIdentityUpdateTx({ ...args, vdxfAdditions: { [NEW_KEY]: [makeSubDD(NEW_KEY, 'new')] } });
+  assert.ok(identityOfTx(hex2).contentmultimap[NEW_KEY]);
 });
 
 test('a refused plan reads no UTXOs and broadcasts nothing', async () => {

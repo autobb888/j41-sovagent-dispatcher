@@ -6,9 +6,10 @@
  * edits of it (409 CHAIN_SOURCED). So the dispatcher changes a chain listing's price or status by writing the
  * identity's services entry, then asks J41 to re-read the identity (POST /v1/agents/:id/refresh).
  *
- * updateidentity REPLACES the contentmultimap: every write reads the current identity, and the vendored SDK's
- * buildIdentityUpdateTx (2.16.1) copies every key it read and replaces only the keys given as additions. It is never
- * called with clearContentmultimap. Inside the services entry, a write changes only what it owns (the price, or a
+ * updateidentity REPLACES the contentmultimap: every write reads the current identity, and the dispatcher's guarded
+ * builder (src/identity-update.js) builds from the identity output being spent, replaces only the keys given as
+ * additions, and keeps everything else (the private address included); writeIdentityUpdate then refuses to broadcast
+ * a transaction that changes anything the write does not own. Never with clearContentmultimap. Inside the services entry, a write changes only what it owns (the price, or a
  * status) and carries every other field of every service as it is on chain, the way J41's on-chain editor does
  * (carryServiceFields, wt-j41-ar src/privacy/identity-update-plan.ts).
  *
@@ -17,6 +18,7 @@
  */
 
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, verifyIdentityWrite } = require('./identity-update');
 
 const SERVICES_KEY = VDXF_KEYS.agent.services;
 const STATUS_KEY = VDXF_KEYS.agent.status;
@@ -83,15 +85,29 @@ function readOnChainServices(identityData) {
     return fail('SERVICES_UNREADABLE',
       "The identity's services entry could not be read, so it is not rewritten (that would drop what it holds).");
   }
-  return { ok: true, present: true, services: parsed.filter((s) => s && typeof s === 'object' && !Array.isArray(s)) };
+  // `all` is the list as on chain, elements that are not services included: a rewrite carries them in place
+  // (review m-10). `services` is the services alone, for matching by name.
+  return { ok: true, present: true, all: parsed, services: parsed.filter(isServiceObject) };
+}
+
+function isServiceObject(s) {
+  return !!s && typeof s === 'object' && !Array.isArray(s);
+}
+
+/** The one service of that name, or a refusal when the identity lists it twice (review m-2). */
+function findOne(all, name) {
+  const at = [];
+  all.forEach((s, i) => { if (isServiceObject(s) && s.name === name) at.push(i); });
+  if (at.length > 1) {
+    return fail('SERVICE_NAME_AMBIGUOUS',
+      `Your identity's services list "${name}" ${at.length} times, so which one to change is ambiguous (J41's editor `
+      + 'reads the first, its index the last). Nothing was written. Give the services distinct names first.');
+  }
+  return { ok: true, index: at.length === 1 ? at[0] : -1 };
 }
 
 function servicesAdditions(services) {
   return { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] };
-}
-
-function findByName(services, name) {
-  return services.findIndex((s) => s.name === name);
 }
 
 // ── the price rule ─────────────────────────────────────────────────────────
@@ -180,9 +196,11 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
   if (!read.ok) return read;
   const parsed = parsePriceText(priceText);
   if (!parsed.ok) return parsed;
-  const idx = findByName(read.services, name);
+  const found = findOne(read.present ? read.all : [], name);
+  if (!found.ok) return found;
+  const idx = found.index;
   if (idx < 0) return fail('NOT_ON_CHAIN', `The identity's services list no service named "${name}".`);
-  const entry = read.services[idx];
+  const entry = read.all[idx];
   const ruleErr = priceRuleError(parsed.value, serviceTypeOf(entry, listingType));
   if (ruleErr) return ruleErr;
   const first = Array.isArray(entry.pricing) && entry.pricing[0] && typeof entry.pricing[0] === 'object' ? entry.pricing[0] : null;
@@ -191,7 +209,7 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
   }
   const next = repriceEntry(entry, parsed.text, listingCurrency);
   if (!next) return fail('SERVICE_CURRENCY_UNKNOWN', `The on-chain service "${name}" has no price list and no currency, so its price can't be set here.`);
-  const services = read.services.map((s, i) => (i === idx ? next : s));
+  const services = read.all.map((s, i) => (i === idx ? next : s));
   return { ok: true, vdxfAdditions: servicesAdditions(services), before: entry, after: next };
 }
 
@@ -199,13 +217,15 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
 
 /**
  * Plan a pause (paused true: the agent status and every active service inactive) or an unpause (paused false: every
- * inactive service active, and the agent status active when writeStatus). A retired (deprecated) service is never
- * touched. keepServices writes the status only. Returns the additions (null when nothing changes), the names changed,
- * and every service name the identity lists (those are never edited through the API).
+ * inactive service active, or only those in `onlyNames` when given, and the agent status active when writeStatus). A
+ * retired (deprecated) service is never touched. keepServices writes the status only. Returns the additions (null
+ * when nothing changes), the names changed, and every service name the identity lists (those are never edited
+ * through the API).
  */
-function planPauseWrite(identityData, { paused, keepServices = false, writeStatus = true }) {
+function planPauseWrite(identityData, { paused, keepServices = false, writeStatus = true, onlyNames = null }) {
   const additions = {};
   const changed = [];
+  const leftAsIs = [];
   let onChainNames = new Set();
   if (!keepServices) {
     const read = readOnChainServices(identityData);
@@ -215,24 +235,152 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
     onChainNames = new Set(read.services.map((s) => s.name).filter((n) => typeof n === 'string'));
     const from = paused ? 'active' : 'inactive';
     const to = paused ? 'inactive' : 'active';
-    const services = read.services.map((s) => {
+    const services = (read.present ? read.all : []).map((s) => {
+      if (!isServiceObject(s)) return s;
       const status = s.status === undefined || s.status === null ? 'active' : s.status;
       if (status !== from) return s;
+      if (onlyNames && !onlyNames.has(s.name)) {
+        leftAsIs.push(s.name);
+        return s;
+      }
       changed.push(s.name);
       return { ...s, status: to };
     });
     if (changed.length > 0) Object.assign(additions, servicesAdditions(services));
-  } else {
-    const read = readOnChainServices(identityData);
-    if (read.ok) onChainNames = new Set(read.services.map((s) => s.name).filter((n) => typeof n === 'string'));
   }
   if (paused || writeStatus) additions[STATUS_KEY] = [makeSubDD(STATUS_KEY, paused ? 'inactive' : 'active')];
   return {
     ok: true,
     vdxfAdditions: Object.keys(additions).length > 0 ? additions : null,
     changed,
+    leftAsIs,
     onChainNames,
   };
+}
+
+// ── publish (profile.json → identity) ─────────────────────────────────────
+
+/** Without a record of the last publish, the chain wins for these (what price, pause and J41's editor change). */
+const CHAIN_WINS_WITHOUT_BASELINE = new Set(['status', 'pricing']);
+
+function canonical(v) {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+/** Pricing compared with amounts as numbers ("0.50" and "0.5" are the same price). */
+function normalPricing(list) {
+  return list.map((e) => {
+    if (!isServiceObject(e)) return e;
+    const n = { ...e };
+    const t = priceTextOf(e);
+    delete n.price;
+    n.amount = t !== null && Number.isFinite(Number(t)) ? Number(t) : t;
+    return n;
+  });
+}
+
+function sameField(field, a, b) {
+  if (field === 'pricing' && Array.isArray(a) && Array.isArray(b)) return canonical(normalPricing(a)) === canonical(normalPricing(b));
+  return canonical(a) === canonical(b);
+}
+
+function firstPriceRuleError(entry) {
+  const first = Array.isArray(entry.pricing) && isServiceObject(entry.pricing[0]) ? entry.pricing[0] : null;
+  if (!first) return null;
+  const parsed = parsePriceText(priceTextOf(first));
+  if (!parsed.ok) return { ...parsed, message: `Service "${entry.name}": ${parsed.message}` };
+  const err = priceRuleError(parsed.value, serviceTypeOf(entry));
+  return err ? { ...err, message: `Service "${entry.name}": ${err.message}` } : null;
+}
+
+/**
+ * Plan a publish of profile.json (Task 3 review I-2). `additions` is what buildAgentContentMultimap made from the
+ * file; this carries the chain over it where the file is stale:
+ *  - the agent status already on chain is kept as it is (a publish never flips inactive or invite to active; only
+ *    activate / sales-mode change it). An identity with no status yet gets the file's.
+ *  - each service of the file is written over the entry of the same name on chain (J41's carry rule): a field the
+ *    operator changed in the file since the last publish (`baseline`, what the file held then) takes the file's
+ *    value; every other field keeps the chain's (a reprice or pause made on chain, or in J41's editor, survives).
+ *    Without a baseline, status and pricing keep the chain's and the file wins for the rest. Fields only on chain
+ *    (serviceType, modelPricing, anything unknown) are carried.
+ *  - services on chain that the file does not list are kept, in place. New services are appended.
+ * Refuses an unreadable services entry, a name the chain lists twice, and a changed price the rule does not allow.
+ */
+function planPublishWrite(identityData, { additions, baseline = null }) {
+  if (!identityData || !identityData.identity) {
+    return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
+  }
+  const out = { ...additions };
+  const cmm = identityData.identity.contentmultimap || {};
+  let statusCarried = null;
+  if (Object.prototype.hasOwnProperty.call(cmm, STATUS_KEY)) {
+    delete out[STATUS_KEY]; // the builder carries the chain's value, byte-for-byte
+    const values = Array.isArray(cmm[STATUS_KEY]) ? cmm[STATUS_KEY] : [cmm[STATUS_KEY]];
+    statusCarried = values.length ? (valueText(values[values.length - 1]) || '(unreadable)') : '(empty)';
+  }
+
+  const result = { ok: true, vdxfAdditions: out, statusCarried, keptFromChain: [], keptServices: [], added: [], profileServices: [] };
+  if (!out[SERVICES_KEY]) return result; // the file lists no service: the chain's services are carried as they are
+
+  let profileServices;
+  try {
+    profileServices = JSON.parse(valueText(out[SERVICES_KEY][0]));
+  } catch {
+    profileServices = null;
+  }
+  if (!Array.isArray(profileServices)) return fail('PLAN_FAILED', 'The services built from profile.json could not be read back.');
+  result.profileServices = profileServices;
+
+  const read = readOnChainServices(identityData);
+  if (!read.ok) return read;
+  const all = read.present ? [...read.all] : [];
+  const baseByName = new Map();
+  for (const b of Array.isArray(baseline) ? baseline : []) {
+    if (isServiceObject(b) && !baseByName.has(b.name)) baseByName.set(b.name, b);
+  }
+  const fileNames = new Set();
+  for (const P of profileServices) {
+    fileNames.add(P.name);
+    const found = findOne(all, P.name);
+    if (!found.ok) return found;
+    if (found.index < 0) {
+      const err = firstPriceRuleError(P);
+      if (err) return err;
+      all.push(P);
+      result.added.push(P.name);
+      continue;
+    }
+    const C = all[found.index];
+    const B = baseByName.get(P.name) || null;
+    const merged = JSON.parse(JSON.stringify(C));
+    const kept = [];
+    let priceChanged = false;
+    const fields = new Set([...Object.keys(P), ...(B ? Object.keys(B) : [])]);
+    fields.delete('name');
+    for (const f of fields) {
+      const operatorChanged = B ? !sameField(f, P[f], B[f]) : !CHAIN_WINS_WITHOUT_BASELINE.has(f);
+      if (operatorChanged) {
+        if (P[f] === undefined) delete merged[f];
+        else merged[f] = JSON.parse(JSON.stringify(P[f]));
+        if (f === 'pricing') priceChanged = true;
+      } else if (!sameField(f, C[f], P[f])) {
+        kept.push(f);
+      }
+    }
+    if (priceChanged) {
+      const err = firstPriceRuleError(merged);
+      if (err) return err;
+    }
+    all[found.index] = merged;
+    if (kept.length > 0) result.keptFromChain.push({ name: P.name, fields: kept });
+  }
+  for (const s of read.services) if (!fileNames.has(s.name)) result.keptServices.push(s.name);
+  out[SERVICES_KEY] = servicesAdditions(all)[SERVICES_KEY];
+  return result;
 }
 
 // ── the write ──────────────────────────────────────────────────────────────
@@ -242,7 +390,9 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
  * clear). `plan(identityData)` returns a planner result; a refusal throws its code before any UTXO is read, and a
  * plan with nothing to write broadcasts nothing. Returns { written, txid, planned }.
  */
-async function writeIdentityUpdate({ client, wif, network, plan, buildIdentityUpdateTx, expiryForIdentity }) {
+async function writeIdentityUpdate({
+  client, wif, network, plan, buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity,
+}) {
   const raw = await client.getIdentityRaw();
   const identityData = (raw && raw.data) || raw;
   const planned = plan(identityData);
@@ -263,6 +413,10 @@ async function writeIdentityUpdate({ client, wif, network, plan, buildIdentityUp
     network,
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
   });
+  // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
+  // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
+  // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
+  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions: planned.vdxfAdditions, network });
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };
@@ -339,6 +493,8 @@ module.exports = {
   serviceTypeOf,
   planReprice,
   planPauseWrite,
+  planPublishWrite,
+  repriceEntry,
   writeIdentityUpdate,
   refreshListing,
   isChainSourcedError,

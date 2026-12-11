@@ -11,6 +11,8 @@ const fs = require('node:fs');
 const { DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { runServicePrice } = require('../src/service-price');
 const { SERVICES_KEY } = require('../src/onchain-listing');
+const { buildIdentityUpdateTx } = require('../src/identity-update');
+const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const CHAIN_SVC = {
   name: 'Code review',
@@ -23,25 +25,19 @@ const CHAIN_SVC = {
   resolutionWindow: 60,
 };
 
-function identity(services) {
-  return {
-    identity: {
-      name: 'tester',
-      primaryaddresses: ['RTestOnly'],
-      minimumsignatures: 1,
-      contentmultimap: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] },
-    },
-    prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex: '00', value: 0 },
-  };
+// A real identity (key generated here, never stored): writes are built, signed and guarded for real.
+function identity(services, key) {
+  return realIdentityData({ [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] }, key);
 }
 
 function harness({ listings, services = [CHAIN_SVC], over = {} }) {
   const calls = [];
   let built = null;
+  const key = testKey();
   const client = {
     getMyServices: async () => { calls.push('getMyServices'); return { data: listings }; },
-    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identity(services) }; },
-    getUtxos: async () => { calls.push('getUtxos'); return { utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 50000 }] }; },
+    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identity(services, key) }; },
+    getUtxos: async () => { calls.push('getUtxos'); return utxosFor(key); },
     getChainInfo: async () => { calls.push('getChainInfo'); return { blockHeight: 10 }; },
     broadcast: async () => { calls.push('broadcast'); return { txid: 'ab'.repeat(32) }; },
     refreshAgent: async (id) => { calls.push(`refreshAgent:${id}`); return {}; },
@@ -50,12 +46,12 @@ function harness({ listings, services = [CHAIN_SVC], over = {} }) {
   };
   const run = (serviceId, price) => runServicePrice({
     client,
-    wif: 'placeholder-not-a-key',
+    wif: key.wif,
     network: 'verustest',
     verusId: 'iSellerForTests',
     serviceId,
     priceRaw: price,
-    buildIdentityUpdateTx: (args) => { built = args; calls.push('build'); return 'cafe'; },
+    buildIdentityUpdateTx: (args) => { built = args; calls.push('build'); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
   });
   return { calls, run, built: () => built };
@@ -165,4 +161,61 @@ test('the CLI command checks the price before --yes and goes through runServiceP
   const run = block.indexOf('runServicePrice(');
   assert.ok(check > 0 && preview > check && run > preview);
   assert.equal(block.includes('updateService('), false, 'the command itself never calls the API edit');
+});
+
+// ── fix round 1 ────────────────────────────────────────────────────────────
+
+test('a name the identity lists twice is refused, nothing written (m-2: refuse, not guess)', async () => {
+  const h = harness({ listings: [chainListing], services: [CHAIN_SVC, { ...CHAIN_SVC, pricing: [{ currency: 'VRSCTEST', amount: '9' }] }] });
+  const r = await h.run('svc-chain', '2');
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'SERVICE_NAME_AMBIGUOUS');
+  assert.equal(h.calls.includes('broadcast'), false);
+  assert.equal(h.calls.some((c) => c.startsWith('updateService')), false);
+});
+
+test('an identity read failure says so, and nothing is changed (m-7)', async () => {
+  const h = harness({ listings: [apiListing], over: { getIdentityRaw: async () => { throw new Error('socket hang up'); } } });
+  const r = await h.run('svc-api', '2');
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'IDENTITY_UNREADABLE');
+  assert.match(r.message, /Could not read the identity to check whether this listing is on chain/);
+  assert.equal(h.calls.some((c) => c.startsWith('updateService')), false);
+});
+
+test('a broadcast rejection carries J41\'s detail and the retry hint (m-4)', async () => {
+  const rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '18: txn-mempool-conflict' });
+  const h = harness({ listings: [chainListing], over: { broadcast: async () => { throw rejected; } } });
+  const r = await h.run('svc-chain', '2');
+  assert.equal(r.code, 'TX_REJECTED');
+  assert.match(r.message, /Reason: 18: txn-mempool-conflict/);
+  assert.match(r.message, /retry after it confirms/);
+});
+
+test('only the old primary currency follows: another currency at the same amount is carried (X5)', async () => {
+  const two = { ...CHAIN_SVC, pricing: [{ currency: 'VRSCTEST', amount: '0.50' }, { currency: 'OTHER', amount: '0.5' }, { currency: 'VRSCTEST', amount: '0.5' }] };
+  const h = harness({ listings: [chainListing], services: [two] });
+  const r = await h.run('svc-chain', '2');
+  assert.equal(r.ok, true);
+  const written = JSON.parse(h.built().vdxfAdditions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+  assert.deepEqual(written[0].pricing, [{ currency: 'VRSCTEST', amount: '2' }, { currency: 'OTHER', amount: '0.5' }, { currency: 'VRSCTEST', amount: '2' }]);
+});
+
+test('an element of the services list that is not a service is carried in place (m-10)', async () => {
+  const h = harness({ listings: [chainListing], services: ['legacy-text', CHAIN_SVC, 42] });
+  const r = await h.run('svc-chain', '2');
+  assert.equal(r.ok, true);
+  const written = JSON.parse(h.built().vdxfAdditions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+  assert.equal(written.length, 3);
+  assert.equal(written[0], 'legacy-text');
+  assert.equal(written[2], 42);
+  assert.equal(written[1].pricing[0].amount, '2');
+});
+
+test('the CLI command records the new price in profile.json and the baseline, and fails the exit code on a refusal (m-1)', () => {
+  const cli = fs.readFileSync(require('node:path').join(__dirname, '../src/cli.js'), 'utf8');
+  const cmd = cli.slice(cli.indexOf(".command('service-price <agent-id> <service-id>')"), cli.indexOf(".command('data-setup <agent-id>')"));
+  assert.match(cmd, /if \(r\.ok\) \{\s*\/\/[^\n]*\n\s*recordPriceChange\(path\.join\(AGENTS_DIR, agentId\), r\.listing\.name, price\);/);
+  assert.match(cmd, /if \(!r\.ok\) \{\s*console\.error\([^)]*\);\s*failed = true;/);
+  assert.match(cmd, /if \(failed\) process\.exit\(1\);/);
 });

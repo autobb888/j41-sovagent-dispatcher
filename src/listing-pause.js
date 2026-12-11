@@ -33,14 +33,17 @@ function errInfo(e) {
  * @param {boolean} p.onChain        false = --platform-only: nothing written on chain
  * @param {boolean} [p.keepServices] deactivate --keep-services: the agent status only, no listing touched
  * @param {boolean} [p.refresh]      false when the caller refreshes J41 itself (activate's confirm loop, spaced batches)
+ * @param {Set<string>|null} [p.onlyNames] activate: bring back only these listings (the ones deactivate paused, review
+ *                                   m-9); null = every inactive listing (no record, e.g. paused before this release)
  * @returns {Promise<{txid:string|null, statusWritten:boolean, statusSkip:null|'invite'|'unreadable',
- *   chainChanged:string[], chainSkipped:string[], apiChanged:string[], apiErrors:object[], platform:object,
- *   refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted (refresh false)
+ *   chainChanged:string[], chainSkipped:string[], chainNotInIdentity:string[], leftPaused:string[], apiChanged:string[],
+ *   apiErrors:object[], platform:object, refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted
  */
 async function runListingPause({
-  agent, client, wif, network, verusId, paused, onChain, keepServices = false, refresh = true,
+  agent, client, wif, network, verusId, paused, onChain, keepServices = false, refresh = true, onlyNames = null,
   buildIdentityUpdateTx, expiryForIdentity, inspectChainSalesStatus, shouldWriteChainActiveOnActivate: shouldWrite,
 }) {
+  const only = !paused && onlyNames ? onlyNames : null;
   await agent.authenticate();
 
   // Every listing first: a failure here is an error, not a silent "0 services".
@@ -56,6 +59,8 @@ async function runListingPause({
     statusSkip: null,
     chainChanged: [],
     chainSkipped: [],
+    chainNotInIdentity: [],
+    leftPaused: [],
     apiChanged: [],
     apiErrors: [],
     platform: null,
@@ -82,10 +87,11 @@ async function runListingPause({
             result.statusSkip = 'invite';
           }
         }
-        const p = planPauseWrite(identityData, { paused, keepServices, writeStatus });
+        const p = planPauseWrite(identityData, { paused, keepServices, writeStatus, onlyNames: only });
         if (p.ok) {
           result.statusWritten = !!(p.vdxfAdditions && p.vdxfAdditions[STATUS_KEY]);
           result.chainChanged = p.changed;
+          result.leftPaused.push(...p.leftAsIs);
           onChainNames = p.onChainNames;
         }
         return p;
@@ -117,9 +123,15 @@ async function runListingPause({
       if (isChain) {
         // On chain: written above. --platform-only writes nothing on chain, and the API edit would be refused.
         if (!onChain) result.chainSkipped.push(row.name);
+        // A chain listing the identity's services no longer list: nothing to write, and the API would refuse (m-3).
+        else if (!onChainNames.has(row.name)) result.chainNotInIdentity.push(row.name);
         continue;
       }
       if (!paused && row.chainRemoved === true) continue;
+      if (only && !only.has(row.name)) {
+        result.leftPaused.push(row.name);
+        continue;
+      }
       try {
         await client.updateService(row.id, { status: to });
         result.apiChanged.push(row.name);
@@ -143,6 +155,16 @@ function printListingPauseResult(result, { paused, agentId, indent = '   ', log 
     warn(`${indent}Left as they are on chain (--platform-only writes nothing on chain): ${result.chainSkipped.join(', ')}`);
     warn(`${indent}Run without --platform-only to ${paused ? 'pause' : 'reactivate'} them: j41-dispatcher ${paused ? 'deactivate' : 'activate'} ${agentId || '<agent-id>'}`);
   }
+  const notInIdentity = result.chainNotInIdentity || [];
+  if (notInIdentity.length > 0) {
+    warn(`${indent}Left as is (your identity's services don't list it, so there is nothing to write on chain): `
+      + `${notInIdentity.join(', ')}`);
+  }
+  const leftPaused = result.leftPaused || [];
+  if (leftPaused.length > 0) {
+    log(`${indent}Left paused (they were paused before deactivate ran, so activate does not bring them back): `
+      + `${leftPaused.join(', ')}`);
+  }
   for (const e of result.apiErrors) warn(`${indent}❌ Service "${e.name}" (${e.id}) not ${verb}: [${e.code}] ${e.message}`);
   if (result.refreshed === false) {
     warn(`${indent}J41 refresh failed${result.refreshError ? `: ${String(result.refreshError).slice(0, 120)}` : ''} — the listing follows at the next index pass.`);
@@ -150,4 +172,36 @@ function printListingPauseResult(result, { paused, agentId, indent = '   ', log 
   return result.apiErrors.length > 0;
 }
 
-module.exports = { runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate };
+/**
+ * Why an identity write failed, for the operator (review m-4): J41 puts the daemon's reason for a rejected
+ * transaction in `detail`. An identity takes one unconfirmed write at a time, so a rejection right after another write
+ * (a pause, price change or publish) usually clears once that write confirms.
+ */
+function writeFailureLines(e, { agentId, command, platformOnly = false } = {}) {
+  const lines = [];
+  const detail = e && e.detail != null ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)) : '';
+  if (detail) lines.push(`Reason: ${detail.slice(0, 300)}`);
+  const text = `${(e && e.code) || ''} ${(e && e.message) || ''} ${detail}`;
+  if (/TX_REJECTED|reject|spent|conflict|missing ?inputs|bad-txns/i.test(text)) {
+    lines.push('If this sovagent has an unconfirmed identity write (a pause, price change or publish in the last few '
+      + 'minutes), retry after it confirms.');
+  }
+  if (!(e && e.txid) && !platformOnly && command) {
+    lines.push(`Nothing was changed. To ${command === 'deactivate' ? 'stop hires' : 'take hires again'} without an `
+      + `on-chain write: j41-dispatcher ${command} ${agentId || '<agent-id>'} --platform-only`);
+  }
+  return lines;
+}
+
+/** profile.json, the publish baseline and the deactivate record follow a pause or unpause that went through. */
+function applyLocalPauseState(agentDir, { paused, result, keepServices = false }) {
+  const { recordStatusChange, addPausedNames, clearPausedNames } = require('./listing-local-state');
+  const names = [...result.chainChanged, ...result.apiChanged];
+  if (names.length > 0) recordStatusChange(agentDir, names, paused ? 'inactive' : 'active');
+  if (paused && !keepServices) addPausedNames(agentDir, names);
+  if (!paused && result.apiErrors.length === 0) clearPausedNames(agentDir);
+}
+
+module.exports = {
+  runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
+};

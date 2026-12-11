@@ -18,6 +18,7 @@ const {
   refreshListing,
   isChainSourcedError,
 } = require('./onchain-listing');
+const { writeFailureLines } = require('./listing-pause');
 
 function fail(code, message, extra) {
   return { ok: false, code, message, ...(extra || {}) };
@@ -39,6 +40,7 @@ async function runServicePrice({
   if (!listing) return fail('SERVICE_NOT_FOUND', `No listing ${serviceId} among this sovagent's services.`);
 
   let notOnChain = false;
+  let identityRead = false;
   let written;
   try {
     written = await writeIdentityUpdate({
@@ -48,6 +50,7 @@ async function runServicePrice({
       buildIdentityUpdateTx,
       expiryForIdentity,
       plan: (identityData) => {
+        identityRead = !!(identityData && identityData.identity);
         const p = planReprice(identityData, {
           name: listing.name,
           priceText: price.text,
@@ -62,8 +65,14 @@ async function runServicePrice({
       },
     });
   } catch (e) {
+    if (!identityRead) {
+      // Fail closed either way: without the identity there is no telling whether the listing is on chain (review m-7).
+      return fail('IDENTITY_UNREADABLE',
+        `Could not read the identity to check whether this listing is on chain (${e.message}). Nothing was changed; retry.`);
+    }
     // Never the API edit: the listing is on chain, and J41 would undo (or refuse) it.
-    return fail(e.code || 'ONCHAIN_WRITE_FAILED', `The on-chain price change was not written: ${e.message}`);
+    const extra = writeFailureLines(e).join(' ');
+    return fail(e.code || 'ONCHAIN_WRITE_FAILED', `The on-chain price change was not written: ${e.message}${extra ? ` ${extra}` : ''}`);
   }
 
   if (!notOnChain) {

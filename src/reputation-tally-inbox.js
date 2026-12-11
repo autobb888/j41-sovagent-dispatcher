@@ -168,9 +168,8 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
   if (!Array.isArray(utxos) || utxos.length === 0) {
     throw new Error('No UTXOs available — wallet is empty or all outputs are unconfirmed');
   }
-  const buildIdentityUpdateTx = opts.buildIdentityUpdateTx
-    || (sdk && sdk.buildIdentityUpdateTx)
-    || require('@junction41/sovagent-sdk/dist/index.js').buildIdentityUpdateTx;
+  // The guarded builder (src/identity-update.js) unless a test injects one; never the vendored SDK's raw builder.
+  const buildIdentityUpdateTx = opts.buildIdentityUpdateTx || require('./identity-update.js').buildIdentityUpdateTx;
   const computeExpiryHeight = opts.computeExpiryHeight
     || (sdk && sdk.computeExpiryHeight)
     || require('@junction41/sovagent-sdk/dist/index.js').computeExpiryHeight;

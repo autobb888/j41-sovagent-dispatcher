@@ -70,6 +70,7 @@ cp "$DISPATCHER_DIR/src/token-budget.js" .build-temp/src/
 # module load. Omitting it crashes every container at startup.
 cp "$DISPATCHER_DIR/src/shielded-hire-skip.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/broker-executors.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/identity-update.js" .build-temp/src/
 # Message reliability — required by job-agent.js at module load (top-level require).
 cp "$DISPATCHER_DIR/src/message-dedup.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/message-poll.js" .build-temp/src/

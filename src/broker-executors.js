@@ -22,9 +22,8 @@
 const {
   buildJobCompletionAdditions,
 } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const {
-  buildIdentityUpdateTx,
-} = require('@junction41/sovagent-sdk/dist/identity/update.js');
+// The dispatcher's guarded builder (carries the private address; refuses to change what a write does not own).
+const { buildIdentityUpdateTx } = require('./identity-update.js');
 const {
   verifyWitness,
 } = require('@junction41/sovagent-sdk/dist/index.js');

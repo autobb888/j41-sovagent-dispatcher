@@ -63,6 +63,10 @@ COPY src/token-budget.js ./
 # module load; omitting it crashes every container at startup.
 COPY src/shielded-hire-skip.js ./
 COPY src/broker-executors.js ./
+# The guarded identity-update builder: broker-executors.js and the legacy job-record
+# write in job-agent.js require it (it carries the private address and refuses a
+# write that changes what it does not own).
+COPY src/identity-update.js ./
 # Message reliability — required by job-agent.js at module load (require at top):
 # id-dedup for the WS+poll paths and the poll-fallback selector. Missing these
 # crashes the worker at startup with MODULE_NOT_FOUND.

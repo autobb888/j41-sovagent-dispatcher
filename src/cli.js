@@ -19,6 +19,11 @@ if (nodeMajor(process.version) < 20) {
   process.exit(1);
 }
 
+// Every identity write in this process goes through the dispatcher's guarded builder (carries the private address,
+// refuses to change what a write does not own). Requiring it replaces the vendored SDK's builder, so the SDK's own
+// writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
+require('./identity-update.js').installIdentityWriteGuard();
+
 const { Command } = require('commander');
 const fs = require('fs');
 const path = require('path');
@@ -172,8 +177,9 @@ const {
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
-const { refreshListing, registerServiceOrChainListed, writeIdentityUpdate } = require('./onchain-listing');
+const { refreshListing, registerServiceOrChainListed } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
+const { readPausedNames, recordPriceChange } = require('./listing-local-state');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -1291,7 +1297,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         buildUpdateIdentityCommand,
         getCanonicalVdxfDefinitionCount,
       } = require('@junction41/sovagent-sdk/dist/index.js');
-      const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
 
       if (!profile) {
         // B1 — this used to fall through to `{ services: '[]' }` and broadcast a
@@ -1370,14 +1376,23 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // Build VDXF contentmultimap from profile
       const vdxfAdditions = buildAgentContentMultimap(profile, services, disputePolicy);
 
-      // Get current identity data and UTXOs from platform
-      const identityRawResp = await agent.client.getIdentityRaw();
-      const identityData = identityRawResp.data || identityRawResp;
-      const utxoResp = await agent.client.getUtxos();
-      const utxos = utxoResp.utxos || utxoResp;
-      console.log(`   ↳ Identity data retrieved, ${utxos.length} UTXO(s) available`);
-
-      if (!utxos.length) {
+      // Read-merge-write through the guarded builder, carrying the chain where profile.json is stale (review I-2):
+      // the agent status on chain is kept (never invite -> active), services on chain but not in the file are kept,
+      // and a service field takes the file's value only when the operator changed it since the last publish.
+      const { runProfilePublish, publishSummaryLines } = require('./profile-publish');
+      let published;
+      try {
+        published = await runProfilePublish({
+          client: agent.client,
+          wif: keys.wif,
+          network: J41_NETWORK,
+          agentDir,
+          additions: vdxfAdditions,
+          buildIdentityUpdateTx,
+          expiryForIdentity,
+        });
+      } catch (e) {
+        if (!(e && e.code === 'NO_UTXOS')) throw e;
         // F1 — this used to `return`, and the SDK cannot distinguish that from a
         // completed publish: it marked `vdxf_published` and walked the agent to
         // `ready`, so `setup` printed "Setup Complete" over an EMPTY on-chain
@@ -1399,22 +1414,8 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           'Nothing was published in THIS run — any previously published data is unchanged.',
         );
       }
-
-      const _ci = await agent.client.getChainInfo();
-      // Build and sign the transaction offline
-      const rawhex = buildIdentityUpdateTx({
-        wif: keys.wif,
-        identityData,
-        utxos,
-        vdxfAdditions,
-        network: J41_NETWORK,
-        expiryHeight: expiryForIdentity(_ci.blockHeight),
-      });
-      console.log(`   ↳ Transaction signed (${rawhex.length / 2} bytes)`);
-
-      // Broadcast via platform API
-      const txResult = await agent.client.broadcast(rawhex);
-      console.log(`   ✅ Identity updated on-chain: ${txResult.txid || txResult}`);
+      for (const line of publishSummaryLines(published.planned)) console.log(`   ↳ ${line}`);
+      console.log(`   ✅ Identity updated on-chain: ${published.txid}`);
       // Trigger backend to re-index immediately
       try {
         await agent.client.refreshAgent(keys.iAddress || identityName);
@@ -2487,8 +2488,8 @@ program
 // Deactivate command — remove agent from marketplace
 program
   .command('deactivate <agent-id>')
-  .description('Deactivate an agent: set status inactive on-chain + platform, remove services')
-  .option('--keep-services', 'Keep service listings (only deactivate the agent profile)')
+  .description('Deactivate an agent: status inactive on chain + platform, and its services paused (activate brings them back)')
+  .option('--keep-services', 'Leave the service listings as they are (only deactivate the agent profile)')
   .option('--platform-only', 'Skip on-chain VDXF status update (platform toggle only)')
   .option('--purge', 'Also delete local finalize state and VDXF files')
   .option('-y, --yes', 'Skip confirmation prompt')
@@ -2532,8 +2533,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
-    const { runListingPause, printListingPauseResult } = require('./listing-pause');
+    const { buildIdentityUpdateTx } = require('./identity-update.js');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2567,6 +2568,9 @@ program
 
       // Update local finalize state
       const agentDir = path.join(AGENTS_DIR, agentId);
+      // profile.json + the publish baseline follow the pause (a later publish must not undo it), and activate
+      // brings back only what this paused (review m-9).
+      applyLocalPauseState(agentDir, { paused: true, result, keepServices: !!options.keepServices });
       const finalizePath = path.join(agentDir, FINALIZE_STATE_FILENAME);
 
       if (options.purge) {
@@ -2593,9 +2597,8 @@ program
       }
     } catch (e) {
       console.error(`\n❌ Deactivation failed: ${e.message}`);
-      if (!e.txid && !options.platformOnly) {
-        console.error('   Nothing was changed. To stop hires without an on-chain write: '
-          + `j41-dispatcher deactivate ${agentId} --platform-only`);
+      for (const line of writeFailureLines(e, { agentId, command: 'deactivate', platformOnly: !!options.platformOnly })) {
+        console.error(`   ${line}`);
       }
       process.exit(1);
     }
@@ -2621,8 +2624,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
-    const { runListingPause, printListingPauseResult } = require('./listing-pause');
+    const { buildIdentityUpdateTx } = require('./identity-update.js');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2632,9 +2635,11 @@ program
 
     try {
       const onChain = !options.platformOnly;
-      // Chain always wins: the agent status (unless the chain reads invite) and every inactive service the identity
-      // lists go active in ONE identity update; a listing created through the API is set active through the API. A
-      // J41 error is printed and fails the command — never swallowed.
+      // What deactivate paused (null: no record, e.g. paused before this release — then every inactive listing).
+      const pausedNames = readPausedNames(path.join(AGENTS_DIR, agentId));
+      // Chain always wins: the agent status (unless the chain reads invite) and the services deactivate paused go
+      // active in ONE identity update; a listing created through the API is set active through the API. A J41 error
+      // is printed and fails the command — never swallowed.
       const result = await runListingPause({
         agent,
         client: agent._client,
@@ -2643,6 +2648,7 @@ program
         verusId: keys.iAddress || keys.identity,
         paused: false,
         onChain,
+        onlyNames: pausedNames ? new Set(pausedNames) : null,
         refresh: false, // the confirm wait below refreshes; otherwise refreshed once here
         buildIdentityUpdateTx,
         expiryForIdentity,
@@ -2658,6 +2664,7 @@ program
       // Update local finalize state before the confirm wait, so a pending
       // chain read still records that this command attempted the activate.
       const agentDir = path.join(AGENTS_DIR, agentId);
+      applyLocalPauseState(agentDir, { paused: false, result });
       const finalizePath = path.join(agentDir, FINALIZE_STATE_FILENAME);
       if (fs.existsSync(finalizePath)) {
         const state = JSON.parse(fs.readFileSync(finalizePath, 'utf-8'));
@@ -2669,8 +2676,13 @@ program
       }
 
       // Invite skip and --platform-only do not write the status on chain; no
-      // status confirm to wait for.
-      if (!result.statusWritten) {
+      // status confirm to wait for. Nor does a write that came back without a txid (review m-8): waiting on null
+      // would only run out the budget.
+      if (result.statusWritten && !result.txid) {
+        console.warn('   The identity update was sent but J41 returned no txid, so its confirmation is not awaited. '
+          + `Check in a few minutes: j41-dispatcher doctor ${agentId}`);
+      }
+      if (!result.statusWritten || !result.txid) {
         if (options.platformOnly) {
           console.log(`\n⚠️  --platform-only: wrote ONLY the platform DB (no on-chain status update).`);
           console.log(`   The indexer will REVERT this to its on-chain status on its next chain read,`);
@@ -2708,9 +2720,8 @@ program
       if (listingErrors) process.exit(1);
     } catch (e) {
       console.error(`\n❌ Activation failed: ${e.message}`);
-      if (!e.txid && !options.platformOnly) {
-        console.error('   Nothing on chain was changed. To set only the platform status: '
-          + `j41-dispatcher activate ${agentId} --platform-only`);
+      for (const line of writeFailureLines(e, { agentId, command: 'activate', platformOnly: !!options.platformOnly })) {
+        console.error(`   ${line}`);
       }
       process.exit(1);
     }
@@ -2745,8 +2756,8 @@ program
     }
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
-    const { runListingPause, printListingPauseResult } = require('./listing-pause');
+    const { buildIdentityUpdateTx } = require('./identity-update.js');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
     let listingFailures = 0;
@@ -2762,8 +2773,9 @@ program
           iAddress: keys.iAddress,
         });
         const onChain = !options.platformOnly;
-        // Chain always wins: status (unless invite) + inactive chain services in ONE identity update per agent;
-        // API-only listings through the API; J41 errors printed, never swallowed. Refreshes are spaced below.
+        const pausedNames = readPausedNames(path.join(AGENTS_DIR, agentId));
+        // Chain always wins: status (unless invite) + the chain services deactivate paused in ONE identity update per
+        // agent; API-only listings through the API; J41 errors printed, never swallowed. Refreshes are spaced below.
         const result = await runListingPause({
           agent,
           client: agent._client,
@@ -2772,6 +2784,7 @@ program
           verusId: keys.iAddress || keys.identity,
           paused: false,
           onChain,
+          onlyNames: pausedNames ? new Set(pausedNames) : null,
           refresh: false,
           buildIdentityUpdateTx,
           expiryForIdentity,
@@ -2784,6 +2797,8 @@ program
           console.warn(`   ${agentId}: could not read on-chain status — skipping chain write of the status.`);
         }
 
+        applyLocalPauseState(path.join(AGENTS_DIR, agentId), { paused: false, result });
+
         // Update finalize state
         const finalizePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
         if (fs.existsSync(finalizePath)) {
@@ -2795,7 +2810,10 @@ program
           fs.writeFileSync(finalizePath, JSON.stringify(state, null, 2));
         }
 
-        if (!result.statusWritten) {
+        if (result.statusWritten && !result.txid) {
+          console.warn(`   ${agentId}: the identity update was sent but J41 returned no txid; check it with j41-dispatcher doctor ${agentId}.`);
+        }
+        if (!result.statusWritten || !result.txid) {
           Object.assign(result, await refreshListing(agent._client, keys.iAddress || keys.identity));
           console.log(`  ✓ ${agentId} (${keys.identity}) — activated${result.txid ? ' tx:' + result.txid.substring(0, 12) + '...' : ''}`);
           await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
@@ -2809,6 +2827,9 @@ program
         }
       } catch (e) {
         console.log(`  ✗ ${agentId} (${keys?.identity || '?'}) — ${e.message}`);
+        for (const line of writeFailureLines(e, { agentId, command: 'activate', platformOnly: !!options.platformOnly })) {
+          console.log(`     ${line}`);
+        }
         failed++;
       }
     }
@@ -2907,8 +2928,8 @@ program
     console.log(`\n→ Deactivating ${agents.length} agent(s)...\n`);
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
-    const { runListingPause, printListingPauseResult } = require('./listing-pause');
+    const { buildIdentityUpdateTx } = require('./identity-update.js');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
     let listingFailures = 0;
@@ -2941,6 +2962,7 @@ program
         console.log(`  ✓ ${agentId} (${keys.identity}) — deactivated`);
         await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'inactive');
         if (printListingPauseResult(result, { paused: true, agentId, indent: '     ' })) listingFailures++;
+        applyLocalPauseState(path.join(AGENTS_DIR, agentId), { paused: true, result, keepServices: !!options.keepServices });
 
         // Update finalize state
         const finalizePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
@@ -2955,6 +2977,9 @@ program
         succeeded++;
       } catch (e) {
         console.log(`  ✗ ${agentId} (${keys.identity}) — ${e.message}`);
+        for (const line of writeFailureLines(e, { agentId, command: 'deactivate', platformOnly: !!options.platformOnly })) {
+          console.log(`     ${line}`);
+        }
         failed++;
       }
     }
@@ -6374,7 +6399,7 @@ program
     let failed = false;
     try {
       await agent.authenticate();
-      const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
       // Chain always wins: a chain listing is repriced on chain, never through the API (no fallback on a 409).
       const r = await runServicePrice({
         client: agent.client,
@@ -6386,6 +6411,10 @@ program
         buildIdentityUpdateTx,
         expiryForIdentity,
       });
+      if (r.ok) {
+        // profile.json + the publish baseline take the new price, so a later publish does not undo it (review I-2).
+        recordPriceChange(path.join(AGENTS_DIR, agentId), r.listing.name, price);
+      }
       if (!r.ok) {
         console.error(`❌ ${r.code}: ${r.message}`);
         failed = true;
@@ -16570,20 +16599,25 @@ async function mainMenu() {
     try {
       const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
       const { buildAgentContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
 
       const a = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
       await a.login();
       const newCmm = buildAgentContentMultimap(profile, services || [], disputePolicy);
       // Read-merge-write: the profile's keys replace their own values; every other key on the identity (reviews,
-      // job records, attestations, anything this profile does not write) is carried as read. Never cleared.
+      // job records, attestations, anything this profile does not write) is carried as read. Never cleared. The
+      // chain wins where profile.json is stale (review I-2): the agent status on chain is kept, services on chain
+      // but not in the file are kept, and a service field takes the file's value only if changed since the last
+      // publish.
+      const { runProfilePublish, publishSummaryLines } = require('./profile-publish');
       let written;
       try {
-        written = await writeIdentityUpdate({
+        written = await runProfilePublish({
           client: a.client,
           wif: keys.wif,
           network: J41_NETWORK,
-          plan: () => ({ ok: true, vdxfAdditions: newCmm }),
+          agentDir: path.join(AGENTS_DIR, agent.id),
+          additions: newCmm,
           buildIdentityUpdateTx,
           expiryForIdentity,
         });
@@ -16593,7 +16627,8 @@ async function mainMenu() {
       }
 
       console.log(`\n  Published: ${written.txid}`);
-      console.log(`  ${Object.keys(newCmm).length} flat VDXF keys written (every other key kept). Wait ~60s for confirmation.\n`);
+      for (const line of publishSummaryLines(written.planned)) console.log(`  ${line}`);
+      console.log(`  ${Object.keys(written.planned.vdxfAdditions).length} flat VDXF keys written (every other key kept). Wait ~60s for confirmation.\n`);
       // Trigger backend to re-index immediately
       try {
         await a.client.refreshAgent(keys.iAddress || keys.identity);

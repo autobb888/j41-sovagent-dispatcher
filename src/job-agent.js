@@ -2781,7 +2781,8 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
     } else {
       // Legacy local-WIF path — unchanged from pre-broker behavior.
       const { buildJobCompletionAdditions } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      const { buildIdentityUpdateTx } = require('@junction41/sovagent-sdk/dist/identity/update.js');
+      // The guarded builder: carries the private address, refuses to change what it does not own.
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
 
       const additions = buildJobCompletionAdditions({ jobRecord, reviewRecord, workspaceAttestation });
 

@@ -1,0 +1,99 @@
+'use strict';
+/**
+ * Every dispatcher identity write keeps the identity's private (Sapling) address and everything else it does not own
+ * (Task 3 review I-1). The guarded builder replaces the vendored SDK's, so the SDK's own writes (status at start/stop,
+ * sales-mode, inbox, removeAndRewriteVdxfFields) go through it too. Keys and z-addresses are generated here, never
+ * stored; J41 is stubbed.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const idUpdate = require('../src/identity-update');
+const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor, PARENT } = require('./helpers/real-identity');
+
+const STATUS = VDXF_KEYS.agent.status;
+const REVIEW = VDXF_KEYS.review.record;
+
+function stubClient(data, key) {
+  const c = {
+    hex: null,
+    getIdentityRaw: async () => ({ data }),
+    getUtxos: async () => utxosFor(key),
+    getChainInfo: async () => ({ blockHeight: 10 }),
+    broadcast: async (h) => { c.hex = h; return { txid: 'ab'.repeat(32) }; },
+    refreshAgent: async () => ({}),
+  };
+  return c;
+}
+
+test('the SDK\'s own status write (start/stop, sales-mode) keeps the private address', async () => {
+  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+  const key = testKey();
+  const z = randomZAddress();
+  const data = realIdentityData({ [STATUS]: [makeSubDD(STATUS, 'active')], [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')] }, key, { privateaddress: z });
+  const agent = new J41Agent({ apiUrl: 'https://j41.invalid', wif: key.wif, identityName: 'tester@', iAddress: PARENT, network: 'verustest' });
+  agent.login = async () => {};
+  const client = stubClient(data, key);
+  agent._client = client;
+  await agent.setOnChainStatus('inactive');
+  const after = identityOfTx(client.hex);
+  assert.equal(after.privateaddress, z);
+  assert.match(Buffer.from(after.contentmultimap[STATUS][0], 'hex').toString('utf8'), /inactive/);
+  assert.deepEqual(after.contentmultimap[REVIEW], idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson().contentmultimap[REVIEW]);
+});
+
+test('the SDK\'s removeAndRewriteVdxfFields (tunnel setup, profile edits) keeps the private address', async () => {
+  const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const key = testKey();
+  const z = randomZAddress();
+  const W = VDXF_KEYS.agent.profileWebsite;
+  const data = realIdentityData({ [W]: [makeSubDD(W, 'https://old.example')], [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')] }, key, { privateaddress: z });
+  const client = stubClient(data, key);
+  await removeAndRewriteVdxfFields({
+    agent: { client, _client: client }, identityName: 'tester@', fieldsToUpdate: { profileWebsite: 'https://new.example' }, chain: 'verustest', wif: key.wif,
+  });
+  assert.ok(client.hex, 'a write was broadcast');
+  assert.equal(identityOfTx(client.hex).privateaddress, z);
+});
+
+test('the broker job-record executor and the reputation tally use the guarded builder', () => {
+  const src = (f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8');
+  assert.match(src('broker-executors.js'), /const \{ buildIdentityUpdateTx \} = require\('\.\/identity-update\.js'\);/);
+  assert.match(src('reputation-tally-inbox.js'), /opts\.buildIdentityUpdateTx \|\| require\('\.\/identity-update\.js'\)\.buildIdentityUpdateTx/);
+  assert.match(src('job-agent.js'), /const \{ buildIdentityUpdateTx \} = require\('\.\/identity-update\.js'\);/);
+});
+
+test('no dispatcher source takes the vendored SDK builder directly; the entry points install the guard first', () => {
+  const dir = path.join(__dirname, '../src');
+  const direct = [
+    /\{\s*buildIdentityUpdateTx\s*\}\s*=\s*require\('@junction41\/sovagent-sdk[^']*'\)/,
+    /require\('@junction41\/sovagent-sdk[^']*'\)\.buildIdentityUpdateTx/,
+    /sdk\s*&&\s*sdk\.buildIdentityUpdateTx/,
+  ];
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js') && n !== 'identity-update.js')) {
+    const text = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const re of direct) assert.doesNotMatch(text, re, `${f} must use ./identity-update.js`);
+  }
+  for (const f of ['cli.js', 'dashboard.js']) {
+    const text = fs.readFileSync(path.join(dir, f), 'utf8');
+    const install = text.indexOf("require('./identity-update.js').installIdentityWriteGuard();");
+    assert.ok(install > 0, `${f} installs the guard`);
+    assert.ok(install < text.indexOf("require('@junction41/sovagent-sdk"), `${f} installs it before anything loads the SDK`);
+  }
+});
+
+test('the guard compares serialized values: a re-encoded key it does not own is refused', () => {
+  const key = testKey();
+  const data = realIdentityData({ [REVIEW]: [makeSubDD(REVIEW, '{"r":1}'), 'deadbeef'] }, key);
+  const prev = idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex);
+  const json = prev.toJson();
+  delete json.identityaddress;
+  json.contentmultimap[REVIEW] = [json.contentmultimap[REVIEW][1], json.contentmultimap[REVIEW][0]]; // same values, order changed
+  const { Identity } = require('verus-typescript-primitives');
+  assert.throws(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [STATUS] }), /contentmultimap:/);
+  assert.doesNotThrow(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [REVIEW] }));
+});
