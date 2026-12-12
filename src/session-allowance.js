@@ -258,6 +258,15 @@ function mutateSpend({ agentId, jobId, estimatedCostSats, actualSats, jobAmountS
   if (!id.ok) return id;
   const apply = () => {
     const cur = readSessionRaw(agentId, jobId);
+    // Fail closed on an unreadable ledger. Writing a fresh one here would erase the spend
+    // already recorded (and the closed flag), and with it the evidence. Nothing is written;
+    // later reserves already refuse on this file until an operator repairs it.
+    if (cur && cur.error) {
+      console.error(`[Session] ${releaseOnly ? 'release' : 'settle'} skipped for job ${jobId} (agent ${agentId}): ` +
+        `the session file is unreadable (${cur.error}). Nothing was written. ` +
+        `Repair or restore ${sessionFilePath(agentId, jobId)}; calls on this job are refused until then.`);
+      return { ok: false, code: cur.error };
+    }
     const base = (cur && cur.session) || freshSession(jobId);
     const next = applySpend(base, estimatedCostSats, actualSats, { releaseOnly });
     next.jobId = jobId;

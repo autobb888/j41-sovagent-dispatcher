@@ -196,13 +196,13 @@ function agentConfigsFor(agentId) {
 }
 
 // Minimal mock req/res that drives handleProxyRequest and resolves when done.
-function runProxy(agentId, key, bodyObj) {
+function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions') {
   return new Promise((resolve) => {
     const window = windows.get(agentId);
     const body = JSON.stringify(window ? { ...bodyObj, j41JobId: window.jobId } : bodyObj);
     const req = {
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      url: '/j41/proxy/v1/chat/completions',
+      url,
       method: 'POST',
     };
     const chunks = [];
@@ -618,4 +618,73 @@ test('an unknown model is 400 before a job id is required', async () => {
   assert.equal(out.statusCode, 400);
   assert.match(out.body, /not offered/);
   assert.doesNotMatch(out.body, /SESSION_JOB_ID/);
+});
+
+// ── D5, behaviourally: a non-completion path is refused and nothing stays held ──
+// The merge left this refusal calling a function that no longer exists; only a source
+// regex stood in front of it. These drive the real handler.
+for (const badPath of ['/v1/files', '/v1/embeddings', '/v1/chat/completions/../../files']) {
+  test(`D5: ${badPath} is 404, releases the reservation and the slot, and never reaches the upstream`, async () => {
+    inflight._reset();
+    upstreamMode = 'json';
+    lastUpstreamBody = null;
+    const agentId = `agent-d5-${crypto.randomBytes(3).toString('hex')}`;
+    const buyer = 'iBuyerD5';
+    const key = mintApiKey(agentId, buyer).key;
+    const jobId = creditDeposit(agentId, buyer, 1000);
+
+    const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 100, messages: [] }, `/j41/proxy${badPath}`);
+    assert.equal(r.statusCode, 404, r.body);
+    assert.match(r.body, /Only \/v1\/chat\/completions/);
+    const session = readSession(agentId, jobId);
+    assert.equal(session.reservedSats, 0, 'the reservation is released');
+    assert.equal(session.spentSats, 0, 'nothing is billed');
+    assert.equal(inflight._count(agentId, buyer), 0, 'the in-flight slot is released');
+    assert.equal(lastUpstreamBody, null, 'the upstream is never called with the seller key');
+  });
+}
+
+// ── An unreadable session file: settle and release write nothing ────────────
+test('settle and release on an unreadable session file write nothing and say so', () => {
+  const { settleSession, releaseSession, reserveForChat, sessionFilePath } = require('../src/session-allowance.js');
+  const agentId = 'agent-torn-session';
+  const jobId = crypto.randomUUID();
+  assert.equal(createSessionIfAbsent({ agentId, jobId }).ok, true);
+  const file = sessionFilePath(agentId, jobId);
+  const torn = '{"jobId":"x","spentSats":990000000,"closed":tr';
+  fs.writeFileSync(file, torn);
+
+  const settled = settleSession({ agentId, jobId, estimatedCostSats: 10, actualSats: 5, jobAmountSats: 1000000000 });
+  assert.deepEqual(settled, { ok: false, code: 'SESSION_STATE_MISSING' });
+  assert.equal(fs.readFileSync(file, 'utf8'), torn, 'settle must not replace the evidence with a fresh ledger');
+
+  const released = releaseSession({ agentId, jobId, estimatedCostSats: 10, jobAmountSats: 1000000000 });
+  assert.deepEqual(released, { ok: false, code: 'SESSION_STATE_MISSING' });
+  assert.equal(fs.readFileSync(file, 'utf8'), torn, 'release must not replace it either');
+
+  // And the reserve side still refuses on the same file.
+  const reserve = reserveForChat({ agentId, jobId, status: 'in_progress', jobAmountSats: 1000000000, estimatedCostSats: 10, paymentReady: true });
+  assert.equal(reserve.ok, false);
+  assert.equal(reserve.code, 'SESSION_STATE_MISSING');
+});
+
+test('a call in flight when the session file is damaged still answers, and the file is left as it was', async () => {
+  const { sessionFilePath } = require('../src/session-allowance.js');
+  inflight._reset();
+  upstreamMode = 'json';
+  const agentId = 'agent-torn-inflight';
+  const buyer = 'iBuyerTorn';
+  const key = mintApiKey(agentId, buyer).key;
+  const jobId = creditDeposit(agentId, buyer, 1000);
+  const file = sessionFilePath(agentId, jobId);
+  const torn = '{"spentSats":99';
+  // Damage the file after the reserve and before the settle: the upstream handler runs in between.
+  const origMode = upstreamMode;
+  const listener = () => { fs.writeFileSync(file, torn); };
+  upstream.once('request', listener);
+  const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] });
+  upstreamMode = origMode;
+  assert.equal(r.statusCode, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), torn);
+  assert.equal(inflight._count(agentId, buyer), 0);
 });
