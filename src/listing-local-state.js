@@ -154,12 +154,14 @@ function forgetService(agentDir, name) {
   return { profile, baseline };
 }
 
-/** deactivate --purge: the publish record and the deactivate record go with the agent's other local state (m2-b). */
+/**
+ * deactivate --purge: the publish record and the deactivate record go with the agent's other local state (m2-b).
+ * The availability-off marker STAYS (final review C-I1): without it the next dispatcher start switches the purged
+ * sovagent back on and repairs its chain status to active. Only `availability on` and `activate` remove it.
+ */
 function removeListingState(agentDir) {
   const removed = [];
-  // The availability-off marker too (Task 4 fix round 1, I-1): deactivate --purge leaves no local state behind.
-  const { AVAILABILITY_OFF_FILE } = require('./availability');
-  for (const f of [BASELINE_FILE, PAUSED_FILE, AVAILABILITY_OFF_FILE]) {
+  for (const f of [BASELINE_FILE, PAUSED_FILE]) {
     try {
       fs.unlinkSync(path.join(agentDir, f));
       removed.push(f);

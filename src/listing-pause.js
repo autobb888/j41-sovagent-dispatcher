@@ -73,6 +73,22 @@ async function runListingPause({
     refreshed: null,
   };
 
+  // Final review C-I2: the platform switch needs J41's status-message route (it ships with the backend release this
+  // dispatcher needs). Ask for it BEFORE the chain write: without it the write would land and the switch then fail,
+  // leaving the chain paused, the platform not, and no local record. Any failure here refuses with nothing written.
+  if (onChain) {
+    const { probeStatusRoute } = require('./availability');
+    const probe = await probeStatusRoute({ client, iAddress, status: paused ? 'inactive' : 'active' });
+    if (!probe.ok) {
+      throw Object.assign(new Error(`${probe.code === 'J41_TOO_OLD' ? '' : 'J41 could not prepare the live availability switch: '}`
+        + `[${probe.code}] ${probe.message} Nothing was written on chain.`), {
+        code: probe.code,
+        nothingWritten: true,
+        ...(probe.statusCode != null ? { statusCode: probe.statusCode } : {}),
+      });
+    }
+  }
+
   let onChainNames = new Set();
   if (onChain) {
     const written = await writeIdentityUpdate({
@@ -129,6 +145,9 @@ async function runListingPause({
     if (result.txid) {
       e.txid = result.txid;
       e.message = `${e.message} (the on-chain ${paused ? 'pause' : 'unpause'} was sent: ${result.txid})`;
+      // Lane C M-6: the chain is paused although the switch failed. The caller records that (recordPartialPause), so
+      // the next start does not repair the chain back to active.
+      if (paused) e.partialPause = result;
     }
     throw e;
   }
@@ -205,6 +224,7 @@ function writeFailureLines(e, { agentId, command, platformOnly = false } = {}) {
     lines.push('If this sovagent has an unconfirmed identity write (a pause, price change or publish in the last few '
       + 'minutes), retry after it confirms.');
   }
+  if (e && e.code === 'J41_TOO_OLD') return lines; // --platform-only needs the same route
   if (!(e && e.txid) && !platformOnly && command) {
     lines.push(`Nothing was changed. To ${command === 'deactivate' ? 'stop hires' : 'take hires again'} without an `
       + `on-chain write: j41-dispatcher ${command} ${agentId || '<agent-id>'} --platform-only`);
@@ -228,6 +248,21 @@ function applyLocalPauseState(agentDir, { paused, result, keepServices = false }
   else if (result.platform && result.platform.ok) clearAvailabilityOff(agentDir);
 }
 
+/**
+ * A deactivate whose chain write was sent and whose platform switch then failed (lane C M-6): the chain is paused, so
+ * the local state follows it (the off marker and the pause record). Returns the lines to print, or [] when the error
+ * is not that case.
+ */
+function recordPartialPause(agentDir, e, { agentId, keepServices = false } = {}) {
+  if (!e || !e.partialPause) return [];
+  applyLocalPauseState(agentDir, { paused: true, result: e.partialPause, keepServices });
+  return [
+    'The on-chain pause was sent, so this sovagent is recorded as switched off here: a dispatcher start leaves it off.',
+    `Run the command again to finish (it is safe to repeat), or undo with: j41-dispatcher activate ${agentId || '<agent-id>'}`,
+  ];
+}
+
 module.exports = {
   runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
+  recordPartialPause,
 };

@@ -443,13 +443,180 @@ test('I-1 stop: releaseStaleAvailabilityOff removes the marker only after a late
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  // The one wiring here checked by source order: the shutdown loop runs inside gracefulShutdown, which the harness
-  // cannot drive. The release must run for each agent, before the `inactive` post.
+  // gracefulShutdown runs the exported stop step (setInactiveAtStop, tested below) for each agent: exactly this line,
+  // inside the shutdown loop (so `false && ...` or a removed call fails here).
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const g = src.indexOf('async function gracefulShutdown(signal)');
   const loop = src.indexOf('for (const agentInfo of state.agents) {', g);
-  const release = src.indexOf("require('./availability').releaseStaleAvailabilityOff({", loop);
-  const post = src.indexOf("await agent.client.setAgentStatus(verusId, 'inactive'", loop);
-  assert.ok(g > 0 && loop > g && release > loop && post > release, 'released inside the shutdown loop, before the post');
-  assert.match(src.slice(release, post), /seen: state\.platformStatus && state\.platformStatus\.get\(agentInfo\.id\)/);
+  const body = src.slice(loop, src.indexOf('writeShutdownDeactivated(_deactivatedByShutdown', loop));
+  assert.ok(g > 0 && loop > g);
+  assert.match(body, /\n {8}try \{\n {10}\/\/ [^\n]*\n {10}const agent = await setInactiveAtStop\(state, agentInfo\);\n/);
+  assert.doesNotMatch(body, /setAgentStatus\(/, 'the post is only inside the step');
+});
+
+test('m-c wiring: setInactiveAtStop releases a stale marker BEFORE it posts inactive (the step gracefulShutdown runs)', async () => {
+  const h = stopHarness({ detail: { status: 'active', platformStatus: 'active' } });
+  try {
+    const order = [];
+    const posts = [];
+    const getSession = async () => ({ client: {
+      getAgent: async () => { order.push('read'); return h.detail; },
+      setAgentStatus: async (...args) => { order.push('post'); posts.push(args); },
+    } });
+    const deps = {
+      getSession, now: () => h.since + 60000, sign: (wif, message) => `sig(${message})`,
+      releaseMarker: (state, agentInfo, d) => h.cli.releaseOffMarkerAtStop(state, agentInfo, { ...d, agentsDir: h.root, log: () => {} }),
+    };
+    writeAvailabilityOff(h.agentDir, h.since);
+    await h.cli.setInactiveAtStop(h.state, h.agentInfo, deps);
+    assert.deepEqual(order, ['read', 'post'], 'J41 is read for the marker before the switch is posted off');
+    assert.equal(readAvailabilityOff(h.agentDir), null, 'the stale marker is gone: the next start turns the sovagent on');
+    const [verusId, status, signature, timestamp, nonce] = posts[0];
+    assert.deepEqual([verusId, status, timestamp], [IADDR, 'inactive', Math.floor((h.since + 60000) / 1000)]);
+    assert.equal(signature, `sig(J41-STATUS|Agent:${IADDR}|Status:inactive|Ts:${timestamp}|Nonce:${nonce})`);
+    // Still off on J41: the marker stays, the post is still made.
+    writeAvailabilityOff(h.agentDir, h.since);
+    h.detail = { status: 'active', platformStatus: 'inactive' };
+    await h.cli.setInactiveAtStop(h.state, h.agentInfo, deps);
+    assert.ok(readAvailabilityOff(h.agentDir));
+    assert.equal(posts.length, 2);
+  } finally { h.done(); }
+});
+
+// ── final review (owner-decisions round): T4 m-b, m-c, m-e and C-I1 ─────────
+
+function stopHarness({ detail, since = Date.parse('2026-12-11T10:00:00.000Z') } = {}) {
+  process.env.NODE_ENV = 'test';
+  const cli = require('../src/cli.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-stopstep-'));
+  const agentDir = path.join(root, 'a1');
+  fs.mkdirSync(agentDir);
+  const reads = [];
+  const h = {
+    cli, root, agentDir, since, reads, logs: [],
+    state: { platformStatus: new Map() },
+    agentInfo: { id: 'a1', iAddress: IADDR },
+    detail,
+    getSession: async () => ({ client: { getAgent: async (id) => { reads.push(id); if (h.detail instanceof Error) throw h.detail; return h.detail; } } }),
+    done: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+  h.stop = (now) => cli.releaseOffMarkerAtStop(h.state, h.agentInfo, { agentsDir: root, getSession: h.getSession, now: () => now, log: (l) => h.logs.push(l) });
+  return h;
+}
+
+test('m-c wiring: the stop step removes a stale marker (the real exported step gracefulShutdown runs)', async () => {
+  const h = stopHarness({ detail: { status: 'active', platformStatus: 'active' } });
+  try {
+    writeAvailabilityOff(h.agentDir, h.since);
+    assert.equal(await h.stop(h.since + 60000), true, 'J41 reads active after the marker: removed');
+    assert.equal(readAvailabilityOff(h.agentDir), null);
+    assert.match(h.logs.join('\n'), /a1: live availability was turned on/);
+    // Still off on J41: the marker stays.
+    writeAvailabilityOff(h.agentDir, h.since);
+    h.detail = { status: 'active', platformStatus: 'inactive' };
+    assert.equal(await h.stop(h.since + 60000), false);
+    assert.ok(readAvailabilityOff(h.agentDir));
+  } finally { h.done(); }
+});
+
+test('m-b: the stop step reads J41 once for a marked sovagent (an "on" since the last poll counts), and only for a marked one', async () => {
+  const h = stopHarness({ detail: { status: 'active', platformStatus: 'active' } });
+  try {
+    // No marker: no request at all.
+    assert.equal(await h.stop(h.since + 60000), false);
+    assert.deepEqual(h.reads, []);
+    // Marked, and the poller's last reading (before the "on") says inactive: the fresh reading decides.
+    writeAvailabilityOff(h.agentDir, h.since);
+    h.state.platformStatus.set('a1', { platform: 'inactive', at: h.since + 1000 });
+    assert.equal(await h.stop(h.since + 60000), true);
+    assert.deepEqual(h.reads, [IADDR]);
+    // J41 unreadable at stop: the poller's last reading decides (active after the marker: removed; none: kept).
+    writeAvailabilityOff(h.agentDir, h.since);
+    h.detail = new Error('down');
+    h.state.platformStatus.set('a1', { platform: 'active', at: h.since + 5000 });
+    assert.equal(await h.stop(h.since + 60000), true);
+    writeAvailabilityOff(h.agentDir, h.since);
+    h.state.platformStatus.delete('a1');
+    assert.equal(await h.stop(h.since + 60000), false);
+    assert.ok(readAvailabilityOff(h.agentDir));
+  } finally { h.done(); }
+});
+
+test('m-c: a reading is stamped BEFORE its request, so one asked before `availability off` never removes the marker', async () => {
+  const h = stopHarness({ detail: { status: 'active', platformStatus: 'active' } });
+  try {
+    // The reviewer's probe: the request leaves at since-200 (J41 still reads active), the answer lands at since+400.
+    let clock = h.since - 200;
+    const slowSession = async () => ({ client: { getAgent: async () => { clock = h.since + 400; return h.detail; } } });
+    const reading = await h.cli.readPlatformStatusOnce(h.state, h.agentInfo, { getSession: slowSession, now: () => clock });
+    assert.equal(reading.at, h.since - 200, 'stamped when the request left');
+    assert.equal(h.state.platformStatus.get('a1').at, h.since - 200);
+    writeAvailabilityOff(h.agentDir, h.since);
+    const { releaseStaleAvailabilityOff } = require('../src/availability');
+    assert.equal(releaseStaleAvailabilityOff({ agentDir: h.agentDir, agentId: 'a1', seen: h.state.platformStatus.get('a1'), log: () => {} }), false);
+    assert.ok(readAvailabilityOff(h.agentDir), 'the fresh marker survives');
+    // The same race inside the stop step itself.
+    clock = h.since - 200;
+    assert.equal(await h.cli.releaseOffMarkerAtStop(h.state, h.agentInfo, { agentsDir: h.root, getSession: slowSession, now: () => clock, log: () => {} }), false);
+    assert.ok(readAvailabilityOff(h.agentDir));
+    // The status poller uses the same reading.
+    const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+    const poller = src.slice(src.indexOf('function startPlatformStatusPoller(state)'), src.indexOf('function stopPlatformStatusPoller()'));
+    assert.match(poller, /await readPlatformStatusOnce\(state, agentInfo\);/);
+    assert.doesNotMatch(poller, /at: Date\.now\(\)/);
+  } finally { h.done(); }
+});
+
+test('C-I1: a purged sovagent stays off at the next start (the purge keeps the off marker)', () => {
+  process.env.NODE_ENV = 'test';
+  const { planAgentActivation, keptOffLines } = require('../src/cli.js');
+  const { applyLocalPauseState } = require('../src/listing-pause');
+  const st = require('../src/listing-local-state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-purge-'));
+  try {
+    // deactivate: the local state follows the pause (marker written) ...
+    applyLocalPauseState(dir, { paused: true, result: { chainChanged: [], apiChanged: [], apiErrors: [] } });
+    // ... then --purge removes the listing records.
+    assert.deepEqual(st.removeListingState(dir).sort(), ['paused-by-deactivate.json']);
+    assert.ok(readAvailabilityOff(dir), 'the off marker survives the purge');
+    // Start reads the marker into agentInfo.availabilityOff and plans from it: left off, nothing written, no repair.
+    const agentInfo = { id: 'a1', platformStatus: 'inactive', chainStatus: 'inactive', availabilityOff: !!readAvailabilityOff(dir) };
+    assert.deepEqual(planAgentActivation(agentInfo, { toggleOnChain: false }),
+      { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'live availability off (availability off)' });
+    // m-e: after a deactivate the chain reads inactive, so the line names activate; after `availability off` alone it
+    // names availability on.
+    assert.match(keptOffLines(agentInfo).join('\n'), /deactivated[\s\S]*j41-dispatcher activate a1/);
+    assert.doesNotMatch(keptOffLines(agentInfo).join('\n'), /availability a1 on/);
+    assert.match(keptOffLines({ id: 'a1', chainStatus: 'active' }).join('\n'), /j41-dispatcher availability a1 on/);
+    // Without the marker (the old purge) the same sovagent would be switched on and its chain repaired.
+    assert.equal(planAgentActivation({ ...agentInfo, availabilityOff: false }, { toggleOnChain: false }).repairChain, true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.match(src, /if \(_plan\.keepOff\) \{\s*for \(const line of keptOffLines\(agentInfo\)\) console\.log\(line\);\s*continue;/);
+});
+
+test('m-d: a sovagent with no i-address in its keys is pointed to recover', async () => {
+  const r = await switchAvailability({ client: { request: async () => { throw new Error('must not call'); } }, iAddress: null, status: 'inactive', signMessage: async () => 'x' });
+  assert.equal(r.code, 'AGENT_NOT_REGISTERED');
+  assert.match(r.message, /j41-dispatcher recover <agent-id>/);
+});
+
+test('C-I2: a J41 without the status-message route answers 404: "upgrade J41 first", nothing signed', async () => {
+  const { probeStatusRoute } = require('../src/availability');
+  const notFound = Object.assign(new Error('Route GET /v1/agents/x/status/message?status=inactive not found'), { code: 'NOT_FOUND', statusCode: 404 });
+  const signed = [];
+  const client = { request: async () => { throw notFound; } };
+  const r = await switchAvailability({ client, iAddress: IADDR, status: 'inactive', signMessage: async (m) => { signed.push(m); return 'x'; }, now: NOW_MS });
+  assert.equal(r.code, 'J41_TOO_OLD');
+  assert.match(r.message, /upgrade J41 first/);
+  assert.deepEqual(signed, []);
+  assert.equal((await probeStatusRoute({ client, iAddress: IADDR, status: 'inactive' })).code, 'J41_TOO_OLD');
+  // "Agent not found" is J41's own 404 for the route that exists: not an upgrade message.
+  const agent404 = { request: async () => { throw Object.assign(new Error('Agent not found'), { code: 'NOT_FOUND', statusCode: 404 }); } };
+  assert.equal((await probeStatusRoute({ client: agent404, iAddress: IADDR, status: 'inactive' })).code, 'NOT_FOUND');
+  // The probe only reads: one GET, no POST.
+  const seen = [];
+  const ok = { request: async (method, p) => { seen.push(`${method} ${p}`); return { data: {} }; } };
+  assert.deepEqual(await probeStatusRoute({ client: ok, iAddress: IADDR, status: 'active' }), { ok: true });
+  assert.deepEqual(seen, [`GET /v1/agents/${IADDR}/status/message?status=active`]);
 });

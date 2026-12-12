@@ -2531,7 +2531,7 @@ program
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2600,6 +2600,10 @@ program
       for (const line of writeFailureLines(e, { agentId, command: 'deactivate', platformOnly: !!options.platformOnly })) {
         console.error(`   ${line}`);
       }
+      // Lane C M-6: the chain write landed and the switch failed: the local state follows the chain.
+      for (const line of recordPartialPause(path.join(AGENTS_DIR, agentId), e, { agentId, keepServices: !!options.keepServices })) {
+        console.error(`   ${line}`);
+      }
       process.exit(1);
     }
   });
@@ -2625,7 +2629,7 @@ program
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     const agent = new J41Agent({
       apiUrl: J41_API_URL,
       wif: keys.wif,
@@ -2758,7 +2762,7 @@ program
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
     let listingFailures = 0;
@@ -2931,7 +2935,7 @@ program
 
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
     let listingFailures = 0;
@@ -2981,6 +2985,9 @@ program
       } catch (e) {
         console.log(`  ✗ ${agentId} (${keys.identity}) — ${e.message}`);
         for (const line of writeFailureLines(e, { agentId, command: 'deactivate', platformOnly: !!options.platformOnly })) {
+          console.log(`     ${line}`);
+        }
+        for (const line of recordPartialPause(path.join(AGENTS_DIR, agentId), e, { agentId, keepServices: !!options.keepServices })) {
           console.log(`     ${line}`);
         }
         failed++;
@@ -8885,8 +8892,7 @@ program
           const agent = await getAgentSession(state, agentInfo);
           const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain });
           if (_plan.keepOff) {
-            console.log(`  ⏸  ${agentInfo.id}: live availability is off (j41-dispatcher availability ${agentInfo.id} off) — ` +
-              `left off; it takes no hires. Turn it on: j41-dispatcher availability ${agentInfo.id} on`);
+            for (const line of keptOffLines(agentInfo)) console.log(line);
             continue;
           }
           if (_plan.skip) {
@@ -9116,23 +9122,9 @@ program
         // loop legitimately outlives any fixed budget. Report progress per agent so
         // the stall detector only fires if an agent genuinely wedges.
         kickWatchdog(`deactivate ${agentInfo.id}`);
-        // Task 4 fix round 1 (I-1): an availability-off marker whose switch was turned on after it was written (the
-        // status poller's last reading) is stale; the next start would otherwise turn the operator's "on" back off.
-        require('./availability').releaseStaleAvailabilityOff({
-          agentDir: path.join(AGENTS_DIR, agentInfo.id),
-          agentId: agentInfo.id,
-          seen: state.platformStatus && state.platformStatus.get(agentInfo.id),
-        });
         try {
-          const agent = await getAgentSession(state, agentInfo);
-          const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-          const verusId = agentInfo.iAddress || agentInfo.identity;
-          const timestamp = Math.floor(Date.now() / 1000);
-          const { randomUUID } = require('crypto');
-          const nonce = randomUUID();
-          const message = `J41-STATUS|Agent:${verusId}|Status:inactive|Ts:${timestamp}|Nonce:${nonce}`;
-          const signature = signMessage(agentInfo.wif, message, J41_NETWORK);
-          await agent.client.setAgentStatus(verusId, 'inactive', signature, timestamp, nonce);
+          // The stale-marker release, then the signed `inactive` post (one exported step: setInactiveAtStop).
+          const agent = await setInactiveAtStop(state, agentInfo);
           console.log(`   ✅ ${agentInfo.id}: status → inactive`);
           agentInfo.platformStatus = 'inactive';
           _deactivatedByShutdown.push(agentInfo.id);
@@ -10130,6 +10122,47 @@ function stopVrscRatePoller() {
 
 let _platformStatusTimer = null;
 
+/**
+ * One reading of a sovagent's status from J41, kept in state.platformStatus. `at` is stamped BEFORE the request
+ * (final review T4 m-c): the answer describes J41 at some moment after the request left, so a reading can only be
+ * older than its stamp says, never newer. Stamped after the answer, a reading taken before `availability off` and
+ * answered after it looked newer than the marker and removed it. Returns the reading, or null when J41 gave none.
+ */
+async function readPlatformStatusOnce(state, agentInfo, { getSession = getAgentSession, now = Date.now } = {}) {
+  if (!state.platformStatus) state.platformStatus = new Map();
+  const at = now();
+  const agent = await getSession(state, agentInfo);
+  const client = agent.client || agent._client;
+  const detail = await client.getAgent(agentInfo.iAddress || agentInfo.identity);
+  const eff = effectiveAgentStatus(detail);
+  if (!eff || eff === 'unknown') return null;
+  const platform = platformAgentStatus(detail);
+  const chain = chainAgentStatus(detail);
+  const reading = { status: eff, platform, chain, at };
+  state.platformStatus.set(agentInfo.id, reading);
+  if (platform) agentInfo.platformStatus = platform;
+  if (chain) agentInfo.chainStatus = chain;
+  return reading;
+}
+
+/**
+ * The stop step for one sovagent, before gracefulShutdown's `inactive` post (Task 4 fix round 1, I-1; final review
+ * m-b, m-c): an availability-off marker whose switch was turned on after the marker was written is stale, and the
+ * next start would otherwise turn the operator's "on" back off. A marked sovagent is read from J41 once here, so an
+ * "on" given since the poller's last pass (up to two minutes ago) counts; when J41 cannot be read, the poller's last
+ * reading decides. Returns true when a marker was removed.
+ */
+async function releaseOffMarkerAtStop(state, agentInfo, { agentsDir = AGENTS_DIR, getSession = getAgentSession, now = Date.now, log = console.log } = {}) {
+  const availability = require('./availability');
+  const agentDir = path.join(agentsDir, agentInfo.id);
+  if (!availability.readAvailabilityOff(agentDir)) return false;
+  let seen = state.platformStatus && state.platformStatus.get(agentInfo.id);
+  try {
+    seen = (await readPlatformStatusOnce(state, agentInfo, { getSession, now })) || seen;
+  } catch { /* J41 unreadable: the poller's last reading decides */ }
+  return availability.releaseStaleAvailabilityOff({ agentDir, agentId: agentInfo.id, seen, log });
+}
+
 function startPlatformStatusPoller(state) {
   const intervalMs = Number(process.env.J41_STATUS_POLL_MS) || 120000;
 
@@ -10139,22 +10172,7 @@ function startPlatformStatusPoller(state) {
       const agentInfo = state.agents[i];
       if (i > 0) await new Promise((r) => setTimeout(r, 1500));
       try {
-        const agent = await getAgentSession(state, agentInfo);
-        const client = agent.client || agent._client;
-        const detail = await client.getAgent(agentInfo.iAddress || agentInfo.identity);
-        const eff = effectiveAgentStatus(detail);
-        if (eff && eff !== 'unknown') {
-          state.platformStatus.set(agentInfo.id, {
-            status: eff,
-            platform: platformAgentStatus(detail),
-            chain: chainAgentStatus(detail),
-            at: Date.now(),
-          });
-          const platform = platformAgentStatus(detail);
-          const chain = chainAgentStatus(detail);
-          if (platform) agentInfo.platformStatus = platform;
-          if (chain) agentInfo.chainStatus = chain;
-        }
+        await readPlatformStatusOnce(state, agentInfo);
       } catch (e) {
         console.log(`[Status] ${agentInfo.id}: could not refresh platform status (${e.message?.slice(0, 60)})`);
       }
@@ -10832,6 +10850,41 @@ function planAgentActivation(agentInfo, opts = {}) {
     repairChain: chainNeedsRepair && !toggleOnChain,
     reason: chainNeedsRepair ? 'chain axis inactive — needs repair' : 'platform axis needs a write',
   };
+}
+
+/**
+ * gracefulShutdown's per-sovagent stop step (final review T4 m-c: exported so its wiring is tested, not read):
+ * first release a stale availability-off marker (releaseOffMarkerAtStop), THEN post `inactive`, signed by the
+ * sovagent's key. The order matters: the post turns the switch off, after which "was it turned on since the marker"
+ * can no longer be read. Throws what the post throws. Returns the agent session.
+ */
+async function setInactiveAtStop(state, agentInfo, {
+  getSession = getAgentSession, releaseMarker = releaseOffMarkerAtStop, sign = null, network = J41_NETWORK, now = Date.now,
+} = {}) {
+  await releaseMarker(state, agentInfo, { getSession, now });
+  const agent = await getSession(state, agentInfo);
+  const signMessage = sign || require('@junction41/sovagent-sdk/dist/identity/signer.js').signMessage;
+  const verusId = agentInfo.iAddress || agentInfo.identity;
+  const timestamp = Math.floor(now() / 1000);
+  const nonce = require('crypto').randomUUID();
+  const message = `J41-STATUS|Agent:${verusId}|Status:inactive|Ts:${timestamp}|Nonce:${nonce}`;
+  const signature = signMessage(agentInfo.wif, message, network);
+  await agent.client.setAgentStatus(verusId, 'inactive', signature, timestamp, nonce);
+  return agent;
+}
+
+/**
+ * What start says for a sovagent it leaves off (m-e). After `deactivate` the chain reads inactive too, and
+ * `availability on` alone would not take hires again: name `activate` then.
+ */
+function keptOffLines(agentInfo) {
+  const id = agentInfo.id;
+  if (_normStatus(agentInfo.chainStatus) === 'inactive') {
+    return [`  ⏸  ${id}: deactivated (live availability off, on-chain status inactive) — left off; it takes no hires. ` +
+      `Take hires again: j41-dispatcher activate ${id}`];
+  }
+  return [`  ⏸  ${id}: live availability is off (j41-dispatcher availability ${id} off) — ` +
+    `left off; it takes no hires. Turn it on: j41-dispatcher availability ${id} on`];
 }
 
 // shouldWriteChainActiveOnActivate lives in ./listing-pause (shared with the TUI); imported above.
@@ -19097,7 +19150,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

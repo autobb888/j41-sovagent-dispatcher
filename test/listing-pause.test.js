@@ -142,7 +142,8 @@ test('pause: a failed chain write stops before the platform toggle and the API e
 test('pause: a platform toggle failure after the chain write is thrown with the txid', async () => {
   const h = harness({
     chain: { services: [svc('Chain A', 'active')] },
-    statusMessage: () => { throw Object.assign(new Error('signature rejected'), { code: 'INVALID_SIGNATURE', statusCode: 400 }); },
+    // The probe before the chain write passes (final review C-I2); the switch itself then fails.
+    statusMessage: (() => { let n = 0; return () => { n++; if (n === 1) return { data: {} }; throw Object.assign(new Error('signature rejected'), { code: 'INVALID_SIGNATURE', statusCode: 400 }); }; })(),
   });
   await assert.rejects(h.run({ paused: true, onChain: true }), (err) => {
     assert.match(err.message, /signature rejected/);
@@ -496,4 +497,109 @@ test('concern 2 wiring: every runListingPause caller passes the stored i-address
     }
   }
   assert.equal(calls, 5, 'deactivate, activate, activate-all, deactivate-all, TUI batch');
+});
+
+// ── final review (owner-decisions round): C-I2 and lane C M-6 ───────────────
+
+test('C-I2: against a J41 without the status-message route, deactivate and activate refuse BEFORE any chain write', async () => {
+  for (const paused of [true, false]) {
+    const h = harness({
+      chain: { services: [svc('Chain A', paused ? 'active' : 'inactive')], status: paused ? 'active' : 'inactive' },
+      listings: [{ id: 'a', name: 'Chain A', source: 'chain', status: paused ? 'active' : 'inactive' }],
+      statusMessage: () => { throw Object.assign(new Error('Route GET /v1/agents/iSeller/status/message?status=inactive not found'), { code: 'NOT_FOUND', statusCode: 404 }); },
+    });
+    await assert.rejects(h.run({ paused, onChain: true }), (e) => e.code === 'J41_TOO_OLD' && /upgrade J41 first/.test(e.message)
+      && /Nothing was written on chain/.test(e.message) && e.txid === undefined && e.nothingWritten === true);
+    assert.equal(h.builds.length, 0, 'no identity update built');
+    assert.equal(h.calls.includes('getIdentityRaw'), false, 'the identity is not even read');
+    assert.equal(h.calls.includes('broadcast'), false);
+    assert.equal(h.calls.some((c) => c.startsWith('POST status')), false);
+    assert.deepEqual(h.signed, []);
+  }
+});
+
+test('C-I2: any failure to prepare the switch (J41 down) also refuses before the chain write', async () => {
+  const h = harness({
+    chain: { services: [svc('Chain A', 'active')] },
+    statusMessage: () => { throw Object.assign(new Error('Service unavailable'), { code: 'SERVICE_UNAVAILABLE', statusCode: 503 }); },
+  });
+  await assert.rejects(h.run({ paused: true, onChain: true }), (e) => e.code === 'SERVICE_UNAVAILABLE' && /Nothing was written on chain/.test(e.message));
+  assert.equal(h.calls.includes('broadcast'), false);
+});
+
+test('C-I2: the route is asked for before the identity is read; --platform-only asks only through the switch', async () => {
+  const h2 = harness({
+    chain: { services: [svc('Chain A', 'active')] },
+    statusMessage: (agent, status) => {
+      h2.calls.push('GET status/message');
+      const ts = Math.floor(Date.now() / 1000);
+      return { data: { message: `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${ts}|Nonce:n-1`, status, timestamp: ts, nonce: 'n-1', signer: agent } };
+    },
+  });
+  await h2.run({ paused: true, onChain: true });
+  assert.ok(h2.calls.indexOf('GET status/message') < h2.calls.indexOf('getIdentityRaw'), 'probe first');
+  assert.equal(h2.calls.filter((c) => c === 'GET status/message').length, 2, 'the probe, then the message that is signed');
+  const h3 = harness({
+    chain: { services: [svc('Chain A', 'active')] },
+    statusMessage: (agent, status) => {
+      h3.calls.push('GET status/message');
+      const ts = Math.floor(Date.now() / 1000);
+      return { data: { message: `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${ts}|Nonce:n-1`, status, timestamp: ts, nonce: 'n-1', signer: agent } };
+    },
+  });
+  await h3.run({ paused: true, onChain: false });
+  assert.equal(h3.calls.filter((c) => c === 'GET status/message').length, 1);
+});
+
+test('M-6: the chain pause landed and the switch then failed: the local state follows the chain (marker + pause record)', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { recordPartialPause, writeFailureLines } = require('../src/listing-pause');
+  const { readAvailabilityOff } = require('../src/availability');
+  const { readPausedNames } = require('../src/listing-local-state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-partial-'));
+  try {
+    let gets = 0;
+    const h = harness({
+      chain: { services: [svc('Chain A', 'active')] },
+      listings: [{ id: 'a', name: 'Chain A', source: 'chain', status: 'active' }],
+      statusMessage: (agent, status) => {
+        gets++;
+        if (gets > 1) throw Object.assign(new Error('boom'), { code: 'INTERNAL_ERROR', statusCode: 500 });
+        const ts = Math.floor(Date.now() / 1000);
+        return { data: { message: `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${ts}|Nonce:n-1`, status, timestamp: ts, nonce: 'n-1', signer: agent } };
+      },
+    });
+    let err = null;
+    await h.run({ paused: true, onChain: true }).catch((e) => { err = e; });
+    assert.ok(err && err.txid === 'ab'.repeat(32), 'the pause was sent');
+    assert.deepEqual(err.partialPause.chainChanged, ['Chain A']);
+    const lines = recordPartialPause(dir, err, { agentId: 'a1' });
+    assert.match(lines.join('\n'), /recorded as switched off here[\s\S]*j41-dispatcher activate a1/);
+    assert.ok(readAvailabilityOff(dir), 'a start leaves it off instead of repairing the chain to active');
+    assert.deepEqual(readPausedNames(dir), ['Chain A']);
+    // Not that case: nothing recorded.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-partial-'));
+    try {
+      assert.deepEqual(recordPartialPause(dir2, new Error('other'), { agentId: 'a1' }), []);
+      assert.deepEqual(recordPartialPause(dir2, Object.assign(new Error('x'), { txid: 'ab'.repeat(32) }), { agentId: 'a1' }), [], 'an activate that failed after its write is not a pause');
+      assert.equal(readAvailabilityOff(dir2), null);
+    } finally { fs.rmSync(dir2, { recursive: true, force: true }); }
+    // An unpause never carries it.
+    const u = harness({
+      chain: { services: [svc('Chain A', 'inactive')], status: 'inactive' },
+      statusMessage: (() => { let n = 0; return (agent, status) => { n++; if (n > 1) throw Object.assign(new Error('boom'), { statusCode: 500 }); return { data: {} }; }; })(),
+    });
+    let uerr = null;
+    await u.run({ paused: false, onChain: true }).catch((e) => { uerr = e; });
+    assert.ok(uerr && uerr.txid);
+    assert.equal(uerr.partialPause, undefined);
+    // The upgrade refusal does not suggest --platform-only (it needs the same route).
+    assert.deepEqual(writeFailureLines(Object.assign(new Error('x'), { code: 'J41_TOO_OLD' }), { agentId: 'a1', command: 'deactivate' }), []);
+    // The three pause error paths record it.
+    const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+    assert.equal((cli.match(/for \(const line of recordPartialPause\(path\.join\(AGENTS_DIR, agentId\), e, \{ agentId, keepServices: !!options\.keepServices \}\)\)/g) || []).length, 2);
+    assert.match(fs.readFileSync(path.join(__dirname, '../src/dashboard.js'), 'utf8'), /for \(const line of recordPartialPause\(path\.join\(AGENTS_DIR, agentId\), e, \{ agentId \}\)\)/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -20,7 +20,7 @@
  * Restarts (Task 4 fix round 1, I-1): the dispatcher turns every sovagent's switch on when it starts and off when it
  * stops. `availability off` therefore leaves a marker, availability-off.json, in the sovagent's folder; start leaves
  * a marked sovagent off (and says so) until `availability on` removes the marker. `deactivate` marks too and `activate`
- * clears (listing-pause.js applyLocalPauseState); `deactivate --purge` removes it with the other local state. A switch
+ * clears (listing-pause.js applyLocalPauseState); `deactivate --purge` keeps it (a purged sovagent stays off). A switch
  * turned on elsewhere (the dashboard, a phone) after the marker was written clears it: start reads J41 first, and stop
  * uses the status poller's last reading.
  */
@@ -135,13 +135,47 @@ function unwrap(res) {
   return res && typeof res === 'object' && res.data !== undefined ? res.data : res;
 }
 
+/**
+ * J41 answered 404 for the availability message and it is not "Agent not found": this J41 does not serve the route
+ * yet (it ships with the backend release this dispatcher needs). Final review C-I2.
+ */
+function isStatusRouteMissing(e) {
+  return !!e && Number(e.statusCode) === 404 && !/agent not found/i.test(String(e.message || ''));
+}
+
+const J41_TOO_OLD_MESSAGE = 'This J41 does not serve the availability message yet '
+  + '(GET /v1/agents/:id/status/message): upgrade J41 first, then run this again.';
+
 function refusal(e) {
+  if (isStatusRouteMissing(e)) return { ok: false, code: 'J41_TOO_OLD', message: J41_TOO_OLD_MESSAGE, statusCode: 404 };
   return {
     ok: false,
     code: (e && e.code) || 'REQUEST_FAILED',
     message: (e && e.message) || String(e),
     ...(e && e.statusCode != null ? { statusCode: e.statusCode } : {}),
   };
+}
+
+// m-d: the sovagent is registered on chain or it would not be here; what is missing is the i-address in its local keys.
+const NOT_REGISTERED = {
+  ok: false,
+  code: 'AGENT_NOT_REGISTERED',
+  message: 'This sovagent has no i-address in its local keys. Restore them with: j41-dispatcher recover <agent-id>',
+};
+
+/**
+ * Before a chain write that the availability switch must follow (deactivate / activate): does this J41 serve the
+ * availability message for this sovagent? Reads only; signs nothing. Any failure is a refusal, so nothing is written on
+ * chain that the platform switch could not follow (final review C-I2).
+ */
+async function probeStatusRoute({ client, iAddress, status }) {
+  if (!iAddress) return NOT_REGISTERED;
+  try {
+    await client.request('GET', `/v1/agents/${encodeURIComponent(iAddress)}/status/message?status=${encodeURIComponent(status)}`);
+  } catch (e) {
+    return refusal(e);
+  }
+  return { ok: true };
 }
 
 /**
@@ -154,7 +188,7 @@ function refusal(e) {
  * @returns {Promise<{ok:true, status:string, platformStatus:string|null, chainStatus:string|null}|{ok:false, code:string, message:string, statusCode?:number}>}
  */
 async function switchAvailability({ client, iAddress, status, signMessage, now = Date.now() }) {
-  if (!iAddress) return { ok: false, code: 'AGENT_NOT_REGISTERED', message: 'This sovagent has no i-address yet. Register it first.' };
+  if (!iAddress) return NOT_REGISTERED;
   if (status !== 'active' && status !== 'inactive') return { ok: false, code: 'BAD_VALUE', message: 'The value must be on or off.' };
 
   const id = encodeURIComponent(iAddress);
@@ -254,5 +288,6 @@ module.exports = {
   expectedStatusMessage,
   resolveLocalAgentId,
   switchAvailability,
+  probeStatusRoute,
   availabilityLines,
 };

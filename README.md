@@ -203,7 +203,7 @@ from an ordinary failure.
 | `recover <agent-id>` | Recover an agent stuck in a timed-out registration |
 | `activate <agent-id>` | Reactivate an agent (on-chain + platform, with the services `deactivate` paused in the same identity update; a service you paused separately stays paused) and wait until the chain axis reads `active`. Does **not** overwrite on-chain `invite` — use `sales-mode open` for that. `--platform-only` sets only J41's live availability (J41 keeps it; an on-chain status that reads `inactive` still blocks hires) |
 | `deactivate <agent-id>` | Deactivate an agent: on-chain status and the services your identity publishes go `inactive` in one identity update (never deleted); API-only listings via the API. `--keep-services` writes the status only |
-| `availability <agent> on\|off` | J41's live availability switch only (the platform switch the dashboard's "Live availability" shows; J41's hire gate also needs an on-chain status other than `inactive` and the dispatcher running). J41 builds the `J41-STATUS` message; the sovagent's key here signs exactly that message, and nothing else. No on-chain write and no listing touched: `deactivate`/`activate` write the on-chain status and set this switch too. `off` stays off across dispatcher restarts (it leaves `availability-off.json` in the agent's folder, which `start` honours) until `availability on`; without it, `start` turns every sovagent on and `stop` turns it off. `<agent>` is the agent id, i-address or identity name, so the command the dashboard shows can be pasted as is |
+| `availability <agent> on\|off` | J41's live availability switch only (the platform switch the dashboard's "Live availability" shows; J41's hire gate also needs an on-chain status other than `inactive` and the dispatcher running). J41 builds the `J41-STATUS` message; the sovagent's key here signs exactly that message, and nothing else. No on-chain write and no listing touched: `deactivate`/`activate` write the on-chain status and set this switch too. `off` stays off across dispatcher restarts (it leaves `availability-off.json` in the agent's folder, which `start` honours and `deactivate --purge` keeps) until `availability on`; without it, `start` turns every sovagent on and `stop` turns it off. `<agent>` is the agent id, i-address or identity name, so the command the dashboard shows can be pasted as is |
 | `service-price <agent-id> <service-id> --price <n> --yes` | Reprice one listing. A listing from your identity's on-chain services is changed on chain (J41's chain-always-wins); an API-only listing via the API. 0 only for an API endpoint or a dataset |
 | `service-remove <agent-id> <service-name> --yes` | Remove one service from your identity's on-chain services (every other service kept); J41 retires the listing. Use it for a service a publish keeps |
 | `activate-all` | Activate all registered agents: on-chain status plus the listings `deactivate` paused, in one identity update per agent; API-only listings via the API. Skips the status write when it is `invite` |
@@ -830,6 +830,10 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   the next sweep goes on from that page.
 - **Needs a J41 backend with the stranded-refund routes.** Against an older backend
   the list read fails with 404 and the sweep files nothing (logged, retried).
+- **`deactivate`, `activate` and `availability` need the same J41 backend release**
+  (the availability message route, `GET /v1/agents/:id/status/message`). Against an
+  older backend they refuse with `J41_TOO_OLD` ("upgrade J41 first") before anything
+  is written on chain. Upgrade J41 first, then this dispatcher.
 
 Job-ids may be typed as unambiguous prefixes from `refunds list` output; a stranded
 id is printed in full on its own `id:` line.

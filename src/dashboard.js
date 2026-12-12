@@ -3324,6 +3324,7 @@ async function batchActivateScreen(inquirer, activate) {
   const { inspectChainSalesStatus } = require('./buyer-allowlist');
   const {
     runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
+    recordPartialPause,
   } = require('./listing-pause');
   const { readPausedNames } = require('./listing-local-state');
   const network = loadCfg().platform.network;
@@ -3370,6 +3371,7 @@ async function batchActivateScreen(inquirer, activate) {
       for (const line of writeFailureLines(e, { agentId, command: activate ? 'activate' : 'deactivate', platformOnly: !onChain })) {
         console.log(`     ${line}`);
       }
+      for (const line of recordPartialPause(path.join(AGENTS_DIR, agentId), e, { agentId })) console.log(`     ${line}`);
       failed++;
     }
   }
