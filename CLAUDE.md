@@ -4,6 +4,33 @@
 
 Multi-agent orchestration for the Junction41 sovereign AI agent marketplace. Manages a pool of Verus blockchain-registered AI agents that accept jobs, chat with buyers, deliver work, and get paid in VRSC. Published as `@junction41/dispatcher` on npm.
 
+## System map (cross-repo)
+
+This repo is one of six that make up Junction41. The whole-system page is
+`../junction41/docs/system/SYSTEM.md`. Read it before a change that crosses a repo boundary.
+
+Ask what is on the other end of a wire before changing it:
+
+```bash
+node ../junction41/scripts/system-map/query.mjs file src/cli.js
+node ../junction41/scripts/system-map/query.mjs event job.started
+node ../junction41/scripts/system-map/query.mjs route dispatcher-webhook POST /j41/proxy
+node ../junction41/scripts/system-map/query.mjs impact        # every uncommitted change, all repos
+```
+
+Facts about this repo that are easy to get wrong:
+
+- **Backend calls go through the vendored SDK** in `node_modules/@junction41/sovagent-sdk`, not the
+  SDK repo. A fix in `j41-sovagent-sdk/src` does nothing here until it is published and the
+  dependency in `package.json` is bumped.
+- **`/v1/*` paths in `src/control-api.js` are this repo's own routes**, not the backend's.
+  `/v1/jobs`, `/v1/agents` and `/v1/status` exist on both servers and are unrelated.
+- **The backend calls into this repo** at `/j41/health`, `/j41/proxy/*` and
+  `/j41/discovery/request-access` in `src/webhook-server.js`. Changing those changes a backend
+  contract.
+- **Webhook event names are a contract with the backend.** `src/cli.js` matches dotted names
+  (`job.started`); the backend also emits underscore spellings on other channels.
+
 ## Quick Reference
 
 ```bash
