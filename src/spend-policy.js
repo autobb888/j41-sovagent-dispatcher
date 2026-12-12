@@ -190,6 +190,12 @@ const SEND_HISTORY_LOCK_STALE_MS = 2000;
 /** Distinguishes two acquisitions by the same pid in the same millisecond. */
 let _sendHistoryLockSeq = 0;
 
+/** Send records this process wrote WITHOUT the lock (it could not be taken in time). For health. */
+const _unserializedWrites = { count: 0, lastAt: null };
+function sendHistoryUnserializedWrites() {
+  return { count: _unserializedWrites.count, lastAt: _unserializedWrites.lastAt ? new Date(_unserializedWrites.lastAt).toISOString() : null };
+}
+
 /**
  * Serialize the read-modify-write of the send-history file across processes.
  *
@@ -272,11 +278,9 @@ function withSendHistoryLock(fn) {
           fs.writeSync(gate, gateTag);
         } catch (ge) {
           if (ge.code !== 'EEXIST') { continue; }
-          // A peer is mid-steal, or crashed inside the gate. The gate is held
-          // for microseconds, so age is a sound test HERE (unlike for the lock,
-          // whose holder may legitimately be slow).
+          // A peer is mid-steal, or crashed inside the gate.
           //
-          // What was NOT sound was the action: stat the gate, then unlink the PATH
+          // The first thing that was not sound here was the action: stat the gate, then unlink the PATH
           // and retry. Two contenders both judge the same old gate; the first
           // unlinks it and creates its own; the second's unlink then deletes that
           // LIVE gate and a third walks in. Two processes inside the section both
@@ -286,8 +290,20 @@ function withSendHistoryLock(fn) {
           // shared one: claim this specific orphan, re-check it, then unlink.
           const orphan = readGateIdentity(gatePath);
           if (!orphan) { continue; }
-          const gateAge = Date.now() - orphan.mtimeMs;
-          if (!(gateAge > SEND_HISTORY_LOCK_STALE_MS)) { continue; }
+          // Is the gate's owner DEAD — not merely slow? The tag starts with its pid, so
+          // ask that first: a live owner is never robbed, however long it has stalled
+          // (a 2 s stall of one process is ordinary under load, and by age alone a
+          // contender then reclaimed the gate of a holder that woke up and went on:
+          // two inside, one send record lost). Age decides only for a gate that names
+          // no pid — the moment between its create and its write, or crash debris.
+          const gatePid = parseInt(orphan.raw, 10);
+          if (Number.isInteger(gatePid) && gatePid > 0) {
+            let gateOwnerAlive = true;
+            try { process.kill(gatePid, 0); } catch (pe) { gateOwnerAlive = (pe.code === 'EPERM'); }
+            if (gateOwnerAlive) { continue; }
+          } else if (!(Date.now() - orphan.mtimeMs > SEND_HISTORY_LOCK_STALE_MS)) {
+            continue;
+          }
           gateTestPause('after-judge');
           const got = reclaimOrphanGate({
             gatePath,
@@ -362,6 +378,8 @@ function withSendHistoryLock(fn) {
     // direction that permits an extra refund. But an unserialized read-modify-write
     // on a money cap must never be silent — a concurrent writer can still lose this
     // record, and the operator needs to know a cap reading may be low.
+    _unserializedWrites.count += 1;
+    _unserializedWrites.lastAt = Date.now();
     console.error('[refund] send-history lock not acquired within 5s — recording UNSERIALIZED. ' +
       'A concurrent write could drop this record and under-count the per-job send cap.');
   }
@@ -850,7 +868,7 @@ module.exports = {
   ALLOWLIST_PATH, loadFinancialAllowlist, isAddressInAllowlist,
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
-  SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock,
+  SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
   dispatcherRateLimits, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch

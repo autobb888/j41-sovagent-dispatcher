@@ -11573,6 +11573,7 @@ function acquireSendLock(jobId) {
       const gatePath = `${lockPath}.steal`;
       const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
       let gate;
+      gateTestPause('before-gate');
       try {
         gate = fs.openSync(gatePath, 'wx');
         fs.writeSync(gate, gateTag);
@@ -11635,6 +11636,7 @@ function acquireSendLock(jobId) {
       try {
         // Re-read under the gate: a peer may have completed its steal already.
         let stillStale = false;
+        let absent = false;
         try {
           const cur = fs.readFileSync(lockPath, 'utf8');
           const curPid = parseInt(cur.split(':')[0], 10);
@@ -11669,12 +11671,22 @@ function acquireSendLock(jobId) {
         } catch (e) {
           // ENOENT means genuinely gone and free to take. Anything else (EACCES,
           // EIO) is doubt, and doubt does not license taking a money lock.
-          stillStale = (e && e.code === 'ENOENT');
+          absent = !!(e && e.code === 'ENOENT');
+          stillStale = absent;
         }
         if (!stillStale) return false; // a peer stole it first; it is alive now
         gateTestPause('in-section');
 
-        try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+        // ABSENT is FREE, not stale: there is nothing here of a dead holder's to remove.
+        // A plain acquirer never takes the gate, so it may create the lock at this path
+        // at any moment — and the unlink below would then delete its LIVE lock, and both
+        // would hold it (replayed 3 of 3 in the 12-12 lock review; the lock comes to be
+        // absent when a peer stole it, sent and released while this process was on its
+        // way into the gate). So no unlink: compete for the free path with the exclusive
+        // create, and lose to whoever is already there. file-lock.js does the same.
+        if (!absent) {
+          try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+        }
         const fd = fs.openSync(lockPath, 'wx');
         fs.writeSync(fd, `${process.pid}:${Date.now()}`);
         fs.closeSync(fd);

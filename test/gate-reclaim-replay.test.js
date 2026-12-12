@@ -200,7 +200,7 @@ test('file-lock: a process that died mid-claim blocks the steal, and says which 
 
 // ── spend-policy.js withSendHistoryLock ─────────────────────────────────────
 
-function historyBox() {
+function historyBox({ gate = `${DEAD_PID - 1}.deadbeefcafe`, gateAgeMs = 60000 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-gatereplay-'));
   const dir = path.join(home, '.j41', 'dispatcher');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -208,9 +208,11 @@ function historyBox() {
   const gatePath = `${lockPath}.steal`;
   const logPath = path.join(home, 'section.log');
   fs.writeFileSync(lockPath, `${DEAD_PID}:${Date.now()}:1`);                // a dead holder
-  fs.writeFileSync(gatePath, `${DEAD_PID - 1}.deadbeefcafe`);
-  const old = new Date(Date.now() - 60000);
-  fs.utimesSync(gatePath, old, old);                                        // this gate is judged by AGE
+  if (gate !== null) {
+    fs.writeFileSync(gatePath, gate);                                       // a dead gate owner, by default
+    const old = new Date(Date.now() - gateAgeMs);
+    fs.utimesSync(gatePath, old, old);
+  }
   const inspect = () => ({
     log: fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').trim().split('\n') : [],
     files: fs.readdirSync(dir).sort(),
@@ -276,4 +278,120 @@ test('send-history stress: with every window widened, eight staggered recorders 
     assert.ok(!r.stderr.join('').includes('UNSERIALIZED'), `round ${round + 1}: ${r.stderr.join('')}`);
     assertSerialised(r.seen.log, 8, `round ${round + 1}`);
   }
+});
+
+// ── Lock review 12-12: L-2 (a live stalled gate owner) and L-3 (a stuck claim) ──
+
+test('L-2 replay: a LIVE gate owner stalled past the old age limit is not robbed', async () => {
+  // L takes the gate and stalls 3.5 s inside it — longer than the 2 s by which the gate
+  // used to be judged dead. A arrives at 2.4 s. By age, A reclaimed L's gate, installed its
+  // token and ran; L woke, renamed its own token over A's live lock and ran too.
+  const box = historyBox({ gate: null });
+  const r = await run({
+    home: box.home,
+    inspect: box.inspect,
+    racers: [
+      historyRacer(box, 'L', 0, 300, { 'in-section': 3500 }),
+      historyRacer(box, 'A', 2400, 300),
+    ],
+  });
+  assert.deepEqual(r.result, { L: 'DONE', A: 'DONE' });
+  assert.ok(!r.stderr.join('').includes('UNSERIALIZED'), r.stderr.join(''));
+  assertSerialised(r.seen.log, 2, 'stalled live gate owner');
+  assert.deepEqual(r.seen.log.map((l) => l.split(' ')[0]), ['enter', 'exit', 'enter', 'exit']);
+  assert.equal(r.seen.log[0], `enter ${r.pids[0]}`, 'the stalled owner went first; the newcomer waited for it');
+  assert.deepEqual(r.seen.files, []);
+});
+
+test('L-2: a gate that names no pid is still reclaimed by age, and a young one is left alone', async () => {
+  const old = historyBox({ gate: 'no-pid-here', gateAgeMs: 60000 });
+  const a = await run({ home: old.home, inspect: old.inspect, racers: [historyRacer(old, 'A', 0, 100)] });
+  assert.deepEqual(a.result, { A: 'DONE' });
+  assert.ok(!a.stderr.join('').includes('UNSERIALIZED'), 'an old gate with no pid is debris, and is reclaimed');
+  assert.deepEqual(a.seen.files, []);
+
+  // A gate with no pid that stays YOUNG (a peer between its create and its write): never reclaimed.
+  const young = historyBox({ gate: '', gateAgeMs: 0 });
+  const keepYoung = setInterval(() => { try { const t = new Date(); fs.utimesSync(young.gatePath, t, t); } catch { /* gone */ } }, 200);
+  let b;
+  try {
+    b = await run({ home: young.home, inspect: () => ({ gate: fs.existsSync(young.gatePath), ...young.inspect() }), racers: [historyRacer(young, 'A', 0, 100)] });
+  } finally { clearInterval(keepYoung); }
+  assert.equal(b.seen.gate, true, 'the young gate is still there');
+  assert.match(b.stderr.join(''), /UNSERIALIZED/, 'the caller could not take the lock, and said so');
+});
+
+test('L-3: a claim older than a minute blocks and is REPORTED even though its pid is alive; it is never taken over', async () => {
+  const box = fileBox();
+  const claimPath = claimPathFor(box.gatePath, readGateIdentity(box.gatePath));
+  fs.writeFileSync(claimPath, '1'); // pid 1 is always running: a reused pid looks exactly like this
+  const old = new Date(Date.now() - 2 * 60 * 1000);
+  fs.utimesSync(claimPath, old, old);
+  const r = await run({
+    home: box.home,
+    inspect: () => ({ files: fs.readdirSync(box.home).sort(), claim: fs.readFileSync(claimPath, 'utf8') }),
+    racers: [fileRacer(box, 'A', 0, null, 1500), fileRacer(box, 'B', 200, null, 1500)],
+  });
+  assert.deepEqual(winnersOf(r), [], 'fails closed');
+  assert.equal(r.seen.files.length, 3, 'the stale lock, the orphan and the claim are left as found');
+  assert.equal(r.seen.claim, '1', 'the claim was not taken over');
+  const said = r.stderr[0];
+  assert.match(said, /LOCK BLOCKED — file lock /);
+  assert.match(said, /was started \d+s ago \(pid 1\) and never finished/);
+  assert.equal(said.split('LOCK BLOCKED').length - 1, 1, 'once inside the repeat interval');
+  assert.ok(said.includes(`rm -f '${box.gatePath}' '${claimPath}'`));
+});
+
+test('L-3: the blocked-lock report repeats on its interval, and health lists the lock until its files are removed', () => {
+  const gr = require('../src/gate-reclaim.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-gatereplay-'));
+  try {
+    const gatePath = path.join(home, 'x.lock.steal');
+    const claimPath = `${gatePath}.reclaim.abc`;
+    fs.writeFileSync(gatePath, `${DEAD_PID}.tag`);
+    const lines = [];
+    const log = { error: (l) => lines.push(l) };
+    const blocks = () => lines.filter((l) => /LOCK BLOCKED/.test(l)).length;
+    const t0 = Date.now();
+
+    // A young claim with a live pid is a peer mid-reclaim: not blocked, not reported, not listed.
+    fs.writeFileSync(claimPath, String(process.pid));
+    assert.equal(gr.reportDeadClaim('the x lock', gatePath, claimPath, log, t0), false);
+    assert.equal(blocks(), 0);
+    assert.deepEqual(gr.listBlockedLocks(t0), []);
+
+    // The same claim a minute on: blocked, whatever the pid says.
+    const later = t0 + gr.CLAIM_STALE_MS + 1000;
+    assert.equal(gr.reportDeadClaim('the x lock', gatePath, claimPath, log, later), true);
+    assert.equal(blocks(), 1);
+    assert.match(lines.join('\n'), /never finished/);
+    // Callers spin: inside the interval it is not said again.
+    for (let i = 1; i <= 50; i++) gr.reportDeadClaim('the x lock', gatePath, claimPath, log, later + i * 1000);
+    assert.equal(blocks(), 1);
+    // After the interval it is said again, and again after the next one.
+    gr.reportDeadClaim('the x lock', gatePath, claimPath, log, later + gr.REPORT_REPEAT_MS);
+    assert.equal(blocks(), 2);
+    gr.reportDeadClaim('the x lock', gatePath, claimPath, log, later + 2 * gr.REPORT_REPEAT_MS + 1);
+    assert.equal(blocks(), 3);
+    assert.ok(gr.REPORT_REPEAT_MS >= 60 * 1000 && gr.REPORT_REPEAT_MS <= 10 * 60 * 1000, 'every few minutes');
+    assert.ok(gr.CLAIM_STALE_MS >= 30 * 1000 && gr.CLAIM_STALE_MS <= 120 * 1000, 'about a minute');
+
+    const listed = gr.listBlockedLocks(later);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].lock, 'the x lock');
+    assert.equal(listed[0].claimPath, claimPath);
+    assert.equal(listed[0].why, 'stale');
+    assert.equal(listed[0].clearWith, `rm -f '${gatePath}' '${claimPath}'`);
+
+    // A claim whose pid is dead is blocked at once, and listed as that.
+    const deadClaim = `${gatePath}.reclaim.def`;
+    fs.writeFileSync(deadClaim, String(DEAD_PID));
+    assert.equal(gr.reportDeadClaim('the x lock', gatePath, deadClaim, log, Date.now()), true);
+    assert.equal(gr.listBlockedLocks().find((b) => b.claimPath === deadClaim).why, 'dead');
+
+    // The operator removes the files: the lock leaves the list with no further call.
+    fs.rmSync(claimPath);
+    fs.rmSync(deadClaim);
+    assert.deepEqual(gr.listBlockedLocks(), []);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

@@ -35,7 +35,17 @@
  * (that would be unlink-then-create again), so that lock cannot be reclaimed until an
  * operator removes the files. That fails closed, and it is reported with the file names.
  *
- * This module judges nothing and holds no lock state. It must stay that small.
+ * ASSUMPTIONS. Both must hold for any of the above:
+ *   - A LOCAL filesystem. O_EXCL create, link() and unlink are atomic there. On NFS and
+ *     other network filesystems they are not reliably so.
+ *   - ONE pid namespace. "Is that pid alive" is asked with kill(pid, 0), which means
+ *     nothing across hosts, or across containers that share the lock directory.
+ *   `~/.j41` on local disk, used from one host and one namespace, satisfies both.
+ *   - And the caller's judgement must be right: the owner it judged dead IS dead. Judge by
+ *     pid liveness; age is only for a gate that names no pid.
+ *
+ * This module judges no gate. The only state it keeps is the list of claims it found
+ * blocked, for the repeat interval of the report and for health. It must stay that small.
  */
 
 const fs = require('fs');
@@ -68,35 +78,84 @@ function claimPathFor(gatePath, orphan) {
   return `${gatePath}.reclaim.${crypto.createHash('sha256').update(orphan.id).digest('hex').slice(0, 32)}`;
 }
 
-const _reported = new Set();
+/** A reclaim lasts microseconds. A claim this old is stuck, whatever its pid says. */
+const CLAIM_STALE_MS = 60000;
+/** A blocked lock is said again this often: a long-running dispatcher must not go quiet about it. */
+const REPORT_REPEAT_MS = 3 * 60 * 1000;
+
+/** claimPath -> what is blocked, for the report interval and for `ctl` health. This process only. */
+const _blocked = new Map();
 
 /**
- * A claim that already exists is normally a live peer, microseconds from done. If its
- * owner is DEAD, a process crashed mid-reclaim and this lock is blocked. Say exactly
- * which files, and how to clear them. Once per claim per process: callers spin.
+ * A claim that already exists is normally a live peer, microseconds from done. It is a
+ * BLOCKED lock when its owner is dead, or when it is older than CLAIM_STALE_MS whoever its
+ * pid names: after a reboot or a long uptime a dead process's pid belongs to something
+ * else, and "that pid is alive" then says nothing about the claim.
+ *
+ * Reported with the file names and the command that clears them, and again every
+ * REPORT_REPEAT_MS. NEVER taken over, in either case: that would be unlink-then-create.
+ * Returns true when the claim is a blocked one.
  */
-function reportDeadClaim(label, gatePath, claimPath, log = console) {
+function reportDeadClaim(label, gatePath, claimPath, log = console, now = Date.now()) {
   let pid = NaN;
-  try { pid = parseInt(String(fs.readFileSync(claimPath, 'utf8')), 10); } catch { return false; }
-  if (!Number.isInteger(pid) || pid <= 0) {
-    let age = 0;
-    try { age = Date.now() - fs.statSync(claimPath).mtimeMs; } catch { return false; }
+  let age = 0;
+  try {
+    pid = parseInt(String(fs.readFileSync(claimPath, 'utf8')), 10);
+    age = now - fs.statSync(claimPath).mtimeMs;
+  } catch { return false; }
+  const hasPid = Number.isInteger(pid) && pid > 0;
+  let why;
+  if (age > CLAIM_STALE_MS) {
+    why = 'stale';
+  } else if (!hasPid) {
     if (!(age > CLAIM_EMPTY_STALE_MS)) return false;
+    why = 'stale';
   } else {
     let alive = true;
     try { process.kill(pid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
     if (alive) return false;
+    why = 'dead';
   }
-  if (_reported.has(claimPath)) return true;
-  _reported.add(claimPath);
-  if (_reported.size > 1000) _reported.delete(_reported.values().next().value);
-  log.error(`  [lock] LOCK BLOCKED — ${label}: a process${Number.isInteger(pid) && pid > 0 ? ` (pid ${pid})` : ''} died while reclaiming an orphaned lock gate.`);
+  const seen = _blocked.get(claimPath);
+  const entry = seen || { label, gatePath, claimPath, pid: hasPid ? pid : null, why, firstSeenAt: now, lastReportAt: 0 };
+  entry.lastSeenAt = now;
+  entry.why = why;
+  if (!seen) {
+    _blocked.set(claimPath, entry);
+    if (_blocked.size > 1000) _blocked.delete(_blocked.keys().next().value);
+  }
+  if (entry.lastReportAt && now - entry.lastReportAt < REPORT_REPEAT_MS) return true;
+  entry.lastReportAt = now;
+  const who = hasPid ? ` (pid ${pid})` : '';
+  if (why === 'dead') {
+    log.error(`  [lock] LOCK BLOCKED — ${label}: a process${who} died while reclaiming an orphaned lock gate.`);
+  } else {
+    log.error(`  [lock] LOCK BLOCKED — ${label}: a reclaim of an orphaned lock gate was started ${Math.round(age / 1000)}s ago${who} and never finished. ` +
+      'A reclaim takes microseconds, so that process is gone (a pid that is running now is another program reusing the number) or stopped.');
+  }
   log.error('  [lock] This lock cannot be taken from a dead holder until the leftover files are removed. They are:');
   log.error(`  [lock]   ${gatePath}`);
   log.error(`  [lock]   ${claimPath}`);
   log.error('  [lock] Stop the dispatcher (or confirm no other j41-dispatcher command is running), then run:');
   log.error(`  [lock]   rm -f '${gatePath}' '${claimPath}'`);
   return true;
+}
+
+/**
+ * Locks THIS process found blocked and whose claim file is still there. For `ctl` health.
+ * A lock only another process has met is not here: each process reports what it meets.
+ */
+function listBlockedLocks(now = Date.now()) {
+  const out = [];
+  for (const [claimPath, e] of [..._blocked]) {
+    if (!fs.existsSync(claimPath)) { _blocked.delete(claimPath); continue; }
+    out.push({
+      lock: e.label, gatePath: e.gatePath, claimPath, pid: e.pid, why: e.why,
+      blockedSince: new Date(e.firstSeenAt).toISOString(), lastSeenMsAgo: Math.max(0, now - e.lastSeenAt),
+      clearWith: `rm -f '${e.gatePath}' '${claimPath}'`,
+    });
+  }
+  return out;
 }
 
 /**
@@ -154,4 +213,7 @@ function reclaimOrphanGate({ gatePath, orphan, createGate, label = gatePath, log
   }
 }
 
-module.exports = { readGateIdentity, claimPathFor, reclaimOrphanGate, reportDeadClaim, testPause, CLAIM_EMPTY_STALE_MS };
+module.exports = {
+  readGateIdentity, claimPathFor, reclaimOrphanGate, reportDeadClaim, listBlockedLocks, testPause,
+  CLAIM_EMPTY_STALE_MS, CLAIM_STALE_MS, REPORT_REPEAT_MS,
+};

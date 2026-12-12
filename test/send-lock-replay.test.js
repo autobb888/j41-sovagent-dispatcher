@@ -49,7 +49,7 @@ function claimPathFor(gatePath) {
  * still alive (they hold the lock until killed), so `inspect` sees the directory as the
  * winners left it.
  */
-function run(box, racers, inspect) {
+function run(box, racers, inspect, afterGo) {
   const kids = racers.map((r) => spawn(process.execPath, [RACER, 'job-race', String(r.delayMs || 0)], {
     env: {
       ...process.env,
@@ -89,8 +89,10 @@ function run(box, racers, inspect) {
           wasReady = true;
           ready++;
           if (ready === kids.length) {
-            const go = `GO ${Date.now() + 300}\n`;
+            const goAt = Date.now() + 300;
+            const go = `GO ${goAt}\n`;
             for (const k of kids) { try { k.stdin.write(go); } catch { /* gone */ } }
+            if (afterGo) afterGo(goAt);
           }
         }
         const after = buf.split('READY\n')[1] || '';
@@ -114,11 +116,11 @@ const leftovers = (box) => () => ({
  * and a loaded machine can stall a child past one; then the scenario was not exercised and
  * is run again rather than passed or failed on a schedule accident.
  */
-async function runForced(expected, racers) {
+async function runForced(expected, racers, { box: boxOpts, afterGo } = {}) {
   let r;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const box = sandbox();
-    r = await run(box, racers, leftovers(box));
+    const box = sandbox(boxOpts);
+    r = await run(box, racers, leftovers(box), afterGo ? (goAt) => afterGo(box, goAt) : undefined);
     assert.equal(r.winners, 1, `exactly one holder, whatever the order — ${JSON.stringify(r.result)}`);
     if (r.result[expected] === 'ACQUIRED') return r;
   }
@@ -167,6 +169,35 @@ test('replay: two contenders that both judged the orphan — only the claim hold
   assert.deepEqual(r.result, { A: 'ACQUIRED', B: 'refused', D: 'refused' }, JSON.stringify(r));
   assert.deepEqual(r.seen.files, ['job-race.lock']);
   assert.ok(!r.stderr[1].includes('LOCK BLOCKED'), 'a LIVE claim holder is not reported as a crash');
+});
+
+test('L-1 replay: a lock found ABSENT inside the gate is free, not stale — a plain acquirer that took it keeps it', async () => {
+  // Q judged a dead holder's lock stale and stalled on its way into the gate. Meanwhile a
+  // peer stole the lock, sent and released it (here: the file is removed). Q enters the
+  // gate and reads ENOENT. N, a plain acquirer that never uses the gate, creates the lock.
+  // Before the fix Q then unlinked the path — N's LIVE lock — and created its own: two
+  // holders, one refund broadcast twice.
+  const r = await runForced('N', [
+    { name: 'Q', delayMs: 0, pause: { 'before-gate': 1500, 'in-section': 2500 } },
+    { name: 'N', delayMs: 2500 },
+  ], {
+    box: { gate: null },
+    afterGo: (box, goAt) => setTimeout(() => { try { fs.unlinkSync(box.lockPath); } catch { /* gone */ } }, Math.max(0, goAt - Date.now()) + 700),
+  });
+  assert.deepEqual(r.result, { Q: 'refused', N: 'ACQUIRED' }, JSON.stringify(r));
+  assert.equal(r.seen.lockPid, r.pids[1], 'the lock still names the plain acquirer');
+  assert.deepEqual(r.seen.files, ['job-race.lock']);
+});
+
+test('L-1: a lock found absent inside the gate, with nobody else there, is still taken', async () => {
+  const r = await runForced('Q', [
+    { name: 'Q', delayMs: 0, pause: { 'before-gate': 1200 } },
+  ], {
+    box: { gate: null },
+    afterGo: (box, goAt) => setTimeout(() => { try { fs.unlinkSync(box.lockPath); } catch { /* gone */ } }, Math.max(0, goAt - Date.now()) + 500),
+  });
+  assert.deepEqual(r.result, { Q: 'ACQUIRED' });
+  assert.equal(r.seen.lockPid, r.pids[0]);
 });
 
 test('stress: with every window widened, twelve staggered racers never produce two holders', async () => {

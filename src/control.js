@@ -19,6 +19,8 @@ const os = require('os');
 const { listHeldHires, dismissHeldHire } = require('./held-hires.js');
 const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
+const { listBlockedLocks } = require('./gate-reclaim.js');
+const { sendHistoryUnserializedWrites } = require('./spend-policy.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
@@ -524,6 +526,11 @@ function buildHealthDocument(state, startedAt) {
   // settles write nothing until an operator repairs the file.
   const sessionsUnreadable = listUnreadableSessions();
 
+  // Money locks this process found blocked by a reclaim that never finished, and send
+  // records it had to write without the send-history lock (a refund cap may read low).
+  const locksBlocked = listBlockedLocks(now);
+  const unserialized = sendHistoryUnserializedWrites();
+
   // Sampled tanks that cannot afford even one on-chain write. Deliberately NOT
   // folded into `status`: `_agentErrors` already carries FEE TANK EMPTY into
   // `agents[].lastError`, and an empty tank on a freshly-created agent is normal
@@ -547,6 +554,10 @@ function buildHealthDocument(state, startedAt) {
       || heldPaid > 0
       // A model job's spend ledger is unreadable: its buyer is refused until it is repaired.
       || sessionsUnreadable.length > 0
+      // A money lock is stuck until an operator removes its leftover files, or a send
+      // record was written unserialized since this process started.
+      || locksBlocked.length > 0
+      || unserialized.count > 0
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -585,6 +596,7 @@ function buildHealthDocument(state, startedAt) {
     containers,
     heldHires,
     sessionsUnreadable,
+    locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: unserialized },
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
     queue: state.queue.length,
@@ -613,6 +625,8 @@ function buildHealthDocument(state, startedAt) {
       hires_held: heldHires.length,
       hires_held_paid: heldPaid,
       sessions_unreadable: sessionsUnreadable.length,
+      locks_blocked: locksBlocked.length,
+      send_history_unserialized_writes: unserialized.count,
     },
   };
 }
