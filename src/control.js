@@ -631,6 +631,9 @@ function buildHealthDocument(state, startedAt) {
   };
 }
 
+/** Every command `ctl` takes: one list for the CLI's check and for the control plane's own answer. */
+const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'shutdown', 'canary'];
+
 async function handleCommand(cmd, state, handlers, startedAt) {
   const action = cmd.action || cmd.command || cmd.cmd;
 
@@ -816,7 +819,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
     default:
       return {
         error: `Unknown command: ${action}`,
-        available: ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'stop-rental', 'held-dismiss', 'shutdown', 'canary'],
+        available: CTL_COMMANDS,
       };
   }
 }
@@ -881,6 +884,7 @@ function stopControlServer(server) {
 
 module.exports = {
   SOCKET_PATH,
+  CTL_COMMANDS,
   startControlServer,
   stopControlServer,
   sendCommand,

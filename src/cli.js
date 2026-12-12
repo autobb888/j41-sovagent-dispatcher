@@ -3744,12 +3744,9 @@ program
       } else {
         console.log('\n  Marketplace listings\n');
       }
-      console.log(`  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'.padEnd(8)} ${'SELLER-ID'.padEnd(38)} ${'SERVICE-ID'.padEnd(38)} TYPE         PRICE`);
-      for (const r of result.rows) {
-        const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
-        const name = r.qualifiedName ? `  ${r.qualifiedName}` : '';
-        console.log(`  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(r.next || '').padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}`);
-      }
+      const { listingTableLine, LISTING_TABLE_HEADER } = require('./hire.js');
+      console.log(LISTING_TABLE_HEADER);
+      for (const r of result.rows) console.log(listingTableLine(r));
       if (!result.rows.length) console.log('  (none)');
       if (result.total != null) console.log(`\n  ${result.rows.length} shown / ${result.total} total`);
       const hasHire = result.rows.some((r) => r.hireable);
@@ -17311,7 +17308,17 @@ program
   .option('--all', 'inbox-redrive: redrive EVERY dead letter (destructive — hands fresh budgets to poisoned items)')
   .option('--json', 'Raw JSON output')
   .action(async (command, options) => {
-    const { sendCommand } = require('./control');
+    const { sendCommand, CTL_COMMANDS } = require('./control');
+
+    // The name is checked before the socket: an unknown command used to answer
+    // "Dispatcher is not running", which is false when it is running and beside the
+    // point when it is not.
+    if (!CTL_COMMANDS.includes(command)) {
+      console.error(`❌ Unknown ctl command '${untrusted(String(command), 40)}'.`);
+      console.error(`   Commands: ${CTL_COMMANDS.join(', ')}`);
+      process.exitCode = 1;
+      return;
+    }
 
     try {
       const cmd = { action: command };

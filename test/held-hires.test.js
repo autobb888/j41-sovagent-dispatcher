@@ -1518,3 +1518,55 @@ test('M-b: one reconcile reads the ledger once for all its refund items, and not
   await reconcileHeldHires({ state, agentId: 'gpu-1', log, readRefundLedger, listed: cancelled });
   assert.equal(reads, 2);
 });
+
+// ── Smoke 12-12 F7: `ctl <unknown>` names the mistake ───────────────────────
+
+test('`ctl` with an unknown command rejects the name and lists the commands, running or not', async () => {
+  const { program } = require('../src/cli.js');
+  const { CTL_COMMANDS, SOCKET_PATH } = require('../src/control.js');
+  const f = fixture();
+  async function ctl(...args) {
+    const before = process.exitCode;
+    const realExit = process.exit;
+    const cap = silence();
+    let code;
+    process.exit = (c) => { throw new Error(`process.exit(${c})`); };
+    try {
+      await program.parseAsync(['node', 'j41-dispatcher', 'ctl', ...args]);
+    } catch (e) {
+      cap.lines.push(['error', `threw: ${e.message}`]);
+    } finally {
+      code = process.exitCode;
+      process.exitCode = before; // the test runner's own exit code
+      process.exit = realExit;
+      cap.restore();
+    }
+    return { code, text: cap.lines.map(([, l]) => l).join('\n') };
+  }
+
+  // Not running: the smoke test's case.
+  assert.equal(fs.existsSync(SOCKET_PATH), false);
+  const down = await ctl('health');
+  assert.equal(down.code, 1);
+  assert.match(down.text, /Unknown ctl command 'health'/);
+  assert.doesNotMatch(down.text, /not running/);
+  for (const name of ['status', 'jobs', 'agents', 'inbox-redrive', 'leases', 'held-dismiss', 'stop-rental', 'shutdown']) {
+    assert.ok(down.text.includes(name), `lists ${name}`);
+  }
+  // A known command with no dispatcher still says so.
+  const known = await ctl('status');
+  assert.match(known.text, /Dispatcher is not running/);
+
+  // Running: the same answer for the unknown name, and every listed command is one the control plane takes.
+  await withControlServer(f.state, async () => {
+    const up = await ctl('health');
+    assert.equal(up.code, 1);
+    assert.match(up.text, /Unknown ctl command 'health'/);
+    const unknown = await handleCommand({ action: 'health' }, f.state, {}, Date.now());
+    assert.deepEqual(unknown.available, CTL_COMMANDS);
+    for (const name of ['status', 'jobs', 'agents', 'inbox', 'leases']) {
+      const res = await handleCommand({ action: name }, f.state, {}, Date.now());
+      assert.ok(!/^Unknown command/.test(String(res && res.error)), `${name} is a real command`);
+    }
+  });
+});

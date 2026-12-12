@@ -208,7 +208,10 @@ function defaultServiceTypeForKind(kind) {
   return undefined;
 }
 
-function listingNext(gate) {
+function listingNext(gate, blocked) {
+  // J41 refuses the hire (for example SERVICE_PRICE_TOO_HIGH): `hire` is not the next step,
+  // whatever this dispatcher's own gate says.
+  if (blocked) return 'browse';
   if (gate && gate.ok) return 'hire';
   if (gate && gate.code === 'MODEL_NOT_A_LABOUR_JOB') return 'access';
   return 'browse';
@@ -227,7 +230,7 @@ function listingRowFromService(s) {
   return {
     hireable: !!gate.ok && !blocked,
     refuseCode: !gate.ok ? gate.code : (blocked ? (s.hireBlockedReason || 'NOT_HIREABLE') : null),
-    next: listingNext(gate),
+    next: listingNext(gate, blocked),
     kind,
     seller: s.verusId || s.agentId,
     qualifiedName: s.qualifiedName || s.agentName || null,
@@ -334,7 +337,23 @@ async function fetchMarketplaceListings({
   return { rows: serviceRows, total: body.meta && body.meta.total, browseOnly: false };
 }
 
+const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'.padEnd(8)} ${'SELLER-ID'.padEnd(38)} ${'SERVICE-ID'.padEnd(38)} TYPE         PRICE`;
+
+/**
+ * One row of the `listings` text table. A row that cannot be hired never shows NEXT `hire`,
+ * and says why at the end of the line: the same `refuseCode` the --json output carries.
+ */
+function listingTableLine(r) {
+  const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
+  const name = r.qualifiedName ? `  ${r.qualifiedName}` : '';
+  const next = !r.hireable && r.next === 'hire' ? 'refused' : (r.next || '');
+  const why = !r.hireable && r.refuseCode ? `  [refused: ${String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60)}]` : '';
+  return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}`;
+}
+
 module.exports = {
+  listingTableLine,
+  LISTING_TABLE_HEADER,
   assertHireAllowed,
   assertAccessAllowed,
   paymentOutputs,

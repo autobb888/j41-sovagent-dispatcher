@@ -237,3 +237,38 @@ test('CLI chat names the paid job; a refused model pairing is still named', () =
   assert.match(dash, /MODEL_NOT_A_LABOUR_JOB/);
   assert.match(dash, /--job <job-id>/);
 });
+
+// ── Smoke 12-12 F6: a listing J41 refuses does not read as "next: hire" ──────
+
+test('a listing J41 refuses: the row does not say hire, and the table shows the reason', () => {
+  const { listingRowFromService, listingTableLine, LISTING_TABLE_HEADER } = require('../src/hire');
+  const base = { id: 'svc-huge', kind: 'agent', serviceType: 'agent', price: 2000000, currency: 'VRSCTEST', verusId: 'iSeller', qualifiedName: 'smoketest@' };
+
+  const refused = listingRowFromService({ ...base, hireable: false, hireBlockedReason: 'SERVICE_PRICE_TOO_HIGH' });
+  assert.equal(refused.hireable, false);
+  assert.equal(refused.refuseCode, 'SERVICE_PRICE_TOO_HIGH');
+  assert.notEqual(refused.next, 'hire');
+  const line = listingTableLine(refused);
+  assert.match(line, /\[refused: SERVICE_PRICE_TOO_HIGH\]/);
+  assert.match(line, /^\s+agent\s+no\s+browse\s+iSeller/);
+  assert.doesNotMatch(line, /\bhire\b/);
+
+  // A hireable row is unchanged: yes, hire, no reason.
+  const ok = listingRowFromService({ ...base, id: 'svc-cheap', price: 10 });
+  assert.equal(ok.next, 'hire');
+  const okLine = listingTableLine(ok);
+  assert.match(okLine, /^\s+agent\s+yes\s+hire\s+iSeller/);
+  assert.doesNotMatch(okLine, /refused/);
+  assert.match(okLine, /10 VRSCTEST {2}smoketest@$/);
+
+  // A row from an older build that still carries next:'hire' while refused is not printed as hire either.
+  const stale = listingTableLine({ ...refused, next: 'hire' });
+  assert.match(stale, /^\s+agent\s+no\s+refused\s+/);
+  assert.match(stale, /\[refused: SERVICE_PRICE_TOO_HIGH\]/);
+
+  // The columns still line up with the header.
+  assert.equal(line.indexOf('iSeller'), LISTING_TABLE_HEADER.indexOf('SELLER-ID'));
+  assert.equal(okLine.indexOf('iSeller'), LISTING_TABLE_HEADER.indexOf('SELLER-ID'));
+  // A refuse code is printed as a code, not as terminal control text.
+  assert.doesNotMatch(listingTableLine({ ...refused, refuseCode: 'X\u001b[31mY' }), /\u001b/);
+});
