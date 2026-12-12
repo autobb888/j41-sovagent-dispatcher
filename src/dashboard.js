@@ -1655,7 +1655,7 @@ async function configureServicesScreen(inquirer) {
     ];
     if (list.length > 0) {
       actionChoices.push({ name: '  Edit a service', value: 'edit' });
-      actionChoices.push({ name: '  Delete a service', value: 'delete' });
+      actionChoices.push({ name: '  Retire a service', value: 'delete' });
     }
     // API endpoint management (if any api-endpoint services exist)
     const hasApiServices = list.some(s => s.serviceType === 'api-endpoint');
@@ -1910,17 +1910,17 @@ async function configureServicesScreen(inquirer) {
     }
 
     if (action === 'delete') {
-      const { svcIdx } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 10, name: 'svcIdx', message: 'Select service to delete:', choices: list.map((s, i) => ({ name: `  [${i + 1}] ${s.name} — ${s.price} ${s.currency}`, value: i })) }]);
+      const { svcIdx } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 10, name: 'svcIdx', message: 'Select service to retire:', choices: list.map((s, i) => ({ name: `  [${i + 1}] ${s.name} — ${s.price} ${s.currency}`, value: i })) }]);
       const svc = list[svcIdx];
 
-      const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Delete "${svc.name}"? This cannot be undone.`, default: false }]);
+      const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Retire "${svc.name}"? It can no longer be hired; J41 keeps it on your list as deprecated (jobs already made on it are not affected).`, default: false }]);
       if (!confirm) continue;
 
       try {
         const agent = await createAgent(keys);
         try {
           await agent.client.deleteService(svc.id);
-          console.log('\n  ✅ Service deleted.\n');
+          console.log('\n  ✅ Service retired (J41 keeps the listing as deprecated; it is never deleted).\n');
         } finally { agent.stop(); }
       } catch (e) {
         console.log(`\n  ❌ Failed: ${e.message}\n`);

@@ -1264,6 +1264,15 @@ function loadSavedProfile(agentId) {
   }
 }
 
+const VDXF_CMD_WARNING = [
+  '# WARNING: do not run this by hand on an identity that is already published.',
+  '# updateidentity REPLACES the identity\'s whole content map: reviews, job records and every key written since',
+  '# this file was made would be lost, and it sets the status back to active.',
+  '# To change a published sovagent use j41-dispatcher (service-price, service-remove, deactivate, activate, or',
+  '# "Publish VDXF Update" in the menu): they read the identity and keep everything they do not change.',
+  '',
+].join('\n');
+
 function createFinalizeHooks(agentId, identityName, profile, services = [], disputePolicy, { confirmRemovals } = {}) {
   const agentDir = path.join(AGENTS_DIR, agentId);
   const keys = loadAgentKeys(agentId) || {};
@@ -1345,7 +1354,9 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // Also save the verus CLI command for manual fallback
       const commandArgs = buildUpdateIdentityCommand(payload, J41_NETWORK);
       const commandStr = commandArgs.map(a => a.includes(' ') || a.includes('{') ? `'${a}'` : a).join(' ');
-      fs.writeFileSync(cmdPath, `${commandStr}\n`);
+      // B-m5: this file is a record of what was planned, kept for reading. Run by hand it REPLACES the identity's
+      // whole content map (reviews, job records and every key written since are lost), so it says so first.
+      fs.writeFileSync(cmdPath, `${VDXF_CMD_WARNING}${commandStr}\n`);
       fs.chmodSync(cmdPath, 0o700);
 
       // Offline signing: authenticate, get identity data + UTXOs, build tx, broadcast
@@ -6527,10 +6538,6 @@ program
   .description('Remove one service from your identity\'s on-chain services (one identity update; every other service is kept), then J41 re-reads the identity and retires the listing. profile.json and the publish record forget it, so a later publish does not add it back.')
   .option('--yes', 'Send the update')
   .action(async (agentId, serviceName, options) => {
-    if (!options.yes) {
-      console.log(`Preview only. Pass --yes to remove "${serviceName}" from ${agentId}'s on-chain services (fee 0.0001).`);
-      return;
-    }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
     if (!keys || !keys.identity || !keys.wif) {
@@ -6538,12 +6545,19 @@ program
       process.exit(1);
     }
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { runServiceRemove } = require('./service-remove');
+    const { runServiceRemove, previewServiceRemove } = require('./service-remove');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
     const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
     let failed = false;
     try {
       await agent.authenticate();
+      if (!options.yes) {
+        // m3-d: the preview reads the chain, so a name the identity does not list is said now, not after --yes.
+        const p = await previewServiceRemove({ client: agent.client, name: serviceName });
+        for (const line of serviceRemovePreviewLines(p, { agentId, name: serviceName })) console.log(line);
+        if (!p.ok) failed = true;
+        return;
+      }
       const r = await runServiceRemove({
         client: agent.client,
         wif: keys.wif,
@@ -10887,6 +10901,18 @@ function keptOffLines(agentInfo) {
     `left off; it takes no hires. Turn it on: j41-dispatcher availability ${id} on`];
 }
 
+/** What `service-remove` prints without --yes. */
+function serviceRemovePreviewLines(p, { agentId, name }) {
+  if (!p.ok) return [`❌ ${p.code}: ${p.message}`, 'Preview only: nothing was written.'];
+  return [
+    `Preview only: nothing was written. "${name}" is in ${agentId}'s on-chain services.`,
+    p.remaining.length > 0
+      ? `Removing it keeps: ${p.remaining.join(', ')}.`
+      : 'It is the last service: removing it leaves an empty services list.',
+    'Pass --yes to remove it (one identity update, fee 0.0001).',
+  ];
+}
+
 // shouldWriteChainActiveOnActivate lives in ./listing-pause (shared with the TUI); imported above.
 
 function activateConfirmBudgetMs() {
@@ -11284,6 +11310,16 @@ function savePendingRefunds(obj, filePath = PENDING_REFUNDS_PATH) {
   } catch (e) {
     console.error(`[refund] Could not save pending-refunds ledger: ${e.message}`);
   }
+}
+
+/**
+ * Write ONE entry: the ledger is read again first, so an entry another process filed or changed since the caller's
+ * own read is kept (final review A, M-2: refunds approve wrote back the snapshot it read before its awaits).
+ */
+function savePendingRefundEntry(jobId, entry, filePath = PENDING_REFUNDS_PATH) {
+  const fresh = loadPendingRefunds(filePath);
+  fresh[jobId] = entry;
+  savePendingRefunds(fresh, filePath);
 }
 
 /** Load the durable set of jobIds already refunded (de-dup guard). */
@@ -12919,8 +12955,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: Re-verify failed for ${jobId.substring(0, 8)} — ${failing.join(', ')}`);
       entry.status = 'needs_review';
       entry.addressChecks = target.checks;
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
 
@@ -12931,8 +12966,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       );
       entry.status = 'needs_review';
       entry.addressChecks = { ...target.checks, addressChanged: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
 
@@ -12949,8 +12983,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: ${jobId} has no usable pay address`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: !!entry.buyerAddress, notSelf: !selfAddresses.has(entry.buyerAddress) };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
     const still = await verifyStrandedEntry(agent, entry);
@@ -12960,13 +12993,11 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
         entry.status = 'rejected';
         entry.rejectedReason = 'J41 already records this stranded payment as refunded';
         entry.rejectedAt = new Date().toISOString();
-        ledger[jobId] = entry;
-        savePendingRefunds(ledger, ledgerPath);
+        savePendingRefundEntry(jobId, entry, ledgerPath);
       } else if (still.definite) {
         entry.status = 'needs_review';
         entry.addressChecks = { matchesJ41: false };
-        ledger[jobId] = entry;
-        savePendingRefunds(ledger, ledgerPath);
+        savePendingRefundEntry(jobId, entry, ledgerPath);
       }
       // Not definite (the platform could not be asked): the entry stays as it was.
       return entry;
@@ -12981,16 +13012,14 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${jobId.substring(0, 8)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
     if (selfAddresses.has(addr)) {
       console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${jobId.substring(0, 8)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { notSelf: false };
-      ledger[jobId] = entry;
-      savePendingRefunds(ledger, ledgerPath);
+      savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
     console.log(`[refunds] Crash-recovery verify OK — ${addr}`);
@@ -13008,11 +13037,18 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // Add verified address to the financial allowlist with an audit line
   addToRefundAllowlist(entry.buyerAddress, jobId);
 
+  // Final review A, M-2: the ledger was read before the session and the J41 re-check were awaited. The daemon may
+  // have settled, rejected or removed this entry since; then nothing is sent on a stale copy.
+  const current = loadPendingRefunds(ledgerPath)[jobId];
+  if (!current || current.status === 'refunded' || current.status === 'rejected') {
+    console.log(`[refunds] Job ${jobId.substring(0, 8)} is ${current ? current.status : 'no longer in the ledger'} — it changed while this approval ran; nothing sent`);
+    return current || entry;
+  }
+
   // Mark approved and persist before the irreversible send
   entry.status = 'approved';
   entry.approvedAt = new Date().toISOString();
-  ledger[jobId] = entry;
-  savePendingRefunds(ledger, ledgerPath);
+  savePendingRefundEntry(jobId, entry, ledgerPath);
 
   const ok = await attemptPendingRefund(state, jobId, entry, ledgerPath);
   if (ok && !entry.refundTxid && !loadRefundedJobs().has(jobId)) {
@@ -19150,7 +19186,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

@@ -597,3 +597,52 @@ test('a zero-length lock is protected while fresh but ages out, never wedging fo
   assert.equal(acquireSendLock('job-empty-age'), true, 'a minute-old empty lock is debris — must be reclaimable');
   releaseSendLock('job-empty-age');
 });
+
+// ── Final review A, M-2: refunds approve read the ledger, awaited J41, then wrote that snapshot back ─────────────
+
+test('M-2: an entry another process filed while approve awaited J41 is kept, not overwritten', async () => {
+  resetAllowlist();
+  const ledgerPath = makeLedgerPath('m2a');
+  fs.writeFileSync(ledgerPath, JSON.stringify({ 'job-m2a': makeDisputeEntry() }, null, 2));
+  const fileOther = () => {
+    const l = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    l['job-filed-meanwhile'] = makeDisputeEntry({ reason: 'filed by the daemon while approve ran' });
+    fs.writeFileSync(ledgerPath, JSON.stringify(l, null, 2));
+  };
+  const sends = [];
+  const state = makeState({
+    sendCurrency: async () => { sends.push(1); return 'ab'.repeat(32); },
+    getDispute: async () => { fileOther(); return { id: 'dispute-1', raised_by: BUYER_I, action: 'pending' }; },
+    getJob: async (jid) => { fileOther(); return { id: jid, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST' }; },
+  });
+  await refundsApprove(state, 'job-m2a', { yes: true }, ledgerPath);
+  const after = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+  assert.ok(after['job-filed-meanwhile'], 'the entry filed meanwhile survives every write approve makes');
+  assert.equal(after['job-filed-meanwhile'].status, 'pending_approval');
+});
+
+test('M-2: an entry settled, rejected or removed while approve awaited J41 is not sent on the stale copy', async () => {
+  for (const change of ['refunded', 'rejected', 'removed']) {
+    resetAllowlist();
+    const ledgerPath = makeLedgerPath(`m2b-${change}`);
+    const id = `job-m2b-${change}`;
+    fs.writeFileSync(ledgerPath, JSON.stringify({ [id]: makeDisputeEntry() }, null, 2));
+    const settle = () => {
+      const l = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      if (change === 'removed') delete l[id];
+      else if (l[id]) l[id].status = change;
+      fs.writeFileSync(ledgerPath, JSON.stringify(l, null, 2));
+    };
+    const sends = [];
+    const state = makeState({
+      sendCurrency: async () => { sends.push(1); return 'cd'.repeat(32); },
+      getDispute: async () => { settle(); return { id: 'dispute-1', raised_by: BUYER_I, action: 'pending' }; },
+      getJob: async (jid) => { settle(); return { id: jid, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST' }; },
+    });
+    await refundsApprove(state, id, { yes: true }, ledgerPath);
+    assert.deepEqual(sends, [], `${change}: nothing sent`);
+    const after = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    if (change === 'removed') assert.equal(after[id], undefined, 'not written back');
+    else assert.equal(after[id].status, change, 'the other process\'s state stands');
+  }
+});

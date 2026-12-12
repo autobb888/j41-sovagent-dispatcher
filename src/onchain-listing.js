@@ -212,17 +212,21 @@ function priceRuleError(value, serviceType) {
 
 // ── reprice ────────────────────────────────────────────────────────────────
 
+// As J41 reads a pricing entry (backend src/indexer/service-pricing.ts priceOf): `price` when it is there, else
+// `amount` (final review B-m1). The SDK and J41's editor write `amount` only.
 function priceTextOf(e) {
-  const raw = e.amount !== undefined ? e.amount : e.price;
+  const raw = e.price !== undefined ? e.price : e.amount;
   if (typeof raw === 'number') return Number.isFinite(raw) ? String(raw) : null;
   return typeof raw === 'string' ? raw.trim() : null;
 }
 const samePrice = (a, b) => a !== null && b !== null && Number.isFinite(Number(a)) && Number(a) === Number(b);
 
+// B-m1: an entry that holds both `price` and `amount` gets both set. J41 reads `price` first, so setting `amount`
+// alone reported a reprice that the listing never followed.
 function setPrice(e, text) {
   const next = { ...e };
-  if (e.amount === undefined && e.price !== undefined) next.price = typeof e.price === 'number' ? Number(text) : text;
-  else next.amount = text;
+  if (e.price !== undefined) next.price = typeof e.price === 'number' ? Number(text) : text;
+  if (e.amount !== undefined || e.price === undefined) next.amount = text;
   return next;
 }
 
@@ -307,7 +311,8 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
     const to = paused ? 'inactive' : 'active';
     const services = (read.present ? read.all : []).map((s) => {
       if (!isServiceObject(s)) return s;
-      const status = s.status === undefined || s.status === null ? 'active' : s.status;
+      // As J41 reads it (B-m3): any case, spaces trimmed; no status is active.
+      const status = serviceStatusOf(s);
       if (status !== from) return s;
       if (onlyNames && !onlyNames.has(s.name)) {
         leftAsIs.push(s.name);
@@ -535,6 +540,12 @@ function planRemoveService(identityData, { name }) {
   return { ok: true, vdxfAdditions: servicesAdditions(services), removed: read.all[found.index] };
 }
 
+/** A service's status as J41's index pass reads it: lower-cased and trimmed; missing, null or empty is `active`. */
+function serviceStatusOf(s) {
+  const text = s.status === undefined || s.status === null ? '' : String(s.status).trim().toLowerCase();
+  return text === '' ? 'active' : text;
+}
+
 // ── the write ──────────────────────────────────────────────────────────────
 
 /**
@@ -634,8 +645,9 @@ function chainSourcedHint(agentId, svc) {
   return [
     'This listing comes from your identity\'s on-chain services; the chain always wins, so it is changed on chain:',
     `  price: j41-dispatcher service-price ${a} ${id} --price <amount> --yes`,
-    `  pause: j41-dispatcher deactivate ${a}   (activate brings it back)`,
-    '  other fields: the J41 dashboard\'s Profile page ("Edit on chain").',
+    `  remove this service: j41-dispatcher service-remove ${a} "${(svc && svc.name) || '<service name>'}" --yes`,
+    `  pause the whole sovagent and every service: j41-dispatcher deactivate ${a}   (activate brings them back)`,
+    '  pause only this service, or change other fields: the J41 dashboard\'s My Services page ("Edit on chain").',
   ];
 }
 

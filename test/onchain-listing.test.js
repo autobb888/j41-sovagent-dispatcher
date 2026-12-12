@@ -574,3 +574,52 @@ test('B-I3: the dispatcher\'s limits are J41\'s (wt-j41-ar src/indexer/service-l
   assert.equal(serviceLimitsError({ name: 'abc', ['k\u0000']: 1 }).code, 'SERVICE_TEXT_NUL');
   assert.equal(serviceLimitsError({ name: 'abc', description: '', category: null }), null);
 });
+
+// ── final fix wave (owner-decisions round): lane B minors ───────────────────
+
+test('B-m1: a pricing entry that holds both price and amount gets both; the price is read as J41 reads it (price first)', () => {
+  const both = dispatcherService({ name: 'Both fields', pricing: [{ currency: 'VRSCTEST', price: '1', amount: '9' }] });
+  const r = planReprice(identityWith([both]), { name: 'Both fields', priceText: '3' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(writtenServices(r.vdxfAdditions)[0].pricing, [{ currency: 'VRSCTEST', price: '3', amount: '3' }]);
+  // J41 lists `price` (1), so repricing to 1 changes nothing even though `amount` says 9.
+  const same = planReprice(identityWith([both]), { name: 'Both fields', priceText: '1' });
+  assert.equal(same.vdxfAdditions, null);
+  // The usual shapes are written as before.
+  const amountOnly = planReprice(identityWith([dispatcherService({ pricing: [{ currency: 'VRSCTEST', amount: '0.5' }] })]), { name: 'Code review', priceText: '3' });
+  assert.deepEqual(writtenServices(amountOnly.vdxfAdditions)[0].pricing, [{ currency: 'VRSCTEST', amount: '3' }]);
+  const priceOnly = planReprice(identityWith([dispatcherService({ pricing: [{ currency: 'VRSCTEST', price: 0.5 }] })]), { name: 'Code review', priceText: '3' });
+  assert.deepEqual(writtenServices(priceOnly.vdxfAdditions)[0].pricing, [{ currency: 'VRSCTEST', price: 3 }]);
+});
+
+test('B-m3: a status is read as J41 reads it: any case, trimmed; activate brings back "Inactive"', () => {
+  const svcs = [dispatcherService({ name: 'Mixed case', status: 'Inactive' }), dispatcherService({ name: 'Spaced', status: ' INACTIVE ' }), dispatcherService({ name: 'Retired', status: 'Deprecated' })];
+  const up = planPauseWrite(identityWith(svcs), { paused: false });
+  assert.deepEqual(up.changed, ['Mixed case', 'Spaced']);
+  assert.deepEqual(writtenServices(up.vdxfAdditions).map((s) => s.status), ['active', 'active', 'Deprecated']);
+  const down = planPauseWrite(identityWith([dispatcherService({ name: 'Shouting', status: 'ACTIVE' }), dispatcherService({ name: 'Empty', status: '' })]), { paused: true });
+  assert.deepEqual(down.changed, ['Shouting', 'Empty']);
+});
+
+test('B-m4: the CHAIN_SOURCED hint names service-remove, says deactivate pauses the whole sovagent, and points to My Services', () => {
+  const { chainSourcedHint } = require('../src/onchain-listing');
+  const lines = chainSourcedHint('agent-1', { id: 'svc-9', name: 'Code review' }).join('\n');
+  assert.match(lines, /service-remove agent-1 "Code review" --yes/);
+  assert.match(lines, /pause the whole sovagent and every service: j41-dispatcher deactivate agent-1/);
+  assert.match(lines, /My Services page \("Edit on chain"\)/);
+  assert.doesNotMatch(lines, /Profile page/);
+});
+
+test('B-m5 and lane C M-7: the planned-command file warns before the command; the menu retires, it does not delete', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  assert.match(cli, /fs\.writeFileSync\(cmdPath, `\$\{VDXF_CMD_WARNING\}\$\{commandStr\}\\n`\);/);
+  const warning = /const VDXF_CMD_WARNING = \[([\s\S]*?)\]\.join/.exec(cli)[1];
+  assert.match(warning, /# WARNING: do not run this by hand/);
+  assert.match(warning, /REPLACES the identity\\'s whole content map/);
+  for (const line of warning.split('\n').map((l) => l.trim()).filter((l) => l.startsWith("'") && l !== "'',")) assert.match(line, /^'#/, 'every warning line is a shell comment');
+  const tui = fs.readFileSync(path.join(__dirname, '../src/dashboard.js'), 'utf8');
+  assert.doesNotMatch(tui, /Service deleted|Delete "\$\{svc\.name\}"|Select service to delete|Delete a service/);
+  assert.match(tui, /Service retired \(J41 keeps the listing as deprecated; it is never deleted\)/);
+});

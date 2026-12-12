@@ -102,7 +102,9 @@ test('forgetService drops it from profile.json and the record; removeListingStat
 test('CLI: service-remove previews without --yes, goes through runServiceRemove, forgets the service locally, fails the exit code', () => {
   const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const cmd = cli.slice(cli.indexOf(".command('service-remove <agent-id> <service-name>')"), cli.indexOf(".command('data-setup <agent-id>')"));
-  assert.match(cmd, /if \(!options\.yes\) \{\s*console\.log\(`Preview only/);
+  // m3-d: the preview reads the chain (previewServiceRemove), prints its lines and writes nothing.
+  assert.match(cmd, /if \(!options\.yes\) \{[\s\S]*?const p = await previewServiceRemove\(\{ client: agent\.client, name: serviceName \}\);[\s\S]*?if \(!p\.ok\) failed = true;\s*return;\s*\}/);
+  assert.ok(cmd.indexOf('previewServiceRemove({') < cmd.indexOf('runServiceRemove({'), 'the preview returns before the write');
   assert.match(cmd, /runServiceRemove\(\{/);
   assert.match(cmd, /forgetService\(path\.join\(AGENTS_DIR, agentId\), serviceName\);/);
   assert.match(cmd, /if \(!r\.ok\) \{\s*console\.error\([^;]*\);\s*failed = true;/);
@@ -110,4 +112,32 @@ test('CLI: service-remove previews without --yes, goes through runServiceRemove,
   // deactivate --purge removes the records (m2-b).
   const deact = cli.slice(cli.indexOf(".command('deactivate <agent-id>')"), cli.indexOf(".command('activate <agent-id>')"));
   assert.match(deact, /if \(options\.purge\) \{[\s\S]*removeListingState\(agentDir\)/);
+});
+
+// ── final fix wave (owner-decisions round): T3 m3-d ─────────────────────────
+
+test('m3-d: service-remove without --yes reads the chain: what stays, or why there is nothing to remove; nothing is written', async () => {
+  process.env.NODE_ENV = 'test';
+  const { previewServiceRemove } = require('../src/service-remove');
+  const { serviceRemovePreviewLines } = require('../src/cli.js');
+  const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const K = VDXF_KEYS.agent.services;
+  const calls = [];
+  const clientFor = (services) => ({
+    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: { identity: { name: 't', contentmultimap: services === null ? {} : { [K]: [makeSubDD(K, JSON.stringify(services))] } } } }; },
+    getUtxos: async () => { calls.push('getUtxos'); return []; },
+    broadcast: async () => { calls.push('broadcast'); return {}; },
+  });
+  const two = [{ name: 'Alpha one', pricing: [{ currency: 'VRSCTEST', amount: '1' }] }, { name: 'Bravo two', pricing: [{ currency: 'VRSCTEST', amount: '2' }] }];
+  const ok = await previewServiceRemove({ client: clientFor(two), name: 'Alpha one' });
+  assert.deepEqual(ok, { ok: true, remaining: ['Bravo two'] });
+  assert.match(serviceRemovePreviewLines(ok, { agentId: 'a1', name: 'Alpha one' }).join('\n'), /Preview only: nothing was written[\s\S]*keeps: Bravo two[\s\S]*Pass --yes/);
+  const last = await previewServiceRemove({ client: clientFor([two[0]]), name: 'Alpha one' });
+  assert.match(serviceRemovePreviewLines(last, { agentId: 'a1', name: 'Alpha one' }).join('\n'), /It is the last service/);
+  const missing = await previewServiceRemove({ client: clientFor(two), name: 'Nope' });
+  assert.equal(missing.code, 'NOT_ON_CHAIN');
+  assert.match(serviceRemovePreviewLines(missing, { agentId: 'a1', name: 'Nope' }).join('\n'), /NOT_ON_CHAIN[\s\S]*nothing was written/);
+  const down = await previewServiceRemove({ client: { getIdentityRaw: async () => { throw new Error('offline'); } }, name: 'Alpha one' });
+  assert.equal(down.code, 'IDENTITY_UNREADABLE');
+  assert.deepEqual(calls.filter((c) => c !== 'getIdentityRaw'), [], 'only the identity is read');
 });

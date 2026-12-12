@@ -9,7 +9,7 @@
  * not add it back.
  */
 
-const { planRemoveService, writeIdentityUpdate, refreshListing } = require('./onchain-listing');
+const { planRemoveService, writeIdentityUpdate, refreshListing, readOnChainServices } = require('./onchain-listing');
 const { writeFailureLines } = require('./listing-pause');
 
 function fail(code, message) {
@@ -43,4 +43,23 @@ async function runServiceRemove({ client, wif, network, verusId, name, buildIden
   return { ok: true, txid: written.txid, ...refresh };
 }
 
-module.exports = { runServiceRemove };
+/**
+ * What `service-remove` without --yes shows (m3-d): the identity is read and the removal planned, nothing is written.
+ * @returns {Promise<{ok:true, remaining:string[]}|{ok:false, code:string, message:string}>}
+ */
+async function previewServiceRemove({ client, name }) {
+  let identityData;
+  try {
+    const raw = await client.getIdentityRaw();
+    identityData = (raw && raw.data) || raw;
+  } catch (e) {
+    return fail('IDENTITY_UNREADABLE', `Could not read the identity (${e.message}).`);
+  }
+  const planned = planRemoveService(identityData, { name });
+  if (!planned.ok) return planned;
+  const read = readOnChainServices(identityData);
+  const remaining = (read.ok ? read.services : []).map((s) => s.name).filter((n) => typeof n === 'string' && n !== name);
+  return { ok: true, remaining };
+}
+
+module.exports = { runServiceRemove, previewServiceRemove };
