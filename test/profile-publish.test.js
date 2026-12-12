@@ -527,8 +527,8 @@ test('B-I3: a change that would push an on-chain service outside the limits is r
   assert.equal(written(fixed)[0].description, 'short');
 });
 
-test('B-I3: a price above the ceiling (or with hundreds of digits) is refused by the publish plan', () => {
-  for (const price of ['90000001', '9'.repeat(400)]) {
+test('B-I3 / owner 12-12: a price above the ceiling (or with hundreds of digits) is refused by the publish plan', () => {
+  for (const price of ['1000001', '90000000', '9'.repeat(400)]) {
     const svc = fileSvc({ name: 'Pricey' });
     const additions = buildAgentContentMultimap(PROFILE, [svc]);
     const list = JSON.parse(additions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
@@ -537,5 +537,21 @@ test('B-I3: a price above the ceiling (or with hundreds of digits) is refused by
     const p = planPublishWrite(identityData({ services: [] }), { additions, baseline: null });
     assert.equal(p.ok, false);
     assert.equal(p.code, 'SERVICE_PRICE_TOO_HIGH');
+    assert.match(p.message, /at most 1,000,000\./);
   }
+});
+
+test('owner 12-12: the ceiling holds for a secondary-currency price too; 1,000,000 is written', () => {
+  const plan = (pricing) => {
+    const svc = fileSvc({ name: 'Pricey' });
+    const additions = buildAgentContentMultimap(PROFILE, [svc]);
+    const list = JSON.parse(additions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+    list[0].pricing = pricing;
+    additions[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(list))];
+    return planPublishWrite(identityData({ services: [] }), { additions, baseline: null });
+  };
+  const over = plan([{ currency: 'VRSCTEST', amount: '2' }, { currency: 'USD', amount: '1000001' }]);
+  assert.equal(over.ok, false);
+  assert.equal(over.code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(plan([{ currency: 'VRSCTEST', amount: '1000000' }, { currency: 'USD', amount: '1000000' }]).ok, true);
 });

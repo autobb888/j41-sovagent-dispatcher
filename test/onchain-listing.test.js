@@ -532,23 +532,26 @@ test('the CHAIN_SOURCED hint names the on-chain commands for that listing', () =
 
 // ── owner-decisions round, final review B-I3 ───────────────────────────────
 
-test('B-I3: the price ceiling: 90,000,000 is the highest price written; 400 digits is refused', () => {
+test('B-I3 / owner 12-12: the price ceiling: 1,000,000 is the highest price written; 400 digits is refused', () => {
   const { MAX_SERVICE_PRICE } = require('../src/onchain-listing');
-  assert.equal(MAX_SERVICE_PRICE, 90000000);
+  assert.equal(MAX_SERVICE_PRICE, 1000000);
   assert.ok(Number.isSafeInteger(MAX_SERVICE_PRICE * 1e8), 'the ceiling is an exact number of satoshis');
-  assert.equal(parsePriceText('90000000').ok, true);
-  assert.equal(parsePriceText('90000000.00000000').ok, true);
-  for (const bad of ['90000000.00000001', '90000001', '9'.repeat(400), 1e30]) {
+  assert.equal(parsePriceText('1000000').ok, true);
+  assert.equal(parsePriceText('1000000.00000000').ok, true);
+  assert.equal(parsePriceText('999999.99999999').ok, true);
+  for (const bad of ['1000000.00000001', '1000001', '90000000', '9'.repeat(400), 1e30]) {
     const r = parsePriceText(bad);
     assert.equal(r.ok, false, String(bad).slice(0, 20));
     assert.equal(r.code, typeof bad === 'number' ? 'SERVICE_PRICE_INVALID' : 'SERVICE_PRICE_TOO_HIGH');
+    if (typeof bad !== 'number') assert.equal(r.message, 'The price must be at most 1,000,000.');
   }
 });
 
 test('B-I3: reprice refuses a price above the ceiling, and an entry J41 would not list, before anything is written', () => {
   const ok = dispatcherService();
   assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '9'.repeat(400) }).code, 'SERVICE_PRICE_TOO_HIGH');
-  assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '90000001' }).code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '1000001' }).code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '1000000' }).ok, true);
   const long = dispatcherService({ name: 'Long one', description: 'd'.repeat(2001) });
   const r = planReprice(identityWith([long]), { name: 'Long one', priceText: '2' });
   assert.equal(r.code, 'SERVICE_OUTSIDE_LIMITS');

@@ -30,11 +30,13 @@ const SERVICE_TYPES = new Set(['agent', 'api-endpoint', 'gpu-rental', 'dataset']
 const MIN_SERVICE_PRICE = 0.0001;
 const PRICE_TEXT = /^(0|[1-9]\d*)(\.\d{1,8})?$/;
 /**
- * The highest price the dispatcher writes (final review B-I3). J41 reads a price as a number and works in satoshis
- * (price × 1e8): above 90,000,000 that is no longer an exact integer in a JavaScript number, and a price with
- * hundreds of digits reads as not finite, so J41 skips the entry and takes the listing off the market.
+ * The highest price the dispatcher writes, for every price of an entry (its secondary currencies too). Owner
+ * decision 2026-12-12: 1,000,000. VRSC-only testing; revisit when conversions are on. (Final review B-I3 set the first
+ * ceiling: J41 reads a price as a number and works in satoshis (price × 1e8), so any ceiling must keep that an exact
+ * integer in a JavaScript number, and a price with hundreds of digits reads as not finite, so J41 skips the entry and
+ * takes the listing off the market.)
  */
-const MAX_SERVICE_PRICE = 90000000;
+const MAX_SERVICE_PRICE = 1000000;
 
 /**
  * J41's listing text limits, mirrored (wt-j41-ar src/indexer/service-limits.ts SERVICE_TEXT_LIMITS, the services
