@@ -29,6 +29,68 @@ const SERVICE_TYPES = new Set(['agent', 'api-endpoint', 'gpu-rental', 'dataset']
 /** The dispatcher's floor for a price above zero (kept from the shipped service-price). */
 const MIN_SERVICE_PRICE = 0.0001;
 const PRICE_TEXT = /^(0|[1-9]\d*)(\.\d{1,8})?$/;
+/**
+ * The highest price the dispatcher writes (final review B-I3). J41 reads a price as a number and works in satoshis
+ * (price × 1e8): above 90,000,000 that is no longer an exact integer in a JavaScript number, and a price with
+ * hundreds of digits reads as not finite, so J41 skips the entry and takes the listing off the market.
+ */
+const MAX_SERVICE_PRICE = 90000000;
+
+/**
+ * J41's listing text limits, mirrored (wt-j41-ar src/indexer/service-limits.ts SERVICE_TEXT_LIMITS, the services
+ * table's CHECK constraints). Counted in characters as Postgres counts them (an emoji is one). An on-chain entry
+ * outside them is skipped by J41's index pass, and the listing it had goes inactive; so nothing outside them is
+ * written (final review B-I3).
+ */
+const SERVICE_TEXT_LIMITS = {
+  name: { min: 3, max: 100 },
+  description: { min: 0, max: 2000 },
+  category: { min: 0, max: 50 },
+  turnaround: { min: 0, max: 50 },
+  currency: { min: 0, max: 20 },
+};
+const LIMIT_LABEL = { name: 'name', description: 'description', category: 'category', turnaround: 'length (turnaround)', currency: 'currency' };
+const charLength = (text) => [...text].length;
+
+/** Does any text inside `v` (keys and values, at any depth) hold U+0000? Postgres stores no NUL, so J41 cannot list it. */
+function holdsNul(v) {
+  if (typeof v === 'string') return v.includes('\u0000');
+  if (Array.isArray(v)) return v.some(holdsNul);
+  if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => k.includes('\u0000') || holdsNul(x));
+  return false;
+}
+
+/** The primary currency of an entry as J41 reads it: the first pricing entry's, else the entry's own. */
+function primaryCurrencyOf(entry) {
+  const first = Array.isArray(entry.pricing) && isServiceObject(entry.pricing[0]) ? entry.pricing[0] : null;
+  if (first && typeof first.currency === 'string') return first.currency;
+  return typeof entry.currency === 'string' ? entry.currency : null;
+}
+
+/**
+ * Why J41 would not list this services entry (a text outside the limits, or a NUL character), or null. The same
+ * fields J41 checks: name, description, category, turnaround and the primary currency.
+ */
+function serviceLimitsError(entry) {
+  if (!isServiceObject(entry)) return null;
+  const label = typeof entry.name === 'string' ? `Service "${entry.name.replace(/\u0000/g, '\\0').slice(0, 60)}"` : 'A service';
+  if (holdsNul(entry)) {
+    return fail('SERVICE_TEXT_NUL', `${label}: a text field holds a NUL character (U+0000), which J41 cannot store. Remove it; nothing was written.`);
+  }
+  const values = { name: entry.name, description: entry.description, category: entry.category, turnaround: entry.turnaround, currency: primaryCurrencyOf(entry) };
+  for (const field of Object.keys(SERVICE_TEXT_LIMITS)) {
+    const value = values[field];
+    if (value === null || value === undefined || value === '') { if (field !== 'name') continue; }
+    const n = charLength(String(value === null || value === undefined ? '' : value));
+    const { min, max } = SERVICE_TEXT_LIMITS[field];
+    if (n >= min && n <= max) continue;
+    return fail('SERVICE_OUTSIDE_LIMITS', min > 0
+      ? `${label}: the ${LIMIT_LABEL[field]} must be ${min} to ${max} characters (it has ${n}). J41 would not list it; nothing was written.`
+      : `${label}: the ${LIMIT_LABEL[field]} must be at most ${max} characters (it has ${n}). J41 would not list it; nothing was written.`,
+    { field });
+  }
+  return null;
+}
 
 function fail(code, message, extra) {
   return { ok: false, code, message, ...(extra || {}) };
@@ -121,7 +183,11 @@ function parsePriceText(raw) {
   if (!PRICE_TEXT.test(text)) {
     return fail('SERVICE_PRICE_INVALID', 'The price must be a plain decimal number of up to 8 places, for example 0.5 or 12.');
   }
-  return { ok: true, text, value: Number(text) };
+  const value = Number(text);
+  if (!Number.isFinite(value) || value > MAX_SERVICE_PRICE) {
+    return fail('SERVICE_PRICE_TOO_HIGH', `The price must be at most ${MAX_SERVICE_PRICE.toLocaleString('en-US')}.`);
+  }
+  return { ok: true, text, value };
 }
 
 /** J41's entryServiceType: the entry's own type, else (when it states none) the listing's, else 'agent'. */
@@ -209,6 +275,10 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
   }
   const next = repriceEntry(entry, parsed.text, listingCurrency);
   if (!next) return fail('SERVICE_CURRENCY_UNKNOWN', `The on-chain service "${name}" has no price list and no currency, so its price can't be set here.`);
+  // Final review B-I3: an entry J41 does not list (a text outside its limits) is not repriced "successfully": J41
+  // would skip it again and the listing would not move. Said before anything is written.
+  const limitErr = serviceLimitsError(next);
+  if (limitErr) return limitErr;
   const services = read.all.map((s, i) => (i === idx ? next : s));
   return { ok: true, vdxfAdditions: servicesAdditions(services), before: entry, after: next };
 }
@@ -285,6 +355,16 @@ function sameField(field, a, b) {
   return canonical(a) === canonical(b);
 }
 
+/** Every price of the entry's list must be one the dispatcher can write (a plain decimal, at most the ceiling). */
+function everyPriceError(entry) {
+  for (const e of Array.isArray(entry.pricing) ? entry.pricing : []) {
+    if (!isServiceObject(e)) continue;
+    const parsed = parsePriceText(priceTextOf(e));
+    if (!parsed.ok) return { ...parsed, message: `Service "${entry.name}": ${parsed.message}` };
+  }
+  return null;
+}
+
 function firstPriceRuleError(entry) {
   const first = Array.isArray(entry.pricing) && isServiceObject(entry.pricing[0]) ? entry.pricing[0] : null;
   if (!first) return null;
@@ -330,7 +410,7 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   const hasRecord = Array.isArray(baseline);
   const result = {
     ok: true, vdxfAdditions: out, statusCarried, hasRecord,
-    keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], profileServices: [], record: null,
+    keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], revived: [], notListed: [], profileServices: [], record: null,
   };
 
   let profileServices = [];
@@ -371,10 +451,14 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     const found = findOne(all, P.name);
     if (!found.ok) return found;
     if (found.index < 0) {
-      const err = firstPriceRuleError(P);
+      const err = firstPriceRuleError(P) || everyPriceError(P) || serviceLimitsError(P);
       if (err) return err;
       all.push(P);
-      result.added.push(P.name);
+      // Final review B-I2: in the last publish, still in the file, and no longer on chain: it was removed or renamed
+      // on chain elsewhere (J41's "Edit on chain", another machine). Adding it back is a revival, and needs the same
+      // yes as a removal; a service that was never published is simply new.
+      if (baseByName.has(P.name)) result.revived.push(P.name);
+      else result.added.push(P.name);
       record.push(P);
       continue;
     }
@@ -397,8 +481,16 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
       }
     }
     if (priceChanged) {
-      const err = firstPriceRuleError(merged);
+      const err = firstPriceRuleError(merged) || everyPriceError(merged);
       if (err) return err;
+    }
+    // Final review B-I3: nothing this publish changes may leave the entry outside J41's limits. An entry that was
+    // already outside them on chain, and that this publish does not change, is carried and said (J41 does not list
+    // it; the publish cannot be what fixes or breaks it).
+    const limitErr = serviceLimitsError(merged);
+    if (limitErr) {
+      if (!serviceLimitsError(C) || canonical(merged) !== canonical(C)) return limitErr;
+      result.notListed.push({ name: P.name, reason: limitErr.message });
     }
     all[found.index] = merged;
     if (kept.length > 0) (B ? result.keptFromChain : result.notApplied).push({ name: P.name, fields: kept });
@@ -551,6 +643,9 @@ module.exports = {
   SERVICES_KEY,
   STATUS_KEY,
   MIN_SERVICE_PRICE,
+  MAX_SERVICE_PRICE,
+  SERVICE_TEXT_LIMITS,
+  serviceLimitsError,
   ZERO_PRICE_SERVICE_TYPES,
   readOnChainServices,
   parsePriceText,

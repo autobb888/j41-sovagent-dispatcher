@@ -36,14 +36,30 @@ async function runProfilePublish({
     },
     // Fix round 3 I-2: a publish that takes services off the identity broadcasts only once the operator says yes
     // (the editors rebuild profile.json, so a removal can be a side effect). The default refuses.
+    // Final review B-I2: the same yes for a revival (a service of the last publish that is still in profile.json and
+    // no longer on chain: it was removed or renamed on chain elsewhere, and this publish would list it again).
     confirm: async (p) => {
-      if (!p.removed || p.removed.length === 0) return true;
-      if (await confirmRemovals(p.removed)) return true;
-      const err = new Error(`This publish would remove from your identity's services: ${p.removed.join(', ')} (in the last `
-        + 'publish, no longer in profile.json). Nothing was written. Confirm the removal (answer y, or pass '
-        + '--confirm-removals), or put them back in profile.json.');
+      const removed = p.removed || [];
+      const revived = p.revived || [];
+      if (removed.length === 0 && revived.length === 0) return true;
+      if (await confirmRemovals(removed, { revived })) return true;
+      const parts = [];
+      if (removed.length > 0) {
+        parts.push(`This publish would remove from your identity's services: ${removed.join(', ')} (in the last `
+          + 'publish, no longer in profile.json).');
+      }
+      if (revived.length > 0) {
+        parts.push(`This publish would put back on your identity's services: ${revived.join(', ')} (in the last publish `
+          + 'and in profile.json, but no longer on chain: removed or renamed on chain elsewhere, for example with '
+          + "J41's \"Edit on chain\"). J41 would list them again with profile.json's values.");
+      }
+      const fix = [];
+      if (removed.length > 0) fix.push('put the removed services back in profile.json');
+      if (revived.length > 0) fix.push('take the others out of profile.json (j41-dispatcher service-remove <agent-id> "<name>" --yes drops a service from profile.json and the publish record)');
+      const err = new Error(`${parts.join(' ')} Nothing was written. Confirm (answer y, or pass --confirm-removals), or ${fix.join(', or ')}.`);
       err.code = 'REMOVALS_NOT_CONFIRMED';
-      err.removals = p.removed;
+      err.removals = removed;
+      err.revivals = revived;
       throw err;
     },
   });
@@ -55,20 +71,35 @@ async function runProfilePublish({
  * Ask before a publish removes services: yes with the --confirm-removals flag, else a y/N prompt on a terminal, else
  * no (a non-interactive run without the flag refuses, listing them).
  */
-function removalConfirmer(flag, { isTTY = () => !!(process.stdin && process.stdin.isTTY), prompt = askYesNo, log = console.log } = {}) {
-  return async (names) => {
+function removalConfirmer(flag, { isTTY = () => !!(process.stdin && process.stdin.isTTY), prompt = askYesNo, log = console.log, indent = '   ' } = {}) {
+  return async (names, { revived = [] } = {}) => {
     if (flag) return true;
     if (!isTTY()) return false;
-    log(`   This publish removes from your identity's services (J41 then retires the listings): ${names.join(', ')}`);
-    return prompt('   Remove them? (y/N) ');
+    if (names.length > 0) {
+      log(`${indent}This publish removes from your identity's services (J41 then retires the listings): ${names.join(', ')}`);
+    }
+    if (revived.length > 0) {
+      log(`${indent}This publish puts back on your identity's services: ${revived.join(', ')}`);
+      log(`${indent}  They are in profile.json and in the last publish, but no longer on chain (removed or renamed on chain`);
+      log(`${indent}  elsewhere). J41 would list them again with profile.json's values.`);
+    }
+    const question = names.length > 0 && revived.length > 0 ? 'Remove and put back as listed?'
+      : names.length > 0 ? 'Remove them?' : 'Put them back?';
+    return isYes(await prompt(`${indent}${question} (y/N) `));
   };
+}
+
+/** A typed answer (or a boolean from a prompt that already decided) is a yes only for y / yes. */
+function isYes(answer) {
+  if (answer === true) return true;
+  return typeof answer === 'string' && /^y(es)?$/i.test(answer.trim());
 }
 
 function askYesNo(question) {
   const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => rl.question(question, (a) => {
     rl.close();
-    resolve(/^y(es)?$/i.test(String(a).trim()));
+    resolve(String(a));
   }));
 }
 
@@ -99,7 +130,13 @@ function publishSummaryLines(planned, { agentId = '<agent-id>' } = {}) {
     }
   }
   if (planned.added.length > 0) lines.push(`New services: ${planned.added.join(', ')}.`);
+  if ((planned.revived || []).length > 0) {
+    lines.push(`Put back on your identity's services (they had been removed or renamed on chain elsewhere): ${planned.revived.join(', ')}.`);
+  }
+  for (const n of planned.notListed || []) {
+    lines.push(`"${n.name}" is carried as it is on chain, and J41 does NOT list it: ${n.reason.replace(/ J41 would not list it; nothing was written\.$/, '')} Change that field in profile.json and publish again.`);
+  }
   return lines;
 }
 
-module.exports = { runProfilePublish, publishSummaryLines, removalConfirmer };
+module.exports = { runProfilePublish, publishSummaryLines, removalConfirmer, isYes };

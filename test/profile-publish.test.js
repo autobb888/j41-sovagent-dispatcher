@@ -404,3 +404,138 @@ test('m2-a: a nameless service in the file is refused; a nameless record entry n
   assert.deepEqual(p.removed, []);
   assert.equal(written(p).length, 2, 'the nameless chain entry is kept');
 });
+
+// ── owner-decisions round, final review lane B ─────────────────────────────
+
+// B-I2 (the reviewer's probes 1 and 1b). The record and profile.json hold X and Y; the chain holds only Y (X was
+// removed in J41's "Edit on chain"), or X2 and Y (X was renamed there). A publish used to add X back without a word.
+test('B-I2: a service of the last publish that is still in the file but no longer on chain is a REVIVAL, not a new service', () => {
+  const file = [fileSvc({ name: 'Xray' }), fileSvc({ name: 'Yoke' })];
+  const p = planPublishWrite(identityData({ services: [chainSvc({ name: 'Yoke' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf(file),
+  });
+  assert.equal(p.ok, true);
+  assert.deepEqual(p.revived, ['Xray']);
+  assert.deepEqual(p.added, []);
+  // Renamed elsewhere: X2 is kept, X would come back beside it.
+  const renamed = planPublishWrite(identityData({ services: [chainSvc({ name: 'Xray2' }), chainSvc({ name: 'Yoke' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf(file),
+  });
+  assert.deepEqual(renamed.revived, ['Xray']);
+  assert.deepEqual(renamed.keptServices, ['Xray2']);
+  // Never published before (not in the record): simply new. With no record at all: new.
+  const fresh = planPublishWrite(identityData({ services: [chainSvc({ name: 'Yoke' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf([fileSvc({ name: 'Yoke' })]),
+  });
+  assert.deepEqual([fresh.revived, fresh.added], [[], ['Xray']]);
+  const noRecord = planPublishWrite(identityData({ services: [chainSvc({ name: 'Yoke' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: null,
+  });
+  assert.deepEqual([noRecord.revived, noRecord.added], [[], ['Xray']]);
+});
+
+test('B-I2: a revival is refused without a yes (nothing read or broadcast), and written with one', async () => {
+  const file = [fileSvc({ name: 'Xray' }), fileSvc({ name: 'Yoke' })];
+  const h = publishHarness([chainSvc({ name: 'Yoke' })], { record: baselineOf(file) });
+  try {
+    for (const opts of [{}, { confirmRemovals: async () => false }]) {
+      await assert.rejects(h.run(file, opts), (e) => e.code === 'REMOVALS_NOT_CONFIRMED'
+        && /would put back on your identity's services: Xray/.test(e.message) && /no longer on chain/.test(e.message)
+        && /--confirm-removals/.test(e.message) && /service-remove/.test(e.message)
+        && e.revivals.join() === 'Xray' && e.removals.length === 0);
+    }
+    assert.equal(h.calls.includes('getUtxos'), false, 'refused before any UTXO is read');
+    assert.equal(h.calls.includes('broadcast'), false);
+    let asked = null;
+    const r = await h.run(file, { confirmRemovals: async (names, extra) => { asked = [names, extra.revived]; return true; } });
+    assert.deepEqual(asked, [[], ['Xray']]);
+    assert.deepEqual(r.planned.revived, ['Xray']);
+    assert.deepEqual(h.chainNames(), ['Yoke', 'Xray']);
+    assert.ok(publishSummaryLines(r.planned).some((l) => /Put back on your identity's services .*: Xray\./.test(l)));
+  } finally { h.done(); }
+});
+
+test('B-I2 + m3-a: the shared confirmer (also the menu\'s) names revivals, and only y or yes is a yes', async () => {
+  const { removalConfirmer, isYes } = require('../src/profile-publish');
+  const shown = [];
+  const menu = (answer) => removalConfirmer(false, { isTTY: () => true, prompt: async (q) => { shown.push(q); return answer; }, log: (l) => shown.push(l), indent: '  ' });
+  assert.equal(await menu('y')([], { revived: ['Xray'] }), true);
+  assert.ok(shown.some((l) => /puts back on your identity's services: Xray/.test(l)));
+  assert.ok(shown.some((l) => /Put them back\? \(y\/N\)/.test(l)));
+  assert.equal(shown.some((l) => /removes from your identity/.test(l)), false);
+  for (const no of ['n', '', 'no', ' ', 'yep', 'Y es', undefined, null, false]) assert.equal(await menu(no)(['Yoke'], {}), false, `"${no}" is not a yes`);
+  for (const yes of ['y', 'Y', 'yes', 'YES', ' y ', true]) assert.equal(await menu(yes)(['Yoke']), true, `"${yes}" is a yes`);
+  shown.length = 0;
+  await menu('n')(['Yoke'], { revived: ['Xray'] });
+  assert.ok(shown.some((l) => /Remove and put back as listed\? \(y\/N\)/.test(l)));
+  assert.equal(isYes('yes'), true);
+  assert.equal(isYes('yesss'), false);
+  // The flag covers both; off a terminal with no flag both are refused.
+  assert.equal(await removalConfirmer(true, { isTTY: () => false })([], { revived: ['Xray'] }), true);
+  assert.equal(await removalConfirmer(false, { isTTY: () => false, prompt: async () => 'y' })([], { revived: ['Xray'] }), false);
+});
+
+// B-I3 (probes 4, 5, 6): what J41's index pass would skip is refused before anything is written.
+test('B-I3: a new service outside J41\'s listing limits, or holding a NUL, is refused by the publish plan', () => {
+  const plan = (svc) => planPublishWrite(identityData({ services: [chainSvc({ name: 'Other' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, [svc]), baseline: null,
+  });
+  const cases = [
+    [{ name: 'ab' }, 'SERVICE_OUTSIDE_LIMITS', /name must be 3 to 100 characters \(it has 2\)/],
+    [{ name: 'n'.repeat(101) }, 'SERVICE_OUTSIDE_LIMITS', /name must be 3 to 100 characters \(it has 101\)/],
+    [{ description: 'd'.repeat(2001) }, 'SERVICE_OUTSIDE_LIMITS', /description must be at most 2000 characters \(it has 2001\)/],
+    [{ category: 'c'.repeat(51) }, 'SERVICE_OUTSIDE_LIMITS', /category must be at most 50/],
+    [{ turnaround: 't'.repeat(51) }, 'SERVICE_OUTSIDE_LIMITS', /turnaround\) must be at most 50/],
+    [{ currency: 'C'.repeat(21) }, 'SERVICE_OUTSIDE_LIMITS', /currency must be at most 20/],
+    [{ name: 'Nul\u0000name' }, 'SERVICE_TEXT_NUL', /NUL character/],
+    [{ description: 'has \u0000 inside' }, 'SERVICE_TEXT_NUL', /NUL character/],
+  ];
+  for (const [over, code, message] of cases) {
+    const p = plan(fileSvc(over));
+    assert.equal(p.ok, false, JSON.stringify(Object.keys(over)));
+    assert.equal(p.code, code);
+    assert.match(p.message, message);
+    assert.match(p.message, /nothing was written/);
+  }
+  // At the limits, counted in characters (an emoji is one): allowed.
+  for (const over of [{ name: 'abc' }, { name: '🤖'.repeat(100) }, { description: 'é'.repeat(2000) }, { category: 'c'.repeat(50) }, { turnaround: 't'.repeat(50) }]) {
+    assert.equal(plan(fileSvc(over)).ok, true, JSON.stringify(Object.keys(over)));
+  }
+});
+
+test('B-I3: a change that would push an on-chain service outside the limits is refused; one already outside them is carried and said', () => {
+  const file = [fileSvc({ name: 'Xray', description: 'd'.repeat(2500) })];
+  // The operator made the description too long since the last publish.
+  const pushed = planPublishWrite(identityData({ services: [chainSvc({ name: 'Xray' })] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf([fileSvc({ name: 'Xray' })]),
+  });
+  assert.equal(pushed.code, 'SERVICE_OUTSIDE_LIMITS');
+  // Already too long on chain, and this publish changes nothing in it: carried, and the summary says J41 does not list it.
+  const onChain = chainSvc({ name: 'Xray', description: 'd'.repeat(2500) });
+  const carried = planPublishWrite(identityData({ services: [onChain] }), {
+    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf(file),
+  });
+  assert.equal(carried.ok, true);
+  assert.deepEqual(carried.notListed.map((n) => n.name), ['Xray']);
+  assert.ok(publishSummaryLines(carried).some((l) => /"Xray" is carried as it is on chain, and J41 does NOT list it/.test(l)));
+  // The operator shortens it: the file wins and the entry is inside the limits again.
+  const fixed = planPublishWrite(identityData({ services: [onChain] }), {
+    additions: buildAgentContentMultimap(PROFILE, [fileSvc({ name: 'Xray', description: 'short' })]), baseline: baselineOf(file),
+  });
+  assert.equal(fixed.ok, true);
+  assert.deepEqual(fixed.notListed, []);
+  assert.equal(written(fixed)[0].description, 'short');
+});
+
+test('B-I3: a price above the ceiling (or with hundreds of digits) is refused by the publish plan', () => {
+  for (const price of ['90000001', '9'.repeat(400)]) {
+    const svc = fileSvc({ name: 'Pricey' });
+    const additions = buildAgentContentMultimap(PROFILE, [svc]);
+    const list = JSON.parse(additions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+    list[0].pricing = list[0].pricing.map((e) => ({ ...e, amount: price }));
+    additions[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(list))];
+    const p = planPublishWrite(identityData({ services: [] }), { additions, baseline: null });
+    assert.equal(p.ok, false);
+    assert.equal(p.code, 'SERVICE_PRICE_TOO_HIGH');
+  }
+});

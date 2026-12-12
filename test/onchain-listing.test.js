@@ -331,9 +331,9 @@ test('every write path keeps the private address and every other key byte-for-by
   for (const plan of [
     (d) => planPauseWrite(d, { paused: true }),
     (d) => planPauseWrite(d, { paused: false }),
-    (d) => planReprice(d, { name: 'A', priceText: '3' }),
+    (d) => planReprice(d, { name: 'Alpha', priceText: '3' }),
   ]) {
-    const { key, data } = realWith([dispatcherService({ name: 'A', status: 'inactive' }), dispatcherService({ name: 'B', modelPricing: [{ model: 'm' }] })], { privateaddress: z });
+    const { key, data } = realWith([dispatcherService({ name: 'Alpha', status: 'inactive' }), dispatcherService({ name: 'Bravo', modelPricing: [{ model: 'm' }] })], { privateaddress: z });
     const client = realClient(data, key);
     const out = await writeIdentityUpdate({ client, wif: key.wif, network: 'verustest', plan, expiryForIdentity: (tip) => tip + 200 });
     assert.equal(out.written, true);
@@ -528,4 +528,49 @@ test('the CHAIN_SOURCED hint names the on-chain commands for that listing', () =
   const lines = chainSourcedHint('agent-1', { id: 'svc-9' }).join('\n');
   assert.match(lines, /service-price agent-1 svc-9 --price <amount> --yes/);
   assert.match(lines, /deactivate agent-1/);
+});
+
+// ── owner-decisions round, final review B-I3 ───────────────────────────────
+
+test('B-I3: the price ceiling: 90,000,000 is the highest price written; 400 digits is refused', () => {
+  const { MAX_SERVICE_PRICE } = require('../src/onchain-listing');
+  assert.equal(MAX_SERVICE_PRICE, 90000000);
+  assert.ok(Number.isSafeInteger(MAX_SERVICE_PRICE * 1e8), 'the ceiling is an exact number of satoshis');
+  assert.equal(parsePriceText('90000000').ok, true);
+  assert.equal(parsePriceText('90000000.00000000').ok, true);
+  for (const bad of ['90000000.00000001', '90000001', '9'.repeat(400), 1e30]) {
+    const r = parsePriceText(bad);
+    assert.equal(r.ok, false, String(bad).slice(0, 20));
+    assert.equal(r.code, typeof bad === 'number' ? 'SERVICE_PRICE_INVALID' : 'SERVICE_PRICE_TOO_HIGH');
+  }
+});
+
+test('B-I3: reprice refuses a price above the ceiling, and an entry J41 would not list, before anything is written', () => {
+  const ok = dispatcherService();
+  assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '9'.repeat(400) }).code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(planReprice(identityWith([ok]), { name: ok.name, priceText: '90000001' }).code, 'SERVICE_PRICE_TOO_HIGH');
+  const long = dispatcherService({ name: 'Long one', description: 'd'.repeat(2001) });
+  const r = planReprice(identityWith([long]), { name: 'Long one', priceText: '2' });
+  assert.equal(r.code, 'SERVICE_OUTSIDE_LIMITS');
+  assert.match(r.message, /description must be at most 2000 characters/);
+  const nul = dispatcherService({ name: 'Nul one', category: 'dev\u0000' });
+  assert.equal(planReprice(identityWith([nul]), { name: 'Nul one', priceText: '2' }).code, 'SERVICE_TEXT_NUL');
+  // Another service being outside the limits does not block this one's reprice.
+  assert.equal(planReprice(identityWith([ok, long]), { name: ok.name, priceText: '2' }).ok, true);
+});
+
+test('B-I3: the dispatcher\'s limits are J41\'s (wt-j41-ar src/indexer/service-limits.ts)', () => {
+  const { SERVICE_TEXT_LIMITS, serviceLimitsError } = require('../src/onchain-listing');
+  assert.deepEqual(SERVICE_TEXT_LIMITS, {
+    name: { min: 3, max: 100 }, description: { min: 0, max: 2000 }, category: { min: 0, max: 50 },
+    turnaround: { min: 0, max: 50 }, currency: { min: 0, max: 20 },
+  });
+  // The primary currency is the first pricing entry's, as J41 reads it; a second currency is not limited.
+  assert.equal(serviceLimitsError({ name: 'abc', pricing: [{ currency: 'C'.repeat(21), amount: '1' }] }).field, 'currency');
+  assert.equal(serviceLimitsError({ name: 'abc', pricing: [{ currency: 'VRSC', amount: '1' }, { currency: 'C'.repeat(34), amount: '1' }] }), null);
+  assert.equal(serviceLimitsError({ name: 'abc', currency: 'C'.repeat(21) }).field, 'currency');
+  // A NUL anywhere in the entry (a nested field or a key), which J41's jsonb columns cannot store either.
+  assert.equal(serviceLimitsError({ name: 'abc', modelPricing: [{ model: 'm\u0000' }] }).code, 'SERVICE_TEXT_NUL');
+  assert.equal(serviceLimitsError({ name: 'abc', ['k\u0000']: 1 }).code, 'SERVICE_TEXT_NUL');
+  assert.equal(serviceLimitsError({ name: 'abc', description: '', category: null }), null);
 });

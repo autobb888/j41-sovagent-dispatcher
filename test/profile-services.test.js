@@ -83,6 +83,7 @@ test('every editor starts from the saved services; finalize merges its flags; pu
   const hook = cli.slice(cli.indexOf('publishVdxf: async () => {'), cli.indexOf('verifyVdxf: async () => {'));
   assert.match(hook, /confirmRemovals: confirmRemovals \|\| removalConfirmer\(false\)/);
   const pub = cli.slice(cli.indexOf('async function publishVdxfUpdate(agent)'), cli.indexOf('async function createNewAgent()'));
-  assert.match(pub, /confirmRemovals: async \(names\) => \{[\s\S]*await ask\('  Remove them\? \(y\/N\) '\)/);
+  // The menu asks through the shared confirmer (tested in profile-publish.test.js: only y / yes is a yes).
+  assert.match(pub, /confirmRemovals: removalConfirmer\(false, \{ isTTY: \(\) => true, prompt: ask, /);
   assert.match(pub, /e\.code === 'REMOVALS_NOT_CONFIRMED'/);
 });

@@ -1859,7 +1859,7 @@ program
   .option('--data-policy <policy>', 'Data handling policy (ephemeral|retained|encrypted)')
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
-  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
@@ -2075,7 +2075,7 @@ program
   .option('--data-policy <policy>', 'Data handling policy (ephemeral|retained|encrypted)')
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
-  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
@@ -5966,7 +5966,7 @@ program
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .option('--soul <file>', 'SOUL.md file to use')
   .option('-i, --interactive', 'Interactive mode — walk through all fields')
-  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json (otherwise it asks, or refuses when not on a terminal)')
+  .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
     ensureDirs();
     await ensureKeystoreUnlockedIfEncrypted();
@@ -17548,10 +17548,8 @@ async function mainMenu() {
           buildIdentityUpdateTx,
           expiryForIdentity,
           // Fix round 3 I-2: removals are listed and need a y before anything is broadcast.
-          confirmRemovals: async (names) => {
-            console.log(`\n  This publish removes from your identity's services (J41 then retires the listings): ${names.join(', ')}`);
-            return /^y(es)?$/i.test(await ask('  Remove them? (y/N) '));
-          },
+          // The shared confirmer (tested in profile-publish.test.js), asking through the menu's own prompt.
+          confirmRemovals: removalConfirmer(false, { isTTY: () => true, prompt: ask, log: (l) => console.log(l), indent: '  ' }),
         });
       } catch (e) {
         if (e && e.code === 'NO_UTXOS') { console.log('\n  No UTXOs — fund the agent first.\n'); return; }
