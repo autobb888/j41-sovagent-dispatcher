@@ -43,7 +43,7 @@ const {
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
 const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
-const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires } = require('./held-hires.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -17369,9 +17369,8 @@ program
           break;
 
         case 'held-dismiss':
-          if (result.error) { console.error(`❌ ${result.error}`); process.exitCode = 1; }
-          else if (result.dismissed) console.log(`✅ Dismissed held hire ${result.jobId} (${result.code})`);
-          else console.log(`⚠️  No held hire ${result.jobId}`);
+          for (const line of heldDismissLines(result)) console[line.level](line.text);
+          if (result.error) process.exitCode = 1;
           break;
 
         case 'stop-rental':

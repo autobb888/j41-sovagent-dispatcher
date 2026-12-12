@@ -11,7 +11,7 @@
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
-const { refundKeyState } = require('./refund-ledger.js');
+const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
 const REFRESHABLE = new Set(['LISTING_UNKNOWN', 'LISTING_PRICE', 'COMPUTE_PRICE', 'MODEL_PRICE_UNSET']);
@@ -166,10 +166,13 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     // J41 shows no leg now (it vanished, or this J41 is older than hire legs). The queue
     // may still hold one from before: filed, approved, even SENT. Then the hand-refund
     // advice would pay the buyer a second time, so the queue's state speaks instead.
-    // Only "not filed" and "could not be read" leave the hand wording.
+    // Only "not filed" leaves the hand wording. A queue that could not be read says
+    // nothing either way, so it gets no money advice at all (legState 'unknown', below).
     const hireKey = strandedKey(hireLegId(jobId));
     const queued = refundKeyState(ledger, hireKey);
-    if (queued !== 'unfiled' && queued !== 'unknown') {
+    if (queued === 'unknown') {
+      legState = 'unknown';
+    } else if (queued !== 'unfiled') {
       refundKey = hireKey;
       legState = queued;
     }
@@ -232,6 +235,13 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       } else {
         log.error(`[PRICE] REFUND OWED: ${head}${legAdvice(entry.refundKey, legState)}`);
       }
+    } else if (stage === 'refund' && legState === 'unknown') {
+      // Fail closed on money advice: with the queue unreadable, a refund for this hire may
+      // already be filed, approved or sent from it.
+      log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
+        `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
+        'The refund approval queue could not be read, so it is not known whether this refund is already filed, approved or sent. ' +
+        `Do NOT refund by hand until it can be read: repair ${PENDING_REFUNDS_PATH} and ${REFUNDED_JOBS_PATH}. This message changes on the next poll after that.`);
     } else if (stage === 'refund') {
       log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
@@ -345,7 +355,7 @@ function cancelledRefundState(entry, job) {
  *  - accepted / in progress: an accept-stage hold is over (accepted by hand). A start-stage
  *    hold (rental not started) is NOT cleared by that status; only the start clears it.
  */
-function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = console, refundLedger } = {}) {
+function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = console, refundLedger = readDefaultRefundLedger } = {}) {
   if (!entry || !job) return 'kept';
   const status = job.status;
   if (status === 'requested') return 'kept';
@@ -476,6 +486,16 @@ function dismissHeldHire(state, jobId, refundLedger) {
   return out;
 }
 
+/** What plain `ctl held-dismiss` prints for the control plane's answer: `{ level, text }` lines. */
+function heldDismissLines(result) {
+  const r = result || {};
+  if (r.error) return [{ level: 'error', text: `❌ ${r.error}` }];
+  if (!r.dismissed) return [{ level: 'log', text: `⚠️  No held hire ${r.jobId}` }];
+  const lines = [{ level: 'log', text: `✅ Dismissed held hire ${r.jobId} (${r.code})` }];
+  if (r.note) lines.push({ level: 'log', text: `   ${r.note}` });
+  return lines;
+}
+
 /** Read model for health and status. A paid held hire is an operator item. */
 function listHeldHires(state, now = Date.now()) {
   const map = state && state.heldHires;
@@ -507,6 +527,7 @@ module.exports = {
   reconcileHeldHires,
   settleHeldAgainstJob,
   dismissHeldHire,
+  heldDismissLines,
   UNSEEN_POLLS_BEFORE_LOOKUP,
   HELD_MAX,
   holdReason,

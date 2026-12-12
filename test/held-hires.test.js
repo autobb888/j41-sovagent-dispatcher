@@ -40,7 +40,7 @@ const {
   handleWebhookEvent, pollForJobs, startRentalJobWired, loadAgentCapabilities, acceptJobPriceLines,
 } = require('../src/cli.js');
 const {
-  recheckGateWithListing, noteHeldHire, clearHeldHire, listHeldHires, PAID_REWARN_MS, REFRESH_MIN_MS,
+  recheckGateWithListing, noteHeldHire, clearHeldHire, listHeldHires, PAID_REWARN_MS, REFRESH_MIN_MS, heldDismissLines,
   reconcileHeldHires, UNSEEN_POLLS_BEFORE_LOOKUP, HELD_MAX,
 } = require('../src/held-hires.js');
 const { acceptPriceGate } = require('../src/listing-price');
@@ -1246,7 +1246,6 @@ test('N-1: the same on an older J41 (no sellerRefund field), for every queue sta
     [{ status: 'needs_review' }, /REFUND OWED.*filed as needs_review/, false],
     [{ status: 'rejected' }, /REFUND OWED.*rejected in the approval queue/, false],
     [null, /REFUND OWED.*Refund the buyer/, true],           // not filed: the hand wording stands
-    ['unreadable', /REFUND OWED.*Refund the buyer/, true],   // could not be read: the hand wording stands
   ]) {
     clearRefundFiles();
     if (entry === 'unreadable') fs.writeFileSync(LEDGER_FILE, '{"broken');
@@ -1262,4 +1261,159 @@ test('N-1: the same on an older J41 (no sellerRefund field), for every queue sta
     assert.equal(listHeldHires(f.state)[0].refundKey, hand ? null : HIRE_KEY, label);
   }
   clearRefundFiles();
+});
+
+// ── Hire-cancel fix round 2, follow-up: unreadable queue, and the printed note ──
+
+test('an UNREADABLE approval queue never advises a hand refund; fixed, the wording follows the queue', async () => {
+  for (const breakIt of [
+    () => fs.writeFileSync(LEDGER_FILE, '{"broken'),
+    () => fs.writeFileSync(PAID_KEYS_FILE, '{}'),
+    () => fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', status: 'some-new-status' } })),
+  ]) {
+    clearRefundFiles();
+    breakIt();
+    const out = silence();
+    const f = heldPaidFixture();
+    const last = () => out.lines.filter(([, l]) => /REFUND (OWED|SENT)/.test(l)).map(([, l]) => l).pop();
+    try {
+      await cancelWith(f, { verified: true, txid: 'a'.repeat(64) }, out); // an older J41: the hand branch
+      assert.match(last(), /REFUND OWED/);
+      assert.match(last(), /approval queue could not be read/);
+      assert.match(last(), /Do NOT refund by hand until it can be read/);
+      assert.ok(last().includes(LEDGER_FILE) && last().includes(PAID_KEYS_FILE), 'names the files to repair');
+      assert.doesNotMatch(out.lines.map(([, l]) => l).join('\n'), /Refund the buyer|held-dismiss/);
+      assert.equal(listHeldHires(f.state)[0].legState, 'unknown');
+      assert.equal(listHeldHires(f.state)[0].needsOperator, true, 'still an operator item');
+
+      // The queue is repaired and holds nothing for this hire: now, and only now, the hand wording.
+      clearRefundFiles();
+      await viaPoll(f);
+      assert.match(last(), /Refund the buyer/);
+      // ...or it is repaired and shows the refund was sent.
+      fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify([HIRE_KEY]));
+      await viaPoll(f);
+      assert.match(last(), /REFUND SENT/);
+    } finally { out.restore(); }
+  }
+  // The rollback case (a confirmed leg that vanished) reads the queue the same way.
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try {
+    await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out);
+    fs.writeFileSync(LEDGER_FILE, '{"broken');
+    f.job.payment = { verified: true, txid: 'a'.repeat(64), sellerRefund: null };
+    out.lines.length = 0;
+    await viaPoll(f);
+  } finally { out.restore(); }
+  const said = out.lines.map(([, l]) => l).join('\n');
+  assert.match(said, /approval queue could not be read/);
+  assert.doesNotMatch(said, /Refund the buyer|held-dismiss/);
+  assert.equal((await dismiss(f)).code, 'REFUND_LEDGER_UNREADABLE', 'and the dismissal is still refused');
+  clearRefundFiles();
+});
+
+test('plain `ctl held-dismiss` prints the sent-refund note', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+  fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify([HIRE_KEY]));
+  const lines = heldDismissLines(await dismiss(f));
+  assert.equal(lines.length, 2);
+  assert.deepEqual(lines[0], { level: 'log', text: '✅ Dismissed held hire job-held-1 (CANCELLED_PAID)' });
+  assert.equal(lines[1].level, 'log');
+  assert.match(lines[1].text, /has been sent and is waiting for J41 to record it/);
+  assert.match(lines[1].text, /do not approve or pay it again/);
+  clearRefundFiles();
+
+  // The other answers, as before.
+  assert.deepEqual(heldDismissLines({ dismissed: true, jobId: 'j', code: 'X' }), [{ level: 'log', text: '✅ Dismissed held hire j (X)' }]);
+  assert.deepEqual(heldDismissLines({ dismissed: false, jobId: 'j' }), [{ level: 'log', text: '⚠️  No held hire j' }]);
+  assert.deepEqual(heldDismissLines({ dismissed: false, jobId: 'j', error: 'not dismissed: why' }), [{ level: 'error', text: '❌ not dismissed: why' }]);
+});
+
+test('`ctl held-dismiss` itself prints the note (the real command action, against a real control socket)', async () => {
+  clearRefundFiles();
+  const { startControlServer } = require('../src/control.js');
+  const { program } = require('../src/cli.js');
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+  fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify([HIRE_KEY]));
+  const server = startControlServer(f.state, {});
+  const realExit = process.exit;
+  const said = silence();
+  let exited = null;
+  process.exit = (code) => { exited = code; throw new Error(`process.exit(${code})`); };
+  try {
+    await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+    await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
+  } catch (e) {
+    said.lines.push(['error', `threw: ${e.message}`]);
+  } finally {
+    process.exit = realExit;
+    said.restore();
+    await new Promise((resolve) => server.close(resolve));
+    clearRefundFiles();
+  }
+  const printed = said.lines.map(([, l]) => l).join('\n');
+  assert.equal(exited, null, printed);
+  assert.match(printed, /Dismissed held hire job-held-1 \(CANCELLED_PAID\)/);
+  assert.match(printed, /has been sent and is waiting for J41 to record it/);
+  assert.match(printed, /do not approve or pay it again/);
+  assert.deepEqual(listHeldHires(f.state), []);
+});
+
+test('a caller that passes no ledger reader still fails closed on an unreadable queue', async () => {
+  clearRefundFiles();
+  fs.writeFileSync(LEDGER_FILE, '{"broken');
+  const lines = [];
+  const log = { warn: (l) => lines.push(l), error: (l) => lines.push(l), log: (l) => lines.push(l) };
+  const state = { heldHires: new Map(), emitEvent() {} };
+  noteHeldHire(state, { jobId: 'job-held-1', agentId: 'gpu-1', gate: { ok: false, code: 'COMPUTE_PRICE' }, job: { amount: 1 }, paid: true, log });
+  lines.length = 0;
+  await reconcileHeldHires({ state, agentId: 'gpu-1', log, listed: [{ id: 'job-held-1', status: 'cancelled', payment: { verified: true, txid: 'a'.repeat(64) } }] });
+  clearRefundFiles();
+  assert.match(lines.join('\n'), /approval queue could not be read/);
+  assert.doesNotMatch(lines.join('\n'), /Refund the buyer/);
+
+  // ...and it reads the real queue by itself: once that is readable and empty, the hand wording.
+  lines.length = 0;
+  await reconcileHeldHires({ state, agentId: 'gpu-1', log, listed: [{ id: 'job-held-1', status: 'cancelled', payment: { verified: true, txid: 'a'.repeat(64) } }] });
+  assert.match(lines.join('\n'), /Refund the buyer/);
+  assert.doesNotMatch(lines.join('\n'), /could not be read/);
+});
+
+test('`ctl held-dismiss`: a refusal is printed as an error and the command exits non-zero', async () => {
+  clearRefundFiles();
+  const { startControlServer } = require('../src/control.js');
+  const { program } = require('../src/cli.js');
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+  const server = startControlServer(f.state, {});
+  const realExit = process.exit;
+  const before = process.exitCode;
+  const said = silence();
+  let code;
+  process.exit = (c) => { throw new Error(`process.exit(${c})`); };
+  try {
+    await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+    await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
+  } catch (e) {
+    said.lines.push(['error', `threw: ${e.message}`]);
+  } finally {
+    code = process.exitCode;
+    process.exitCode = before; // this is the test runner's own exit code
+    process.exit = realExit;
+    said.restore();
+    await new Promise((resolve) => server.close(resolve));
+    clearRefundFiles();
+  }
+  assert.equal(code, 1);
+  const errors = said.lines.filter(([level]) => level === 'error').map(([, l]) => l).join('\n');
+  assert.match(errors, /❌ not dismissed: J41 holds a refund for this hire/);
+  assert.equal(listHeldHires(f.state).length, 1);
 });
