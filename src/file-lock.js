@@ -18,7 +18,8 @@
  *     steal decides against the file it read and then acts on whatever occupies
  *     that path by the time it acts — which may already be a peer's fresh, live
  *     lock. So a steal must re-read inside an exclusive gate, and reclaiming the
- *     GATE must prove it moved the exact bytes it judged dead.
+ *     GATE never moves it: gate-reclaim.js claims one specific orphan by its
+ *     identity and re-checks it before unlinking.
  *
  *  3. **The stale window must be SMALLER than the acquire deadline.** Otherwise
  *     the reclaim path is unreachable: every contender times out before the lock
@@ -36,6 +37,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { readGateIdentity, reclaimOrphanGate, testPause } = require('./gate-reclaim.js');
 
 /** Below the acquire deadline, on purpose — see invariant 3. */
 const DEFAULT_STALE_MS = 2000;
@@ -107,30 +109,22 @@ function _stealStale(lockPath, token, staleMs, now) {
 
   const gateContent = `${process.pid}:${now}:${gateTag}`;
   if (!_publishExclusive(gatePath, gateContent)) {
-    // Reclaiming an orphaned gate is itself a steal and needs the same
-    // discipline as the lock it guards.
-    let orphanRaw = null;
-    try { orphanRaw = String(fs.readFileSync(gatePath, 'utf8')); } catch { return false; }
-    if (!_isStale(orphanRaw, GATE_STALE_MS, now)) return false; // a live peer is mid-steal
-
-    const deadName = `${gatePath}.dead.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-    try { fs.renameSync(gatePath, deadName); } catch { return false; }
-    // Invariant 2: prove we moved the orphan we judged, not a fresh gate a peer
-    // created in the meantime. If it is not ours, put it back and stand down.
-    let movedRaw = null;
-    try { movedRaw = String(fs.readFileSync(deadName, 'utf8')); } catch { movedRaw = null; }
-    // NOT covered by a test, and it is worth being honest about why: the window
-    // is a third contender creating a fresh gate between our rename and this
-    // read, which is sub-microsecond and did not reproduce in 40 rounds. A
-    // mutation deleting this check survives the suite. It stays because the
-    // sibling lock in cli.js met exactly this bug for real — the reasoning is
-    // sound even where the test cannot reach.
-    if (movedRaw !== orphanRaw) {
-      try { fs.renameSync(deadName, gatePath); } catch { /* peer owns it now */ }
-      return false;
-    }
-    try { fs.unlinkSync(deadName); } catch {}
-    if (!_publishExclusive(gatePath, gateContent)) return false;
+    // Reclaiming an orphaned gate is itself a steal and needs the same discipline as the
+    // lock it guards. This used to rename the gate away, compare bytes, and put a live
+    // peer's gate back — the exact sequence that put two processes inside the send lock in
+    // cli.js (see gate-reclaim.js). The gate is never renamed or put back now.
+    const orphan = readGateIdentity(gatePath);
+    if (!orphan) return false; // unreadable or vanished — a peer is active
+    if (!_isStale(orphan.raw, GATE_STALE_MS, now)) return false; // a live peer is mid-steal
+    testPause('after-judge');
+    const got = reclaimOrphanGate({
+      gatePath,
+      orphan,
+      label: `file lock ${lockPath}`,
+      // link() publishes the gate complete or not at all, and fails if the path is taken.
+      createGate: () => _publishExclusive(gatePath, gateContent),
+    });
+    if (!got) return false;
   }
 
   try {
@@ -156,6 +150,7 @@ function _stealStale(lockPath, token, staleMs, now) {
     }
 
     if (!_isStale(currentRaw, staleMs, Date.now())) return false;
+    testPause('in-section');
 
     // Replacing a still-PRESENT stale file is safe to do by rename: only a
     // live token-holder ever unlinks, and this one's holder is dead, so nobody
@@ -165,11 +160,8 @@ function _stealStale(lockPath, token, staleMs, now) {
     fs.writeFileSync(tmp, token, { mode: 0o600 });
     fs.renameSync(tmp, lockPath);
 
-    // Proof of ownership, mirroring acquireSendLock's read-back. The gate makes
-    // a second stealer unlikely, not impossible: the gate-reclaim path briefly
-    // renames the gate away before renaming it back, and a third contender can
-    // publish a gate in that window. If two of us reach this line, exactly one
-    // must lose, and the read-back is what decides it.
+    // Proof of ownership, mirroring acquireSendLock's read-back. Cheap, and it
+    // catches any interleaving the reasoning above missed.
     let back = null;
     try { back = String(fs.readFileSync(lockPath, 'utf8')); } catch { back = null; }
     if (back !== token) return false;

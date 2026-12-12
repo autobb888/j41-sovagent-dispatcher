@@ -8,7 +8,7 @@
  *
  * The old reclaim renamed the gate away, checked what it had moved, and put a live peer's
  * gate back. While that gate was displaced the path was empty and a newcomer created its
- * own. Here each racer is a real process, and J41_TEST_SENDLOCK_PAUSE (read only under
+ * own. Here each racer is a real process, and J41_TEST_GATE_PAUSE (read only under
  * NODE_ENV=test) holds a chosen racer at a chosen point so the window is seconds wide.
  */
 const test = require('node:test');
@@ -55,7 +55,7 @@ function run(box, racers, inspect) {
       ...process.env,
       HOME: box.home,
       NODE_ENV: 'test',
-      J41_TEST_SENDLOCK_PAUSE: r.pause ? JSON.stringify(r.pause) : '',
+      J41_TEST_GATE_PAUSE: r.pause ? JSON.stringify(r.pause) : '',
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   }));
@@ -108,6 +108,23 @@ const leftovers = (box) => () => ({
   lockPid: parseInt(fs.readFileSync(box.lockPath, 'utf8').split(':')[0], 10),
 });
 
+/**
+ * Run a forced interleaving. "Exactly one holder" is asserted on EVERY attempt — the
+ * safety property never depends on timing. WHICH racer wins depends on the pauses holding,
+ * and a loaded machine can stall a child past one; then the scenario was not exercised and
+ * is run again rather than passed or failed on a schedule accident.
+ */
+async function runForced(expected, racers) {
+  let r;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const box = sandbox();
+    r = await run(box, racers, leftovers(box));
+    assert.equal(r.winners, 1, `exactly one holder, whatever the order — ${JSON.stringify(r.result)}`);
+    if (r.result[expected] === 'ACQUIRED') return r;
+  }
+  return assert.fail(`the forced order was lost three times running — ${JSON.stringify(r.result)}`);
+}
+
 test('replay: a contender that judged the orphan, then finds a LIVE gate there, stands down', async () => {
   // A reclaims the orphan and sits in the section, having read the lock as stale.
   // B judged the same orphan dead before A moved, and acts on that judgement now: the
@@ -115,12 +132,11 @@ test('replay: a contender that judged the orphan, then finds a LIVE gate there, 
   // D arrives while A is inside.
   // Before the fix B displaced A's gate, D created its own in the gap, and A and D both
   // took the lock.
-  const box = sandbox();
-  const r = await run(box, [
+  const r = await runForced('A', [
     { name: 'A', delayMs: 0, pause: { 'in-section': 3600 } },
     { name: 'B', delayMs: 0, pause: { 'after-judge': 1200 } },
     { name: 'D', delayMs: 2400 },
-  ], leftovers(box));
+  ]);
   assert.deepEqual(r.result, { A: 'ACQUIRED', B: 'refused', D: 'refused' }, JSON.stringify(r));
   assert.equal(r.winners, 1);
   assert.equal(r.seen.lockPid, r.pids[0], 'the lock names the one winner');
@@ -130,12 +146,11 @@ test('replay: a contender that judged the orphan, then finds a LIVE gate there, 
 test('replay: after removing the orphan, a newcomer that took the freed gate first keeps it', async () => {
   // A removes the orphan and is held before creating its own gate. B takes the free path
   // with O_EXCL and sits in the section. A must not open B's gate; D must not get in.
-  const box = sandbox();
-  const r = await run(box, [
+  const r = await runForced('B', [
     { name: 'A', delayMs: 0, pause: { 'after-unlink-orphan': 2400 } },
     { name: 'B', delayMs: 1000, pause: { 'in-section': 3600 } },
     { name: 'D', delayMs: 3400 },
-  ], leftovers(box));
+  ]);
   assert.deepEqual(r.result, { A: 'refused', B: 'ACQUIRED', D: 'refused' }, JSON.stringify(r));
   assert.equal(r.seen.lockPid, r.pids[1]);
   assert.deepEqual(r.seen.files, ['job-race.lock']);
@@ -144,15 +159,14 @@ test('replay: after removing the orphan, a newcomer that took the freed gate fir
 test('replay: two contenders that both judged the orphan — only the claim holder reclaims it', async () => {
   // A holds the claim (paused inside it). B reaches the claim while A has it: refused,
   // and B must not have touched the orphan. D is refused too. A finishes and wins.
-  const box = sandbox();
-  const r = await run(box, [
+  const r = await runForced('A', [
     { name: 'A', delayMs: 0, pause: { 'after-claim': 3000 } },
     { name: 'B', delayMs: 1000 },
     { name: 'D', delayMs: 2000 },
-  ], leftovers(box));
+  ]);
   assert.deepEqual(r.result, { A: 'ACQUIRED', B: 'refused', D: 'refused' }, JSON.stringify(r));
   assert.deepEqual(r.seen.files, ['job-race.lock']);
-  assert.ok(!r.stderr[1].includes('SEND LOCK BLOCKED'), 'a LIVE claim holder is not reported as a crash');
+  assert.ok(!r.stderr[1].includes('LOCK BLOCKED'), 'a LIVE claim holder is not reported as a crash');
 });
 
 test('stress: with every window widened, twelve staggered racers never produce two holders', async () => {
@@ -184,7 +198,8 @@ test('a process that died mid-claim blocks the lock, and says which files to rem
   assert.equal(blocked.winners, 0, 'nothing is sent while the claim is unresolved');
   assert.equal(blocked.seen.files.length, 3, 'the orphan, the claim and the stale lock are all left as found');
   const said = blocked.stderr[0];
-  assert.match(said, /SEND LOCK BLOCKED/);
+  assert.match(said, /LOCK BLOCKED — refund send lock for job job-race/);
+  assert.match(said, /nothing is sent for it meanwhile/);
   assert.match(said, /pid 999997/);
   assert.ok(said.includes(box.gatePath) && said.includes(claimPath), 'both file names are logged');
   assert.ok(said.includes(`rm -f '${box.gatePath}' '${claimPath}'`), 'and the command that clears them');
@@ -200,10 +215,31 @@ test('a process that died mid-claim blocks the lock, and says which files to rem
 });
 
 test('the pause hook does nothing outside NODE_ENV=test', () => {
-  // The racer fixture sets NODE_ENV=test itself, so prove the gate in this process.
-  const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  const fn = src.slice(src.indexOf('function _sendLockTestPause'), src.indexOf('function acquireSendLock'));
-  assert.ok(fn.indexOf("if (process.env.NODE_ENV !== 'test') return;") < fn.indexOf('J41_TEST_SENDLOCK_PAUSE'),
-    'the env var is not even read unless NODE_ENV is test');
-  assert.equal(src.split('J41_TEST_SENDLOCK_PAUSE').length - 1, 1, 'and it is read in exactly one place');
+  // The racer fixtures set NODE_ENV=test themselves, so prove the gate in this process:
+  // with NODE_ENV unset and a 2-second pause requested, nothing waits.
+  const { testPause } = require('../src/gate-reclaim.js');
+  const prevEnv = process.env.NODE_ENV;
+  const prevSpec = process.env.J41_TEST_GATE_PAUSE;
+  process.env.J41_TEST_GATE_PAUSE = JSON.stringify({ here: 2000 });
+  try {
+    for (const env of ['production', '', 'development']) {
+      process.env.NODE_ENV = env;
+      const t0 = Date.now();
+      testPause('here');
+      assert.ok(Date.now() - t0 < 500, `NODE_ENV=${JSON.stringify(env)} must not pause`);
+    }
+    process.env.NODE_ENV = 'test';
+    process.env.J41_TEST_GATE_PAUSE = JSON.stringify({ here: 150 });
+    const t1 = Date.now();
+    testPause('here');
+    assert.ok(Date.now() - t1 >= 140, 'and under NODE_ENV=test it does');
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+    if (prevSpec === undefined) delete process.env.J41_TEST_GATE_PAUSE; else process.env.J41_TEST_GATE_PAUSE = prevSpec;
+  }
+  // The env var is read in exactly one place in the source tree.
+  const srcDir = path.join(__dirname, '../src');
+  const readers = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js'))
+    .filter((f) => fs.readFileSync(path.join(srcDir, f), 'utf8').includes('process.env.J41_TEST_GATE_PAUSE'));
+  assert.deepEqual(readers, ['gate-reclaim.js']);
 });

@@ -42,6 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
+const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires } = require('./held-hires.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
@@ -11500,68 +11501,6 @@ function refundLockPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${jobId.replace(/:/g, '+')}.lock`);
 }
 
-/**
- * The identity of the file at a gate path, read through ONE descriptor so the bytes and
- * the inode describe the same file. Null when it cannot be read.
- */
-function _readGateIdentity(gatePath) {
-  let fd;
-  try {
-    fd = fs.openSync(gatePath, 'r');
-    const st = fs.fstatSync(fd);
-    const buf = Buffer.alloc(256);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const raw = buf.toString('utf8', 0, n);
-    return { id: `${st.ino}:${st.mtimeMs}:${raw}`, raw, mtimeMs: st.mtimeMs };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
-  }
-}
-
-/**
- * A reclaim claim that already exists is normally a live peer, microseconds from done.
- * If its owner is DEAD, a process crashed between claiming an orphaned gate and removing
- * it. Nobody may take that claim over (that would be the unlink-then-create race again),
- * so this job's send lock cannot be obtained until an operator clears the files. That
- * fails closed: no refund is sent. Say exactly which files, and how.
- */
-function _reportDeadReclaimClaim(jobId, gatePath, claimPath) {
-  let pid = NaN;
-  try { pid = parseInt(String(fs.readFileSync(claimPath, 'utf8')), 10); } catch { return; }
-  if (!Number.isInteger(pid) || pid <= 0) {
-    // No pid yet: the owner is between create and write. Only an OLD empty claim is debris.
-    let age = 0;
-    try { age = Date.now() - fs.statSync(claimPath).mtimeMs; } catch { return; }
-    if (!(age > STEAL_GATE_STALE_MS)) return;
-  } else {
-    let alive = true;
-    try { process.kill(pid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-    if (alive) return;
-  }
-  console.error(`  [refund] SEND LOCK BLOCKED for job ${String(jobId).substring(0, 8)}: a process${Number.isInteger(pid) && pid > 0 ? ` (pid ${pid})` : ''} died while reclaiming an orphaned lock gate.`);
-  console.error('  [refund] Nothing is sent for this job until the leftover files are removed. They are:');
-  console.error(`  [refund]   ${gatePath}`);
-  console.error(`  [refund]   ${claimPath}`);
-  console.error('  [refund] Stop the dispatcher (or confirm no refund command is running), then run:');
-  console.error(`  [refund]   rm -f '${gatePath}' '${claimPath}'`);
-}
-
-/**
- * Test-only pause at a named point inside acquireSendLock, so a test can FORCE the
- * interleaving that breached instead of waiting for the scheduler to produce it. Read
- * only when NODE_ENV === 'test'; the value is a JSON map of point -> milliseconds.
- */
-function _sendLockTestPause(point) {
-  if (process.env.NODE_ENV !== 'test') return;
-  const spec = process.env.J41_TEST_SENDLOCK_PAUSE;
-  if (!spec) return;
-  let ms = 0;
-  try { ms = Number(JSON.parse(spec)[point]) || 0; } catch { return; }
-  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, 5000));
-}
-
 function acquireSendLock(jobId) {
   // A lock is only a lock if it names one job. `undefined`/'' would stringify to
   // a single shared file, so unrelated sends would serialise against each other
@@ -11660,7 +11599,7 @@ function acquireSendLock(jobId) {
         // removes it, and only the claim holder may reclaim it. If the path still
         // shows the orphan's identity, it IS the orphan. A live gate has a different
         // identity (its tag is random per acquisition) and is never touched.
-        const orphan = _readGateIdentity(gatePath);
+        const orphan = readGateIdentity(gatePath);
         if (!orphan) return false; // unreadable or vanished — a peer is active; stand down
         const owner = parseInt(orphan.raw.split('.')[0], 10);
         if (Number.isInteger(owner) && owner > 0) {
@@ -11672,41 +11611,26 @@ function acquireSendLock(jobId) {
           const gateAge = Date.now() - orphan.mtimeMs;
           if (!Number.isFinite(gateAge) || gateAge < STEAL_GATE_STALE_MS) return false;
         }
-        _sendLockTestPause('after-judge');
-        const claimPath = `${gatePath}.reclaim.${crypto.createHash('sha256').update(orphan.id).digest('hex').slice(0, 32)}`;
-        let claim;
-        try {
-          claim = fs.openSync(claimPath, 'wx');
-        } catch (ce) {
-          if (ce.code === 'EEXIST') _reportDeadReclaimClaim(jobId, gatePath, claimPath);
-          return false; // another contender owns the reclaim of this orphan
-        }
-        let reclaimed = false;
-        try {
-          try { fs.writeSync(claim, `${process.pid}`); } catch { /* the claim is the file, not its bytes */ }
-          _sendLockTestPause('after-claim');
-          // RE-CHECK. If the path no longer shows the orphan we judged, a peer has
-          // already reclaimed it and what is there now (if anything) is live.
-          // Stand down and touch nothing.
-          const now = _readGateIdentity(gatePath);
-          if (!now || now.id !== orphan.id) return false;
-          fs.unlinkSync(gatePath);
-          _sendLockTestPause('after-unlink-orphan');
-          // O_EXCL again: a newcomer that took the freed path first wins it.
-          gate = fs.openSync(gatePath, 'wx');
-          fs.writeSync(gate, gateTag);
-          reclaimed = true;
-        } catch {
-          if (gate !== undefined && !reclaimed) {
-            // We created the gate but could not finish writing it. It is ours: remove it.
-            try { fs.closeSync(gate); } catch { /* already closed */ }
-            try { fs.unlinkSync(gatePath); } catch { /* already gone */ }
-          }
-          return false;
-        } finally {
-          try { fs.closeSync(claim); } catch { /* already closed */ }
-          try { fs.unlinkSync(claimPath); } catch { /* already gone */ }
-        }
+        gateTestPause('after-judge');
+        // The claim, re-check, unlink and exclusive create live in gate-reclaim.js, shared
+        // with the two sibling locks. A dead claim blocks this job's lock (fails closed).
+        const got = reclaimOrphanGate({
+          gatePath,
+          orphan,
+          label: `refund send lock for job ${String(jobId).substring(0, 8)}; nothing is sent for it meanwhile`,
+          createGate: () => {
+            let fd;
+            try { fd = fs.openSync(gatePath, 'wx'); } catch { return null; } // a newcomer took the freed path
+            try { fs.writeSync(fd, gateTag); return { fd }; } catch (we) {
+              // Ours, but unusable: remove it rather than leave an orphan of our own making.
+              try { fs.closeSync(fd); } catch { /* already closed */ }
+              try { fs.unlinkSync(gatePath); } catch { /* already gone */ }
+              return null;
+            }
+          },
+        });
+        if (!got) return false;
+        gate = got.fd; // a descriptor may be 0, so it travels inside an object
       }
       try {
         // Re-read under the gate: a peer may have completed its steal already.
@@ -11748,7 +11672,7 @@ function acquireSendLock(jobId) {
           stillStale = (e && e.code === 'ENOENT');
         }
         if (!stillStale) return false; // a peer stole it first; it is alive now
-        _sendLockTestPause('in-section');
+        gateTestPause('in-section');
 
         try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
         const fd = fs.openSync(lockPath, 'wx');

@@ -17,6 +17,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { untrusted } = require('./untrusted.js');
+const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
 const { parseVrscAmount } = require('./wallet.js'); // string→Number-sats (checked, capped 2^50)
 
 const J41_DIR = path.join(os.homedir(), '.j41');
@@ -274,10 +275,36 @@ function withSendHistoryLock(fn) {
           // A peer is mid-steal, or crashed inside the gate. The gate is held
           // for microseconds, so age is a sound test HERE (unlike for the lock,
           // whose holder may legitimately be slow).
-          let gateAge = Infinity;
-          try { gateAge = Date.now() - fs.statSync(gatePath).mtimeMs; } catch { continue; }
-          if (gateAge > SEND_HISTORY_LOCK_STALE_MS) { try { fs.unlinkSync(gatePath); } catch {} }
-          continue;
+          //
+          // What was NOT sound was the action: stat the gate, then unlink the PATH
+          // and retry. Two contenders both judge the same old gate; the first
+          // unlinks it and creates its own; the second's unlink then deletes that
+          // LIVE gate and a third walks in. Two processes inside the section both
+          // rename their token over the dead lock and both read their own token
+          // back — two holders, one lost send record, an under-counted cap.
+          // Forced in test/gate-reclaim-replay.test.js. The reclaim is now the
+          // shared one: claim this specific orphan, re-check it, then unlink.
+          const orphan = readGateIdentity(gatePath);
+          if (!orphan) { continue; }
+          const gateAge = Date.now() - orphan.mtimeMs;
+          if (!(gateAge > SEND_HISTORY_LOCK_STALE_MS)) { continue; }
+          gateTestPause('after-judge');
+          const got = reclaimOrphanGate({
+            gatePath,
+            orphan,
+            label: 'send-history lock; send records are written unserialized meanwhile',
+            createGate: () => {
+              let fd;
+              try { fd = fs.openSync(gatePath, 'wx'); } catch { return null; }
+              try { fs.writeSync(fd, gateTag); return { fd }; } catch {
+                try { fs.closeSync(fd); } catch {}
+                try { fs.unlinkSync(gatePath); } catch {}
+                return null;
+              }
+            },
+          });
+          if (!got) { continue; }
+          gate = got.fd; // a descriptor may be 0, so it travels inside an object
         }
         try {
           // Re-read the real lock now that we are alone. A peer may have
@@ -303,6 +330,7 @@ function withSendHistoryLock(fn) {
             catch { curStale = false; }
           }
           if (!curStale) continue; // a live holder arrived; stand down
+          gateTestPause('in-section');
 
           // Replace by rename, never unlink-then-create: rename is atomic and
           // leaves no window in which the path is empty. Safe because the file
