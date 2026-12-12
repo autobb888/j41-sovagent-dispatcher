@@ -12123,7 +12123,7 @@ async function sweepDisputesForRefund(state) {
 const {
   strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
-  settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE,
+  settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, strandedRefundChatText,
 } = require('./stranded-refunds.js');
 const {
   loadDisputeReports, queueDisputeReport, settleDisputeReport, submitDisputeRefund,
@@ -12334,8 +12334,7 @@ async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath) {
   await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
   if (entry.strandedJobId) {
     try {
-      await agent.client.sendChatMessage(entry.strandedJobId,
-        `Refund of your stranded payment: ${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN}. TX: ${txid}`);
+      await agent.client.sendChatMessage(entry.strandedJobId, strandedRefundChatText(entry, txid, NATIVE_COIN));
     } catch (e) {
       console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`);
     }
@@ -17321,7 +17320,8 @@ program
       }
       if (command === 'held-dismiss' && !options.job) {
         console.error('❌ `ctl held-dismiss` needs --job <id>.');
-        console.error('   Removes one held hire from health. Use it after refunding a cancelled paid hire.');
+        console.error('   Removes one held hire from health. Use it after refunding a cancelled paid hire by hand.');
+        console.error('   It is refused while that hire has a refund waiting in `refunds list` (stranded:hire:<id>): approve that instead.');
         console.error('   See what is held first:  j41-dispatcher ctl status --json');
         process.exit(1);
       }
@@ -17353,6 +17353,12 @@ program
           console.log(`  Queue:      ${result.queue} pending`);
           console.log(`  Seen:       ${result.seen} (lifetime)`);
           console.log('');
+          break;
+
+        case 'held-dismiss':
+          if (result.error) { console.error(`❌ ${result.error}`); process.exitCode = 1; }
+          else if (result.dismissed) console.log(`✅ Dismissed held hire ${result.jobId} (${result.code})`);
+          else console.log(`⚠️  No held hire ${result.jobId}`);
           break;
 
         case 'stop-rental':

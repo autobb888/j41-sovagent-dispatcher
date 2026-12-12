@@ -10,6 +10,7 @@
 
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
+const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
 const REFRESHABLE = new Set(['LISTING_UNKNOWN', 'LISTING_PRICE', 'COMPUTE_PRICE', 'MODEL_PRICE_UNSET']);
@@ -128,6 +129,8 @@ function holdReason(gate, job) {
       return `the hire pays ${job && job.amount} and a GPU period is exactly its listed price`;
     case 'MODEL_PRICE_UNSET':
       return 'the listing has no session price set';
+    case 'CANCELLED_UNCONFIRMED':
+      return `the job is ${(job && job.status) || 'cancelled'} and J41 has a payment for it that is not confirmed on chain yet; nothing is owed until it is`;
     case 'CANCELLED_PAID':
       return `the job is ${(job && job.status) || 'cancelled'} and the buyer had already paid; the payment is at this agent's address and is owed back`;
     case 'RENTAL_PRICE':
@@ -184,6 +187,9 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     buyerVerusId: (job && job.buyerVerusId) || null,
     lastSeenAt: now,
     unseenPolls: 0,
+    // Set only when J41 holds a `hire:` refund leg for this job: the refund then goes
+    // through the approval queue under this key, never by hand.
+    refundKey: (gate && gate.refundKey) || null,
   });
 
   if (first || changed) {
@@ -195,7 +201,15 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
   if (first || changed || dueAgain) {
     entry.lastWarnAt = now;
     entry.warnings += 1;
-    if (stage === 'refund') {
+    if (stage === 'refund' && entry.refundKey) {
+      // J41 has filed the refund as a stranded leg. A hand refund here would leave that leg
+      // owed, and approving it later would pay the buyer twice. So: no hand refund, no
+      // held-dismiss. The item ends by itself once J41 records the refund.
+      log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
+        `and the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
+        `Do NOT pay it back by hand. Approve it with: j41-dispatcher refunds approve ${entry.refundKey} ` +
+        '(see `j41-dispatcher refunds list`; it is filed within a few minutes). This item clears once J41 records the refund.');
+    } else if (stage === 'refund') {
       log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
@@ -223,10 +237,48 @@ function clearHeldHire(state, jobId) {
   return !!(state.heldHires && state.heldHires.delete(jobId));
 }
 
+/** `payment.sellerRefund` of a job: an object (J41 holds a `hire:` leg), null (nothing owed), or undefined (older J41). */
+function sellerRefundOf(job) {
+  const pay = job && job.payment;
+  if (!pay || typeof pay !== 'object' || !('sellerRefund' in pay) || pay.sellerRefund === undefined) return undefined;
+  const sr = pay.sellerRefund;
+  return sr && typeof sr === 'object' ? sr : null;
+}
+
 function jobShowsRefund(job) {
   const pay = job && job.payment;
-  const s = pay && String(pay.status || '').toLowerCase();
-  return !!(pay && (pay.refunded === true || s === 'refunded' || pay.refundTxid || pay.refund_txid));
+  if (!pay) return false;
+  const sr = sellerRefundOf(job);
+  if (sr && sr.status === 'refunded') return true;
+  const s = String(pay.status || '').toLowerCase();
+  return !!(pay.refunded === true || s === 'refunded' || pay.refundTxid || pay.refund_txid);
+}
+
+/**
+ * A cancelled job the seller did no work on: is the buyer's payment owed back?
+ *
+ * J41 answers this with `payment.sellerRefund` (never print its `message`: that is the
+ * buyer's wording).
+ *   - refunded                         → 'none'
+ *   - owed, paymentConfirmed true      → 'owed-leg': through `refunds approve stranded:hire:<jobId>`
+ *   - owed, payment not confirmed      → 'unconfirmed': nothing is raised for money that may
+ *                                         never have arrived; the entry is kept quietly
+ *   - null and no payment txid         → 'none'
+ *   - null WITH a payment txid         → kept, fail closed (a rolled-back migration reads so):
+ *                                         'owed-hand' when the hold knew it as paid, else 'unconfirmed'
+ *   - absent (an older J41)            → as before: 'owed-hand' when paid and not shown refunded
+ */
+function cancelledRefundState(entry, job) {
+  const pay = (job && job.payment) || {};
+  if (jobShowsRefund(job)) return 'none';
+  const sr = sellerRefundOf(job);
+  const knownPaid = entry.paid === true || pay.verified === true;
+  if (sr) return sr.paymentConfirmed === true ? 'owed-leg' : 'unconfirmed';
+  if (sr === null) {
+    if (!pay.txid) return 'none';
+    return knownPaid ? 'owed-hand' : 'unconfirmed';
+  }
+  return knownPaid ? 'owed-hand' : 'none';
 }
 
 /**
@@ -235,7 +287,8 @@ function jobShowsRefund(job) {
  *  - `requested`: still waiting on the gate. Kept.
  *  - cancelled, and the buyer had paid: the seller holds money for work that will never
  *    happen. Kept, as CANCELLED_PAID / stage `refund`, until the platform shows the refund
- *    or the operator dismisses it. `accept-job` is no longer the advice.
+ *    or the operator dismisses it. `accept-job` is no longer the advice. See
+ *    cancelledRefundState for what counts as paid.
  *  - any other terminal status, or cancelled and unpaid: cleared.
  *  - accepted / in progress: an accept-stage hold is over (accepted by hand). A start-stage
  *    hold (rental not started) is NOT cleared by that status; only the start clears it.
@@ -245,14 +298,28 @@ function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = conso
   const status = job.status;
   if (status === 'requested') return 'kept';
   if (TERMINAL.has(status)) {
-    const paid = entry.paid === true || !!(job.payment && job.payment.verified === true);
-    if (NO_WORK_TERMINAL.has(status) && paid && !jobShowsRefund(job)) {
+    const owed = NO_WORK_TERMINAL.has(status) ? cancelledRefundState(entry, job) : 'none';
+    if (owed === 'owed-leg' || owed === 'owed-hand') {
       noteHeldHire(state, {
         jobId: entry.jobId, agentId: entry.agentId, paid: true, stage: 'refund', now, log,
-        gate: { ok: false, code: 'CANCELLED_PAID' },
+        gate: { ok: false, code: 'CANCELLED_PAID', refundKey: owed === 'owed-leg' ? strandedKey(hireLegId(entry.jobId)) : null },
         job: { status, amount: entry.amount, currency: entry.currency, serviceId: entry.serviceId, buyerVerusId: entry.buyerVerusId },
       });
       return 'refund-owed';
+    }
+    if (owed === 'unconfirmed') {
+      // Not an operator item and no warning: there may be no money. It stays listed, with
+      // its own code, so the day J41 confirms the payment it turns into REFUND OWED.
+      if (entry.code !== 'CANCELLED_UNCONFIRMED') {
+        Object.assign(entry, {
+          stage: 'refund-unconfirmed', code: 'CANCELLED_UNCONFIRMED', paid: false, refundKey: null,
+          reason: holdReason({ code: 'CANCELLED_UNCONFIRMED' }, { status }),
+        });
+        if (state && typeof state.emitEvent === 'function') {
+          state.emitEvent('job.held', { jobId: entry.jobId, agentId: entry.agentId, stage: entry.stage, code: entry.code, reason: entry.reason, paid: false, serviceId: entry.serviceId, amount: entry.amount });
+        }
+      }
+      return 'awaiting-confirmation';
     }
     clearHeldHire(state, entry.jobId);
     return 'cleared';
@@ -302,10 +369,36 @@ async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.n
   return { checked };
 }
 
-/** Operator dismissal (after refunding a cancelled paid hire). */
-function dismissHeldHire(state, jobId) {
+/**
+ * Operator dismissal (after refunding a cancelled paid hire by hand).
+ *
+ * Refused while the hire's refund is in the approval queue and not refunded: a hand refund,
+ * a dismissal, and then `refunds approve` of that entry would pay the buyer twice.
+ * `refundLedger` is `{ entries, refunded }` — the pending-refunds ledger and the set of keys
+ * already paid — or null when it could not be read, which also refuses (fail closed).
+ * A caller that passes nothing gets the plain dismissal (tests of the map alone).
+ */
+function dismissHeldHire(state, jobId, refundLedger) {
   const entry = state && state.heldHires && state.heldHires.get(jobId);
   if (!entry) return { dismissed: false, jobId };
+  if (refundLedger !== undefined) {
+    const key = strandedKey(hireLegId(jobId));
+    const approve = `j41-dispatcher refunds approve ${key}`;
+    if (refundLedger === null) {
+      return { dismissed: false, jobId, code: 'REFUND_LEDGER_UNREADABLE', refundKey: key,
+        error: `not dismissed: the refund ledger could not be read, so it is not known whether ${key} is waiting for approval. Fix the ledger file and try again.` };
+    }
+    const filed = refundLedger.entries && refundLedger.entries[key];
+    const paid = !!(refundLedger.refunded && refundLedger.refunded.has(key)) || !!(filed && filed.status === 'refunded');
+    if (!paid && (filed || entry.refundKey)) {
+      return { dismissed: false, jobId, code: 'REFUND_PENDING', refundKey: key,
+        error: filed
+          ? `not dismissed: this hire's refund is in the approval queue (${key}, ${filed.status}). Paying it by hand and approving it later would pay the buyer twice. ` +
+            `Approve it with: ${approve}. If it was already paid by hand, record that with: j41-dispatcher refunds report ${key} <txid>. The item clears once J41 records the refund.`
+          : `not dismissed: J41 holds a refund for this hire (${key}) that is about to be filed for approval. Do not pay it by hand. ` +
+            `Approve it with: ${approve} once \`j41-dispatcher refunds list\` shows it. The item clears once J41 records the refund.` };
+    }
+  }
   clearHeldHire(state, jobId);
   return { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
 }
@@ -325,6 +418,7 @@ function listHeldHires(state, now = Date.now()) {
     amount: e.amount,
     currency: e.currency,
     serviceId: e.serviceId,
+    refundKey: e.refundKey || null,
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

@@ -1,7 +1,8 @@
 'use strict';
 /**
  * Stranded payments: money a buyer paid this sovagent toward a top-up or a
- * reactivation that could no longer be finished. J41 lists what this seller
+ * reactivation that could no longer be finished, or for a hire the buyer
+ * cancelled before this sovagent accepted it (leg `hire:<jobId>`). J41 lists what this seller
  * received and still owes back (GET /v1/me/stranded-refunds). Each one is filed
  * into the pending-refunds ledger for the owner to approve.
  *
@@ -36,7 +37,18 @@ const PAGE_SIZE = 100;
 const STALE_REPORT_MS = 2 * 60 * 60 * 1000;
 /** A stop for a server that never ends its pages. 2,000 pages is 200,000 legs for one seller. */
 const MAX_PAGES = 2000;
-const LEG_ID_RE = /^(ext|react):[A-Za-z0-9_-]{1,80}$/;
+const LEG_ID_RE = /^(ext|react|hire):[A-Za-z0-9_-]{1,80}$/;
+const HIRE_LEG_PREFIX = 'hire:';
+
+/** The leg id of a hire cancelled before it was accepted: one per job. */
+function hireLegId(jobId) { return HIRE_LEG_PREFIX + jobId; }
+function isHireLegId(legId) { return typeof legId === 'string' && legId.startsWith(HIRE_LEG_PREFIX) && LEG_ID_RE.test(legId); }
+
+/** The kind of a leg. The id's prefix decides a hire: a `hire:` leg is never an extension, whatever `kind` says. */
+function legKind(raw) {
+  if (isHireLegId(raw.legId)) return 'hire';
+  return raw.kind === 'reactivation' ? 'reactivation' : 'extension';
+}
 const TXID_RE = /^[0-9a-f]{64}$/i;
 
 function strandedKey(legId) { return STRANDED_PREFIX + legId; }
@@ -58,9 +70,12 @@ function parseLeg(raw) {
   if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
   const sats = amountSats(raw.amount);
   if (sats === null) return null;
+  // A row that says `hire` under another id, or a `hire:` id for another job, is not one to act on.
+  if (raw.kind === 'hire' && !isHireLegId(raw.legId)) return null;
+  if (isHireLegId(raw.legId) && raw.legId !== hireLegId(raw.jobId)) return null;
   return {
     legId: raw.legId,
-    kind: raw.kind === 'reactivation' ? 'reactivation' : 'extension',
+    kind: legKind(raw),
     jobId: raw.jobId,
     buyerVerusId: typeof raw.buyerVerusId === 'string' ? raw.buyerVerusId : null,
     payAddress: typeof raw.payAddress === 'string' && raw.payAddress ? raw.payAddress : null,
@@ -140,10 +155,12 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
   if (!leg.payAddress) problem = 'no pay address — the paying transaction has no single sender';
   else if (selfAddresses.has(leg.payAddress)) problem = 'the pay address is one of this dispatcher\'s own';
   else if (String(currency).toUpperCase() !== String(nativeCoin).toUpperCase()) problem = `paid in ${currency}, which this dispatcher does not send`;
-  const what = leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
+  const hire = leg.kind === 'hire';
+  const what = hire ? 'hire cancelled before it was accepted' : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
   return {
     kind: 'stranded',
     legId: leg.legId,
+    legKind: leg.kind,
     strandedJobId: leg.jobId,
     strandedTxid: leg.txid,
     agentInfoId,
@@ -161,7 +178,10 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
     status: problem ? 'needs_review' : 'pending_approval',
     reason: problem
       ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${what} on job ${leg.jobId})`
-      : `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} toward a ${what} on job ${leg.jobId} that could not be finished`,
+      : hire
+        // The fact first: `refunds list` shows only the start of a reason.
+        ? `${STRANDED_REASON} — hire cancelled before it was accepted: the buyer had paid ${leg.amount} ${currency} for job ${leg.jobId}`
+        : `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} toward a ${what} on job ${leg.jobId} that could not be finished`,
     enqueuedAt: nowIso,
   };
 }
@@ -178,6 +198,13 @@ function strandedLegMismatch(entry, leg) {
   const stored = entry.orphan && entry.orphan.currency;
   if (leg.currency && stored && String(leg.currency).toUpperCase() !== String(stored).toUpperCase()) return 'currency differs';
   return null;
+}
+
+/** What the buyer is told in the job chat once the refund is sent. */
+function strandedRefundChatText(entry, txid, nativeCoin = 'VRSC') {
+  const sum = `${entry.refundAmount} ${(entry.orphan && entry.orphan.currency) || nativeCoin}`;
+  if (isHireLegId(entry.legId)) return `Refund of your payment for the hire you cancelled: ${sum}. TX: ${txid}`;
+  return `Refund of your stranded payment: ${sum}. TX: ${txid}`;
 }
 
 /** Claim the leg for this dispatcher. Returns { ok, leg } or { ok: false, code, message, retryable }. */
@@ -293,7 +320,7 @@ function settleStrandedReport(file, key, patch) {
 
 module.exports = {
   STRANDED_PREFIX, STRANDED_REASON, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
-  strandedKey, isStrandedEntry, amountSats, parseLeg,
+  strandedKey, isStrandedEntry, amountSats, parseLeg, hireLegId, isHireLegId, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
   loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, reportAgeMs,

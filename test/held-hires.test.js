@@ -838,3 +838,213 @@ test('a corrupt session file that is still corrupt stays a health item on every 
   for (let i = 0; i < 3; i++) assert.equal(buildHealthDocument(f.state, Date.now() - 1000).sessionsUnreadable.length, 1);
   fs.rmSync(sa.sessionFilePath(agentId, jobId));
 });
+
+// ── Hire-cancel refunds: J41's `payment.sellerRefund` decides ───────────────
+
+const HIRE_KEY = 'stranded:hire:job-held-1';
+const LEDGER_FILE = path.join(cfgDir, 'pending-refunds.json');
+const PAID_KEYS_FILE = path.join(cfgDir, 'refunded-jobs.json');
+const BUYER_WORDING = 'BUYER-WORDING: your refund is on its way';
+const owedLeg = (over = {}) => ({
+  legId: 'hire:job-held-1', amount: 1, status: 'owed', refundTxid: null, paymentConfirmed: true, message: BUYER_WORDING, ...over,
+});
+const dismiss = (f) => handleCommand({ action: 'held-dismiss', jobId: f.job.id }, f.state, {}, Date.now());
+function clearRefundFiles() {
+  for (const file of [LEDGER_FILE, PAID_KEYS_FILE]) fs.rmSync(file, { force: true });
+}
+/** Hold the hire, cancel it with this `payment`, poll twice. */
+async function cancelWith(f, payment, out) {
+  await viaPoll(f);
+  f.job.status = 'cancelled';
+  f.job.payment = payment;
+  out.lines.length = 0;
+  await viaPoll(f);
+  await viaPoll(f);
+}
+
+test('hire leg owed and confirmed: REFUND OWED points to `refunds approve stranded:hire:<jobId>`, never to a hand refund', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+  const held = listHeldHires(f.state);
+  assert.equal(held.length, 1);
+  assert.equal(held[0].code, 'CANCELLED_PAID');
+  assert.equal(held[0].refundKey, HIRE_KEY);
+  assert.equal(held[0].needsOperator, true);
+  const said = out.lines.map(([, l]) => l).join('\n');
+  const owed = out.lines.filter(([, l]) => /REFUND OWED/.test(l));
+  assert.equal(owed.length, 1);
+  assert.ok(owed[0][1].includes(`j41-dispatcher refunds approve ${HIRE_KEY}`), owed[0][1]);
+  assert.match(owed[0][1], /Do NOT pay it back by hand/);
+  assert.doesNotMatch(said, /Refund the buyer/, 'no advice to refund by hand');
+  assert.doesNotMatch(said, /held-dismiss/, 'no advice to dismiss');
+  assert.doesNotMatch(said, /BUYER-WORDING/, 'the buyer wording is never printed to the operator');
+  assert.doesNotMatch(JSON.stringify([held, f.held()]), /BUYER-WORDING/);
+});
+
+test('hire paid on the seller leg alone (payment.verified false): a confirmed leg still raises the item', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = fixture({ job: { amount: 1 }, platform: { 'svc-1': listing } }); // held UNPAID
+  try {
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state)[0].paid, false);
+    await cancelWith(f, { verified: false, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out);
+  } finally { out.restore(); }
+  const held = listHeldHires(f.state);
+  assert.equal(held.length, 1);
+  assert.equal(held[0].code, 'CANCELLED_PAID');
+  assert.equal(held[0].paid, true);
+  assert.equal(held[0].refundKey, HIRE_KEY);
+});
+
+test('hire leg not confirmed on chain: nothing is raised, even for a hold that read as paid; confirmed later, it is', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try {
+    await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg({ paymentConfirmed: false }) }, out);
+    const held = listHeldHires(f.state);
+    assert.equal(held.length, 1, 'kept, so it can turn into REFUND OWED');
+    assert.equal(held[0].code, 'CANCELLED_UNCONFIRMED');
+    assert.equal(held[0].paid, false);
+    assert.equal(held[0].needsOperator, false);
+    assert.equal(held[0].refundKey, null);
+    assert.ok(!out.lines.some(([, l]) => /REFUND OWED|HELD AND PAID|accept-job/.test(l)), out.lines.map(([, l]) => l).join('\n'));
+    assert.equal(buildHealthDocument(f.state, Date.now() - 1000).status, 'ok', 'money that may never have arrived is not an operator item');
+    assert.equal(f.held().filter((e) => e.data.code === 'CANCELLED_UNCONFIRMED').length, 1, 'one event, not one per poll');
+    assert.ok(!f.held().some((e) => e.data.code === 'CANCELLED_PAID'));
+    // `paymentConfirmed` absent or not exactly true is the same as false.
+    f.job.payment.sellerRefund = owedLeg({ paymentConfirmed: undefined });
+    await viaPoll(f);
+    f.job.payment.sellerRefund = owedLeg({ paymentConfirmed: 'true' });
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state)[0].code, 'CANCELLED_UNCONFIRMED');
+
+    f.job.payment.sellerRefund = owedLeg({ paymentConfirmed: true });
+    await viaPoll(f);
+  } finally { out.restore(); }
+  const held = listHeldHires(f.state);
+  assert.equal(held[0].code, 'CANCELLED_PAID');
+  assert.equal(held[0].refundKey, HIRE_KEY);
+  assert.equal(out.lines.filter(([, l]) => /REFUND OWED/.test(l)).length, 1);
+});
+
+test('hire leg refunded: the item ends by itself', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try {
+    await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out);
+    assert.equal(listHeldHires(f.state)[0].code, 'CANCELLED_PAID');
+    f.job.payment.sellerRefund = owedLeg({ status: 'refunded', refundTxid: 'b'.repeat(64) });
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.deepEqual(listHeldHires(f.state), []);
+});
+
+test('sellerRefund null: cleared only when the job has no payment txid; with a txid the item is kept', async () => {
+  clearRefundFiles();
+  const out = silence();
+  try {
+    // null and no txid: J41 says nothing was paid. Cleared, even for a hold that read as paid.
+    const none = heldPaidFixture();
+    await cancelWith(none, { verified: true, txid: null, sellerRefund: null }, out);
+    assert.deepEqual(listHeldHires(none.state), []);
+
+    // null WITH a txid (a rolled-back migration reads like this): kept, with the hand wording — there is no leg to approve.
+    const kept = heldPaidFixture();
+    await cancelWith(kept, { verified: true, txid: 'a'.repeat(64), sellerRefund: null }, out);
+    const held = listHeldHires(kept.state);
+    assert.equal(held.length, 1);
+    assert.equal(held[0].code, 'CANCELLED_PAID');
+    assert.equal(held[0].refundKey, null);
+    assert.ok(out.lines.some(([, l]) => /REFUND OWED/.test(l) && /held-dismiss --job job-held-1/.test(l)));
+
+    // null with a txid on a hold that never read as paid: kept quietly, not cleared.
+    const unpaid = fixture({ job: { amount: 1 }, platform: { 'svc-1': listing } });
+    await cancelWith(unpaid, { verified: false, txid: 'a'.repeat(64), sellerRefund: null }, out);
+    assert.equal(listHeldHires(unpaid.state)[0].code, 'CANCELLED_UNCONFIRMED');
+
+    // The field absent (an older J41): as before.
+    const old = heldPaidFixture();
+    await cancelWith(old, { verified: true, txid: 'a'.repeat(64) }, out);
+    assert.equal(listHeldHires(old.state)[0].code, 'CANCELLED_PAID');
+    assert.equal(listHeldHires(old.state)[0].refundKey, null);
+  } finally { out.restore(); }
+});
+
+test('held-dismiss is refused while stranded:hire:<jobId> is unrefunded; allowed once it is refunded', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+
+  // J41 holds the leg and the sweep has not filed it yet.
+  let res = await dismiss(f);
+  assert.equal(res.dismissed, false);
+  assert.equal(res.code, 'REFUND_PENDING');
+  assert.ok(res.error.includes(`refunds approve ${HIRE_KEY}`), res.error);
+  assert.equal(listHeldHires(f.state).length, 1);
+
+  // Filed, in every state short of refunded.
+  for (const status of ['pending_approval', 'approved', 'needs_review', 'rejected']) {
+    fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', legId: 'hire:job-held-1', status } }));
+    res = await dismiss(f);
+    assert.equal(res.dismissed, false, status);
+    assert.equal(res.code, 'REFUND_PENDING', status);
+    assert.match(res.error, /would pay the buyer twice/);
+    assert.ok(res.error.includes(`refunds report ${HIRE_KEY} <txid>`), 'a hand refund already made is recorded, not dismissed');
+  }
+  assert.equal(listHeldHires(f.state).length, 1);
+
+  // An unreadable ledger refuses too.
+  fs.writeFileSync(LEDGER_FILE, '{"stranded:hire');
+  res = await dismiss(f);
+  assert.equal(res.dismissed, false);
+  assert.equal(res.code, 'REFUND_LEDGER_UNREADABLE');
+  fs.writeFileSync(LEDGER_FILE, JSON.stringify({}));
+  fs.writeFileSync(PAID_KEYS_FILE, 'not json');
+  assert.equal((await dismiss(f)).code, 'REFUND_LEDGER_UNREADABLE');
+  fs.writeFileSync(PAID_KEYS_FILE, '{}'); // readable JSON, not the list it must be
+  assert.equal((await dismiss(f)).code, 'REFUND_LEDGER_UNREADABLE');
+  fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify(HIRE_KEY)); // a string would read as a set of letters
+  assert.equal((await dismiss(f)).code, 'REFUND_LEDGER_UNREADABLE');
+  fs.writeFileSync(PAID_KEYS_FILE, '[]');
+  fs.writeFileSync(LEDGER_FILE, '[]');
+  assert.equal((await dismiss(f)).code, 'REFUND_LEDGER_UNREADABLE');
+  assert.equal(listHeldHires(f.state).length, 1);
+
+  // Refunded in the ledger: the dismissal goes through.
+  fs.rmSync(PAID_KEYS_FILE);
+  fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', legId: 'hire:job-held-1', status: 'refunded', refundTxid: 'b'.repeat(64) } }));
+  res = await dismiss(f);
+  assert.equal(res.dismissed, true);
+  assert.deepEqual(listHeldHires(f.state), []);
+  clearRefundFiles();
+});
+
+test('held-dismiss: a paid key (the refund was sent) allows it; another job\'s pending leg does not block it', async () => {
+  clearRefundFiles();
+  const out = silence();
+  const f = heldPaidFixture();
+  try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
+  fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify([HIRE_KEY]));
+  assert.equal((await dismiss(f)).dismissed, true);
+
+  // A hand-refund item (no leg on J41) is not blocked by some other job's entry.
+  const g = heldPaidFixture();
+  const out2 = silence();
+  try { await cancelWith(g, { verified: true, txid: 'a'.repeat(64) }, out2); } finally { out2.restore(); }
+  fs.rmSync(PAID_KEYS_FILE);
+  fs.writeFileSync(LEDGER_FILE, JSON.stringify({ 'stranded:hire:another-job': { kind: 'stranded', status: 'pending_approval' } }));
+  assert.equal((await dismiss(g)).dismissed, true);
+  // ...but it IS blocked once its own leg is filed, even though the hold never saw the leg.
+  const h = heldPaidFixture();
+  const out3 = silence();
+  try { await cancelWith(h, { verified: true, txid: 'a'.repeat(64) }, out3); } finally { out3.restore(); }
+  fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', status: 'pending_approval' } }));
+  assert.equal((await dismiss(h)).code, 'REFUND_PENDING');
+  clearRefundFiles();
+});

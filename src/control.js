@@ -22,6 +22,27 @@ const { listUnreadableSessions } = require('./session-allowance');
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
 /**
+ * The approval queue and the paid keys, for the held-dismiss guard. Null when either file
+ * is there and cannot be read: the guard then refuses. A missing file is empty.
+ */
+function readRefundLedger() {
+  const dir = path.join(os.homedir(), '.j41', 'dispatcher');
+  const read = (name, empty) => {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) return empty;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  };
+  try {
+    const entries = read('pending-refunds.json', {});
+    const paid = read('refunded-jobs.json', []);
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries) || !Array.isArray(paid)) return null;
+    return { entries, refunded: new Set(paid) };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Start the control plane server.
  * @param {object} state — dispatcher state (agents, active, available, queue, seen)
  * @param {object} handlers — { onShutdown: fn, getAgentSession: fn }
@@ -655,7 +676,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
       // a cancelled paid hire. Nothing calls this automatically.
       const jobId = cmd.jobId || cmd.job;
       if (!jobId) return { error: 'jobId required' };
-      return dismissHeldHire(state, jobId);
+      return dismissHeldHire(state, jobId, readRefundLedger());
     }
 
     case 'stop-rental': {

@@ -244,3 +244,51 @@ test('claimStrandedLeg carries the HTTP status (a 429 stops the filing); reportA
   assert.equal(sr.reportAgeMs({ queuedAt: '2026-12-12T00:00:00.000Z' }, now), 0);
   assert.equal(sr.STALE_REPORT_MS, 2 * 3600 * 1000);
 });
+
+// ── Hire legs: a hire the buyer cancelled before it was accepted ────────────
+
+const HIRE = { legId: 'hire:job-7', kind: 'hire', jobId: 'job-7', payAddress: 'RPAYER', amount: 3, currency: 'VRSCTEST', buyerVerusId: 'iBuyer', txid: 'a'.repeat(64) };
+
+test('LEG_ID_RE and parseLeg accept a hire leg, and keep its kind', () => {
+  assert.ok(sr.LEG_ID_RE.test('hire:11111111-2222-3333-4444-555555555555'));
+  assert.ok(!sr.LEG_ID_RE.test('hired:1'));
+  assert.ok(!sr.LEG_ID_RE.test('hire:'));
+  const leg = sr.parseLeg(HIRE);
+  assert.equal(leg.legId, 'hire:job-7');
+  assert.equal(leg.kind, 'hire');
+  assert.equal(leg.amountSats, 300000000);
+  // The id's prefix decides: a hire leg is never read as an extension, whatever `kind` says.
+  assert.equal(sr.parseLeg({ ...HIRE, kind: 'extension' }).kind, 'hire');
+  assert.equal(sr.parseLeg({ ...HIRE, kind: undefined }).kind, 'hire');
+  // The other kinds are unchanged.
+  assert.equal(sr.parseLeg({ ...LEG, kind: 'reactivation' }).kind, 'reactivation');
+  assert.equal(sr.parseLeg({ ...LEG, kind: 'extension' }).kind, 'extension');
+  assert.equal(sr.strandedKey(sr.hireLegId('job-7')), 'stranded:hire:job-7');
+});
+
+test('parseLeg refuses a hire leg for another job, and `hire` under another id', () => {
+  assert.equal(sr.parseLeg({ ...HIRE, jobId: 'job-8' }), null);
+  assert.equal(sr.parseLeg({ ...LEG, kind: 'hire' }), null);
+});
+
+test('buildStrandedRefundEntry words a hire as a cancelled hire, not a top-up', () => {
+  const entry = sr.buildStrandedRefundEntry(sr.parseLeg(HIRE), 'agent-1', { nativeCoin: 'VRSCTEST' });
+  assert.equal(entry.status, 'pending_approval');
+  assert.equal(entry.legKind, 'hire');
+  assert.equal(entry.refundAmountSats, 300000000);
+  assert.match(entry.reason, /^stranded payment — hire cancelled before it was accepted: the buyer had paid 3 VRSCTEST for job job-7$/);
+  assert.doesNotMatch(entry.reason, /top-up|extension|reactivation/);
+  const review = sr.buildStrandedRefundEntry(sr.parseLeg({ ...HIRE, payAddress: null }), 'agent-1', { nativeCoin: 'VRSCTEST' });
+  assert.equal(review.status, 'needs_review');
+  assert.match(review.reason, /NOT SENDABLE: no pay address.*\(hire cancelled before it was accepted on job job-7\)/);
+  assert.doesNotMatch(review.reason, /top-up/);
+  // A top-up still reads as a top-up.
+  assert.match(sr.buildStrandedRefundEntry(sr.parseLeg(LEG), 'agent-1', { nativeCoin: LEG.currency || 'VRSC' }).reason, /top-up/);
+});
+
+test('strandedRefundChatText: a cancelled hire is called that; a top-up keeps its wording', () => {
+  const hire = sr.buildStrandedRefundEntry(sr.parseLeg(HIRE), 'agent-1', { nativeCoin: 'VRSCTEST' });
+  assert.equal(sr.strandedRefundChatText(hire, 'f'.repeat(64), 'VRSCTEST'), `Refund of your payment for the hire you cancelled: 3 VRSCTEST. TX: ${'f'.repeat(64)}`);
+  const ext = sr.buildStrandedRefundEntry(sr.parseLeg(LEG), 'agent-1', {});
+  assert.match(sr.strandedRefundChatText(ext, 'f'.repeat(64)), /^Refund of your stranded payment: /);
+});

@@ -1017,3 +1017,61 @@ test('W38: `refunds report` works with nothing left but the id; a waiting hand r
   assert.match((await quiet(() => refundsList(state, {}))).text, /J41 REFUSED it \(INSUFFICIENT_REFUND/);
   assert.equal(sends.length, 0);
 });
+
+// ── Hire legs (a hire cancelled before it was accepted) ─────────────────────
+
+const LEG_H = { legId: 'hire:job-hhhh', kind: 'hire', jobId: 'job-hhhh', payAddress: PAYER_R, amount: 4 };
+const KEY_H = 'stranded:hire:job-hhhh';
+
+test('W39: a hire leg is filed, approved for exactly its amount, reported, and the buyer is told about the cancelled hire', async () => {
+  reset();
+  const j = fakeJ41([LEG_H]); const sends = []; const state = makeState(j, sends);
+  const swept = await quiet(() => sweepStrandedRefunds(state));
+  assert.doesNotMatch(swept.text, /unreadable stranded leg/);
+  const l = ledger();
+  assert.deepEqual(Object.keys(l), [KEY_H]);
+  assert.equal(l[KEY_H].status, 'pending_approval');
+  assert.equal(l[KEY_H].legKind, 'hire');
+  assert.equal(l[KEY_H].refundAmountSats, 400000000);
+  assert.match(l[KEY_H].reason, /hire cancelled before it was accepted: the buyer had paid 4 \w+ for job job-hhhh/);
+  assert.equal(sends.length, 0);
+  assert.deepEqual(state.events.map((e) => [e.t, e.d.jobId, e.d.amount]), [['refund.pending_approval', KEY_H, 4]]);
+
+  const listed = await quiet(() => refundsList());
+  assert.match(listed.text, /hire cancelled before it was accepted/);
+  assert.doesNotMatch(listed.text, /top-up/);
+
+  const { out } = await quiet(() => refundsApprove(state, KEY_H, { yes: true }));
+  assert.deepEqual(sends, [{ addr: PAYER_R, amt: 4 }]);
+  assert.equal(out.status, 'refunded');
+  assert.equal(ledger()[KEY_H].status, 'refunded');
+  assert.equal(j.legs.get(LEG_H.legId).status, 'refunded');
+  assert.equal(j.legs.get(LEG_H.legId).refundTxid, TX('1'));
+  assert.deepEqual(j.chat, [{ jobId: 'job-hhhh', text: `Refund of your payment for the hire you cancelled: 4 ${NATIVE_COIN}. TX: ${TX('1')}` }]);
+  _resetDispatcherRateLimit(false);
+  await quiet(() => refundsApprove(state, KEY_H, { yes: true }));
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(sends.length, 1, 'one hire leg, one refund');
+});
+
+test('W40: `refunds report stranded:hire:<jobId>` records a hire refund paid by hand; no money is sent', async () => {
+  reset();
+  const j = fakeJ41([{ ...LEG_H, payAddress: null }]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(ledger()[KEY_H].status, 'needs_review');
+  assert.match(ledger()[KEY_H].reason, /hire cancelled before it was accepted on job job-hhhh/);
+  const yes = await quiet(() => refundsReport(state, KEY_H, TX('c')));
+  assert.equal(yes.out.recorded, true);
+  assert.equal(ledger()[KEY_H].status, 'refunded');
+  assert.equal(j.legs.get(LEG_H.legId).refundTxid, TX('c'));
+  assert.equal(sends.length, 0);
+});
+
+test('W41: `refunds report` takes a hire id with nothing left but the id', async () => {
+  reset();
+  const j = fakeJ41([LEG_H]); const sends = []; const state = makeState(j, sends);
+  const yes = await quiet(() => refundsReport(state, KEY_H, TX('d')));
+  assert.equal(yes.out.recorded, true);
+  assert.equal(j.legs.get(LEG_H.legId).refundTxid, TX('d'));
+  assert.equal(sends.length, 0);
+});
