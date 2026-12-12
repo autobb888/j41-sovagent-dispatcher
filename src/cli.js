@@ -232,11 +232,11 @@ const AGENTS_DIR = path.join(DISPATCHER_DIR, 'agents');
 const QUEUE_DIR = path.join(DISPATCHER_DIR, 'queue');
 const JOBS_DIR = path.join(DISPATCHER_DIR, 'jobs');
 const SEEN_JOBS_PATH = path.join(DISPATCHER_DIR, 'seen-jobs.json');
-const PENDING_REFUNDS_PATH = path.join(DISPATCHER_DIR, 'pending-refunds.json');
+// Shared with the readers of these two files (control.js, held-hires.js).
+const { PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH, readRefundLedger } = require('./refund-ledger.js');
 // Written by the fee-tank sweep so a SEPARATE process (the TUI) can see a
 // draining tank. Advisory only — nothing gates on it.
 const FEE_TANK_STATUS_PATH = path.join(DISPATCHER_DIR, 'fee-tank-status.json');
-const REFUNDED_JOBS_PATH = path.join(DISPATCHER_DIR, 'refunded-jobs.json');
 const REFUND_LOCKS_DIR = path.join(DISPATCHER_DIR, 'refund-locks');
 // Stranded payments (src/stranded-refunds.js): this dispatcher's claim id, and the
 // refund transactions it sent for stranded legs that J41 has not recorded yet.
@@ -13975,6 +13975,7 @@ async function pollForJobs(state) {
       await reconcileHeldHires({
         state, agentId: agentInfo.id, listed: allJobs,
         getJob: (id) => agent.client.getJob(id),
+        readRefundLedger,
       });
     } catch (e) {
       // Surface SovGuard/platform quota limits — don't silently retry
