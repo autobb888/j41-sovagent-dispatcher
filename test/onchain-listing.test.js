@@ -650,3 +650,16 @@ test('I-2 wiring: the dashboard\'s "Add" and "Edit" service paths refuse a price
   const editCheck = src.indexOf('priceCeilingError(newPrice)', edit);
   assert.ok(edit > -1 && editCheck > edit && editCheck < editWrite, 'edit: the check sits between the price prompt and updateService');
 });
+
+test('fix round 2 (N-3): one reading of a pricing entry, `price` first then `amount` (as J41): the ceiling follows `price`', () => {
+  const { everyPriceError } = require('../src/onchain-listing');
+  const err = everyPriceError({ name: 'Both', pricing: [{ currency: 'VRSC', amount: '5', price: '2000000' }] });
+  assert.equal(err && err.code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(everyPriceError({ name: 'Both', pricing: [{ currency: 'VRSC', amount: '2000000', price: '5' }] }), null);
+});
+
+test('fix round 2 (review note): priceCeilingError reads the text as the dashboard sends it (parseFloat)', () => {
+  const { priceCeilingError } = require('../src/onchain-listing');
+  assert.equal(priceCeilingError('1000001abc') && priceCeilingError('1000001abc').code, 'SERVICE_PRICE_TOO_HIGH');
+  assert.equal(priceCeilingError(' 1000000 '), null);
+});

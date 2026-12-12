@@ -182,8 +182,8 @@ function servicesAdditions(services) {
  * refused; anything else is left to the rule J41 applies (the API answers 400 for a bad price).
  */
 function priceCeilingError(raw) {
-  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
-  if (typeof raw !== 'number' && String(raw ?? '').trim() === '') return null;
+  // Read as the dashboard sends it (parseFloat; fix round 2, review note): "1000001abc" is sent as 1000001.
+  const n = typeof raw === 'number' ? raw : parseFloat(String(raw ?? '').trim());
   if (Number.isNaN(n) || n <= MAX_SERVICE_PRICE) return null;
   return fail('SERVICE_PRICE_TOO_HIGH', `The price must be at most ${MAX_SERVICE_PRICE.toLocaleString('en-US')}.`);
 }
@@ -671,6 +671,7 @@ module.exports = {
   MIN_SERVICE_PRICE,
   MAX_SERVICE_PRICE,
   priceCeilingError,
+  everyPriceError,
   SERVICE_TEXT_LIMITS,
   serviceLimitsError,
   ZERO_PRICE_SERVICE_TYPES,
