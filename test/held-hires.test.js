@@ -807,3 +807,34 @@ test('settle retries one failed read before giving up', () => {
   assert.equal(res.ok, true, 'one transient read error must not strand the settle');
   assert.equal(sa.readSession(agentId, jobId).spentSats, 7);
 });
+
+test('deleting a corrupt session file clears its health item without any further call on the job', () => {
+  const sa = require('../src/session-allowance.js');
+  const agentId = 'agent-health-deleted';
+  const jobId = require('crypto').randomUUID();
+  assert.equal(sa.createSessionIfAbsent({ agentId, jobId }).ok, true);
+  const file = sa.sessionFilePath(agentId, jobId);
+  fs.writeFileSync(file, '{"spentSats":9');
+  const out = silence();
+  try { sa.settleSession({ agentId, jobId, estimatedCostSats: 1, actualSats: 1, jobAmountSats: 100 }); } finally { out.restore(); }
+  const f = fixture();
+  assert.equal(buildHealthDocument(f.state, Date.now() - 1000).summary.sessions_unreadable, 1);
+
+  fs.rmSync(file); // the operator deletes it; nothing calls the session again
+  const doc = buildHealthDocument(f.state, Date.now() - 1000);
+  assert.deepEqual(doc.sessionsUnreadable, []);
+  assert.equal(doc.status, 'ok');
+});
+
+test('a corrupt session file that is still corrupt stays a health item on every read', () => {
+  const sa = require('../src/session-allowance.js');
+  const agentId = 'agent-health-still-bad';
+  const jobId = require('crypto').randomUUID();
+  assert.equal(sa.createSessionIfAbsent({ agentId, jobId }).ok, true);
+  fs.writeFileSync(sa.sessionFilePath(agentId, jobId), 'not json');
+  const out = silence();
+  try { sa.releaseSession({ agentId, jobId, estimatedCostSats: 1, jobAmountSats: 100 }); } finally { out.restore(); }
+  const f = fixture();
+  for (let i = 0; i < 3; i++) assert.equal(buildHealthDocument(f.state, Date.now() - 1000).sessionsUnreadable.length, 1);
+  fs.rmSync(sa.sessionFilePath(agentId, jobId));
+});

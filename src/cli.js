@@ -11500,6 +11500,68 @@ function refundLockPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${jobId.replace(/:/g, '+')}.lock`);
 }
 
+/**
+ * The identity of the file at a gate path, read through ONE descriptor so the bytes and
+ * the inode describe the same file. Null when it cannot be read.
+ */
+function _readGateIdentity(gatePath) {
+  let fd;
+  try {
+    fd = fs.openSync(gatePath, 'r');
+    const st = fs.fstatSync(fd);
+    const buf = Buffer.alloc(256);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    const raw = buf.toString('utf8', 0, n);
+    return { id: `${st.ino}:${st.mtimeMs}:${raw}`, raw, mtimeMs: st.mtimeMs };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+  }
+}
+
+/**
+ * A reclaim claim that already exists is normally a live peer, microseconds from done.
+ * If its owner is DEAD, a process crashed between claiming an orphaned gate and removing
+ * it. Nobody may take that claim over (that would be the unlink-then-create race again),
+ * so this job's send lock cannot be obtained until an operator clears the files. That
+ * fails closed: no refund is sent. Say exactly which files, and how.
+ */
+function _reportDeadReclaimClaim(jobId, gatePath, claimPath) {
+  let pid = NaN;
+  try { pid = parseInt(String(fs.readFileSync(claimPath, 'utf8')), 10); } catch { return; }
+  if (!Number.isInteger(pid) || pid <= 0) {
+    // No pid yet: the owner is between create and write. Only an OLD empty claim is debris.
+    let age = 0;
+    try { age = Date.now() - fs.statSync(claimPath).mtimeMs; } catch { return; }
+    if (!(age > STEAL_GATE_STALE_MS)) return;
+  } else {
+    let alive = true;
+    try { process.kill(pid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
+    if (alive) return;
+  }
+  console.error(`  [refund] SEND LOCK BLOCKED for job ${String(jobId).substring(0, 8)}: a process${Number.isInteger(pid) && pid > 0 ? ` (pid ${pid})` : ''} died while reclaiming an orphaned lock gate.`);
+  console.error('  [refund] Nothing is sent for this job until the leftover files are removed. They are:');
+  console.error(`  [refund]   ${gatePath}`);
+  console.error(`  [refund]   ${claimPath}`);
+  console.error('  [refund] Stop the dispatcher (or confirm no refund command is running), then run:');
+  console.error(`  [refund]   rm -f '${gatePath}' '${claimPath}'`);
+}
+
+/**
+ * Test-only pause at a named point inside acquireSendLock, so a test can FORCE the
+ * interleaving that breached instead of waiting for the scheduler to produce it. Read
+ * only when NODE_ENV === 'test'; the value is a JSON map of point -> milliseconds.
+ */
+function _sendLockTestPause(point) {
+  if (process.env.NODE_ENV !== 'test') return;
+  const spec = process.env.J41_TEST_SENDLOCK_PAUSE;
+  if (!spec) return;
+  let ms = 0;
+  try { ms = Number(JSON.parse(spec)[point]) || 0; } catch { return; }
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, 5000));
+}
+
 function acquireSendLock(jobId) {
   // A lock is only a lock if it names one job. `undefined`/'' would stringify to
   // a single shared file, so unrelated sends would serialise against each other
@@ -11578,85 +11640,72 @@ function acquireSendLock(jobId) {
       } catch (ge) {
         if (ge.code !== 'EEXIST') return false;
         // Reclaiming an orphaned gate is itself a steal, so it needs the same
-        // discipline as the lock it guards — and the first version did not have
-        // it: an age check followed by unlink-then-create, exactly the
-        // non-atomic pattern this release condemned one layer down.
+        // discipline as the lock it guards.
         //
-        // Age is the wrong test anyway. "Old" flips over time and can be
-        // misjudged by a peer that is merely slow; "the holder is dead" is
-        // stable — a dead pid stays dead. So read the gate's owner and reuse the
-        // liveness check. A gate held by a LIVE process is never taken, however
-        // long it has been held; the gate is held for microseconds, so a live
-        // holder means a peer is genuinely mid-steal.
-        let owner = null;
-        // Keep the RAW bytes, not just the parsed pid. They are the identity of
-        // the specific orphan we judged dead, and the rename below has to prove
-        // it moved that exact file and not something a peer created since.
-        let orphanRaw = null;
-        try {
-          orphanRaw = String(fs.readFileSync(gatePath, 'utf8'));
-          owner = parseInt(orphanRaw.split('.')[0], 10);
-        } catch { return false; } // unreadable or vanished — a peer is active; stand down
+        // History, because every earlier version of this block breached:
+        //   age check + unlink-then-create   2 bad rounds in 25
+        //   rename the gate away             moved a live peer's fresh gate
+        //   rename, verify, PUT BACK         while a live gate was displaced the path
+        //                                    was empty, a newcomer created its own gate
+        //                                    there, and two processes were inside the
+        //                                    section. Both took the lock; a refund can
+        //                                    then be broadcast twice. (12-12 re-review.)
+        // The common flaw: judging one file, then acting on the PATH. So the gate is
+        // never renamed and never put back. The right to remove ONE SPECIFIC orphan
+        // is claimed with an O_EXCL create whose name is derived from that orphan's
+        // identity; the claim holder re-checks that the path still shows that exact
+        // file, and only then unlinks it.
+        //
+        // Why that is sound: the orphan's owner is dead, so nothing but a reclaim
+        // removes it, and only the claim holder may reclaim it. If the path still
+        // shows the orphan's identity, it IS the orphan. A live gate has a different
+        // identity (its tag is random per acquisition) and is never touched.
+        const orphan = _readGateIdentity(gatePath);
+        if (!orphan) return false; // unreadable or vanished — a peer is active; stand down
+        const owner = parseInt(orphan.raw.split('.')[0], 10);
         if (Number.isInteger(owner) && owner > 0) {
           let alive = true;
           try { process.kill(owner, 0); } catch (err) { alive = (err.code === 'EPERM'); }
           if (alive) return false; // a peer is mid-steal
         } else {
           // No usable owner. Fall back to age, which is all we have.
-          let gateAge = 0;
-          try { gateAge = Date.now() - fs.statSync(gatePath).mtimeMs; } catch { return false; }
+          const gateAge = Date.now() - orphan.mtimeMs;
           if (!Number.isFinite(gateAge) || gateAge < STEAL_GATE_STALE_MS) return false;
         }
-        // The gate's owner is provably gone. Reclaim in two atomic steps.
-        //
-        // Read-back verification is NOT enough here and measurably fails (2 bad
-        // rounds in 25): two contenders each unlink, create, and read their own
-        // tag back before the other overwrites, so both believe they won. The
-        // atomic claim has to be the rename — exactly one process can rename a
-        // given source, the rest get ENOENT — and the acquire has to be O_EXCL
-        // create, which lets a third contender that legitimately grabbed the
-        // freed path win instead, with us standing down.
-        const deadName = `${gatePath}.dead.${gateTag}`;
+        _sendLockTestPause('after-judge');
+        const claimPath = `${gatePath}.reclaim.${crypto.createHash('sha256').update(orphan.id).digest('hex').slice(0, 32)}`;
+        let claim;
         try {
-          fs.renameSync(gatePath, deadName);
-        } catch {
-          return false; // another contender claimed the reclaim
+          claim = fs.openSync(claimPath, 'wx');
+        } catch (ce) {
+          if (ce.code === 'EEXIST') _reportDeadReclaimClaim(jobId, gatePath, claimPath);
+          return false; // another contender owns the reclaim of this orphan
         }
-        // PROVE WE MOVED THE ORPHAN WE JUDGED, NOT A LIVE PEER'S FRESH GATE.
-        //
-        // rename() is atomic on a PATH, not on the file we inspected. Between the
-        // liveness check above and this rename, a peer can finish its own reclaim
-        // and create a brand-new, live gate at the same path — and this rename
-        // then succeeds against THAT. The result was two processes inside the
-        // "exclusive" section at once; the second one's unlink further down then
-        // deleted the first's freshly created lock, and both returned true.
-        //
-        // This is the same "check one file, act on a different one" flaw the
-        // comments above condemn for the lock — reproduced one layer up, in the
-        // gate's own reclaim. It surfaced as `test/send-lock-race.test.js`
-        // failing in 3 of 24 full-suite runs (it needs suite-level CPU
-        // contention; the file alone would not reproduce it in 110+ rounds).
-        //
-        // The lock guards outbound refund sends, so a breach means two processes
-        // pass the de-dup check microseconds apart and can double-broadcast a
-        // refund. Preconditions are narrow — a prior crash must leave both a
-        // stale lock and an orphaned gate, and the daemon's drain tick must race
-        // an out-of-band `refunds approve` — but that pairing is the documented
-        // operator workflow, not an exotic one.
-        let movedRaw = null;
-        try { movedRaw = String(fs.readFileSync(deadName, 'utf8')); } catch { movedRaw = null; }
-        if (movedRaw !== orphanRaw) {
-          // We just moved a live peer's gate. Put it back and stand down; the
-          // peer is mid-steal and is entitled to finish.
-          try { fs.renameSync(deadName, gatePath); } catch { /* peer already recreated it */ }
-          return false;
-        }
-        try { fs.unlinkSync(deadName); } catch { /* already gone */ }
+        let reclaimed = false;
         try {
+          try { fs.writeSync(claim, `${process.pid}`); } catch { /* the claim is the file, not its bytes */ }
+          _sendLockTestPause('after-claim');
+          // RE-CHECK. If the path no longer shows the orphan we judged, a peer has
+          // already reclaimed it and what is there now (if anything) is live.
+          // Stand down and touch nothing.
+          const now = _readGateIdentity(gatePath);
+          if (!now || now.id !== orphan.id) return false;
+          fs.unlinkSync(gatePath);
+          _sendLockTestPause('after-unlink-orphan');
+          // O_EXCL again: a newcomer that took the freed path first wins it.
           gate = fs.openSync(gatePath, 'wx');
           fs.writeSync(gate, gateTag);
+          reclaimed = true;
         } catch {
-          return false; // someone took the freed slot first — stand down
+          if (gate !== undefined && !reclaimed) {
+            // We created the gate but could not finish writing it. It is ours: remove it.
+            try { fs.closeSync(gate); } catch { /* already closed */ }
+            try { fs.unlinkSync(gatePath); } catch { /* already gone */ }
+          }
+          return false;
+        } finally {
+          try { fs.closeSync(claim); } catch { /* already closed */ }
+          try { fs.unlinkSync(claimPath); } catch { /* already gone */ }
         }
       }
       try {
@@ -11699,6 +11748,7 @@ function acquireSendLock(jobId) {
           stillStale = (e && e.code === 'ENOENT');
         }
         if (!stillStale) return false; // a peer stole it first; it is alive now
+        _sendLockTestPause('in-section');
 
         try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
         const fd = fs.openSync(lockPath, 'wx');

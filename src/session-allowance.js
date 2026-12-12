@@ -122,6 +122,9 @@ function noteUnreadable(agentId, jobId, file) {
 }
 
 function listUnreadableSessions() {
+  // Re-read each one: an operator who deletes or restores the file has dealt with it, and
+  // no later call on that job may ever come to notice. readSessionRaw keeps the map right.
+  for (const e of [..._unreadable.values()]) readSessionRaw(e.agentId, e.jobId);
   return [..._unreadable.values()].map((e) => ({
     agentId: e.agentId,
     jobId: e.jobId,
