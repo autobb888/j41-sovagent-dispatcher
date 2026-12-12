@@ -49,6 +49,7 @@ Final review fixes (owner-decisions round):
 Owner change 2026-12-12:
 
 - **The price ceiling is 1,000,000** (was 90,000,000). It holds for every price of a service, its secondary currencies too: `service-price` and every publish refuse a higher price with `SERVICE_PRICE_TOO_HIGH`, "The price must be at most 1,000,000." VRSC-only testing; revisit when conversions are on.
+- The dashboard's "Add" and "Edit" service screens (API listings) refuse a price above 1,000,000 the same way before anything is sent, reading the typed text as it is sent (`"1000001abc"` is refused, not passed on to J41's 400). J41 holds the same ceiling platform-wide: its API answers 400 and its index pass skips an on-chain entry above it.
 
 ## Pending (not yet versioned) — chain always wins
 
