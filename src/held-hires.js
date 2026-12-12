@@ -177,6 +177,9 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       legState = queued;
     }
   }
+  // The raw status of an entry this dispatcher does not recognise, for the wording only.
+  const queueStatus = legState === 'unrecognised' && ledger && ledger.entries && ledger.entries[refundKey]
+    ? String(ledger.entries[refundKey].status) : null;
   const changed = !first && (entry.code !== code || entry.paid !== isPaid || (entry.legState || null) !== legState);
   if (first) {
     entry = { jobId, agentId: agentId || null, heldSince: now, lastWarnAt: 0, warnings: 0 };
@@ -231,9 +234,9 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       const head = `job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `and the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. `;
       if (legState === 'sent') {
-        log.warn(`[PRICE] REFUND SENT: ${head}${legAdvice(entry.refundKey, legState)}`);
+        log.warn(`[PRICE] REFUND SENT: ${head}${legAdvice(entry.refundKey, legState, queueStatus)}`);
       } else {
-        log.error(`[PRICE] REFUND OWED: ${head}${legAdvice(entry.refundKey, legState)}`);
+        log.error(`[PRICE] REFUND OWED: ${head}${legAdvice(entry.refundKey, legState, queueStatus)}`);
       }
     } else if (stage === 'refund' && legState === 'unknown') {
       // Fail closed on money advice: with the queue unreadable, a refund for this hire may
@@ -265,7 +268,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
  * plain hand refund: J41 holds the leg, and a hand refund it does not hear about leaves the
  * leg owed. Where this dispatcher cannot send it, the hand refund comes with its report.
  */
-function legAdvice(key, legState) {
+function legAdvice(key, legState, queueStatus) {
   const report = `j41-dispatcher refunds report ${key} <txid>`;
   const ends = 'This item clears once J41 records the refund.';
   switch (legState) {
@@ -278,6 +281,12 @@ function legAdvice(key, legState) {
         `It is a support case: see the reason in \`j41-dispatcher refunds list\`. Once the buyer has been refunded by hand, record it with: ${report}. ${ends}`;
     case 'rejected':
       return `Its refund was rejected in the approval queue (${key}), and J41 still lists it as owed. ` +
+        `If the buyer was refunded by hand, record it with: ${report}. ${ends}`;
+    case 'unrecognised':
+      // The files are fine; the entry is in a state this version does not know. Neither
+      // approving nor paying by hand is safe advice, so neither is given.
+      return `Do NOT pay it back by hand. Its refund is in the approval queue (${key}) with a status this dispatcher does not recognise` +
+        `${queueStatus ? ` (${untrusted(queueStatus, 40)})` : ''}, so it may already be on its way. See \`j41-dispatcher refunds list\`. ` +
         `If the buyer was refunded by hand, record it with: ${report}. ${ends}`;
     case 'unfiled':
       return `Do NOT pay it back by hand. Its refund is being filed for approval (within a few minutes); then approve it with: j41-dispatcher refunds approve ${key}. ${ends}`;
@@ -420,6 +429,17 @@ async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.n
   if (!map || !map.size) return { checked: 0 };
   const byId = new Map();
   for (const j of Array.isArray(listed) ? listed : []) if (j && j.id) byId.set(j.id, j);
+  // Both ledger files are read at most ONCE per call, and only if an entry needs them: every
+  // refund-stage entry of this agent is settled against the same reading.
+  let ledgerRead = false;
+  let ledgerValue;
+  const ledgerOnce = () => {
+    if (!ledgerRead) {
+      ledgerValue = (typeof readRefundLedger === 'function' ? readRefundLedger : readDefaultRefundLedger)();
+      ledgerRead = true;
+    }
+    return ledgerValue;
+  };
   let checked = 0;
   for (const entry of [...map.values()]) {
     if (entry.agentId !== agentId) continue;
@@ -439,7 +459,7 @@ async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.n
       if (!job || typeof job !== 'object' || !job.status) continue;
       entry.unseenPolls = 0;
     }
-    settleHeldAgainstJob(state, entry, job, { now, log, refundLedger: readRefundLedger });
+    settleHeldAgainstJob(state, entry, job, { now, log, refundLedger: ledgerOnce });
   }
   return { checked };
 }
@@ -465,7 +485,8 @@ function dismissHeldHire(state, jobId, refundLedger) {
     const legState = refundKeyState(refundLedger, key);
     if (legState !== 'sent' && (legState !== 'unfiled' || entry.refundKey)) {
       return { dismissed: false, jobId, code: 'REFUND_PENDING', refundKey: key, legState,
-        error: `not dismissed: J41 holds a refund for this hire (${key}). Paying it by hand and approving it later would pay the buyer twice. ${legAdvice(key, legState)}` };
+        error: `not dismissed: J41 holds a refund for this hire (${key}). Paying it by hand and approving it later would pay the buyer twice. ` +
+          legAdvice(key, legState, refundLedger.entries && refundLedger.entries[key] ? String(refundLedger.entries[key].status) : null) };
     }
     if (legState !== 'sent' && entry.code === 'CANCELLED_UNCONFIRMED') {
       // J41 holds the leg; it is only not listed until the payment has its confirmations.

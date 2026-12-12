@@ -39,6 +39,7 @@ function readRefundLedger(pendingPath = PENDING_REFUNDS_PATH, refundedPath = REF
  *   sent              a refund transaction went out (or the entry reads refunded)
  *   needs_review      this dispatcher cannot send it
  *   rejected          the owner rejected it
+ *   unrecognised      filed, in a status this dispatcher does not know (the files ARE readable)
  */
 function refundKeyState(ledger, key) {
   if (!ledger) return 'unknown';
@@ -46,7 +47,7 @@ function refundKeyState(ledger, key) {
   if ((ledger.refunded && ledger.refunded.has(key)) || (filed && (filed.status === 'refunded' || filed.refundTxid))) return 'sent';
   if (!filed) return 'unfiled';
   if (['pending_approval', 'approved', 'needs_review', 'rejected'].includes(filed.status)) return filed.status;
-  return 'unknown';
+  return 'unrecognised';
 }
 
 module.exports = { DISPATCHER_DIR, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH, readRefundLedger, refundKeyState };

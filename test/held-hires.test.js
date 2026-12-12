@@ -1265,11 +1265,63 @@ test('N-1: the same on an older J41 (no sellerRefund field), for every queue sta
 
 // ── Hire-cancel fix round 2, follow-up: unreadable queue, and the printed note ──
 
+/**
+ * Start the real control plane for one test, and STOP it afterwards.
+ *
+ * startControlServer also starts the HTTP health server, and only stopControlServer closes
+ * that one. Closing just the socket server left the health server listening, and this file
+ * then never exited: it hung every run (and bound the real default health port, 9842, on
+ * the machine running the tests). So: a free port of our own, the real stop, and both
+ * servers awaited closed.
+ */
+async function withControlServer(state, fn) {
+  const net = require('net');
+  const { startControlServer, stopControlServer } = require('../src/control.js');
+  const { invalidateConfigCache } = require('../src/config-loader.js');
+  const port = await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => { const p = probe.address().port; probe.close(() => resolve(p)); });
+  });
+  const before = process.env.J41_HEALTH_PORT;
+  process.env.J41_HEALTH_PORT = String(port);
+  invalidateConfigCache(); // the config, and with it the health port, is cached
+  const quietStart = silence();
+  let server;
+  try {
+    try {
+      server = startControlServer(state, {});
+    } finally {
+      quietStart.restore();
+      if (before === undefined) delete process.env.J41_HEALTH_PORT; else process.env.J41_HEALTH_PORT = before;
+      invalidateConfigCache();
+    }
+    const health = server._healthServer;
+    await Promise.all([server, health].map((s) => new Promise((resolve) => (s.listening ? resolve() : s.once('listening', resolve)))));
+    assert.equal(health.address().port, port, 'the health server is on this test\'s own port');
+    return await fn();
+  } finally {
+    // Whatever happened above, nothing may be left listening.
+    if (server) {
+      const closed = [server, server._healthServer].map((s) => new Promise((resolve) => (s.listening ? s.once('close', resolve) : resolve())));
+      stopControlServer(server);
+      await Promise.all(closed);
+    }
+  }
+}
+
+test.after(() => {
+  // Anything still listening here keeps the test process alive for ever.
+  const listening = process._getActiveHandles().filter((h) => h && h.constructor && h.constructor.name === 'Server' && h.listening);
+  // Close them so the file FAILS here instead of hanging, then say so.
+  for (const h of listening) { try { h.close(); } catch { /* already closing */ } }
+  assert.equal(listening.length, 0, 'a test left a server listening');
+});
+
 test('an UNREADABLE approval queue never advises a hand refund; fixed, the wording follows the queue', async () => {
   for (const breakIt of [
     () => fs.writeFileSync(LEDGER_FILE, '{"broken'),
     () => fs.writeFileSync(PAID_KEYS_FILE, '{}'),
-    () => fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', status: 'some-new-status' } })),
   ]) {
     clearRefundFiles();
     breakIt();
@@ -1336,28 +1388,28 @@ test('plain `ctl held-dismiss` prints the sent-refund note', async () => {
 
 test('`ctl held-dismiss` itself prints the note (the real command action, against a real control socket)', async () => {
   clearRefundFiles();
-  const { startControlServer } = require('../src/control.js');
   const { program } = require('../src/cli.js');
   const out = silence();
   const f = heldPaidFixture();
   try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
   fs.writeFileSync(PAID_KEYS_FILE, JSON.stringify([HIRE_KEY]));
-  const server = startControlServer(f.state, {});
   const realExit = process.exit;
-  const said = silence();
+  const said = { lines: [] };
   let exited = null;
-  process.exit = (code) => { exited = code; throw new Error(`process.exit(${code})`); };
-  try {
-    await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
-    await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
-  } catch (e) {
-    said.lines.push(['error', `threw: ${e.message}`]);
-  } finally {
-    process.exit = realExit;
-    said.restore();
-    await new Promise((resolve) => server.close(resolve));
-    clearRefundFiles();
-  }
+  await withControlServer(f.state, async () => {
+    const cap = silence();
+    process.exit = (code) => { exited = code; throw new Error(`process.exit(${code})`); };
+    try {
+      await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
+    } catch (e) {
+      cap.lines.push(['error', `threw: ${e.message}`]);
+    } finally {
+      process.exit = realExit;
+      cap.restore();
+      said.lines = cap.lines;
+    }
+  });
+  clearRefundFiles();
   const printed = said.lines.map(([, l]) => l).join('\n');
   assert.equal(exited, null, printed);
   assert.match(printed, /Dismissed held hire job-held-1 \(CANCELLED_PAID\)/);
@@ -1388,32 +1440,81 @@ test('a caller that passes no ledger reader still fails closed on an unreadable 
 
 test('`ctl held-dismiss`: a refusal is printed as an error and the command exits non-zero', async () => {
   clearRefundFiles();
-  const { startControlServer } = require('../src/control.js');
   const { program } = require('../src/cli.js');
   const out = silence();
   const f = heldPaidFixture();
   try { await cancelWith(f, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }, out); } finally { out.restore(); }
-  const server = startControlServer(f.state, {});
   const realExit = process.exit;
   const before = process.exitCode;
-  const said = silence();
+  const said = { lines: [] };
   let code;
-  process.exit = (c) => { throw new Error(`process.exit(${c})`); };
-  try {
-    await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
-    await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
-  } catch (e) {
-    said.lines.push(['error', `threw: ${e.message}`]);
-  } finally {
-    code = process.exitCode;
-    process.exitCode = before; // this is the test runner's own exit code
-    process.exit = realExit;
-    said.restore();
-    await new Promise((resolve) => server.close(resolve));
-    clearRefundFiles();
-  }
+  await withControlServer(f.state, async () => {
+    const cap = silence();
+    process.exit = (c) => { throw new Error(`process.exit(${c})`); };
+    try {
+      await program.parseAsync(['node', 'j41-dispatcher', 'ctl', 'held-dismiss', '--job', f.job.id]);
+    } catch (e) {
+      cap.lines.push(['error', `threw: ${e.message}`]);
+    } finally {
+      code = process.exitCode;
+      process.exitCode = before; // this is the test runner's own exit code
+      process.exit = realExit;
+      cap.restore();
+      said.lines = cap.lines;
+    }
+  });
+  clearRefundFiles();
   assert.equal(code, 1);
   const errors = said.lines.filter(([level]) => level === 'error').map(([, l]) => l).join('\n');
   assert.match(errors, /❌ not dismissed: J41 holds a refund for this hire/);
   assert.equal(listHeldHires(f.state).length, 1);
+});
+
+// ── Re-review minors M-a (unrecognised status) and M-b (one ledger read per reconcile) ──
+
+test('M-a: a queue entry in a status this dispatcher does not recognise gets its own sentence, and still blocks a dismissal', async () => {
+  for (const payment of [{ verified: true, txid: 'a'.repeat(64) }, { verified: true, txid: 'a'.repeat(64), sellerRefund: owedLeg() }]) {
+    clearRefundFiles();
+    fs.writeFileSync(LEDGER_FILE, JSON.stringify({ [HIRE_KEY]: { kind: 'stranded', legId: 'hire:job-held-1', status: 'in_progress' } }));
+    const out = silence();
+    const f = heldPaidFixture();
+    try { await cancelWith(f, payment, out); } finally { out.restore(); }
+    const line = out.lines.filter(([, l]) => /REFUND (OWED|SENT)/.test(l)).map(([, l]) => l).pop();
+    assert.match(line, /REFUND OWED/);
+    assert.match(line, /a status this dispatcher does not recognise \(in_progress\)/);
+    assert.match(line, /Do NOT pay it back by hand/);
+    assert.doesNotMatch(line, /could not be read|repair|Approve it with|Refund the buyer|held-dismiss/, line);
+    assert.equal(listHeldHires(f.state)[0].legState, 'unrecognised');
+    assert.equal(listHeldHires(f.state)[0].refundKey, HIRE_KEY);
+
+    const res = await dismiss(f);
+    assert.equal(res.dismissed, false);
+    assert.equal(res.code, 'REFUND_PENDING');
+    assert.equal(res.legState, 'unrecognised');
+    assert.match(res.error, /does not recognise \(in_progress\)/);
+    assert.doesNotMatch(res.error, /Approve it with|approve it with/);
+    assert.equal(listHeldHires(f.state).length, 1);
+  }
+  clearRefundFiles();
+});
+
+test('M-b: one reconcile reads the ledger once for all its refund items, and not at all when it has none', async () => {
+  const log = { warn() {}, error() {}, log() {} };
+  const state = { heldHires: new Map(), emitEvent() {} };
+  const ids = ['job-a', 'job-b', 'job-c', 'job-d'];
+  for (const jobId of ids) noteHeldHire(state, { jobId, agentId: 'gpu-1', gate: { ok: false, code: 'COMPUTE_PRICE' }, job: { amount: 1 }, paid: true, log });
+  let reads = 0;
+  const readRefundLedger = () => { reads += 1; return { entries: {}, refunded: new Set() }; };
+  const cancelled = ids.map((id) => ({ id, status: 'cancelled', payment: { verified: true, txid: 'a'.repeat(64) } }));
+
+  // Still requested: nothing needs the ledger.
+  await reconcileHeldHires({ state, agentId: 'gpu-1', log, readRefundLedger, listed: ids.map((id) => ({ id, status: 'requested' })) });
+  assert.equal(reads, 0);
+  // Four refund items in one call: one read.
+  await reconcileHeldHires({ state, agentId: 'gpu-1', log, readRefundLedger, listed: cancelled });
+  assert.equal(listHeldHires(state).filter((h) => h.code === 'CANCELLED_PAID').length, 4);
+  assert.equal(reads, 1);
+  // The next call reads again: a change in the queue is seen on the next poll.
+  await reconcileHeldHires({ state, agentId: 'gpu-1', log, readRefundLedger, listed: cancelled });
+  assert.equal(reads, 2);
 });
