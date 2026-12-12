@@ -41,6 +41,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -13825,25 +13826,16 @@ async function pollForJobs(state) {
                 }
                 continue;
               }
-              const cap = state.capabilities && state.capabilities.get(agentInfo.id);
-              const serviceId = fullJob.serviceId || fullJob.service_id;
-              const listedSvc = cap && Array.isArray(cap.services)
-                ? cap.services.find((s) => s && serviceId && (s.id === serviceId || s.serviceId === serviceId))
-                : null;
+              // D2: one fail-closed price gate for every auto-accept path.
               {
-                const jobType = fullJob.serviceType || fullJob.service_type || (fullJob.kind === 'model' ? 'api-endpoint' : null);
-                const listedType = listedSvc && (listedSvc.serviceType || listedSvc.service_type);
-                if (listedSvc || jobType === 'api-endpoint' || fullJob.kind === 'model') {
-                  const { assertPaysListing } = require('./listing-price');
-                  const priceGate = assertPaysListing({
-                    serviceType: listedType || jobType || 'agent',
-                    amount: fullJob.amount,
-                    listedPrice: listedSvc ? listedSvc.price : undefined,
-                  });
-                  if (!priceGate.ok) {
+                const { acceptPriceGate } = require('./listing-price');
+                const priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+                if (!priceGate.ok) {
+                  if (!state._inviteHeld.has(`price:${job.id}`)) {
+                    state._inviteHeld.add(`price:${job.id}`);
                     console.warn(`[PRICE] not accepting ${String(job.id).slice(0, 8)}: ${priceGate.message}`);
-                    continue;
                   }
+                  continue;
                 }
               }
               const timestamp = Math.floor(Date.now() / 1000);
@@ -14281,22 +14273,15 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             return;
           }
-          const cap = state.capabilities && state.capabilities.get(agentInfo.id);
-          const serviceId = fullJob.serviceId || fullJob.service_id;
-          const listedSvc = cap && Array.isArray(cap.services)
-            ? cap.services.find((s) => s && serviceId && (s.id === serviceId || s.serviceId === serviceId))
-            : null;
-          const jobType = fullJob.serviceType || fullJob.service_type || (fullJob.kind === 'model' ? 'api-endpoint' : null);
-          const listedType = listedSvc && (listedSvc.serviceType || listedSvc.service_type);
-          if (listedSvc || jobType === 'api-endpoint' || fullJob.kind === 'model') {
-            const { assertPaysListing } = require('./listing-price');
-            const priceGate = assertPaysListing({
-              serviceType: listedType || jobType || 'agent',
-              amount: fullJob.amount,
-              listedPrice: listedSvc ? listedSvc.price : undefined,
-            });
+          // D2: the webhook path had no price check at all. Same gate as the poll path.
+          {
+            const { acceptPriceGate } = require('./listing-price');
+            const priceGate = acceptPriceGate({ job: fullJob, services: _rentalSvcs });
             if (!priceGate.ok) {
-              console.warn(`[PRICE] not accepting ${String(jobId).slice(0, 8)}: ${priceGate.message}`);
+              if (!state._inviteHeld.has(`price:${jobId}`)) {
+                state._inviteHeld.add(`price:${jobId}`);
+                console.warn(`[PRICE] not accepting ${String(jobId).slice(0, 8)}: ${priceGate.message}`);
+              }
               return;
             }
           }
@@ -14698,10 +14683,16 @@ async function handleWebhookEvent(state, agentId, payload) {
         // containers too — process.send alone left them budget-locked.
         const additionalTokens = data?.estimatedTokens || extJob.pendingExtensionTokens || 0;
         extJob.pendingExtensionTokens = null;
-        if (additionalTokens > 0) {
-          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens } });
-        } else {
+        // D8 (payment-gaming review 2026-12-04): approval is not payment. A priced extension's
+        // tokens are held until job.extension_paid for THIS extension; only a free one
+        // (amount 0, nothing to pay) is granted on approval.
+        const grant = extensionGrantOnApproval(extJob, data, additionalTokens);
+        if (grant > 0) {
+          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant } });
+        } else if (!(additionalTokens > 0)) {
           console.warn(`[Webhook] Extension approved but token count unknown — job-agent will re-request`);
+        } else {
+          console.log(`[Webhook] Extension approved — ${additionalTokens} tokens held until it is paid`);
         }
       }
       break;
@@ -14711,6 +14702,12 @@ async function handleWebhookEvent(state, agentId, payload) {
       // The money leg landed. For a rental this is the ONLY event that may move the lease
       // expiry — approval alone must never buy time, or a buyer gets free hours by asking.
       const paidJob = state.active.get(jobId);
+      // D8: the money landed — release the tokens held at approval for this extension.
+      const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
+      if (heldTokens > 0) {
+        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens } });
+        console.log(`[Webhook] Extension paid — granted ${heldTokens} tokens to job ${jobId?.substring(0, 8)}`);
+      }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
         const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount });
         if (r.extended && r.changed) {
@@ -16812,6 +16809,7 @@ async function startRentalJobWired(state, job, agentInfo) {
   if (!job.buyerVerusId && payee.buyerVerusId) job.buyerVerusId = payee.buyerVerusId;
   const { rentalPeriodMinOf, periodMinFromTurnaround, formatRentalPeriod } = require('./rental-period');
   let listedMin = null;
+  let listedPrice = null;
   try {
     const serviceId = job && (job.serviceId || job.service_id);
     const client = agent && (agent.client || agent._client);
@@ -16819,6 +16817,8 @@ async function startRentalJobWired(state, job, agentInfo) {
       const svc = await client.getService(serviceId);
       const row = svc && svc.turnaround != null ? svc : (svc && svc.data);
       listedMin = periodMinFromTurnaround(row && row.turnaround);
+      const p = Number(row && row.price);
+      listedPrice = Number.isFinite(p) && p > 0 ? p : null;
     }
   } catch (e) {
     console.warn(`[Rental] could not read listing period for ${job && job.id}: ${e && e.message}`);
@@ -16843,6 +16843,7 @@ async function startRentalJobWired(state, job, agentInfo) {
     outboundSshV1: !!(state && state.outboundSshV1),
     ackPostpayVastRisk: !!(agentCfg && agentCfg.rentalAckPostpayVastRisk),
     jobTimeoutMin: periodMin,
+    periodPrice: listedPrice,
     now: Date.now(),
   });
 }

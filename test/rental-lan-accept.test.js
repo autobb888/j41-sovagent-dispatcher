@@ -159,6 +159,7 @@ function rentalWebhookState({ status = 'requested' } = {}) {
     jobHash: 'hash',
     buyerVerusId: 'iBuyer',
     serviceType: 'gpu-rental',
+    serviceId: 'svc-gpu-lan',
     amount: 1,
     currency: 'VRSCTEST',
     payment: { verified: true, status: 'confirmed' },
@@ -171,7 +172,7 @@ function rentalWebhookState({ status = 'requested' } = {}) {
     available: [agentInfo],
     pendingPayment: new Map(),
     retries: new Map(),
-    capabilities: new Map([['gpu-1', { services: [{ serviceType: 'gpu-rental' }] }]]),
+    capabilities: new Map([['gpu-1', { services: [{ id: 'svc-gpu-lan', serviceType: 'gpu-rental', price: 1 }] }]]), // D2: auto-accept needs the priced listing
     emitEvent() {},
     _lastSentStatus: new Map(),
     _pendingWorkspace: new Map(),

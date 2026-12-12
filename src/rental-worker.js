@@ -79,7 +79,7 @@ async function ensureComputeController(state, cfg) {
 async function startRentalJob(opts) {
   const {
     state, job, agentInfo, controller, provider, spec = {}, now = Date.now(),
-    client, signDeliver, signer, providerName, ackPostpayVastRisk, jobTimeoutMin,
+    client, signDeliver, signer, providerName, ackPostpayVastRisk, jobTimeoutMin, periodPrice,
     startJobContainer: _startJobContainer,
   } = opts || {};
   // Injected in tests only to prove it is not called. Never invoke.
@@ -97,9 +97,14 @@ async function startRentalJob(opts) {
   // GPU card (turnaround "4 hours") and the saved rentalPeriodMin. It does not read the
   // labour job timeout. A missing value here is only the direct-call default of 60.
   const periodMin = Number(jobTimeoutMin) > 0 ? Number(jobTimeoutMin) : 60;
-  // The period price for mid-session extensions: the job amount at hire, BEFORE any paid
-  // extension increments it on the platform side.
-  const periodAmount = Number(job.amount) > 0 ? Number(job.amount) : null;
+  // The period price for mid-session extensions: the LISTED period price (D2). It used to be
+  // the job amount, so a hire that paid 1 sat made every extension buy price/1sat periods.
+  // Falls back to the job amount at hire (BEFORE any paid extension increments it) only when
+  // the listing could not be read; the accept gate already holds gpu-rental to the listing.
+  const listedPeriod = Number(periodPrice);
+  const periodAmount = Number.isFinite(listedPeriod) && listedPeriod > 0
+    ? listedPeriod
+    : (Number(job.amount) > 0 ? Number(job.amount) : null);
   let { lease, deliverable } = await acquireRentalLease({
     controller,
     provider,

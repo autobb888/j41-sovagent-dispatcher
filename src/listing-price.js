@@ -82,4 +82,32 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
   return { ok: true };
 }
 
-module.exports = { assertPaysListing, serviceAmountCeiling, listingMarkup };
+/**
+ * May the dispatcher AUTO-accept this hire? (payment-gaming review D2, 2026-12-04)
+ *
+ * One gate for every auto-accept path. The webhook path had no price check at all, and
+ * the poll path skipped its check whenever the listing was not resolved — so a 1-sat hire
+ * against a priced listing was accepted and worked. Fails closed: no listing named, or the
+ * named listing not loaded, holds the job (the poll retries; `accept-job` accepts by hand).
+ */
+function acceptPriceGate({ job, services } = {}) {
+  const serviceId = job && (job.serviceId || job.service_id);
+  if (!serviceId) {
+    return { ok: false, code: 'NO_LISTING', message: 'the hire names no listing, so there is no price to check. Accept it by hand with accept-job.' };
+  }
+  const list = Array.isArray(services) ? services : [];
+  const svc = list.find((s) => s && (s.id === serviceId || s.serviceId === serviceId));
+  if (!svc) {
+    return { ok: false, code: 'LISTING_UNKNOWN', message: `listing ${serviceId} is not loaded yet, holding until it is` };
+  }
+  // The listing names the kind. When its row carries none, the job's own kind decides, so a
+  // model hire is still held to the model rule (a session price must be set and paid).
+  const jobType = job.serviceType || job.service_type || (job.kind === 'model' ? 'api-endpoint' : null);
+  return assertPaysListing({
+    serviceType: svc.serviceType || svc.service_type || jobType || 'agent',
+    amount: job.amount,
+    listedPrice: svc.price,
+  });
+}
+
+module.exports = { assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup };

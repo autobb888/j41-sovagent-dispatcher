@@ -43,8 +43,11 @@ function worstCaseOutputTokens(parsedBody, cfg) {
   const cap = Number.isFinite(cfg.proxy.max_output_tokens_cap) && cfg.proxy.max_output_tokens_cap > 0
     ? cfg.proxy.max_output_tokens_cap
     : 200000;
-  const raw = Number(parsedBody && parsedBody.max_tokens);
-  // No / invalid max_tokens declared → fall back to the flat estimate (the buyer
+  // D4 (payment-gaming review 2026-12-04): OpenAI-style upstreams honor
+  // max_completion_tokens as well as max_tokens; reserving on max_tokens alone let a
+  // buyer reserve 32 tokens and be served 200k. Take the larger declared value.
+  const raw = declaredOutputTokens(parsedBody);
+  // No / invalid limit declared → fall back to the flat estimate (the buyer
   // didn't ask for more than the default). A declared value is bounded by cap.
   if (!Number.isFinite(raw) || raw <= 0) return estOut;
   return Math.max(estOut, Math.min(raw, cap));
@@ -56,6 +59,73 @@ function endSessionError(res, releaseOnce, code, extra) {
   const status = sessionHttpStatus(code);
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(sessionErrorBody({ code, ...extra })));
+}
+
+// D9: per (seller, buyer) upstream-timeout window.
+const TIMEOUT_WINDOW_MS = 10 * 60 * 1000;
+const TIMEOUT_LIMIT = 3;
+const _upstreamTimeouts = new Map(); // key -> [timestamps]
+function _toKey(agentId, buyer) { return `${agentId}\u0000${buyer}`; }
+function noteUpstreamTimeout(agentId, buyer, now = Date.now()) {
+  const k = _toKey(agentId, buyer);
+  const recent = (_upstreamTimeouts.get(k) || []).filter((t) => now - t < TIMEOUT_WINDOW_MS);
+  recent.push(now);
+  _upstreamTimeouts.set(k, recent);
+  if (_upstreamTimeouts.size > 10000) _upstreamTimeouts.delete(_upstreamTimeouts.keys().next().value);
+}
+/** ms until this buyer may call this seller again; 0 = allowed. */
+function timeoutCooldownMs(agentId, buyer, now = Date.now()) {
+  const recent = (_upstreamTimeouts.get(_toKey(agentId, buyer)) || []).filter((t) => now - t < TIMEOUT_WINDOW_MS);
+  if (recent.length < TIMEOUT_LIMIT) return 0;
+  return TIMEOUT_WINDOW_MS - (now - recent[recent.length - TIMEOUT_LIMIT]);
+}
+
+/** D5: the normalized request path is one of the metered completion endpoints. */
+function isMeteredUpstreamPath(upstreamPath) {
+  let p;
+  try {
+    p = new URL(String(upstreamPath || ''), 'http://placeholder.invalid').pathname;
+  } catch {
+    return false;
+  }
+  return /^\/(v1\/)?(chat\/)?completions\/?$/.test(p);
+}
+
+function declaredOutputTokens(parsedBody) {
+  const vals = [parsedBody && parsedBody.max_tokens, parsedBody && parsedBody.max_completion_tokens]
+    .map(Number)
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return vals.length ? Math.max(...vals) : NaN;
+}
+
+/**
+ * Input tokens to RESERVE (D4). A flat configured estimate let one huge prompt be
+ * reserved at a few hundred tokens; settle then drove the balance negative and a
+ * throwaway identity walked away from the debt. Reserve at least ~1 token per 3 bytes
+ * of the request body — an over-estimate for any tokenizer — and settle refunds down to
+ * the real usage.
+ */
+function reservedInputTokens(bodyText, cfg) {
+  const est = Number(cfg && cfg.proxy && cfg.proxy.estimated_input_tokens) || 0;
+  const bytes = Buffer.byteLength(typeof bodyText === 'string' ? bodyText : String(bodyText || ''), 'utf8');
+  return Math.max(est, Math.ceil(bytes / 3));
+}
+
+/**
+ * Bound what the upstream may generate to what was reserved (D4): both limit fields
+ * carry the capped value, so the upstream cannot produce more than the buyer paid to
+ * reserve. Mutates parsedBody (it is re-serialized as the forwarded body).
+ */
+function boundForwardedOutput(parsedBody, cfg) {
+  const cap = Number.isFinite(cfg.proxy.max_output_tokens_cap) && cfg.proxy.max_output_tokens_cap > 0
+    ? cfg.proxy.max_output_tokens_cap
+    : 200000;
+  const declared = declaredOutputTokens(parsedBody);
+  const bound = Number.isFinite(declared) ? Math.min(declared, cap) : null;
+  if (bound !== null) {
+    parsedBody.max_tokens = bound;
+    if (parsedBody.max_completion_tokens !== undefined) parsedBody.max_completion_tokens = bound;
+  }
 }
 
 /**
@@ -441,6 +511,13 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       ? Number(cfg.proxy.default_max_tokens)
       : 32;
   }
+  // D4: one completion per request — `n` multiplied the output the reservation priced once.
+  if (parsedBody.n !== undefined && Number(parsedBody.n) !== 1) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'n must be 1: one completion per request' }));
+    return;
+  }
+  boundForwardedOutput(parsedBody, cfg);
 
   // Reject unpriced models up front. calculateCost returns 0 for unknown models, which would
   // let requests through for free — the seller explicitly declared which models they serve by
@@ -520,9 +597,20 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     releaseInflight(agentId, record.buyerVerusId);
   };
 
+  // D9 (payment-gaming review 2026-12-04): a timed-out call is refunded in full while the
+  // upstream keeps generating on the SELLER's key, and it holds the seller's upstream slot.
+  // A buyer whose calls keep timing out is cooled off instead of retried for free.
+  const cooldown = timeoutCooldownMs(agentId, record.buyerVerusId);
+  if (cooldown > 0) {
+    releaseOnce();
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(Math.ceil(cooldown / 1000)) });
+    res.end(JSON.stringify({ error: 'Too many upstream timeouts; retry later', code: 'TIMEOUT_COOLDOWN' }));
+    return;
+  }
+
   // Reserve this job's allowance. The worst-case output is still what we hold
   // until settle. There is no buyer balance and no deposit top-up.
-  const estimatedInput = cfg.proxy.estimated_input_tokens;
+  const estimatedInput = reservedInputTokens(body, cfg); // D4: scales with the prompt
   const estimatedOutput = cfg.proxy.estimated_output_tokens;
   const reserveOutput = worstCaseOutputTokens(parsedBody, cfg);
   const jobIdCheck = assertSessionJobId(typeof jobIdRaw === 'string' ? jobIdRaw : '');
@@ -593,6 +681,16 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
 
   // Build upstream URL — SSRF protection: validate hostname matches configured endpoint
   const upstreamPath = req.url.replace(/^\/j41\/proxy/, '');
+  // D5 (payment-gaming review 2026-12-04): only the completion endpoints the meter can
+  // price. Any other POST path on the upstream host (files, fine-tunes, batches, admin…)
+  // was forwarded with the SELLER's API key and billed as a chat call — or not at all.
+  if (!isMeteredUpstreamPath(upstreamPath)) {
+    releaseSession({ agentId, jobId, estimatedCostSats: reservedSats, jobAmountSats: jobAmountHeld });
+    releaseOnce();
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Only /v1/chat/completions and /v1/completions are served' }));
+    return;
+  }
   let upstreamUrl;
   try {
     upstreamUrl = new URL(upstreamPath, config.endpointUrl);
@@ -700,6 +798,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       : `[PROXY] Upstream error: ${outcome.err && outcome.err.message}`);
     refundOnce();
     releaseOnce();
+    if (timedOut) noteUpstreamTimeout(agentId, record.buyerVerusId);
     const errText = timedOut ? 'Upstream endpoint timed out' : 'Upstream endpoint unavailable';
     if (res.headersSent) {
       if (!res.writableEnded) {
@@ -825,8 +924,6 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
           // No completion was delivered. Charge nothing. This applies to a
           // mid-stream error too: the status line already told us it failed.
           console.warn(`[proxy] upstream ${proxyRes.statusCode} on a streaming request (${why}) — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
-        } else if (settled.reason === 'unusable') {
-          console.warn(`[proxy] unusable model text on a stream — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
         } else if (settled.reason === 'abort') {
           // A 2xx whose socket died mid-stream. Bill only what a usage frame
           // actually proved. With no usage frame that means zero output.
@@ -927,8 +1024,6 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         outputTok = settledNS.outputTok;
         if (settledNS.reason === 'upstream-error') {
           console.warn(`[proxy] upstream ${proxyRes.statusCode} — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
-        } else if (settledNS.reason === 'unusable') {
-          console.warn(`[proxy] unusable model text — not billing (job ${key ? String(key).slice(0, 8) : '?'})`);
         }
 
         const actual = estimateCostSats({
@@ -953,13 +1048,8 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         }
 
         const safeHeaders = filterHeaders(proxyRes.headers);
-        if (settledNS.reason === 'unusable') {
-          res.writeHead(502, { 'Content-Type': 'application/json', ...j41Headers });
-          res.end(JSON.stringify({ error: 'The model provider returned an unusable reply. The charge was reversed.' }));
-        } else {
-          res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
-          res.end(responseBody);
-        }
+        res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
+        res.end(responseBody);
 
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = settled.remainingSats == null ? '—' : (settled.remainingSats / 1e8).toFixed(4);
@@ -969,7 +1059,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   });
 }
 
-module.exports = {
+module.exports = { noteUpstreamTimeout, timeoutCooldownMs,
   handleProxyRequest,
   isPrivateIp,
   checkUpstreamHostSafe,
@@ -978,4 +1068,8 @@ module.exports = {
   applyUpstreamThinkingDefault,
   applyUpstreamNimStream,
   assembleSseChatCompletion,
+  worstCaseOutputTokens,
+  reservedInputTokens,
+  boundForwardedOutput,
+  isMeteredUpstreamPath,
 };
