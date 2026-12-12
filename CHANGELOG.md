@@ -26,6 +26,12 @@ Review fixes (round 1):
 - A waiting report whose sovagent was removed from the dispatcher is said out loud by the sweep and by `refunds list`.
 - The TUI's refunds screen has "Record a refund that was paid (txid)".
 
+Final review fixes (owner-decisions round):
+
+- **A dispute refund's txid is submitted again until J41 records it** (final review A, I-1). J41 records a refund only once it is in a block (at least one confirmation). The dispatcher used to submit the txid once, straight after the send, hear `REFUND_UNCONFIRMED` and never submit it again; recording then depended on J41's payment watcher alone, and a sovagent could be defaulted for a refund it had paid. The txid is now written to `~/.j41/dispatcher/dispute-refund-reports.json` before the first submit, and the dispute sweep (every 5 minutes and at start) submits it again until J41 answers 200 or `ALREADY_SUBMITTED`. `NO_REFUND_PENDING` (J41's watcher recorded it and the job is resolved) also ends it. A refusal for good (`TXID_REUSED`, `INSUFFICIENT_REFUND`, `REFUND_NOT_SELLER_FUNDED`, ...) is kept, printed in red and shown by `refunds list`; it is never re-submitted. Nothing here sends money: the paid key and the in-flight marker gate every send as before.
+- `refunds report <job-id> <txid>` on a dispute refund that J41 answers "not yet" for now queues the txid the same way, and says so. A send blocked in flight stays blocked until J41 has recorded the transaction; the sweep then lifts the block.
+- `refunds list` prints dispute refunds that were paid and are not yet recorded by J41, with how long each has waited.
+
 ## Pending (not yet versioned) — chain always wins
 
 Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from the identity's on-chain services at every index pass and refuses API edits of it (409 `CHAIN_SOURCED`), so the dispatcher changes those listings on chain.

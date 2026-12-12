@@ -678,7 +678,8 @@ test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report
   answer = j41Error(400, 'REFUND_UNCONFIRMED', 'not yet');
   const no = await quiet(() => refundsReport(state, JOB, TX('c')));
   assert.equal(no.out.recorded, false);
-  assert.match(no.text, /stays BLOCKED: that send may have landed/);
+  assert.match(no.text, /stays BLOCKED until then: that send may have landed/);
+  assert.match(no.text, /submitted again on every dispute sweep/); // final review A, I-1: queued for the sweep
   assert.doesNotMatch(no.text, /unblock/);
   assert.ok(readRefundInflight(JOB));
   assert.equal(ledger()[JOB].status, 'approved');

@@ -239,6 +239,8 @@ const REFUND_LOCKS_DIR = path.join(DISPATCHER_DIR, 'refund-locks');
 // refund transactions it sent for stranded legs that J41 has not recorded yet.
 const DISPATCHER_INSTANCE_PATH = path.join(DISPATCHER_DIR, 'instance.json');
 const STRANDED_REPORTS_PATH = path.join(DISPATCHER_DIR, 'stranded-reports.json');
+// Dispute refunds sent whose txid J41 has not recorded yet (src/dispute-refund-reports.js).
+const DISPUTE_REPORTS_PATH = path.join(DISPATCHER_DIR, 'dispute-refund-reports.json');
 const FINALIZE_STATE_FILENAME = 'finalize-state.json';
 
 const J41_API_URL = cfg.platform.api_url;
@@ -11723,13 +11725,10 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       await recordStrandedRefundSent(agent, jobId, entry, txid, ledgerPath);
     } else {
       // Only close the dispute on-chain when this refund is tied to a dispute.
-      if (entry.disputeId) {
-        try {
-          await agent.client.submitRefundTxid(jobId, txid);
-        } catch (e) {
-          console.log(`  [refund] ⚠️  Could not record refund on platform: ${e.message}`);
-        }
-      }
+      // J41 records a refund only once it is in a block, so the first answer is
+      // normally "not yet". The txid is queued first and the dispute sweep submits
+      // it again until J41 has recorded it (final review A, I-1).
+      if (entry.disputeId) await recordDisputeRefundSent(agent, jobId, entry, txid, ledgerPath);
 
       try {
         await agent.client.sendChatMessage(jobId, `System failure — ${refundPercent}% refund issued. TX: ${txid}`);
@@ -11882,6 +11881,10 @@ async function sweepDisputesForRefund(state) {
     try {
       const agent = await getAgentSession(state, agentInfo);
 
+      // Refunds already sent whose txid J41 has not recorded (it was unconfirmed,
+      // or J41 was unreachable): submitted again until it answers. Sends nothing.
+      await resubmitDisputeRefunds(agentInfo, agent);
+
       let jobs;
       try {
         const listed = await fetchSellerDisputedJobs(agent.client, {
@@ -12001,6 +12004,10 @@ const {
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE,
 } = require('./stranded-refunds.js');
+const {
+  loadDisputeReports, queueDisputeReport, settleDisputeReport, submitDisputeRefund,
+  reportAgeMs: disputeReportAgeMs, STALE_DISPUTE_REPORT_MS,
+} = require('./dispute-refund-reports.js');
 
 function dispatcherSelfAddresses(state) {
   const self = new Set();
@@ -12033,6 +12040,8 @@ function settleRefundRecorded(key, txid, ledgerPath) {
   markJobRefunded(key);
   if (String(key).startsWith(STRANDED_PREFIX)) {
     try { settleStrandedReport(STRANDED_REPORTS_PATH, key, null); } catch { /* reported again next sweep; J41 answers 200 */ }
+  } else {
+    try { settleDisputeReport(DISPUTE_REPORTS_PATH, key, null); } catch { /* submitted again next sweep; J41 answers ALREADY_SUBMITTED */ }
   }
   if (readRefundInflight(key)) {
     if (!loadRefundedJobs().has(key)) {
@@ -12114,6 +12123,76 @@ async function verifyStrandedEntry(agent, entry) {
   const mismatch = strandedLegMismatch(entry, claim.leg);
   if (mismatch) return { ok: false, definite: true, message: `the stored entry no longer matches J41: ${mismatch}` };
   return { ok: true, leg: claim.leg };
+}
+
+/**
+ * After a dispute refund was broadcast: keep the txid until J41 has recorded it,
+ * and submit it once now. Never throws (the money has left; nothing here may
+ * make the caller think it has not).
+ */
+async function recordDisputeRefundSent(agent, jobId, entry, txid, ledgerPath) {
+  try {
+    queueDisputeReport(DISPUTE_REPORTS_PATH, jobId, { txid, agentInfoId: entry.agentInfoId });
+  } catch (e) {
+    console.error(`  [refund] ⚠️  ${jobId}: could not save the refund txid for re-submitting (${e.message}).`);
+    console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${jobId} ${txid}`);
+  }
+  await sendDisputeReport(agent, jobId, txid, ledgerPath);
+}
+
+/** One submit of one dispute refund txid. Returns true when nothing is left to submit. Never throws. */
+async function sendDisputeReport(agent, jobId, txid, ledgerPath, queued) {
+  const out = await submitDisputeRefund(agent.client, jobId, txid);
+  if (out.done) {
+    settleRefundRecorded(jobId, txid, ledgerPath);
+    console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: J41 recorded the refund (${txid})`);
+    return true;
+  }
+  if (out.closed) {
+    // J41's payment watcher recorded it and the job is resolved, or the dispute ended another way.
+    try { settleDisputeReport(DISPUTE_REPORTS_PATH, jobId, null); } catch { /* asked again next sweep; same answer */ }
+    console.log(`  [refund] ${jobId.substring(0, 8)}: J41 has no refund pending on this job any more — ${txid} is not submitted again`);
+    return true;
+  }
+  if (out.retry) {
+    console.log(`  [refund] ⏳ ${jobId.substring(0, 8)}: J41 has not recorded the refund yet (${out.code}) — it is submitted again on the next dispute sweep`);
+    if (queued && out.code === 'TX_NOT_FOUND' && !queued.staleWarnedAt && disputeReportAgeMs(queued) >= STALE_DISPUTE_REPORT_MS) {
+      console.error(`\x1b[31m  [refund] ⚠️  ${jobId}: J41 still does not see the refund transaction ${txid}, ${Math.round(STALE_DISPUTE_REPORT_MS / 3600000)} hours after it was sent.\x1b[0m`);
+      console.error('  [refund]    Look it up on-chain. Nothing is sent again by itself; the dispute deadline keeps running.');
+      try { settleDisputeReport(DISPUTE_REPORTS_PATH, jobId, { staleWarnedAt: new Date().toISOString() }); } catch { /* said above */ }
+    }
+    return false;
+  }
+  try {
+    settleDisputeReport(DISPUTE_REPORTS_PATH, jobId, { refusedAt: new Date().toISOString(), refusedCode: out.code, refusedMessage: String(out.message || '').slice(0, 300) });
+  } catch { /* the line below is the record */ }
+  const code = String(out.code).replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+  console.error(`\x1b[31m  [refund] ⛔ ${jobId}: J41 REFUSED the refund transaction ${txid} (${code}: ${untrusted(out.message, 200)}).\x1b[0m`);
+  console.error('  [refund]    The dispute still reads as owed on J41. Nothing is sent again by itself; check the transaction,');
+  console.error(`  [refund]    then: j41-dispatcher refunds report ${jobId} <txid>`);
+  return false;
+}
+
+/**
+ * Submit again every dispute refund txid this dispatcher sent for `agentInfo`
+ * that J41 has not recorded. Sends no money. Never throws.
+ */
+async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
+  let reports;
+  try {
+    reports = loadDisputeReports(DISPUTE_REPORTS_PATH);
+  } catch (e) {
+    console.error(`\x1b[31m[DisputeSweep] ${e.message}\x1b[0m`);
+    return;
+  }
+  for (const [jobId, r] of Object.entries(reports)) {
+    if (!r || r.agentInfoId !== agentInfo.id || r.refusedAt) continue;
+    try {
+      await sendDisputeReport(agent, jobId, r.txid, ledgerPath, r);
+    } catch (e) {
+      console.error(`[DisputeSweep] ${agentInfo.id}: could not re-submit the refund of ${jobId.substring(0, 8)} — ${e.message}`);
+    }
+  }
 }
 
 /**
@@ -12464,16 +12543,19 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
     const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
     if (!agentInfo) throw new Error(`Agent ${entry.agentInfoId} not found for ${jobId}`);
     const agent = await getAgentSession(state, agentInfo);
-    try {
-      await agent.client.submitRefundTxid(jobId, txid);
-    } catch (e) {
-      // J41 already holds a refund transaction for this dispute: the refund is recorded.
-      if (!(e && e.code === 'ALREADY_SUBMITTED')) {
-        const code = String((e && e.code) || 'ERROR').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
-        console.error(`[refunds] J41 did not record ${txid} as the refund of ${jobId} (${code}: ${untrusted(e && e.message, 200)}). Nothing changed here.`);
-        if (inflight) console.error('[refunds]    Its earlier send stays BLOCKED: that send may have landed. Report again once the transaction has confirmed.');
-        return { recorded: false, code };
+    // J41 already holding a refund transaction for this dispute (ALREADY_SUBMITTED) counts as recorded.
+    const out = await submitDisputeRefund(agent.client, jobId, txid);
+    if (!out.done) {
+      const code = String(out.code || 'ERROR').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+      console.error(`[refunds] J41 did not record ${txid} as the refund of ${jobId} (${code}: ${untrusted(out.message, 200)}). Nothing changed here.`);
+      // "Not yet" (unconfirmed, J41 busy): the dispute sweep submits it again by itself until J41 answers.
+      let queued = false;
+      if (out.retry) {
+        try { queueDisputeReport(DISPUTE_REPORTS_PATH, jobId, { txid, agentInfoId: entry.agentInfoId }); queued = true; } catch { /* said below */ }
       }
+      if (queued) console.error('[refunds]    It is submitted again on every dispute sweep until J41 records it. Nothing is sent.');
+      if (inflight) console.error('[refunds]    Its earlier send stays BLOCKED until then: that send may have landed.' + (queued ? '' : ' Report again once the transaction has confirmed.'));
+      return { recorded: false, code, queued };
     }
   } else if (!inflight) {
     throw new Error(`${jobId} has no blocked send to resolve and no dispute to report a refund to`);
@@ -12544,6 +12626,7 @@ function refundsList(state, opts = {}, ledgerPath) {
   if (visible.length === 0) {
     console.log('No pending refunds.');
     printStrandedReportBacklog(state);
+    printDisputeReportBacklog(state);
     return visible;
   }
 
@@ -12582,6 +12665,7 @@ function refundsList(state, opts = {}, ledgerPath) {
   }
   console.log(`\nTotal: ${visible.length}`);
   printStrandedReportBacklog(state);
+  printDisputeReportBacklog(state);
   return visible;
 }
 
@@ -12614,6 +12698,36 @@ function printStrandedReportBacklog(state) {
       console.log(`        j41-dispatcher refunds report ${key} <new txid>`);
     } else {
       console.log('      waiting (unconfirmed, or the platform was unreachable) — the dispatcher reports it again by itself');
+    }
+  }
+}
+
+/** `refunds list`: dispute refunds this dispatcher sent whose txid J41 has not recorded yet. */
+function printDisputeReportBacklog(state) {
+  let all;
+  try {
+    all = loadDisputeReports(DISPUTE_REPORTS_PATH);
+  } catch (e) {
+    console.log(`\n⛔ ${e.message}`);
+    return;
+  }
+  const reports = Object.entries(all);
+  if (reports.length === 0) return;
+  const known = new Set(((state && state.agents) || []).map(a => a.id));
+  console.log(`\n⚠️  ${reports.length} dispute refund(s) PAID and not yet recorded by J41:`);
+  for (const [jobId, r] of reports) {
+    const ageMs = disputeReportAgeMs(r);
+    const age = ageMs >= 3600000 ? `${Math.floor(ageMs / 3600000)}h` : `${Math.round(ageMs / 60000)}m`;
+    console.log(`   ${jobId}  tx ${r.txid}  (waiting ${age})`);
+    if (r.refusedAt) {
+      console.log(`      J41 REFUSED it (${String(r.refusedCode || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)}: ${untrusted(r.refusedMessage, 200)}). Nothing is sent again by itself.`);
+      console.log(`      check the transaction, then: j41-dispatcher refunds report ${jobId} <txid>`);
+    } else if (state && !known.has(r.agentInfoId)) {
+      console.log(`      NOT being submitted: sovagent ${untrusted(r.agentInfoId, 40)} is no longer in this dispatcher. Add it back.`);
+    } else if (ageMs >= STALE_DISPUTE_REPORT_MS) {
+      console.log(`      ⚠️  J41 has not recorded it after ${age}. Look the transaction up on-chain; the dispute deadline keeps running.`);
+    } else {
+      console.log('      waiting for its first confirmation (or J41 was unreachable) — the dispatcher submits it again by itself');
     }
   }
 }
@@ -18985,7 +19099,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
