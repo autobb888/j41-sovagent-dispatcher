@@ -158,9 +158,22 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
   const short = String(jobId).slice(0, 8);
   let entry = state.heldHires.get(jobId);
   const first = !entry;
-  const refundKey = (gate && gate.refundKey) || null;
   // Where the hire's refund leg stands in the approval queue decides what the operator is told.
-  const legState = refundKey ? refundKeyState(typeof refundLedger === 'function' ? refundLedger() : refundLedger, refundKey) : null;
+  const ledger = typeof refundLedger === 'function' ? refundLedger() : refundLedger;
+  let refundKey = (gate && gate.refundKey) || null;
+  let legState = refundKey ? refundKeyState(ledger, refundKey) : null;
+  if (!refundKey && stage === 'refund') {
+    // J41 shows no leg now (it vanished, or this J41 is older than hire legs). The queue
+    // may still hold one from before: filed, approved, even SENT. Then the hand-refund
+    // advice would pay the buyer a second time, so the queue's state speaks instead.
+    // Only "not filed" and "could not be read" leave the hand wording.
+    const hireKey = strandedKey(hireLegId(jobId));
+    const queued = refundKeyState(ledger, hireKey);
+    if (queued !== 'unfiled' && queued !== 'unknown') {
+      refundKey = hireKey;
+      legState = queued;
+    }
+  }
   const changed = !first && (entry.code !== code || entry.paid !== isPaid || (entry.legState || null) !== legState);
   if (first) {
     entry = { jobId, agentId: agentId || null, heldSince: now, lastWarnAt: 0, warnings: 0 };
@@ -453,7 +466,14 @@ function dismissHeldHire(state, jobId, refundLedger) {
     }
   }
   clearHeldHire(state, jobId);
-  return { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
+  const out = { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
+  if (refundLedger && entry.stage === 'refund') {
+    // Dismissed because the refund already went out through the queue. Say so, so the
+    // dismissal is not read as "now pay it by hand".
+    const key = strandedKey(hireLegId(jobId));
+    if (refundKeyState(refundLedger, key) === 'sent') out.note = legAdvice(key, 'sent');
+  }
+  return out;
 }
 
 /** Read model for health and status. A paid held hire is an operator item. */
