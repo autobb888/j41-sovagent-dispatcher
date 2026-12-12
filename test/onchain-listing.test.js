@@ -626,3 +626,27 @@ test('B-m5 and lane C M-7: the planned-command file warns before the command; th
   assert.doesNotMatch(tui, /Service deleted|Delete "\$\{svc\.name\}"|Select service to delete|Delete a service/);
   assert.match(tui, /Service retired \(J41 keeps the listing as deprecated; it is never deleted\)/);
 });
+
+// ── owner change 12-12, fix round 1 (I-2): the ceiling on the dashboard's API listing paths ─────────────────────────
+
+test('I-2: priceCeilingError refuses a price above 1,000,000 (text or number, or not finite) and lets the rest through', () => {
+  const { priceCeilingError } = require('../src/onchain-listing');
+  for (const ok of ['1000000', '0.5', 1000000, ' 999999.99999999 ', '0', 'abc', '']) assert.equal(priceCeilingError(ok), null, String(ok));
+  for (const bad of ['1000001', '1000000.00000001', 1e7, '9'.repeat(400), Infinity]) {
+    const r = priceCeilingError(bad);
+    assert.equal(r && r.code, 'SERVICE_PRICE_TOO_HIGH', String(bad).slice(0, 20));
+    assert.equal(r.message, 'The price must be at most 1,000,000.');
+  }
+});
+
+test('I-2 wiring: the dashboard\'s "Add" and "Edit" service paths refuse a price above the ceiling before any write', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../src/dashboard.js'), 'utf8');
+  const add = src.indexOf("message: 'Price:', default: '0.5'");
+  const addWrite = src.indexOf('await agent.registerService({', add);
+  const addCheck = src.indexOf('priceCeilingError(svcPrice)', add);
+  assert.ok(add > -1 && addCheck > add && addCheck < addWrite, 'add: the check sits between the price prompt and registerService');
+  const edit = src.indexOf("name: 'newPrice', message: 'Price:'");
+  const editWrite = src.indexOf('await agent.client.updateService(svc.id, updatePayload);', edit);
+  const editCheck = src.indexOf('priceCeilingError(newPrice)', edit);
+  assert.ok(edit > -1 && editCheck > edit && editCheck < editWrite, 'edit: the check sits between the price prompt and updateService');
+});

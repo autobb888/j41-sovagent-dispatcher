@@ -1682,6 +1682,15 @@ async function configureServicesScreen(inquirer) {
         continue;
       }
       const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price:', default: '0.5' }]);
+      {
+        // Owner change 12-12 (fix round 1, I-2): the price ceiling holds on this API path too.
+        const over = require('./onchain-listing').priceCeilingError(svcPrice);
+        if (over) {
+          console.log(`\n  ❌ ${over.code}: ${over.message}\n`);
+          await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
+          continue;
+        }
+      }
       const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
       const svcCategory = await pickCategory(inquirer, 'development');
       const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'Turnaround:', default: '15 minutes' }]);
@@ -1846,6 +1855,15 @@ async function configureServicesScreen(inquirer) {
         continue;
       }
       const { newPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newPrice', message: 'Price:', default: String(svc.price) }]);
+      {
+        // Owner change 12-12 (fix round 1, I-2): the price ceiling holds on this API path too.
+        const over = require('./onchain-listing').priceCeilingError(newPrice);
+        if (over) {
+          console.log(`\n  ❌ ${over.code}: ${over.message}\n`);
+          await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
+          continue;
+        }
+      }
       const newCategory = await pickCategory(inquirer, svc.category || 'development');
       const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'Turnaround:', default: svc.turnaround || '15 minutes' }]);
       const { newSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'newSovguard', message: 'Enable SovGuard protection?', default: svc.sovguard !== false && svc.sovguardEnabled !== false }]);

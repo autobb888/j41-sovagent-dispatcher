@@ -176,6 +176,18 @@ function servicesAdditions(services) {
 
 // ── the price rule ─────────────────────────────────────────────────────────
 
+/**
+ * Owner change 12-12, fix round 1 (I-2): the ceiling on a price typed into the dashboard's API listing paths ("Add" and
+ * "Edit" a service), which do not go through parsePriceText. A price above MAX_SERVICE_PRICE (or not finite) is
+ * refused; anything else is left to the rule J41 applies (the API answers 400 for a bad price).
+ */
+function priceCeilingError(raw) {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (typeof raw !== 'number' && String(raw ?? '').trim() === '') return null;
+  if (Number.isNaN(n) || n <= MAX_SERVICE_PRICE) return null;
+  return fail('SERVICE_PRICE_TOO_HIGH', `The price must be at most ${MAX_SERVICE_PRICE.toLocaleString('en-US')}.`);
+}
+
 /** A price as given: a plain decimal of up to 8 places ("0.50" stays "0.50"). */
 function parsePriceText(raw) {
   let text;
@@ -658,6 +670,7 @@ module.exports = {
   STATUS_KEY,
   MIN_SERVICE_PRICE,
   MAX_SERVICE_PRICE,
+  priceCeilingError,
   SERVICE_TEXT_LIMITS,
   serviceLimitsError,
   ZERO_PRICE_SERVICE_TYPES,
