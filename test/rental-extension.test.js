@@ -33,7 +33,10 @@ function stubProvider() {
 }
 
 // Boot a rental exactly as the live path does — no invented job fields.
-async function bootRental({ jobTimeoutMin, amount = 2, now = NOW } = {}) {
+// The wired path passes the LISTED period price. The accept gate holds a GPU hire to exactly
+// that price, so for an honest hire it equals the amount; tests that need them to differ pass
+// periodPrice themselves.
+async function bootRental({ jobTimeoutMin, amount = 2, periodPrice = amount, now = NOW } = {}) {
   const sealed = [];
   const state = { active: new Map(), emitEvent() {} };
   const controller = createSupplyController({
@@ -53,6 +56,7 @@ async function bootRental({ jobTimeoutMin, amount = 2, now = NOW } = {}) {
     controller, provider: stubProvider(), client,
     signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }),
     jobTimeoutMin,
+    periodPrice,
     now,
   });
   state.computeSupply = controller;
@@ -84,9 +88,26 @@ test('the period falls back to 60 minutes only when the caller supplies none', a
   assert.equal(lease.expiresAt, NOW + 60 * MIN);
 });
 
-test('the period price is captured from the job amount at hire', async () => {
+test('the period price is the listed price handed in at hire', async () => {
   const { lease } = await bootRental({ jobTimeoutMin: 60, amount: 2.5 });
   assert.equal(lease.rentalPeriodAmount, 2.5);
+});
+
+// D2, behaviourally. An underpaid hire accepted by hand must not make every extension buy
+// listed/paid periods: the lease carries the LISTED price, never the job amount.
+test('the period price is the listing, not what the job paid', async () => {
+  const { lease } = await bootRental({ jobTimeoutMin: 60, amount: 1, periodPrice: 2 });
+  assert.equal(lease.rentalPeriodAmount, 2);
+  assert.equal(rentalExtensionGrant({ amount: 1, periodAmount: lease.rentalPeriodAmount, periodMin: 60 }), null, 'one more underpayment buys nothing');
+  assert.deepEqual(rentalExtensionGrant({ amount: 2, periodAmount: lease.rentalPeriodAmount, periodMin: 60 }), { periods: 1, minutes: 60, ms: 60 * MIN });
+});
+
+test('with no listed price the lease carries none, and no extension is sold', async () => {
+  for (const periodPrice of [null, 0, NaN, 'abc', -1]) {
+    const { lease } = await bootRental({ jobTimeoutMin: 60, amount: 0.00000001, periodPrice });
+    assert.equal(lease.rentalPeriodAmount, null, `periodPrice=${String(periodPrice)} must never fall back to the job amount`);
+    assert.equal(rentalExtensionGrant({ amount: 5, periodAmount: lease.rentalPeriodAmount, periodMin: 60 }), null);
+  }
 });
 
 test('rentalExtensionGrant sells whole periods only and fails closed without a price', () => {

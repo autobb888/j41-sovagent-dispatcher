@@ -2,6 +2,11 @@
 // Pure selector: which agents still need a capability retry. Caller stops the
 // retry timer when this returns empty.
 function stillFailed(state, agents) {
-  return agents.filter(a => state.capabilities.get(a.id)?._fetchFailed === true);
+  // `_servicesFetchFailed`: the identity loaded but the J41 listings did not. The accept
+  // price gate needs those rows, so the agent is retried until they load.
+  return agents.filter((a) => {
+    const cap = state.capabilities.get(a.id);
+    return !!cap && (cap._fetchFailed === true || cap._servicesFetchFailed === true);
+  });
 }
 module.exports = { stillFailed };

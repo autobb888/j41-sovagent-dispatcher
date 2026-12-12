@@ -42,6 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo } = require('./held-hires.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -3245,6 +3246,48 @@ program
     if (!result.ok) process.exit(1);
   });
 
+/**
+ * What `accept-job` prints before it signs: the hire's amount, the listed price read fresh
+ * from J41, and what the automatic price gate says. Never throws and never blocks the
+ * accept — the operator's by-hand accept is the override; this makes it an informed one.
+ */
+async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
+  const { acceptPriceGate } = require('./listing-price');
+  const { holdReason } = require('./held-hires.js');
+  const coin = (job && job.currency) || NATIVE_COIN;
+  const serviceId = job && (job.serviceId || job.service_id);
+  const lines = [`  Hire pays:    ${job && job.amount != null ? job.amount : '?'} ${coin}`];
+  let row = null;
+  let readError = null;
+  if (serviceId && client && typeof client.getService === 'function') {
+    try {
+      const res = await client.getService(serviceId);
+      row = res && res.id ? res : (res && res.data) || null;
+    } catch (e) {
+      readError = (e && e.message) || 'no answer';
+    }
+  }
+  if (!serviceId) {
+    lines.push('  Listed price: the hire names no listing');
+  } else if (!row) {
+    lines.push(`  Listed price: listing ${serviceId} could not be read from J41${readError ? ` (${readError})` : ''}`);
+  } else {
+    const kind = row.serviceType || row.service_type || 'agent';
+    lines.push(`  Listed price: ${row.price != null ? untrusted(String(row.price), 40) : 'not set'} ${untrusted(String(row.currency || coin), 20)} (${untrusted(String(kind), 30)}${row.name ? `, "${untrusted(row.name, 80)}"` : ''})`);
+  }
+  const mine = !!row && listingBelongsTo(row, agentInfo);
+  const gate = row && !mine
+    ? { ok: false, code: 'LISTING_NOT_OURS', message: `listing ${serviceId} is not one of ${agentInfo && agentInfo.id}'s listings on J41` }
+    : acceptPriceGate({ job, services: row ? [row] : [] });
+  if (gate.ok) {
+    lines.push('  Price gate:   passes — the dispatcher would accept this hire on its own');
+  } else {
+    lines.push(`  Price gate:   HOLDS (${gate.code}) — ${holdReason(gate, job)}`);
+    lines.push('  ⚠  You are accepting by hand a hire the automatic gate refuses.');
+  }
+  return lines;
+}
+
 program
   .command('accept-job <agent-id> <job-id>')
   .description('One-shot accept a stacked hire without changing sales-mode or preferAllowlist')
@@ -3287,6 +3330,11 @@ program
           console.error(`❌ RENTAL_LAN_HOST: ${lanErr.message}`);
           process.exit(1);
         }
+      }
+      // Say what is being accepted. This command is how an operator accepts a hire the
+      // automatic price gate is holding, so it shows the listed price and the gate's answer.
+      for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: { id: agentId, identity: keys.identity, iAddress: keys.iAddress } })) {
+        console.log(line);
       }
       const timestamp = Math.floor(Date.now() / 1000);
       const sig = signMessage(keys.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
@@ -7825,7 +7873,8 @@ program
         if (pending.length === 0) { clearInterval(retryTimer); return; }
         console.log(`[Capabilities] Retrying ${pending.length} agent(s)...`);
         for (const agentInfo of pending) {
-          const ok = await loadAgentCapabilities(state, agentInfo);   // re-runs full load, clears _fetchFailed on success
+          let ok = await loadAgentCapabilities(state, agentInfo);   // re-runs full load, clears _fetchFailed on success
+          if (ok && stillFailed(state, [agentInfo]).length > 0) ok = false; // listings still not loaded
           if (ok) {
             await loadAgentDisputePolicy(state, agentInfo);
             console.log(`[Capabilities] ✓ ${agentInfo.id} healed`);
@@ -10377,10 +10426,17 @@ async function loadAgentCapabilities(state, agentInfo) {
 
     // Also fetch platform services (has serviceType, endpointUrl, modelPricing)
     let platformServices = [];
+    // The accept price gate needs the PLATFORM rows: only they carry the listing id a hire
+    // names. This failure used to be swallowed, so every hire for the agent was held until a
+    // restart. It is recorded, and the capability retry loads the listings again.
+    let servicesFetchFailed = false;
     try {
       const svcResp = await agent.client.getAgentServices(agentInfo.iAddress || agentInfo.identity);
       platformServices = svcResp.data || svcResp || [];
-    } catch {}
+    } catch (e) {
+      servicesFetchFailed = true;
+      console.warn(`  ${agentInfo.id}: could not load its J41 listings (${e && e.message}) — retrying; a hire is checked against a fresh read of its own listing meanwhile`);
+    }
 
     const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
@@ -10449,11 +10505,12 @@ async function loadAgentCapabilities(state, agentInfo) {
         hasWorkspaceKey,
         services,
         profile: decoded.profile,
+        ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}),
       });
       const apiCount = services.filter(s => s.serviceType === 'api-endpoint' || s.endpointUrl || s._isApiEndpoint).length;
       console.log(`  ${agentInfo.id}: workspace=${hasWorkspace || hasWorkspaceKey}, services=${services.length}${apiCount > 0 ? `, api-endpoints=${apiCount}` : ''}`);
     } else {
-      state.capabilities.set(agentInfo.id, { workspace: false, services: platformServices, profile: null });
+      state.capabilities.set(agentInfo.id, { workspace: false, services: platformServices, profile: null, ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}) });
       console.log(`  ${agentInfo.id}: no VDXF data on-chain, ${platformServices.length} platform services`);
     }
     return true;
@@ -13762,6 +13819,7 @@ async function pollForJobs(state) {
 
         // ── Step 1: Accept the job (sign commitment) if not already accepted ──
         const pending = state.pendingPayment.get(job.id);
+        if (job.status !== 'requested') clearHeldHire(state, job.id); // accepted by hand, or moved on
 
         if (job.status === 'requested' && !pending?.accepted) {
           try {
@@ -13829,14 +13887,15 @@ async function pollForJobs(state) {
               // D2: one fail-closed price gate for every auto-accept path.
               {
                 const { acceptPriceGate } = require('./listing-price');
-                const priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+                let priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+                // The snapshot is from boot. Read this one listing again before holding.
+                if (!priceGate.ok) priceGate = await recheckGateWithListing({ gate: priceGate, job: fullJob, client: agent.client, agentInfo, state });
                 if (!priceGate.ok) {
-                  if (!state._inviteHeld.has(`price:${job.id}`)) {
-                    state._inviteHeld.add(`price:${job.id}`);
-                    console.warn(`[PRICE] not accepting ${String(job.id).slice(0, 8)}: ${priceGate.message}`);
-                  }
+                  // A held hire may already be paid: event, health item, repeated warning.
+                  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
                   continue;
                 }
+                clearHeldHire(state, job.id);
               }
               const timestamp = Math.floor(Date.now() / 1000);
               const acceptSig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
@@ -14276,14 +14335,13 @@ async function handleWebhookEvent(state, agentId, payload) {
           // D2: the webhook path had no price check at all. Same gate as the poll path.
           {
             const { acceptPriceGate } = require('./listing-price');
-            const priceGate = acceptPriceGate({ job: fullJob, services: _rentalSvcs });
+            let priceGate = acceptPriceGate({ job: fullJob, services: _rentalSvcs });
+            if (!priceGate.ok) priceGate = await recheckGateWithListing({ gate: priceGate, job: fullJob, client: agent.client, agentInfo, state });
             if (!priceGate.ok) {
-              if (!state._inviteHeld.has(`price:${jobId}`)) {
-                state._inviteHeld.add(`price:${jobId}`);
-                console.warn(`[PRICE] not accepting ${String(jobId).slice(0, 8)}: ${priceGate.message}`);
-              }
+              noteHeldHire(state, { jobId, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
               return;
             }
+            clearHeldHire(state, jobId);
           }
           const timestamp = Math.floor(Date.now() / 1000);
           const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
@@ -14634,6 +14692,18 @@ async function handleWebhookEvent(state, agentId, payload) {
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
+          // The same fail-closed price gate as every other auto-accept. The poll path already
+          // gates this job; the award webhook accepted it with no check.
+          {
+            const { acceptPriceGate } = require('./listing-price');
+            let priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+            if (!priceGate.ok) priceGate = await recheckGateWithListing({ gate: priceGate, job: fullJob, client: agent.client, agentInfo, state });
+            if (!priceGate.ok) {
+              noteHeldHire(state, { jobId: bountyJobId, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
+              return;
+            }
+            clearHeldHire(state, bountyJobId);
+          }
           if (!(await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig()))) {
             console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${bountyJobId.substring(0, 8)}, buyer not charged`);
             state.emitEvent?.('job.declined_llm_down', { jobId: bountyJobId, agentId: agentInfo.id });
@@ -16810,6 +16880,9 @@ async function startRentalJobWired(state, job, agentInfo) {
   const { rentalPeriodMinOf, periodMinFromTurnaround, formatRentalPeriod } = require('./rental-period');
   let listedMin = null;
   let listedPrice = null;
+  // The period price comes from the listing or not at all. `priceRead` says the listing
+  // answered with a price (0 is an answer: a free listing sells no paid extensions).
+  let priceRead = false;
   try {
     const serviceId = job && (job.serviceId || job.service_id);
     const client = agent && (agent.client || agent._client);
@@ -16817,12 +16890,24 @@ async function startRentalJobWired(state, job, agentInfo) {
       const svc = await client.getService(serviceId);
       const row = svc && svc.turnaround != null ? svc : (svc && svc.data);
       listedMin = periodMinFromTurnaround(row && row.turnaround);
-      const p = Number(row && row.price);
+      const rawPrice = row && row.price;
+      const p = rawPrice === null || rawPrice === undefined || rawPrice === '' ? NaN : Number(rawPrice);
+      priceRead = Number.isFinite(p) && p >= 0;
       listedPrice = Number.isFinite(p) && p > 0 ? p : null;
     }
   } catch (e) {
     console.warn(`[Rental] could not read listing period for ${job && job.id}: ${e && e.message}`);
   }
+  if (!priceRead) {
+    // Never price the period from the job amount: after a by-hand accept of an underpaid
+    // hire that makes every extension buy extra periods. Hold; the next poll reads it again.
+    noteHeldHire(state, {
+      jobId: job && job.id, agentId: agentInfo && agentInfo.id, job, paid: true, stage: 'start',
+      gate: { ok: false, code: 'RENTAL_PRICE' },
+    });
+    return;
+  }
+  clearHeldHire(state, job && job.id);
   const periodMin = listedMin || rentalPeriodMinOf(agentCfg);
   if (!periodMin) {
     console.error(`✗ RENTAL_PERIOD: ${agentInfo && agentInfo.id} has no listing period. On the seller computer run: j41-dispatcher rental-setup ${agentInfo && agentInfo.id} --hours <n>`);
@@ -16830,7 +16915,7 @@ async function startRentalJobWired(state, job, agentInfo) {
     return;
   }
   console.log(`[Rental] ${job && job.id} holds the machine for ${formatRentalPeriod(periodMin)} (${listedMin ? 'listing' : 'saved listing period'})`);
-  await startRentalJob({
+  const rentalOpts = {
     state,
     job,
     agentInfo,
@@ -16845,7 +16930,14 @@ async function startRentalJobWired(state, job, agentInfo) {
     jobTimeoutMin: periodMin,
     periodPrice: listedPrice,
     now: Date.now(),
-  });
+  };
+  // Test seam (same pattern as state._testAgentSession): observe what the wired path hands
+  // to startRentalJob without bringing up a real box.
+  if (process.env.NODE_ENV === 'test' && state && state._testStartRentalJob) {
+    await state._testStartRentalJob(rentalOpts);
+    return;
+  }
+  await startRentalJob(rentalOpts);
 }
 
 async function startJobOrRental(state, job, agentInfo) {
@@ -19187,7 +19279,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

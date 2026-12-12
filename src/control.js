@@ -16,6 +16,7 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { listHeldHires } = require('./held-hires.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
@@ -188,6 +189,8 @@ function buildStatus(state, startedAt) {
     active: state.active.size,
     queue: state.queue.length,
     seen: state.seen.size,
+    // Hires the price gate is holding. A paid one is a buyer's money waiting on the operator.
+    held: listHeldHires(state),
   };
 }
 
@@ -510,6 +513,11 @@ function buildHealthDocument(state, startedAt) {
 
   const inbox = buildInboxSurface(state);
 
+  // Hires held by the accept price gate (or a rental held at start). A PAID held hire is
+  // an operator item: the buyer's money is at the seller's address and nothing is working.
+  const heldHires = listHeldHires(state, now);
+  const heldPaid = heldHires.filter((h) => h.paid).length;
+
   // Sampled tanks that cannot afford even one on-chain write. Deliberately NOT
   // folded into `status`: `_agentErrors` already carries FEE TANK EMPTY into
   // `agents[].lastError`, and an empty tank on a freshly-created agent is normal
@@ -529,6 +537,8 @@ function buildHealthDocument(state, startedAt) {
     // unnoticed in the first place.
     status: (containersUnhealthy > 0
       || inbox.deadLettered.length > 0
+      // A buyer has paid for a hire this dispatcher is refusing to accept or start.
+      || heldPaid > 0
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -565,6 +575,7 @@ function buildHealthDocument(state, startedAt) {
     version: getVersionStamp(),
     agents,
     containers,
+    heldHires,
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
     queue: state.queue.length,
@@ -590,6 +601,8 @@ function buildHealthDocument(state, startedAt) {
       jobs_active: state.active.size,
       jobs_queued: state.queue.length,
       jobs_seen: state.seen.size,
+      hires_held: heldHires.length,
+      hires_held_paid: heldPaid,
     },
   };
 }
@@ -771,7 +784,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
     default:
       return {
         error: `Unknown command: ${action}`,
-        available: ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'deposits', 'stop-rental', 'shutdown', 'canary'],
+        available: ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'stop-rental', 'shutdown', 'canary'],
       };
   }
 }

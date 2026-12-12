@@ -99,12 +99,10 @@ async function startRentalJob(opts) {
   const periodMin = Number(jobTimeoutMin) > 0 ? Number(jobTimeoutMin) : 60;
   // The period price for mid-session extensions: the LISTED period price (D2). It used to be
   // the job amount, so a hire that paid 1 sat made every extension buy price/1sat periods.
-  // Falls back to the job amount at hire (BEFORE any paid extension increments it) only when
-  // the listing could not be read; the accept gate already holds gpu-rental to the listing.
+  // There is no fallback to the job amount: with no listed price the lease carries none, and
+  // rentalExtensionGrant then sells no extension (it fails closed without a price).
   const listedPeriod = Number(periodPrice);
-  const periodAmount = Number.isFinite(listedPeriod) && listedPeriod > 0
-    ? listedPeriod
-    : (Number(job.amount) > 0 ? Number(job.amount) : null);
+  const periodAmount = Number.isFinite(listedPeriod) && listedPeriod > 0 ? listedPeriod : null;
   let { lease, deliverable } = await acquireRentalLease({
     controller,
     provider,
