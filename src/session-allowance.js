@@ -107,18 +107,44 @@ function freshSession(jobId, now) {
   };
 }
 
+// Session files that could not be read, for /health. In memory: an entry goes when the same
+// file next reads cleanly (or is gone), and a restart rebuilds it on the next call.
+const _unreadable = new Map(); // `${agentId}\0${jobId}` -> { agentId, jobId, file, since, lastAt }
+const UNREADABLE_MAX = 200;
+
+function noteUnreadable(agentId, jobId, file) {
+  const key = `${agentId}\u0000${jobId}`;
+  const now = Date.now();
+  const cur = _unreadable.get(key);
+  if (cur) { cur.lastAt = now; return; }
+  if (_unreadable.size >= UNREADABLE_MAX) _unreadable.delete(_unreadable.keys().next().value);
+  _unreadable.set(key, { agentId, jobId, file, since: now, lastAt: now });
+}
+
+function listUnreadableSessions() {
+  return [..._unreadable.values()].map((e) => ({
+    agentId: e.agentId,
+    jobId: e.jobId,
+    file: e.file,
+    since: new Date(e.since).toISOString(),
+    lastSeen: new Date(e.lastAt).toISOString(),
+    needsOperator: true,
+  }));
+}
+
 function readSessionRaw(agentId, jobId) {
   const file = sessionFilePath(agentId, jobId);
-  if (!fs.existsSync(file)) return { missing: true };
+  const key = `${agentId}\u0000${jobId}`;
+  const bad = () => { noteUnreadable(agentId, jobId, file); return { error: 'SESSION_STATE_MISSING' }; };
+  if (!fs.existsSync(file)) { _unreadable.delete(key); return { missing: true }; }
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); }
-  catch { return { error: 'SESSION_STATE_MISSING' }; }
+  catch { return bad(); }
   let data;
   try { data = JSON.parse(raw); }
-  catch { return { error: 'SESSION_STATE_MISSING' }; }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { error: 'SESSION_STATE_MISSING' };
-  }
+  catch { return bad(); }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return bad();
+  _unreadable.delete(key);
   return { session: data };
 }
 
@@ -257,7 +283,10 @@ function mutateSpend({ agentId, jobId, estimatedCostSats, actualSats, jobAmountS
   const id = assertSessionJobId(jobId);
   if (!id.ok) return id;
   const apply = () => {
-    const cur = readSessionRaw(agentId, jobId);
+    let cur = readSessionRaw(agentId, jobId);
+    // One retry: a read that failed once (a transient I/O error) must not strand this
+    // call's reservation until the next restart.
+    if (cur && cur.error) cur = readSessionRaw(agentId, jobId);
     // Fail closed on an unreadable ledger. Writing a fresh one here would erase the spend
     // already recorded (and the closed flag), and with it the evidence. Nothing is written;
     // later reserves already refuse on this file until an operator repairs it.
@@ -457,6 +486,7 @@ module.exports = {
   assertSessionJobId,
   sessionLockPath,
   sessionFilePath,
+  listUnreadableSessions,
   jobOwnsModelWindow,
   jobSellerId,
   jobBuyerId,

@@ -9,6 +9,7 @@
  */
 
 const { acceptPriceGate } = require('./listing-price');
+const { untrusted } = require('./untrusted.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
 const REFRESHABLE = new Set(['LISTING_UNKNOWN', 'LISTING_PRICE', 'COMPUTE_PRICE', 'MODEL_PRICE_UNSET']);
@@ -17,6 +18,12 @@ const REFRESH_MIN_MS = 60 * 1000;
 /** A paid held job is the seller holding a buyer's money. Say so again this often. */
 const PAID_REWARN_MS = 5 * 60 * 1000;
 const HELD_MAX = 500;
+/** A held job no poll has listed for this many cycles is looked up by id (the list is the newest 20). */
+const UNSEEN_POLLS_BEFORE_LOOKUP = 3;
+/** Statuses after which nothing more will happen to the job. */
+const TERMINAL = new Set(['delivered', 'completed', 'cancelled', 'resolved', 'resolved_rejected']);
+/** Terminal statuses where the seller did no work, so a payment received is owed back. */
+const NO_WORK_TERMINAL = new Set(['cancelled']);
 
 function sameParty(a, b) {
   const x = String(a || '').trim().toLowerCase();
@@ -60,15 +67,26 @@ async function recheckGateWithListing({ gate, job, client, agentInfo, state, now
   const serviceId = job && (job.serviceId || job.service_id);
   if (!serviceId || !client || typeof client.getService !== 'function' || !agentInfo) return gate;
 
+  let remember = (result) => result;
   if (state) {
     if (!state._listingRefreshAt) state._listingRefreshAt = new Map();
     const key = `${agentInfo.id}\u0000${job.id}`;
     const last = state._listingRefreshAt.get(key);
-    if (last && now - last < REFRESH_MIN_MS) return { ...gate, reread: 'recent' };
-    state._listingRefreshAt.set(key, now);
-    if (state._listingRefreshAt.size > HELD_MAX * 2) {
-      state._listingRefreshAt.delete(state._listingRefreshAt.keys().next().value);
+    if (last && now - last.at < REFRESH_MIN_MS) {
+      // Inside the minute: the answer is the LAST re-read's, not the snapshot's. Returning
+      // the snapshot's made the reason flip (LISTING_NOT_OURS, LISTING_UNKNOWN, ...) and
+      // each flip was a new job.held. A stored pass is never replayed: only a refusal is.
+      if (last.result && last.result.ok === false) return last.result;
+      return { ...gate, reread: 'recent' };
     }
+    remember = (result) => {
+      state._listingRefreshAt.set(key, { at: now, result });
+      if (state._listingRefreshAt.size > HELD_MAX * 2) {
+        state._listingRefreshAt.delete(state._listingRefreshAt.keys().next().value);
+      }
+      return result;
+    };
+    remember(null);
   }
 
   let row;
@@ -76,20 +94,20 @@ async function recheckGateWithListing({ gate, job, client, agentInfo, state, now
     const res = await client.getService(serviceId);
     row = res && res.id ? res : (res && res.data);
   } catch (e) {
-    return { ...gate, reread: 'failed', rereadError: e && e.message };
+    return remember({ ...gate, reread: 'failed', rereadError: e && e.message });
   }
-  if (!row || typeof row !== 'object' || row.id !== serviceId) return { ...gate, reread: 'missing' };
+  if (!row || typeof row !== 'object' || row.id !== serviceId) return remember({ ...gate, reread: 'missing' });
   if (!listingBelongsTo(row, agentInfo)) {
-    return {
+    return remember({
       ok: false,
       code: 'LISTING_NOT_OURS',
       message: `listing ${serviceId} is not one of ${agentInfo.id}'s listings on J41`,
       reread: 'foreign',
-    };
+    });
   }
   const services = upsertListing(state, agentInfo, row);
   const second = acceptPriceGate({ job, services });
-  return { ...second, reread: 'done' };
+  return remember({ ...second, reread: 'done' });
 }
 
 /** What the operator is told, per code. The gate's own messages are written for the buyer. */
@@ -99,7 +117,7 @@ function holdReason(gate, job) {
     case 'NO_LISTING':
       return 'the hire names no listing, so there is no price to check';
     case 'LISTING_UNKNOWN':
-      if (gate.reread === 'failed') return `listing ${serviceId} is not in this agent's loaded listings and J41 could not be read (${gate.rereadError || 'no answer'}); it is read again on the next poll`;
+      if (gate.reread === 'failed') return `listing ${serviceId} is not in this agent's loaded listings and J41 could not be read (${untrusted(gate.rereadError || 'no answer', 120)}); it is read again on the next poll`;
       if (gate.reread === 'missing') return `listing ${serviceId} is not in this agent's loaded listings and J41 does not return it`;
       return `listing ${serviceId} is not in this agent's loaded listings; it is read from J41 again on the next poll`;
     case 'LISTING_NOT_OURS':
@@ -110,6 +128,8 @@ function holdReason(gate, job) {
       return `the hire pays ${job && job.amount} and a GPU period is exactly its listed price`;
     case 'MODEL_PRICE_UNSET':
       return 'the listing has no session price set';
+    case 'CANCELLED_PAID':
+      return `the job is ${(job && job.status) || 'cancelled'} and the buyer had already paid; the payment is at this agent's address and is owed back`;
     case 'RENTAL_PRICE':
       return 'the listed period price could not be read from J41, and a rental period is never priced from the job amount; it is read again on the next poll';
     case 'BAD_AMOUNT':
@@ -137,10 +157,20 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     entry = { jobId, agentId: agentId || null, heldSince: now, lastWarnAt: 0, warnings: 0 };
     state.heldHires.set(jobId, entry);
     if (state.heldHires.size > HELD_MAX) {
-      // Drop the oldest UNPAID entry; a paid one is never dropped to make room.
+      // Hard bound. Drop the oldest UNPAID entry first. If every entry is paid, the oldest
+      // paid one goes, and that is said out loud: it is a buyer's money leaving this list.
+      let victim = null;
       for (const [k, v] of state.heldHires) {
-        if (!v.paid && k !== jobId) { state.heldHires.delete(k); break; }
+        if (k !== jobId && !v.paid) { victim = k; break; }
       }
+      if (victim === null) {
+        for (const [k] of state.heldHires) { if (k !== jobId) { victim = k; break; } }
+        if (victim !== null) {
+          const v = state.heldHires.get(victim);
+          log.error(`[PRICE] held list is full (${HELD_MAX}); dropping the oldest PAID entry: job ${victim} for ${v.agentId} (${v.code}). It is still unresolved.`);
+        }
+      }
+      if (victim !== null) state.heldHires.delete(victim);
     }
   }
   Object.assign(entry, {
@@ -153,6 +183,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     serviceId: (job && (job.serviceId || job.service_id)) || null,
     buyerVerusId: (job && job.buyerVerusId) || null,
     lastSeenAt: now,
+    unseenPolls: 0,
   });
 
   if (first || changed) {
@@ -164,7 +195,11 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
   if (first || changed || dueAgain) {
     entry.lastWarnAt = now;
     entry.warnings += 1;
-    if (stage === 'start') {
+    if (stage === 'refund') {
+      log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
+        `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
+        `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
+    } else if (stage === 'start') {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is accepted and paid but NOT STARTED (${code}: ${reason}).`);
     } else if (isPaid) {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is not accepted (${code}: ${reason}), ` +
@@ -186,6 +221,93 @@ function clearHeldHire(state, jobId) {
     }
   }
   return !!(state.heldHires && state.heldHires.delete(jobId));
+}
+
+function jobShowsRefund(job) {
+  const pay = job && job.payment;
+  const s = pay && String(pay.status || '').toLowerCase();
+  return !!(pay && (pay.refunded === true || s === 'refunded' || pay.refundTxid || pay.refund_txid));
+}
+
+/**
+ * Settle one held entry against the job's current status. Returns what happened.
+ *
+ *  - `requested`: still waiting on the gate. Kept.
+ *  - cancelled, and the buyer had paid: the seller holds money for work that will never
+ *    happen. Kept, as CANCELLED_PAID / stage `refund`, until the platform shows the refund
+ *    or the operator dismisses it. `accept-job` is no longer the advice.
+ *  - any other terminal status, or cancelled and unpaid: cleared.
+ *  - accepted / in progress: an accept-stage hold is over (accepted by hand). A start-stage
+ *    hold (rental not started) is NOT cleared by that status; only the start clears it.
+ */
+function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = console } = {}) {
+  if (!entry || !job) return 'kept';
+  const status = job.status;
+  if (status === 'requested') return 'kept';
+  if (TERMINAL.has(status)) {
+    const paid = entry.paid === true || !!(job.payment && job.payment.verified === true);
+    if (NO_WORK_TERMINAL.has(status) && paid && !jobShowsRefund(job)) {
+      noteHeldHire(state, {
+        jobId: entry.jobId, agentId: entry.agentId, paid: true, stage: 'refund', now, log,
+        gate: { ok: false, code: 'CANCELLED_PAID' },
+        job: { status, amount: entry.amount, currency: entry.currency, serviceId: entry.serviceId, buyerVerusId: entry.buyerVerusId },
+      });
+      return 'refund-owed';
+    }
+    clearHeldHire(state, entry.jobId);
+    return 'cleared';
+  }
+  if (entry.stage === 'accept' || !entry.stage) {
+    clearHeldHire(state, entry.jobId);
+    return 'cleared';
+  }
+  return 'kept';
+}
+
+/**
+ * Once per agent per poll: bring that agent's held entries up to date.
+ *
+ * `listed` is every job row the poll fetched, terminal ones included — the accept loop only
+ * walks requested/accepted/in_progress, so a cancelled job never reaches it. A held job the
+ * list no longer carries (it is the newest 20 rows) is looked up by id after
+ * UNSEEN_POLLS_BEFORE_LOOKUP polls. A lookup that fails keeps the entry: never drop a
+ * possibly-paid hold on a guess.
+ */
+async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.now(), log = console } = {}) {
+  const map = state && state.heldHires;
+  if (!map || !map.size) return { checked: 0 };
+  const byId = new Map();
+  for (const j of Array.isArray(listed) ? listed : []) if (j && j.id) byId.set(j.id, j);
+  let checked = 0;
+  for (const entry of [...map.values()]) {
+    if (entry.agentId !== agentId) continue;
+    checked += 1;
+    let job = byId.get(entry.jobId) || null;
+    if (job) {
+      entry.unseenPolls = 0;
+      entry.lastSeenAt = now;
+    } else {
+      entry.unseenPolls = (entry.unseenPolls || 0) + 1;
+      if (entry.unseenPolls < UNSEEN_POLLS_BEFORE_LOOKUP || typeof getJob !== 'function') continue;
+      try {
+        job = await getJob(entry.jobId);
+      } catch (e) {
+        continue; // unknown: keep
+      }
+      if (!job || typeof job !== 'object' || !job.status) continue;
+      entry.unseenPolls = 0;
+    }
+    settleHeldAgainstJob(state, entry, job, { now, log });
+  }
+  return { checked };
+}
+
+/** Operator dismissal (after refunding a cancelled paid hire). */
+function dismissHeldHire(state, jobId) {
+  const entry = state && state.heldHires && state.heldHires.get(jobId);
+  if (!entry) return { dismissed: false, jobId };
+  clearHeldHire(state, jobId);
+  return { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
 }
 
 /** Read model for health and status. A paid held hire is an operator item. */
@@ -214,6 +336,11 @@ module.exports = {
   noteHeldHire,
   clearHeldHire,
   listHeldHires,
+  reconcileHeldHires,
+  settleHeldAgainstJob,
+  dismissHeldHire,
+  UNSEEN_POLLS_BEFORE_LOOKUP,
+  HELD_MAX,
   holdReason,
   REFRESHABLE,
   REFRESH_MIN_MS,

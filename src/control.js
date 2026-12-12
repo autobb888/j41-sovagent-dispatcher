@@ -16,7 +16,8 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { listHeldHires } = require('./held-hires.js');
+const { listHeldHires, dismissHeldHire } = require('./held-hires.js');
+const { listUnreadableSessions } = require('./session-allowance');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
@@ -518,6 +519,10 @@ function buildHealthDocument(state, startedAt) {
   const heldHires = listHeldHires(state, now);
   const heldPaid = heldHires.filter((h) => h.paid).length;
 
+  // Model-session ledgers that cannot be read. Calls on those jobs are refused and their
+  // settles write nothing until an operator repairs the file.
+  const sessionsUnreadable = listUnreadableSessions();
+
   // Sampled tanks that cannot afford even one on-chain write. Deliberately NOT
   // folded into `status`: `_agentErrors` already carries FEE TANK EMPTY into
   // `agents[].lastError`, and an empty tank on a freshly-created agent is normal
@@ -539,6 +544,8 @@ function buildHealthDocument(state, startedAt) {
       || inbox.deadLettered.length > 0
       // A buyer has paid for a hire this dispatcher is refusing to accept or start.
       || heldPaid > 0
+      // A model job's spend ledger is unreadable: its buyer is refused until it is repaired.
+      || sessionsUnreadable.length > 0
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -576,6 +583,7 @@ function buildHealthDocument(state, startedAt) {
     agents,
     containers,
     heldHires,
+    sessionsUnreadable,
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
     queue: state.queue.length,
@@ -603,6 +611,7 @@ function buildHealthDocument(state, startedAt) {
       jobs_seen: state.seen.size,
       hires_held: heldHires.length,
       hires_held_paid: heldPaid,
+      sessions_unreadable: sessionsUnreadable.length,
     },
   };
 }
@@ -639,6 +648,14 @@ async function handleCommand(cmd, state, handlers, startedAt) {
       const { redriveDeadLetters } = require('./inbox-deadletter.js');
       const redriven = redriveDeadLetters(state._inboxFailures || new Map(), cmd.itemId);
       return { redriven, itemId: cmd.itemId || null };
+    }
+
+    case 'held-dismiss': {
+      // Deliberate operator action: drop one held hire from the list, e.g. after refunding
+      // a cancelled paid hire. Nothing calls this automatically.
+      const jobId = cmd.jobId || cmd.job;
+      if (!jobId) return { error: 'jobId required' };
+      return dismissHeldHire(state, jobId);
     }
 
     case 'stop-rental': {
@@ -784,7 +801,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
     default:
       return {
         error: `Unknown command: ${action}`,
-        available: ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'stop-rental', 'shutdown', 'canary'],
+        available: ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'stop-rental', 'held-dismiss', 'shutdown', 'canary'],
       };
   }
 }

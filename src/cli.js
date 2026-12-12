@@ -42,7 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
-const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo } = require('./held-hires.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires } = require('./held-hires.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob } = require('./job-payment');
 
@@ -13819,7 +13819,10 @@ async function pollForJobs(state) {
 
         // ── Step 1: Accept the job (sign commitment) if not already accepted ──
         const pending = state.pendingPayment.get(job.id);
-        if (job.status !== 'requested') clearHeldHire(state, job.id); // accepted by hand, or moved on
+        // An ACCEPT-stage hold is over once the job is no longer `requested` (accepted by
+        // hand). A start-stage hold (a rental that could not start) is not: clearing it here
+        // made every poll record it as new and emit job.held again.
+        if (job.status !== 'requested' && state.heldHires?.get(job.id)?.stage === 'accept') clearHeldHire(state, job.id);
 
         if (job.status === 'requested' && !pending?.accepted) {
           try {
@@ -13993,6 +13996,13 @@ async function pollForJobs(state) {
           }
         }
       }
+      // Held hires this agent's poll did not walk: a cancelled job is not in `jobs`, and a
+      // job past the newest rows is in no list at all. Clear what is over, and turn a
+      // cancelled paid hire into a refund item.
+      await reconcileHeldHires({
+        state, agentId: agentInfo.id, listed: allJobs,
+        getJob: (id) => agent.client.getJob(id),
+      });
     } catch (e) {
       // Surface SovGuard/platform quota limits — don't silently retry
       if (e.statusCode === 429 && (e.upgrade_url || e.plan || (e.message && e.message.includes('upgrade')))) {
@@ -17308,7 +17318,7 @@ program
 // ── Control Plane Client ──
 program
   .command('ctl <command>')
-  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, shutdown, canary')
+  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, shutdown, canary')
   .option('--agent <id>', 'Agent ID (for canary command)')
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
   .option('--job <id>', 'Job ID (for stop-rental)')
@@ -17333,6 +17343,12 @@ program
       if (command === 'stop-rental' && !options.job) {
         console.error('❌ `ctl stop-rental` needs --job <id>.');
         console.error('   Drops a live gpu-rental (jail + edge TCP). Does not complete or cancel on-chain.');
+        process.exit(1);
+      }
+      if (command === 'held-dismiss' && !options.job) {
+        console.error('❌ `ctl held-dismiss` needs --job <id>.');
+        console.error('   Removes one held hire from health. Use it after refunding a cancelled paid hire.');
+        console.error('   See what is held first:  j41-dispatcher ctl status --json');
         process.exit(1);
       }
       if (command === 'inbox-redrive' && !options.item && !options.all) {

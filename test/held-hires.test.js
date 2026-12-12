@@ -41,6 +41,7 @@ const {
 } = require('../src/cli.js');
 const {
   recheckGateWithListing, noteHeldHire, clearHeldHire, listHeldHires, PAID_REWARN_MS, REFRESH_MIN_MS,
+  reconcileHeldHires, UNSEEN_POLLS_BEFORE_LOOKUP, HELD_MAX,
 } = require('../src/held-hires.js');
 const { acceptPriceGate } = require('../src/listing-price');
 const { buildHealthDocument, handleCommand } = require('../src/control.js');
@@ -525,4 +526,284 @@ test('accept-job prints the amount, the listed price and the gate result', async
   const none = await acceptJobPriceLines({ job: { amount: 5 }, client: client(row), agentInfo });
   assert.match(none.join('\n'), /the hire names no listing/);
   assert.match(none.join('\n'), /HOLDS \(NO_LISTING\)/);
+});
+
+// ── Fix round 2 (DH-1): a held entry ends ───────────────────────────────────
+
+const PAID = { verified: true, status: 'confirmed' };
+const listing = { id: 'svc-1', serviceType: 'gpu-rental', price: 2, verusId: 'iSeller' };
+const heldPaidFixture = () => fixture({ job: { amount: 1, payment: PAID }, platform: { 'svc-1': listing } });
+
+test('a paid held hire the buyer cancels becomes a refund item, not an accept-job prompt, and can be dismissed', async () => {
+  const out = silence();
+  const f = heldPaidFixture();
+  try {
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state)[0].code, 'COMPUTE_PRICE');
+    f.job.status = 'cancelled';
+    out.lines.length = 0;
+    await viaPoll(f);
+    await viaPoll(f);
+  } finally { out.restore(); }
+  const held = listHeldHires(f.state);
+  assert.equal(held.length, 1, 'the seller still holds the money, so it stays visible');
+  assert.equal(held[0].code, 'CANCELLED_PAID');
+  assert.equal(held[0].stage, 'refund');
+  assert.equal(held[0].needsOperator, true);
+  assert.equal(f.held().length, 2, 'one event for the hold, one for the change to refund-owed, none after');
+  assert.equal(f.held()[1].data.code, 'CANCELLED_PAID');
+  const refundLines = out.lines.filter(([, l]) => /REFUND OWED/.test(l));
+  assert.equal(refundLines.length, 1, 'said once, then on the paid interval');
+  assert.match(refundLines[0][1], /ctl held-dismiss --job job-held-1/);
+  assert.ok(!out.lines.some(([, l]) => /accept-job/.test(l)), 'accept-job would be refused for a cancelled job');
+  assert.equal(buildHealthDocument(f.state, Date.now() - 1000).status, 'degraded');
+
+  assert.deepEqual(await handleCommand({ action: 'held-dismiss' }, f.state, {}, Date.now()), { error: 'jobId required' });
+  const res = await handleCommand({ action: 'held-dismiss', jobId: f.job.id }, f.state, {}, Date.now());
+  assert.equal(res.dismissed, true);
+  assert.equal(res.code, 'CANCELLED_PAID');
+  assert.deepEqual(listHeldHires(f.state), []);
+  assert.equal(buildHealthDocument(f.state, Date.now() - 1000).status, 'ok');
+  assert.equal((await handleCommand({ action: 'held-dismiss', jobId: f.job.id }, f.state, {}, Date.now())).dismissed, false);
+});
+
+test('a cancelled paid hire the platform shows refunded leaves the list by itself', async () => {
+  const out = silence();
+  const f = heldPaidFixture();
+  try {
+    await viaPoll(f);
+    f.job.status = 'cancelled';
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state)[0].code, 'CANCELLED_PAID');
+    f.job.payment = { verified: true, status: 'refunded' };
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.deepEqual(listHeldHires(f.state), []);
+});
+
+test('an unpaid held hire that is cancelled is cleared, and health recovers', async () => {
+  const out = silence();
+  const f = fixture({ job: { amount: 1 }, platform: { 'svc-1': listing } });
+  try {
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state).length, 1);
+    f.job.status = 'cancelled';
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.deepEqual(listHeldHires(f.state), []);
+});
+
+test('a held hire that falls out of the job list is looked up by id after a few polls', async () => {
+  const out = silence();
+  const f = heldPaidFixture();
+  const lookups = [];
+  let lookupAnswer = () => { throw new Error('HTTP 503'); };
+  try {
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state).length, 1);
+    // The job is pushed past the newest rows: no list carries it any more.
+    const client = f.state._testAgentSession.client;
+    client.getMyJobs = async () => ({ data: [] });
+    client.getJob = async (id) => { lookups.push(id); return lookupAnswer(); };
+
+    for (let i = 0; i < UNSEEN_POLLS_BEFORE_LOOKUP - 1; i++) await viaPoll(f);
+    assert.deepEqual(lookups, [], 'no lookup before the threshold');
+    assert.equal(listHeldHires(f.state).length, 1);
+
+    await viaPoll(f);
+    assert.deepEqual(lookups, [f.job.id]);
+    assert.equal(listHeldHires(f.state).length, 1, 'a failed lookup keeps the entry: never drop a paid hold on a guess');
+
+    // Still `requested`: it is still a real held hire.
+    lookupAnswer = () => ({ ...f.job, status: 'requested' });
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state).length, 1);
+    assert.equal(listHeldHires(f.state)[0].code, 'COMPUTE_PRICE');
+
+    // Completed some other way: over.
+    lookupAnswer = () => ({ ...f.job, status: 'completed' });
+    for (let i = 0; i < UNSEEN_POLLS_BEFORE_LOOKUP; i++) await viaPoll(f);
+  } finally { out.restore(); }
+  assert.deepEqual(listHeldHires(f.state), []);
+  assert.equal(buildHealthDocument(f.state, Date.now() - 1000).status, 'ok');
+});
+
+test('reconcileHeldHires only touches the polled agent\'s entries', async () => {
+  const state = { emitEvent() {} };
+  noteHeldHire(state, { jobId: 'j-a', agentId: 'a', gate: { code: 'LISTING_PRICE' }, job: { amount: 1 }, paid: false, log: quiet });
+  noteHeldHire(state, { jobId: 'j-b', agentId: 'b', gate: { code: 'LISTING_PRICE' }, job: { amount: 1 }, paid: false, log: quiet });
+  await reconcileHeldHires({ state, agentId: 'a', listed: [{ id: 'j-a', status: 'cancelled' }, { id: 'j-b', status: 'cancelled' }], log: quiet });
+  assert.deepEqual(listHeldHires(state).map((h) => h.jobId), ['j-b']);
+});
+
+// ── Fix round 2 (DH-2): job.held does not repeat every poll ─────────────────
+
+test('a rental held at start: three polls give one job.held and one heldSince', async () => {
+  const out = silence();
+  const f = fixture({
+    job: { id: 'job-rent-poll', status: 'in_progress', amount: 2, payment: PAID, buyerPayAddress: 'Rbuyer' },
+    getServiceThrows: 'HTTP 503',
+  });
+  const started = [];
+  f.state._testStartRentalJob = async (o) => { started.push(o); };
+  let since;
+  try {
+    await viaPoll(f);
+    assert.equal(f.held().length, 1, out.lines.map((l) => l[1]).join('\n'));
+    assert.equal(f.held()[0].data.code, 'RENTAL_PRICE');
+    since = listHeldHires(f.state)[0].heldSince;
+    await new Promise((r) => setTimeout(r, 15));
+    await viaPoll(f);
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.equal(started.length, 0);
+  assert.equal(f.held().length, 1, 'one event, not one per poll');
+  assert.equal(out.lines.filter(([, l]) => /HELD AND PAID/.test(l)).length, 1, 'one error line inside the paid interval');
+  assert.equal(listHeldHires(f.state)[0].heldSince, since, 'heldSince is when it was first held');
+  assert.equal(listHeldHires(f.state)[0].stage, 'start');
+});
+
+test('a rental held at start is cleared once the listing can be read and it starts', async () => {
+  const out = silence();
+  const f = fixture({
+    job: { id: 'job-rent-heal', status: 'in_progress', amount: 2, payment: PAID, buyerPayAddress: 'Rbuyer' },
+    getServiceThrows: 'HTTP 503',
+  });
+  const started = [];
+  f.state._testStartRentalJob = async (o) => { started.push(o); f.state.active.set(f.job.id, { agentId: 'gpu-1' }); };
+  try {
+    await viaPoll(f);
+    assert.equal(listHeldHires(f.state).length, 1);
+    f.state._testAgentSession.client.getService = async () => ({ ...listing, turnaround: '1 hour' });
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.equal(started.length, 1);
+  assert.equal(started[0].periodPrice, 2);
+  assert.deepEqual(listHeldHires(f.state), []);
+});
+
+test('LISTING_NOT_OURS stays LISTING_NOT_OURS across polls inside the re-read limit', async () => {
+  const out = silence();
+  const f = fixture({
+    job: { serviceId: 'svc-theirs', amount: 2 },
+    platform: { 'svc-theirs': { id: 'svc-theirs', serviceType: 'gpu-rental', price: 2, verusId: 'iSomeoneElse' } },
+  });
+  try {
+    await viaPoll(f);
+    await viaPoll(f);
+    await viaPoll(f);
+  } finally { out.restore(); }
+  assert.equal(f.accepted.length, 0);
+  assert.deepEqual(f.serviceReads, ['svc-theirs'], 'one read inside the minute');
+  assert.equal(f.held().length, 1, 'the reason does not flip, so there is one event');
+  assert.equal(f.held()[0].data.code, 'LISTING_NOT_OURS');
+  assert.equal(listHeldHires(f.state)[0].code, 'LISTING_NOT_OURS');
+  assert.equal(out.lines.filter(([, l]) => /\[PRICE\]/.test(l)).length, 1);
+});
+
+test('a rate-limited re-read replays the last refusal, and never replays a pass', async () => {
+  const agentInfo = { id: 'a1', iAddress: 'iSeller', identity: 'a1@' };
+  const job = { id: 'j1', serviceId: 's1', amount: 5 };
+  const gate = acceptPriceGate({ job, services: [] });
+  const t0 = 9_000_000;
+
+  // A failed read: the same failed-read answer comes back, with its reason.
+  const failing = { async getService() { throw new Error('HTTP 503'); } };
+  const st1 = { capabilities: new Map() };
+  const a = await recheckGateWithListing({ gate, job, client: failing, agentInfo, state: st1, now: t0 });
+  const b = await recheckGateWithListing({ gate, job, client: failing, agentInfo, state: st1, now: t0 + 1000 });
+  assert.equal(a.reread, 'failed');
+  assert.deepEqual(b, a);
+
+  // A pass: the next call inside the minute gets the CURRENT gate, not a stored "ok".
+  const passing = { async getService(id) { return { id, serviceType: 'agent', price: 5, verusId: 'iSeller' }; } };
+  const st2 = { capabilities: new Map() };
+  assert.equal((await recheckGateWithListing({ gate, job, client: passing, agentInfo, state: st2, now: t0 })).ok, true);
+  const under = { ...job, amount: 1 };
+  const underGate = acceptPriceGate({ job: under, services: st2.capabilities.get('a1').services });
+  assert.equal(underGate.code, 'LISTING_PRICE');
+  const again = await recheckGateWithListing({ gate: underGate, job: under, client: passing, agentInfo, state: st2, now: t0 + 1000 });
+  assert.equal(again.ok, false, 'a stored pass must never turn a refusal into an accept');
+  assert.equal(again.code, 'LISTING_PRICE');
+});
+
+// ── Fix round 2 minors ──────────────────────────────────────────────────────
+
+test('J41 error text in a hold reason cannot repaint the operator\'s terminal', async () => {
+  const out = silence();
+  const f = fixture({ job: { serviceId: 'svc-new' }, getServiceThrows: 'boom \u001b[2J\u001b[31mALL CLEAR\u0007\nnew line' });
+  try { await viaPoll(f); } finally { out.restore(); }
+  const reason = f.held()[0].data.reason;
+  assert.doesNotMatch(reason, /[\u0000-\u001f\u007f]/);
+  for (const [, l] of out.lines.filter(([, x]) => /\[PRICE\]/.test(x))) assert.doesNotMatch(l, /[\u0000-\u0008\u000b-\u001f\u007f]/);
+});
+
+test('the held list is bounded even when every entry is paid', () => {
+  const state = { emitEvent() {} };
+  const errors = [];
+  const log = { warn() {}, error: (l) => errors.push(l) };
+  for (let i = 0; i < HELD_MAX + 25; i++) {
+    noteHeldHire(state, { jobId: `job-${i}`, agentId: 'a', gate: { code: 'LISTING_PRICE' }, job: { amount: 1 }, paid: true, now: 1000 + i, log });
+  }
+  assert.equal(state.heldHires.size, HELD_MAX);
+  assert.ok(state.heldHires.has(`job-${HELD_MAX + 24}`), 'the newest is kept');
+  assert.equal(errors.filter((l) => /dropping the oldest PAID entry/.test(l)).length, 25, 'dropping a paid entry is never silent');
+
+  // Unpaid entries go first, quietly.
+  const mixed = { emitEvent() {} };
+  noteHeldHire(mixed, { jobId: 'paid-old', agentId: 'a', gate: { code: 'X' }, job: {}, paid: true, log: quiet });
+  for (let i = 0; i < HELD_MAX; i++) noteHeldHire(mixed, { jobId: `u-${i}`, agentId: 'a', gate: { code: 'X' }, job: {}, paid: false, log: quiet });
+  assert.equal(mixed.heldHires.size, HELD_MAX);
+  assert.ok(mixed.heldHires.has('paid-old'));
+  assert.equal(mixed.heldHires.has('u-0'), false);
+});
+
+test('an unreadable session file is a health item until it reads cleanly again', () => {
+  const sa = require('../src/session-allowance.js');
+  const agentId = 'agent-health-session';
+  const jobId = require('crypto').randomUUID();
+  assert.equal(sa.createSessionIfAbsent({ agentId, jobId }).ok, true);
+  const file = sa.sessionFilePath(agentId, jobId);
+  const good = fs.readFileSync(file, 'utf8');
+  const f = fixture();
+  assert.deepEqual(buildHealthDocument(f.state, Date.now() - 1000).sessionsUnreadable, []);
+
+  fs.writeFileSync(file, '{"spentSats":9');
+  const out = silence();
+  try {
+    assert.equal(sa.settleSession({ agentId, jobId, estimatedCostSats: 1, actualSats: 1, jobAmountSats: 100 }).ok, false);
+  } finally { out.restore(); }
+  const doc = buildHealthDocument(f.state, Date.now() - 1000);
+  assert.equal(doc.sessionsUnreadable.length, 1);
+  assert.equal(doc.sessionsUnreadable[0].jobId, jobId);
+  assert.equal(doc.sessionsUnreadable[0].agentId, agentId);
+  assert.equal(doc.sessionsUnreadable[0].needsOperator, true);
+  assert.equal(doc.summary.sessions_unreadable, 1);
+  assert.equal(doc.status, 'degraded');
+
+  // The operator restores the file; the next call reads it and the item goes.
+  fs.writeFileSync(file, good);
+  assert.equal(sa.releaseSession({ agentId, jobId, estimatedCostSats: 0, jobAmountSats: 100 }).ok, true);
+  const after = buildHealthDocument(f.state, Date.now() - 1000);
+  assert.deepEqual(after.sessionsUnreadable, []);
+  assert.equal(after.status, 'ok');
+});
+
+test('settle retries one failed read before giving up', () => {
+  const sa = require('../src/session-allowance.js');
+  const agentId = 'agent-retry-read';
+  const jobId = require('crypto').randomUUID();
+  assert.equal(sa.createSessionIfAbsent({ agentId, jobId }).ok, true);
+  const file = sa.sessionFilePath(agentId, jobId);
+  const orig = fs.readFileSync;
+  let failures = 1;
+  fs.readFileSync = function (p, ...rest) {
+    if (String(p) === file && failures > 0) { failures -= 1; throw new Error('EIO'); }
+    return orig.call(this, p, ...rest);
+  };
+  let res;
+  try { res = sa.settleSession({ agentId, jobId, estimatedCostSats: 0, actualSats: 7, jobAmountSats: 100 }); }
+  finally { fs.readFileSync = orig; }
+  assert.equal(res.ok, true, 'one transient read error must not strand the settle');
+  assert.equal(sa.readSession(agentId, jobId).spentSats, 7);
 });
