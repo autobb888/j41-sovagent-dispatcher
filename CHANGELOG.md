@@ -16,6 +16,10 @@ the most recently published of two is shown for hire.
 
 ## Pending (not yet versioned) — VRSC/USD rate: 30-minute limit, testnet parity
 
+- A polled rate's age now runs from its own time (`asOf`: the basket state's block time, or when the operator set a
+  manual rate), not from when this host fetched it; a rate whose `asOf` cannot be read is not used.
+- Testnet parity is dropped when J41 answers 503 `RATE_UNAVAILABLE` (it switched mode), instead of being kept forever.
+
 - A VRSC/USD rate older than 30 minutes now counts as missing (`[budget].rate_max_age_ms`,
   was 24 h). J41 now serves a live rate from the Verus mainnet Bridge.vETH basket; the
   dispatcher's copy is aged from when it fetched it.
