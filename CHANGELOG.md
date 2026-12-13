@@ -1,5 +1,20 @@
 # Changelog
 
+## Pending (not yet versioned) — seal-open checks the signed package
+
+`seal-open` used to decrypt whatever `seal.bin` sat in `--out`. Whoever served the file could put a forged one there,
+built on a small-order key, and the buyer's viewing key would open it. Now:
+
+- `seal-open` reads `delivery.zip` from `--out` (as `artifacts` writes it). Its sha256 must equal the job's
+  delivery hash, the one in the seller's signed `J41-DELIVER` message, or it refuses with `SEAL_HASH_MISMATCH`. With
+  no signed hash it refuses with `SEAL_NO_SIGNED_HASH`, and with no `delivery.zip` it refuses with
+  `SEAL_PACKAGE_MISSING`.
+- It opens the `seal.bin` inside that zip, never a loose file beside it. The zip must hold exactly `README.txt` and
+  `seal.bin` (`SEAL_PACKAGE`).
+- It refuses an `epk` that is a small-order Jubjub point, with either sign bit, or is non-canonical (`SEAL_EPK`).
+- Still open: the hash comes from J41's copy of the job. Checking the seller's signature against keys read from the
+  chain, so J41 itself can't swap the package, needs a chain source. That arrives with stage 1 (chainvue).
+
 ## Pending (not yet versioned) — one listing per name
 
 J41 (backend change B) lists one active listing per name per sovagent. Names compare without case (ASCII letters)

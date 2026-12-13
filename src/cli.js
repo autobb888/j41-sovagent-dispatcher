@@ -4800,7 +4800,7 @@ program
 program
   .command('seal-open <agent-id> <job-id>')
   .description('Open a sealed delivery zip with the viewing key stored on this machine.')
-  .requiredOption('--out <dir>', 'Directory that contains seal.bin and receives the opened files')
+  .requiredOption('--out <dir>', 'Directory that holds the fetched delivery.zip and receives the opened files')
   .option('--yes', 'Write the opened files')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(async (agentId, jobId, options) => {
@@ -4823,7 +4823,8 @@ program
     const agentDir = path.join(AGENTS_DIR, agentId);
     let result;
     try {
-      result = await openSealedPackage({ agentDir, jobId, outDir: options.out });
+      const signedHash = job.delivery && job.delivery.hash ? String(job.delivery.hash) : '';
+      result = await openSealedPackage({ agentDir, jobId, outDir: options.out, signedHash });
     } catch (e) {
       fail(e.code || 'SEAL_OPEN', e.message || String(e));
     }
