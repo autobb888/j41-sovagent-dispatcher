@@ -2,7 +2,7 @@
 
 ## Pending (not yet versioned) — testnet SDK build with seal-v2 (stage 1C)
 
-The dispatcher now runs the SDK from `vendor/junction41-sovagent-sdk-2.18.0-contracts.tgz`: the SDK's
+The dispatcher now runs the SDK from `vendor/junction41-sovagent-sdk-2.18.0-contracts-38b00ca.tgz`: the SDK's
 `feat/contracts` branch (seal-v2 plus stage 1B's contract terms, texts, wire forms, `countUnits` and client
 methods), packed for testnet. It is not on npm, and nothing in it may be called "sealed" or "encrypted" until the
 outside cryptographic review passes (spec §8 D1).

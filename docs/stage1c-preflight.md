@@ -113,3 +113,18 @@ prompts each for DeepSeek and Kimi, on the sellers' API keys. That is waiting fo
 **Ruling:** the supported set stays `['j41-utf8-4']` for both models until the spread is measured. Both sides
 count with the same function, so billing stays consistent between them. Only the ratio to the upstream's own
 count is unknown.
+
+## Step 3b — an offline signdata signature, accepted by verusd (for Task 4)
+
+A dispatcher holds a WIF, not a daemon wallet, so it signs its intake bindings offline. The SDK's
+`signDatahashOffline` (SDK feat/contracts 38b00ca) builds the CIdentitySignature v2 blob verusd's `signdata`
+produces. Proven on testnet against a throwaway identity made for this (its only primary is a key generated
+locally and never printed):
+
+- Identity `j41sigprobe1c.VRSCTEST@`, `iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH`, primary
+  `RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP`, 1 of 1.
+- Height 1359466; datahash `0bff61fd321f5bb62c5de18ff51ac271aaac4a9820be494091aca200a6eef888` (sha256 of
+  `J41-KEY-V2 daemon acceptance`).
+- Signature `AgVqvhQAAUEf5MjrtKotpJrYEtntxe+jw5Fzz+Ch4LYU0T71XHoeXKkUa1Z7ikwXlDSE7Zqj0RnHK6KJIIkHbl3jDNbI7CSp0A==`.
+- `verifysignature`: `verified`, and `verified` with `checklatest: true` (what the backend asks for). The same
+  signature over another datahash: `invalid`.

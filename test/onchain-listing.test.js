@@ -353,23 +353,19 @@ test('every write path keeps the private address and every other key byte-for-by
   }
 });
 
-// SDK 2.16.1's builder dropped the private address and the guard refused it. SDK 2.18 carries it, but in this
-// dependency tree its nested verus-typescript-primitives cannot decode a z-address (bech32 import) and throws. Either
-// way the write fails and nothing is broadcast; the dispatcher swaps in its own guarded builder at load
-// (installIdentityWriteGuard), so the SDK's is never used for a real write.
-test('the vendored SDK builder, given an identity with a private address, never broadcasts', async () => {
+// SDK 2.16.1's builder dropped the private address and the guard refused it. SDK 2.18's carries it, so the guard (which
+// compares the identity spent with the one built) lets the write through, private address kept.
+test('the vendored SDK builder keeps a private address, and the guard lets that write through', async () => {
   const { key, data } = realWith([dispatcherService()], { privateaddress: randomZAddress() });
   const client = realClient(data, key);
-  await assert.rejects(
-    writeIdentityUpdate({
-      client, wif: key.wif, network: 'verustest',
-      plan: (d) => planPauseWrite(d, { paused: true }),
-      buildIdentityUpdateTx: idUpdate.sdkBuildIdentityUpdateTx,
-      expiryForIdentity: (tip) => tip + 200,
-    }),
-    (err) => (err.code === 'IDENTITY_WRITE_REFUSED' && /privateaddress/.test(err.message)) || /decode/.test(err.message),
-  );
-  assert.equal(client.calls.includes('broadcast'), false, 'nothing broadcast');
+  const r = await writeIdentityUpdate({
+    client, wif: key.wif, network: 'verustest',
+    plan: (d) => planPauseWrite(d, { paused: true }),
+    buildIdentityUpdateTx: idUpdate.sdkBuildIdentityUpdateTx,
+    expiryForIdentity: (tip) => tip + 200,
+  });
+  assert.equal(r.written, true);
+  assert.equal(client.calls.includes('broadcast'), true);
 });
 
 test('a builder that changes anything the write does not own is refused (mutant builders)', async () => {
