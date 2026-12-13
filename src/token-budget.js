@@ -167,16 +167,38 @@ function getVrscUsdRate(env = process.env) {
 
 /**
  * What the host's rate poller keeps from one GET /v1/pricing/vrsc-rate answer,
- * or null when the answer is not a usable rate. `at` is the fetch time: the
- * platform answers 503 rather than serve a stale reading, so the copy's age is
- * measured from when the platform last vouched for it. `neverStale` only for the
- * platform's fixed testnet parity (its source AND maxAgeSeconds: null).
+ * or null when the answer is not a usable rate. `neverStale` only for the
+ * platform's fixed testnet parity (its source AND maxAgeSeconds: null); its `at`
+ * is the fetch time. Any other reading ages from its own time (final review I-3):
+ * `at` = its `asOf` (the basket state's block time, or when the operator set a
+ * manual rate), never later than the fetch; a reading whose `asOf` does not
+ * parse is not usable (null). The platform serves a reading up to its maximum
+ * age, so stamping the fetch time would let a nearly stale reading live twice as long.
  */
 function polledRateRecord(rate, nowMs = Date.now()) {
   if (!rate || typeof rate !== 'object') return null;
   if (!Number.isFinite(rate.usdPerVrsc) || rate.usdPerVrsc <= 0) return null;
   const neverStale = rate.source === TESTNET_PARITY_SOURCE && rate.maxAgeSeconds === null;
-  return { usdPerVrsc: rate.usdPerVrsc, at: nowMs, source: String(rate.source || 'platform'), neverStale };
+  let at = nowMs;
+  if (!neverStale) {
+    const asOf = typeof rate.asOf === 'string' ? Date.parse(rate.asOf) : NaN;
+    if (!Number.isFinite(asOf)) return null;
+    at = Math.min(nowMs, asOf);
+  }
+  return { usdPerVrsc: rate.usdPerVrsc, at, source: String(rate.source || 'platform'), neverStale };
+}
+
+/**
+ * The poller's record after a failed poll (final review M-1). A never-stale parity
+ * record is dropped when the platform answers 503 (RATE_UNAVAILABLE): it has stopped
+ * serving parity (a mode switch), and a record that never ages would otherwise price
+ * on 1 VRSC = 1 USD forever. Anything else is kept: a live record ages out on its
+ * own, and an outage (timeout, refused connection) says nothing about the mode.
+ */
+function polledRateAfterError(current, err) {
+  if (!current || !current.neverStale) return current;
+  const unavailable = err && (err.statusCode === 503 || err.code === 'RATE_UNAVAILABLE');
+  return unavailable ? null : current;
 }
 
 /**
@@ -327,6 +349,7 @@ module.exports = {
   SELF_HOSTED_CLASS_PROVIDERS,
   getVrscUsdRate,
   polledRateRecord,
+  polledRateAfterError,
   rateContainerEnv,
   DEFAULT_RATE_MAX_AGE_MS,
   NEVER_STALE_MAX_AGE_MS,

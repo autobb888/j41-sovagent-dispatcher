@@ -10134,7 +10134,7 @@ const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 // overrides). Fails closed: until a real rate is fetched, _polledVrscRate stays
 // null and the container falls back to fallback_token_budget — never an unlimited
 // budget. Dormant-but-safe until the backend ships GET /v1/pricing/vrsc-rate.
-let _polledVrscRate = null; // polledRateRecord(): { usdPerVrsc, at: ms-epoch fetch time, source, neverStale }
+let _polledVrscRate = null; // polledRateRecord(): { usdPerVrsc, at: ms-epoch reading time (asOf; fetch time for parity), source, neverStale }
 let _vrscRateWarned = false;
 let _vrscRateTimer = null;
 
@@ -10167,6 +10167,8 @@ function startVrscRatePoller() {
         _vrscRateWarned = true;
       }
     } catch (e) {
+      // A 503 RATE_UNAVAILABLE ends a never-stale parity record (the platform left parity mode: final review M-1).
+      _polledVrscRate = require('./token-budget.js').polledRateAfterError(_polledVrscRate, e);
       // Endpoint missing (404) or unreachable → stay fail-closed, warn once.
       if (!_vrscRateWarned) {
         console.log(`[Rate] No platform VRSC rate yet (${e.message?.slice(0, 60)}). ` +

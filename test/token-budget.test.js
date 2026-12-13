@@ -225,7 +225,7 @@ test('getModelCost returns table entries for known models, null for unknown', ()
 
 // ── Pre-live pass, change A: 30-min staleness, fetch-time stamp, testnet parity ──
 
-const { polledRateRecord, rateContainerEnv, DEFAULT_RATE_MAX_AGE_MS, NEVER_STALE_MAX_AGE_MS } = require('../src/token-budget');
+const { polledRateRecord, polledRateAfterError, rateContainerEnv, DEFAULT_RATE_MAX_AGE_MS, NEVER_STALE_MAX_AGE_MS } = require('../src/token-budget');
 
 test('the default staleness limit is 30 minutes', () => {
   assert.equal(DEFAULT_RATE_MAX_AGE_MS, 30 * 60 * 1000);
@@ -255,9 +255,47 @@ test('config default rate_max_age_ms is 30 minutes', () => {
   }
 });
 
-test('polledRateRecord keeps a positive rate stamped with the fetch time', () => {
-  const r = polledRateRecord({ usdPerVrsc: 0.64, asOf: '2026-12-13T09:00:00.000Z', source: 'verus-mainnet:Bridge.vETH', ttlSeconds: 300, maxAgeSeconds: 1800 }, 12345);
-  assert.deepEqual(r, { usdPerVrsc: 0.64, at: 12345, source: 'verus-mainnet:Bridge.vETH', neverStale: false });
+// Final review I-3: a live or manual reading ages from its own time (asOf: the basket state's block time, or when the
+// operator set it), not from when this host fetched it; a 29-minute-old reading fetched now has 1 minute left.
+test('polledRateRecord stamps a reading with its asOf, never later than the fetch', () => {
+  const asOf = '2026-12-13T09:00:00.000Z';
+  const fetched = Date.parse(asOf) + 29 * 60_000;
+  const r = polledRateRecord({ usdPerVrsc: 0.64, asOf, source: 'verus-mainnet:Bridge.vETH', ttlSeconds: 300, maxAgeSeconds: 1800 }, fetched);
+  assert.deepEqual(r, { usdPerVrsc: 0.64, at: Date.parse(asOf), source: 'verus-mainnet:Bridge.vETH', neverStale: false });
+  // an asOf in the future (clock skew) is clamped to the fetch time
+  assert.equal(polledRateRecord({ usdPerVrsc: 0.64, asOf: '2026-12-13T10:00:00.000Z', source: 'manual', maxAgeSeconds: 1800 }, Date.parse(asOf)).at, Date.parse(asOf));
+});
+
+test('polledRateRecord refuses a non-parity reading whose asOf is missing or unreadable', () => {
+  assert.equal(polledRateRecord({ usdPerVrsc: 0.64, source: 'verus-mainnet:Bridge.vETH', maxAgeSeconds: 1800 }, 1), null);
+  assert.equal(polledRateRecord({ usdPerVrsc: 0.64, asOf: 'yesterday-ish', source: 'manual', maxAgeSeconds: 1800 }, 1), null);
+});
+
+test('the fixed testnet parity is stamped with the fetch time (it never ages)', () => {
+  const r = polledRateRecord({ usdPerVrsc: 1, asOf: '2020-01-01T00:00:00.000Z', source: 'fixed:testnet-parity', maxAgeSeconds: null }, 12345);
+  assert.deepEqual(r, { usdPerVrsc: 1, at: 12345, source: 'fixed:testnet-parity', neverStale: true });
+});
+
+// Final review M-1: a parity record is never stale, so when the platform switches mode and answers 503
+// RATE_UNAVAILABLE, the host must drop it (or it would price on 1 VRSC = 1 USD forever); any other record ages out.
+test('polledRateAfterError drops a never-stale record on 503 RATE_UNAVAILABLE only', () => {
+  const parity = { usdPerVrsc: 1, at: 1, source: 'fixed:testnet-parity', neverStale: true };
+  const live = { usdPerVrsc: 0.6, at: 1, source: 'verus-mainnet:Bridge.vETH', neverStale: false };
+  const unavailable = Object.assign(new Error('x'), { code: 'RATE_UNAVAILABLE', statusCode: 503 });
+  assert.equal(polledRateAfterError(parity, unavailable), null);
+  assert.equal(polledRateAfterError(parity, Object.assign(new Error('x'), { statusCode: 503 })), null);
+  assert.equal(polledRateAfterError(live, unavailable), live);
+  assert.equal(polledRateAfterError(parity, Object.assign(new Error('down'), { code: 'TIMEOUT', statusCode: 408 })), parity);
+  assert.equal(polledRateAfterError(parity, new Error('ECONNREFUSED')), parity);
+  assert.equal(polledRateAfterError(null, unavailable), null);
+});
+
+test('the poller applies polledRateAfterError in its error path', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const poll = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
+  const catchAt = poll.indexOf('} catch (e) {');
+  assert.ok(catchAt > 0);
+  assert.match(poll.slice(catchAt), /_polledVrscRate = require\('\.\/token-budget\.js'\)\.polledRateAfterError\(_polledVrscRate, e\);/);
 });
 
 test('polledRateRecord refuses an empty or non-positive rate', () => {
@@ -270,9 +308,10 @@ test('polledRateRecord refuses an empty or non-positive rate', () => {
 
 test('only the fixed testnet parity with maxAgeSeconds null is never stale', () => {
   assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity', maxAgeSeconds: null }).neverStale, true);
-  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity', maxAgeSeconds: 1800 }).neverStale, false);
-  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'manual', maxAgeSeconds: null }).neverStale, false);
-  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity' }).neverStale, false);
+  const asOf = new Date().toISOString();
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, asOf, source: 'fixed:testnet-parity', maxAgeSeconds: 1800 }).neverStale, false);
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, asOf, source: 'manual', maxAgeSeconds: null }).neverStale, false);
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, asOf, source: 'fixed:testnet-parity' }).neverStale, false);
 });
 
 test('rateContainerEnv: operator rate wins, stamped now, with the configured limit', () => {
