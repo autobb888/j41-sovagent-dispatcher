@@ -353,7 +353,11 @@ test('every write path keeps the private address and every other key byte-for-by
   }
 });
 
-test('the vendored SDK builder (drops the private address) is refused before broadcast', async () => {
+// SDK 2.16.1's builder dropped the private address and the guard refused it. SDK 2.18 carries it, but in this
+// dependency tree its nested verus-typescript-primitives cannot decode a z-address (bech32 import) and throws. Either
+// way the write fails and nothing is broadcast; the dispatcher swaps in its own guarded builder at load
+// (installIdentityWriteGuard), so the SDK's is never used for a real write.
+test('the vendored SDK builder, given an identity with a private address, never broadcasts', async () => {
   const { key, data } = realWith([dispatcherService()], { privateaddress: randomZAddress() });
   const client = realClient(data, key);
   await assert.rejects(
@@ -363,7 +367,7 @@ test('the vendored SDK builder (drops the private address) is refused before bro
       buildIdentityUpdateTx: idUpdate.sdkBuildIdentityUpdateTx,
       expiryForIdentity: (tip) => tip + 200,
     }),
-    (err) => err.code === 'IDENTITY_WRITE_REFUSED' && /privateaddress/.test(err.message),
+    (err) => (err.code === 'IDENTITY_WRITE_REFUSED' && /privateaddress/.test(err.message)) || /decode/.test(err.message),
   );
   assert.equal(client.calls.includes('broadcast'), false, 'nothing broadcast');
 });

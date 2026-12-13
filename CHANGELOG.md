@@ -1,5 +1,16 @@
 # Changelog
 
+## Pending (not yet versioned) — testnet SDK build with seal-v2 (stage 1C)
+
+The dispatcher now runs the SDK from `vendor/junction41-sovagent-sdk-2.18.0-contracts.tgz`: the SDK's
+`feat/contracts` branch (seal-v2 plus stage 1B's contract terms, texts, wire forms, `countUnits` and client
+methods), packed for testnet. It is not on npm, and nothing in it may be called "sealed" or "encrypted" until the
+outside cryptographic review passes (spec §8 D1).
+
+- `prepublishOnly` runs `scripts/no-file-deps.js`, which refuses to publish while any dependency is a `file:` or
+  `link:` one. Publish only after the SDK is on npm and this dependency points there.
+- The jump from SDK 2.16.1 brings 2.17 and 2.18 in with it.
+
 ## Pending (not yet versioned) — seal-open checks the signed package
 
 `seal-open` used to decrypt whatever `seal.bin` sat in `--out`. Whoever served the file could put a forged one there,

@@ -335,59 +335,59 @@ function publishHarness(chainServices, { record } = {}) {
 }
 
 test('I-2 probe (X/Y/Z): a publish that would remove services is refused without a yes; nothing is read or broadcast', async () => {
-  const h = publishHarness([chainSvc({ name: 'X' }), chainSvc({ name: 'Y' }), chainSvc({ name: 'Z' })],
-    { record: baselineOf([fileSvc({ name: 'X' }), fileSvc({ name: 'Y' }), fileSvc({ name: 'Z' })]) });
+  const h = publishHarness([chainSvc({ name: 'Xen' }), chainSvc({ name: 'Yew' }), chainSvc({ name: 'Zed' })],
+    { record: baselineOf([fileSvc({ name: 'Xen' }), fileSvc({ name: 'Yew' }), fileSvc({ name: 'Zed' })]) });
   try {
     const recordBefore = readPublishedBaseline(h.dir).services;
     // The default (finalize without --confirm-removals off a terminal) and an operator answering N.
     for (const opts of [{}, { confirmRemovals: async () => false }]) {
-      await assert.rejects(h.run([fileSvc({ name: 'X' })], opts), (e) => e.code === 'REMOVALS_NOT_CONFIRMED'
-        && /would remove from your identity's services: Y, Z/.test(e.message) && /--confirm-removals/.test(e.message));
+      await assert.rejects(h.run([fileSvc({ name: 'Xen' })], opts), (e) => e.code === 'REMOVALS_NOT_CONFIRMED'
+        && /would remove from your identity's services: Yew, Zed/.test(e.message) && /--confirm-removals/.test(e.message));
     }
     assert.equal(h.calls.includes('getUtxos'), false, 'refused before any UTXO is read');
     assert.equal(h.calls.includes('broadcast'), false);
     assert.deepEqual(readPublishedBaseline(h.dir).services, recordBefore, 'the record is untouched');
     // A yes removes them, and is asked with the list.
     let asked = null;
-    const r = await h.run([fileSvc({ name: 'X' })], { confirmRemovals: async (names) => { asked = names; return true; } });
-    assert.deepEqual(asked, ['Y', 'Z']);
-    assert.deepEqual(r.planned.removed, ['Y', 'Z']);
-    assert.deepEqual(h.chainNames(), ['X']);
+    const r = await h.run([fileSvc({ name: 'Xen' })], { confirmRemovals: async (names) => { asked = names; return true; } });
+    assert.deepEqual(asked, ['Yew', 'Zed']);
+    assert.deepEqual(r.planned.removed, ['Yew', 'Zed']);
+    assert.deepEqual(h.chainNames(), ['Xen']);
   } finally { h.done(); }
 });
 
 test('a publish that removes nothing never asks', async () => {
-  const h = publishHarness([chainSvc({ name: 'X' })], { record: baselineOf([fileSvc({ name: 'X' })]) });
+  const h = publishHarness([chainSvc({ name: 'Xen' })], { record: baselineOf([fileSvc({ name: 'Xen' })]) });
   try {
-    const r = await h.run([fileSvc({ name: 'X' })], { confirmRemovals: async () => { throw new Error('must not ask'); } });
+    const r = await h.run([fileSvc({ name: 'Xen' })], { confirmRemovals: async () => { throw new Error('must not ask'); } });
     assert.equal(r.written, true);
   } finally { h.done(); }
 });
 
 test('removalConfirmer: the flag says yes; a terminal asks; no terminal and no flag refuses', async () => {
   const { removalConfirmer } = require('../src/profile-publish');
-  assert.equal(await removalConfirmer(true, { isTTY: () => false })(['Y']), true);
-  assert.equal(await removalConfirmer(false, { isTTY: () => false, prompt: async () => true })(['Y']), false);
+  assert.equal(await removalConfirmer(true, { isTTY: () => false })(['Yew']), true);
+  assert.equal(await removalConfirmer(false, { isTTY: () => false, prompt: async () => true })(['Yew']), false);
   const shown = [];
-  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => true, log: (l) => shown.push(l) })(['Y', 'Z']), true);
-  assert.match(shown[0], /removes from your identity's services .*: Y, Z/);
-  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => false, log: () => {} })(['Y']), false);
+  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => true, log: (l) => shown.push(l) })(['Yew', 'Zed']), true);
+  assert.match(shown[0], /removes from your identity's services .*: Yew, Zed/);
+  assert.equal(await removalConfirmer(false, { isTTY: () => true, prompt: async () => false, log: () => {} })(['Yew']), false);
 });
 
 test('I-1 probe: a service dropped from profile.json before any record is never removed by publishing, and the publish names service-remove', async () => {
-  const h = publishHarness([chainSvc({ name: 'X' }), chainSvc({ name: 'Y' })]);
+  const h = publishHarness([chainSvc({ name: 'Xen' }), chainSvc({ name: 'Yew' })]);
   try {
-    const r1 = await h.run([fileSvc({ name: 'X' })]);
-    assert.deepEqual(h.chainNames(), ['X', 'Y']);
+    const r1 = await h.run([fileSvc({ name: 'Xen' })]);
+    assert.deepEqual(h.chainNames(), ['Xen', 'Yew']);
     const l1 = publishSummaryLines(r1.planned, { agentId: 'agent-1' });
     assert.ok(l1.some((l) => /no record of an earlier publish, so nothing is removed\): Y/.test(l)));
-    assert.ok(l1.some((l) => /j41-dispatcher service-remove agent-1 "Y" --yes/.test(l)));
-    const r2 = await h.run([fileSvc({ name: 'X' })]);
-    assert.deepEqual(h.chainNames(), ['X', 'Y'], 'a second publish does not remove it either');
+    assert.ok(l1.some((l) => /j41-dispatcher service-remove agent-1 "Yew" --yes/.test(l)));
+    const r2 = await h.run([fileSvc({ name: 'Xen' })]);
+    assert.deepEqual(h.chainNames(), ['Xen', 'Yew'], 'a second publish does not remove it either');
     const l2 = publishSummaryLines(r2.planned, { agentId: 'agent-1' });
     assert.ok(l2.some((l) => /not in profile\.json or the last publish: Y/.test(l)));
     assert.equal(l2.some((l) => /added elsewhere, never in profile\.json/.test(l)), false, 'no false claim about where Y came from');
-    assert.ok(l2.some((l) => /service-remove agent-1 "Y"/.test(l)));
+    assert.ok(l2.some((l) => /service-remove agent-1 "Yew"/.test(l)));
   } finally { h.done(); }
 });
 
@@ -476,22 +476,35 @@ test('B-I2 + m3-a: the shared confirmer (also the menu\'s) names revivals, and o
 });
 
 // B-I3 (probes 4, 5, 6): what J41's index pass would skip is refused before anything is written.
-test('B-I3: a new service outside J41\'s listing limits, or holding a NUL, is refused by the publish plan', () => {
-  const plan = (svc) => planPublishWrite(identityData({ services: [chainSvc({ name: 'Other' })] }), {
-    additions: buildAgentContentMultimap(PROFILE, [svc]), baseline: null,
+test('B-I3: a new service outside J41\'s listing limits, or holding a NUL, is refused by the SDK builder and by the publish plan', () => {
+  // SDK 2.17+ refuses such a service when it builds the entry (ServiceLimitError); the plan refuses it again when it
+  // arrives some other way (an entry written by hand into the additions).
+  const additionsWith = (over) => {
+    const additions = buildAgentContentMultimap(PROFILE, [fileSvc()]);
+    const list = JSON.parse(additions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+    const e = { ...list[0] };
+    for (const k of ['name', 'description', 'category', 'turnaround']) if (k in over) e[k] = over[k];
+    if ('currency' in over) e.pricing = e.pricing.map((x) => ({ ...x, currency: over.currency }));
+    additions[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify([e]))];
+    return additions;
+  };
+  const plan = (over) => planPublishWrite(identityData({ services: [chainSvc({ name: 'Other' })] }), {
+    additions: additionsWith(over), baseline: null,
   });
   const cases = [
     [{ name: 'ab' }, 'SERVICE_OUTSIDE_LIMITS', /name must be 3 to 100 characters \(it has 2\)/],
     [{ name: 'n'.repeat(101) }, 'SERVICE_OUTSIDE_LIMITS', /name must be 3 to 100 characters \(it has 101\)/],
     [{ description: 'd'.repeat(2001) }, 'SERVICE_OUTSIDE_LIMITS', /description must be at most 2000 characters \(it has 2001\)/],
     [{ category: 'c'.repeat(51) }, 'SERVICE_OUTSIDE_LIMITS', /category must be at most 50/],
-    [{ turnaround: 't'.repeat(51) }, 'SERVICE_OUTSIDE_LIMITS', /turnaround\) must be at most 50/],
+    [{ turnaround: 't'.repeat(51) }, 'SERVICE_OUTSIDE_LIMITS', /turnaround\)? must be at most 50/],
     [{ currency: 'C'.repeat(21) }, 'SERVICE_OUTSIDE_LIMITS', /currency must be at most 20/],
     [{ name: 'Nul\u0000name' }, 'SERVICE_TEXT_NUL', /NUL character/],
     [{ description: 'has \u0000 inside' }, 'SERVICE_TEXT_NUL', /NUL character/],
   ];
   for (const [over, code, message] of cases) {
-    const p = plan(fileSvc(over));
+    assert.throws(() => buildAgentContentMultimap(PROFILE, [fileSvc(over)]),
+      (e) => e.code === 'SERVICE_OUTSIDE_LIMITS' && message.test(e.message), JSON.stringify(Object.keys(over)));
+    const p = plan(over);
     assert.equal(p.ok, false, JSON.stringify(Object.keys(over)));
     assert.equal(p.code, code);
     assert.match(p.message, message);
@@ -499,18 +512,19 @@ test('B-I3: a new service outside J41\'s listing limits, or holding a NUL, is re
   }
   // At the limits, counted in characters (an emoji is one): allowed.
   for (const over of [{ name: 'abc' }, { name: '🤖'.repeat(100) }, { description: 'é'.repeat(2000) }, { category: 'c'.repeat(50) }, { turnaround: 't'.repeat(50) }]) {
-    assert.equal(plan(fileSvc(over)).ok, true, JSON.stringify(Object.keys(over)));
+    assert.equal(plan(over).ok, true, JSON.stringify(Object.keys(over)));
+    assert.doesNotThrow(() => buildAgentContentMultimap(PROFILE, [fileSvc(over)]));
   }
 });
 
 test('B-I3: a change that would push an on-chain service outside the limits is refused; one already outside them is carried and said', () => {
-  const file = [fileSvc({ name: 'Xray', description: 'd'.repeat(2500) })];
-  // The operator made the description too long since the last publish.
-  const pushed = planPublishWrite(identityData({ services: [chainSvc({ name: 'Xray' })] }), {
-    additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf([fileSvc({ name: 'Xray' })]),
-  });
-  assert.equal(pushed.code, 'SERVICE_OUTSIDE_LIMITS');
-  // Already too long on chain, and this publish changes nothing in it: carried, and the summary says J41 does not list it.
+  // The operator made the description too long since the last publish: SDK 2.17+ refuses it when it builds the entry
+  // (ServiceLimitError), before the plan sees it.
+  assert.throws(() => buildAgentContentMultimap(PROFILE, [fileSvc({ name: 'Xray', description: 'd'.repeat(2500) })]),
+    (e) => e.code === 'SERVICE_OUTSIDE_LIMITS');
+  // Too long on chain only (set there, e.g. in J41's editor), and the file has not changed that field since the last
+  // publish: the chain's value is kept, the entry is carried, and the summary says J41 does not list it.
+  const file = [fileSvc({ name: 'Xray', description: 'listed' })];
   const onChain = chainSvc({ name: 'Xray', description: 'd'.repeat(2500) });
   const carried = planPublishWrite(identityData({ services: [onChain] }), {
     additions: buildAgentContentMultimap(PROFILE, file), baseline: baselineOf(file),

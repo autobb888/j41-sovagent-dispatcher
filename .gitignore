@@ -11,3 +11,6 @@ config.toml
 keys.json
 *-attestation.json
 financial-allowlist.json
+
+# The testnet SDK build the dispatcher depends on (stage 1C, file: dependency).
+!vendor/*.tgz
