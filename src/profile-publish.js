@@ -133,6 +133,11 @@ function publishSummaryLines(planned, { agentId = '<agent-id>' } = {}) {
   if ((planned.revived || []).length > 0) {
     lines.push(`Put back on your identity's services (they had been removed or renamed on chain elsewhere): ${planned.revived.join(', ')}.`);
   }
+  for (const group of planned.nameClashes || []) {
+    lines.push(`These services on your identity share a name: ${group.map((n) => JSON.stringify(n)).join(', ')}. J41 shows only the `
+      + 'most recently published for hire; the other shows [refused: DUPLICATE_LISTING_NAME]. To take one off: '
+      + `j41-dispatcher service-remove ${agentId} "<name>" --yes`);
+  }
   for (const n of planned.notListed || []) {
     lines.push(`"${n.name}" is carried as it is on chain, and J41 does NOT list it: ${n.reason.replace(/ J41 would not list it; nothing was written\.$/, '')} Change that field in profile.json and publish again.`);
   }

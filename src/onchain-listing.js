@@ -17,6 +17,7 @@
  * builder and the client injected, so tests stub the RPC and J41.
  */
 
+const { nameClashGroups } = require('./listing-names');
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, verifyIdentityWrite } = require('./identity-update');
 
@@ -429,7 +430,7 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   const hasRecord = Array.isArray(baseline);
   const result = {
     ok: true, vdxfAdditions: out, statusCarried, hasRecord,
-    keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], revived: [], notListed: [], profileServices: [], record: null,
+    keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], revived: [], notListed: [], nameClashes: [], profileServices: [], record: null,
   };
 
   let profileServices = [];
@@ -530,6 +531,19 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   const finalAll = all.filter((_, i) => !drop.has(i));
   for (const s of read.services) {
     if (!fileNames.has(s.name) && !removing.includes(s.name)) result.keptServices.push(s.name);
+  }
+  // Backend change B: J41 lists one active service per name (names compared without case and outer spaces); of two,
+  // only the most recently published is shown for hire. A clash this publish writes (a service of profile.json in it)
+  // is refused before anything is broadcast; one only among services carried as they are on chain is said.
+  for (const group of nameClashGroups(finalAll)) {
+    if (group.some((n) => fileNames.has(n))) {
+      return fail('SERVICE_NAME_IN_USE',
+        `These services would share a name on your identity: ${group.map((n) => JSON.stringify(n)).join(', ')}. J41 compares `
+        + 'names without case and without leading or trailing spaces, and lists only the most recently published of '
+        + 'them; the other is not shown for hire (DUPLICATE_LISTING_NAME). Nothing was written. Rename one in '
+        + 'profile.json, or take one off (j41-dispatcher service-remove <agent-id> "<name>" --yes).');
+    }
+    result.nameClashes.push(group);
   }
   out[SERVICES_KEY] = servicesAdditions(finalAll)[SERVICES_KEY];
   result.record = record;

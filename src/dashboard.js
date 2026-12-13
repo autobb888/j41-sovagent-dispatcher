@@ -776,6 +776,21 @@ async function platformScreen(inquirer, keys) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
+/**
+ * Backend change B: before an add or edit screen sends a name, say so when another of the sovagent's listings (J41's
+ * list, active or paused) already has it; J41 would refuse it (409 DUPLICATE_LISTING_NAME). True = stop, nothing sent.
+ */
+async function warnNameInUse(inquirer, list, name, exceptId = null) {
+  const { listingHoldingName, nameInUseLines } = require('./listing-names');
+  const holder = listingHoldingName(list, name, exceptId);
+  if (!holder) return false;
+  console.log('');
+  for (const line of nameInUseLines(name, holder)) console.log(`  ⚠️  ${line}`);
+  console.log('');
+  await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
+  return true;
+}
+
 async function servicesScreen(inquirer, keys) {
   console.clear();
   console.log(`\n  ═══ Services: ${keys.identity} ═══\n`);
@@ -1674,6 +1689,7 @@ async function configureServicesScreen(inquirer) {
 
     if (action === 'add') {
       const { svcName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcName', message: 'Service name:', default: 'Code Review' }]);
+      if (await warnNameInUse(inquirer, list, svcName)) continue;
       const { svcDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcDesc', message: 'Description:' }]);
       if (isDataListing(listingKindOf(keys), keys.identity) && descriptionHasEphemeralUrl(svcDesc)) {
         console.log('\n  ❌ DESCRIPTION_EPHEMERAL_URL: data listing descriptions cannot hold tunnel or LAN URLs.');
@@ -1724,6 +1740,7 @@ async function configureServicesScreen(inquirer) {
 
       const { apiName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiName', message: 'Service name (e.g. "GPT-4.1 API Access"):' }]);
       if (!apiName) { console.log('\n  Name required.\n'); continue; }
+      if (await warnNameInUse(inquirer, list, apiName)) continue;
 
       const { apiDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiDesc', message: 'Description:', default: 'OpenAI-compatible API access' }]);
       if (isDataListing(listingKindOf(keys), keys.identity) && descriptionHasEphemeralUrl(apiDesc)) {
@@ -1847,6 +1864,7 @@ async function configureServicesScreen(inquirer) {
       console.log('  Press Enter to keep current value.\n');
 
       const { newName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newName', message: 'Name:', default: svc.name }]);
+      if (await warnNameInUse(inquirer, list, newName, svc.id)) continue;
       const { newDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newDesc', message: 'Description:', default: svc.description || '' }]);
       if (isDataListing(listingKindOf(keys), keys.identity) && descriptionHasEphemeralUrl(newDesc)) {
         console.log('\n  ❌ DESCRIPTION_EPHEMERAL_URL: data listing descriptions cannot hold tunnel or LAN URLs.');

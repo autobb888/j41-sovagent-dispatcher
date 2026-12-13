@@ -1,5 +1,19 @@
 # Changelog
 
+## Pending (not yet versioned) — one listing per name
+
+J41 (backend change B) lists one active listing per name per sovagent. Names compare without case (ASCII letters)
+and without leading or trailing spaces. The API refuses a second one with 409 `DUPLICATE_LISTING_NAME`; on chain, only
+the most recently published of two is shown for hire.
+
+- `listings` spells the new refusal out: `[refused: DUPLICATE_LISTING_NAME, name already in use: this listing is not shown]`.
+- The dashboard's add, API-endpoint add and edit screens stop before they send a name another of the sovagent's
+  listings (active or paused, as J41's list returns it) already has, and say why.
+- Publishing profile.json is refused (`SERVICE_NAME_IN_USE`, nothing written) when it would put two active services
+  of one name on the identity, whether both are in profile.json or one is already on chain. A clash only among
+  services already on chain that the publish carries as they are is said in the publish summary, with the
+  `service-remove` command.
+
 ## Pending (not yet versioned) — VRSC/USD rate: 30-minute limit, testnet parity
 
 - A VRSC/USD rate older than 30 minutes now counts as missing (`[budget].rate_max_age_ms`,

@@ -343,11 +343,16 @@ const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'
  * One row of the `listings` text table. A row that cannot be hired never shows NEXT `hire`,
  * and says why at the end of the line: the same `refuseCode` the --json output carries.
  */
+const { REFUSE_CODE_TEXT } = require('./listing-names');
+
 function listingTableLine(r) {
   const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
   const name = r.qualifiedName ? `  ${r.qualifiedName}` : '';
   const next = !r.hireable && r.next === 'hire' ? 'refused' : (r.next || '');
-  const why = !r.hireable && r.refuseCode ? `  [refused: ${String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60)}]` : '';
+  const code = !r.hireable && r.refuseCode ? String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60) : '';
+  // A code that needs words says them too (backend change B: the duplicate-name mark).
+  const words = code && Object.prototype.hasOwnProperty.call(REFUSE_CODE_TEXT, code) ? `, ${REFUSE_CODE_TEXT[code]}` : '';
+  const why = code ? `  [refused: ${code}${words}]` : '';
   return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}`;
 }
 

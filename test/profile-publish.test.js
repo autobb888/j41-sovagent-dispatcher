@@ -555,3 +555,31 @@ test('owner 12-12: the ceiling holds for a secondary-currency price too; 1,000,0
   assert.equal(over.code, 'SERVICE_PRICE_TOO_HIGH');
   assert.equal(plan([{ currency: 'VRSCTEST', amount: '1000000' }, { currency: 'USD', amount: '1000000' }]).ok, true);
 });
+
+// ── Backend change B: one active listing per name; a publish never writes a clash ──────────────────────────────────
+
+test('a publish that would put two services of one name (without case or outer spaces) on the identity is refused', () => {
+  // profile.json against itself: "Code review" and "code review " are one name at J41.
+  const both = planPublishWrite(identityData({ services: [] }), { additions: buildAgentContentMultimap(PROFILE, [fileSvc(), fileSvc({ name: 'code review ' })]) });
+  assert.equal(both.ok, false);
+  assert.equal(both.code, 'SERVICE_NAME_IN_USE');
+  assert.match(both.message, /"Code review", "code review "/);
+  assert.match(both.message, /Nothing was written/);
+  // profile.json against a service on chain that is not in the file.
+  const vsChain = planPublishWrite(identityData({ services: [chainSvc({ name: 'CODE REVIEW' })] }), { additions: buildAgentContentMultimap(PROFILE, [fileSvc()]) });
+  assert.equal(vsChain.code, 'SERVICE_NAME_IN_USE');
+  // A paused one does not compete at J41's index pass: allowed.
+  const paused = planPublishWrite(identityData({ services: [chainSvc({ name: 'CODE REVIEW', status: 'inactive' })] }), { additions: buildAgentContentMultimap(PROFILE, [fileSvc()]) });
+  assert.equal(paused.ok, true);
+  assert.deepEqual(paused.nameClashes, []);
+});
+
+test('a clash only among services carried from chain is not refused; the summary says it', () => {
+  const p = planPublishWrite(identityData({ services: [chainSvc({ name: 'Old' }), chainSvc({ name: 'old' })] }), { additions: buildAgentContentMultimap(PROFILE, [fileSvc()]) });
+  assert.equal(p.ok, true);
+  assert.deepEqual(p.nameClashes, [['Old', 'old']]);
+  const lines = publishSummaryLines(p, { agentId: 'agent-1' }).join('\n');
+  assert.match(lines, /share a name: "Old", "old"/);
+  assert.match(lines, /\[refused: DUPLICATE_LISTING_NAME\]/);
+  assert.match(lines, /j41-dispatcher service-remove agent-1/);
+});
