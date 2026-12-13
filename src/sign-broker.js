@@ -24,6 +24,7 @@ const {
   assertNotProtocolMessage,
 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 
 const MAX_TS_SKEW_S = 300;
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -171,7 +172,35 @@ function signGenericMessage({ message, wif, network = 'verustest' }) {
   return { ok: true, signature };
 }
 
+const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
+
+/**
+ * Stage 1C Task 4: the seller's `signdata` signer for its intake key bindings — CONSTRAINED, like the broker. It signs
+ * only two shapes, both naming this seller as owner: an intake binding of j41-seal-v2 (J41-KEY-V2|intake|…) and a
+ * freshness statement (J41-FRESH|…). The datahash is sha256 of the exact text; the signature is the CIdentitySignature
+ * v2 verusd's `signdata` makes, bound to the chain height `getHeight` returns. The intake code gets this object and
+ * never the key.
+ */
+function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
+  if (!wif || typeof getHeight !== 'function' || !I_ADDR.test(String(seller || ''))) {
+    throw new Error('createIntakeSigner: a key, the seller i-address and getHeight are required');
+  }
+  const binding = new RegExp(`^J41-KEY-V2\\|intake\\|j41-seal-v2\\|${seller}\\|-\\|[0-9]{1,10}\\|[0-9a-f]{86}\\|[0-9a-f]{64}\\|[a-z0-9-]+(,[a-z0-9-]+)*\\|[0-9]{1,12}\\|[0-9]{1,12}$`);
+  const fresh = new RegExp(`^J41-FRESH\\|${seller}\\|[0-9a-f]{64}\\|[0-9]{1,10}\\|[0-9]{1,12}$`);
+  return {
+    async signdata(text) {
+      if (typeof text !== 'string' || !(binding.test(text) || fresh.test(text))) {
+        throw new BrokerPolicyError('SIGNDATA_REFUSED', 'Only this seller\'s intake binding and freshness statement are signed here');
+      }
+      const blockHeight = await getHeight();
+      const datahashHex = require('crypto').createHash('sha256').update(text, 'utf8').digest('hex');
+      return signDatahashOffline({ wif, signerIAddress: seller, datahashHex, blockHeight, network });
+    },
+  };
+}
+
 module.exports = {
+  createIntakeSigner,
   buildBrokeredMessage,
   signBrokeredRequest,
   signGenericMessage,
