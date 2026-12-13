@@ -5185,6 +5185,7 @@ program
     const {
       requestAndOpenAccess, saveAccessGrant, loadAccessGrant, refreshGrantFromListing, redactApiKey,
     } = require('./buyer-access');
+    const { createKeyCheckState } = require('./access-contract-keycheck');
     // Stale NVIDIA /v1 grants: rewrite from listing public URL after /j41/health
     // service===dispatcher. Skip requestApiAccess when that refresh succeeds so
     // `access` does not burn another nonce (NONCE_REPLAY) just to fix endpointUrl.
@@ -5230,6 +5231,7 @@ program
       sdk,
       services,
       sellerKind,
+      keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
     });
     if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
     const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
@@ -5268,6 +5270,7 @@ program
     const {
       requestAndOpenAccess, saveAccessGrant, loadAccessGrant, persistGrantSession, chatCompletions,
     } = require('./buyer-access');
+    const { createKeyCheckState } = require('./access-contract-keycheck');
     let grant = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
     let listing = null;
     let services = [];
@@ -5300,6 +5303,7 @@ program
         sdk,
         services,
         sellerKind,
+        keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
       });
       if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
       grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);

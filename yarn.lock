@@ -149,9 +149,9 @@
     socket.io-client "^4.8.3"
     verus-typescript-primitives "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
 
-"@junction41/sovagent-sdk@file:vendor/junction41-sovagent-sdk-2.18.0-contracts.tgz":
+"@junction41/sovagent-sdk@file:vendor/junction41-sovagent-sdk-2.18.0-contracts-8d16b88.tgz":
   version "2.18.0"
-  resolved "file:vendor/junction41-sovagent-sdk-2.18.0-contracts.tgz#acda4c196584da1d6cbdb7720d79551be9d89b62"
+  resolved "file:vendor/junction41-sovagent-sdk-2.18.0-contracts-8d16b88.tgz#a7481bb749bd3460db86c158e2bc1ff5272a8113"
   dependencies:
     "@bitgo/utxo-lib" "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9"
     "@noble/ciphers" "1.3.0"

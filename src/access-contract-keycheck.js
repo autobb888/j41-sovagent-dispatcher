@@ -1,0 +1,239 @@
+'use strict';
+/**
+ * Stage 1C Task 5: key checks (owner decision D5), the per-seller epoch floor and sticky v2.
+ *
+ * - checkIdentity: an identity's state (primary addresses, minimumsignatures, revocation and recovery, the height of
+ *   the entry in force) must agree between chainvue and Junction41 at one height. Junction41's state is the last
+ *   entry of GET /v1/identity/:id/history?heightStart=0&heightEnd=H at or below H (preflight step 2). chainvue is a
+ *   source the caller configures; until it is, every check answers chainvue_unreachable (fail closed).
+ * - verifyIdentitySig: a `signdata` or `signmessage` signature, verified locally against that state (preflight step 3).
+ * - checkSellerIntake: the seller's served intake binding (both signatures, sha256(ek), exp, the freshness statement)
+ *   and the epoch floor, which never goes down and lives on disk. A pass is cached until the earlier of the binding's
+ *   exp and one hour, and records the seller as v2 (sticky): the legacy grant path then refuses it (use_contract).
+ *
+ * Reasons: chain_mismatch, chainvue_unreachable, bad_signature, stale, expired, epoch_rollback, and no_binding when
+ * Junction41 serves none for the seller.
+ */
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { verifySigndataOffline, verifyIdentityMessageOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
+const { computeKeyId, SUITE } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+
+const DAY = 86400;
+const CACHE_SECONDS = 3600;
+const FRESH_MAX_AGE_SECONDS = 7 * DAY;
+const CLOCK_SKEW_SECONDS = 300;
+const EK_BYTES = 1184;
+const STATE_FILE = 'contract-keychecks.json';
+
+const BINDING_RE = /^J41-KEY-V2\|intake\|j41-seal-v2\|(i[1-9A-HJ-NP-Za-km-z]{20,60})\|-\|([0-9]{1,10})\|([0-9a-f]{86})\|([0-9a-f]{64})\|([a-z0-9-]+(?:,[a-z0-9-]+)*)\|([0-9]{1,12})\|([0-9]{1,12})$/;
+const FRESH_RE = /^J41-FRESH\|(i[1-9A-HJ-NP-Za-km-z]{20,60})\|([0-9a-f]{64})\|([0-9]{1,10})\|([0-9]{1,12})$/;
+
+function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function normalState(identity, entryHeight, atHeight) {
+  return {
+    atHeight,
+    height: entryHeight,
+    primaryaddresses: Array.isArray(identity.primaryaddresses) ? identity.primaryaddresses : [],
+    minimumsignatures: identity.minimumsignatures,
+    revocationauthority: identity.revocationauthority,
+    recoveryauthority: identity.recoveryauthority,
+  };
+}
+
+/** Junction41 as a source: the chain height, and the identity in force at a height (preflight step 2's route). */
+function j41Source(client) {
+  return {
+    async getHeight() {
+      const ci = await client.getChainInfo();
+      const h = ci && ci.blockHeight;
+      if (!Number.isInteger(h) || h <= 0) throw new Error('Junction41 gave no chain height');
+      return h;
+    },
+    async getIdentityAt(iaddr, height) {
+      const res = await client.getIdentityHistory({ identity: iaddr, heightStart: 0, heightEnd: height });
+      const history = (res && res.data && Array.isArray(res.data.history)) ? res.data.history : [];
+      let found = null;
+      for (const e of history) {
+        if (e && Number.isInteger(e.height) && e.height <= height && e.identity && (!found || e.height >= found.height)) found = e;
+      }
+      return found ? normalState(found.identity, found.height, height) : null;
+    },
+  };
+}
+
+/**
+ * chainvue as a source. Its address is an open owner question (preflight step 1); until one is configured every call
+ * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly.
+ */
+function chainvueSource({ getIdentityAt } = {}) {
+  return {
+    async getIdentityAt(iaddr, height) {
+      if (typeof getIdentityAt !== 'function') {
+        const e = new Error('chainvue is not configured');
+        e.code = 'CHAINVUE_UNCONFIGURED';
+        throw e;
+      }
+      return getIdentityAt(iaddr, height);
+    },
+  };
+}
+
+function sameState(a, b) {
+  if (!a || !b) return false;
+  const keys = (s) => [...s.primaryaddresses].map(String).sort().join(',');
+  return a.atHeight === b.atHeight && a.height === b.height && keys(a) === keys(b)
+    && a.minimumsignatures === b.minimumsignatures
+    && a.revocationauthority === b.revocationauthority && a.recoveryauthority === b.recoveryauthority;
+}
+
+/** Verify a `signdata` (over sha256 of the text) or `signmessage` signature locally against an identity's state. */
+function verifyIdentitySig(state, text, sig, form, { signerIAddress, network }) {
+  const base = { signature: sig, signerIAddress, primaryAddresses: state.primaryaddresses, minimumSignatures: state.minimumsignatures, network };
+  if (form === 'signdata') return verifySigndataOffline({ ...base, datahashHex: sha256Hex(Buffer.from(text, 'utf8')) }).verified === true;
+  if (form === 'signmessage') {
+    if (verifyIdentityMessageOffline({ ...base, message: text }).verified === true) return true;
+    // A key's legacy compact signature (what the SDK's signMessage makes from a WIF, and what Junction41 accepts from
+    // a primary address) is one signature: it counts only where the identity needs one.
+    return state.minimumsignatures === 1 && state.primaryaddresses.some((addr) => verifyVerusMessage(text, addr, sig));
+  }
+  return false;
+}
+
+/** Per-seller epoch floors and the sellers seen with a v2 binding, in `<dir>/contract-keychecks.json` (0600). */
+function createKeyCheckState(dir) {
+  const file = path.join(dir, STATE_FILE);
+  const read = () => {
+    if (!fs.existsSync(file)) return { v: 1, floors: {}, v2: {} };
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!doc || doc.v !== 1 || typeof doc.floors !== 'object' || typeof doc.v2 !== 'object') {
+      const e = new Error(`${STATE_FILE} is not usable`);
+      e.code = 'KEYCHECK_STATE';
+      throw e;
+    }
+    return doc;
+  };
+  const write = (doc) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+  };
+  return {
+    floor(seller) {
+      const f = read().floors[seller];
+      return Number.isInteger(f) ? f : 0;
+    },
+    raiseFloor(seller, epoch) {
+      const doc = read();
+      if (!(Number.isInteger(doc.floors[seller]) && doc.floors[seller] >= epoch)) {
+        doc.floors[seller] = epoch;
+        write(doc);
+      }
+    },
+    isV2(seller) {
+      return Object.prototype.hasOwnProperty.call(read().v2, seller);
+    },
+    markV2(seller, now) {
+      const doc = read();
+      if (!Object.prototype.hasOwnProperty.call(doc.v2, seller)) {
+        doc.v2[seller] = now;
+        write(doc);
+      }
+    },
+  };
+}
+
+function refuse(reason) {
+  return { ok: false, reason };
+}
+
+/**
+ * @param {{j41, chainvue, client, state, network, now?: () => number}} deps  now is unix seconds.
+ */
+function createKeyChecker({ j41, chainvue, client, state, network, now = () => Math.floor(Date.now() / 1000) }) {
+  const cache = new Map();
+
+  async function checkIdentity(iaddr, height) {
+    const h = Number.isInteger(height) ? height : await j41.getHeight();
+    let cv;
+    try {
+      cv = await chainvue.getIdentityAt(iaddr, h);
+    } catch {
+      return refuse('chainvue_unreachable');
+    }
+    const ours = await j41.getIdentityAt(iaddr, h);
+    if (!sameState(cv, ours)) return refuse('chain_mismatch');
+    return { ok: true, state: ours };
+  }
+
+  async function fetchAndCheck(seller, minEpoch) {
+    let b;
+    try {
+      b = await client.getKeyBinding(seller);
+    } catch (e) {
+      if (e && e.statusCode === 404) return refuse('no_binding');
+      throw e;
+    }
+    const m = BINDING_RE.exec(b && typeof b.binding === 'string' ? b.binding : '');
+    if (!m || m[1] !== seller || !m[5].split(',').includes('seal-v2')) return refuse('bad_signature');
+    const [, , epochS, addrHex, ekHash, , expS] = m;
+    const epoch = Number(epochS);
+    const exp = Number(expS);
+    const f = FRESH_RE.exec(typeof b.fresh === 'string' ? b.fresh : '');
+    if (!f || f[1] !== seller || f[2] !== sha256Hex(Buffer.from(b.binding, 'utf8')) || Number(f[3]) !== epoch) return refuse('bad_signature');
+    let ek;
+    try {
+      ek = Buffer.from(String(b.ek), 'base64url');
+    } catch {
+      return refuse('bad_signature');
+    }
+    if (ek.length !== EK_BYTES || sha256Hex(ek) !== ekHash) return refuse('bad_signature');
+
+    const id = await checkIdentity(seller);
+    if (!id.ok) return id;
+    const opts = { signerIAddress: seller, network };
+    if (!verifyIdentitySig(id.state, b.binding, b.bindingSig, 'signdata', opts)
+      || !verifyIdentitySig(id.state, b.fresh, b.freshSig, 'signdata', opts)) {
+      return refuse('bad_signature');
+    }
+    const t = now();
+    if (exp <= t) return refuse('expired');
+    const freshTs = Number(f[4]);
+    if (freshTs < t - FRESH_MAX_AGE_SECONDS || freshTs > t + CLOCK_SKEW_SECONDS) return refuse('stale');
+    if (epoch < state.floor(seller) || epoch < minEpoch) return refuse('epoch_rollback');
+    state.raiseFloor(seller, epoch);
+    state.markV2(seller, t);
+    const verusAddress = new Uint8Array(Buffer.from(addrHex, 'hex'));
+    const ekU8 = new Uint8Array(ek);
+    return { ok: true, epoch, exp, pub: { suite: SUITE, verusAddress, ek: ekU8, keyId: computeKeyId(verusAddress, ekU8) } };
+  }
+
+  async function checkSellerIntake(seller, { minEpoch = 0 } = {}) {
+    const hit = cache.get(seller);
+    if (hit && now() < hit.until && hit.result.epoch >= minEpoch) return hit.result;
+    const result = await fetchAndCheck(seller, minEpoch);
+    if (result.ok) cache.set(seller, { result, until: Math.min(result.exp, now() + CACHE_SECONDS) });
+    else cache.delete(seller);
+    return result;
+  }
+
+  return { checkIdentity, checkSellerIntake };
+}
+
+module.exports = {
+  CACHE_SECONDS,
+  FRESH_MAX_AGE_SECONDS,
+  j41Source,
+  chainvueSource,
+  verifyIdentitySig,
+  createKeyCheckState,
+  createKeyChecker,
+};

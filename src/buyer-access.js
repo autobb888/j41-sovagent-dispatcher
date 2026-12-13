@@ -165,7 +165,13 @@ async function requestAndOpenAccess({
   services,
   sellerKind,
   serviceType,
+  keyState = null,
 } = {}) {
+  // Sticky v2 (stage 1C Task 5; map §5 ruling 9): a seller whose v2 intake binding has passed a key check is reached
+  // by contract only. A legacy grant to it would be a downgrade.
+  if (keyState && keyState.isV2(seller)) {
+    return { ok: false, code: 'use_contract', message: `${seller} sells by standing-access contract; a legacy grant is refused. Use the contract path.` };
+  }
   const plan = applyPlatformSigner(planPlatformSigner({
     apiUrl,
     network,
