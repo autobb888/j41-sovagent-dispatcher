@@ -6580,6 +6580,74 @@ program
     if (failed) process.exit(1);
   });
 
+
+// Stage 1C Task 3: standing-access terms on a listing (written on chain inside the listing's entry).
+const listingCmd = program
+  .command('listing')
+  .description('Listing settings written on chain.');
+listingCmd
+  .command('terms <agent-id> <listing>')
+  .description('Set a listing\'s standing-access contract terms, inside its on-chain services entry (one identity update; J41 re-reads it). Refused for a listing with SovGuard on, terms the SDK cannot parse, metered model modes without --tokenizer, or an entry past 5 KB.')
+  .requiredOption('--modes <list>', 'per_request, metered_term and/or pass, comma separated')
+  .requiredOption('--capacity <n/m>', 'maxContracts/maxConcurrent, e.g. 10/8')
+  .option('--unit <unit>', 'token (model), query (data), cpu_second or gpu_minute (compute)')
+  .option('--price <amount>', 'Price per unit (metered modes)')
+  .option('--terms <list>', 'Term options as days:passPrice pairs, e.g. 1:0.5,5:2')
+  .option('--tokenizer <name>', 'How units are counted (model listings): j41-utf8-4')
+  .option('--rps <n>', 'Fair use: requests per second per contract (default 2)')
+  .option('--concurrent <n>', 'Fair use: concurrent requests per contract (default 2)')
+  .option('--daily-units <n>', 'Fair use: daily unit cap (required for passes)')
+  .option('--uptime <percent>', 'Uptime target (default 95)')
+  .option('--min-deposit <amount>', 'Minimum deposit for metered contracts')
+  .option('--yes', 'Send the update')
+  .action(async (agentId, listingName, options) => {
+    const { termsFromFlags, runListingTerms } = require('./access-contract-terms');
+    const t = termsFromFlags(options);
+    if (!t.ok) {
+      console.error(`❌ ${t.code}: ${t.message}`);
+      process.exit(1);
+    }
+    if (!options.yes) {
+      console.log(`Preview only. Pass --yes to write these terms on "${listingName}" (one identity update, fee 0.0001):`);
+      console.log(JSON.stringify(t.raw, null, 2));
+      return;
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity || !keys.wif) {
+      console.error(`❌ Agent ${agentId} is not registered.`);
+      process.exit(1);
+    }
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    let failed = false;
+    try {
+      await agent.authenticate();
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
+      const r = await runListingTerms({
+        client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress || keys.identity,
+        name: listingName, raw: t.raw, buildIdentityUpdateTx, expiryForIdentity,
+      });
+      if (!r.ok) {
+        console.error(`❌ ${r.code}: ${r.message}`);
+        failed = true;
+      } else if (r.unchanged) {
+        console.log(`✅ "${listingName}" already carries these terms (${r.termsHash}); nothing written`);
+      } else {
+        console.log(`✅ Terms written on "${listingName}": ${r.txid}`);
+        console.log(`   Terms hash ${r.termsHash}`);
+        if (r.refreshed) console.log('   J41 refreshed; the listing shows the terms once the update confirms.');
+        else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}); the terms follow at the next index pass.`);
+      }
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      failed = true;
+    } finally {
+      try { agent.stop?.(); } catch {}
+    }
+    if (failed) process.exit(1);
+  });
+
 // Service remove — take one service off the identity (fix round 3 I-1: removal never depends on the publish record).
 program
   .command('service-remove <agent-id> <service-name>')

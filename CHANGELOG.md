@@ -10,6 +10,13 @@ outside cryptographic review passes (spec §8 D1).
 - `prepublishOnly` runs `scripts/no-file-deps.js`, which refuses to publish while any dependency is a `file:` or
   `link:` one. Publish only after the SDK is on npm and this dependency points there.
 - The jump from SDK 2.16.1 brings 2.17 and 2.18 in with it.
+  One change you will see: `publish` now stops when a service in `profile.json` is outside J41's listing limits
+  (a name under 3 characters, a description over 2,000, ...), where it used to carry an unchanged one. Shorten it.
+- `listing terms <agent> <listing> --modes … --capacity n/m [--unit --price --terms days:price,… --tokenizer
+  --rps --concurrent --daily-units --uptime --min-deposit] --yes` writes a listing's standing-access terms inside
+  its on-chain services entry (one identity update; every other listing is kept). Refused with SovGuard on
+  (`sovguard_v2_unavailable`), for terms the SDK cannot parse, for metered model modes without a supported
+  `--tokenizer` (`j41-utf8-4`), and for an entry past 5,120 bytes. A later `publish` keeps the terms.
 
 ## Pending (not yet versioned) — seal-open checks the signed package
 

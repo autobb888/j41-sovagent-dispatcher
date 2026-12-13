@@ -690,6 +690,8 @@ module.exports = {
   serviceLimitsError,
   ZERO_PRICE_SERVICE_TYPES,
   readOnChainServices,
+  findOne,
+  servicesAdditions,
   parsePriceText,
   priceRuleError,
   serviceTypeOf,
