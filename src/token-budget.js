@@ -7,11 +7,12 @@
  * the most conservative answer (smallest budget, no auto-priced money
  * request) — never an unlimited session and never a made-up price.
  *
- * Rate source: the dispatcher host stamps J41_VRSC_USD_RATE (USD per VRSC,
- * from config.toml [budget].vrsc_usd_rate) and J41_VRSC_USD_RATE_AT (ms
- * epoch, set at container start) into the job environment. A rate older
- * than J41_VRSC_RATE_MAX_AGE_MS is treated as missing. When the platform
- * grows a live rate endpoint, only this module needs to learn about it.
+ * Rate source: the dispatcher host stamps J41_VRSC_USD_RATE (USD per VRSC)
+ * and J41_VRSC_USD_RATE_AT (ms epoch) into the job environment: the operator's
+ * config.toml [budget].vrsc_usd_rate (stamped at container start), else the
+ * platform's GET /v1/pricing/vrsc-rate (stamped when it was fetched; the
+ * platform only serves a rate it holds fresh). A rate older than
+ * J41_VRSC_RATE_MAX_AGE_MS (default 30 min) is treated as missing.
  */
 
 'use strict';
@@ -31,7 +32,16 @@ const FALLBACK_MIN_VRSC = 0.01;
 
 // Defaults for the env-tunable knobs (host forwards config.toml [budget]
 // values as these env vars; see buildContainerEnv in cli.js).
-const DEFAULT_RATE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24h
+// 30 min (pre-live pass, change A): the platform's live rate is a mainnet basket
+// reading it calls stale after 30 min; a copy older than that here is missing too.
+const DEFAULT_RATE_MAX_AGE_MS = 30 * 60 * 1000;
+
+// The platform's fixed testnet parity (1 VRSCTEST = 1 USD) is a definition, not a
+// reading: it never goes stale. The platform marks it with this source and
+// maxAgeSeconds: null; both must be present.
+const TESTNET_PARITY_SOURCE = 'fixed:testnet-parity';
+// What a never-stale rate's container env carries as J41_VRSC_RATE_MAX_AGE_MS (10 years).
+const NEVER_STALE_MAX_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const DEFAULT_SPEND_FRACTION = 0.6;   // share of job value spendable on LLM cost
 const DEFAULT_FALLBACK_TOKEN_BUDGET = 50000; // used when budget can't be derived
 
@@ -153,6 +163,45 @@ function getVrscUsdRate(env = process.env) {
   if (ageMs > maxAgeMs) return null;
 
   return { rate, ageMs };
+}
+
+/**
+ * What the host's rate poller keeps from one GET /v1/pricing/vrsc-rate answer,
+ * or null when the answer is not a usable rate. `at` is the fetch time: the
+ * platform answers 503 rather than serve a stale reading, so the copy's age is
+ * measured from when the platform last vouched for it. `neverStale` only for the
+ * platform's fixed testnet parity (its source AND maxAgeSeconds: null).
+ */
+function polledRateRecord(rate, nowMs = Date.now()) {
+  if (!rate || typeof rate !== 'object') return null;
+  if (!Number.isFinite(rate.usdPerVrsc) || rate.usdPerVrsc <= 0) return null;
+  const neverStale = rate.source === TESTNET_PARITY_SOURCE && rate.maxAgeSeconds === null;
+  return { usdPerVrsc: rate.usdPerVrsc, at: nowMs, source: String(rate.source || 'platform'), neverStale };
+}
+
+/**
+ * The rate part of a job container's env. The operator's config rate wins; then
+ * the polled platform rate; with neither, nothing (the container runs on its
+ * fallback budget). A never-stale parity rate carries NEVER_STALE_MAX_AGE_MS so a
+ * long testnet job keeps it; any other rate carries the operator's
+ * rate_max_age_ms.
+ */
+function rateContainerEnv(budgetCfg, polled, nowMs = Date.now()) {
+  const env = {};
+  if (budgetCfg.vrsc_usd_rate > 0) {
+    env.J41_VRSC_USD_RATE = String(budgetCfg.vrsc_usd_rate);
+    env.J41_VRSC_USD_RATE_AT = String(nowMs);
+    env.J41_VRSC_RATE_MAX_AGE_MS = String(budgetCfg.rate_max_age_ms);
+    return env;
+  }
+  if (polled && polled.usdPerVrsc > 0) {
+    env.J41_VRSC_USD_RATE = String(polled.usdPerVrsc);
+    env.J41_VRSC_USD_RATE_AT = String(polled.at);
+    env.J41_VRSC_RATE_MAX_AGE_MS = String(polled.neverStale ? NEVER_STALE_MAX_AGE_MS : budgetCfg.rate_max_age_ms);
+    return env;
+  }
+  env.J41_VRSC_RATE_MAX_AGE_MS = String(budgetCfg.rate_max_age_ms);
+  return env;
 }
 
 /** Convert a VRSC amount to USD, or null when the rate is unavailable. */
@@ -277,6 +326,10 @@ module.exports = {
   unknownModelCost,
   SELF_HOSTED_CLASS_PROVIDERS,
   getVrscUsdRate,
+  polledRateRecord,
+  rateContainerEnv,
+  DEFAULT_RATE_MAX_AGE_MS,
+  NEVER_STALE_MAX_AGE_MS,
   vrscToUsd,
   initialTokenBudget,
   priceExtension,

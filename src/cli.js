@@ -10134,7 +10134,7 @@ const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 // overrides). Fails closed: until a real rate is fetched, _polledVrscRate stays
 // null and the container falls back to fallback_token_budget — never an unlimited
 // budget. Dormant-but-safe until the backend ships GET /v1/pricing/vrsc-rate.
-let _polledVrscRate = null; // { usdPerVrsc, at: ms-epoch }
+let _polledVrscRate = null; // polledRateRecord(): { usdPerVrsc, at: ms-epoch fetch time, source, neverStale }
 let _vrscRateWarned = false;
 let _vrscRateTimer = null;
 
@@ -10151,8 +10151,9 @@ function startVrscRatePoller() {
     let nextMs = 300000; // default 5m between polls
     try {
       const rate = await client.getVrscUsdRate();
-      if (rate && Number.isFinite(rate.usdPerVrsc) && rate.usdPerVrsc > 0) {
-        _polledVrscRate = { usdPerVrsc: rate.usdPerVrsc, at: Date.now() };
+      const record = require('./token-budget.js').polledRateRecord(rate);
+      if (record) {
+        _polledVrscRate = record;
         _vrscRateWarned = false;
         if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
         console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} (source: ${rate.source || 'platform'})`);
@@ -15613,14 +15614,7 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   // staleness. Operator-set config wins; otherwise the polled platform rate
   // (P0-2) is the default source; if neither exists nothing is forwarded and
   // the container falls back to fallback_token_budget.
-  if (cfg.budget.vrsc_usd_rate > 0) {
-    env.J41_VRSC_USD_RATE = String(cfg.budget.vrsc_usd_rate);
-    env.J41_VRSC_USD_RATE_AT = String(Date.now());
-  } else if (_polledVrscRate && _polledVrscRate.usdPerVrsc > 0) {
-    env.J41_VRSC_USD_RATE = String(_polledVrscRate.usdPerVrsc);
-    env.J41_VRSC_USD_RATE_AT = String(_polledVrscRate.at);
-  }
-  env.J41_VRSC_RATE_MAX_AGE_MS = String(cfg.budget.rate_max_age_ms);
+  Object.assign(env, require('./token-budget.js').rateContainerEnv(cfg.budget, _polledVrscRate));
   env.J41_BUDGET_SPEND_FRACTION = String(cfg.budget.spend_fraction);
   env.J41_FALLBACK_TOKEN_BUDGET = String(cfg.budget.fallback_token_budget);
   env.J41_BUDGET_WARNING_PERCENT = String(cfg.budget.warning_percent);

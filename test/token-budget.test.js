@@ -222,3 +222,77 @@ test('getModelCost returns table entries for known models, null for unknown', ()
   assert.equal(c.model, 'claude-haiku-4.5');
   assert.equal(getModelCost('claude-sonnet-4'), null);
 });
+
+// ── Pre-live pass, change A: 30-min staleness, fetch-time stamp, testnet parity ──
+
+const { polledRateRecord, rateContainerEnv, DEFAULT_RATE_MAX_AGE_MS, NEVER_STALE_MAX_AGE_MS } = require('../src/token-budget');
+
+test('the default staleness limit is 30 minutes', () => {
+  assert.equal(DEFAULT_RATE_MAX_AGE_MS, 30 * 60 * 1000);
+  // No J41_VRSC_RATE_MAX_AGE_MS: 29 min old is a rate, 31 min old is none.
+  assert.ok(getVrscUsdRate(envWithRate(0.6, 29 * 60 * 1000)));
+  assert.equal(getVrscUsdRate(envWithRate(0.6, 31 * 60 * 1000)), null);
+});
+
+test('config default rate_max_age_ms is 30 minutes', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rate-cfg-'));
+  const origHome = process.env.HOME;
+  const origAge = process.env.J41_VRSC_RATE_MAX_AGE_MS;
+  process.env.HOME = tmp;
+  delete process.env.J41_VRSC_RATE_MAX_AGE_MS;
+  try {
+    delete require.cache[require.resolve('../src/config-loader')];
+    const loader = require('../src/config-loader');
+    loader._resetMigrationState();
+    loader.invalidateConfigCache();
+    assert.equal(loader.loadDispatcherConfig().budget.rate_max_age_ms, 1800000);
+  } finally {
+    process.env.HOME = origHome;
+    if (origAge !== undefined) process.env.J41_VRSC_RATE_MAX_AGE_MS = origAge;
+    delete require.cache[require.resolve('../src/config-loader')];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('polledRateRecord keeps a positive rate stamped with the fetch time', () => {
+  const r = polledRateRecord({ usdPerVrsc: 0.64, asOf: '2026-12-13T09:00:00.000Z', source: 'verus-mainnet:Bridge.vETH', ttlSeconds: 300, maxAgeSeconds: 1800 }, 12345);
+  assert.deepEqual(r, { usdPerVrsc: 0.64, at: 12345, source: 'verus-mainnet:Bridge.vETH', neverStale: false });
+});
+
+test('polledRateRecord refuses an empty or non-positive rate', () => {
+  assert.equal(polledRateRecord(null), null);
+  assert.equal(polledRateRecord({}), null);
+  assert.equal(polledRateRecord({ usdPerVrsc: 0 }), null);
+  assert.equal(polledRateRecord({ usdPerVrsc: -1 }), null);
+  assert.equal(polledRateRecord({ usdPerVrsc: 'x' }), null);
+});
+
+test('only the fixed testnet parity with maxAgeSeconds null is never stale', () => {
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity', maxAgeSeconds: null }).neverStale, true);
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity', maxAgeSeconds: 1800 }).neverStale, false);
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'manual', maxAgeSeconds: null }).neverStale, false);
+  assert.equal(polledRateRecord({ usdPerVrsc: 1, source: 'fixed:testnet-parity' }).neverStale, false);
+});
+
+test('rateContainerEnv: operator rate wins, stamped now, with the configured limit', () => {
+  const env = rateContainerEnv({ vrsc_usd_rate: 0.5, rate_max_age_ms: 1800000 }, { usdPerVrsc: 0.64, at: 1, neverStale: true }, 999);
+  assert.deepEqual(env, { J41_VRSC_USD_RATE: '0.5', J41_VRSC_USD_RATE_AT: '999', J41_VRSC_RATE_MAX_AGE_MS: '1800000' });
+});
+
+test('rateContainerEnv: a polled live rate keeps its fetch time and the configured limit', () => {
+  const env = rateContainerEnv({ vrsc_usd_rate: 0, rate_max_age_ms: 1800000 }, { usdPerVrsc: 0.64, at: 777, neverStale: false }, 999);
+  assert.deepEqual(env, { J41_VRSC_USD_RATE: '0.64', J41_VRSC_USD_RATE_AT: '777', J41_VRSC_RATE_MAX_AGE_MS: '1800000' });
+  // An hour after that fetch, inside the container, the rate is missing.
+  assert.equal(getVrscUsdRate({ ...env, J41_VRSC_USD_RATE_AT: String(Date.now() - 3600000) }), null);
+});
+
+test('rateContainerEnv: testnet parity stays usable for a long job', () => {
+  const env = rateContainerEnv({ vrsc_usd_rate: 0, rate_max_age_ms: 1800000 }, { usdPerVrsc: 1, at: Date.now() - 5 * 3600000, neverStale: true });
+  assert.equal(env.J41_VRSC_RATE_MAX_AGE_MS, String(NEVER_STALE_MAX_AGE_MS));
+  assert.deepEqual(getVrscUsdRate(env) && getVrscUsdRate(env).rate, 1);
+});
+
+test('rateContainerEnv: no rate at all forwards only the limit (container falls back)', () => {
+  assert.deepEqual(rateContainerEnv({ vrsc_usd_rate: 0, rate_max_age_ms: 1800000 }, null), { J41_VRSC_RATE_MAX_AGE_MS: '1800000' });
+});

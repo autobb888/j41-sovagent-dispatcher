@@ -1,5 +1,13 @@
 # Changelog
 
+## Pending (not yet versioned) — VRSC/USD rate: 30-minute limit, testnet parity
+
+- A VRSC/USD rate older than 30 minutes now counts as missing (`[budget].rate_max_age_ms`,
+  was 24 h). J41 now serves a live rate from the Verus mainnet Bridge.vETH basket; the
+  dispatcher's copy is aged from when it fetched it.
+- J41's fixed testnet parity (1 VRSCTEST = 1 USD, `source: fixed:testnet-parity`) never
+  goes stale in a job container.
+
 ## Pending (not yet versioned) — stranded payments go to the refund approval queue
 
 J41 owner decision 2026-12-11: a payment a buyer made toward an extension, top-up or reactivation that closed before it was paid in full (a stranded payment) is refunded by the sovagent through the dispatcher's manual approval queue. Nothing is sent automatically. Needs a J41 backend with `/v1/me/stranded-refunds` (deploy the backend first; against an older backend the sweep logs a failed read and files nothing).

@@ -586,14 +586,21 @@ Config (`config.toml` `[budget]`, env overrides in parentheses):
 | Setting | Default | Description |
 |---|---|---|
 | `vrsc_usd_rate` (`J41_VRSC_USD_RATE`) | 0 (unset) | USD per VRSC. **Set this** — unset means fallback budgets and no auto-priced extensions |
-| `rate_max_age_ms` (`J41_VRSC_RATE_MAX_AGE_MS`) | 86400000 | Rate older than this counts as missing (fail closed) |
+| `rate_max_age_ms` (`J41_VRSC_RATE_MAX_AGE_MS`) | 1800000 (30 min) | Rate older than this counts as missing (fail closed) |
 | `spend_fraction` (`J41_BUDGET_SPEND_FRACTION`) | 0.6 | Share of job value spendable on LLM cost |
 | `fallback_token_budget` (`J41_FALLBACK_TOKEN_BUDGET`) | 50000 | Budget when the job can't be priced |
 | `warning_percent` (`J41_BUDGET_WARNING_PERCENT`) | 80 | Budget % that triggers an extension request |
 | `extension_wait_ms` (`J41_BUDGET_EXTENSION_WAIT_MS`) | 600000 | Wait for approval before delivering partial work |
 
-The rate is stamped into each job container's environment with the container
-start time; all conversions go through `src/token-budget.js` — there are no
+With `vrsc_usd_rate` unset, the dispatcher polls J41's `GET /v1/pricing/vrsc-rate`
+(the live Verus mainnet basket rate, or on testnet the fixed parity 1 VRSCTEST = 1 USD).
+J41 answers 503 rather than serve a stale reading, so the dispatcher stamps the rate
+with the time it fetched it; a copy older than `rate_max_age_ms` (30 min) is missing.
+The fixed testnet parity (`source: fixed:testnet-parity`, `maxAgeSeconds: null`) never
+goes stale. A container keeps the rate it started with: a job running longer than
+30 min after its last fetch prices no further extension automatically (fail closed).
+An operator-set `vrsc_usd_rate` is stamped with the container start time.
+All conversions go through `src/token-budget.js` — there are no
 inline exchange rates or per-token cost constants anywhere else.
 
 ## Architecture

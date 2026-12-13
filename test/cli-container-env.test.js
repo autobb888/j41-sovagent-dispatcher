@@ -77,3 +77,24 @@ test('buildContainerEnv forwards JAILBOX_ENABLED=1 when jailbox is re-enabled', 
   );
   assert.strictEqual(env.JAILBOX_ENABLED, '1', 're-enabled: flag forwarded into container');
 }));
+
+// Pre-live pass, change A: the rate env goes through rateContainerEnv (token-budget.js), and the
+// default limit a job container gets is 30 minutes.
+test('buildContainerEnv forwards the operator rate and the 30-minute default limit', withTmpHome(async () => {
+  const { saveDispatcherConfig, _resetMigrationState } = require('../src/config-loader.js');
+  _resetMigrationState();
+  saveDispatcherConfig({ platform: { api_url: 'https://api.test', network: 'verus' }, budget: { vrsc_usd_rate: 0.5 } });
+  delete process.env.J41_VRSC_RATE_MAX_AGE_MS;
+  delete process.env.J41_VRSC_USD_RATE;
+  delete require.cache[require.resolve('../src/cli.js')];
+  const { buildContainerEnv } = require('../src/cli.js');
+  const before = Date.now();
+  const env = buildContainerEnv(
+    { id: 'job-1', lifecycle: {} },
+    { id: 'agent-1', identity: 'test@' },
+    null, 'canary-token-xxx', '/tmp/jobdir', '/tmp/keys.json'
+  );
+  assert.strictEqual(env.J41_VRSC_USD_RATE, '0.5');
+  assert.ok(Number(env.J41_VRSC_USD_RATE_AT) >= before);
+  assert.strictEqual(env.J41_VRSC_RATE_MAX_AGE_MS, '1800000');
+}));

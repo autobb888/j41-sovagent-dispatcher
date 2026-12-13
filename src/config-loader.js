@@ -93,7 +93,7 @@ const DEFAULTS = Object.freeze({
   // (jobs run on fallback_token_budget; extensions are never auto-priced).
   budget: {
     vrsc_usd_rate: 0,
-    rate_max_age_ms: 86400000,      // rate older than this counts as missing (24h)
+    rate_max_age_ms: 1800000,       // rate older than this counts as missing (30 min; was 24h)
     spend_fraction: 0.6,            // share of job value spendable on LLM cost
     fallback_token_budget: 50000,   // budget when rate/model can't price the job
     warning_percent: 80,            // budget % that triggers an extension ask
