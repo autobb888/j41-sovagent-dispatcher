@@ -21,8 +21,7 @@ the most recently published of two is shown for hire.
 - Testnet parity is dropped when J41 answers 503 `RATE_UNAVAILABLE` (it switched mode), instead of being kept forever.
 
 - A VRSC/USD rate older than 30 minutes now counts as missing (`[budget].rate_max_age_ms`,
-  was 24 h). J41 now serves a live rate from the Verus mainnet Bridge.vETH basket; the
-  dispatcher's copy is aged from when it fetched it.
+  was 24 h). J41 now serves a live rate from the Verus mainnet Bridge.vETH basket.
 - J41's fixed testnet parity (1 VRSCTEST = 1 USD, `source: fixed:testnet-parity`) never
   goes stale in a job container.
 
