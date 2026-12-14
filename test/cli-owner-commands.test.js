@@ -1,0 +1,88 @@
+'use strict';
+// Stage 1E Task 2: each owner CLI command calls its route with the right method, path and body, against a live control server.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-ownercli-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { startControlApi } = require('../src/control-api');
+const { runContractsCommand } = require('../src/access-contract-seller');
+const { runSpendCommand, runEventsCommand } = require('../src/owner-cli');
+
+const seen = [];
+const rec = (method, p, data) => ({ method, path: p, handler: ({ body }) => { seen.push({ method, path: p, body }); return { status: 200, body: { data } }; } });
+
+async function world() {
+  const routes = [
+    rec('GET', '/v1/owner/contracts', [{ localId: 'L1', state: 'active', listing: 'svc-1', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST' }]),
+    rec('GET', '/v1/owner/seller/contracts', [{ localId: 'S1', state: 'active', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1' }]),
+    rec('POST', '/v1/owner/contracts/:id/end', { state: 'ended' }),
+    rec('POST', '/v1/owner/contracts/:id/topup', { amount: '3', txid: 'ab'.repeat(32) }),
+    rec('POST', '/v1/owner/contracts/:id/dispute/withdraw', { withdrawn: true }),
+    rec('GET', '/v1/owner/seller/capacity', { pools: [] }),
+    rec('GET', '/v1/owner/spend', { today: '1' }),
+  ];
+  const api = startControlApi({}, {}, { port: 0, routes });
+  await new Promise((res) => api.server.once('listening', res));
+  return { api, opts: { port: api.server.address().port, token: api.token }, close: () => new Promise((r) => { api.server.closeAllConnections?.(); api.server.close(r); }) };
+}
+const io = () => { const out = []; return { out, log: (l) => out.push(String(l)) }; };
+
+test('contracts list / sold / capacity / spend read their routes; --json prints the answer', async () => {
+  const w = await world();
+  try {
+    let i = io();
+    await runContractsCommand('list', [], {}, i, w.opts);
+    assert.match(i.out.join('\n'), /L1.*active.*svc-1/);
+    i = io();
+    const j = await runContractsCommand('list', [], { json: true }, i, w.opts);
+    assert.deepEqual(JSON.parse(i.out[0]), j);
+    i = io();
+    await runContractsCommand('sold', [], {}, i, w.opts);
+    assert.match(i.out.join('\n'), /S1.*buyer iBuyer/);
+    i = io();
+    await runContractsCommand('capacity', [], { json: true }, i, w.opts);
+    assert.deepEqual(JSON.parse(i.out[0]), { pools: [] });
+    i = io();
+    await runSpendCommand({ json: true }, i, w.opts);
+    assert.deepEqual(JSON.parse(i.out[0]), { today: '1' });
+    assert.deepEqual(seen.map((s) => `${s.method} ${s.path}`), ['GET /v1/owner/contracts', 'GET /v1/owner/contracts', 'GET /v1/owner/seller/contracts', 'GET /v1/owner/seller/capacity', 'GET /v1/owner/spend']);
+  } finally { await w.close(); }
+});
+
+test('contracts end / topup / withdraw call their routes with the right path and body', async () => {
+  const w = await world();
+  seen.length = 0;
+  try {
+    await runContractsCommand('end', ['c/1'], {}, io(), w.opts);
+    await runContractsCommand('topup', ['c1', '3'], {}, io(), w.opts);
+    await runContractsCommand('withdraw', ['c1'], {}, io(), w.opts);
+    assert.deepEqual(seen.map((s) => [s.method, s.path]), [['POST', '/v1/owner/contracts/:id/end'], ['POST', '/v1/owner/contracts/:id/topup'], ['POST', '/v1/owner/contracts/:id/dispute/withdraw']]);
+    assert.deepEqual(seen[1].body, { amount: '3' });
+    await assert.rejects(runContractsCommand('topup', ['c1'], {}, io(), w.opts), /contracts topup <contract-id> <amount>/);
+    await assert.rejects(runContractsCommand('end', [], {}, io(), w.opts), /contracts end/);
+    await assert.rejects(runContractsCommand('frob', [], {}, io(), w.opts), /Unknown action/);
+  } finally { await w.close(); }
+});
+
+test('events prints the bus until --count', async () => {
+  const w = await world();
+  try {
+    setTimeout(() => { w.api.bus.emit('contract.test', { id: 'x' }); w.api.bus.emit('contract.test', { id: 'y' }); }, 100);
+    const i = io();
+    const n = await runEventsCommand({ count: 2, json: true }, i, w.opts);
+    assert.equal(n, 2);
+    assert.equal(JSON.parse(i.out[0]).type, 'contract.test');
+    const j = io();
+    setTimeout(() => w.api.bus.emit('contract.test', { id: 'z' }), 100);
+    await runEventsCommand({ count: 1 }, j, w.opts);
+    assert.match(j.out[0], /contract\.test/);
+    await assert.rejects(runEventsCommand({ count: 0 }, io(), w.opts), /--count/);
+  } finally { await w.close(); }
+});

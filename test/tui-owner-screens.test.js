@@ -1,0 +1,76 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { renderApprovals, renderContracts, fetchApprovals, fetchContracts } = require('../src/tui/owner-screens');
+const { runLiveScreen } = require('../src/tui/live-screen');
+const { mainMenuChoices } = require('../src/dashboard');
+
+const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+const PURCHASE = {
+  id: 'ap-1', type: 'purchase', harness: { id: 'h1', name: 'Harness One' }, asked: { kind: 'model', mode: 'metered_term', term: 30, budget: '5', seller: 'iSeller' },
+  price: { firstPayment: '2', currency: 'VRSCTEST' }, purpose: 'summarise the logs', queueReason: 'no rule', termsChanged: true,
+};
+const PAYMENT = { id: 'ap-2', type: 'payment', kind: 'topup', topup: 1, contractId: 'c-9', amount: '3', to: 'iSeller' };
+const PAUSE = { id: 'ap-3', type: 'pause', contractId: 'c-8', reason: 'seller_unreachable', seller: { id: 'iSeller' }, choices: ['resume', 'end'] };
+
+test('Approvals: a purchase, an unknown payment and a pause render with their commands', () => {
+  const out = plain(renderApprovals({ approvals: [PURCHASE, PAYMENT, PAUSE] }));
+  assert.match(out, /Approvals/);
+  assert.match(out, /Harness One.*model metered_term 30d.*budget 5.*first 2 VRSCTEST.*seller iSeller/);
+  assert.match(out, /terms changed/);
+  assert.match(out, /approvals approve\|deny ap-1/);
+  assert.match(out, /PAYMENT UNKNOWN.*c-9.*top-up #1/);
+  assert.match(out, /approvals payment c-9 <txid>\|not-sent/);
+  assert.match(out, /PAUSED.*c-8.*seller_unreachable/);
+  assert.match(out, /approvals resolve c-8 resume\|end/);
+  assert.match(out, /3 waiting/);
+});
+
+test('Approvals: empty, error, and harness text cannot repaint the screen', () => {
+  assert.match(plain(renderApprovals({ approvals: [] })), /Nothing waits for approval\./);
+  assert.match(plain(renderApprovals({ error: 'The dispatcher is not answering' })), /not answering/);
+  const evil = plain(renderApprovals({ approvals: [{ ...PURCHASE, purpose: 'x\x1b[2J\x1b[Hgotcha\nFAKE LINE', harness: { id: 'h', name: '\x1b[31mred' } }] }));
+  assert.ok(!evil.includes('\x1b'));
+  assert.ok(!/^FAKE LINE/m.test(evil));
+});
+
+test('Contracts: bought and sold sides render from fixtures', () => {
+  const out = plain(renderContracts({
+    contracts: [{ localId: 'L1abcdefgh', state: 'active', listing: 'svc-1', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST', low: true, paymentUnknown: [{}] },
+      { localId: 'L2', state: 'paused', paused: { reason: 'x' }, listing: 'svc-3', seller: 'iS3', mode: 'pass', balance: null, deposits: null }],
+    sold: [{ localId: 'S1', state: 'active', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST' }],
+  }));
+  assert.match(out, /Contracts you buy/);
+  assert.match(out, /L1abcdefgh\s+active\s+svc-1\s+iSeller\s+metered_term\s+2 \/ 5 VRSCTEST\s+LOW\s+PAYMENT UNKNOWN/);
+  assert.match(out, /L2\s+paused.*PAUSED/);
+  assert.match(out, /Contracts you sell/);
+  assert.match(out, /S1\s+active\s+svc-2\s+iBuyer\s+pass\s+1 VRSCTEST/);
+  assert.match(plain(renderContracts({ contracts: [], sold: [] })), /None\.[\s\S]*None\./);
+  assert.match(plain(renderContracts({ error: 'boom' })), /boom/);
+});
+
+test('the fetchers read the same owner routes the web dashboard does', async () => {
+  const calls = [];
+  const call = async (p) => { calls.push(p); return []; };
+  await fetchApprovals(call);
+  await fetchContracts(call);
+  assert.deepEqual(calls, ['/v1/owner/approvals', '/v1/owner/contracts', '/v1/owner/seller/contracts']);
+});
+
+test('a live screen draws the Approvals screen from a fetcher and quits on q', async () => {
+  const stdin = new EventEmitter();
+  let drawn = '';
+  const done = runLiveScreen({ stdin, intervalMs: 1e6, render: renderApprovals, fetch: () => fetchApprovals(async () => [PAYMENT]), write: (s) => { drawn += s; }, clear: () => {}, setInterval: () => 1, clearInterval: () => {} });
+  await new Promise((r) => setImmediate(r));
+  stdin.emit('data', 'q');
+  await done;
+  assert.match(plain(drawn), /PAYMENT UNKNOWN/);
+});
+
+test('the main menu offers both screens', () => {
+  const values = mainMenuChoices().map((c) => c.value);
+  assert.ok(values.includes('approvals'));
+  assert.ok(values.includes('contracts'));
+});

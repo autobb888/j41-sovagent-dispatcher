@@ -1,0 +1,92 @@
+'use strict';
+/**
+ * The owner's CLI twins of the buyer-side and read-only owner routes (stage 1E Task 2): the contracts you buy through
+ * this dispatcher, top-up, end, dispute withdrawal, spend, seller capacity and the live event stream. Every command is
+ * a client of the running dispatcher's control server (src/control-client.js); test/cli-parity.test.js fails when an
+ * owner route has no command.
+ *
+ * The system map stamps each literal `controlCall(METHOD, path)` as reaching dispatcher-control: keep the method a
+ * string literal and the path a literal or template.
+ */
+
+const { untrusted } = require('./untrusted.js');
+
+const u = (v, max = 80) => untrusted(v == null ? '?' : String(v), max);
+
+function printContract(io, c) {
+  const paused = c.paused ? `  PAUSED (${u(c.paused.reason)})` : '';
+  io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
+}
+
+/** `j41-dispatcher contracts list|sold|end|topup|withdraw|capacity`. Seller disputes and answers live in access-contract-seller.js. */
+async function runOwnerContractsAction(action, args = [], o = {}, io = console, opts = {}) {
+  const { controlCall } = require('./control-client');
+  const show = (data) => { if (o.json) { io.log(JSON.stringify(data)); return true; } return false; };
+  const id = args[0];
+  switch (action) {
+    case 'list': {
+      const list = await controlCall('GET', '/v1/owner/contracts', null, opts);
+      if (show(list)) return list;
+      if (!list.length) io.log('No contracts bought through this dispatcher.');
+      for (const c of list) printContract(io, c);
+      return list;
+    }
+    case 'sold': {
+      const list = await controlCall('GET', '/v1/owner/seller/contracts', null, opts);
+      if (show(list)) return list;
+      if (!list.length) io.log('No contracts sold through this dispatcher.');
+      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})`);
+      return list;
+    }
+    case 'end': {
+      if (!id) throw new Error('contracts end <contract-id>');
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/end`, null, opts);
+      if (!show(r)) io.log(`Contract ${u(id)}: ended. An open dispute stays open until it is found; withdraw it with: contracts withdraw ${u(id)}`);
+      return r;
+    }
+    case 'topup': {
+      const amount = args[1];
+      if (!id || !amount) throw new Error('contracts topup <contract-id> <amount>');
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/topup`, { amount: String(amount) }, opts);
+      if (!show(r)) io.log(`Contract ${u(id)}: topped up by ${u(amount)}${r && r.txid ? ` (${u(r.txid)})` : ''}.`);
+      return r;
+    }
+    case 'withdraw': {
+      if (!id) throw new Error('contracts withdraw <contract-id>');
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/dispute/withdraw`, null, opts);
+      if (!show(r)) io.log(`Contract ${u(id)}: the dispute is withdrawn.`);
+      return r;
+    }
+    case 'capacity': {
+      const r = await controlCall('GET', '/v1/owner/seller/capacity', null, opts);
+      if (!show(r)) io.log(JSON.stringify(r, null, 2));
+      return r;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** `j41-dispatcher spend`: what the harnesses spent and what the limits leave. */
+async function runSpendCommand(o = {}, io = console, opts = {}) {
+  const { controlCall } = require('./control-client');
+  const r = await controlCall('GET', '/v1/owner/spend', null, opts);
+  io.log(o.json ? JSON.stringify(r) : JSON.stringify(r, null, 2));
+  return r;
+}
+
+/** `j41-dispatcher events [--count n]`: the control bus, one line per event, until Ctrl-C (or n events). */
+async function runEventsCommand(o = {}, io = console, opts = {}) {
+  const { controlStream } = require('./control-client');
+  const max = o.count !== undefined ? Number(o.count) : Infinity;
+  if (!(max >= 1)) throw new Error('--count is a number of events, 1 or more');
+  let seen = 0;
+  await controlStream('GET', '/v1/owner/events', (e) => {
+    seen += 1;
+    io.log(o.json ? JSON.stringify(e) : `${u(e.seq ?? '')}  ${u(e.ts ? new Date(e.ts).toISOString() : '')}  ${u(e.type)}  ${u(JSON.stringify((({ seq, ts, type, ...rest }) => rest)(e)), 300)}`);
+    return seen < max;
+  }, opts);
+  return seen;
+}
+
+module.exports = { runOwnerContractsAction, runSpendCommand, runEventsCommand };

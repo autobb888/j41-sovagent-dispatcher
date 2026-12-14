@@ -19288,11 +19288,41 @@ program
 // Stage 1F Task 8: the seller's contract disputes (src/access-contract-seller.js), through the running dispatcher.
 program
   .command('contracts [action] [args...]')
-  .description('Contracts you sell — actions: disputes (default) | answer <contract-id> accept|reject. '
+  .description('Contracts — actions: disputes (default) | answer <contract-id> accept|reject (you sell); '
+    + 'list | end <contract-id> | topup <contract-id> <amount> | withdraw <contract-id> (the dispute) (you buy); sold | capacity. '
     + 'Nothing answers a dispute on its own: unanswered at its deadline (72 hours), Junction41 finds for the buyer.')
-  .action(async (action, args = []) => {
+  .option('--json', 'print the dispatcher\'s answer as JSON')
+  .action(async (action, args = [], options = {}) => {
     try {
-      await require('./access-contract-seller').runContractsCommand(action, args, {}, console, { port: cfg.runtime.control_api_port });
+      await require('./access-contract-seller').runContractsCommand(action, args, { json: options.json === true }, console, { port: cfg.runtime.control_api_port });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+// Stage 1E Task 2: the owner's spend summary and the live event stream (src/owner-cli.js).
+program
+  .command('spend')
+  .description('What your harnesses have spent today and this month, against the spend limits. Talks to the running dispatcher on loopback.')
+  .option('--json', 'print the dispatcher\'s answer as JSON')
+  .action(async (options) => {
+    try {
+      await require('./owner-cli').runSpendCommand({ json: options.json === true }, console, { port: cfg.runtime.control_api_port });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('events')
+  .description('The running dispatcher\'s events, one line each, until Ctrl-C. Talks to the running dispatcher on loopback.')
+  .option('--count <n>', 'stop after n events')
+  .option('--json', 'one JSON object per line')
+  .action(async (options) => {
+    try {
+      await require('./owner-cli').runEventsCommand({ json: options.json === true, count: options.count }, console, { port: cfg.runtime.control_api_port });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

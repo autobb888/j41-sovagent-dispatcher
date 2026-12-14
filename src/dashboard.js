@@ -53,6 +53,7 @@ const {
 } = require('./compute-provider-write.js');
 const { sendCommand } = require('./control.js');
 const { renderActiveJobs, runLiveScreen } = require('./tui/live-screen.js');
+const ownerScreens = require('./tui/owner-screens.js');
 const { formatUpstreamHealthTag } = require('./tui/health-tag.js');
 const { seekLogEnd, waitForDispatcherReady } = require('./tui/start-ready.js');
 const {
@@ -291,6 +292,8 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
     { name: '[6]  Security Setup', value: 'security' },
     { separator: '  ── Dispatcher ──' },
     { name: '⚡ Live Jobs (auto-refresh)', value: 'live_jobs' },
+    { name: '     Approvals (purchases waiting for you)', value: 'approvals' },
+    { name: '     Contracts (bought and sold)', value: 'contracts' },
     { name: `[7]  Start Dispatcher ${running ? '\x1b[32m(running)\x1b[0m' : ''}`, value: 'start' },
     { name: `[8]  Stop Dispatcher ${running ? '' : '\x1b[2m(not running)\x1b[0m'}`, value: 'stop' },
     { name: '[9]  View Logs', value: 'logs' },
@@ -4278,6 +4281,12 @@ async function main() {
         });
         break;
       }
+      case 'approvals':
+        await runLiveScreen({ stdin: process.stdin, intervalMs: 2500, render: ownerScreens.renderApprovals, fetch: () => ownerScreens.fetchApprovals() });
+        break;
+      case 'contracts':
+        await runLiveScreen({ stdin: process.stdin, intervalMs: 2500, render: ownerScreens.renderContracts, fetch: () => ownerScreens.fetchContracts() });
+        break;
       case 'logs': {
         console.clear();
         console.log('\n  ═══ Dispatcher Logs ═══\n');

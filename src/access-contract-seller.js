@@ -412,8 +412,12 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
       io.log(`Contract ${u(id)}: ${answer}ed — the dispute is ${u(r.state)}.`);
       return r;
     }
-    default:
-      throw new Error(`Unknown action: ${action} (disputes | answer <contract-id> accept|reject)`);
+    default: {
+      // The buyer side and the read-only owner routes live in owner-cli.js.
+      const r = await require('./owner-cli').runOwnerContractsAction(String(action).toLowerCase(), args, o, io, opts);
+      if (r !== undefined) return r;
+      throw new Error(`Unknown action: ${action} (disputes | answer <contract-id> accept|reject | list | sold | end <id> | topup <id> <amount> | withdraw <id> | capacity)`);
+    }
   }
 }
 
