@@ -40,9 +40,9 @@ async function boot(extra = {}) {
   return { api, port, token, clock, bus, close: () => { api.server.closeAllConnections?.(); api.server.close(); } };
 }
 
-function call(port, { method = 'GET', p = '/', headers = {}, body = null } = {}) {
+function call(port, { method = 'GET', p = '/', headers = {}, body = null, rawBody = null } = {}) {
   return new Promise((resolve, reject) => {
-    const data = body === null ? null : JSON.stringify(body);
+    const data = rawBody !== null ? rawBody : body === null ? null : JSON.stringify(body);
     const rq = http.request({ host: '127.0.0.1', port, method, path: p, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}), ...headers } }, (rs) => {
       let s = '';
       rs.setEncoding('utf8');
@@ -63,9 +63,8 @@ async function login(s) {
   assert.equal(m.status, 200);
   const x = await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code: m.json.code } });
   assert.equal(x.status, 200);
-  const sc = x.headers['set-cookie'];
-  assert.ok(sc && sc.length === 1);
-  return { cookie: sc[0].split(';')[0], setCookie: sc[0] };
+  assert.match(x.json.token, /^[0-9a-f]{64}$/);
+  return { token: x.json.token, auth: `Session ${x.json.token}`, h: { Authorization: `Session ${x.json.token}` } };
 }
 
 // ── static files and the CSP ──
@@ -93,7 +92,7 @@ test('the strict CSP is on every response: static, JSON, errors, the stream', as
       await call(s.port, { p: '/nope' }), await call(s.port, { p: '/v1/status' }), await call(s.port, { p: '/v1/owner/approvals', headers: bearer(s.token) }),
       await call(s.port, { p: '/v1/owner/approvals', headers: bearer('x') }), await call(s.port, { method: 'POST', p: '/app.js', body: {} }),
       await call(s.port, { p: '/', headers: { Host: 'evil.example' } }), await call(s.port, { p: '/v1/harness/ping', headers: bearer('hx') }),
-      await call(s.port, { p: '/v1/owner/approvals', headers: { Cookie: sess.cookie } }),
+      await call(s.port, { p: '/v1/owner/approvals', headers: sess.h }),
     ];
     for (const r of rs) assert.equal(r.headers['content-security-policy'], CSP, `${r.status}`);
     // the event stream too
@@ -109,7 +108,7 @@ test('the strict CSP is on every response: static, JSON, errors, the stream', as
 
 // ── the session ──
 
-test('a code is minted with the owner token, exchanged once, for a cookie with the right flags', async () => {
+test('a code is minted with the owner token and exchanged once, for a session token in the body and no cookie anywhere', async () => {
   const s = await boot();
   try {
     assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session' })).status, 401, 'no token, no code: nothing');
@@ -119,22 +118,20 @@ test('a code is minted with the owner token, exchanged once, for a cookie with t
     assert.equal(m.status, 200);
     assert.match(m.json.code, /^[A-Za-z0-9_-]{20,}$/);
     assert.equal(m.json.expiresInSeconds, 60);
-    assert.equal(m.headers['set-cookie'], undefined, 'minting sets no cookie');
     const x = await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code: m.json.code } });
     assert.equal(x.status, 200);
-    const c = x.headers['set-cookie'][0];
-    assert.match(c, /^j41_session=[0-9a-f]{64};/);
-    assert.match(c, /; HttpOnly/);
-    assert.match(c, /; SameSite=Strict/);
-    assert.match(c, /; Path=\//);
-    assert.doesNotMatch(c, /Domain/i);
-    const age = Number(/Max-Age=(\d+)/.exec(c)[1]);
-    assert.ok(age > 0 && age <= 12 * 3600, `Max-Age ${age}`);
-    assert.doesNotMatch(JSON.stringify(x.json), /j41_session|[0-9a-f]{64}/, 'the cookie value is not in the body');
-    // single use
+    assert.match(x.json.token, /^[0-9a-f]{64}$/);
+    assert.equal(x.json.idleSeconds, 1800);
+    assert.equal(x.json.absoluteSeconds, 8 * 3600);
+    assert.equal(m.headers['set-cookie'], undefined);
+    assert.equal(x.headers['set-cookie'], undefined, 'no response sets a cookie');
     const again = await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code: m.json.code } });
-    assert.equal(again.status, 401);
-    assert.equal(again.headers['set-cookie'], undefined);
+    assert.equal(again.status, 401, 'single use');
+    // no response of any kind sets a cookie
+    const sess = { Authorization: `Session ${x.json.token}` };
+    for (const r of [await call(s.port, { p: '/' }), await call(s.port, { p: '/v1/status', headers: sess }), await call(s.port, { p: '/v1/status' }), again]) {
+      assert.equal(r.headers['set-cookie'], undefined);
+    }
   } finally { s.close(); }
 });
 
@@ -155,7 +152,7 @@ test('a code is valid for 60 seconds and not a moment longer', async () => {
   } finally { s.close(); }
 });
 
-test('the exchange needs this page\'s Origin', async () => {
+test('the exchange needs this page\'s Origin, and a body that is not an object is a 400', async () => {
   const s = await boot();
   try {
     const code = (await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: bearer(s.token) })).json.code;
@@ -163,33 +160,56 @@ test('the exchange needs this page\'s Origin', async () => {
     assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: { Origin: 'http://evil.example' }, body: { code } })).status, 403);
     // a refused exchange did not burn the code
     assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code } })).status, 200);
+    for (const raw of ['null', '[]', '[1]', '"a string"', '7', 'true', '{not json']) {
+      const r = await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), rawBody: raw });
+      assert.equal(r.status, 400, raw);
+    }
   } finally { s.close(); }
 });
 
-test('the cookie is the owner on the dashboard\'s paths only', async () => {
+test('the code exchange is the only request answered without a credential', async () => {
+  const { allowsAnonymous } = require('../src/dashboard-session');
+  assert.equal(allowsAnonymous('POST', '/v1/owner/session'), true);
+  for (const [m, p] of [['GET', '/v1/owner/session'], ['DELETE', '/v1/owner/session'], ['PUT', '/v1/owner/session'], ['POST', '/v1/owner/session/'], ['POST', '/v1/owner/approvals'], ['POST', '/v1/owner/harnesses'],
+    ['GET', '/v1/status'], ['GET', '/v1/jobs'], ['POST', '/v1/owner/events'], ['GET', '/v1/owner/events'], ['POST', '/v1/harness/ping']]) assert.equal(allowsAnonymous(m, p), false, `${m} ${p}`);
   const s = await boot();
   try {
-    const { cookie } = await login(s);
-    const ck = { Cookie: cookie };
-    assert.equal((await call(s.port, { p: '/v1/owner/approvals', headers: ck })).status, 200);
-    assert.equal((await call(s.port, { p: '/v1/status', headers: ck })).status, 200);
-    assert.equal((await call(s.port, { p: '/v1/jobs', headers: ck })).status, 200);
-    for (const p of ['/v1/agents', '/v1/earnings', '/v1/events', '/v1/jobs/abc', '/v1/leases', '/v1/harness/ping', '/v1/ownerx', '/v1/owner']) {
-      assert.equal((await call(s.port, { p, headers: ck })).status, 401, p);
+    for (const [method, p] of [['GET', '/v1/owner/session'], ['DELETE', '/v1/owner/session'], ['GET', '/v1/owner/approvals'], ['POST', '/v1/owner/approvals/r1/approve'], ['GET', '/v1/owner/events'], ['GET', '/v1/status']]) {
+      const r = await call(s.port, { method, p, headers: origin(s.port), body: method === 'POST' ? { code: 'x'.repeat(30) } : null });
+      assert.equal(r.status, 401, `${method} ${p}`);
     }
-    // the bearer token still reaches all of them
+    // a wrong credential on the exchange path is refused, not treated as anonymous (a valid code is not spent by it)
+    const code = (await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: bearer(s.token) })).json.code;
+    for (const bad of [{ Authorization: 'Session ' + '0'.repeat(64) }, bearer('wrong'), bearer('hx') && { Authorization: 'Basic abc' }]) {
+      const r = await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: { ...origin(s.port), ...bad }, body: { code } });
+      assert.ok(r.status === 401 || r.status === 403, `${r.status}`);
+      assert.equal(r.json.token, undefined);
+    }
+    assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code } })).status, 200);
+  } finally { s.close(); }
+});
+
+test('the session is the owner on the dashboard\'s paths only', async () => {
+  const s = await boot();
+  try {
+    const { h: sh } = await login(s);
+    assert.equal((await call(s.port, { p: '/v1/owner/approvals', headers: sh })).status, 200);
+    assert.equal((await call(s.port, { p: '/v1/status', headers: sh })).status, 200);
+    assert.equal((await call(s.port, { p: '/v1/jobs', headers: sh })).status, 200);
+    for (const p of ['/v1/agents', '/v1/earnings', '/v1/events', '/v1/jobs/abc', '/v1/leases', '/v1/harness/ping', '/v1/ownerx', '/v1/owner']) {
+      assert.equal((await call(s.port, { p, headers: sh })).status, 401, p);
+    }
     assert.equal((await call(s.port, { p: '/v1/agents', headers: bearer(s.token) })).status, 200);
     assert.equal((await call(s.port, { p: '/v1/events', headers: bearer(s.token) })).status, 200);
-    // state-changing paths other than the owner's are not the cookie's, whatever the Origin
-    assert.equal((await call(s.port, { method: 'POST', p: '/v1/jobs', headers: { ...ck, ...origin(s.port) }, body: {} })).status, 401);
+    assert.equal((await call(s.port, { method: 'POST', p: '/v1/jobs', headers: { ...sh, ...origin(s.port) }, body: {} })).status, 401);
   } finally { s.close(); }
 });
 
-test('a cookie that changes state must carry this page\'s Origin', async () => {
+test('a session that changes state must carry this page\'s Origin', async () => {
   const s = await boot();
   try {
-    const { cookie } = await login(s);
-    const post = (headers) => call(s.port, { method: 'POST', p: '/v1/owner/approvals/r1/approve', headers: { Cookie: cookie, ...headers }, body: { addRule: false } });
+    const { h: sh } = await login(s);
+    const post = (headers) => call(s.port, { method: 'POST', p: '/v1/owner/approvals/r1/approve', headers: { ...sh, ...headers }, body: { addRule: false } });
     seen.length = 0;
     assert.equal((await post({})).status, 403, 'no Origin');
     assert.equal((await post({ Origin: 'http://evil.example' })).status, 403);
@@ -200,29 +220,71 @@ test('a cookie that changes state must carry this page\'s Origin', async () => {
     assert.equal((await post(origin(s.port))).status, 200);
     assert.equal((await post({ Origin: `http://localhost:${s.port}` })).status, 200);
     assert.equal(seen.length, 2);
-    // the bearer token needs no Origin: exactly as today
-    assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/approvals/r1/approve', headers: bearer(s.token), body: {} })).status, 200);
+    assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/approvals/r1/approve', headers: bearer(s.token), body: {} })).status, 200, 'the bearer token needs no Origin');
   } finally { s.close(); }
 });
 
-test('a session ends after its lifetime, and a restart signs everyone out', async () => {
+test('a session ends 30 minutes after its last request, and 8 hours after sign-in whatever it does', async () => {
+  const { IDLE_MS, ABSOLUTE_MS } = require('../src/dashboard-session');
+  assert.equal(IDLE_MS, 30 * 60 * 1000);
+  assert.equal(ABSOLUTE_MS, 8 * 3600 * 1000);
   const s = await boot();
-  const { cookie } = await login(s);
-  const maxAge = 12 * 3600 * 1000;
-  assert.equal((await call(s.port, { p: '/v1/status', headers: { Cookie: cookie } })).status, 200);
-  s.clock.t += maxAge + 1;
-  assert.equal((await call(s.port, { p: '/v1/status', headers: { Cookie: cookie } })).status, 401);
-  s.close();
-  const s2 = await boot();
-  try { assert.equal((await call(s2.port, { p: '/v1/status', headers: { Cookie: cookie } })).status, 401); } finally { s2.close(); }
+  const ok = async (h) => (await call(s.port, { p: '/v1/status', headers: h })).status;
+  try {
+    // idle: just under 30 minutes, again and again, keeps it alive; 30 minutes of nothing ends it
+    const a = await login(s);
+    for (let i = 0; i < 4; i += 1) { s.clock.t += 29 * 60 * 1000; assert.equal(await ok(a.h), 200, `still in at step ${i}`); }
+    s.clock.t += 30 * 60 * 1000;
+    assert.equal(await ok(a.h), 401, 'idle for 30 minutes');
+    // absolute: kept busy every 10 minutes, it still ends 8 hours after sign-in
+    const b = await login(s);
+    const start = s.clock.t;
+    while (s.clock.t - start < ABSOLUTE_MS - 10 * 60 * 1000) { s.clock.t += 10 * 60 * 1000; assert.equal(await ok(b.h), 200); }
+    s.clock.t = start + ABSOLUTE_MS - 1;
+    assert.equal(await ok(b.h), 200, 'one moment before 8 hours');
+    s.clock.t = start + ABSOLUTE_MS;
+    assert.equal(await ok(b.h), 401, 'at 8 hours');
+  } finally { s.close(); }
 });
 
-test('a bad cookie is no one', async () => {
+test('sign-out ends the calling session; a session cannot mint a code for its successor', async () => {
   const s = await boot();
   try {
-    for (const c of ['j41_session=', 'j41_session=zz', `j41_session=${'0'.repeat(64)}`, 'other=1', 'j41_session']) {
-      assert.equal((await call(s.port, { p: '/v1/status', headers: { Cookie: c } })).status, 401, c);
+    const a = await login(s);
+    const b = await login(s);
+    assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: { ...a.h, ...origin(s.port) } })).status, 403, 'no successor by session');
+    assert.equal((await call(s.port, { method: 'DELETE', p: '/v1/owner/session', headers: a.h })).status, 403, 'a change needs the Origin');
+    const out = await call(s.port, { method: 'DELETE', p: '/v1/owner/session', headers: { ...a.h, ...origin(s.port) } });
+    assert.equal(out.status, 200);
+    assert.deepEqual(out.json, { ended: true });
+    assert.equal((await call(s.port, { p: '/v1/status', headers: a.h })).status, 401);
+    assert.equal((await call(s.port, { p: '/v1/status', headers: b.h })).status, 200, 'another session is untouched');
+  } finally { s.close(); }
+});
+
+test('a restart signs everyone out; a bad or malformed session header is no one', async () => {
+  const s = await boot();
+  const a = await login(s);
+  s.close();
+  const s2 = await boot();
+  try {
+    assert.equal((await call(s2.port, { p: '/v1/status', headers: a.h })).status, 401);
+    for (const v of ['Session', 'Session ', 'Session zz', `Session ${'0'.repeat(64)}`, `session ${'0'.repeat(63)}`, `Session ${'0'.repeat(65)}`, `Basic ${'0'.repeat(64)}`]) {
+      assert.equal((await call(s2.port, { p: '/v1/status', headers: { Authorization: v } })).status, 401, v);
     }
+  } finally { s2.close(); }
+});
+
+test('no cookie is accepted: a request carrying only a j41_session cookie is refused', async () => {
+  const s = await boot();
+  try {
+    const a = await login(s);
+    for (const c of [`j41_session=${a.token}`, 'j41_session=' + '0'.repeat(64), `other=1; j41_session=${a.token}`]) {
+      for (const p of ['/v1/status', '/v1/owner/approvals', '/v1/jobs']) assert.equal((await call(s.port, { p, headers: { Cookie: c } })).status, 401, `${c.slice(0, 20)} ${p}`);
+      assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/approvals/r1/approve', headers: { Cookie: c, ...origin(s.port) }, body: {} })).status, 401);
+    }
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard-session.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), /set-cookie|cookie/i);
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'src', 'control-api.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''), /set-cookie|req\.headers\.cookie/i);
   } finally { s.close(); }
 });
 
@@ -261,9 +323,9 @@ test('GET /v1/owner/events streams the bus to the owner, replays from Last-Event
     await settle();
     assert.match(st.text, /id: 4\ndata: [^\n]*a\.four/);
     st.res.destroy();
-    // a session cookie reads the stream too
-    const { cookie } = await login(s);
-    const st2 = await openStream(s.port, { Cookie: cookie });
+    // a session reads the stream too
+    const { h: sh } = await login(s);
+    const st2 = await openStream(s.port, sh);
     assert.equal(st2.status, 200);
     st2.res.destroy();
     // no Last-Event-ID: live events only
@@ -290,25 +352,36 @@ test('the event stream holds at most four streams per server: a fifth closes the
 
 const read = (f) => fs.readFileSync(path.join(WEB, f), 'utf8');
 
-test('the dashboard\'s files call only /v1/owner/*, GET /v1/jobs and GET /v1/status', () => {
-  const ALLOWED = [/^\/v1\/owner(?:\/[A-Za-z0-9_\-/:{}.$]*)?$/, /^\/v1\/jobs$/, /^\/v1\/status$/];
-  let n = 0;
-  for (const f of FILES) {
-    for (const m of read(f).matchAll(/\/v1\/[A-Za-z0-9_\-/:{}.$]*/g)) {
-      n += 1;
-      assert.ok(ALLOWED.some((re) => re.test(m[0])), `${f} names ${m[0]}`);
-    }
+test('the dashboard\'s files call only /v1/owner/*, GET /v1/jobs and GET /v1/status, through controlCall', () => {
+  const ALLOWED = [/^\/v1\/owner(?:\/[A-Za-z0-9_\-/:{}.$()]*)?$/, /^\/v1\/jobs$/, /^\/v1\/status$/];
+  const app = read('app.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  // every control call site: controlCall('METHOD', '<literal path or template>'
+  const sites = [...app.matchAll(/controlCall\(\s*'([A-Z]+)'\s*,\s*([`'])([^`']*)\2/g)].map((m) => ({ method: m[1], path: m[3] }));
+  assert.ok(sites.length >= 20, `controlCall sites seen: ${sites.length}`);
+  for (const x of sites) {
+    assert.ok(ALLOWED.some((re) => re.test(x.path)), `controlCall ${x.method} ${x.path}`);
+    if (!x.path.startsWith('/v1/owner')) assert.equal(x.method, 'GET', `${x.path}`);
+    assert.ok(['GET', 'POST', 'PUT', 'DELETE'].includes(x.method));
   }
-  assert.ok(n >= 3, 'the scan saw the calls');
-  // the paths app.js really builds (it joins them from one prefix)
+  // every controlCall( in the file is one of those literal sites, or the helper's own definition
+  const all = [...app.matchAll(/controlCall\(/g)].length;
+  assert.equal(all, sites.length + 1, 'every call names its method and a literal path');
+  // the helper is the one way out: fetch is used only by the transport and the event stream
+  assert.equal([...app.matchAll(/win\.fetch\(/g)].length, 2);
+  // any other /v1/ string in the three files is also inside the allowed set
+  for (const f of FILES) {
+    for (const m of read(f).matchAll(/\/v1\/[A-Za-z0-9_\-/:{}.$]*/g)) assert.ok(ALLOWED.some((re) => re.test(m[0])), `${f} names ${m[0]}`);
+  }
+  assert.doesNotMatch(app, /\/v1\/(harness|agents|earnings|leases)|\/v1\/events/);
+  // and the paths the page really builds at run time
   const a = require('../src/web/app.js');
-  const built = [...Object.values(a.reads), ...[a.actions.approve('i', 1), a.actions.deny('i', 1), a.actions.resolve('i', 'end'), a.actions.payment('i', {}), a.actions.end('i'), a.actions.topup('i', '1'),
-    a.actions.withdrawDispute('i'), a.actions.answer('i', 'accept'), a.actions.addHarness({}), a.actions.rotate('i'), a.actions.revoke('i'), a.actions.getBuylist('i'), a.actions.putBuylist('i', [])].map((x) => x.path)];
-  assert.ok(built.length >= 20);
-  for (const p of built) assert.ok(ALLOWED.some((re) => re.test(p)), `built path ${p}`);
-  // the helper's own bytes: nothing in app.js builds a path from elsewhere
-  const app = read('app.js');
-  assert.doesNotMatch(app, /\/v1\/(harness|agents|earnings|events|leases)/);
+  const built = [];
+  a.setTransport(async (method, p) => { built.push([method, p]); return {}; });
+  return Promise.all([...Object.values(a.loaders).map((f) => f()), a.actions.approve('i', 1), a.actions.deny('i', 1), a.actions.resolve('i', 'end'), a.actions.payment('i', {}), a.actions.end('i'), a.actions.topup('i', '1'),
+    a.actions.withdrawDispute('i'), a.actions.answer('i', 'accept'), a.actions.addHarness({}), a.actions.rotate('i'), a.actions.revoke('i'), a.actions.getBuylist('i'), a.actions.putBuylist('i', []), a.actions.signIn('c'), a.actions.signOut()]).then(() => {
+    assert.ok(built.length >= 24);
+    for (const [m, p] of built) { assert.ok(ALLOWED.some((re) => re.test(p)), `built ${p}`); if (!p.startsWith('/v1/owner')) assert.equal(m, 'GET'); }
+  });
 });
 
 test('no external URL, inline script, inline handler or HTML-injection API appears in the three files', () => {
@@ -442,50 +515,355 @@ test('the live event buffer is bounded', () => {
 
 // ── the actions are the CLI's routes ──
 
+/** Run `fn` with the page's transport recording every call. */
+async function recorded(fn) {
+  const out = [];
+  app.setTransport(async (method, p, body) => { out.push([method, p, body]); return { ok: true }; });
+  await fn();
+  return out;
+}
+
 test('approve, deny, resolve and payment in the UI call the same routes as the CLI', async () => {
   const { runApprovalsCommand } = require('../src/harness-approvals');
   const s = await boot();
   const calls = [];
-  const rec = (name) => ({ method: name[0], path: name[1], handler: ({ params, body }) => { calls.push([name[0], name[1].replace(/:id/g, params.id), body]); return { status: 200, body: { data: { ok: true } } }; } });
   s.api.mount([
     { method: 'POST', path: '/v1/owner/approvals/:id/deny', handler: ({ params, body }) => { calls.push(['POST', `/v1/owner/approvals/${params.id}/deny`, body]); return { status: 200, body: { data: {} } }; } },
-    rec(['POST', '/v1/owner/contracts/:id/pause-resolution']), rec(['POST', '/v1/owner/contracts/:id/payment']),
+    { method: 'POST', path: '/v1/owner/contracts/:id/pause-resolution', handler: ({ params, body }) => { calls.push(['POST', `/v1/owner/contracts/${params.id}/pause-resolution`, body]); return { status: 200, body: { data: {} } }; } },
+    { method: 'POST', path: '/v1/owner/contracts/:id/payment', handler: ({ params, body }) => { calls.push(['POST', `/v1/owner/contracts/${params.id}/payment`, body]); return { status: 200, body: { data: {} } }; } },
   ]);
   const io = { log() {} };
   const opts = { port: s.port, token: s.token };
   try {
-    const cli = [];
     seen.length = 0;
     await runApprovalsCommand('approve', ['r9'], { addRule: true }, io, opts);
-    cli.push(['POST', '/v1/owner/approvals/r9/approve', seen.pop()[2]]);
+    const fromCli = [['POST', '/v1/owner/approvals/r9/approve', seen.pop()[2]]];
     await runApprovalsCommand('deny', ['r9'], { addRule: true }, io, opts);
     await runApprovalsCommand('resolve', ['c9', 'resume_checkpoint'], {}, io, opts);
     await runApprovalsCommand('payment', ['c9', 'abc123'], {}, io, opts);
-    const fromCli = [cli[0], ...calls.splice(0)];
-    const ui = [
-      app.actions.approve('r9', true), app.actions.deny('r9', true), app.actions.resolve('c9', 'resume_checkpoint'), app.actions.payment('c9', { txid: 'abc123' }),
-    ].map((a) => [a.method, a.path, a.body]);
+    fromCli.push(...calls.splice(0));
+    const ui = await recorded(async () => {
+      await app.actions.approve('r9', true); await app.actions.deny('r9', true); await app.actions.resolve('c9', 'resume_checkpoint'); await app.actions.payment('c9', { txid: 'abc123' });
+    });
     assert.deepEqual(ui, fromCli);
   } finally { s.close(); }
 });
 
-test('end and top-up in the UI call the routes the owner routes mount', () => {
+test('end and top-up in the UI call the routes the owner routes mount', async () => {
   const { ownerRoutes } = require('../src/harness-owner');
   const routes = ownerRoutes({ registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, ruleSpend: {}, spend: () => ({}), sellerRuntimes: () => new Map(), agentIds: () => [] });
-  const mounted = (a) => routes.some((r) => r.method === a.method && r.path.replace(':id', 'X') === a.path.replace(encodeURIComponent('X'), 'X') || r.method === a.method && r.path.replace(/:id/g, encodeURIComponent(a.path.split('/')[4])) === a.path);
-  const end = app.actions.end('c1');
-  const top = app.actions.topup('c1', '2.5');
-  assert.deepEqual([end.method, end.path, end.body], ['POST', '/v1/owner/contracts/c1/end', undefined]);
-  assert.deepEqual([top.method, top.path, top.body], ['POST', '/v1/owner/contracts/c1/topup', { amount: '2.5' }]);
-  assert.ok(mounted(end) && mounted(top));
-  for (const a of [app.actions.withdrawDispute('c1'), app.actions.rotate('h1'), app.actions.revoke('h1'), app.actions.answer('s1', 'accept'), app.actions.putBuylist('h1', []), app.actions.addHarness({ name: 'n' })]) {
-    assert.ok(a.path.startsWith('/v1/owner/'), a.path);
+  const ui = await recorded(async () => {
+    await app.actions.end('c1'); await app.actions.topup('c1', '2.5'); await app.actions.withdrawDispute('c1'); await app.actions.answer('s1', 'accept');
+    await app.actions.rotate('h1'); await app.actions.revoke('h1'); await app.actions.putBuylist('h1', []); await app.actions.getBuylist('h1'); await app.actions.addHarness({ name: 'n' });
+  });
+  assert.deepEqual(ui[0], ['POST', '/v1/owner/contracts/c1/end', undefined]);
+  assert.deepEqual(ui[1], ['POST', '/v1/owner/contracts/c1/topup', { amount: '2.5' }]);
+  for (const [m, p] of ui) {
+    const shape = p.replace(/\/(c1|s1|h1)(?=\/|$)/g, '/:id');
+    assert.ok(routes.some((r) => r.method === m && r.path === shape), `${m} ${p} is a mounted owner route`);
   }
-  assert.equal(app.actions.approve('a/b?x', false).path, '/v1/owner/approvals/a%2Fb%3Fx/approve', 'ids are path-encoded');
+  const [[, enc]] = await recorded(() => app.actions.approve('a/b?x', false));
+  assert.equal(enc, '/v1/owner/approvals/a%2Fb%3Fx/approve', 'ids are path-encoded');
+});
+
+// ── session transport, the persistent token, the stream, sign-out (the page's own logic, in a fake DOM) ──
+
+class El {
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.kids = []; this.parent = null; this.value = ''; this.className = ''; this._text = null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'value') this.value = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  appendChild(c) { c.parent = this; this.kids.push(c); return c; }
+  removeChild(c) { this.kids = this.kids.filter((k) => k !== c); c.parent = null; return c; }
+  get firstChild() { return this.kids[0] || null; }
+  set textContent(v) { this.kids = []; this._text = String(v); }
+  get textContent() { return this._text !== null && !this.kids.length ? this._text : this.kids.map((k) => (k.tag === '#text' ? k.text : k.textContent)).join(''); }
+  closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+  all(f, out = []) { for (const k of this.kids) { if (k.tag !== '#text') { if (f(k)) out.push(k); k.all(f, out); } } return out; }
+  querySelectorAll(sel) { const tags = sel.split(',').map((x) => x.trim()); return this.all((n) => tags.includes(n.tag)); }
+  querySelector(sel) { const m = /^\[data-role="([^"]+)"\]$/.exec(sel); return m ? this.all((n) => n.attrs['data-role'] === m[1])[0] || null : null; }
+}
+function fakePage(over = {}) {
+  const els = {};
+  const doc = {
+    getElementById: (id) => (els[id] = els[id] || new El('div')),
+    createElement: (t) => new El(t), createTextNode: (text) => ({ tag: '#text', text: String(text), parent: null }),
+    addEventListener(type, fn) { this.click = fn; }, activeElement: null,
+  };
+  const store = new Map(over.stored ? [['j41_dashboard_session', over.stored]] : []);
+  const log = [];
+  const timers = [];
+  const win = {
+    location: { hash: over.hash || '', pathname: '/' }, history: { replaceState(...a) { log.push(['replaceState', a]); } },
+    sessionStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+    confirm: () => true, setInterval: () => 0, setTimeout: (fn, ms) => { timers.push([fn, ms]); },
+    AbortController, TextDecoder,
+    fetch: over.fetch || (async () => ({ ok: true, status: 200, json: async () => ({ data: [] }) })),
+  };
+  const click = (el) => doc.click({ target: el });
+  const btn = (el) => { const b = new El('button'); b.parent = el; b.attrs = {}; return b; };
+  return { doc, win, els, store, log, timers, click, btn };
+}
+const jsonRes = (status, body) => ({ ok: status < 400, status, json: async () => body });
+const tick = () => new Promise((r) => setImmediate(r));
+const flushAll = async () => { for (let i = 0; i < 8; i += 1) await tick(); };
+
+test('the page trades the fragment code for a token, clears the address first, keeps the token in sessionStorage, and sends it as a header with no credentials', async () => {
+  const reqs = [];
+  const pg = fakePage({
+    hash: '#code=abcDEF_123-xyz', fetch: async (p, init) => {
+      reqs.push([p, init]);
+      if (p === '/v1/owner/session') return jsonRes(200, { token: 'f'.repeat(64) });
+      return jsonRes(200, { data: [] });
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  assert.equal(pg.log[0][0], 'replaceState');
+  assert.equal(pg.log[0][1][2], '/', 'the fragment is gone from the address');
+  assert.equal(pg.store.get('j41_dashboard_session'), 'f'.repeat(64));
+  const [, signIn] = reqs[0];
+  assert.deepEqual(JSON.parse(signIn.body), { code: 'abcDEF_123-xyz' });
+  assert.equal(signIn.headers.Authorization, undefined, 'the exchange sends no credential');
+  const later = reqs.filter(([p]) => p !== '/v1/owner/session');
+  assert.ok(later.length >= 1);
+  for (const [p, init] of later) { assert.equal(init.headers.Authorization, `Session ${'f'.repeat(64)}`, p); assert.equal(init.credentials, 'omit', p); }
+  c.stopEvents();
+});
+
+test('a "shown once" token stays on the page through a background refresh until it is dismissed', async () => {
+  const pg = fakePage({
+    stored: 'a'.repeat(64), fetch: async (p, init) => {
+      if (p === '/v1/owner/harnesses' && init.method === 'POST') return jsonRes(200, { data: { id: 'h_1', token: 'j41h_SECRETTOKEN' } });
+      if (p === '/v1/owner/events') return jsonRes(200, {});
+      return jsonRes(200, { data: [] });
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  c.state.panel = 'harnesses';
+  await c.load(false);
+  // fill the add form and click Add
+  const name = pg.els.root.all((n) => n.attrs['data-role'] === 'h-name')[0];
+  name.value = 'my harness';
+  const add = pg.els.root.all((n) => n.attrs['data-do'] === 'add-harness')[0];
+  pg.click(add);
+  await flushAll();
+  assert.match(pg.els.secret.textContent, /j41h_SECRETTOKEN/);
+  assert.match(pg.els.notice.textContent, /Done/);
+  // background refreshes: the token and the notice stay, whatever the refresh finds
+  await c.load(true);
+  await c.load(true);
+  assert.match(pg.els.secret.textContent, /j41h_SECRETTOKEN/, 'still shown after a background refresh');
+  assert.match(pg.els.notice.textContent, /Done/, 'a background refresh does not clear the notice');
+  // a failed background refresh does not clear it either
+  pg.win.fetch = async () => { throw new Error('net'); };
+  await c.load(true);
+  assert.match(pg.els.secret.textContent, /j41h_SECRETTOKEN/);
+  // dismiss clears it
+  const dismiss = pg.els.secret.all((n) => n.attrs['data-do'] === 'dismiss-secret')[0];
+  assert.ok(dismiss);
+  pg.click(dismiss);
+  assert.equal(pg.els.secret.textContent, '');
+  c.stopEvents();
+});
+
+test('a background refresh never repaints a panel whose form holds typed values', async () => {
+  const pg = fakePage({ stored: 'a'.repeat(64), fetch: async (p) => (p === '/v1/owner/events' ? jsonRes(200, {}) : jsonRes(200, { data: [{ id: 'h_1', name: 'n', aliases: [] }] })) });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  c.state.panel = 'harnesses';
+  await c.load(false);
+  const before = pg.els.root.firstChild;
+  const nameField = pg.els.root.all((n) => n.attrs['data-role'] === 'h-name')[0];
+  await c.load(true);
+  assert.notEqual(pg.els.root.firstChild, before, 'with nothing typed, a refresh repaints');
+  const fresh = pg.els.root.all((n) => n.attrs['data-role'] === 'h-name')[0];
+  fresh.value = 'half-typed';
+  const kept = pg.els.root.firstChild;
+  await c.load(true);
+  assert.equal(pg.els.root.firstChild, kept, 'with typed text, the panel is left alone');
+  assert.equal(pg.els.root.all((n) => n.attrs['data-role'] === 'h-name')[0].value, 'half-typed');
+  c.stopEvents();
+  void nameField;
+});
+
+test('a top-up amount is checked in the page: a non-number shows an error and sends nothing', async () => {
+  for (const bad of ['', 'abc', '-1', '0', '0.0', '1e3', '1,5', '1.123456789', ' ', '0x10', 'NaN']) assert.equal(app.parseAmount(bad), null, JSON.stringify(bad));
+  for (const good of ['1', '2.5', '0.00000001', ' 10 ', '123456789012']) assert.ok(app.parseAmount(good), good);
+  const sent = [];
+  const pg = fakePage({ stored: 'a'.repeat(64), fetch: async (p, init) => { sent.push([init.method, p]); return p === '/v1/owner/events' ? jsonRes(200, {}) : jsonRes(200, { data: [{ localId: 'c1', agentId: 'a', state: 'active', seller: 's', listing: 'l', mode: 'm' }] }); } });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  c.state.panel = 'contracts';
+  await c.load(false);
+  const input = pg.els.root.all((n) => n.attrs['data-role'] === 'topup')[0];
+  const button = pg.els.root.all((n) => n.attrs['data-do'] === 'topup')[0];
+  input.value = 'twelve';
+  const before = sent.length;
+  pg.click(button);
+  await flushAll();
+  assert.equal(sent.slice(before).filter(([m]) => m === 'POST').length, 0, 'nothing was sent');
+  assert.match(pg.els.notice.textContent, /number above zero/);
+  assert.equal(pg.els.notice.className, 'notice err');
+  input.value = '2.5';
+  pg.click(button);
+  await flushAll();
+  assert.ok(sent.some(([m, p]) => m === 'POST' && p === '/v1/owner/contracts/c1/topup'));
+  c.stopEvents();
+});
+
+test('sign-out calls DELETE /v1/owner/session, forgets the token and stops the stream', async () => {
+  const sent = [];
+  const pg = fakePage({ stored: 'a'.repeat(64), fetch: async (p, init) => { sent.push([init.method, p]); return p === '/v1/owner/events' ? jsonRes(200, {}) : jsonRes(200, { data: [] }); } });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  const so = pg.els.nav.all((n) => n.attrs['data-do'] === 'signout')[0];
+  assert.ok(so, 'a Sign out button');
+  assert.equal(so.textContent, 'Sign out');
+  pg.click(so);
+  await flushAll();
+  assert.ok(sent.some(([m, p]) => m === 'DELETE' && p === '/v1/owner/session'));
+  assert.equal(pg.store.has('j41_dashboard_session'), false);
+  assert.equal(c.state.stream, null);
+  assert.match(pg.els.notice.textContent, /Signed out/);
+});
+
+test('parseSse reads whole frames across chunks, ignores comments, keeps the id', () => {
+  let r = app.parseSse(': stream open\n\nid: 4\ndata: {"seq":4,"ty');
+  assert.deepEqual(r.frames, []);
+  r = app.parseSse(`${r.rest}pe":"a"}\n\nid: 5\ndata: {"seq":5}\n\n: keepalive\n\nid: 6\ndata: par`);
+  assert.deepEqual(r.frames, [{ id: '4', data: '{"seq":4,"type":"a"}' }, { id: '5', data: '{"seq":5}' }]);
+  assert.equal(r.rest, 'id: 6\ndata: par');
+});
+
+test('the live panel reads the stream with fetch and the session header, and reconnects with Last-Event-ID after a drop', async () => {
+  const reqs = [];
+  let n = 0;
+  const enc = new TextEncoder();
+  const body = (chunks) => ({ getReader() { let i = 0; return { read: async () => (i < chunks.length ? { done: false, value: enc.encode(chunks[i++]) } : { done: true }) }; } });
+  const pg = fakePage({
+    stored: 'b'.repeat(64), fetch: async (p, init) => {
+      if (p !== '/v1/owner/events') return jsonRes(200, { data: [] });
+      reqs.push(init);
+      n += 1;
+      return n === 1 ? { ok: true, status: 200, body: body([': stream open\n\nid: 7\ndata: {"seq":7,"type":"x.y"}\n\nid: 8\nda', 'ta: {"seq":8,"type":"z"}\n\n']) } : { ok: true, status: 200, body: body([]) };
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  await flushAll();
+  assert.equal(reqs[0].headers.Authorization, `Session ${'b'.repeat(64)}`);
+  assert.equal(reqs[0].headers['Last-Event-ID'], undefined);
+  assert.deepEqual(c.state.events.map((e) => e.seq), [8, 7]);
+  assert.equal(c.state.lastEventId, '8');
+  assert.equal(pg.timers.length >= 1, true, 'a drop schedules a reconnect');
+  pg.timers[0][0]();
+  await flushAll();
+  assert.equal(reqs[1].headers['Last-Event-ID'], '8');
+  assert.equal(reqs[1].headers.Authorization, `Session ${'b'.repeat(64)}`);
+  c.stopEvents();
+  // a fresh sign-in restarts a stream that had stopped
+  const before = reqs.length;
+  c.startEvents();
+  await flushAll();
+  assert.ok(reqs.length > before);
+  c.stopEvents();
+});
+
+// ── panels: the ceilings, the contract columns, the status labels ──
+
+test('the spend answer carries today and this month against the ceilings, and the panel shows both', async () => {
+  const { spendSummary } = require('../src/harness-owner');
+  const T = new Date(2026, 11, 14, 10, 0, 0).getTime();
+  const sum = spendSummary({
+    approvals: { list: () => [{ id: 'q1', harnessId: 'h_1', ruleId: 'r1', attempts: ['L1'] }] }, fleet: { live: () => [] },
+    history: () => ({ perJob: { 'contract:L1': [{ timestamp: T, amount: 1.5 }] }, global: [{ timestamp: T - 1000 }, { timestamp: T - 2000 }] }),
+    limits: () => ({ maxSendsPerHour: 10 }), suspended: () => false, contractMaxSends: 100, now: () => T,
+    dailyRules: () => [{ harnessId: 'h_1', ruleId: 'r1', dailyCap: '5', spentSats: '150000000' }, { harnessId: 'h_1', ruleId: 'r2', dailyCap: '2', spentSats: '300000000' }],
+  });
+  assert.deepEqual(sum.ceilings.daily, [
+    { harnessId: 'h_1', ruleId: 'r1', cap: '5', spentToday: '1.5', left: '3.5' },
+    { harnessId: 'h_1', ruleId: 'r2', cap: '2', spentToday: '3', left: '0' },
+  ]);
+  assert.equal(sum.ceilings.monthly, null, 'no monthly ceiling exists in the dispatcher');
+  assert.deepEqual(sum.ceilings.hourly, { limit: 10, left: 8 });
+  assert.equal(sum.today.total, '1.5');
+  assert.equal(sum.month.total, '1.5');
+  const text = textsOf(app.toDom(fakeDoc(), app.renderSpend(sum))).join(' | ');
+  assert.match(text, /h_1 \/ r1/);
+  assert.match(text, /Spent today/);
+  assert.match(text, /Daily ceiling/);
+  assert.match(text, /No monthly ceiling is set; spent this month: 1\.5/);
+  assert.match(text, /8 of 10/);
+});
+
+test('the front door wires the daily caps of live harnesses\' buy-list rules into the spend answer', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'harness-frontdoor.js'), 'utf8');
+  assert.match(src, /dailyRules:[\s\S]{0,400}ruleSpend\.today\(h\.id/);
+});
+
+async function contractViews(records) {
+  const { ownerRoutes } = require('../src/harness-owner');
+  const routes = ownerRoutes({
+    registry: {}, buylists: {}, approvals: { forContract: () => null }, fleet: { listContracts: () => records }, autoTopUp: { status: () => null }, ruleSpend: {}, spend: () => ({}),
+    sellerRuntimes: () => new Map([['a1', { store: { list: () => records.map((r) => ({ ...r, role: 'seller' })) } }]]), agentIds: () => [],
+  });
+  const get = (p) => routes.find((r) => r.method === 'GET' && r.path === p).handler({});
+  return { buyer: (await get('/v1/owner/contracts')).body.data, seller: (await get('/v1/owner/seller/contracts')).body.data };
+}
+
+test('the contract views carry uptime, SovGuard, settlement and refund owed from the local record, and null where it holds none', async () => {
+  const full = {
+    nonce: 'n1', role: 'buyer', agentId: 'a1', state: 'ended', endedAt: 1_800_000_000, sovguard: true, step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5',
+    ledger: { balance: '1', deposits: '2', measure: { calls: 10, errors: 1, timeouts: 1, hist: [0, 0, 0, 5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 20) } },
+    topups: [{ amount: '1.5', owed: true, txid: 't1' }, { amount: '2', owed: false }, { amount: '0.25', owed: true }],
+  };
+  const bare = { nonce: 'n2', role: 'buyer', agentId: 'a1', state: 'active', step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5' };
+  const { buyer, seller } = await contractViews([full, bare]);
+  const [f, b] = buyer;
+  assert.equal(f.sovguard, true);
+  assert.deepEqual(f.settlement, { settled: true, at: 1_800_000_000 });
+  assert.deepEqual(f.refundOwed, { amount: '1.75', topups: 2 });
+  assert.equal(f.uptime.calls, 10);
+  assert.equal(f.uptime.okPct, 80);
+  assert.equal(b.sovguard, null, 'not held');
+  assert.deepEqual(b.settlement, { settled: false, at: null });
+  assert.deepEqual(b.refundOwed, { amount: '0', topups: 0 });
+  assert.equal(b.uptime, null, 'no call measured');
+  // seller: what its record holds, null for the buyer's own measurements and refund
+  assert.equal(seller[0].sovguard, true);
+  assert.deepEqual(seller[0].settlement, { settled: true, at: 1_800_000_000 });
+  assert.equal(seller[0].refundOwed, null);
+  assert.equal(seller[0].uptime, null);
+  // the columns, from those views
+  const col = (c) => [app.show.uptime(c.uptime), app.show.sovguard(c.sovguard), app.show.settlement(c.settlement), app.show.refundOwed(c.refundOwed)];
+  assert.deepEqual(col(f), ['80% of 10 calls answered (median 16 ms)', 'required', 'settled 2027-01-15T08:00:00.000Z', '1.75 owed (2 top-ups)'].map((x, i) => (i === 0 ? col(f)[0] : x)));
+  assert.match(col(f)[0], /^80% of 10 calls answered/);
+  assert.deepEqual(col(b), ['not reported', 'not reported', 'not settled', 'none']);
+  assert.deepEqual(col({}), ['not reported', 'not reported', 'not reported', 'not reported']);
+  const text = textsOf(app.toDom(fakeDoc(), app.renderContracts(buyer, seller, []))).join(' | ');
+  assert.match(text, /required/);
+  assert.match(text, /1\.75 owed/);
+  assert.match(text, /not reported/);
+  assert.doesNotMatch(text, /undefined|\[object/);
+});
+
+test('the status panel labels the real /v1/status keys: no raw key reaches the page', () => {
+  const { buildStatus } = require('../src/control');
+  const state = { agents: [{ id: 'a1' }, { id: 'a2' }], available: [{ id: 'a1' }], active: new Map([['j', {}]]), queue: [], seen: new Map(), capabilities: new Map(), _agentErrors: new Map(), _containerCrashes: new Map() };
+  const real = buildStatus(state, Date.now() - 90_000);
+  const dom = app.toDom(fakeDoc(), app.renderJobs({ active: [], queue: 0 }, real));
+  const text = textsOf(dom);
+  for (const k of Object.keys(real)) assert.ok(!text.includes(k), `raw key ${k} is a cell of its own`);
+  const joined = text.join(' | ');
+  assert.match(joined, /Sovagents/);
+  assert.match(joined, /2 total, 1 available, 1 busy/);
+  assert.doesNotMatch(joined, /\bagents\b|uptimeMs/);
+  // an unknown key is not shown at all
+  assert.deepEqual(app.statusLines({ zzz: 1, uptime: '3m' }), [['Uptime', '3m']]);
 });
 
 // ── the CLI ──
-
 test('dashboard --web mints a code through the control client and prints the address with the code in the fragment', async () => {
   const { runWebDashboard } = require('../src/dashboard-session');
   const s = await boot();

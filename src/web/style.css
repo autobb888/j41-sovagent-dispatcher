@@ -25,3 +25,5 @@ textarea { width: 100%; min-height: 220px; font-family: ui-monospace, monospace;
 .actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .low, .bad { color: var(--bad); }
 .token { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.secret:empty { display: none; }
+.secret-box { margin: 8px 20px; padding: 10px 14px; border: 2px solid var(--accent); background: var(--card); border-radius: 6px; }

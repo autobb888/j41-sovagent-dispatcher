@@ -171,7 +171,7 @@ function createAutoTopUp({
  * Today's and this month's spend, per harness and per rule, from the gate's send records; and what the gate has
  * left: the kill switch, the hourly sends, and each live contract's sends and budget.
  */
-function spendSummary({ approvals, fleet, history, limits, suspended, contractMaxSends, now = Date.now }) {
+function spendSummary({ approvals, fleet, history, limits, suspended, contractMaxSends, dailyRules = () => [], now = Date.now }) {
   const H = history();
   const t = now();
   const day = localDay(t);
@@ -205,9 +205,21 @@ function spendSummary({ approvals, fleet, history, limits, suspended, contractMa
   });
   const LIM = limits();
   const recent = (H.global || []).filter((r) => r.timestamp > t - 3_600_000).length; // as the gate counts its hour
+  const recentSends = recent;
   return {
     today: out(today),
     month: out(thisMonth),
+    // The ceilings today's and this month's spend are held against. The only daily ceilings the dispatcher holds are the
+    // buy-list rules' daily caps (what each rule may spend per local day); no monthly ceiling exists, and it says so.
+    ceilings: {
+      daily: dailyRules().map((r) => {
+        const spent = BigInt(r.spentSats || '0');
+        const cap = sats(String(r.dailyCap));
+        return { harnessId: r.harnessId, ruleId: r.ruleId, cap: amount(cap), spentToday: amount(spent), left: amount(cap > spent ? cap - spent : 0n) };
+      }),
+      monthly: null,
+      hourly: { limit: LIM.maxSendsPerHour, left: Math.max(0, LIM.maxSendsPerHour - recentSends) },
+    },
     gate: {
       suspended: suspended(),
       hourlySendsLeft: Math.max(0, LIM.maxSendsPerHour - recent),
@@ -222,6 +234,26 @@ function spendSummary({ approvals, fleet, history, limits, suspended, contractMa
 }
 
 // ── views ────────────────────────────────────────────────────────────────────────────────────────────────────────
+/** Uptime from the buyer's own measurements of the seller's answers; null when no call was measured. */
+function uptimeOf(L) {
+  const m = L && L.measure;
+  if (!m || !m.calls) return null;
+  const { measureSummary } = require('./access-contract-buyer');
+  const s = measureSummary(m);
+  return { calls: s.calls, errors: s.errors, timeouts: s.timeouts, okPct: Math.round(((s.calls - s.errors - s.timeouts) / s.calls) * 1000) / 10, p50Ms: s.p50Ms, p95Ms: s.p95Ms };
+}
+/** Settled or not, and when (the record's endedAt, seconds), from the local record; null where the record holds no state. */
+function settlementOf(c) {
+  if (!c.state) return null;
+  return { settled: c.state === 'ended', at: Number.isInteger(c.endedAt) ? c.endedAt : null };
+}
+/** Money the buyer sent to a contract that had ended, which Junction41 files as a refund owed (the engine marks it `owed`). */
+function refundOwedOf(c) {
+  const owed = (c.topups || []).filter((tu) => tu && tu.owed === true);
+  let total = 0n;
+  for (const tu of owed) { const v = signedSats(tu.amount); if (v !== null) total += v; }
+  return { amount: amount(total), topups: owed.length };
+}
 function buyerView(c, { approvals, autoTopUp }) {
   const L = c.ledger || {};
   const req = approvals.forContract(c.nonce);
@@ -234,12 +266,21 @@ function buyerView(c, { approvals, autoTopUp }) {
     paymentUnknown: unknownPayments(c),
     // 1F: the end-of-contract review: the harness's rating, and whether it was sent.
     review: c.review ? { rating: c.review.rating ?? null, sent: c.review.sent === true, optedOut: c.review.optedOut === true } : null,
+    // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").
+    sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
+    settlement: settlementOf(c),
+    refundOwed: refundOwedOf(c),
+    uptime: uptimeOf(L),
   };
 }
 function sellerView(agentId, c) {
   return {
     agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
     price: c.price || null, currency: c.currency || null, credited: c.credited ? Object.keys(c.credited).length : 0,
+    sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
+    settlement: settlementOf(c),
+    refundOwed: null, // the seller's record holds no refund figure
+    uptime: null, // uptime is the buyer's own measurement
   };
 }
 

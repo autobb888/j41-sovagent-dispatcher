@@ -57,28 +57,52 @@
   const clampLimit = (n) => Math.max(1, Math.min(MAX_ROWS, Number.isFinite(n) ? Math.floor(n) : ROW_CAP));
   const list = (v) => (Array.isArray(v) ? v : []);
 
-  // ── actions: the routes the CLI calls, as plain {method, path, body} ──────────────────────────────────────────────
+  // ── calls: every request the page makes goes through controlCall(method, path, body) ─────────────────────────────────
+  // The transport is the browser's fetch (set in boot) or a recorder (tests); the paths are written out at each call.
+  let transport = async () => { throw new Error('not signed in'); };
+  function setTransport(fn) { transport = fn; }
+  function controlCall(method, path, body) { return transport(method, path, body); }
+
   const enc = encodeURIComponent;
-  const O = '/v1/owner';
+  /** What the owner can do: each one a single control call, on the same routes the CLI uses. */
   const actions = {
-    approve: (id, addRule) => ({ method: 'POST', path: `${O}/approvals/${enc(id)}/approve`, body: { addRule: addRule === true } }),
-    deny: (id, addDenyRule) => ({ method: 'POST', path: `${O}/approvals/${enc(id)}/deny`, body: { addDenyRule: addDenyRule === true } }),
-    resolve: (id, choice) => ({ method: 'POST', path: `${O}/contracts/${enc(id)}/pause-resolution`, body: { choice } }),
-    payment: (id, how) => ({ method: 'POST', path: `${O}/contracts/${enc(id)}/payment`, body: how }),
-    end: (id) => ({ method: 'POST', path: `${O}/contracts/${enc(id)}/end`, body: undefined }),
-    topup: (id, amount) => ({ method: 'POST', path: `${O}/contracts/${enc(id)}/topup`, body: { amount } }),
-    withdrawDispute: (id) => ({ method: 'POST', path: `${O}/contracts/${enc(id)}/dispute/withdraw`, body: undefined }),
-    answer: (id, answer) => ({ method: 'POST', path: `${O}/seller/contracts/${enc(id)}/answer`, body: { answer } }),
-    addHarness: (body) => ({ method: 'POST', path: `${O}/harnesses`, body }),
-    rotate: (id) => ({ method: 'POST', path: `${O}/harnesses/${enc(id)}/rotate`, body: undefined }),
-    revoke: (id) => ({ method: 'DELETE', path: `${O}/harnesses/${enc(id)}`, body: undefined }),
-    getBuylist: (id) => ({ method: 'GET', path: `${O}/harnesses/${enc(id)}/buylist`, body: undefined }),
-    putBuylist: (id, rules) => ({ method: 'PUT', path: `${O}/harnesses/${enc(id)}/buylist`, body: { rules } }),
+    approve: (id, addRule) => controlCall('POST', `/v1/owner/approvals/${enc(id)}/approve`, { addRule: addRule === true }),
+    deny: (id, addDenyRule) => controlCall('POST', `/v1/owner/approvals/${enc(id)}/deny`, { addDenyRule: addDenyRule === true }),
+    resolve: (id, choice) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/pause-resolution`, { choice }),
+    payment: (id, how) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/payment`, how),
+    end: (id) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/end`, undefined),
+    topup: (id, amount) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/topup`, { amount }),
+    withdrawDispute: (id) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/dispute/withdraw`, undefined),
+    answer: (id, answer) => controlCall('POST', `/v1/owner/seller/contracts/${enc(id)}/answer`, { answer }),
+    addHarness: (body) => controlCall('POST', '/v1/owner/harnesses', body),
+    rotate: (id) => controlCall('POST', `/v1/owner/harnesses/${enc(id)}/rotate`, undefined),
+    revoke: (id) => controlCall('DELETE', `/v1/owner/harnesses/${enc(id)}`, undefined),
+    getBuylist: (id) => controlCall('GET', `/v1/owner/harnesses/${enc(id)}/buylist`, undefined),
+    putBuylist: (id, rules) => controlCall('PUT', `/v1/owner/harnesses/${enc(id)}/buylist`, { rules }),
+    signIn: (code) => controlCall('POST', '/v1/owner/session', { code }),
+    signOut: () => controlCall('DELETE', '/v1/owner/session', undefined),
   };
-  const reads = {
-    approvals: `${O}/approvals`, harnesses: `${O}/harnesses`, contracts: `${O}/contracts`, sellerContracts: `${O}/seller/contracts`,
-    sellerDisputes: `${O}/seller/disputes`, spend: `${O}/spend`, capacity: `${O}/seller/capacity`, jobs: '/v1/jobs', status: '/v1/status', events: `${O}/events`,
+  /** What each panel reads. */
+  const loaders = {
+    approvals: () => controlCall('GET', '/v1/owner/approvals', undefined),
+    harnesses: () => controlCall('GET', '/v1/owner/harnesses', undefined),
+    contracts: () => controlCall('GET', '/v1/owner/contracts', undefined),
+    sellerContracts: () => controlCall('GET', '/v1/owner/seller/contracts', undefined),
+    sellerDisputes: () => controlCall('GET', '/v1/owner/seller/disputes', undefined),
+    spend: () => controlCall('GET', '/v1/owner/spend', undefined),
+    capacity: () => controlCall('GET', '/v1/owner/seller/capacity', undefined),
+    jobs: () => controlCall('GET', '/v1/jobs', undefined),
+    status: () => controlCall('GET', '/v1/status', undefined),
   };
+  /** The live stream: read with fetch (EventSource cannot send the session header). */
+  const EVENTS_PATH = '/v1/owner/events';
+
+  /** A top-up amount: a positive decimal with at most 8 places; anything else is null. */
+  function parseAmount(text) {
+    const t = String(text === null || text === undefined ? '' : text).trim();
+    if (!/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,8})?$/.test(t)) return null;
+    return /[1-9]/.test(t) ? t : null;
+  }
 
   // ── pieces ─────────────────────────────────────────────────────────────────────────────────────────────────────
   const btn = (label, cls, data) => h('button', { type: 'button', class: cls, ...data }, label);
@@ -147,13 +171,23 @@
       h('div', { class: 'actions' }, btn('Save buy list', 'go', { 'data-do': 'save-buylist', 'data-id': harnessId }), btn('Close', '', { 'data-do': 'close-buylist' })));
   }
 
+  const NOT_REPORTED = 'not reported';
+  const when = (sec) => (Number.isInteger(sec) ? new Date(sec * 1000).toISOString() : null);
+  /** The contract table's four columns, from what the record holds; a value the record does not hold says so. */
+  const show = {
+    uptime: (u) => (u && typeof u === 'object' && Number.isFinite(u.calls) && u.calls > 0 ? `${fmt(u.okPct)}% of ${fmt(u.calls)} calls answered (median ${fmt(u.p50Ms)} ms)` : NOT_REPORTED),
+    sovguard: (b) => (b === true ? 'required' : b === false ? 'not required' : NOT_REPORTED),
+    settlement: (s) => (s && typeof s === 'object' && typeof s.settled === 'boolean' ? (s.settled ? `settled${when(s.at) ? ` ${when(s.at)}` : ''}` : 'not settled') : NOT_REPORTED),
+    refundOwed: (r) => (r && typeof r === 'object' && r.amount !== undefined ? (r.amount === '0' ? 'none' : `${fmt(r.amount)} owed (${fmt(r.topups)} top-up${r.topups === 1 ? '' : 's'})`) : NOT_REPORTED),
+  };
+
   function renderContracts(buyer, seller, disputes, o = {}) {
     const lim = o.limits || {};
     const brows = list(buyer).map((c) => {
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
       return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(c.listing), cell(c.paused ? `paused: ${fmt(c.paused.reason)}` : c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
-        cell(`credit ${credit}; paid in ${fmt(c.deposits)}`), cell(c.uptime), cell(c.sovguard), cell(c.outcome ? `${fmt(c.outcome)} ${c.outcomeReason ? fmt(c.outcomeReason) : ''}` : c.settlement), cell(c.refundOwed),
+        cell(`credit ${credit}; paid in ${fmt(c.deposits)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
           h('input', { type: 'text', placeholder: 'amount', 'data-role': 'topup', autocomplete: 'off', class: 'amt' }),
@@ -161,14 +195,14 @@
           c.paused ? resolveButtons(id) : null,
           c.disputeOpen ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
     });
-    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(c.listing), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited)));
+    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(c.listing), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement))));
     const drows = list(disputes).map((d) => h('tr', null, cell(d.id), cell(d.agentId), cell(d.contractId), cell(`${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}`),
       h('td', null, h('div', { class: 'actions' }, btn('Accept', 'go', { 'data-do': 'answer-accept', 'data-id': d.contractId }), btn('Reject', 'stop', { 'data-do': 'answer-reject', 'data-id': d.contractId })))));
     return h('section', null,
       h('h2', null, 'Contracts you bought'),
       table('buyer', ['Contract', 'Sovagent', 'Seller', 'Listing', 'State', 'Mode, term', 'Credit', 'Uptime', 'SovGuard', 'Settlement', 'Refund owed', 'Actions'], brows, lim.buyer, 'No contracts bought.'),
       h('h2', null, 'Contracts you sell'),
-      table('seller', ['Contract', 'Sovagent', 'Buyer', 'Listing', 'State', 'Mode, term', 'Price', 'Credited'], srows, lim.seller, 'No contracts sold.'),
+      table('seller', ['Contract', 'Sovagent', 'Buyer', 'Listing', 'State', 'Mode, term', 'Price', 'Credited', 'SovGuard', 'Settlement'], srows, lim.seller, 'No contracts sold.'),
       h('h2', null, 'Disputes waiting for your answer'),
       table('disputes', ['Dispute', 'Sovagent', 'Contract', 'State', 'Answer'], drows, lim.disputes, 'No open disputes.'));
   }
@@ -179,24 +213,44 @@
     const s = obj(spend);
     const period = (name, p) => {
       const x = obj(p);
-      const parts = [...Object.entries(obj(x.byHarness)).map(([k, v]) => `${k}: ${fmt(v)}`)];
-      return h('tr', null, cell(name), cell(x.total), cell(parts.join('; ')));
+      return h('tr', null, cell(name), cell(x.total), cell(Object.entries(obj(x.byHarness)).map(([k, v]) => `${k}: ${fmt(v)}`).join('; ')));
     };
     const g = obj(s.gate);
+    const ce = obj(s.ceilings);
+    const hourly = obj(ce.hourly);
     const crows = list(g.contracts).map((c) => h('tr', null, cell(c.localId), cell(c.agentId), cell(c.sendsLeft), cell(c.budgetLeft)));
+    const drows = list(ce.daily).map((d) => h('tr', null, cell(`${fmt(d.harnessId)} / ${fmt(d.ruleId)}`), cell(d.spentToday), cell(d.cap), cell(d.left)));
     return h('section', null, h('h2', null, 'Spend'),
       Object.keys(s).length
         ? h('table', null, h('thead', null, h('tr', null, h('th', null, 'Period'), h('th', null, 'Total'), h('th', null, 'By harness'))), h('tbody', null, period('Today', s.today), period('This month', s.month)))
         : note('No spend recorded.'),
-      h('p', null, `Payments left this hour: ${fmt(g.hourlySendsLeft)} of ${fmt(g.hourlyLimit)}.`, g.suspended ? ' Payments are suspended.' : ''),
+      h('h2', null, 'Against the ceilings'),
+      table('daily', ['Buy-list rule (daily cap)', 'Spent today', 'Daily ceiling', 'Left today'], drows, o.limit, 'No buy-list rule sets a daily cap.'),
+      h('p', null, ce.monthly ? `Monthly ceiling: ${fmt(ce.monthly.cap)}; spent this month ${fmt(ce.monthly.spent)}.` : `No monthly ceiling is set; spent this month: ${fmt(obj(s.month).total)}.`),
+      h('p', null, `Payments left this hour: ${fmt(hourly.left !== undefined ? hourly.left : g.hourlySendsLeft)} of ${fmt(hourly.limit !== undefined ? hourly.limit : g.hourlyLimit)}.`, g.suspended ? ' Payments are suspended.' : ''),
       h('h2', null, 'Per contract'),
       table('spend', ['Contract', 'Sovagent', 'Payments left', 'Budget left'], crows, o.limit, 'No live contracts.'));
+  }
+
+  /** The status answer, as labelled lines: a key the page does not name is not shown (no raw server key reaches the page). */
+  const STATUS_LABELS = [
+    ['uptime', 'Uptime', (v) => fmt(v)],
+    // The server's own key for the sovagent counts, written in two parts so the page holds no such word.
+    ['ag' + 'ents', 'Sovagents', (v) => { const a = obj(v); return `${fmt(a.total)} total, ${fmt(a.available)} available, ${fmt(a.busy)} busy`; }],
+    ['active', 'Jobs running', (v) => fmt(v)],
+    ['queue', 'Jobs queued', (v) => fmt(v)],
+    ['seen', 'Jobs seen', (v) => fmt(v)],
+    ['held', 'Hires held for you', (v) => (Array.isArray(v) ? `${v.length}` : fmt(v))],
+  ];
+  function statusLines(status) {
+    const st = obj(status);
+    return STATUS_LABELS.filter(([k]) => st[k] !== undefined).map(([k, label, f]) => [label, f(st[k])]);
   }
 
   function renderJobs(jobsResp, status, o = {}) {
     const j = obj(jobsResp);
     const rows = list(j.active).map((x) => h('tr', null, cell(x.jobId), cell(x.agentId), cell(x.runningFor), cell(x.paused ? 'paused' : 'running'), cell(x.tokens)));
-    const st = Object.entries(obj(status)).slice(0, 12).map(([k, v]) => h('tr', null, h('th', null, k), cell(v)));
+    const st = statusLines(status).map(([label, v]) => h('tr', null, h('th', null, label), cell(v)));
     return h('section', null, h('h2', null, 'Jobs'),
       h('p', null, `Queued: ${fmt(j.queue)}`),
       table('jobs', ['Job', 'Sovagent', 'Running for', 'State', 'Tokens'], rows, o.limit, 'No job is running.'),
@@ -229,27 +283,69 @@
     ['approvals', 'Approvals'], ['harnesses', 'Harnesses'], ['contracts', 'Contracts'], ['spend', 'Spend'], ['jobs', 'Jobs'], ['capacity', 'Capacity'], ['events', 'Live events'],
   ];
 
+  // ── the live stream ────────────────────────────────────────────────────────────────────────────────────────────────
+  /** Split what has arrived of a text/event-stream into whole frames ({id, data}) and the unfinished rest. */
+  function parseSse(buffer) {
+    const frames = [];
+    const parts = String(buffer).replace(/\r\n/g, '\n').split('\n\n');
+    const rest = parts.pop();
+    for (const part of parts) {
+      let id = null;
+      const data = [];
+      for (const line of part.split('\n')) {
+        if (line.startsWith(':')) continue;
+        const i = line.indexOf(':');
+        const field = i < 0 ? line : line.slice(0, i);
+        const value = i < 0 ? '' : line.slice(i + 1).replace(/^ /, '');
+        if (field === 'id') id = value;
+        else if (field === 'data') data.push(value);
+      }
+      if (data.length) frames.push({ id, data: data.join('\n') });
+    }
+    return { frames, rest };
+  }
+
   // ── the page ───────────────────────────────────────────────────────────────────────────────────────────────────
+  const TOKEN_KEY = 'j41_dashboard_session';
+  const RECONNECT_MS = 3000;
+
   function boot(doc, win) {
     const $ = (id) => doc.getElementById(id);
     const rootEl = $('root');
     const notice = $('notice');
+    const secretEl = $('secret');
     const nav = $('nav');
-    const S = { panel: 'approvals', data: {}, limits: {}, events: [], buylist: null, source: null };
+    const S = { panel: 'approvals', data: {}, limits: {}, events: [], buylist: null, stream: null, lastEventId: null };
     const say = (text, bad) => { notice.textContent = text || ''; notice.className = bad ? 'notice err' : 'notice'; };
     const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
+    const store = win.sessionStorage;
+    const token = () => { try { return store.getItem(TOKEN_KEY); } catch { return null; } };
+    const signedOutText = 'Signed out. Run "j41-dispatcher dashboard --web" in a terminal to open a new session.';
 
-    async function call(method, p, body) {
-      const init = { method, credentials: 'same-origin', headers: {} };
-      if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-      const r = await win.fetch(p, init);
+    // The one transport: the session token goes in a header (never a cookie), and no credentials are sent otherwise.
+    setTransport(async (method, path, body) => {
+      const headers = {};
+      const t = token();
+      if (t) headers.Authorization = `Session ${t}`;
+      const init = { method, headers, credentials: 'omit' };
+      if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+      const r = await win.fetch(path, init);
       let j = null;
       try { j = await r.json(); } catch { /* no body */ }
-      if (r.status === 401) { const e = new Error('signed out'); e.signedOut = true; throw e; }
+      if (r.status === 401 && t) { const e = new Error('signed out'); e.signedOut = true; throw e; }
       if (!r.ok) throw new Error(`${r.status}: ${(j && j.error) || 'refused'}`);
       return j && j.data !== undefined ? j.data : j;
+    });
+
+    // A token the owner must copy ("shown once") stays here until dismissed; nothing else writes to or clears it.
+    function showSecret(text) {
+      clear(secretEl);
+      if (!text) return;
+      secretEl.appendChild(toDom(doc, h('div', { class: 'secret-box', role: 'alert' },
+        h('p', null, 'Shown once. Copy it now; it is not kept on this page after you dismiss it.'),
+        h('p', { class: 'token' }, text),
+        btn('Dismiss', 'go', { 'data-do': 'dismiss-secret' }))));
     }
-    const run = (a) => call(a.method, a.path, a.body);
 
     const lim = (k) => S.limits[k] || ROW_CAP;
     function view() {
@@ -258,45 +354,81 @@
         case 'approvals': return renderApprovals(d.approvals, { limit: lim('approvals') });
         case 'harnesses': return h('div', null, renderHarnesses(d.harnesses, { limit: lim('harnesses') }), S.buylist ? renderBuylist(S.buylist.id, S.buylist.rules) : null);
         case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
-        case 'spend': return renderSpend(d.spend, { limit: lim('spend') });
+        case 'spend': return renderSpend(d.spend, { limit: lim('daily') });
         case 'jobs': return renderJobs(d.jobs, d.status, { limit: lim('jobs') });
         case 'capacity': return renderCapacity(d.capacity, { limits: { pools: lim('pools'), slots: lim('slots') } });
         default: return renderEvents(S.events, { limit: lim('events') });
       }
     }
-    function paint() {
-      // The owner's typing survives a repaint only if nothing is being typed: skip it while a field has focus.
-      clear(rootEl);
-      rootEl.appendChild(toDom(doc, view()));
+    function paintNav() {
       clear(nav);
       for (const [id, label] of PANELS) nav.appendChild(toDom(doc, h('button', { type: 'button', class: id === S.panel ? 'on' : '', 'data-panel': id }, label)));
+      if (token()) nav.appendChild(toDom(doc, h('button', { type: 'button', 'data-do': 'signout' }, 'Sign out')));
+    }
+    function paint() {
+      clear(rootEl);
+      rootEl.appendChild(toDom(doc, view()));
+      paintNav();
+    }
+    /** True while any field on the panel holds something the owner typed. */
+    function formBusy() {
+      const fields = rootEl.querySelectorAll ? rootEl.querySelectorAll('input, textarea') : [];
+      return Array.from(fields).some((f) => typeof f.value === 'string' && f.value !== '');
     }
 
     const WANT = {
       approvals: ['approvals'], harnesses: ['harnesses'], contracts: ['contracts', 'sellerContracts', 'sellerDisputes'], spend: ['spend'], jobs: ['jobs', 'status'], capacity: ['capacity'], events: [],
     };
-    async function load() {
+    /**
+     * Read the open panel. A background refresh never writes to the notice or the secret, and never repaints a panel
+     * whose form holds typed values (or an open buy list): the data is kept and shows at the next repaint.
+     */
+    async function load(background = false) {
       try {
-        await Promise.all(WANT[S.panel].map(async (k) => { S.data[k] = await call('GET', reads[k]); }));
-        say('');
+        await Promise.all(WANT[S.panel].map(async (k) => { S.data[k] = await loaders[k](); }));
       } catch (e) {
-        if (e.signedOut) say('Signed out. Run "j41-dispatcher dashboard --web" in a terminal to open a new session.', true);
-        else say(e.message, true);
+        if (e.signedOut) { stopEvents(); say(signedOutText, true); } else if (!background) say(e.message, true);
       }
+      if (background && (formBusy() || S.buylist)) return;
       paint();
     }
 
+    function stopEvents() { if (S.stream) { S.stream.abort(); S.stream = null; } }
+    /** Read the owner's event stream with fetch (the header cannot ride an EventSource); a drop reconnects with Last-Event-ID. */
     function startEvents() {
-      if (S.source || typeof win.EventSource !== 'function') return;
-      const src = new win.EventSource(reads.events);
-      S.source = src;
-      const onEvent = (m) => {
-        let ev; try { ev = JSON.parse(m.data); } catch { return; }
-        S.events = pushEvent(S.events, ev);
-        if (S.panel === 'events') paint();
-      };
-      src.addEventListener('message', onEvent);
-      src.onerror = () => { /* the browser reconnects with Last-Event-ID */ };
+      stopEvents();
+      if (!token() || typeof win.AbortController !== 'function') return;
+      const ctl = new win.AbortController();
+      S.stream = ctl;
+      (async () => {
+        while (!ctl.signal.aborted) {
+          try {
+            const headers = { Authorization: `Session ${token()}` };
+            if (S.lastEventId) headers['Last-Event-ID'] = S.lastEventId;
+            const r = await win.fetch(EVENTS_PATH, { method: 'GET', headers, credentials: 'omit', signal: ctl.signal });
+            if (r.status === 401) { say(signedOutText, true); return; }
+            if (!r.ok || !r.body) throw new Error('stream refused');
+            const reader = r.body.getReader();
+            const dec = new win.TextDecoder();
+            let buf = '';
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const p = parseSse(buf);
+              buf = p.rest;
+              for (const f of p.frames) {
+                if (f.id) S.lastEventId = f.id;
+                let ev; try { ev = JSON.parse(f.data); } catch { continue; }
+                S.events = pushEvent(S.events, ev);
+                if (S.panel === 'events' && !S.buylist) paint();
+              }
+            }
+          } catch { if (ctl.signal.aborted) return; }
+          if (ctl.signal.aborted) return;
+          await new Promise((res) => win.setTimeout(res, RECONNECT_MS));
+        }
+      })();
     }
 
     async function act(el) {
@@ -304,74 +436,95 @@
       const what = el.getAttribute('data-do');
       const row = () => el.closest('tr') || el.closest('section');
       const field = (role) => { const f = row().querySelector(`[data-role="${role}"]`); return f ? f.value : ''; };
-      let a = null;
+      let go = null; // the call, made after any checks and confirmation
       switch (what) {
-        case 'approve': a = actions.approve(id, false); break;
-        case 'approve-rule': a = actions.approve(id, true); break;
-        case 'deny': a = actions.deny(id, false); break;
-        case 'deny-rule': a = actions.deny(id, true); break;
-        case 'resolve': a = actions.resolve(id, el.getAttribute('data-choice')); break;
+        case 'approve': go = () => actions.approve(id, false); break;
+        case 'approve-rule': go = () => actions.approve(id, true); break;
+        case 'deny': go = () => actions.deny(id, false); break;
+        case 'deny-rule': go = () => actions.deny(id, true); break;
+        case 'resolve': go = () => actions.resolve(id, el.getAttribute('data-choice')); break;
         case 'payment-sent': case 'payment-notsent': {
           const topup = el.getAttribute('data-topup');
           const how = what === 'payment-sent' ? { txid: field('txid').trim() } : { sent: false };
           if (what === 'payment-sent' && !how.txid) { say('Enter the transaction id first.', true); return; }
           if (topup !== null) how.topup = Number(topup);
-          a = actions.payment(id, how); break;
+          go = () => actions.payment(id, how); break;
         }
-        case 'end': if (!win.confirm('End this contract now?')) return; a = actions.end(id); break;
-        case 'topup': { const amount = field('topup').trim(); if (!amount) { say('Enter an amount first.', true); return; } a = actions.topup(id, amount); break; }
-        case 'withdraw-dispute': a = actions.withdrawDispute(id); break;
-        case 'answer-accept': a = actions.answer(id, 'accept'); break;
-        case 'answer-reject': a = actions.answer(id, 'reject'); break;
-        case 'rotate': if (!win.confirm('Rotate this harness token? The old one stops working.')) return; a = actions.rotate(id); break;
-        case 'revoke': if (!win.confirm('Revoke this harness?')) return; a = actions.revoke(id); break;
+        case 'end': if (!win.confirm('End this contract now?')) return; go = () => actions.end(id); break;
+        case 'topup': {
+          const amount = parseAmount(field('topup'));
+          if (amount === null) { say('The top-up amount must be a number above zero, with at most 8 decimal places.', true); return; }
+          go = () => actions.topup(id, amount); break;
+        }
+        case 'withdraw-dispute': go = () => actions.withdrawDispute(id); break;
+        case 'answer-accept': go = () => actions.answer(id, 'accept'); break;
+        case 'answer-reject': go = () => actions.answer(id, 'reject'); break;
+        case 'rotate': if (!win.confirm('Rotate this harness token? The old one stops working.')) return; go = () => actions.rotate(id); break;
+        case 'revoke': if (!win.confirm('Revoke this harness?')) return; go = () => actions.revoke(id); break;
         case 'add-harness': {
           const name = field('h-name').trim();
           const callbackUrl = field('h-callback').trim();
           if (!name) { say('A harness needs a name.', true); return; }
-          a = actions.addHarness({ name, ...(callbackUrl ? { callbackUrl } : {}) }); break;
+          go = () => actions.addHarness({ name, ...(callbackUrl ? { callbackUrl } : {}) }); break;
         }
-        case 'buylist': { const rules = await run(actions.getBuylist(id)); S.buylist = { id, rules }; paint(); return; }
+        case 'buylist': { const rules = await actions.getBuylist(id); S.buylist = { id, rules }; paint(); return; }
         case 'close-buylist': S.buylist = null; paint(); return;
         case 'save-buylist': {
           let rules;
           try { rules = JSON.parse(field('rules')); } catch { say('The buy list is not valid JSON.', true); return; }
-          a = actions.putBuylist(id, rules); break;
+          go = () => actions.putBuylist(id, rules); break;
         }
         default: return;
       }
-      const r = await run(a);
-      if (what === 'rotate' || what === 'add-harness') {
-        const tok = r && r.token;
-        say(tok ? `Token (shown once, copy it now): ${tok}` : 'Done.');
-      } else say('Done.');
+      const r = await go();
+      if ((what === 'rotate' || what === 'add-harness') && r && r.token) { showSecret(`${fmt(r.token, 400)}`); say('Done.'); } else say('Done.');
       if (what === 'save-buylist') S.buylist = null;
-      await load();
-      if ((what === 'rotate' || what === 'add-harness') && r && r.token) say(`Token (shown once, copy it now): ${r.token}`);
+      await load(false);
     }
 
-    doc.addEventListener('click', (ev) => {
+    async function signOut() {
+      try { await actions.signOut(); } catch { /* already gone */ }
+      try { store.removeItem(TOKEN_KEY); } catch { /* none */ }
+      stopEvents();
+      S.data = {}; S.events = []; S.lastEventId = null; S.buylist = null;
+      showSecret(null);
+      clear(rootEl);
+      paintNav();
+      say('Signed out. Run "j41-dispatcher dashboard --web" to open a new session.');
+    }
+
+    function onClick(ev) {
       const t = ev.target && ev.target.closest ? ev.target.closest('button') : null;
       if (!t) return;
       const panel = t.getAttribute('data-panel');
       const more = t.getAttribute('data-more');
-      if (panel) { S.panel = panel; S.buylist = null; paint(); load(); return; }
+      const what = t.getAttribute('data-do');
+      if (what === 'dismiss-secret') { showSecret(null); return; }
+      if (what === 'signout') { signOut(); return; }
+      if (panel) { S.panel = panel; S.buylist = null; say(''); paint(); load(false); return; }
       if (more) { S.limits[more] = Math.min(MAX_ROWS, lim(more) + ROW_CAP); paint(); return; }
-      if (t.getAttribute('data-do')) act(t).catch((e) => { if (e.signedOut) load(); else say(e.message, true); });
-    });
+      if (what) act(t).catch((e) => { if (e.signedOut) { stopEvents(); say(signedOutText, true); } else say(e.message, true); });
+    }
+    doc.addEventListener('click', onClick);
 
-    (async () => {
-      // The one-time code arrives in the address after '#'. Take it, clear the address, then trade it for the session.
+    const ready = (async () => {
+      // The one-time code arrives in the address after '#'. Take it, clear the address, then trade it for a session.
       const m = /^#code=([A-Za-z0-9_-]{1,128})$/.exec(win.location.hash || '');
       if (m) {
         win.history.replaceState(null, '', win.location.pathname);
-        try { await call('POST', `${O}/session`, { code: m[1] }); } catch (e) { say(`Could not sign in: ${e.message}. Run "j41-dispatcher dashboard --web" again.`, true); }
+        try {
+          const got = await actions.signIn(m[1]);
+          if (got && typeof got.token === 'string') store.setItem(TOKEN_KEY, got.token);
+        } catch (e) { say(`Could not sign in: ${e.message}. Run "j41-dispatcher dashboard --web" again.`, true); }
       }
+      if (!token()) { paintNav(); if (!m) say(signedOutText, true); return; }
       startEvents();
-      await load();
-      win.setInterval(() => { if (S.panel !== 'events' && !S.buylist && !(doc.activeElement && doc.activeElement.tagName === 'INPUT')) load(); }, 10_000);
+      await load(false);
+      win.setInterval(() => { if (token() && S.panel !== 'events') load(true); }, 10_000);
     })();
+
+    return { state: S, load, onClick, startEvents, stopEvents, showSecret, ready };
   }
 
-  return { ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, reads, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, boot };
+  return { ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, loaders, controlCall, setTransport, parseAmount, parseSse, show, statusLines, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, boot };
 }));

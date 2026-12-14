@@ -65,6 +65,10 @@ function createFrontDoor({
     return spendSummary({
       approvals, fleet, now, history: sp.loadSendHistory, limits: () => sp.effectiveLimits(), suspended: sp.isFinanciallySuspended,
       contractMaxSends: sp.CONTRACT_MAX_SENDS,
+      dailyRules: () => registry.list().filter((h) => !h.revokedAt).flatMap((h) => {
+        const today = ruleSpend.today(h.id, now());
+        return buylists.get(h.id).filter((r) => r.dailyCap).map((r) => ({ harnessId: h.id, ruleId: r.id, dailyCap: r.dailyCap, spentSats: today[r.id] || '0' }));
+      }),
     });
   };
   const routes = [

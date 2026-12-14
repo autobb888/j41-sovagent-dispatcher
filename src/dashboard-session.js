@@ -3,34 +3,43 @@
  * The local web dashboard's session (stage 1E Task 1).
  *
  * The owner runs `j41-dispatcher dashboard --web`: the CLI mints a one-time code with the control token, and the page
- * exchanges it for a session cookie. Everything is held in memory only: a dispatcher restart signs everyone out.
+ * exchanges it for a session token. NO COOKIE: a cookie is not isolated by port, so every other service on 127.0.0.1
+ * would receive it. The token is returned in the body, kept by the page in sessionStorage (isolated by origin, so by
+ * port) and sent as `Authorization: Session <token>`. Everything is held in memory only: a restart signs everyone out.
  *
- *   code    192 random bits, single use, valid 60 s.
- *   cookie  256 random bits, HttpOnly, SameSite=Strict, Path=/, no Domain, valid 8 h (a working day, so one sign-in
- *           per day, and a cookie left in a forgotten browser stops working by the next morning; the owner can also
- *           end every session by restarting the dispatcher). The server keeps only its SHA-256.
+ *   code     192 random bits, single use, valid 60 s.
+ *   session  256 random bits; the server keeps only its SHA-256. Ends after 30 minutes idle (every authenticated
+ *            request extends it) and 8 hours after sign-in, whichever is first, and on DELETE /v1/owner/session.
  *
- * The cookie is the owner on the dashboard's paths ONLY (cookieMayCall), and a state-changing request on it also
+ * A session is the owner on the dashboard's paths ONLY (sessionMayCall), and a state-changing request on it also
  * carries this server's own Origin (originOk): the bearer token keeps working everywhere, as before.
  */
 
 const crypto = require('crypto');
 
-const COOKIE_NAME = 'j41_session';
+const SCHEME = 'Session';
 const CODE_TTL_MS = 60_000;
-const SESSION_TTL_MS = 8 * 3600 * 1000;
+const IDLE_MS = 30 * 60 * 1000;
+const ABSOLUTE_MS = 8 * 3600 * 1000;
 /** Codes and sessions held at once (the oldest goes first): a bound, not a feature. */
 const MAX_CODES = 16;
 const MAX_SESSIONS = 8;
+/** The one request the server answers without a credential: the code exchange. */
+const ANONYMOUS = [['POST', '/v1/owner/session']];
 
-/** The paths a session cookie is the owner on: /v1/owner/* and the two plain reads the panels use. */
-function cookieMayCall(method, pathname) {
+/** The paths a session is the owner on: /v1/owner/* and the two plain reads the panels use. */
+function sessionMayCall(method, pathname) {
   if (typeof pathname !== 'string') return false;
   if (pathname.startsWith('/v1/owner/')) return true;
   return method === 'GET' && (pathname === '/v1/jobs' || pathname === '/v1/status');
 }
 
-/** A state-changing request on a cookie carries this server's own origin, nothing else. */
+/** The one method+path that needs no credential (the exchange proves itself with its code and this page's Origin). */
+function allowsAnonymous(method, pathname) {
+  return ANONYMOUS.some(([m, p]) => m === method && p === pathname);
+}
+
+/** A state-changing request on a session carries this server's own origin, nothing else. */
 function originOk(req, port) {
   const o = req.headers && req.headers.origin;
   return o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}`;
@@ -38,22 +47,21 @@ function originOk(req, port) {
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
-function parseCookie(header, name = COOKIE_NAME) {
-  for (const part of String(header || '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return null;
+/** The token of an `Authorization: Session <token>` header, or null. */
+function sessionTokenOf(req) {
+  const m = /^Session\s+([0-9a-f]{64})$/.exec((req.headers && req.headers['authorization']) || '');
+  return m ? m[1] : null;
 }
 
 function createSessions({ now = Date.now } = {}) {
   const codes = new Map(); // sha(code) -> expiresAt
-  const sessions = new Map(); // sha(cookie value) -> expiresAt
+  const sessions = new Map(); // sha(token) -> { created, last }
 
+  const alive = (x, t) => t - x.created < ABSOLUTE_MS && t - x.last < IDLE_MS;
   const prune = () => {
     const t = now();
     for (const [k, exp] of codes) if (exp <= t) codes.delete(k);
-    for (const [k, exp] of sessions) if (exp <= t) sessions.delete(k);
+    for (const [k, x] of sessions) if (!alive(x, t)) sessions.delete(k);
   };
   const cap = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
 
@@ -66,7 +74,7 @@ function createSessions({ now = Date.now } = {}) {
       cap(codes, MAX_CODES);
       return { code, expiresInSeconds: CODE_TTL_MS / 1000 };
     },
-    /** Spend a code: a cookie value, or null. A code works once, and for 60 s. */
+    /** Spend a code: a session token, or null. A code works once, and for 60 s. */
     exchange(code) {
       if (typeof code !== 'string' || code.length < 20 || code.length > 128) return null;
       prune();
@@ -75,27 +83,28 @@ function createSessions({ now = Date.now } = {}) {
       if (exp === undefined) return null;
       codes.delete(k);
       if (exp <= now()) return null;
-      const value = crypto.randomBytes(32).toString('hex');
-      sessions.set(sha(value), now() + SESSION_TTL_MS);
+      const token = crypto.randomBytes(32).toString('hex');
+      const t = now();
+      sessions.set(sha(token), { created: t, last: t });
       cap(sessions, MAX_SESSIONS);
-      return { value, maxAgeSeconds: SESSION_TTL_MS / 1000 };
+      return { token, idleSeconds: IDLE_MS / 1000, absoluteSeconds: ABSOLUTE_MS / 1000 };
     },
-    /** The session id (a hash) of a Cookie header, or null. */
-    check(cookieHeader) {
-      const v = parseCookie(cookieHeader);
-      if (!v || !/^[0-9a-f]{64}$/.test(v)) return null;
-      const k = sha(v);
-      const exp = sessions.get(k);
-      if (exp === undefined) return null;
-      if (exp <= now()) { sessions.delete(k); return null; }
+    /** The session id (a hash) of a token, or null. A live session is extended: idle time counts from now. */
+    check(token) {
+      if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) return null;
+      const k = sha(token);
+      const x = sessions.get(k);
+      if (x === undefined) return null;
+      const t = now();
+      if (!alive(x, t)) { sessions.delete(k); return null; }
+      x.last = t;
       return k;
     },
-    valid(id) { const exp = sessions.get(id); return exp !== undefined && exp > now(); },
+    /** Still alive, without extending it (a held stream checks this). */
+    valid(id) { const x = sessions.get(id); return x !== undefined && alive(x, now()); },
+    /** Sign out. */
+    end(id) { return sessions.delete(id); },
   };
-}
-
-function setCookieHeader(value, maxAgeSeconds) {
-  return `${COOKIE_NAME}=${value}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; SameSite=Strict`;
 }
 
 /**
@@ -125,4 +134,4 @@ function openInBrowser(url) {
   child.unref();
 }
 
-module.exports = { runWebDashboard, openInBrowser, createSessions, cookieMayCall, originOk, setCookieHeader, parseCookie, COOKIE_NAME, CODE_TTL_MS, SESSION_TTL_MS };
+module.exports = { runWebDashboard, openInBrowser, createSessions, sessionMayCall, allowsAnonymous, originOk, sessionTokenOf, SCHEME, CODE_TTL_MS, IDLE_MS, ABSOLUTE_MS };

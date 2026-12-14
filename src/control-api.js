@@ -308,6 +308,27 @@ function startControlApi(state, handlers, opts = {}) {
   const sessions = sessionLib.createSessions({ now: opts.now || Date.now });
   const ownerStreams = new Set();
 
+  // The dashboard's sign-in and sign-out. POST with the control token and no body: a one-time code. POST with {code} and
+  // no credential (the one exception in the auth step): that code for a session token, and this page's own Origin.
+  // DELETE: ends the calling session.
+  mount([
+    {
+      method: 'POST', path: '/v1/owner/session', handler: ({ req, body, auth }) => {
+        if (auth) {
+          // A session cannot mint the code for its own successor: that would lift its 8-hour limit.
+          if (auth.via === 'session') throw httpError(403, 'sign in again with the control token', 'session_cannot_mint');
+          return { status: 200, body: sessions.mintCode(), headers: { 'Cache-Control': 'no-store' } };
+        }
+        if (typeof body.code !== 'string') throw httpError(401, 'send the control token, or a code from `j41-dispatcher dashboard --web`', 'unauthorized');
+        if (!sessionLib.originOk(req, server.address()?.port ?? port)) throw httpError(403, 'this request must come from the dashboard page', 'bad_origin');
+        const got = sessions.exchange(body.code);
+        if (!got) throw httpError(401, 'that code is not valid (it works once, for 60 seconds)', 'bad_code');
+        return { status: 200, body: got, headers: { 'Cache-Control': 'no-store' } };
+      },
+    },
+    { method: 'DELETE', path: '/v1/owner/session', handler: ({ auth }) => ({ status: 200, body: { ended: auth.sid ? sessions.end(auth.sid) : false } }) },
+  ]);
+
   // GET /v1/owner/events: the control bus as server-sent events, for the dashboard's live panel (owner only).
   mount([{
     method: 'GET', path: '/v1/owner/events', handler: ({ req, res, url, auth }) => {
@@ -371,43 +392,27 @@ function startControlApi(state, handlers, opts = {}) {
         return sendJson(res, 404, { error: 'not found', hint: 'API is under /v1/' });
       }
 
-      // The dashboard's sign-in. With the control token and no body: a one-time code. With {code} and no token: that code
-      // for a session cookie (and this page's own Origin).
-      if (route === '/v1/owner/session') {
-        if (req.method !== 'POST') { req.resume(); return sendJson(res, 405, { error: 'method not allowed on /v1/owner/session' }, { Allow: 'POST' }); }
-        if (bearerOf(req)) {
-          const a = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
-          if (!a) { req.resume(); res.setHeader('WWW-Authenticate', 'Bearer'); return sendJson(res, 401, { error: 'unauthorized' }); }
-          if (a.role !== 'owner') { req.resume(); return sendJson(res, 403, { error: 'this path is for the owner' }); }
-          req.resume();
-          return sendJson(res, 200, sessions.mintCode(), { 'Cache-Control': 'no-store' });
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.code !== 'string') return sendJson(res, 401, { error: 'send the control token, or a code from `j41-dispatcher dashboard --web`' });
-        if (!sessionLib.originOk(req, bound)) return sendJson(res, 403, { error: 'this request must come from the dashboard page' });
-        const got = sessions.exchange(body.code);
-        if (!got) return sendJson(res, 401, { error: 'that code is not valid (it works once, for 60 seconds)' });
-        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionLib.setCookieHeader(got.value, got.maxAgeSeconds), 'Cache-Control': 'no-store' });
-      }
-
       let auth = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
-      if (!auth && !bearerOf(req) && req.headers.cookie) {
+      const sessionToken = sessionLib.sessionTokenOf(req);
+      if (!auth && sessionToken) {
         // A dashboard session is the owner on the dashboard's paths only; a change also needs this page's Origin.
-        const sid = sessions.check(req.headers.cookie);
-        if (sid && sessionLib.cookieMayCall(req.method, route)) {
+        const sid = sessions.check(sessionToken);
+        if (sid && sessionLib.sessionMayCall(req.method, route)) {
           if (req.method !== 'GET' && req.method !== 'HEAD' && !sessionLib.originOk(req, bound)) {
             req.resume();
             return sendJson(res, 403, { error: 'a change from the dashboard must come from its own page' });
           }
-          auth = { role: 'owner', via: 'cookie', sid };
+          auth = { role: 'owner', via: 'session', sid };
         }
       }
-      if (!auth) {
+      // The one request that needs no credential: the code exchange (it proves itself with its code and this page's Origin).
+      const anonymous = !auth && !req.headers['authorization'] && sessionLib.allowsAnonymous(req.method, route);
+      if (!auth && !anonymous) {
         req.resume();
         res.setHeader('WWW-Authenticate', 'Bearer');
         return sendJson(res, 401, { error: 'unauthorized — send Authorization: Bearer <control.token> or a harness token' });
       }
-      if (!requireRole(route, auth)) {
+      if (!anonymous && !requireRole(route, auth)) {
         req.resume();
         return sendJson(res, 403, { error: 'this path is for the owner' });
       }
