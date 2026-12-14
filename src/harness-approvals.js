@@ -581,6 +581,9 @@ function approvalRoutes(ap) {
 /** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
 async function runApprovalsCommand(action, args = [], o = {}, io = console, opts = {}) {
   const { controlCall } = require('./control-client');
+  const { untrusted } = require('./untrusted.js');
+  // Review I5: text a harness or a seller wrote cannot repaint the lines the owner approves from.
+  const u = (v, max = 80) => untrusted(v == null ? '?' : String(v), max);
   const id = args[0];
   switch ((action || 'list').toLowerCase()) {
     case 'list': {
@@ -588,12 +591,12 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       if (!q.length) io.log('Nothing waits for approval.');
       for (const e of q) {
         if (e.type === 'pause') {
-          io.log(`${e.id}  PAUSED contract ${e.contractId || e.localId}  reason: ${e.reason}  seller ${e.seller.id}  ended early: ${e.seller.record ? e.seller.record.endedEarly : '?'}  not served: ${e.seller.record ? e.seller.record.notServedReports : '?'}`);
-          io.log(`    resolve: j41-dispatcher approvals resolve ${e.contractId || e.localId} resume|resume_checkpoint|end`);
+          io.log(`${u(e.id)}  PAUSED contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller.id)}  ended early: ${e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller.record ? u(e.seller.record.notServedReports) : '?'}`);
+          io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} resume|resume_checkpoint|end`);
         } else {
-          io.log(`${e.id}  ${e.harness.name || e.harness.id}  ${e.asked.kind} ${e.asked.mode} ${e.asked.term ?? '-'}d  budget ${e.asked.budget}  first ${e.price.firstPayment} ${e.price.currency || ''}  seller ${e.asked.seller}  (${e.queueReason}${e.termsChanged ? ', terms changed' : ''})`);
-          io.log(`    purpose: ${e.purpose}`);
-          io.log(`    today ${e.spend.today} → ${e.spend.after}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? e.seller.record.endedEarly : '?'}  not served: ${e.seller && e.seller.record ? e.seller.record.notServedReports : '?'}  expires ${e.expiresAt}`);
+          io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
+          io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
+          io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
       }
       return q;

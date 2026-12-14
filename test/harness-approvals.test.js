@@ -304,12 +304,15 @@ test('the owner routes answer the owner and refuse a harness token', async () =>
     assert.equal((await call('POST', '/v1/owner/approvals/req_nope/approve', api.token, {})).status, 404);
     assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'dispute' })).status, 400);
     // The CLI is a client of these routes (the running dispatcher owns the queue and the buyer engine).
-    const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2', purpose: '<b>x</b>' }));
+    const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2', purpose: '<b>x</b>\u001b[1A\u001b[2K\nbudget 0.01  first 0.01\r' }));
     const out = [];
     const io = { log: (l) => out.push(String(l)) };
     await runApprovalsCommand('list', [], {}, io, { port, token: api.token });
     assert.match(out.join('\n'), new RegExp(r3.requestId));
     assert.match(out.join('\n'), /&lt;b&gt;x&lt;\/b&gt;/);
+    // Review I5: what a harness wrote cannot move the cursor or add a line above the purpose, and is fenced first.
+    assert.ok(!out.some((l) => /[\u0000-\u001f\u007f-\u009f]/.test(l)), 'no control characters reach the terminal');
+    assert.match(out.join('\n'), /purpose: «harness-supplied: &lt;b&gt;x/);
     await runApprovalsCommand('deny', [r3.requestId], { addRule: true }, io, { port, token: api.token });
     assert.equal(t.ap.get(r3.requestId).state, 'refused');
     assert.equal(t.buylists.get('h1')[0].effect, 'deny', '--add-rule on deny adds a deny rule');
