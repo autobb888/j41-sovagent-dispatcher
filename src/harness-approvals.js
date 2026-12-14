@@ -106,8 +106,12 @@ function verifyAuditLog(dir = DEFAULT_DIR()) {
   try { head = JSON.parse(fs.readFileSync(path.join(dir, 'audit.head'), 'utf8')); } catch { /* none */ }
   if (lines.length === 0 && !head) return { ok: true, lines: 0 };
   // The head names the last line's hash: a cut tail or an edited last line changes it (its line count is for people).
-  if (!head || head.hash !== prev) return { ok: false, line: lines.length, reason: 'the head does not name the last line' };
-  return { ok: true, lines: lines.length };
+  if (head && head.hash === prev) return { ok: true, lines: lines.length };
+  // Review M4: a crash between appending a line and writing the head leaves the head one line behind, on the line the
+  // last one chains from (checked above). That window is read as such; anything else is not.
+  const beforeLast = lines.length >= 2 ? sha256(lines[lines.length - 2]) : ZERO;
+  if (lines.length >= 1 && (head ? head.hash : ZERO) === beforeLast) return { ok: true, lines: lines.length, headLag: 1 };
+  return { ok: false, line: lines.length, reason: 'the head does not name the last line' };
 }
 
 function createApprovals({
@@ -145,9 +149,34 @@ function createApprovals({
 
   // ── the audit chain ────────────────────────────────────────────────────────────────────────────────────────────
   let head = null;
+  /** The log's last line, read from its tail (the log only grows). */
+  function lastAuditLine() {
+    let fd;
+    try {
+      fd = fs.openSync(AUDIT, 'r');
+      const size = fs.fstatSync(fd).size;
+      const n = Math.min(size, 64 * 1024);
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, size - n);
+      const lines = buf.toString('utf8').split('\n').filter((l) => l !== '');
+      return lines.length ? lines[lines.length - 1] : null;
+    } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
   function chainHead() {
     if (head) return head;
-    try { head = JSON.parse(fs.readFileSync(HEAD, 'utf8')); } catch {
+    try {
+      head = JSON.parse(fs.readFileSync(HEAD, 'utf8'));
+      // Review M4: the head written before a crash may be one line behind the log; the next line chains to the last.
+      const last = lastAuditLine();
+      if (last && sha256(last) !== head.hash) {
+        let prevHash = null;
+        try { prevHash = JSON.parse(last).prevHash; } catch { /* not ours */ }
+        if (prevHash === head.hash) {
+          head = { lines: head.lines + 1, hash: sha256(last) };
+          writeAtomic(HEAD, head);
+        }
+      }
+    } catch {
       let lines = [];
       try { lines = fs.readFileSync(AUDIT, 'utf8').split('\n').filter((l) => l !== ''); } catch { /* none */ }
       head = { lines: lines.length, hash: lines.length ? sha256(lines[lines.length - 1]) : ZERO };

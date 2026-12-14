@@ -217,6 +217,28 @@ test('every decision is on the audit chain, and an edited line fails verifyAudit
   assert.equal(verifyAuditLog(t.dir).ok, true);
 });
 
+test('review M4: a crash between the audit line and its head is read as that, not as tampering, and the chain goes on', async () => {
+  const t = setup();
+  const a = await t.ap.submit('h1', ask());
+  const headFile = path.join(t.dir, 'audit.head');
+  const before = fs.readFileSync(headFile, 'utf8');
+  await t.ap.deny(a.requestId);
+  // The process dies after the line was appended and before the head was written.
+  fs.writeFileSync(headFile, before);
+  const v = verifyAuditLog(t.dir);
+  assert.equal(v.ok, true);
+  assert.equal(v.headLag, 1);
+  const t2 = t.make();
+  await t2.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2' }));
+  const after = verifyAuditLog(t.dir);
+  assert.equal(after.ok, true, 'the next line chains to the last line, not to the stale head');
+  assert.equal(after.headLag, undefined);
+  // A head two lines behind is not a crash window: it fails.
+  const lines = fs.readFileSync(path.join(t.dir, 'audit.jsonl'), 'utf8').trim().split('\n');
+  fs.writeFileSync(headFile, JSON.stringify({ lines: lines.length - 2, hash: require('node:crypto').createHash('sha256').update(lines[lines.length - 3]).digest('hex') }));
+  assert.equal(verifyAuditLog(t.dir).ok, false);
+});
+
 test('a pause case is in the queue with the seller record, and each resolution reaches 1C', async () => {
   for (const choice of ['resume', 'resume_checkpoint', 'end']) {
     const t = setup({ records: { endedEarly: 3, notServedReports: 4 } });
