@@ -435,7 +435,9 @@ function createBuyerEngine({
 
   function launch(nonce) {
     if (running.has(nonce)) return running.get(nonce);
-    const p = run(nonce).catch((e) => {
+    // Registered now (whenDone follows it at once); started on the next turn of the event loop, so whoever asked
+    // (the harness API) has its answer written before the first step's key work takes the CPU.
+    const p = new Promise((started) => setImmediate(started)).then(() => run(nonce)).catch((e) => {
       log(`[contract] ${nonce.slice(0, 12)}… stopped on an error: ${e && e.message}`);
       return null;
     }).finally(() => running.delete(nonce));

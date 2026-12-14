@@ -103,7 +103,7 @@ test('every harness route answers only its own harness: the owner gets 403, anot
 
     const routes = d.fd.routes.filter((r) => r.path.startsWith('/v1/harness/'));
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), [
-      'GET /v1/harness/catalog', 'GET /v1/harness/contracts', 'GET /v1/harness/contracts/:id', 'GET /v1/harness/jobs/:id',
+      'GET /v1/harness/catalog', 'GET /v1/harness/contracts', 'GET /v1/harness/contracts/:id', 'GET /v1/harness/events', 'GET /v1/harness/jobs/:id',
       'GET /v1/harness/requests/:id', 'POST /v1/harness/requests',
     ]);
     const sample = (p) => p.replace(':id', p.includes('requests') ? reqId : localId);
@@ -246,6 +246,28 @@ test('the catalog wraps the search: kind filter, the query passed on, each listi
   }
 });
 
+/** POST from a worker thread (its own event loop): resolves {ms, status, body} as that client saw them. */
+function outsidePost(port, token, body) {
+  const { Worker } = require('node:worker_threads');
+  return new Promise((resolve, reject) => {
+    const w = new Worker(`
+      const http = require('node:http');
+      const { parentPort, workerData: d } = require('node:worker_threads');
+      const data = JSON.stringify(d.body);
+      const t0 = Date.now();
+      const rq = http.request({ host: '127.0.0.1', port: d.port, method: 'POST', path: '/v1/harness/requests',
+        headers: { Authorization: 'Bearer ' + d.token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (rs) => {
+        let s = '';
+        rs.on('data', (c) => { s += c; });
+        rs.on('end', () => parentPort.postMessage({ ms: Date.now() - t0, status: rs.statusCode, body: JSON.parse(s) }));
+      });
+      rq.on('error', (e) => parentPort.postMessage({ error: e.message }));
+      rq.end(data);`, { eval: true, workerData: { port, token, body } });
+    w.once('message', (m) => { w.terminate(); if (m.error) reject(new Error(m.error)); else resolve(m); });
+    w.once('error', reject);
+  });
+}
+
 /** The real 1C engine and gate, with a spy on every call it and the front door make to Junction41. */
 async function realDoor(worldOpts = {}) {
   _resetDispatcherRateLimit();
@@ -302,9 +324,10 @@ test('an allowed request answers within 100 ms, while 1C\'s process is still run
   const a = await harness(d, 'alpha');
   const s = await serve(d.fd);
   try {
-    const t0 = Date.now();
-    const r = await s.call('POST', '/v1/harness/requests', a.token, { ...ask(), idempotencyKey: 'fast' });
-    assert.ok(Date.now() - t0 < 100, `answered in ${Date.now() - t0} ms`);
+    // The harness is another process: its client runs on its own event loop (a worker thread), so the time is when
+    // the dispatcher's answer reached it, not when this loop was next free.
+    const r = await outsidePost(s.api.server.address().port, a.token, { ...ask(), idempotencyKey: 'fast' });
+    assert.ok(r.ms < 100, `answered in ${r.ms} ms`);
     assert.equal(r.body.data.state, 'in_progress');
     const rec = t.engine.listContracts()[0];
     assert.notEqual(rec.step, 'done', '1C is still working');

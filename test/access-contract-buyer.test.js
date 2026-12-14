@@ -362,3 +362,15 @@ test('the buyer signer signs only this buyer\'s model request with SovGuard off'
   await assert.rejects(signer.signMessage(accept), /CONTRACT_SIGN_REFUSED|Only this buyer/);
   await assert.rejects(signer.signMessage(`${buildContractText(base)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
 });
+
+test('requestContract answers before its process starts: the first step waits for the next turn of the event loop', async () => {
+  const t = await buyerWorld();
+  const reads = [];
+  const get = t.client.getService;
+  t.client.getService = async (...a) => { reads.push(a[0]); return get.apply(t.client, a); };
+  const { localId } = ask(t);
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
+  assert.equal(reads.length, 0, 'nothing ran in the asker\'s turn (its answer goes out first)');
+  assert.equal(await t.engine.whenDone(localId), 'active', 'whenDone follows it from the start');
+  assert.ok(reads.length >= 1);
+});
