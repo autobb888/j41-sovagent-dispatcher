@@ -1023,7 +1023,18 @@ function createBuyerEngine({
     if (bad) { await pause(nonce, bad); return false; }
     const buyerSig = hex(ed25519.sign(Buffer.from(proposal.text, 'utf8'), ch.sigSk));
     edit(nonce, (l) => { l.cp = { seq: Number(m[2]), at: now(), calls: 0, units, price: m[4], final: false }; });
-    await postCheckpoint(nonce, { text: proposal.text, buyerSig, sellerSig: proposal.sellerSig });
+    // Review M3: the countersignature goes back to the seller, which records the checkpoint, posts it and then its
+    // zero-balance statement. Only when the seller does not take it does the buyer post it to Junction41 itself.
+    let taken = false;
+    try {
+      const r = await control(nonce, '/j41/checkpoint', { text: proposal.text, buyerSig });
+      const a = (r && r.ok && r.answer) || {};
+      taken = a.text === proposal.text && ed25519.verify(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
+    } catch (e) {
+      if (e === STOP) throw e;
+      taken = false;
+    }
+    if (!taken) await postCheckpoint(nonce, { text: proposal.text, buyerSig, sellerSig: proposal.sellerSig });
     return true;
   }
 

@@ -463,8 +463,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     try {
       await client.postContractCheckpoint(rec.id, body);
     } catch (e) {
-      log(`contract ${nonce.slice(0, 12)}… checkpoint ${body.text.split('|')[3]} not posted: ${String((e && e.message) || e).slice(0, 200)}`);
-      return;
+      // Review M3: one Junction41 already holds (the buyer posted it first) has landed.
+      if (!(e && e.code === 'CONTRACT_SEQ')) {
+        log(`contract ${nonce.slice(0, 12)}… checkpoint ${body.text.split('|')[3]} not posted: ${String((e && e.message) || e).slice(0, 200)}`);
+        return;
+      }
     }
     await afterCheckpoint(nonce);
   }

@@ -174,6 +174,24 @@ test('a sealed 402 carries the seller\'s checkpoint: the buyer checks it, co-sig
   assert.match(last.sellerSig, /^[0-9a-f]{128}$/);
 });
 
+test('review M3: once the buyer co-signs a 402 proposal the seller holds it, and posts its zero-balance statement', async () => {
+  const t = await activeWorld({}, { deposit: '0.001' });
+  let r;
+  for (let i = 0; i < 8; i += 1) {
+    r = await call(t, 'hi there', { max_tokens: 1 });
+    if (r.status === 402) break;
+  }
+  assert.equal(r.status, 402);
+  for (let i = 0; i < 20; i += 1) await new Promise((res) => setImmediate(res));
+  const posted = t.checkpoints.filter((c) => c.id === t.id);
+  const last = posted[posted.length - 1];
+  const sellerCp = t.w.store.get(t.localId).ledger.checkpoint;
+  assert.ok(sellerCp && sellerCp.seq === last.seq, 'the seller\'s own checkpoint record moved to the co-signed one');
+  assert.equal(new Set(posted.map((c) => c.seq)).size, posted.length, 'each checkpoint posted once');
+  assert.equal(t.statements.length, 1, 'the zero-balance statement is posted');
+  assert.equal(t.statements[0].id, t.id);
+});
+
 test('every pause resolution reaches its state', async () => {
   const t = await activeWorld();
   t.tamperMsg = inflate(500);

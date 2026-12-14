@@ -64,7 +64,7 @@ async function buyerWorld({
   const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } } });
   const dir = storeDir || tmpDir();
   const t = {
-    w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [],
+    w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [], statements: [],
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
@@ -261,7 +261,7 @@ async function buyerWorld({
       t.checkpoints.push({ id, seq, ...body });
       return view(id);
     },
-    postContractStatement: async () => ({}),
+    postContractStatement: async (id, body) => { t.statements.push({ id, body }); return {}; },
     postNotServedReport: async (id, body) => {
       t.notServed.push({ id, body });
       return { stored: true };
