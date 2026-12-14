@@ -112,7 +112,7 @@ test('a call is served: response frames bind the request commit, then a content-
   const receipt = rest.at(-1);
   assert.deepEqual(Object.keys(receipt).sort(), ['receipt', 'reqCommit', 'reqId']);
   // 'hi there' is 8 UTF-8 bytes → 2 units in; 'hello there' 11 bytes → 3 units out (j41-utf8-4).
-  assert.deepEqual(receipt.receipt, { unitsIn: 2, unitsOut: 3, price: '0.0005', cumUnits: 5, cumPrice: '0.0005', balance: '4.9995' });
+  assert.deepEqual(receipt.receipt, { unitsIn: 2, unitsOut: 3, price: '0.0005', cumUnits: 5, cumPrice: '0.0005', balance: '4.9995', calls: 1, prev: '0'.repeat(64) });
   // A third party verifies the receipt alone, without the answer or the direction key.
   const last = r.opened.at(-1);
   verifyFrank(last.f, b.sellerPub, last.kf, last.plaintext);
@@ -264,14 +264,14 @@ test('an upstream answer of 400 or more is forwarded but not charged', async () 
   const r = await b.call('a long prompt that would cost something');
   assert.equal(r.outcome, 'error');
   assert.equal(r.msgs[0].status, 400);
-  assert.deepEqual(r.msgs.at(-1).receipt, { unitsIn: 0, unitsOut: 0, price: '0', cumUnits: 0, cumPrice: '0', balance: '5' });
+  assert.deepEqual(r.msgs.at(-1).receipt, { unitsIn: 0, unitsOut: 0, price: '0', cumUnits: 0, cumPrice: '0', balance: '5', calls: 1, prev: '0'.repeat(64) });
 });
 
 test('a pass is not charged per unit', async () => {
   const b = await served({ mode: 'pass' });
   const r = await b.call('hi there');
   assert.equal(r.outcome, 'ok');
-  assert.deepEqual(r.msgs.at(-1).receipt, { unitsIn: 2, unitsOut: 3, price: '0', cumUnits: 5, cumPrice: '0', balance: '5' });
+  assert.deepEqual(r.msgs.at(-1).receipt, { unitsIn: 2, unitsOut: 3, price: '0', cumUnits: 5, cumPrice: '0', balance: '5', calls: 1, prev: '0'.repeat(64) });
 });
 
 // ---- 8b: terms, reserve-then-settle, streams, keep-alive, the pass cap, the real upstream ----
@@ -653,3 +653,77 @@ test('a long non-ASCII answer is cut into frames by bytes, not characters, and a
   assert.equal(JSON.parse(body).choices[0].message.content, long);
   for (const x of r.opened) assert.ok(x.plaintext.length <= MAX_FRAME_PLAINTEXT, 'every frame within the limit');
 });
+
+// ── 1F Task 1: chained receipts ────────────────────────────────────────────────────────────────────────────────────
+const sha256hex = (b) => crypto.createHash('sha256').update(Buffer.from(b)).digest('hex');
+const receiptOf = (o) => JSON.parse(Buffer.from(o.plaintext).toString('utf8')).receipt;
+const packOf = (o) => ({ frame: encodeFrame(o.f), kf: Buffer.from(o.kf).toString('hex'), plaintext: Buffer.from(o.plaintext).toString('base64') });
+
+test('1F receipt chain: each receipt names the previous one and counts calls', async () => {
+  const b = await controlled();
+  const one = (await b.call('hi there')).opened.at(-1);
+  const two = (await b.call('abcdefgh')).opened.at(-1);
+  assert.equal(receiptOf(one).prev, '0'.repeat(64));
+  assert.equal(receiptOf(two).prev, sha256hex(one.plaintext));
+  assert.deepEqual([receiptOf(one).calls, receiptOf(two).calls], [1, 2]);
+});
+
+test('1F receipt chain: resync keeps the chain', async () => {
+  const b = await controlled();
+  const first = (await b.call('hi there')).opened.at(-1);
+  const second = (await b.call('abcdefgh')).opened.at(-1);
+  // A crash rolls the whole record back to just after the first call.
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = 5; r.ledger.cumPriceSats = '50000'; r.ledger.calls = 1; r.ledger.lastReceiptHash = sha256hex(first.plaintext); });
+  assert.equal((await b.control('/j41/resync', packOf(second))).head.status, 200);
+  const third = (await b.call('more')).opened.at(-1);
+  const [s, t3] = [receiptOf(second), receiptOf(third)];
+  assert.equal(t3.prev, sha256hex(second.plaintext));
+  assert.equal(t3.calls, s.calls + 1);
+  assert.equal(t3.cumUnits, s.cumUnits + t3.unitsIn + t3.unitsOut);
+});
+
+// The proof vectors Task 3's backend check is pinned to. Regenerate with MAKE_PROOF_VECTORS=1 (then copy the file,
+// byte for byte, to the backend's test/fixtures/).
+test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !process.env.MAKE_PROOF_VECTORS }, async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const out = [];
+  const add = (name, b, opened, expect) => out.push({ name, unitPriceSats: '10000', sellerSigPk: b.w.store.get(b.nonce).sellerSigPk, packs: opened.map(packOf), expect });
+  const run = async (n, b) => { const o = []; for (let i = 0; i < n; i++) o.push((await b.call(`call ${i}`)).opened.at(-1)); return o; };
+
+  let b = await controlled({ credited: '100' });
+  add('honest', b, await run(5, b), null);
+
+  b = await controlled({ credited: '100' });
+  let [a, x] = await run(2, b);
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = receiptOf(a).cumUnits; r.ledger.cumPriceSats = String(toSatsT(receiptOf(a).cumPrice)); r.ledger.calls = 1; r.ledger.lastReceiptHash = sha256hex(a.plaintext); });
+  await b.control('/j41/resync', packOf(x));
+  add('crash then resync', b, [a, x, ...(await run(2, b))], null);
+
+  b = await controlled({ credited: '100' });
+  [a, x] = await run(2, b);
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = receiptOf(a).cumUnits; r.ledger.cumPriceSats = String(toSatsT(receiptOf(a).cumPrice)); r.ledger.calls = 1; r.ledger.lastReceiptHash = sha256hex(a.plaintext); });
+  const forked = await run(1, b); // no resync: a fork from a, honest
+  add('crash, fork, no resync', b, [a, x, ...forked], null);
+
+  b = await controlled({ credited: '100' });
+  const h = await run(3, b);
+  add('omission', b, [h[0], h[2]], null);
+
+  b = await controlled({ credited: '100' });
+  a = (await run(1, b))[0];
+  b.w.store.update(b.nonce, (r) => { r.terms = { ...r.terms, unitPrice: '0.0002' }; });
+  const lie = (await run(1, b))[0];
+  assert.notEqual(toSatsT(receiptOf(lie).price), BigInt(receiptOf(lie).unitsIn + receiptOf(lie).unitsOut) * 10000n, 'the seller really charged another rate');
+  add('price', b, [a, lie], 'price');
+
+  b = await controlled({ credited: '100' });
+  a = (await run(1, b))[0];
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits += 40; r.ledger.cumPriceSats = String(BigInt(r.ledger.cumPriceSats) + 400000n); });
+  const jump = (await run(1, b))[0];
+  assert.equal(receiptOf(jump).prev, sha256hex(a.plaintext));
+  add('chain', b, [a, jump], 'chain');
+
+  fs.writeFileSync(path.join(__dirname, 'fixtures', 'contract-proof-vectors.json'), JSON.stringify(out, null, 1) + '\n');
+});
+const toSatsT = (s) => require('../src/access-contract-seller').toSats(String(s));

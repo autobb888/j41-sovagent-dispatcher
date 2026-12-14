@@ -74,6 +74,8 @@ const MAX_REQUEST_FRAMES = 64;
 const CHECKPOINT_EVERY_CALLS = 100;
 const CHECKPOINT_EVERY_S = 600;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
+/** 1F: receipts the buyer keeps in revealable form, oldest first: the evidence for a contract dispute. */
+const RECEIPTS_KEPT = 64;
 const DIVERGENCE_PCT = 2;
 /** Review I4: waits between tries of a refused closing checkpoint (seconds; about 19 minutes in all). */
 const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
@@ -593,7 +595,7 @@ function createBuyerEngine({
 
   function freshLedger() {
     return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
-      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null };
+      faults: 0, kcDone: false, lastReceipt: null, receipts: [], resyncs: 0, hour: null };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -745,6 +747,8 @@ function createBuyerEngine({
 
   /** I5, I6: one receipt against the ledger. Returns a divergence reason, or null. */
   function settle(nonce, receipt, ownUnits, raw) {
+    // 1F: every receipt the seller signed is kept, in revealable form, before any check: a lying one is the evidence.
+    if (raw) edit(nonce, (L) => { L.receipts = [...(L.receipts || []), raw].slice(-RECEIPTS_KEPT); });
     const r = store.get(nonce);
     const { unitPriceSats } = termsOf(r);
     const x = receipt || {};

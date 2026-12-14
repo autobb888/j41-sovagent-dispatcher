@@ -494,3 +494,31 @@ test('review C1: ending a contract paused for divergence never signs the seller\
   for (const u of units) assert.ok(u * 100 <= own * 102, `signed ${u} units against the buyer's own ${own}`);
   assert.equal(t.w.records.get(t.id).state, 'ended');
 });
+
+// ── 1F Task 1: the buyer keeps revealable receipts ─────────────────────────────────────────────────────────────────
+const sha256hex1F = (b) => require('node:crypto').createHash('sha256').update(b).digest('hex');
+const receiptIn = (p) => JSON.parse(Buffer.from(p.plaintext, 'base64').toString('utf8')).receipt;
+
+test('1F: the buyer keeps the last 64 receipts as revealable packs', async () => {
+  const { verifyFrank } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+  const t = await activeWorld();
+  for (let i = 0; i < 70; i++) assert.equal((await call(t, `call ${i}`)).status, 200);
+  const kept = rec(t).ledger.receipts;
+  assert.equal(kept.length, 64);
+  assert.equal(receiptIn(kept[0]).calls, 7, 'oldest first, the six oldest dropped');
+  const pub = new Uint8Array(Buffer.from(rec(t).sellerSigPk, 'hex'));
+  for (const p of kept) verifyFrank(decodeFrame(p.frame), pub, new Uint8Array(Buffer.from(p.kf, 'hex')), new Uint8Array(Buffer.from(p.plaintext, 'base64')));
+});
+
+test('1F: concurrent calls chain in settle order', async () => {
+  const t = await activeWorld();
+  t.upstream = async (c) => {
+    await new Promise((r) => setTimeout(r, 1 + Math.floor(Math.random() * 6)));
+    return chatAnswer(`echo:${JSON.parse(c.body.toString()).messages[0].content}`);
+  };
+  await Promise.all([1, 2, 3, 4].map((i) => call(t, `c${i}`)));
+  const kept = [...rec(t).ledger.receipts].sort((x, y) => receiptIn(x).calls - receiptIn(y).calls);
+  assert.deepEqual(kept.map((p) => receiptIn(p).calls), [1, 2, 3, 4]);
+  assert.equal(receiptIn(kept[0]).prev, '0'.repeat(64));
+  for (let i = 1; i < 4; i++) assert.equal(receiptIn(kept[i]).prev, sha256hex1F(Buffer.from(kept[i - 1].plaintext, 'base64')));
+});

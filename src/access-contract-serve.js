@@ -17,6 +17,9 @@
  */
 
 const crypto = require('crypto');
+
+/** 1F: the `prev` of a contract's first receipt. */
+const ZERO_HASH = '0'.repeat(64);
 const { sealFrame, openFrame, verifyFrank, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { buildContractCheckpointText, buildContractStatementText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { ed25519 } = require('@noble/curves/ed25519');
@@ -294,22 +297,28 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       }
     }, Math.max(5, Math.floor(keepAliveMs / 2)));
     if (typeof keepAlive.unref === 'function') keepAlive.unref();
-    const seal = (requestId, msg) => {
+    /** The exact plaintext bytes `seal` would send for `msg` now (1F: a receipt is hashed before it is sent). */
+    const bytesOf = (msg) => {
+      const body = ch.opened ? msg : { ...msg, kc: Buffer.from(keyConfirm(ch.kContract, nonce, 'seller')).toString('hex') };
+      return Buffer.from(JSON.stringify(body), 'utf8');
+    };
+    const sealBytes = (requestId, plaintext) => {
       lastWrite = Date.now();
       const seq = ch.sendSeq;
       ch.sendSeq += 1;
       store.reserve(nonce, nonce, 's2b', seq);
-      const body = ch.opened ? msg : { ...msg, kc: Buffer.from(keyConfirm(ch.kContract, nonce, 'seller')).toString('hex') };
-      const f = sealFrame({ key: ch.keys.s2b, signSecret: ch.sk, header: { channel: nonce, dir: 's2b', seq, requestId },
-        plaintext: Buffer.from(JSON.stringify(body), 'utf8') });
+      const f = sealFrame({ key: ch.keys.s2b, signSecret: ch.sk, header: { channel: nonce, dir: 's2b', seq, requestId }, plaintext });
       res.write(`${encodeFrame(f)}\n`);
     };
+    const seal = (requestId, msg) => sealBytes(requestId, bytesOf(msg));
     const finish = (outcome) => {
       clearInterval(keepAlive);
       if (!res.writableEnded) res.end(`${JSON.stringify({ o: outcome })}\n`);
     };
     return {
       seal,
+      bytesOf,
+      sealBytes,
       finish,
       refuse(requestId, status, reason, extra = {}) {
         seal(requestId, { reqId: requestId, status, reason, ...extra });
@@ -530,9 +539,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
         const pt = Buffer.from(String(payload.plaintext), 'base64');
         verifyFrank(f, Buffer.from(rec.sellerSigPk, 'hex'), new Uint8Array(Buffer.from(String(payload.kf), 'hex')), new Uint8Array(pt));
         receipt = JSON.parse(pt.toString('utf8')).receipt;
-        if (!receipt || !Number.isInteger(receipt.cumUnits) || receipt.cumUnits < 0 || typeof receipt.cumPrice !== 'string' || !DECIMAL.test(receipt.cumPrice)) {
+        if (!receipt || !Number.isInteger(receipt.cumUnits) || receipt.cumUnits < 0 || typeof receipt.cumPrice !== 'string' || !DECIMAL.test(receipt.cumPrice)
+          || !Number.isInteger(receipt.calls) || receipt.calls < 1) {
           throw new Error('not a receipt');
         }
+        receipt = { ...receipt, hash: crypto.createHash('sha256').update(pt).digest('hex') };
       } catch {
         return out.refuse(reqId, 400, 'bad_receipt');
       }
@@ -542,6 +553,8 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
         if (receipt.cumUnits > (l.cumUnits || 0)) l.cumUnits = receipt.cumUnits;
         const p = toSats(receipt.cumPrice);
         if (p > BigInt(l.cumPriceSats || '0')) l.cumPriceSats = p.toString();
+        // 1F: a newer receipt also restores the call count and the chain head, so the next receipt follows it.
+        if (receipt.calls > (l.calls || 0)) { l.calls = receipt.calls; l.lastReceiptHash = receipt.hash; }
       });
       const t = totalsOf(store.get(nonce).ledger);
       const dep = depositsOf(store.get(nonce).ledger);
@@ -638,7 +651,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const units = unitsIn + unitsOut;
     const price = metered ? BigInt(units) * unitPriceSats : 0n;
     const day = Math.floor(now() / DAY_MS);
-    let totals;
+    let receiptBytes;
     store.update(nonce, (r) => {
       const l = r.ledger;
       l.cumUnits = (l.cumUnits || 0) + units;
@@ -648,10 +661,14 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       l.uncheckpointed = { calls: uc.calls + 1, priceSats: (BigInt(uc.priceSats || '0') + price).toString(), since: uc.since ?? t };
       l.daily = { day, units: (l.daily && l.daily.day === day ? l.daily.units : 0) + units };
       const dep = BigInt(l.creditedSats || '0') + BigInt(l.carriedSats || '0');
-      totals = { cumUnits: l.cumUnits, cumPrice: fromSats(BigInt(l.cumPriceSats)), balance: fromSats(dep - BigInt(l.cumPriceSats)) };
+      // 1F: the receipt names the one before it and counts calls. Its bytes are fixed here, in the same write as the
+      // totals and the hash, so a crash can never leave a sent receipt whose chain disagrees with the ledger.
+      const totals = { cumUnits: l.cumUnits, cumPrice: fromSats(BigInt(l.cumPriceSats)), balance: fromSats(dep - BigInt(l.cumPriceSats)) };
+      receiptBytes = out.bytesOf({ reqId, reqCommit, receipt: { unitsIn, unitsOut, price: fromSats(price), ...totals, calls: l.calls, prev: l.lastReceiptHash || ZERO_HASH } });
+      l.lastReceiptHash = crypto.createHash('sha256').update(receiptBytes).digest('hex');
     });
     lim.charge(units);
-    out.seal(reqId, { reqId, reqCommit, receipt: { unitsIn, unitsOut, price: fromSats(price), ...totals } });
+    out.sealBytes(reqId, receiptBytes);
     out.finish(OUTCOME_OF(status));
   }
 
