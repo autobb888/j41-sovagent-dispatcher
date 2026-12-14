@@ -20,6 +20,7 @@ const CHECK_IDS = Object.freeze([
   'clock', 'runtime', 'llm', 'identity', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
+  'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
 ]);
 
 const CANONICALIZE_PIN = '2.0.0';
@@ -507,6 +508,7 @@ async function runDoctor(opts = {}) {
     webhookUrl: opts.webhookUrl,
     outboundSshV1: !!opts.outboundSshV1,
   };
+  // Setup checks read the dispatcher dir under the same home as the rest of this doctor.
 
   const osInfo = detectOs(deps);
   const dispatcherDir = path.join(deps.homedir, '.j41', 'dispatcher');
@@ -920,6 +922,19 @@ async function runDoctor(opts = {}) {
       'j41-dispatcher build-image'));
   } else {
     checks.push(mkCheck('image.canonicalize', 'Canonicalize pin', 'warn', pin.detail || 'cannot confirm job-agent image'));
+  }
+
+  // Stage 1E Task 3: one line per guided-setup step, each with its fix. Only a doctor given `opts.setup`
+  // (the CLI, and tests) runs them: they read the dispatcher's setup state and may ask the chain sources.
+  if (opts.setup) {
+    const { setupChecks } = require('./setup-guided');
+    for (const c of await setupChecks({ dir: dispatcherDir, ...opts.setup })) {
+      const row = mkCheck(c.id, c.name, c.status, c.detail, null, null);
+      // The fix rides in the line itself (one line per step, each with its fix); not cut at the usual 400.
+      row.detail = c.fix ? `${c.detail} Fix: ${c.fix}` : c.detail;
+      row.fix = c.fix || null;
+      checks.push(row);
+    }
   }
 
   const { nextCommand, copyPasteBlock } = pickNext(checks, identities);

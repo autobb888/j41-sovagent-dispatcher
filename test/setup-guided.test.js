@@ -1,0 +1,400 @@
+'use strict';
+// Stage 1E Task 3: the guided `setup` (no arguments) and the checks `doctor` re-runs for it.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { spawnSync } = require('node:child_process');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-setupg-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { runGuidedSetup, setupChecks, writeAtomic, SAME_USER_WARNING, KEY_CHECK_MODES } = require('../src/setup-guided');
+const { runDoctor, formatDoctorTable } = require('../src/doctor');
+const { invalidateConfigCache } = require('../src/config-loader');
+
+const IADDR = 'iPn5RFgDZ1QJ6dPPGe1nJRa8bbJUTHhKkk';
+const SRC = path.join(__dirname, '..', 'src');
+
+/** A new empty "home": os.homedir() answers it, so config.toml lands in it. */
+function newHome() {
+  const home = fs.mkdtempSync(path.join(TEST_HOME, 'h-'));
+  os.homedir = () => home;
+  invalidateConfigCache();
+  const dir = path.join(home, '.j41', 'dispatcher');
+  return { home, dir };
+}
+
+const identityState = (over = {}) => ({
+  atHeight: 100, height: 50, primaryaddresses: ['RPrimary1'], minimumsignatures: 1,
+  revocationauthority: IADDR, recoveryauthority: IADDR, revoked: false, ...over,
+});
+/** Two fake chain sources. chainvue: 'down' | 'unconfigured' | state overrides. */
+function sources({ chainvue = {}, j41 = {} } = {}) {
+  const j41Src = { async getHeight() { return 100; }, async getIdentityAt() { return identityState(j41); } };
+  let cv;
+  if (chainvue === 'unconfigured') cv = {};
+  else if (chainvue === 'down') cv = { async getHeight() { throw new Error('connect ECONNREFUSED'); }, async getIdentityAt() { throw new Error('down'); } };
+  else cv = { async getHeight() { return 100; }, async getIdentityAt() { return identityState(chainvue); } };
+  return async () => ({ j41: j41Src, client: null, chainvue: cv, network: 'verustest' });
+}
+
+/** Scripted answers, in order; a prompt past the script answers ''. */
+function script(...answers) {
+  const left = [...answers];
+  const asked = [];
+  return { asked, ask: async (q) => { asked.push(q); return left.length ? left.shift() : ''; } };
+}
+const SAY = ['agent-b', 'alice', '1']; // slot, identity name, isolation: separate user
+
+function io() { const out = []; return { out, log: (l) => out.push(String(l)), text: () => out.join('\n') }; }
+
+function makeDeps(dir, over = {}) {
+  const s = script(...(over.answers || SAY));
+  const i = io();
+  const deps = {
+    dir, io: i, ask: s.ask, port: 9843, now: () => Date.parse('2026-12-14T10:00:00Z'),
+    brokerProbe: () => ({ ok: true, detail: 'the signing broker signs' }),
+    sources: sources(),
+    registerIdentity: async ({ agentId, name }) => {
+      const d = path.join(dir, 'agents', agentId);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ address: 'RPrimary1', identity: `${name}@`, iAddress: IADDR, network: 'verustest' }), { mode: 0o600 });
+    },
+    procNetTcp: () => null,
+    uid: 1000,
+    ...over.deps,
+  };
+  return { deps, io: i, script: s };
+}
+
+/** Everything setup leaves, with ids and tokens normalised, so two end states can be compared. */
+function snapshot(dir, home) {
+  const out = {};
+  const walk = (d) => {
+    for (const f of fs.readdirSync(d).sort()) {
+      const p = path.join(d, f);
+      if (fs.statSync(p).isDirectory()) { walk(p); continue; }
+      const rel = path.relative(dir, p);
+      if (/\.tmp$/.test(f)) { out[`TMP:${rel}`] = 'leftover temp file'; continue; }
+      let text = fs.readFileSync(p, 'utf8');
+      if (rel === 'harnesses.json') {
+        const doc = JSON.parse(text);
+        text = JSON.stringify(doc.harnesses.map((h) => ({ name: h.name, aliases: h.aliases, buyerAgent: h.buyerAgent, revoked: !!h.revokedAt })));
+      }
+      out[rel] = text.replace(/h_[0-9a-f]{16}/g, 'H');
+    }
+  };
+  walk(dir);
+  void home;
+  return out;
+}
+const run = (deps) => runGuidedSetup(deps);
+
+class Interrupt extends Error {}
+const interruptAfter = (n) => (step) => { if (step === n) throw new Interrupt(`stopped after step ${step}`); };
+
+test('a fresh empty home finishes: all six steps, and the end prints base_url, key, MCP snippet, curl and the key-check mode', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir);
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(r.mode, 'chainvue_cross_check');
+  const text = i.text();
+  assert.match(text, /Step 1\/6.*ok/);
+  assert.match(text, /Step 6\/6.*ok/);
+  assert.equal(r.baseUrl, 'http://127.0.0.1:9843/v1/harness/models/brainbox/v1');
+  assert.match(r.key, /^j41h_/);
+  assert.ok(text.includes(`base_url: ${r.baseUrl}`));
+  assert.ok(text.includes(`key:      ${r.key}`));
+  // The MCP snippet uses the names the MCP server's gateway tools read.
+  const snippet = JSON.parse(text.slice(text.indexOf('{\n  "mcpServers"'), text.indexOf('\n}\n', text.indexOf('{\n  "mcpServers"')) + 2));
+  assert.deepEqual(snippet.mcpServers.j41.env, { J41_GATEWAY_URL: 'http://127.0.0.1:9843', J41_HARNESS_TOKEN: r.key });
+  assert.ok(text.includes(`curl -s -H "Authorization: Bearer ${r.key}" ${r.baseUrl}/models`));
+  assert.ok(text.includes(`Key-check mode: chainvue_cross_check: ${KEY_CHECK_MODES.chainvue_cross_check}`));
+  assert.doesNotMatch(text, /sealed|encrypted/i);
+  assert.doesNotMatch(text.replace(/<agent-id>|agent-[a-z0-9]+/g, ''), /\bagents?\b/i, 'a seller is a sovagent');
+  // The token is stored only as a hash, and never in the setup state.
+  const files = Object.values(snapshot(dir)).join('\n');
+  assert.ok(!files.includes(r.key));
+  // The buy list is empty; the file holds no secret and is 0600.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'buylists.json'), 'utf8')).lists[JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')).steps.harness.id], []);
+  assert.equal(fs.statSync(path.join(dir, 'setup-state.json')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(dir, 'buylists.json')).mode & 0o777, 0o600);
+});
+
+test('the key is shown once: a second run checks every step, prints no key, and changes nothing', async () => {
+  const { dir } = newHome();
+  const first = makeDeps(dir);
+  const a = await run(first.deps);
+  const before = snapshot(dir);
+  const second = makeDeps(dir, { answers: [] });
+  const b = await run(second.deps);
+  assert.equal(b.ok, true);
+  assert.equal(b.key, null);
+  assert.ok(!second.io.text().includes(a.key));
+  assert.match(second.io.text(), /not shown again/);
+  assert.deepEqual(snapshot(dir), before);
+  assert.deepEqual(second.script.asked, [], 'a finished setup asks nothing');
+});
+
+test('Review focus 2: interrupt after each step, resume, and the end state equals a clean run', async () => {
+  const clean = newHome();
+  assert.equal((await run(makeDeps(clean.dir).deps)).ok, true);
+  const want = snapshot(clean.dir);
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    const h = newHome();
+    const first = makeDeps(h.dir, { deps: { afterStep: interruptAfter(n) } });
+    await assert.rejects(run(first.deps), Interrupt, `interrupted after step ${n}`);
+    const mid = snapshot(h.dir);
+    assert.ok(!Object.keys(mid).some((k) => k.startsWith('TMP:')), `no temp file left after step ${n}`);
+    for (const f of Object.values(mid)) { if (f.startsWith('{')) JSON.parse(f); }
+    const second = makeDeps(h.dir, { answers: n <= 4 ? ['1'] : [] });
+    const r = await run(second.deps);
+    assert.equal(r.ok, true, `resume after step ${n}: ${second.io.text()}`);
+    assert.deepEqual(snapshot(h.dir), want, `end state after an interruption at step ${n}`);
+    if (n >= 6) assert.ok(r.key, 'a token lost to an interruption is replaced, so the resumed run shows one');
+  }
+});
+
+test('an interruption inside a write leaves the old file or none, never a partial one (atomic write)', () => {
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'aw-'));
+  const file = path.join(dir, 'x.json');
+  writeAtomic(file, '{"a":1}');
+  assert.throws(() => writeAtomic(file, '{"a":2', { rename: () => { throw new Error('killed'); } }), /killed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"a":1}');
+  assert.deepEqual(fs.readdirSync(dir), ['x.json'], 'the temp file is gone');
+  const other = path.join(dir, 'new.json');
+  assert.throws(() => writeAtomic(other, 'half', { rename: () => { throw new Error('killed'); } }), /killed/);
+  assert.equal(fs.existsSync(other), false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+for (const [label, chainvue, mode] of [
+  ['chainvue is down', 'down', 'unreachable_fail_closed'],
+  ['chainvue is not configured', 'unconfigured', 'not_configured_fail_closed'],
+  ['chainvue disagrees with Junction41', { primaryaddresses: ['RAttacker'] }, 'mismatch_fail_closed'],
+]) {
+  test(`${label}: setup stops at step 3 with the fix printed, and writes nothing after step 3`, async () => {
+    const { dir } = newHome();
+    const { deps, io: i } = makeDeps(dir, { deps: { sources: sources({ chainvue }) } });
+    const r = await run(deps);
+    assert.equal(r.ok, false);
+    assert.equal(r.step, 3);
+    assert.equal(r.mode, mode);
+    assert.match(i.text(), /Step 3\/6.*stop/);
+    assert.match(i.text(), /Fix: /);
+    assert.ok(r.fix && r.fix.length > 20);
+    assert.doesNotMatch(i.text(), /Step 4\/6/);
+    assert.equal(fs.existsSync(path.join(dir, 'buylists.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'harnesses.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'config.toml')), false);
+    const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+    assert.deepEqual(Object.keys(st.steps).sort(), ['identity'], 'only steps 1 and 2 are recorded');
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+  });
+}
+
+test('chainvue back up: setup resumes from step 3 and ends as a clean run does', async () => {
+  const clean = newHome();
+  await run(makeDeps(clean.dir).deps);
+  const h = newHome();
+  const down = makeDeps(h.dir, { deps: { sources: sources({ chainvue: 'down' }) } });
+  assert.equal((await run(down.deps)).ok, false);
+  const up = makeDeps(h.dir, { answers: ['1'] });
+  assert.equal((await run(up.deps)).ok, true);
+  assert.deepEqual(snapshot(h.dir), snapshot(clean.dir));
+});
+
+test('the isolation step is shown with what a same-user harness can read; "same user" records the choice and the warning', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', '3'] });
+  const r = await run(deps);
+  assert.equal(r.ok, true);
+  const text = i.text();
+  assert.match(text, /separate user/);
+  assert.match(text, /container/);
+  assert.ok(text.includes(SAME_USER_WARNING));
+  assert.match(text, /control token/);
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+  assert.equal(st.steps.isolation.choice, 'same-user');
+  assert.equal(st.steps.isolation.warning, SAME_USER_WARNING);
+  assert.match(text, /Isolation: same user\./);
+  // doctor warns on it, naming the fix
+  const checks = await setupChecks(deps);
+  const iso = checks.find((c) => c.id === 'setup.isolation');
+  assert.equal(iso.status, 'warn');
+  assert.match(iso.detail, /same user/);
+  assert.ok(iso.fix);
+});
+
+test('an unanswered isolation prompt stops at step 5 with the fix, and nothing after it is written', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', ''] });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 5);
+  assert.match(i.text(), /Fix: /);
+  assert.equal(fs.existsSync(path.join(dir, 'harnesses.json')), false);
+});
+
+test('a missing broker stops setup at step 2 and doctor names it', async () => {
+  const { dir } = newHome();
+  const bad = { brokerProbe: () => ({ ok: false, detail: 'the signing broker is not available: Cannot find module' }) };
+  const { deps, io: i } = makeDeps(dir, { deps: bad });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 2);
+  assert.match(i.text(), /signing broker missing/);
+  const good = makeDeps(dir, { answers: ['1'] });
+  assert.equal((await run(good.deps)).ok, true);
+
+  const report = await runDoctor({
+    homedir: path.dirname(path.dirname(dir)), platform: 'linux', env: {}, execSync: () => { throw new Error('no docker'); },
+    fetchOk: true, fetchDateHeader: new Date().toUTCString(), feeTankRows: [], llm: { provider: 'groq', configured: true },
+    setup: { ...good.deps, ...bad },
+  });
+  const c = report.checks.find((x) => x.id === 'setup.keys');
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /signing broker missing/);
+  assert.match(c.detail, /Fix: /);
+  assert.ok(formatDoctorTable(report).includes('signing broker missing'));
+  assert.equal(report.ok, false);
+  // J41_SIGNING_BROKER=0 is a missing broker too (the default probe)
+  const prev = process.env.J41_SIGNING_BROKER;
+  process.env.J41_SIGNING_BROKER = '0';
+  try {
+    const { brokerProbe, ...rest } = good.deps;
+    void brokerProbe;
+    const k = (await setupChecks(rest)).find((x) => x.id === 'setup.keys');
+    assert.equal(k.status, 'fail');
+    assert.match(k.detail, /J41_SIGNING_BROKER=0/);
+  } finally {
+    if (prev === undefined) delete process.env.J41_SIGNING_BROKER; else process.env.J41_SIGNING_BROKER = prev;
+  }
+});
+
+test('doctor runs one line per guided step, each with its fix, and passes on a complete setup', async () => {
+  const { dir, home } = newHome();
+  const { deps } = makeDeps(dir);
+  await run(deps);
+  const report = await runDoctor({
+    homedir: home, platform: 'linux', env: {}, execSync: () => { throw new Error('no docker'); },
+    fetchOk: true, fetchDateHeader: new Date().toUTCString(), feeTankRows: [], llm: { provider: 'groq', configured: true }, setup: deps,
+  });
+  const lines = report.checks.filter((c) => c.id.startsWith('setup.'));
+  assert.deepEqual(lines.map((c) => c.id), ['setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user']);
+  for (const id of ['setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness']) {
+    assert.equal(lines.find((c) => c.id === id).status, 'pass', id);
+  }
+  // chainvue goes down after setup: doctor says so, with the fix
+  const down = await setupChecks({ ...deps, sources: sources({ chainvue: 'down' }) });
+  const cs = down.find((c) => c.id === 'setup.chain-source');
+  assert.equal(cs.status, 'fail');
+  assert.match(cs.fix, /chainvue/);
+  // A doctor with no setup at all names the missing guided setup on each step
+  const fresh = newHome();
+  const none = await setupChecks({ dir: fresh.dir });
+  assert.equal(none.length, 6);
+  assert.ok(none.every((c) => c.status === 'warn' && /j41-dispatcher setup/.test(c.fix)));
+});
+
+test('doctor warns when a connection to the gateway runs as the dispatcher\'s user, and says it cannot tell otherwise', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  await run(deps);
+  const row = (remPortHex, st, uid) => `   0: 0100007F:C350 0100007F:${remPortHex} ${st} 00000000:00000000 00:00000000 00000000  ${uid}        0 12345 1 0000000000000000 100 0 0 10 0`;
+  const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
+  const port = (9843).toString(16).toUpperCase();
+  const harnessUser = async (text, uid = 1000) => (await setupChecks({ ...deps, procNetTcp: () => text, uid })).find((c) => c.id === 'setup.harness-user');
+  let c = await harnessUser(`${head}\n${row(port, '01', 1000)}`);
+  assert.equal(c.status, 'warn');
+  assert.match(c.detail, /runs as your user \(uid 1000\)/);
+  c = await harnessUser(`${head}\n${row(port, '01', 1234)}`);
+  assert.equal(c.status, 'pass');
+  assert.match(c.detail, /uid 1234, not your user/);
+  c = await harnessUser(`${head}\n${row(port, '06', 1000)}\n${row('1F90', '01', 1000)}`);
+  assert.equal(c.status, 'warn');
+  assert.match(c.detail, /no harness is connected/);
+  c = await harnessUser(null);
+  assert.equal(c.status, 'warn');
+  assert.match(c.detail, /cannot tell/);
+});
+
+test('the printed base_url and key work against a test gateway', async () => {
+  const { buyerWorld } = require('./helpers/buyer-world');
+  const { SELLER } = require('./helpers/seller-world');
+  const { createFrontDoor } = require('../src/harness-frontdoor');
+  const { startControlApi } = require('../src/control-api');
+  const { _resetDispatcherRateLimit } = require('../src/spend-policy');
+  const T0 = new Date(2026, 11, 14, 10, 0, 0).getTime();
+  const MODEL = 'Llama-3.1 70B';
+  _resetDispatcherRateLimit();
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const r = await run(deps);
+  assert.equal(r.ok, true);
+
+  const t = await buyerWorld();
+  const svc = { ...(await t.client.getService('svc-model-1')), verusId: SELLER, models: [MODEL] };
+  t.client.getService = async (id) => (id === svc.id ? svc : null);
+  // The gateway runs over the same directory setup wrote: the harness and its token are setup's.
+  const fd = createFrontDoor({ dir, agentIds: () => ['agent-b'], makeEngine: () => t.engine, publicClient: t.client, sellerRuntimes: () => new Map(), emit: () => {}, now: () => T0, log: () => {} });
+  fd.start();
+  const push = t.bus.push.bind(t.bus);
+  t.bus.push = (e) => { const n = push(e); fd.onEvent(e.type, e.data); return n; };
+  const api = startControlApi({}, {}, { port: 0, routes: fd.routes, harnessByToken: fd.registry.byToken });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+    const hid = st.steps.harness.id;
+    fd.buylists.put(hid, [{ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['metered_term'], maxTotal: '10', dailyCap: '50' }]);
+    const sub = await fd.approvals.submit(hid, { kind: 'model', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '10', alias: 'brainbox', deposit: '5' });
+    assert.equal(sub.state, 'in_progress', JSON.stringify(sub));
+    assert.equal(await t.engine.whenDone(fd.approvals.get(sub.requestId).localId), 'active');
+    // The printed base_url, with the printed port swapped for the test gateway's, and the printed key.
+    const url = new URL(`${r.baseUrl}/models`.replace('127.0.0.1:9843', `127.0.0.1:${port}`));
+    const get = (key) => new Promise((resolve, reject) => {
+      http.get({ host: url.hostname, port: url.port, path: url.pathname, headers: { Authorization: `Bearer ${key}` } }, (rs) => {
+        let s = ''; rs.setEncoding('utf8'); rs.on('data', (c) => { s += c; }); rs.on('end', () => resolve({ status: rs.statusCode, body: s }));
+      }).on('error', reject);
+    });
+    const ok = await get(r.key);
+    assert.equal(ok.status, 200, ok.body);
+    assert.deepEqual(JSON.parse(ok.body).data.map((m) => m.id), [MODEL]);
+    assert.equal((await get('j41h_' + '0'.repeat(64))).status, 401);
+  } finally {
+    fd.stop(); t.engine.stop(); api.server.closeAllConnections?.(); await new Promise((res) => api.server.close(res));
+  }
+});
+
+// ---- the CLI switch: no arguments is the guided flow; arguments are today's command --------------------------------
+
+function cli(args, home) {
+  return spawnSync(process.execPath, [path.join(SRC, 'cli.js'), ...args], {
+    env: { ...process.env, HOME: home, J41_API_URL: 'http://127.0.0.1:9' }, input: '', encoding: 'utf8', timeout: 60000,
+  });
+}
+
+test('`setup` with no arguments runs the guided flow; with arguments it is today\'s command', () => {
+  const home = fs.mkdtempSync(path.join(TEST_HOME, 'cli-'));
+  const none = cli(['setup'], home);
+  assert.match(none.stdout, /guided setup \(6 steps\)/, none.stdout + none.stderr);
+
+  const home2 = fs.mkdtempSync(path.join(TEST_HOME, 'cli-'));
+  const withArgs = cli(['setup', 'agent-x', 'bob', '--template', 'no-such-template'], home2);
+  assert.equal(withArgs.status, 1);
+  assert.match(withArgs.stderr, /Template "no-such-template" not found/);
+  assert.doesNotMatch(withArgs.stdout, /guided setup/);
+  assert.equal(fs.existsSync(path.join(home2, '.j41', 'dispatcher', 'setup-state.json')), false);
+
+  const one = cli(['setup', 'agent-x'], fs.mkdtempSync(path.join(TEST_HOME, 'cli-')));
+  assert.notEqual(one.status, 0);
+  assert.match(one.stderr, /missing required argument 'identity-name'/);
+  assert.doesNotMatch(one.stdout, /guided setup/);
+});

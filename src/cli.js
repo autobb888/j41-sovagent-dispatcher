@@ -1470,6 +1470,15 @@ function getActiveJobs() {
   });
 }
 
+// Stage 1E Task 3: the two sources the chain-source check compares. No chainvue client ships in this build, so
+// chainvue stays unconfigured and the check fails closed (named, with its fix) rather than guessing an address.
+async function guidedSources() {
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const { j41Source } = require('./access-contract-keycheck');
+  const client = new J41Client({ apiUrl: J41_API_URL });
+  return { j41: j41Source(client), client, chainvue: {}, network: J41_NETWORK };
+}
+
 async function doctorLiveInputs() {
   let llm = { configured: false, provider: '' };
   let computeEnabled = false;
@@ -1496,7 +1505,7 @@ async function doctorLiveInputs() {
     const { fetchOutboundSshV1 } = require('./compute-edge');
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl: J41_API_URL });
   } catch { outboundSshV1 = false; }
-  return { llm, computeEnabled, nvidiaRuntime, cfg, outboundSshV1 };
+  return { llm, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -6003,7 +6012,8 @@ program
 // Setup command — one-command agent onboarding
 program
   .command('setup <agent-id> <identity-name>')
-  .description('One-command setup: init keys + register on-chain + finalize with profile & service')
+  .description('One-command setup: init keys + register on-chain + finalize with profile & service. '
+    + '(`j41-dispatcher setup` with no arguments runs the guided setup instead.)')
   .option('--kind <kind>', 'Listing kind: agent | compute | data | model', 'agent')
   .option('--template <name>', 'Use a template (code-review, general-assistant, data-analyst, character-roleplay, workspace-reviewer)')
   .option('--yes', 'Skip the funding pause and register immediately (the address must already hold funds)')
@@ -19697,6 +19707,34 @@ program
 
 // ── Entry point ──
 
+// Stage 1E Task 3: `j41-dispatcher setup` with NO arguments is the guided setup. It is routed here before commander
+// parses, so the `setup <agent-id> <identity-name>` command above stays exactly what it has always been.
+async function runGuidedSetupCli() {
+  ensureDirs();
+  await ensureKeystoreUnlockedIfEncrypted();
+  const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+  const ask = (q) => new Promise((resolve) => rl.question(q, resolve));
+  try {
+    const out = await require('./setup-guided').runGuidedSetup({
+      dir: DISPATCHER_DIR, io: console, ask, port: cfg.runtime.control_api_port, keystore,
+      // The existing register path: the same command a user types, run as its own process.
+      registerIdentity: async ({ agentId: id, name }) => {
+        rl.pause();
+        const r = require('child_process').spawnSync(process.execPath, [__filename, 'setup', id, name], { stdio: 'inherit' });
+        rl.resume();
+        if (r.status !== 0) throw new Error(`the identity setup for ${name} did not finish (exit ${r.status})`);
+      },
+      sources: guidedSources,
+    });
+    rl.close();
+    process.exit(out.ok ? 0 : 1);
+  } catch (e) {
+    rl.close();
+    console.error(`❌ ${e.message}`);
+    process.exit(1);
+  }
+}
+
 if (process.env.NODE_ENV === 'test') {
   module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
@@ -19710,6 +19748,8 @@ if (process.env.NODE_ENV === 'test') {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).
   require('./dashboard.js').main().catch((e) => { console.error(e); process.exit(1); });
+} else if (process.argv.length === 3 && process.argv[2] === 'setup') {
+  runGuidedSetupCli();
 } else {
   program.parse();
 }
