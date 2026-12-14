@@ -68,17 +68,28 @@ function answerText(raw) {
   }
 }
 
-/** A streamed chunk's text: its deltas' content (or a completion's text). */
-function deltaText(data) {
-  try {
-    const j = JSON.parse(data);
-    return (Array.isArray(j && j.choices) ? j.choices : []).map((c) => {
-      const d = c && c.delta && c.delta.content;
-      return typeof d === 'string' ? d : (typeof (c && c.text) === 'string' ? c.text : '');
-    }).join('');
-  } catch {
-    return String(data);
-  }
+/**
+ * Review M6: the text parts of a stream chunk, each with the channel it belongs to (a choice's content, its reasoning
+ * or refusal, each tool call's name and arguments), so a canary split across deltas of one channel is found.
+ */
+function deltaParts(data) {
+  let j;
+  try { j = JSON.parse(data); } catch { return [['raw', String(data)]]; }
+  const out = [];
+  (Array.isArray(j && j.choices) ? j.choices : []).forEach((c, ci) => {
+    const i = Number.isInteger(c && c.index) ? c.index : ci;
+    const d = (c && c.delta) || {};
+    if (typeof d.content === 'string') out.push([`content.${i}`, d.content]);
+    else if (typeof (c && c.text) === 'string') out.push([`content.${i}`, c.text]);
+    for (const k of ['reasoning_content', 'reasoning', 'refusal']) if (typeof d[k] === 'string') out.push([`${k}.${i}`, d[k]]);
+    (Array.isArray(d.tool_calls) ? d.tool_calls : []).forEach((t, ti) => {
+      const n = Number.isInteger(t && t.index) ? t.index : ti;
+      const f = (t && t.function) || {};
+      if (typeof f.name === 'string') out.push([`tool.${i}.${n}.name`, f.name]);
+      if (typeof f.arguments === 'string') out.push([`tool.${i}.${n}.args`, f.arguments]);
+    });
+  });
+  return out;
 }
 
 /** One JSON completion as a stream chunk (an upstream that answered a stream with a single body). */
@@ -91,7 +102,12 @@ function chunkOf(raw) {
     model: j.model || null,
     choices: j.choices.map((c, i) => ({
       index: Number.isInteger(c && c.index) ? c.index : i,
-      delta: { role: 'assistant', content: (c && c.message && c.message.content) || (c && c.text) || '' },
+      delta: {
+        role: 'assistant', content: (c && c.message && c.message.content) || (c && c.text) || '',
+        // Review M6: what else the message carries reaches the harness (and the canary check) too.
+        ...(c && c.message && typeof c.message.reasoning_content === 'string' ? { reasoning_content: c.message.reasoning_content } : {}),
+        ...(c && c.message && Array.isArray(c.message.tool_calls) ? { tool_calls: c.message.tool_calls.map((t, k) => ({ index: k, ...t })) } : {}),
+      },
       finish_reason: (c && c.finish_reason) || 'stop',
     })),
   };
@@ -168,13 +184,18 @@ function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
     const sse = /text\/event-stream/i.test(String((head.headers && head.headers['content-type']) || ''));
-    let seen = '';
+    const seen = new Map(); // channel → the tail of its text (review M6)
     let hit = false;
     let done = false;
-    const scan = (text) => {
-      if (!canary || hit || !text) return;
-      seen = (seen + text).slice(-SCAN_MAX);
-      if (containsCanary(seen, canary)) { hit = true; canaryHit(localId); }
+    const scan = (parts) => {
+      if (!canary || hit) return;
+      for (const [channel, text] of parts) {
+        if (!text) continue;
+        const key = seen.has(channel) || seen.size < 8 ? channel : 'more';
+        const w = ((seen.get(key) || '') + text).slice(-SCAN_MAX);
+        seen.set(key, w);
+        if (containsCanary(w, canary)) { hit = true; canaryHit(localId); return; }
+      }
     };
     const send = (data) => {
       if (done) return;
@@ -184,7 +205,7 @@ function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
     const event = (block) => {
       const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
       if (!data) return;
-      if (data !== '[DONE]') scan(deltaText(data));
+      if (data !== '[DONE]') scan(deltaParts(data));
       send(data);
     };
     let buf = '';
@@ -201,7 +222,7 @@ function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
       } else {
         const chunk = chunkOf(buf);
         if (chunk) {
-          scan(chunk.choices.map((c) => c.delta.content).join(''));
+          scan(deltaParts(JSON.stringify(chunk)));
           send(JSON.stringify(chunk));
         } else {
           send(JSON.stringify({ error: { message: 'The model answered in a form that is not a completion', type: 'api_error', param: null, code: 'bad_answer' } }));
@@ -257,4 +278,4 @@ function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
   ];
 }
 
-module.exports = { modelRoutes, normalizeCanary, containsCanary, answerText, deltaText, chunkOf, SCAN_MAX };
+module.exports = { modelRoutes, normalizeCanary, containsCanary, answerText, deltaParts, chunkOf, SCAN_MAX };

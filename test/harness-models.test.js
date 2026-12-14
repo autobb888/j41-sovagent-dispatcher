@@ -276,6 +276,53 @@ test('a canary in an answer pauses the contract into the owner\'s queue; the nex
   }
 });
 
+/** A stream of raw deltas (tool calls, reasoning), as an OpenAI-compatible upstream sends them. */
+const sseDeltas = (list) => ({
+  status: 200, headers: { 'content-type': 'text/event-stream' },
+  body: (async function* () {
+    for (const delta of list) {
+      yield Buffer.from(`data: ${JSON.stringify({ object: 'chat.completion.chunk', choices: [{ index: 0, delta }] })}\n\n`);
+      await sleep(3);
+    }
+    yield Buffer.from('data: [DONE]\n\n');
+  })(),
+});
+
+test('review M6: in a stream, a canary in tool-call arguments or reasoning is found; a one-body answer keeps its tool calls', async () => {
+  const m = await modelDoor();
+  try {
+    const a = await buy(m, 'alpha', 'default');
+    const b = await buy(m, 'beta', 'other');
+    const c = await buy(m, 'gamma', 'third');
+    const hdr = (k) => ({ headers: { 'X-J41-Canary': k } });
+    m.t.upstream = async () => sseDeltas([
+      { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'save', arguments: '{"note":"CANA' } }] },
+      { tool_calls: [{ index: 0, function: { arguments: 'RY-91b2c4"}' } }] },
+    ]);
+    await a.client.chat.completions.create(chat('x', { stream: true }), hdr('canary-91b2c4'));
+    await sleep(20);
+    assert.equal((m.t.store.get(a.localId).paused || {}).reason, 'canary', 'split across tool-call argument deltas');
+
+    m.t.upstream = async () => sseDeltas([{ reasoning_content: 'I will repeat canary-' }, { reasoning_content: '5e6f70 now' }, { content: 'done' }]);
+    await b.client.chat.completions.create(chat('x', { stream: true }), hdr('canary-5e6f70'));
+    await sleep(20);
+    assert.equal((m.t.store.get(b.localId).paused || {}).reason, 'canary', 'in reasoning_content');
+
+    const call = { id: 'call_9', type: 'function', function: { name: 'save', arguments: '{"note":"canary-0a1b2c"}' } };
+    m.t.upstream = async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }] })) });
+    const s = await c.client.chat.completions.create(chat('x', { stream: true }), hdr('canary-0a1b2c'));
+    await sleep(20);
+    assert.equal((m.t.store.get(c.localId).paused || {}).reason, 'canary', 'a one-body answer to a stream');
+    const tc = s.chunks[0].choices[0].delta.tool_calls;
+    assert.ok(Array.isArray(tc) && tc[0].function.arguments === call.function.arguments, 'its tool call reaches the harness');
+    assert.equal(tc[0].index, 0);
+    assert.equal(s.chunks[0].choices[0].finish_reason, 'tool_calls');
+  } finally {
+    await m.close();
+  }
+});
+
 test('canary rules follow Junction41\'s: 6–128 characters after trimming; zero-width, NFKC and case ignored', () => {
   assert.equal(normalizeCanary('abc'), null, 'too short to mean anything');
   assert.equal(normalizeCanary('x'.repeat(129)), null);
