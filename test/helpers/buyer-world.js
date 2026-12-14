@@ -73,6 +73,8 @@ async function buyerWorld({
     failTopups: 0, notServed: [], loseTopupResponses: 0,
     // 1F Task 7: disputes posted, Junction41's latest per contract, and how often one was read.
     disputes: [], disputeOf: new Map(), disputeReads: 0,
+    // 1F Task 9: reviews posted (and how many to fail first), and a millisecond clock a test may drive (t.ms).
+    reviews: [], reviewFails: 0, ms: null, reviewPosts: 0, reviewRefuse: null,
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -258,6 +260,18 @@ async function buyerWorld({
       if (proof) w.records.set(id, { ...r, disputeSeconds: (r.disputeSeconds || 0) + 600 });
       return d;
     },
+    submitContractReview: async (id, body) => {
+      t.reviewPosts += 1;
+      if (t.reviewRefuse) throw err(400, t.reviewRefuse);
+      if (t.reviewFails > 0) { t.reviewFails -= 1; throw err(503, 'CHAIN_UNAVAILABLE'); }
+      const m = /^J41-CONTRACT-REVIEW\|v:1\|Nonce:([0-9a-f]{64})\|Calls:(\d+)\|P50ms:(\d+)\|P95ms:(\d+)\|Errors:(\d+)\|Timeouts:(\d+)\|Rating:([0-5])\|Ts:\d+$/.exec(body.text);
+      const r = w.records.get(id);
+      if (!m || m[1] !== r.nonce) throw err(400, 'CONTRACT_TEXT_MISMATCH');
+      if (r.state !== 'ended') throw err(409, 'CONTRACT_STATE');
+      if (t.reviews.some((x) => x.id === id)) throw err(409, 'CONTRACT_REVIEWED');
+      t.reviews.push({ id, body, calls: Number(m[2]), p50: Number(m[3]), p95: Number(m[4]), errors: Number(m[5]), timeouts: Number(m[6]), rating: Number(m[7]) });
+      return { contractId: id };
+    },
     getContractDispute: async (id) => {
       t.disputeReads += 1;
       const d = t.disputeOf.get(id);
@@ -324,6 +338,7 @@ async function buyerWorld({
     },
     emit: (type, data) => t.bus.push({ type, data }),
     now: () => t.clock,
+    nowMs: () => (t.ms === null ? Date.now() : t.ms),
     sleep: sleep || (async (ms) => {
       t.clock += Math.ceil(ms / 1000);
       if (t.sellerLearns) { const f = t.sellerLearns; t.sellerLearns = null; await f(); } // a late webhook arrives meanwhile

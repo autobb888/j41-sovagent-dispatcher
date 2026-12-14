@@ -232,6 +232,8 @@ function buyerView(c, { approvals, autoTopUp }) {
     harnessId: req ? req.harnessId : null, requestId: req ? req.id : null, pred: c.pred || null,
     autoTopUp: autoTopUp.status(c.nonce),
     paymentUnknown: unknownPayments(c),
+    // 1F: the end-of-contract review: the harness's rating, and whether it was sent.
+    review: c.review ? { rating: c.review.rating ?? null, sent: c.review.sent === true } : null,
   };
 }
 function sellerView(agentId, c) {

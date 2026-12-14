@@ -30,7 +30,7 @@ const { encodeWrap, decodeWrap, wrapHash, encodeSealPublicKey } = require('@junc
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const {
   buildContractText, contractRef, buildContractPauseText, buildContractEndText, buildContractCheckpointText,
-  buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash,
+  buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash, buildContractReviewText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { findContradiction, readReceipt } = require('./contract-proof');
 const {
@@ -87,6 +87,43 @@ const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute'];
 const DISPUTABLE = ['divergence', 'contradiction'];
 /** 1F: an open dispute is read again this often, in case its webhook was lost. */
 const DISPUTE_CHECK_S = 600;
+/** 1F: how long after the end the harness may still rate a contract; past it the review is sent unrated. */
+const RATING_WINDOW_MS = 3_600_000;
+const RATING_WINDOW_S = RATING_WINDOW_MS / 1000;
+
+// ── 1F: what each call measured, in a record that never grows with the number of calls ──
+const MEASURE_BUCKETS = 24;
+/** calls, errors, timeouts, and time to first byte as a log-scale histogram: bucket i covers [2^i, 2^(i+1)) ms. */
+function freshMeasure() {
+  return { calls: 0, errors: 0, timeouts: 0, hist: new Array(MEASURE_BUCKETS).fill(0) };
+}
+/** One call: its outcome (ok | error | timeout), and its time to first byte when one arrived. */
+function measureCall(m, { outcome, firstByteMs }) {
+  m.calls += 1;
+  if (outcome === 'timeout') m.timeouts += 1;
+  else if (outcome === 'error') m.errors += 1;
+  if (Number.isFinite(firstByteMs) && firstByteMs >= 0) {
+    const i = firstByteMs < 1 ? 0 : Math.min(MEASURE_BUCKETS - 1, Math.floor(Math.log2(firstByteMs)));
+    m.hist[i] += 1;
+  }
+  return m;
+}
+/** The review's numbers: the median and the 95th percentile are read as their bucket's upper bound. */
+function measureSummary(m) {
+  const total = m.hist.reduce((a, b) => a + b, 0);
+  const at = (q) => {
+    if (!total) return 0;
+    const want = Math.ceil(q * total);
+    let cum = 0;
+    for (let i = 0; i < m.hist.length; i += 1) {
+      cum += m.hist[i];
+      if (cum >= want) return 2 ** (i + 1);
+    }
+    return 2 ** MEASURE_BUCKETS;
+  };
+  return { calls: m.calls, p50Ms: at(0.5), p95Ms: at(0.95), errors: m.errors, timeouts: m.timeouts };
+}
+const isTimeout = (e) => Boolean(e && (e.code === 'TIMEOUT' || e.statusCode === 408));
 /** A renewal switch waits at most this long (seconds) for the predecessor's calls in flight to finish. */
 const SWITCH_DRAIN_S = 180;
 /** A contract's effective term end in seconds (R10: extensions included), or null before Junction41 has given one. */
@@ -141,6 +178,8 @@ const isAmount = (v) => { try { return toSats(v) > 0n; } catch { return false; }
 function createBuyerEngine({
   agentId, buyer, network, client, store, keyChecker, signer, wallet, emit = () => {}, log = () => {},
   now = () => Math.floor(Date.now() / 1000), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = crypto.randomBytes,
+  // 1F: the clock each call's time to first byte is read from (ms).
+  nowMs = () => Date.now(),
 }) {
   const running = new Map();
   /** Renewals whose switch is being made (switchDue never runs one twice at once). */
@@ -184,7 +223,7 @@ function createBuyerEngine({
       }
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
-    save(nonce, { state: c.state });
+    save(nonce, c.state === 'ended' ? { state: c.state, endedAt: now() } : { state: c.state });
     if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active') closeOut(nonce);
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
     emit(`contract.${c.state}`, { localId: nonce, contractId: rec.id || c.id || null, state: c.state, reason: reason || null });
@@ -606,7 +645,7 @@ function createBuyerEngine({
 
   function freshLedger() {
     return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
-      faults: 0, kcDone: false, lastReceipt: null, receipts: [], resyncs: 0, hour: null };
+      faults: 0, kcDone: false, lastReceipt: null, receipts: [], resyncs: 0, hour: null, measure: freshMeasure() };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -844,7 +883,24 @@ function createBuyerEngine({
   }
 
   /** The call itself, with the retries a refusal before any content allows (each once). */
+  /** 1F: every content call is measured once, whatever happened to it (its retries inside are one call). */
   async function* callEvents(nonce, request) {
+    if (String(request.path || '').startsWith('/j41/')) { yield* callAttempts(nonce, request, null); return; }
+    const probe = { t0: nowMs(), firstByte: null, outcome: 'ok' };
+    try {
+      yield* callAttempts(nonce, request, probe);
+    } catch (e) {
+      probe.outcome = isTimeout(e) ? 'timeout' : 'error';
+      throw e;
+    } finally {
+      edit(nonce, (L) => {
+        const m = L.measure ? { ...L.measure, hist: [...L.measure.hist] } : freshMeasure();
+        L.measure = measureCall(m, { outcome: probe.outcome, firstByteMs: probe.firstByte });
+      });
+    }
+  }
+
+  async function* callAttempts(nonce, request, probe) {
     const tried = new Set();
     const content = !String(request.path || '').startsWith('/j41/');
     for (;;) {
@@ -857,7 +913,11 @@ function createBuyerEngine({
       try {
         for await (const ev of attempt(nonce, request)) {
           if (ev.type === 'refusal') refusal = ev.msg;
-          else if (ev.type === 'head') { head = ev; yield ev; }
+          else if (ev.type === 'head') {
+            if (probe && probe.firstByte === null) probe.firstByte = nowMs() - probe.t0;
+            head = ev;
+            yield ev;
+          }
           else if (ev.type === 'chunk') { text += ev.text; yield ev; }
           else if (ev.type === 'receipt') receipt = ev;
           else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 : refusal && (refusal.status >= 500 || refusal.status === 429));
@@ -871,6 +931,10 @@ function createBuyerEngine({
         if (content) inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
       }
       if (content) countHour(nonce, failed);
+      if (probe) {
+        const st = head ? head.status : refusal ? refusal.status : null;
+        probe.outcome = !failed ? 'ok' : st === 504 || st === 408 ? 'timeout' : 'error';
+      }
       if (head && content) {
         if (!receipt) {
           fault(nonce, 'an answer with no receipt');
@@ -1173,6 +1237,59 @@ function createBuyerEngine({
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_active', 'The contract is not active');
     await pause(nonce, reason);
     return { localId: nonce, paused: store.get(nonce).paused };
+  }
+
+  // ── 1F: the end-of-contract review ──
+  const reviewOf = (r) => r.review || { rating: null, sent: false, tries: 0, nextAt: 0 };
+  /** The harness's 1-5 rating: while the contract is live, or within RATING_WINDOW_MS of its end; the last one wins. */
+  async function rateContract(contractId, rating) {
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw codeErr('bad_rating', 'A rating is a whole number from 1 to 5');
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    const rv = reviewOf(r);
+    const live = r.step === 'done' && r.outcome === 'active' && LIVE.includes(r.state);
+    const ended = r.state === 'ended' && r.outcome === 'active' && (!Number.isInteger(r.endedAt) || now() < r.endedAt + RATING_WINDOW_S);
+    if (rv.sent || rv.failed || !(live || ended)) {
+      throw codeErr('rating_closed', 'A contract is rated while it is live, or within an hour of its end before its review is sent');
+    }
+    save(nonce, { review: { ...rv, rating } });
+    if (r.state === 'ended') await sendReview(nonce); // ended and rated: sent now
+    const after = reviewOf(store.get(nonce));
+    return { localId: nonce, rating, sent: after.sent === true };
+  }
+  /** The signed review, sent once; a failure is tried again with the report backoff; CONTRACT_REVIEWED counts as sent. */
+  async function sendReview(nonce) {
+    const r = store.get(nonce);
+    const rv = reviewOf(r);
+    const s = measureSummary(ledgerOf(nonce).measure || freshMeasure());
+    try {
+      const text = buildContractReviewText({ nonce, ...s, rating: rv.rating || 0, ts: now() });
+      await client.submitContractReview(r.id, { text, signature: await signer.signMessage(text) });
+      save(nonce, { review: { ...rv, sent: true, sentAt: now() } });
+    } catch (e) {
+      if (e && e.code === 'CONTRACT_REVIEWED') { save(nonce, { review: { ...rv, sent: true, sentAt: now() } }); return; }
+      if (refusedForGood(e)) {
+        save(nonce, { review: { ...rv, failed: e.code || String(e.statusCode) } });
+        log(`[contract] ${nonce.slice(0, 12)}… review refused for good: ${e.code || e.message}`);
+        return;
+      }
+      const tries = (rv.tries || 0) + 1;
+      const backoff = Math.min((POLL_MIN_MS / 1000) * 2 ** (tries - 1), REPORT_MAX_MS / 1000);
+      save(nonce, { review: { ...rv, tries, nextAt: now() + backoff } });
+      log(`[contract] ${nonce.slice(0, 12)}… review not sent (${(e && (e.code || e.message)) || e}); again in ${backoff} s`);
+    }
+  }
+  /** Each ended contract's review: sent once it is rated, or once the rating window has passed unrated. */
+  async function sendReviewsDue() {
+    for (const r of store.list()) {
+      if (!mine(r) || !r.id || r.state !== 'ended' || r.outcome !== 'active') continue;
+      const rv = reviewOf(r);
+      if (rv.sent || rv.failed) continue;
+      if (!Number.isInteger(r.endedAt)) { save(r.nonce, { endedAt: now() }); continue; } // ended before 1F: the window starts now
+      if (rv.rating == null && now() < r.endedAt + RATING_WINDOW_S) continue;
+      if (now() < (rv.nextAt || 0)) continue;
+      await sendReview(r.nonce);
+    }
   }
 
   // ── 1F: disputes ──
@@ -1537,6 +1654,8 @@ function createBuyerEngine({
     renewContract,
     fileNotServed,
     checkDisputesDue,
+    rateContract,
+    sendReviewsDue,
     /** Resume every unfinished process (I11), top-up report and renewal switch. */
     start() {
       stopped = false;
@@ -1590,4 +1709,7 @@ function unknownPayments(rec) {
   return out;
 }
 
-module.exports = { createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE };
+module.exports = {
+  createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE,
+  freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
+};

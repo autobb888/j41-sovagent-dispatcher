@@ -415,6 +415,12 @@ test('1F: the buyer signer signs a dispute text, and nothing shaped like one tha
   assert.match(await signer.signMessage(buildContractDisputeText({ ...d, basis: 'proof' })), /\S/);
   await assert.rejects(signer.signMessage(`${buildContractDisputeText(d)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
   await assert.rejects(signer.signMessage(buildContractDisputeText(d).replace('Basis:count', 'Basis:other')), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  // Task 9: the measured review, of the exact shape.
+  const { buildContractReviewText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+  const rv = { nonce: d.nonce, calls: 120, p50Ms: 512, p95Ms: 4096, errors: 2, timeouts: 1, rating: 0, ts: NOW };
+  assert.match(await signer.signMessage(buildContractReviewText(rv)), /\S/);
+  await assert.rejects(signer.signMessage(buildContractReviewText(rv).replace('Rating:0', 'Rating:6')), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  await assert.rejects(signer.signMessage(`${buildContractReviewText(rv)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
   // The seller answers a dispute; the buyer's key never signs an answer.
   await assert.rejects(signer.signMessage(buildContractDisputeAnswerText({ nonce: d.nonce, answer: 'accept', ts: NOW })), /CONTRACT_SIGN_REFUSED|Only this buyer/);
 });

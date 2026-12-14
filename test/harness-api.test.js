@@ -16,7 +16,7 @@ const { createFrontDoor } = require('../src/harness-frontdoor');
 const { createIdempotency } = require('../src/harness-api');
 const { startControlApi } = require('../src/control-api');
 const { _resetDispatcherRateLimit } = require('../src/spend-policy');
-const { buyerWorld, TERMS } = require('./helpers/buyer-world');
+const { buyerWorld, TERMS, chatAnswer } = require('./helpers/buyer-world');
 const { SELLER, TERMS_HASH } = require('./helpers/seller-world');
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -41,6 +41,8 @@ function fakeEngine(agentId) {
   };
   e.whenDone = (id) => new Promise((res) => e.waiters.set(id, res));
   e.listContracts = () => e.records;
+  e.ratings = [];
+  e.rateContract = async (id, rating) => { e.ratings.push([id, rating]); return { rating }; };
   e.start = () => {};
   e.stop = () => {};
   e.activate = async (localId) => {
@@ -104,16 +106,17 @@ test('every harness route answers only its own harness: the owner gets 403, anot
     const routes = d.fd.routes.filter((r) => r.path.startsWith('/v1/harness/'));
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), [
       'GET /v1/harness/catalog', 'GET /v1/harness/contracts', 'GET /v1/harness/contracts/:id', 'GET /v1/harness/events', 'GET /v1/harness/jobs/:id',
-      'GET /v1/harness/models/:alias/v1/models', 'GET /v1/harness/requests/:id', 'POST /v1/harness/models/:alias/v1/chat/completions',
-      'POST /v1/harness/requests',
+      'GET /v1/harness/models/:alias/v1/models', 'GET /v1/harness/requests/:id', 'POST /v1/harness/contracts/:id/rating',
+      'POST /v1/harness/models/:alias/v1/chat/completions', 'POST /v1/harness/requests',
     ]);
     const sample = (p) => p.replace(':id', p.includes('requests') ? reqId : localId);
     for (const r of routes) {
-      const body = r.method === 'GET' ? undefined : { ...ask(), idempotencyKey: 'owner' };
+      const body = r.method === 'GET' ? undefined : r.path.endsWith('/rating') ? { rating: 4 } : { ...ask(), idempotencyKey: 'owner' };
       assert.equal((await s.call(r.method, sample(r.path), s.api.token, body)).status, 403, `${r.method} ${r.path} with the owner token`);
     }
     for (const r of routes.filter((x) => x.path.includes(':id'))) {
-      assert.equal((await s.call(r.method, sample(r.path), b.token)).status, 404, `${r.method} ${r.path} with another harness's token`);
+      const body = r.path.endsWith('/rating') ? { rating: 4 } : undefined;
+      assert.equal((await s.call(r.method, sample(r.path), b.token, body)).status, 404, `${r.method} ${r.path} with another harness's token`);
     }
     assert.deepEqual((await s.call('GET', '/v1/harness/contracts', b.token)).body.data, []);
     assert.equal((await s.call('GET', `/v1/harness/contracts/${cid}`, b.token)).status, 404, 'by Junction41 id too');
@@ -381,4 +384,61 @@ test('review M8: idempotency keys named __proto__ or constructor are ordinary ke
   idem = createIdempotency({ dir, now: () => clock.t });
   assert.deepEqual(await idem.run('h3', '__proto__', { z: 1 }, fn), { requestId: fresh.requestId, replay: true });
   assert.equal(({}).requestId, undefined, 'nothing reached Object.prototype');
+});
+
+// ── 1F Task 9: the harness rates its contract; the review is sent once ──────────────────────────────────────────────
+test('a harness cannot rate another harness\'s contract', async () => {
+  const d = door();
+  const a = await harness(d, 'alpha');
+  const b = await harness(d, 'beta');
+  const s = await serve(d.fd);
+  try {
+    await s.call('POST', '/v1/harness/requests', a.token, { ...ask(), idempotencyKey: 'r1' });
+    const e = d.engines['agent-b'];
+    const localId = e.calls[0].localId;
+    await e.activate(localId);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${localId}/rating`, b.token, { rating: 5 })).status, 404);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${localId}/rating`, s.api.token, { rating: 5 })).status, 403);
+    for (const bad of [0, 6, 2.5, '4', null]) {
+      assert.equal((await s.call('POST', `/v1/harness/contracts/${localId}/rating`, a.token, { rating: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.deepEqual(e.ratings, [], 'nothing reached 1C');
+    const ok = await s.call('POST', `/v1/harness/contracts/${e.records[0].id}/rating`, a.token, { rating: 4 });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(e.ratings, [[localId, 4]], 'by Junction41 id too, passed on by localId');
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('the review is sent once at the end with the harness rating', async () => {
+  const { t, d } = await realDoor();
+  const a = await harness(d, 'alpha');
+  const s = await serve(d.fd);
+  try {
+    await s.call('POST', '/v1/harness/requests', a.token, { ...ask(), idempotencyKey: 'rv1' });
+    const localId = t.engine.listContracts()[0].nonce;
+    assert.equal(await t.engine.whenDone(localId), 'active');
+    t.ms = 1_000_000;
+    t.upstream = async () => { t.ms += 900; return chatAnswer(); };
+    assert.equal((await t.engine.contractCall(localId, { method: 'POST', path: '/v1/chat/completions', headers: {}, body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }) })).status, 200);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${localId}/rating`, a.token, { rating: 2 })).status, 200);
+    await d.fd.fleet.endContract(localId, 'buyer');
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${localId}/rating`, a.token, { rating: 5 })).status, 200, 'the last rating wins, within the hour');
+    assert.equal(t.reviews.length, 1, 'ended and rated: sent at once');
+    assert.deepEqual({ calls: t.reviews[0].calls, p50: t.reviews[0].p50, rating: t.reviews[0].rating }, { calls: 1, p50: 1024, rating: 5 });
+    await d.fd.autoRenew.tick();
+    t.clock += 7200;
+    await d.fd.autoRenew.tick();
+    assert.equal(t.reviews.length, 1, 'once');
+    const r = await s.call('POST', `/v1/harness/contracts/${localId}/rating`, a.token, { rating: 1 });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'rating_closed');
+    const owner = await s.call('GET', '/v1/owner/contracts', s.api.token);
+    assert.deepEqual(owner.body.data.find((c) => c.localId === localId).review, { rating: 5, sent: true });
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
 });

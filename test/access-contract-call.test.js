@@ -534,3 +534,146 @@ test('1F: concurrent calls chain in settle order', async () => {
   assert.equal(receiptIn(kept[0]).prev, '0'.repeat(64));
   for (let i = 1; i < 4; i++) assert.equal(receiptIn(kept[i]).prev, sha256hex1F(Buffer.from(kept[i - 1].plaintext, 'base64')));
 });
+
+// ── 1F Task 9: each call measured; the review sent once ─────────────────────────────────────────────────────────────
+const { measureCall, measureSummary, freshMeasure } = require('../src/access-contract-buyer');
+const answerIn = (t, ms, status = 200) => async () => {
+  t.ms += ms; // the seller's upstream takes `ms` before its first byte
+  return status === 200 ? chatAnswer() : { status, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'x' }) };
+};
+
+test('each call is measured: errors, timeouts and first-byte time', async () => {
+  const t = await activeWorld();
+  t.ms = 1_000_000;
+  t.upstream = answerIn(t, 300);
+  assert.equal((await call(t, 'one')).status, 200);
+  t.upstream = answerIn(t, 3000, 500);
+  assert.equal((await call(t, 'two')).status, 500);
+  t.upstream = answerIn(t, 70_000, 504);
+  assert.equal((await call(t, 'three')).status, 504);
+  const m = rec(t).ledger.measure;
+  assert.deepEqual({ calls: m.calls, errors: m.errors, timeouts: m.timeouts }, { calls: 3, errors: 1, timeouts: 1 });
+  assert.equal(m.hist.length, 24);
+  const at = (ms) => Math.floor(Math.log2(ms));
+  assert.equal(m.hist[at(300)], 1, '300 ms in [256, 512)');
+  assert.equal(m.hist[at(3000)], 1);
+  assert.equal(m.hist[at(70_000)], 1);
+  assert.equal(m.hist.reduce((a, b) => a + b, 0), 3);
+});
+
+test('the measure record stays the same size after 10,000 calls; p50 and p95 are bucket upper bounds', () => {
+  const m = freshMeasure();
+  const size0 = JSON.stringify(m).length;
+  for (let i = 0; i < 10_000; i += 1) {
+    const ms = i % 100 < 50 ? 100 : i % 100 < 95 ? 300 : 5000;
+    measureCall(m, { outcome: i % 1000 === 0 ? 'timeout' : i % 500 === 0 ? 'error' : 'ok', firstByteMs: ms });
+  }
+  assert.deepEqual(Object.keys(m).sort(), ['calls', 'errors', 'hist', 'timeouts']);
+  assert.equal(m.hist.length, 24);
+  assert.ok(JSON.stringify(m).length < size0 + 40, `${JSON.stringify(m).length} bytes: only the digits of the counts grew`);
+  assert.deepEqual(measureSummary(m), { calls: 10_000, p50Ms: 128, p95Ms: 512, errors: 10, timeouts: 10 });
+  measureCall(m, { outcome: 'error', firstByteMs: null }); // no first byte: counted, not timed
+  assert.equal(m.hist.reduce((a, b) => a + b, 0), 10_000);
+  measureCall(m, { outcome: 'ok', firstByteMs: 0 });
+  measureCall(m, { outcome: 'ok', firstByteMs: 2 ** 30 });
+  assert.equal(m.hist[0], 1, 'under 1 ms is the first bucket');
+  assert.equal(m.hist[23], 1, 'past 2^24 ms is the last bucket');
+  assert.deepEqual(measureSummary(freshMeasure()), { calls: 0, p50Ms: 0, p95Ms: 0, errors: 0, timeouts: 0 });
+});
+
+test('without a rating the review is sent after the window, rating 0', async () => {
+  const t = await activeWorld();
+  t.ms = 1_000_000;
+  t.upstream = answerIn(t, 300);
+  await call(t, 'one');
+  await t.engine.endContract(t.localId, 'buyer');
+  assert.equal(rec(t).state, 'ended');
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 0, 'the harness may still rate it');
+  t.clock += 3599;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 0);
+  t.clock += 1;
+  t.reviewFails = 1;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 0, 'a failure is tried again');
+  assert.equal(rec(t).review.sent, false);
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 0, 'not before its backoff');
+  t.clock += 300;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 1);
+  assert.deepEqual({ calls: t.reviews[0].calls, p50: t.reviews[0].p50, p95: t.reviews[0].p95, errors: t.reviews[0].errors, timeouts: t.reviews[0].timeouts, rating: t.reviews[0].rating },
+    { calls: 1, p50: 512, p95: 512, errors: 0, timeouts: 0, rating: 0 });
+  assert.match(t.reviews[0].body.text, new RegExp(`^J41-CONTRACT-REVIEW\\|v:1\\|Nonce:${t.localId}\\|`));
+  assert.equal(rec(t).review.sent, true);
+  const posts = t.reviewPosts;
+  t.clock += 86_400;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 1, 'sent once');
+  assert.equal(t.reviewPosts, posts, 'and never posted again');
+  await assert.rejects(t.engine.rateContract(t.localId, 5), (e) => e.code === 'rating_closed');
+});
+
+test('a review Junction41 already holds counts as sent', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  await t.engine.endContract(t.localId, 'buyer');
+  t.reviews.push({ id: t.id, body: { text: 'earlier' } }); // sent before a crash lost the answer
+  await t.engine.rateContract(t.localId, 3);
+  assert.equal(rec(t).review.sent, true);
+  assert.equal(t.reviews.length, 1);
+});
+
+test('a rating is 1 to 5, the last one wins, and it closes an hour after the end', async () => {
+  const t = await activeWorld();
+  await assert.rejects(t.engine.rateContract(t.localId, 0), (e) => e.code === 'bad_rating');
+  await assert.rejects(t.engine.rateContract(t.localId, 6), (e) => e.code === 'bad_rating');
+  await assert.rejects(t.engine.rateContract(t.localId, 2.5), (e) => e.code === 'bad_rating');
+  await t.engine.rateContract(t.localId, 2);
+  await t.engine.rateContract(t.localId, 4);
+  assert.equal(rec(t).review.rating, 4);
+  assert.equal(t.reviews.length, 0, 'nothing is sent while the contract is live');
+  await t.engine.endContract(t.localId, 'buyer');
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 1, 'rated before the end: sent at the first pass after it');
+  assert.equal(t.reviews[0].rating, 4);
+});
+
+test('a rating an hour after the end is refused, even before the review went out', async () => {
+  const t = await activeWorld();
+  await t.engine.endContract(t.localId, 'buyer');
+  t.clock += 3599;
+  await t.engine.rateContract(t.localId, 3);
+  const u = await activeWorld();
+  await u.engine.endContract(u.localId, 'buyer');
+  u.clock += 3600;
+  await assert.rejects(u.engine.rateContract(u.localId, 3), (e) => e.code === 'rating_closed');
+  assert.equal(u.reviewPosts, 0);
+});
+
+test('a review Junction41 refuses for good is not posted again', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  await t.engine.endContract(t.localId, 'buyer');
+  t.reviewRefuse = 'CONTRACT_REVIEW_BAD';
+  await t.engine.rateContract(t.localId, 4);
+  assert.equal(t.reviewPosts, 1);
+  assert.equal(rec(t).review.failed, 'CONTRACT_REVIEW_BAD');
+  t.clock += 7200;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviewPosts, 1);
+});
+
+test('a relay that goes idle is a timeout; any other failure is an error', async () => {
+  const t = await activeWorld();
+  const relay = t.client.relayFrames;
+  t.client.relayFrames = async function* idle() { throw Object.assign(new Error('Relay went idle'), { code: 'TIMEOUT', statusCode: 408 }); };
+  await assert.rejects(call(t, 'one'));
+  t.client.relayFrames = async function* broken() { throw Object.assign(new Error('truncated'), { code: 'RELAY_TRUNCATED', statusCode: 502 }); };
+  await assert.rejects(call(t, 'two'));
+  t.client.relayFrames = relay;
+  const m = rec(t).ledger.measure;
+  assert.deepEqual({ calls: m.calls, errors: m.errors, timeouts: m.timeouts }, { calls: 2, errors: 1, timeouts: 1 });
+  assert.equal(m.hist.reduce((a, b) => a + b, 0), 0, 'no first byte, no time');
+});

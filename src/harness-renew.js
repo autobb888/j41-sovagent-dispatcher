@@ -103,6 +103,8 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
       if (typeof fleet.fileNotServedDue === 'function') await fleet.fileNotServedDue(log);
       // 1F: and reads open disputes again every 10 minutes.
       if (typeof fleet.checkDisputesDue === 'function') await fleet.checkDisputesDue(log);
+      // 1F: and sends the end-of-contract reviews that are due.
+      if (typeof fleet.sendReviewsDue === 'function') await fleet.sendReviewsDue(log);
       const t = Math.floor(now() / 1000);
       for (const c of fleet.live()) {
         const r = approvals.forContract(c.nonce);

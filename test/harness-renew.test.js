@@ -307,3 +307,21 @@ test('1F: a dispute found while its webhook was lost reaches the queue and the h
     await m.close();
   }
 });
+
+test('1F: an unrated review goes out from the minute\'s housekeeping once the hour after the end has passed', async () => {
+  const m = await renewDoor();
+  try {
+    const a = await buy(m);
+    assert.equal((await callAlias(m, a)).status, 200);
+    await m.fd.fleet.endContract(a.localId, 'buyer');
+    await m.fd.autoRenew.tick();
+    assert.equal(m.t.reviews.length, 0, 'the harness may still rate it');
+    m.t.clock += 3600;
+    await m.fd.autoRenew.tick();
+    assert.equal(m.t.reviews.length, 1);
+    assert.equal(m.t.reviews[0].rating, 0);
+    assert.equal(m.t.reviews[0].calls, 1);
+  } finally {
+    await m.close();
+  }
+});

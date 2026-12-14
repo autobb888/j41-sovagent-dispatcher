@@ -182,6 +182,15 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
       }),
     },
     {
+      // 1F: the harness rates its own contract, 1 to 5 (the review is signed and sent by 1C, once).
+      method: 'POST', path: '/v1/harness/contracts/:id/rating', handler: guard(async ({ auth, params, body }) => {
+        const { c } = ownContract(harnessOf(auth), params.id);
+        const rating = body ? body.rating : undefined;
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw httpErr(400, 'bad_rating', 'A rating is a whole number from 1 to 5');
+        return { status: 200, body: { data: await fleet.rateContract(c.nonce, rating) } };
+      }),
+    },
+    {
       // Sovagent jobs through the harness API come in stage 4.
       method: 'GET', path: '/v1/harness/jobs/:id', handler: guard(({ auth }) => {
         harnessOf(auth);

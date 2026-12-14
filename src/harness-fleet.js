@@ -61,10 +61,18 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
     renewContract: (id, opts) => must(id).renewContract(id, opts),
     contractCall: async (id, req, opts) => must(id).contractCall(id, req, opts),
     pauseContract: async (id, reason) => must(id).pauseContract(id, reason),
+    rateContract: async (id, rating) => must(id).rateContract(id, rating),
     /** Each engine's due renewal switches (R10), one engine after another. */
     async switchDue() {
       for (const e of engines.values()) {
         if (e && typeof e.switchDue === 'function') await e.switchDue();
+      }
+    },
+    /** 1F: each engine's ended contracts whose review is due (rated, or the rating window passed). */
+    async sendReviewsDue(log = () => {}) {
+      for (const e of engines.values()) {
+        if (!e || typeof e.sendReviewsDue !== 'function') continue;
+        try { await e.sendReviewsDue(); } catch (err) { log(`[harness] reviews: ${err && err.message}`); }
       }
     },
     /** 1F: each engine's open disputes not read for 10 minutes are read again (a lost webhook is not a lost finding). */
