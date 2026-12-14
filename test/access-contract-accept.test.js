@@ -31,7 +31,7 @@ const NOW = Math.floor(Date.now() / 1000);
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'accept-')); }
 const plainKeystore = { isUnlocked: () => false };
 
-async function world({ maxContracts = 2, listingOver = {} } = {}) {
+async function world({ maxContracts = 2, listingOver = {}, txCheck = null } = {}) {
   const sellerKey = testKey();
   const buyerKey = testKey();
   const intakeStore = intake.createIntakeStore(tmpDir(), { keystore: plainKeystore });
@@ -51,7 +51,7 @@ async function world({ maxContracts = 2, listingOver = {} } = {}) {
       : { ok: false, reason: 'chain_mismatch' }) },
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
-    now: () => NOW, log: (l) => logs.push(l),
+    now: () => NOW, log: (l) => logs.push(l), txCheck,
   });
   const request = async (over = {}) => {
     const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: sellerIntake.keypair.pub,
@@ -279,4 +279,96 @@ test('the store flushes every 10 s and at stop, with its timer unref\'d', async 
   store.update(nonce, (r) => { r.counters.calls = 2; });
   store.stop();
   assert.equal(read(), 2);
+});
+
+const TX = (ch) => ch.repeat(64);
+
+test('credit: on active and topup the seller credits the confirmed payments once, from its own record', async () => {
+  const w = await world();
+  const req = await w.request();
+  await w.engine.onContractRequested(req.record.id);
+  w.records.set(req.record.id, { ...req.record, state: 'active', credited: [{ txid: TX('a'), kind: 'initial', amount: '0.5' }] });
+  assert.equal((await w.engine.onContractEvent('contract.active', req.record.id)).ok, true);
+  let rec = w.store.get(req.nonce);
+  assert.equal(rec.state, 'active');
+  assert.equal(rec.ledger.creditedSats, '50000000');
+  await w.engine.onContractEvent('contract.active', req.record.id);
+  assert.equal(w.store.get(req.nonce).ledger.creditedSats, '50000000', 'a repeated event credits nothing twice');
+  w.records.set(req.record.id, { ...w.records.get(req.record.id), credited: [{ txid: TX('a'), kind: 'initial', amount: '0.5' }, { txid: TX('b'), kind: 'topup', amount: '0.00000001' }] });
+  await w.engine.onContractEvent('contract.topup', req.record.id);
+  rec = w.store.get(req.nonce);
+  assert.equal(rec.ledger.creditedSats, '50000001');
+  assert.deepEqual(rec.ledger.creditedTxids, [TX('a'), TX('b')]);
+  const onDisk = JSON.parse(fs.readFileSync(path.join(w.store.dir, 'contracts', `${req.nonce}.json`), 'utf8'));
+  assert.equal(onDisk.ledger.creditedSats, '50000001', 'a credit is on disk at once');
+});
+
+test('credit: with its own node the seller credits only a txid its node confirms pays it (R3)', async () => {
+  const asked = [];
+  const w = await world({ txCheck: async (txid, want) => { asked.push([txid, want]); return txid === TX('a') ? true : txid === TX('c') ? false : undefined; } });
+  const req = await w.request();
+  await w.engine.onContractRequested(req.record.id);
+  w.records.set(req.record.id, { ...req.record, state: 'active', credited: [{ txid: TX('a'), kind: 'initial', amount: '1' }, { txid: TX('c'), kind: 'topup', amount: '2' }, { txid: TX('d'), kind: 'topup', amount: '4' }] });
+  await w.engine.onContractEvent('contract.topup', req.record.id);
+  assert.equal(w.store.get(req.nonce).ledger.creditedSats, '100000000', 'a node that does not answer yes credits nothing');
+  assert.deepEqual(asked[0], [TX('a'), { pay: PAY, amount: '1', currency: 'VRSCTEST' }]);
+  assert.ok(w.logs.some((l) => l.includes(TX('c').slice(0, 12)) && l.includes('not confirmed')));
+});
+
+test('credit: a carried amount is credited when the predecessor settles (C2), once', async () => {
+  const w = await world({ maxContracts: 5 });
+  const first = await w.request({ mode: 'metered_term' });
+  await w.engine.onContractRequested(first.record.id);
+  w.records.set(first.record.id, { ...first.record, state: 'active', credited: [] });
+  await w.engine.onContractEvent('contract.active', first.record.id);
+  const renewal = await w.request({ pred: first.nonce, carry: 'all' });
+  assert.equal((await w.engine.onContractRequested(renewal.record.id)).action, 'accepted');
+  w.records.set(renewal.record.id, { ...renewal.record, state: 'active', carriedAmount: '0.3', credited: [] });
+  const noCarry = await w.request({ pred: first.nonce, carry: '0' });
+  await w.engine.onContractRequested(noCarry.record.id);
+  w.records.set(noCarry.record.id, { ...noCarry.record, state: 'active', carriedAmount: '0.6', credited: [] });
+  const second = await w.request();
+  await w.engine.onContractRequested(second.record.id);
+  w.records.set(second.record.id, { ...second.record, state: 'active', credited: [] });
+  await w.engine.onContractEvent('contract.active', second.record.id);
+  const otherRenewal = await w.request({ pred: second.nonce, carry: 'all' });
+  await w.engine.onContractRequested(otherRenewal.record.id);
+  w.records.set(otherRenewal.record.id, { ...otherRenewal.record, state: 'active', carriedAmount: '0.7', credited: [] });
+  w.records.set(first.record.id, { ...first.record, state: 'ended', credited: [] });
+  await w.engine.onContractEvent('contract.settled', first.record.id);
+  assert.equal(w.store.get(renewal.nonce).ledger.carriedSats, '30000000');
+  assert.equal(w.store.get(noCarry.nonce).ledger.carriedSats, undefined, 'Carry:0 carries nothing');
+  assert.equal(w.store.get(otherRenewal.nonce).ledger.carriedSats, undefined, 'another predecessor\'s renewal');
+  assert.equal(w.store.get(first.nonce).state, 'ended');
+  w.records.set(renewal.record.id, { ...w.records.get(renewal.record.id), carriedAmount: '0.4' });
+  await w.engine.onContractEvent('contract.settled', first.record.id);
+  assert.equal(w.store.get(renewal.nonce).ledger.carriedSats, '30000000', 'credited once');
+});
+
+test('state: an expired or ended contract frees its slot in the pool', async () => {
+  const w = await world({ maxContracts: 1 });
+  const a = await w.request();
+  assert.equal((await w.engine.onContractRequested(a.record.id)).action, 'accepted');
+  const b = await w.request();
+  assert.equal((await w.engine.onContractRequested(b.record.id)).action, 'full');
+  w.records.set(a.record.id, { ...a.record, state: 'expired_unpaid' });
+  await w.engine.onContractEvent('contract.expired_unpaid', a.record.id);
+  assert.equal(w.store.get(a.nonce).state, 'expired_unpaid');
+  const c = await w.request();
+  assert.equal((await w.engine.onContractRequested(c.record.id)).action, 'accepted');
+  assert.equal((await w.engine.onContractEvent('contract.active', 'no-such-id')).ok, false);
+  w.records.set(c.record.id, { ...c.record, seller: OTHER_BUYER, state: 'ended' });
+  assert.equal((await w.engine.onContractEvent('contract.ended', c.record.id)).reason, 'not_ours');
+  assert.equal(w.store.get(c.nonce).state, 'accepted', 'a record naming another seller changes nothing');
+});
+
+test('state: a request refused locally is never credited, whatever the record says', async () => {
+  const w = await world();
+  const stranger = await generateSealKeys(new Uint8Array(crypto.randomBytes(32)), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
+  const req = await w.request({ wrapTo: stranger.pub });
+  assert.equal((await w.engine.onContractRequested(req.record.id)).reason, 'intake_unopenable');
+  w.records.set(req.record.id, { ...req.record, state: 'active', credited: [{ txid: TX('a'), kind: 'initial', amount: '5' }] });
+  assert.equal((await w.engine.onContractEvent('contract.active', req.record.id)).reason, 'unknown');
+  assert.equal(w.store.get(req.nonce).state, 'refused');
+  assert.equal(w.store.get(req.nonce).ledger.creditedSats, undefined);
 });

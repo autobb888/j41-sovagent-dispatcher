@@ -59,6 +59,7 @@ function createContractStore(dir, {
   }
 
   return {
+    dir,
     create(nonce, facts) {
       if (!HEX64.test(String(nonce))) throw new Error('A contract nonce is 64 lowercase hex');
       if (records.has(nonce)) {

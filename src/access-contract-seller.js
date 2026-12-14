@@ -38,6 +38,13 @@ const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
 /** States a predecessor may be in (as Junction41 checks it). */
 const PRED_LIVE = ['active', 'paused', 'suspended'];
 
+/** A decimal amount (up to 8 places) in satoshis. */
+function toSats(v) {
+  const m = /^([0-9]{1,12})(?:\.([0-9]{1,8}))?$/.exec(String(v));
+  if (!m) throw new Error(`Not an amount: ${String(v).slice(0, 24)}`);
+  return BigInt(m[1]) * 100000000n + BigInt((m[2] || '').padEnd(8, '0'));
+}
+
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hex = (u8) => Buffer.from(u8).toString('hex');
 
@@ -70,9 +77,11 @@ function rebuildBuyerText(c) {
  * @param {{checkIdentity(iaddr): Promise<{ok: boolean, state?: object, reason?: string}>}} o.keyChecker
  * @param {{signMessage(text): Promise<string>}} o.signer - createContractSigner
  * @param {(listingId: string) => Promise<{termsHash: string, terms: object, payAddresses: string[], sovguard: boolean, sgEpoch?: number}|null>} o.listing
+ * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} o.txCheck -
+ *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`
  */
 function createSellerEngine({
-  seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing,
+  seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes,
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
@@ -204,7 +213,61 @@ function createSellerEngine({
     return send(c, store.get(c.nonce), 'accepted');
   }
 
-  return { onContractRequested };
+  /** Credit the record's confirmed payments not yet credited (R3: through the seller's own node, when it has one). */
+  async function credit(c) {
+    const rec = store.get(c.nonce);
+    const done = new Set((rec.ledger && rec.ledger.creditedTxids) || []);
+    const fresh = [];
+    for (const p of Array.isArray(c.credited) ? c.credited : []) {
+      if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || done.has(p.txid)) continue;
+      if (txCheck && (await txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency })) !== true) {
+        log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… not confirmed by this node; not credited`);
+        continue;
+      }
+      fresh.push(p);
+      done.add(p.txid);
+    }
+    if (!fresh.length) return;
+    store.update(c.nonce, (r) => {
+      let sats = BigInt(r.ledger.creditedSats || '0');
+      for (const p of fresh) sats += toSats(p.amount);
+      r.ledger.creditedSats = sats.toString();
+      r.ledger.creditedTxids = [...(r.ledger.creditedTxids || []), ...fresh.map((p) => p.txid)];
+    });
+    store.flush();
+  }
+
+  /** C2: on a predecessor's settlement, each renewal that carries all is credited its carried amount, once. */
+  async function creditCarried(pred) {
+    for (const r of store.list()) {
+      if (r.role !== 'seller' || r.pred !== pred.nonce || r.carry !== 'all' || (r.ledger && r.ledger.carriedSats !== undefined)) continue;
+      const succ = await client.getContract(r.id);
+      if (!succ || succ.nonce !== r.nonce || succ.carriedAmount === null || succ.carriedAmount === undefined) continue;
+      store.update(r.nonce, (x) => { x.ledger.carriedSats = toSats(succ.carriedAmount).toString(); });
+      store.flush();
+    }
+  }
+
+  /**
+   * A contract webhook: contract.requested answers the request; every other event mirrors the record's state into
+   * the store (the pool counts it); contract.active and contract.topup credit, contract.settled credits renewals.
+   */
+  async function onContractEvent(type, id) {
+    if (type === 'contract.requested') return onContractRequested(id);
+    const c = await client.getContract(id);
+    if (!c || c.seller !== seller) return { ok: false, reason: 'not_ours' };
+    const rec = store.get(c.nonce);
+    if (!rec || rec.role !== 'seller' || !rec.answer || !rec.answer.text) return { ok: false, reason: 'unknown' };
+    if (rec.state !== c.state) {
+      store.update(c.nonce, (r) => { r.state = c.state; });
+      store.flush();
+    }
+    if (type === 'contract.active' || type === 'contract.topup') await credit(c);
+    if (type === 'contract.settled') await creditCarried(c);
+    return { ok: true };
+  }
+
+  return { onContractRequested, onContractEvent };
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, LIVE };
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE };

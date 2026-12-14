@@ -151,4 +151,4 @@ async function runListingTerms({ client, wif, network, verusId, name, raw, listi
   return { ok: true, txid: written.txid, unchanged: !written.written, termsHash: planned.termsHash, ...refresh };
 }
 
-module.exports = { TERMS_ENTRY_MAX_BYTES, planTerms, termsFromFlags, runListingTerms };
+module.exports = { TERMS_ENTRY_MAX_BYTES, TERMS_KIND, sovguardOn, planTerms, termsFromFlags, runListingTerms };

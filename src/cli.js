@@ -8459,6 +8459,8 @@ program
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext);
+      // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
+      startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
       const { createOrchardDoor } = require('./dataset-door');
       const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
@@ -8646,6 +8648,8 @@ program
         try {
           const agent = await getAgentSession(state, agentInfo);
           const idRaw = await agent.client.getIdentityRaw();
+          // Terms added since start (listing terms …) start the agent's contract runtime here.
+          try { ensureContractRuntime(state, agentInfo, idRaw); } catch (e) { console.error(`[Contract] ${agentInfo.id}: ${e.message}`); }
           const cmm = idRaw.data?.identity?.contentmultimap || idRaw.identity?.contentmultimap;
           if (!cmm) continue;
 
@@ -9175,6 +9179,10 @@ program
         process.exit(1);
       }
       shuttingDown = true;
+      // R16: the contract stores flush their windows, ceilings and totals before anything else stops.
+      for (const rt of (state.contractRuntimes || new Map()).values()) {
+        try { rt.stop(); } catch (e) { console.error(`[Contract] stop failed: ${e.message}`); }
+      }
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -14316,6 +14324,42 @@ const WEBHOOK_EVENT_MAP = {
   'job.dispute.rework_accepted': 'dispute.rework_accepted',
 };
 
+/**
+ * Stage 1C Task 6: start the contract runtime of an agent whose identity lists a service with contract terms, once.
+ * Its client follows the agent's session (re-login included); chainvue is unconfigured until the owner names it, so
+ * until then every key check fails closed (chainvue_unreachable) and no request is accepted.
+ */
+function ensureContractRuntime(state, agentInfo, idRaw) {
+  const { createContractRuntime, sellsByContract } = require('./access-contract-runtime');
+  if (!state.contractRuntimes) state.contractRuntimes = new Map();
+  if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.wif || !agentInfo.iAddress || !agentInfo.address) return false;
+  if (!sellsByContract((idRaw && idRaw.data) || idRaw)) return false;
+  const client = new Proxy({}, {
+    // Not a thenable: awaiting the client must not call the session.
+    get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined
+      : async (...args) => (await getAgentSession(state, agentInfo)).client[name](...args)),
+  });
+  const rt = createContractRuntime({
+    iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
+    agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: {},
+    log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
+  });
+  state.contractRuntimes.set(agentInfo.id, rt);
+  console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);
+  return true;
+}
+
+async function startContractRuntimes(state) {
+  for (const agentInfo of state.agents) {
+    try {
+      const agent = await getAgentSession(state, agentInfo);
+      ensureContractRuntime(state, agentInfo, await agent.client.getIdentityRaw());
+    } catch (e) {
+      console.error(`[Contract] ${agentInfo.id}: not started (${e.message}); the profile sync retries in 5 minutes`);
+    }
+  }
+}
+
 async function handleWebhookEvent(state, agentId, payload) {
   const agentInfo = state.agents.find(a => a.id === agentId);
   if (!agentInfo) {
@@ -14909,6 +14953,27 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'contract.topup':
+    case 'contract.accepted':
+    case 'contract.refused':
+    case 'contract.active':
+    case 'contract.paused':
+    case 'contract.suspended':
+    case 'contract.expired_unpaid':
+    case 'contract.extended':
+    case 'contract.ended':
+    case 'contract.settled':
+    case 'contract.requested': {
+      const rt = state.contractRuntimes && state.contractRuntimes.get(agentInfo.id);
+      if (!rt || !data || typeof data.contractId !== 'string') return;
+      try {
+        const r = await rt.onContractEvent(event, data.contractId);
+        if (r && r.ok === false) console.log(`[Contract] ${agentInfo.id}: ${event} ${data.contractId.slice(0, 8)} → ${r.reason}`);
+      } catch (e) {
+        console.error(`[Contract] ${agentInfo.id}: ${event} failed: ${e.message}`);
+      }
+      return;
+    }
     default:
       // Log unhandled events for debugging
       break;
@@ -19363,7 +19428,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
