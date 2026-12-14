@@ -1,0 +1,214 @@
+'use strict';
+// Stage 1C Task 11: top-up, low credit, end, renew and not-served reports.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Sandbox HOME before spend-policy loads: it resolves its paths from os.homedir() at require time.
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-lifecycle-test-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { ed25519 } = require('@noble/curves/ed25519');
+const SP = require('../src/spend-policy');
+const { activeWorld, chatAnswer, sats, amt } = require('./helpers/buyer-world');
+
+const CHAT = '/v1/chat/completions';
+const chat = (content = 'hi there', more = {}) => ({ method: 'POST', path: CHAT, headers: {}, body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content }], ...more }) });
+const call = (t, id = t.localId, content = 'hi there') => t.engine.contractCall(id, chat(content));
+const rec = (t, id = t.localId) => t.store.get(id);
+const events = (t, type) => t.bus.filter((e) => e.type === type);
+const topupReports = (t) => t.reports.filter((r) => r.body.kind === 'topup');
+
+/** Time passes for the spend gate: every recorded send moves a minute back (past its 30-second cooldown). */
+function age() {
+  const h = SP.loadSendHistory();
+  for (const r of h.global || []) r.timestamp -= 60_000;
+  for (const list of Object.values(h.perJob || {})) for (const r of list) r.timestamp -= 60_000;
+  SP.saveSendHistory(h);
+}
+const topUp = (t, amount) => { age(); return t.engine.topUp(t.localId, amount); };
+
+test.beforeEach(() => SP._resetDispatcherRateLimit(false));
+
+test('a top-up within the gate\'s cooldown of the last send is refused as retryable, and sends nothing', async () => {
+  const t = await activeWorld();
+  const before = t.sends.length;
+  await assert.rejects(t.engine.topUp(t.localId, '2'), (e) => e.code === 'gate_refused' && e.retryable === true);
+  assert.equal(t.sends.length, before);
+});
+
+test('a top-up pays the seller and the fee, reports its signed text, and is credited on both sides', async () => {
+  const t = await activeWorld(); // deposit 1, budget 10
+  const r = await topUp(t, '2');
+  assert.equal(r.reported, true);
+  assert.equal(r.owed, false);
+  const sent = t.sends[t.sends.length - 1];
+  assert.deepEqual(sent.map((o) => o.amount), [2, 0.1]);
+  const rep = topupReports(t);
+  assert.equal(rep.length, 1);
+  assert.equal(rep[0].body.txid, r.txid);
+  assert.match(rep[0].body.text, new RegExp(`^J41-CONTRACT-TOPUP\\|v:1\\|Nonce:${t.localId}\\|Txid:${r.txid}\\|Amt:2\\|Ts:[0-9]+$`));
+  assert.ok(rep[0].body.signature);
+  // The seller credits it; the next receipt's deposits include it and the buyer accepts the receipt.
+  assert.equal((await call(t)).status, 200);
+  assert.equal(events(t, 'contract.paused').length, 0);
+  assert.equal(rec(t).ledger.balance, amt(sats('3') - sats('0.0007')));
+});
+
+test('a top-up refused by the gate sends nothing', async () => {
+  const t = await activeWorld();
+  const before = t.sends.length;
+  // 1.05 already sent; 9 + 0.45 more passes the budget of 10.
+  await assert.rejects(topUp(t, '9'), (e) => e.code === 'gate_refused' && /budget/.test(e.message));
+  assert.equal(t.sends.length, before);
+  assert.equal(topupReports(t).length, 0);
+  assert.equal((rec(t).topups || []).length, 0, 'no intent kept for a refused top-up');
+});
+
+test('a top-up is refused on a pass, and on a contract that is not live', async () => {
+  const p = await activeWorld({}, { mode: 'pass', deposit: undefined });
+  await assert.rejects(topUp(p, '1'), (e) => e.code === 'not_metered');
+  const t = await activeWorld();
+  await t.engine.endContract(t.localId);
+  await assert.rejects(topUp(t, '1'), (e) => e.code === 'not_live');
+  assert.equal(topupReports(t).length + topupReports(p).length, 0);
+});
+
+test('a top-up whose report fails is retried after a restart, and credited once', async () => {
+  const t = await activeWorld();
+  t.failTopups = Infinity;
+  const r = await topUp(t, '2');
+  assert.equal(r.reported, false);
+  const sends = t.sends.length;
+  t.restart();
+  t.failTopups = 0;
+  t.engine.start();
+  await t.engine.whenTopupsReported(t.localId);
+  assert.equal(t.sends.length, sends, 'never sent again');
+  t.restart();
+  t.engine.start();
+  await t.engine.whenTopupsReported(t.localId);
+  const credited = t.w.records.get(t.id).credited.filter((c) => c.txid === r.txid);
+  assert.equal(credited.length, 1);
+  assert.equal(t.w.store.get(t.localId).ledger.creditedSats, (sats('1') + sats('2')).toString());
+  assert.equal(rec(t).topups[0].reported, true);
+});
+
+test('a top-up that lands after the contract ended is shown as owed', async () => {
+  const t = await activeWorld();
+  // Junction41 ended it; the buyer has not heard yet.
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), state: 'ended' });
+  const r = await topUp(t, '2');
+  assert.equal(r.reported, true);
+  assert.equal(r.owed, true);
+  assert.equal(rec(t).topups[0].owed, true);
+  assert.equal(events(t, 'contract.topup_owed').length, 1);
+});
+
+test('low_credit fires once per crossing below 10% of deposits', async () => {
+  const t = await activeWorld({}, { deposit: '0.003' }); // 7 units = 0.0007 a call
+  for (let i = 0; i < 4; i += 1) assert.equal((await call(t)).status, 200);
+  // 0.0023, 0.0016, 0.0009, 0.0002: below 0.0003 on the fourth.
+  assert.equal(events(t, 'contract.low_credit').length, 1);
+  assert.equal(events(t, 'contract.low_credit')[0].data.balance, '0.0002');
+  await topUp(t, '0.003');
+  for (let i = 0; i < 3; i += 1) assert.equal((await call(t)).status, 200);
+  // 0.0025, 0.0018, 0.0011: above 0.0006 again, no event.
+  assert.equal(events(t, 'contract.low_credit').length, 1);
+  assert.equal((await call(t)).status, 200); // 0.0004
+  assert.equal(events(t, 'contract.low_credit').length, 2);
+});
+
+test('endContract sends the end text, then a Final:1 checkpoint at the totals both hold', async () => {
+  const t = await activeWorld();
+  for (let i = 0; i < 3; i += 1) await call(t);
+  const r = await t.engine.endContract(t.localId);
+  assert.equal(r.state, 'ended');
+  assert.match(t.ends[0].text, /^J41-CONTRACT-END\|v:1\|Nonce:[0-9a-f]{64}\|By:buyer\|Reason:buyer\|Ts:[0-9]+$/);
+  const last = t.checkpoints[t.checkpoints.length - 1];
+  assert.match(last.text, /\|Seq:1\|Units:21\|Price:0\.0021\|Final:1\|/);
+  await assert.rejects(call(t), (e) => e.code === 'not_active');
+  await assert.rejects(t.engine.endContract(t.localId, 'seller_revoked'), /term or buyer/);
+});
+
+test('a settled contract\'s keys and payment permission are released', async () => {
+  const t = await activeWorld();
+  await call(t);
+  await t.engine.endContract(t.localId);
+  await t.settle(t.id);
+  assert.equal(SP.contractRecipientAllowed(SP.loadFinancialAllowlist(), t.localId, rec(t).pay), false);
+  assert.equal(t.store.key(t.localId, 'kContract'), null);
+});
+
+async function renewed(t, opts) {
+  const { localId } = t.engine.renewContract(t.localId, opts);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  return localId;
+}
+
+test('a renewal has its own keys, names its predecessor, and ends the predecessor at the switch', async () => {
+  const t = await activeWorld();
+  await call(t);
+  const s = await renewed(t, { carryCredit: true });
+  const [a, b] = [rec(t), rec(t, s)];
+  assert.notEqual(s, t.localId);
+  for (const k of ['buyerKeyId', 'buyerSigPk', 'relayHash', 'intakeWrap']) assert.notEqual(a[k], b[k], k);
+  assert.notDeepEqual(t.store.key(s, 'kContract'), t.store.key(t.localId, 'kContract'));
+  assert.match(b.text, new RegExp(`\\|Pred:${t.localId}\\|Carry:all\\|`));
+  assert.equal(t.w.records.get(t.id).state, 'ended');
+  assert.ok(t.checkpoints.some((c) => c.id === t.id && /\|Final:1\|/.test(c.text)), 'the predecessor\'s closing checkpoint');
+  assert.equal((await call(t, s)).status, 200);
+});
+
+test('Carry:all appears only when chosen, and never on a pass', async () => {
+  const t = await activeWorld();
+  const s = await renewed(t, { carryCredit: false });
+  assert.match(rec(t, s).text, new RegExp(`\\|Pred:${t.localId}\\|Carry:0\\|`));
+
+  const p = await activeWorld({}, { mode: 'pass', deposit: undefined });
+  const signed = p.signed.length;
+  assert.throws(() => p.engine.renewContract(p.localId, { carryCredit: true }), (e) => e.code === 'carry_needs_metered');
+  assert.equal(p.signed.length, signed, 'nothing signed');
+  const ps = await renewed(p, { carryCredit: false });
+  assert.match(rec(p, ps).text, /\|Carry:0\|/);
+});
+
+test('at the switch, the successor\'s balance starts at the predecessor\'s deposits less its final cumulative', async () => {
+  const t = await activeWorld(); // deposit 1
+  for (let i = 0; i < 3; i += 1) await call(t); // 0.0021
+  const s = await renewed(t, { carryCredit: true });
+  await t.settle(t.id);
+  assert.equal(rec(t, s).carriedSats, (sats('1') - sats('0.0021')).toString());
+  assert.equal((await call(t, s)).status, 200);
+  assert.equal(events(t, 'contract.paused').length, 0);
+  // Its own deposit of 1, plus 0.9979 carried, less this call's 0.0007.
+  assert.equal(rec(t, s).ledger.balance, amt(sats('1') + sats('0.9979') - sats('0.0007')));
+});
+
+test('a 30% failure hour files one not-served report; 20% files none', async () => {
+  for (const [failing, filed] of [[3, 1], [2, 0]]) {
+    const t = await activeWorld();
+    let n = 0;
+    t.upstream = async () => {
+      n += 1;
+      return n <= failing ? { status: 500, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"error":"down"}') } : chatAnswer();
+    };
+    for (let i = 0; i < 10; i += 1) await call(t);
+    t.clock += 3600;
+    await t.engine.fileNotServed(t.localId);
+    await t.engine.fileNotServed(t.localId);
+    assert.equal(t.notServed.length, filed, `${failing} of 10`);
+    if (filed) {
+      const { text, sig } = t.notServed[0].body;
+      assert.match(text, /^J41-CONTRACT-NOTSERVED\|v:1\|Nonce:[0-9a-f]{64}\|From:[0-9]+\|To:[0-9]+\|Failed:3\|Total:10\|Ts:[0-9]+$/);
+      const from = Number(/\|From:([0-9]+)\|/.exec(text)[1]);
+      const to = Number(/\|To:([0-9]+)\|/.exec(text)[1]);
+      assert.equal(to - from, 3600);
+      assert.ok(ed25519.verify(Buffer.from(sig, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(rec(t).buyerSigPk, 'hex')));
+    }
+  }
+});

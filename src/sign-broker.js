@@ -236,10 +236,12 @@ function createBuyerContractSigner({ wif, network = 'verustest', buyer }) {
   // Task 10: the buyer's pause and end of its own contracts (Junction41 checks the signer is the contract's buyer).
   const pause = /^J41-CONTRACT-PAUSE\|v:1\|Nonce:[0-9a-f]{64}\|Paused:(?:on|off)\|Ts:[0-9]{1,12}$/;
   const end = /^J41-CONTRACT-END\|v:1\|Nonce:[0-9a-f]{64}\|By:buyer\|Reason:(?:term|buyer|seller_revoked)\|Ts:[0-9]{1,12}$/;
+  // Task 11: the buyer's top-up report (Junction41 checks the contract, the transaction and the signer).
+  const topup = /^J41-CONTRACT-TOPUP\|v:1\|Nonce:[0-9a-f]{64}\|Txid:[0-9a-f]{64}\|Amt:[0-9]{1,12}(?:\.[0-9]{1,8})?\|Ts:[0-9]{1,12}$/;
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !(contract.test(text) || pause.test(text) || end.test(text))) {
-        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model contract request, pause or end is signed here');
+      if (typeof text !== 'string' || !(contract.test(text) || pause.test(text) || end.test(text) || topup.test(text))) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model contract request, pause, end or top-up is signed here');
       }
       return signMessage(wif, text, network);
     },

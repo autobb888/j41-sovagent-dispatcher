@@ -68,6 +68,8 @@ async function buyerWorld({
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
+    // Task 11: top-up reports that fail (a count), and the not-served reports posted.
+    failTopups: 0, notServed: [],
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -114,6 +116,31 @@ async function buyerWorld({
     return encodeFrame(sealFrame({ key: keys.s2b, signSecret: w.store.key(nonce, 'sellerSigSk'), header: head || header,
       plaintext: Buffer.from(JSON.stringify(next || msg)) }));
   }
+  /** Junction41's top-up report (1B Task 5): the signed text names this contract and transaction; late money is not credited. */
+  async function topupReport(id, body) {
+    if (t.failTopups > 0) { t.failTopups -= 1; throw err(503, 'CHAIN_UNAVAILABLE'); }
+    const r = w.records.get(id);
+    const m = /^J41-CONTRACT-TOPUP\|v:1\|Nonce:([0-9a-f]{64})\|Txid:([0-9a-f]{64})\|Amt:([0-9.]+)\|Ts:[0-9]+$/.exec(String(body.text));
+    if (!m || m[1] !== r.nonce || m[2] !== body.txid || !body.signature) throw err(400, 'CONTRACT_TEXT_MISMATCH');
+    if ((r.credited || []).some((c) => c.txid === body.txid)) throw err(409, 'TXID_ALREADY_USED');
+    if (!['active', 'paused', 'suspended'].includes(r.state)) return view(id); // the refund is filed; the SDK returns data only
+    w.records.set(id, { ...r, credited: [...(r.credited || []), { txid: body.txid, kind: 'topup', amount: m[3] }] });
+    await move(id, r.state);
+    return view(id);
+  }
+  /** Junction41's settlement (1B ledger.settle): a Carry:all successor that has paid gets the deposits less the final cumulative. */
+  t.settle = async (id) => {
+    const r = w.records.get(id);
+    let deposits = r.carriedAmount ? sats(r.carriedAmount) : 0n;
+    for (const c of r.credited || []) deposits += sats(c.amount);
+    const last = t.checkpoints.filter((c) => c.id === id).sort((a, b) => a.seq - b.seq).pop();
+    const used = last ? sats(/\|Price:([0-9.]+)\|/.exec(last.text)[1]) : 0n;
+    const succ = [...w.records.values()].find((x) => x.predecessorId === id && x.carry === 'all' && ['active', 'paused', 'suspended'].includes(x.state));
+    if (succ) w.records.set(succ.id, { ...succ, carriedAmount: amt(deposits > used ? deposits - used : 0n) });
+    w.records.set(id, { ...r, state: 'ended', settledAt: new Date().toISOString() });
+    await w.engine.onContractEvent('contract.settled', id);
+    await t.engine.onContractEvent('contract.settled', id);
+  };
   t.client = {
     getService: async (id) => (id === service.id ? service : null),
     getContractText: async (fields) => {
@@ -132,7 +159,8 @@ async function buyerWorld({
         termDays: p.term, termsHash: p.termsHash, price: p.price, currency: p.currency, payAddress: p.pay, fee: p.fee, feeAddress: FEE,
         buyerKey: body.buyerKey, buyerKeyId: hex(decodeSealPublicKey(body.buyerKey).keyId), buyerSigPk: body.buyerSigPk, sellerSigPk: null,
         intakeWrap: body.intakeWrap, intakeWrapHash: wrapHash(body.intakeWrap), acceptWrap: null, ref: contractRef(text),
-        sgBuyer: false, sgSeller: false, sgEpoch: p.sgEpoch, predecessorId: null, carry: p.carry, buyerText: text,
+        sgBuyer: false, sgSeller: false, sgEpoch: p.sgEpoch, carry: p.carry, buyerText: text, carriedAmount: null, settledAt: null,
+        predecessorId: p.pred ? ([...w.records.values()].find((x) => x.nonce === p.pred) || {}).id || null : null,
         buyerSignature: body.signature, state: 'requested', credited: [],
       });
       if (autoAccept) await w.engine.onContractRequested(id);
@@ -146,6 +174,7 @@ async function buyerWorld({
     listContracts: async () => [...w.records.keys()].map(view),
     reportContractPayment: async (id, body) => {
       t.reports.push({ id, body });
+      if (body.kind === 'topup') return topupReport(id, body);
       if (t.reports.length <= reportFails) throw err(503, 'CHAIN_UNAVAILABLE');
       const r = w.records.get(id);
       w.records.set(id, { ...r, credited: [...(r.credited || []), { txid: body.txid, kind: body.kind, amount: r.price }] });
@@ -188,6 +217,10 @@ async function buyerWorld({
       return view(id);
     },
     postContractStatement: async () => ({}),
+    postNotServedReport: async (id, body) => {
+      t.notServed.push({ id, body });
+      return { stored: true };
+    },
   };
   // The seller posts its checkpoints and statements to the same Junction41.
   w.client.postContractCheckpoint = t.client.postContractCheckpoint;

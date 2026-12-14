@@ -30,6 +30,7 @@ const { encodeWrap, decodeWrap, wrapHash, encodeSealPublicKey } = require('@junc
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const {
   buildContractText, contractRef, buildContractPauseText, buildContractEndText, buildContractCheckpointText,
+  buildContractTopupText, buildContractNotServedText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const {
   sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT,
@@ -65,6 +66,16 @@ const CHECKPOINT_EVERY_S = 600;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
 const DIVERGENCE_PCT = 2;
 const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+// Task 11
+const LIVE = ['active', 'paused', 'suspended'];
+const END_REASONS = ['buyer', 'term'];
+/** contract.low_credit: the verified balance below this share of the deposits (C4's 10%). */
+const LOW_CREDIT_PCT = 10;
+/** R4: an hour with more than this share of failed calls is an outage hour. */
+const NOT_SERVED_PCT = 25;
+const TOPUP_FIRST_TRIES = 3;
+/** The deposit sums a receipt may imply are counted up to this many (top-ups may be credited in any order). */
+const DEPOSIT_SUMS_MAX = 4096;
 const FALLBACK_TOKENIZER = 'j41-utf8-4';
 const CHECKPOINT_RE = /^J41-CONTRACT-CHECKPOINT\|v:1\|Nonce:([0-9a-f]{64})\|Seq:([0-9]{1,12})\|Units:([0-9]{1,15})\|Price:([0-9]{1,12}(?:\.[0-9]{1,8})?)\|Final:(0|1)\|Ts:([0-9]{1,12})$/;
 
@@ -135,6 +146,7 @@ function createBuyerEngine({
   function release(nonce) {
     removeContractRecipient(nonce);
     store.eraseKeys(nonce);
+    chans.delete(nonce);
   }
 
   function finish(nonce, outcome, reason = null) {
@@ -207,7 +219,8 @@ function createBuyerEngine({
     const fields = {
       nonce, listing: rec.listing, mode: rec.mode, ...(rec.term != null ? { term: rec.term } : {}),
       ...(rec.mode !== 'pass' ? { price: rec.price } : {}), buyerKey: rec.buyerKeyId, buyerSig: sha256Hex(Buffer.from(rec.buyerSigPk, 'hex')),
-      relay: rec.relayHash, wrap: wrapHash(rec.intakeWrap), sgToBuyer: 'off', sgToSeller: 'off', sgEpoch: 0, carry: '0', ts,
+      relay: rec.relayHash, wrap: wrapHash(rec.intakeWrap), sgToBuyer: 'off', sgToSeller: 'off', sgEpoch: 0,
+      ...(rec.pred ? { pred: rec.pred } : {}), carry: rec.carry || '0', ts,
     };
     const server = await client.getContractText(fields);
     if (!server || server.termsHash !== rec.binding.termsHash || !(await payAddressOk(rec, server.payAddress))) {
@@ -219,7 +232,7 @@ function createBuyerEngine({
         nonce, buyer, seller: rec.seller, listing: rec.listing, dataset: null, kind: 'model', mode: rec.mode, term: rec.term ?? null,
         termsHash: rec.binding.termsHash, price: rec.price, currency: rec.currency, pay: server.payAddress, fee: rec.fee,
         feePay: server.feeAddress, buyerKey: rec.buyerKeyId, buyerSig: fields.buyerSig, relay: rec.relayHash, wrap: fields.wrap,
-        sgToBuyer: false, sgToSeller: false, sgEpoch: 0, pred: null, carry: '0', ts,
+        sgToBuyer: false, sgToSeller: false, sgEpoch: 0, pred: rec.pred || null, carry: rec.carry || '0', ts,
       });
     } catch {
       return finish(nonce, 'binding_mismatch', 'unbuildable');
@@ -378,7 +391,12 @@ function createBuyerEngine({
     for (;;) {
       const rec = store.get(nonce);
       if (rec.state && rec.state !== 'accepted' && rec.state !== 'requested') {
-        return finish(nonce, rec.state === 'expired_unpaid' || rec.state === 'refused' ? 'expired_unpaid' : 'active');
+        const outcome = rec.state === 'expired_unpaid' || rec.state === 'refused' ? 'expired_unpaid' : 'active';
+        // Task 11: a renewal that went live ends its predecessor (the switch); a restart finishes it at start.
+        if (outcome === 'active' && rec.pred) save(nonce, { switchPending: true });
+        finish(nonce, outcome);
+        if (outcome === 'active' && rec.pred) await switchOver(nonce);
+        return undefined;
       }
       await nap(nonce, delay);
       delay = Math.min(delay * 2, POLL_MAX_MS);
@@ -450,6 +468,7 @@ function createBuyerEngine({
       // I7: the approval's binding, or (none given) the catalog's termsHash read at check and the payment rule.
       binding: o.binding ? { termsHash: b.termsHash, payAddress: b.payAddress } : { termsHash: null, payAddress: null },
       bindFromCatalog: !o.binding, step: 'check', state: null, outcome: null, createdAt: now(),
+      pred: o.pred || null, carry: o.carry === 'all' ? 'all' : '0',
     });
     launch(nonce);
     return { localId: nonce };
@@ -465,6 +484,7 @@ function createBuyerEngine({
     } else {
       emit(type, { localId: rec.nonce, contractId: id, state: rec.state });
     }
+    if (type === 'contract.settled') await creditCarried(store.get(rec.nonce));
     if (CLOSING.has(type) && !STEPS[store.get(rec.nonce).step]) release(rec.nonce);
     wake(rec.nonce);
     return { ok: true };
@@ -528,19 +548,25 @@ function createBuyerEngine({
   };
   /** The balances a receipt may imply: the buyer's deposits so far, in order (a later one may not be credited yet). */
   function depositSteps(r) {
-    const steps = [];
-    let sum = toSats(String(r.price || '0')) + (r.carriedSats ? BigInt(r.carriedSats) : 0n);
-    steps.push(sum);
-    for (const tu of r.topups || []) {
-      if (tu && tu.amount && tu.txid) { sum += toSats(String(tu.amount)); steps.push(sum); }
+    // Task 11: the seller credits each top-up when it confirms, and a carried amount when the predecessor settles, in
+    // any order: every sum of the initial payment with some of them is a balance it may show.
+    let sums = new Set([toSats(String(r.price || '0'))]);
+    const extras = [...(r.topups || []).filter((tu) => tu && tu.txid && !tu.owed).map((tu) => toSats(String(tu.amount))),
+      ...(r.carriedSats ? [BigInt(r.carriedSats)] : [])];
+    for (const a of extras) {
+      const next = new Set(sums);
+      for (const v of sums) if (next.size < DEPOSIT_SUMS_MAX) next.add(v + a);
+      sums = next;
     }
-    return steps;
+    return [...sums];
   }
+  const signedAmount = (v) => (v < 0n ? `-${fromSats(-v)}` : fromSats(v));
   const signedSats = (v) => (String(v).startsWith('-') ? -toSats(String(v).slice(1)) : toSats(String(v)));
 
   function countHour(nonce, failed) {
     edit(nonce, (L) => {
       const h = Math.floor(now() / 3600);
+      if (L.hour && L.hour.h !== h) L.prevHour = L.hour;
       const cur = L.hour && L.hour.h === h ? L.hour : { h, calls: 0, failed: 0 };
       L.hour = { h, calls: cur.calls + 1, failed: cur.failed + (failed ? 1 : 0) };
     });
@@ -644,7 +670,17 @@ function createBuyerEngine({
     if (price !== BigInt(per) * unitPriceSats) return 'receipt_price';
     if (!depositSteps(r).includes(balance + cumPrice)) return 'receipt_balance';
     let reason = null;
+    let crossing = null;
     edit(nonce, (L) => {
+      // Task 11: the balance of the furthest receipt, and whether it crossed 10% of the deposits it implies.
+      if (x.cumUnits >= (L.balanceAt ?? -1)) {
+        const deposits = balance + cumPrice;
+        const low = balance * 100n < deposits * BigInt(LOW_CREDIT_PCT);
+        L.balance = signedAmount(balance);
+        L.balanceAt = x.cumUnits;
+        if (low && !L.low) crossing = { balance: L.balance, deposits: fromSats(deposits) };
+        L.low = low;
+      }
       L.own = { units: L.own.units + ownUnits };
       L.calls += 1;
       L.cp = { ...L.cp, calls: L.cp.calls + 1 };
@@ -665,6 +701,7 @@ function createBuyerEngine({
       }
       if (L.acc.units * 100 > L.own.units * (100 + DIVERGENCE_PCT)) reason = 'divergence';
     });
+    if (crossing) emit('contract.low_credit', { localId: nonce, contractId: r.id, ...crossing });
     return reason;
   }
 
@@ -857,7 +894,7 @@ function createBuyerEngine({
   async function contractCall(contractId, request = {}, { stream = false } = {}) {
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
-    if (r.step !== 'done' || r.outcome !== 'active') throw codeErr('not_active', 'The contract is not active');
+    if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_active', 'The contract is not active');
     if (r.paused) throw codeErr('contract_paused', `The contract is paused (${r.paused.reason})`);
     if (typeof request.path !== 'string' || !request.path.startsWith('/') || request.path.startsWith('/j41/')) throw codeErr('bad_request', 'A call names a model path');
     if (request.body !== undefined && typeof request.body !== 'string') throw codeErr('bad_request', 'A call body is a string');
@@ -889,8 +926,10 @@ function createBuyerEngine({
   }
 
   async function endContract(contractId, reason = 'buyer') {
+    if (!END_REASONS.includes(reason)) throw new Error('A buyer ends a contract for term or buyer');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
+    if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
     const text = buildContractEndText({ nonce, by: 'buyer', reason, ts: now() });
     const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
     save(nonce, { paused: null });
@@ -925,16 +964,209 @@ function createBuyerEngine({
     return { state: store.get(nonce).state };
   }
 
+  // ── Task 11: top-up, end, renew and not-served reports ─────────────────────────────────────────────────────────
+  const topupProcs = new Map();
+
+  function markTopup(nonce, i, patch) {
+    store.update(nonce, (r) => { r.topups = r.topups.map((tu, j) => (j === i ? { ...tu, ...patch } : tu)); });
+    store.flush();
+  }
+
+  /**
+   * I10: a top-up passes the spend gate as contract_topup (the contract's budget covers every send), is sent to the
+   * contract's Pay with its fee, and is reported with its signed J41-CONTRACT-TOPUP text. The intent is stored before
+   * the send and the txid before the report, so a restart reports it again and never sends it again (C3).
+   */
+  async function topUp(contractId, amount) {
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
+    if (r.mode === 'pass') throw codeErr('not_metered', 'A pass takes no top-up');
+    if (!isAmount(amount)) throw codeErr('bad_amount', 'A top-up is a positive amount');
+    if ((r.topups || []).some((tu) => tu.txid && !tu.reported && !tu.failed)) throw codeErr('topup_in_progress', 'A top-up is still being reported');
+    const value = fromSats(toSats(String(amount)));
+    const fee = feeOf(value);
+    const outlay = toSats(value) + toSats(fee);
+    const g = gateExternalSend({
+      kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), jobPrice: Number(r.budget),
+    });
+    if (!g.allowed) throw codeErr('gate_refused', g.reason, { retryable: g.retryable === true });
+    const outputs = [{ address: r.pay, amount: Number(value) }];
+    if (toSats(fee) > 0n) outputs.push({ address: r.feePay, amount: Number(fee) });
+    const i = (r.topups || []).length;
+    save(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] });
+    let txid;
+    try {
+      txid = await wallet.send(outputs);
+    } catch (e) {
+      markTopup(nonce, i, { failed: `wallet: ${String(e && e.message).slice(0, 80)}` });
+      throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`);
+    }
+    if (!HEX64.test(String(txid || ''))) {
+      markTopup(nonce, i, { unknown: true });
+      throw codeErr('wallet', 'The wallet returned no transaction id: check the wallet before topping up again');
+    }
+    markTopup(nonce, i, { txid });
+    try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+    if (typeof wallet.markPending === 'function') wallet.markPending({ txid, at: Date.now(), kind: 'contract-topup', amount: Number(fromSats(outlay)) });
+    const tu = await reportTopup(nonce, i, TOPUP_FIRST_TRIES);
+    if (!tu.reported && !tu.failed) retryTopups(nonce);
+    return { txid, amount: value, fee, reported: Boolean(tu.reported), owed: Boolean(tu.owed) };
+  }
+
+  /** Report top-up i, up to `tries` times (C3); its text is signed afresh each time (Ts within 10 minutes). */
+  async function reportTopup(nonce, i, tries) {
+    let delay = POLL_MIN_MS;
+    for (let n = 0; n < tries; n += 1) {
+      if (stopped) throw STOP;
+      const r = store.get(nonce);
+      const tu = r.topups[i];
+      if (tu.reported || tu.failed) return tu;
+      try {
+        const text = buildContractTopupText({ nonce, txid: tu.txid, amount: tu.amount, ts: now() });
+        const c = await client.reportContractPayment(r.id, { txid: tu.txid, kind: 'topup', text, signature: await signer.signMessage(text) });
+        // Money that reaches an ended contract is filed by Junction41 as a refund: the record comes back without it.
+        const owed = Boolean(c && !LIVE.includes(c.state) && !(c.credited || []).some((p) => p.txid === tu.txid));
+        markTopup(nonce, i, { reported: true, reportedAt: now(), owed });
+        if (owed) emit('contract.topup_owed', { localId: nonce, contractId: r.id, txid: tu.txid, amount: tu.amount });
+        observe(nonce, c);
+        return store.get(nonce).topups[i];
+      } catch (e) {
+        if (e === STOP) throw e;
+        if (e && e.code === 'TXID_ALREADY_USED') {
+          markTopup(nonce, i, { reported: true, reportedAt: now() });
+          return store.get(nonce).topups[i];
+        }
+        const code = String((e && (e.code || e.message)) || 'error').slice(0, 80);
+        const final = e && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429 && !['CONTRACT_STATE', 'CONTRACT_TS_STALE'].includes(e.code);
+        markTopup(nonce, i, { reportError: code, reportAttempts: (tu.reportAttempts || 0) + 1, ...(final ? { failed: `report: ${code}` } : {}) });
+        log(`[contract] ${nonce.slice(0, 12)}… top-up report: ${e && e.message}`);
+        if (final) return store.get(nonce).topups[i];
+      }
+      if (n + 1 < tries) {
+        await nap(nonce, delay);
+        delay = Math.min(delay * 2, REPORT_MAX_MS);
+      }
+    }
+    return store.get(nonce).topups[i];
+  }
+
+  /** Keep reporting every sent, unreported top-up of a contract until each is reported (or this engine stops). */
+  function retryTopups(nonce) {
+    if (topupProcs.has(nonce)) return topupProcs.get(nonce);
+    const p = (async () => {
+      const r = store.get(nonce);
+      for (let i = 0; i < (r.topups || []).length; i += 1) {
+        const tu = store.get(nonce).topups[i];
+        if (tu.txid && !tu.reported && !tu.failed) await reportTopup(nonce, i, Infinity);
+      }
+    })().catch((e) => { if (e !== STOP) log(`[contract] ${nonce.slice(0, 12)}… top-up reports: ${e && e.message}`); })
+      .finally(() => topupProcs.delete(nonce));
+    topupProcs.set(nonce, p);
+    return p;
+  }
+
+  /** At start: a top-up sent and not reported is reported again; one whose send may have gone out is never resent. */
+  function resumeTopups(r) {
+    const topups = r.topups || [];
+    topups.forEach((tu, i) => {
+      if (!tu.txid && !tu.failed && !tu.unknown) {
+        markTopup(r.nonce, i, { unknown: true });
+        log(`[contract] ${r.nonce.slice(0, 12)}… a top-up to ${r.pay} may have been broadcast before a restart and is not sent again: check the wallet`);
+      }
+    });
+    if (topups.some((tu) => tu.txid && !tu.reported && !tu.failed)) retryTopups(r.nonce);
+  }
+
+  /**
+   * C2: a renewal is a new contract (new keys, a new nonce) naming its predecessor, through requestContract, so the
+   * spend gate and the binding apply again. Carry:all only between metered contracts.
+   */
+  function renewContract(contractId, { carryCredit = false } = {}) {
+    const pred = resolveId(contractId);
+    const r = store.get(pred);
+    if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
+    if (carryCredit && r.mode !== 'metered_term') throw codeErr('carry_needs_metered', 'Carry:all needs a metered contract');
+    return requestContract({
+      agentId: r.agentId || undefined, seller: r.seller, listingId: r.listing, mode: r.mode, term: r.term ?? undefined,
+      budget: r.budget, deposit: r.deposit ?? undefined, sovguard: r.sovguard, binding: r.binding, pred, carry: carryCredit ? 'all' : '0',
+    });
+  }
+
+  /** The switch: the predecessor ends, with its closing checkpoint (C4). Retried at start until it is done. */
+  async function switchOver(nonce) {
+    const rec = store.get(nonce);
+    const pred = rec.pred && store.has(rec.pred) ? store.get(rec.pred) : null;
+    try {
+      if (pred && mine(pred) && pred.outcome === 'active' && LIVE.includes(pred.state)) await endContract(pred.nonce, 'buyer');
+      save(nonce, { switchPending: false, switchedAt: now() });
+    } catch (e) {
+      log(`[contract] ${nonce.slice(0, 12)}… switch from ${String(rec.pred).slice(0, 12)}…: ${e && e.message}`);
+    }
+  }
+
+  /** C2: a predecessor's settlement credits each Carry:all renewal the amount Junction41 carried, once. */
+  async function creditCarried(pred) {
+    for (const r of store.list()) {
+      if (!mine(r) || r.pred !== pred.nonce || r.carry !== 'all' || r.carriedSats !== undefined || !r.id) continue;
+      let c;
+      try { c = await client.getContract(r.id); } catch (e) { log(`[contract] carried credit: ${e.message}`); continue; }
+      if (!c || c.nonce !== r.nonce || c.carriedAmount === null || c.carriedAmount === undefined) continue;
+      const carried = toSats(String(c.carriedAmount));
+      const L = pred.ledger || {};
+      const own = L.balance !== undefined && L.cp && L.cp.final ? signedSats(L.balance) + BigInt(L.acc.priceSats) - toSats(String(L.cp.price)) : null;
+      if (own !== null && own !== carried) log(`[contract] ${r.nonce.slice(0, 12)}… carried ${fromSats(carried)}, the buyer's count says ${signedAmount(own)}`);
+      save(r.nonce, { carriedSats: carried.toString() });
+    }
+  }
+
+  /**
+   * R4: each closed hour (of the last two) in which more than 25% of calls failed is reported once, signed with the
+   * contract's Ed25519 key.
+   */
+  async function fileNotServed(contractId) {
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    const L = ledgerOf(nonce);
+    const cur = Math.floor(now() / 3600);
+    const filed = [];
+    for (const h of [L.prevHour, L.hour]) {
+      if (!h || h.h >= cur || (L.filedHours || []).includes(h.h)) continue;
+      if (!(h.calls > 0 && h.failed * 100 > h.calls * NOT_SERVED_PCT)) continue;
+      const sk = store.key(nonce, 'buyerSigSk');
+      if (!sk) throw codeErr('no_key', 'The contract\'s keys are gone');
+      const text = buildContractNotServedText({ nonce, from: h.h * 3600, to: (h.h + 1) * 3600, failed: h.failed, total: h.calls, ts: now() });
+      const sig = hex(ed25519.sign(Buffer.from(text, 'utf8'), new Uint8Array(sk)));
+      await client.postNotServedReport(r.id, { text, sig });
+      edit(nonce, (l) => { l.filedHours = [...(l.filedHours || []), h.h].slice(-48); });
+      filed.push(h.h);
+    }
+    store.flush();
+    return { filed: filed.length };
+  }
+
   return {
     requestContract,
     onContractEvent,
     contractCall,
     pauseResolution,
     endContract,
-    /** Resume every unfinished process (I11). */
+    topUp,
+    renewContract,
+    fileNotServed,
+    /** Resume every unfinished process (I11), top-up report and renewal switch. */
     start() {
       stopped = false;
-      for (const r of store.list()) if (mine(r) && STEPS[r.step]) launch(r.nonce);
+      for (const r of store.list()) {
+        if (!mine(r)) continue;
+        if (STEPS[r.step]) launch(r.nonce);
+        resumeTopups(r);
+        if (r.switchPending && r.outcome === 'active') switchOver(r.nonce);
+      }
+    },
+    /** Settles once every top-up report this engine is retrying has ended. */
+    whenTopupsReported(localId) {
+      return topupProcs.get(localId) || Promise.resolve();
     },
     stop() {
       stopped = true;
