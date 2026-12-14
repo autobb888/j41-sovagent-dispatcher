@@ -252,3 +252,23 @@ test('an extension pushing the term end later delays the renewal and the switch'
     await m.close();
   }
 });
+
+test('review I6: a running dispatcher files the not-served report for a bad hour itself, once', async () => {
+  const m = await renewDoor();
+  const a = await buy(m);
+  let n = 0;
+  m.t.upstream = async () => {
+    n += 1;
+    return n <= 3 ? { status: 500, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"error":"down"}') } : chatAnswer();
+  };
+  for (let i = 0; i < 10; i += 1) await callAlias(m, a);
+  await m.fd.autoRenew.tick();
+  assert.equal(m.t.notServed.length, 0, 'not while the hour runs');
+  m.t.clock += 3600;
+  await m.fd.autoRenew.tick();
+  assert.equal(m.t.notServed.length, 1);
+  assert.match(m.t.notServed[0].body.text, /\|Failed:3\|Total:10\|/);
+  await m.fd.autoRenew.tick();
+  assert.equal(m.t.notServed.length, 1, 'once');
+  await m.close();
+});

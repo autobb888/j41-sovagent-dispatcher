@@ -67,6 +67,17 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
       }
     },
     fileNotServed: async (id) => must(id).fileNotServed(id),
+    /**
+     * Review I6: R4's not-served reports, filed by the running dispatcher. Each live contract's finished hours are
+     * checked (1C files an hour once, and only one past its NOT_SERVED_PCT); a failure is logged and tried next time.
+     */
+    async fileNotServedDue(log = () => {}) {
+      for (const c of this.live()) {
+        const e = engines.get(c.agentId);
+        if (!e || typeof e.fileNotServed !== 'function') continue;
+        try { await e.fileNotServed(c.nonce); } catch (err) { log(`[harness] not-served report for ${c.nonce.slice(0, 12)}…: ${err && err.message}`); }
+      }
+    },
     /** Every buyer contract of the fleet, each with the agent that holds it. */
     listContracts() {
       const out = [];
