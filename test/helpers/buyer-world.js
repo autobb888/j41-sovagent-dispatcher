@@ -1,0 +1,242 @@
+'use strict';
+// The buyer's world for contract-engine tests (Stage 1C Tasks 9–11): a buyer engine over a fake Junction41 that
+// resolves texts and records the way 1B does, the real seller engine answering requests, and the real serve engine
+// answering relayed calls. A test file must sandbox HOME before requiring this (spend-policy reads it at load).
+const crypto = require('node:crypto');
+
+const { createBuyerEngine } = require('../../src/access-contract-buyer');
+const { createContractStore } = require('../../src/access-contract-store');
+const { createBuyerContractSigner } = require('../../src/sign-broker');
+const { createServeEngine } = require('../../src/access-contract-serve');
+const { world, SELLER, BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore } = require('./seller-world');
+const { buildContractText, contractRef } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { decodeSealPublicKey, wrapHash } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
+const { sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+
+const hex = (u8) => Buffer.from(u8).toString('hex');
+const sats = (v) => { const [i, f = ''] = String(v).split('.'); return BigInt(i) * 100000000n + BigInt((f + '00000000').slice(0, 8)); };
+const amt = (s) => { const i = s / 100000000n; const f = s % 100000000n; return f === 0n ? `${i}` : `${i}.${f.toString().padStart(8, '0').replace(/0+$/, '')}`; };
+const feeOf = (price) => amt((sats(price) * 5n + 50n) / 100n);
+const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
+const UNIT_PRICE = '0.0001';
+const TERMS = {
+  modes: ['per_request', 'metered_term', 'pass'], termOptions: [{ days: 30, passPrice: '2' }], minDeposit: '0.001',
+  capacity: { maxContracts: 5, maxConcurrent: 2 }, unitPrice: UNIT_PRICE, tokenizer: 'j41-utf8-4', fairUse: { rps: 1000, concurrent: 64, dailyUnits: null },
+};
+const BINDING = { termsHash: TERMS_HASH, payAddress: PAY };
+const UPSTREAM_TEXT = 'hello from the model';
+const chatAnswer = (content = UPSTREAM_TEXT) => ({ status: 200, headers: { 'content-type': 'application/json' },
+  body: Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] })) });
+
+/** A ServerResponse whose lines can be read as they are written (the relay streams them on). */
+function streamRes() {
+  const q = [];
+  let waiting = null;
+  let ended = false;
+  let buf = '';
+  const kick = () => { if (waiting) { const w = waiting; waiting = null; w(); } };
+  const res = {
+    status: null, headers: null, headersSent: false, writableEnded: false, destroyed: false,
+    writeHead(s, h) { res.status = s; res.headers = h; res.headersSent = true; return res; },
+    write(c) {
+      buf += String(c);
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { q.push(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      kick();
+      return true;
+    },
+    end(c) { if (c) res.write(c); res.writableEnded = true; ended = true; kick(); },
+  };
+  async function* lines() {
+    for (;;) {
+      while (q.length) yield q.shift();
+      if (ended) return;
+      await new Promise((r) => { waiting = r; });
+    }
+  }
+  return { res, lines };
+}
+
+async function buyerWorld({
+  server = {}, svc = {}, autoAccept = true, tamper = null, intake = null, sleep = null, storeDir = null, reportFails = 0,
+  walletFails = false, onPoll = null, upstream = null, serveOpts = {},
+} = {}) {
+  const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } } });
+  const dir = storeDir || tmpDir();
+  const t = {
+    w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [],
+    posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
+    // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
+    tamperMsg: null, tamperOutcome: null,
+  };
+  t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
+  const service = { id: 'svc-model-1', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
+  const srv = { pay: PAY, termsHash: TERMS_HASH, tamperText: null, ...server };
+  function serverText(f) {
+    const price = f.mode === 'pass' ? TERMS.termOptions.find((o) => o.days === Number(f.term)).passPrice : String(f.price);
+    const p = {
+      nonce: f.nonce, buyer: BUYER, seller: SELLER, listing: f.listing, dataset: null, kind: 'model', mode: f.mode,
+      term: f.term === undefined ? null : Number(f.term), termsHash: srv.termsHash, price, currency: service.currency, pay: srv.pay,
+      fee: feeOf(price), feePay: FEE, buyerKey: f.buyerKey, buyerSig: f.buyerSig, relay: f.relay, wrap: f.wrap, sgToBuyer: false,
+      sgToSeller: false, sgEpoch: Number(f.sgEpoch || 0), pred: f.pred || null, carry: f.carry || '0', ts: Number(f.ts),
+    };
+    const text = buildContractText(p);
+    return { p, text: srv.tamperText ? srv.tamperText(text) : text };
+  }
+  const view = (id) => {
+    const r = w.records.get(id);
+    if (!r) return null;
+    const a = w.answers.filter((x) => x.id === id && x.body.text).pop();
+    const v = a ? { ...r, sellerText: a.body.text, sellerSignature: a.body.signature, sellerSigPk: a.body.sellerSigPk, acceptWrap: a.body.acceptWrap } : { ...r };
+    return tamper && v.sellerText ? tamper(v) : v;
+  };
+  /** Junction41 moves a contract and tells the seller, as its webhook would. */
+  const move = async (id, state) => {
+    w.records.set(id, { ...w.records.get(id), state });
+    await w.engine.onContractEvent(`contract.${state}`, id);
+  };
+  let serving = null;
+  const servingEngine = () => serving || (serving = createServeEngine({
+    seller: SELLER, store: w.store, client: w.client, log: () => {}, now: () => t.clock * 1000,
+    upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }), upstream: (c) => t.upstream(c), ...serveOpts,
+  }));
+  /** Re-seal one seller frame with its message changed (a seller that lies, holding its own keys). */
+  function reseal(line, nonce) {
+    if (!t.tamperMsg) return line;
+    const f = decodeFrame(line);
+    const keys = deriveDirectionKeys(w.store.key(nonce, 'kContract'));
+    const o = openFrame(f, { key: keys.s2b, senderPub: Buffer.from(w.store.get(nonce).sellerSigPk, 'hex'), window: new ReplayWindow(4096), expect: { channel: nonce, dir: 's2b' } });
+    const msg = JSON.parse(Buffer.from(o.plaintext).toString('utf8'));
+    const next = t.tamperMsg(msg);
+    if (!next) return line;
+    return encodeFrame(sealFrame({ key: keys.s2b, signSecret: w.store.key(nonce, 'sellerSigSk'), header: { channel: f.header.channel, dir: 's2b', seq: f.header.seq, requestId: f.header.requestId },
+      plaintext: Buffer.from(JSON.stringify(next)) }));
+  }
+  t.client = {
+    getService: async (id) => (id === service.id ? service : null),
+    getContractText: async (fields) => {
+      t.textCalls.push(fields);
+      const { p, text } = serverText(fields);
+      return { text, termsHash: p.termsHash, fee: p.fee, feeAddress: FEE, payAddress: p.pay };
+    },
+    requestContract: async (body) => {
+      t.posts.push(body);
+      const { p, text } = serverText(body.fields);
+      if (body.text !== text) throw err(400, 'CONTRACT_TEXT_MISMATCH');
+      if ([...w.records.values()].some((r) => r.nonce === p.nonce)) throw err(409, 'CONTRACT_NONCE_TAKEN');
+      const id = crypto.randomUUID();
+      w.records.set(id, {
+        id, nonce: p.nonce, buyer: BUYER, seller: SELLER, listingId: p.listing, datasetId: null, kind: 'model', mode: p.mode,
+        termDays: p.term, termsHash: p.termsHash, price: p.price, currency: p.currency, payAddress: p.pay, fee: p.fee, feeAddress: FEE,
+        buyerKey: body.buyerKey, buyerKeyId: hex(decodeSealPublicKey(body.buyerKey).keyId), buyerSigPk: body.buyerSigPk, sellerSigPk: null,
+        intakeWrap: body.intakeWrap, intakeWrapHash: wrapHash(body.intakeWrap), acceptWrap: null, ref: contractRef(text),
+        sgBuyer: false, sgSeller: false, sgEpoch: p.sgEpoch, predecessorId: null, carry: p.carry, buyerText: text,
+        buyerSignature: body.signature, state: 'requested', credited: [],
+      });
+      if (autoAccept) await w.engine.onContractRequested(id);
+      return view(id);
+    },
+    getContract: async (id) => {
+      t.polls += 1;
+      if (onPoll) await onPoll(t, id);
+      return view(id);
+    },
+    listContracts: async () => [...w.records.keys()].map(view),
+    reportContractPayment: async (id, body) => {
+      t.reports.push({ id, body });
+      if (t.reports.length <= reportFails) throw err(503, 'CHAIN_UNAVAILABLE');
+      const r = w.records.get(id);
+      w.records.set(id, { ...r, credited: [...(r.credited || []), { txid: body.txid, kind: body.kind, amount: r.price }] });
+      await move(id, 'active');
+      return view(id);
+    },
+    async *relayFrames(id, token, wires) {
+      t.relays.push({ id, wires });
+      const nonce = w.records.get(id).nonce;
+      const { res, lines } = streamRes();
+      const done = servingEngine().serve(nonce, `${wires.join('\n')}\n`, res);
+      for await (const line of lines()) {
+        if (line === '' || line === '{}') continue;
+        let o = null;
+        try { const v = JSON.parse(line); if (Object.keys(v).length === 1 && typeof v.o === 'string') o = v.o; } catch { /* a frame */ }
+        if (o) {
+          await done;
+          yield { outcome: t.tamperOutcome ? t.tamperOutcome(o) : o };
+          return;
+        }
+        yield { frame: reseal(line, nonce) };
+      }
+      await done;
+      throw err(502, 'RELAY_TRUNCATED');
+    },
+    pauseContract: async (id, body) => {
+      t.pauses.push(body);
+      await move(id, /Paused:on/.test(body.text) ? 'paused' : 'active');
+      return view(id);
+    },
+    endContract: async (id, body) => {
+      t.ends.push(body);
+      await move(id, 'ended');
+      return view(id);
+    },
+    postContractCheckpoint: async (id, body) => {
+      const seq = Number(/\|Seq:([0-9]+)\|/.exec(body.text)[1]);
+      if (t.checkpoints.some((c) => c.id === id && c.seq >= seq)) throw err(400, 'CONTRACT_SEQ');
+      t.checkpoints.push({ id, seq, ...body });
+      return view(id);
+    },
+    postContractStatement: async () => ({}),
+  };
+  // The seller posts its checkpoints and statements to the same Junction41.
+  w.client.postContractCheckpoint = t.client.postContractCheckpoint;
+  w.client.postContractStatement = t.client.postContractStatement;
+  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  t.keyChecker = {
+    checkIdentity: async (i) => (i === SELLER
+      ? { ok: true, state: { primaryaddresses: [w.sellerKey.address, PAY], minimumsignatures: 1 } }
+      : { ok: false, reason: 'chain_mismatch' }),
+    checkSellerIntake: async () => intake || { ok: true, epoch: w.sellerIntake.epoch, exp: NOW + 86400, pub: w.sellerIntake.keypair.pub },
+  };
+  t.make = () => createBuyerEngine({
+    agentId: 'agent-b', buyer: BUYER, network: 'verustest', client: t.client, store: t.store, keyChecker: t.keyChecker,
+    signer: { signMessage: async (text) => { t.signed.push(text); return signer.signMessage(text); } },
+    wallet: {
+      pending: () => null,
+      send: async (outputs) => {
+        if (walletFails) throw new Error('No UTXOs available');
+        t.sends.push(outputs);
+        return crypto.randomBytes(32).toString('hex');
+      },
+    },
+    emit: (type, data) => t.bus.push({ type, data }),
+    now: () => t.clock,
+    sleep: sleep || (async (ms) => { t.clock += Math.ceil(ms / 1000); await new Promise((r) => setImmediate(r)); }),
+  });
+  t.engine = t.make();
+  /** A restart: a new store read from disk, and a new engine over it. */
+  t.restart = () => {
+    t.engine.stop();
+    t.store = createContractStore(dir, { keystore: plainKeystore });
+    t.engine = t.make();
+    return t.engine;
+  };
+  return t;
+}
+
+const ask = (t, over = {}) => t.engine.requestContract({
+  agentId: 'agent-b', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, deposit: '1', budget: '10',
+  binding: BINDING, ...over,
+});
+
+/** A buyer world with one contract active on both sides. */
+async function activeWorld(opts = {}, over = {}) {
+  const t = await buyerWorld(opts);
+  const { localId } = ask(t, over);
+  const outcome = await t.engine.whenDone(localId);
+  if (outcome !== 'active') throw new Error(`activeWorld: ${outcome}`);
+  t.localId = localId;
+  t.id = t.store.get(localId).id;
+  return t;
+}
+
+module.exports = { buyerWorld, activeWorld, ask, streamRes, chatAnswer, TERMS, BINDING, UNIT_PRICE, UPSTREAM_TEXT, feeOf, sats, amt, err, hex };

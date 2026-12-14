@@ -28,7 +28,15 @@ const { ed25519 } = require('@noble/curves/ed25519');
 const { generateSealKeys, wrapSecret, unwrapSecret } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { encodeWrap, decodeWrap, wrapHash, encodeSealPublicKey } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
-const { buildContractText, contractRef } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const {
+  buildContractText, contractRef, buildContractPauseText, buildContractEndText, buildContractCheckpointText,
+} = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const {
+  sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT,
+} = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
+const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
+const { pieces, responseText, requestMessages, OUTCOME_OF } = require('./access-contract-serve');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment } = require('./hire-pay');
@@ -49,6 +57,16 @@ const STATES = new Set(['requested', 'accepted', 'refused', 'active', 'paused', 
 /** Events that end a contract's use of its allowlist entry and keys. */
 const CLOSING = new Set(['contract.settled', 'contract.refused', 'contract.expired_unpaid']);
 const STOP = Symbol('stopped');
+// Task 10 (map §3.1, C4, C5, I5, I13)
+const WINDOW = 4096;
+const MAX_REQUEST_FRAMES = 64;
+const CHECKPOINT_EVERY_CALLS = 100;
+const CHECKPOINT_EVERY_S = 600;
+/** A seller cumulative more than this far over the buyer's own count pauses the contract. */
+const DIVERGENCE_PCT = 2;
+const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+const FALLBACK_TOKENIZER = 'j41-utf8-4';
+const CHECKPOINT_RE = /^J41-CONTRACT-CHECKPOINT\|v:1\|Nonce:([0-9a-f]{64})\|Seq:([0-9]{1,12})\|Units:([0-9]{1,15})\|Price:([0-9]{1,12}(?:\.[0-9]{1,8})?)\|Final:(0|1)\|Ts:([0-9]{1,12})$/;
 
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hex = (u8) => Buffer.from(u8).toString('hex');
@@ -170,7 +188,7 @@ function createBuyerEngine({
       store.setKey(nonce, name, bytes);
     }
     save(nonce, {
-      step: 'sign', price, fee, currency: svc.currency, buyerKey: encodeSealPublicKey(buyerSeal.pub), buyerKeyId: hex(buyerSeal.pub.keyId),
+      step: 'sign', price, fee, currency: svc.currency, terms, buyerKey: encodeSealPublicKey(buyerSeal.pub), buyerKeyId: hex(buyerSeal.pub.keyId),
       buyerSigPk: hex(ed25519.getPublicKey(new Uint8Array(sigSeed))), relayHash: sha256Hex(relayToken), intakeWrap, intakeEpoch: intake.epoch,
     });
   }
@@ -452,9 +470,468 @@ function createBuyerEngine({
     return { ok: true };
   }
 
+  // ── Task 10: sealed calls, receipts, the ledger and pause ──────────────────────────────────────────────────────
+  const chans = new Map();
+  const inflight = new Map();
+  const codeErr = (code, message, extra = {}) => Object.assign(new Error(message || code), { code }, extra);
+
+  function resolveId(contractId) {
+    const s = String(contractId || '');
+    if (HEX64.test(s) && store.has(s) && mine(store.get(s))) return s;
+    const r = store.list().find((x) => mine(x) && x.id === s);
+    if (!r) throw codeErr('unknown_contract', `No buyer contract ${s.slice(0, 12)}`);
+    return r.nonce;
+  }
+
+  function freshLedger() {
+    return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
+      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null };
+  }
+  function ledgerOf(nonce) {
+    return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
+  }
+  /** Ledger changes go to the store in memory; its timer (and stop) write them (map §3.1: ceilings are written at once). */
+  function edit(nonce, fn) {
+    store.update(nonce, (r) => {
+      r.ledger = { ...freshLedger(), ...(r.ledger || {}) };
+      fn(r.ledger, r);
+    });
+  }
+
+  function chanOf(nonce) {
+    let ch = chans.get(nonce);
+    if (ch) return ch;
+    const r = store.get(nonce);
+    const kContract = new Uint8Array(store.key(nonce, 'kContract'));
+    const saved = r.windows && r.windows[nonce] && r.windows[nonce].s2b;
+    const ceiling = r.ceilings && r.ceilings[nonce] && r.ceilings[nonce].b2s;
+    ch = {
+      kContract, keys: deriveDirectionKeys(kContract), sigSk: new Uint8Array(store.key(nonce, 'buyerSigSk')),
+      sellerPub: new Uint8Array(Buffer.from(r.sellerSigPk, 'hex')), token: hex(store.key(nonce, 'relayToken')),
+      window: saved ? ReplayWindow.from(saved) : new ReplayWindow(WINDOW),
+      // A restart resumes above every seq the last run may have used (the ceiling is written before a block is used).
+      sendSeq: Number.isInteger(ceiling) ? ceiling : 0,
+    };
+    chans.set(nonce, ch);
+    return ch;
+  }
+  function nextSeq(nonce, ch) {
+    const s = ch.sendSeq;
+    ch.sendSeq += 1;
+    store.reserve(nonce, nonce, 'b2s', s);
+    return s;
+  }
+
+  const termsOf = (r) => {
+    const t = r.terms || {};
+    return { tokenizer: t.tokenizer || FALLBACK_TOKENIZER, unitPriceSats: r.mode === 'pass' || t.unitPrice == null ? 0n : toSats(String(t.unitPrice)) };
+  };
+  /** The balances a receipt may imply: the buyer's deposits so far, in order (a later one may not be credited yet). */
+  function depositSteps(r) {
+    const steps = [];
+    let sum = toSats(String(r.price || '0')) + (r.carriedSats ? BigInt(r.carriedSats) : 0n);
+    steps.push(sum);
+    for (const tu of r.topups || []) {
+      if (tu && tu.amount && tu.txid) { sum += toSats(String(tu.amount)); steps.push(sum); }
+    }
+    return steps;
+  }
+  const signedSats = (v) => (String(v).startsWith('-') ? -toSats(String(v).slice(1)) : toSats(String(v)));
+
+  function countHour(nonce, failed) {
+    edit(nonce, (L) => {
+      const h = Math.floor(now() / 3600);
+      const cur = L.hour && L.hour.h === h ? L.hour : { h, calls: 0, failed: 0 };
+      L.hour = { h, calls: cur.calls + 1, failed: cur.failed + (failed ? 1 : 0) };
+    });
+  }
+  function fault(nonce, why) {
+    edit(nonce, (L) => { L.faults += 1; });
+    log(`[contract] ${nonce.slice(0, 12)}… seller fault: ${why}`);
+  }
+
+  /** One sealed exchange with the seller: yields refusal | head | chunk | receipt | outcome events. */
+  async function* attempt(nonce, request) {
+    const r = store.get(nonce);
+    const ch = chanOf(nonce);
+    const reqId = hex(random(8));
+    const chunks = request.body ? pieces(String(request.body)) : [''];
+    if (chunks.length > MAX_REQUEST_FRAMES) throw codeErr('request_too_large', `A request is at most ${MAX_REQUEST_FRAMES} frames`);
+    const kc = !ledgerOf(nonce).kcDone;
+    const plaintexts = chunks.map((chunk, i) => {
+      const pt = { reqId, part: i, last: i === chunks.length - 1 };
+      if (i === 0) {
+        Object.assign(pt, { method: request.method || 'POST', path: request.path, headers: request.headers || {} });
+        if (kc) pt.kc = hex(keyConfirm(ch.kContract, nonce, 'buyer'));
+      }
+      pt.chunk = chunk;
+      const b = Buffer.from(JSON.stringify(pt), 'utf8');
+      if (b.length > MAX_FRAME_PLAINTEXT) throw codeErr('request_too_large', 'A request frame is over the frame limit');
+      return b;
+    });
+    const frames = plaintexts.map((plaintext) => sealFrame({
+      key: ch.keys.b2s, signSecret: ch.sigSk, header: { channel: nonce, dir: 'b2s', seq: nextSeq(nonce, ch), requestId: reqId }, plaintext,
+    }));
+    const reqCommit = frames[0].header.commit;
+    const sellerKc = hex(keyConfirm(ch.kContract, nonce, 'seller'));
+    let part = 0;
+    let status = null;
+    let sawLast = false;
+    let refusal = null;
+    try {
+      for await (const item of client.relayFrames(r.id, ch.token, frames.map(encodeFrame))) {
+        if (item.outcome !== undefined) {
+          const expected = refusal ? (refusal.reason === 'checkpoint_required' ? 'checkpoint_required' : OUTCOME_OF(refusal.status)) : OUTCOME_OF(status);
+          if (item.outcome !== expected) fault(nonce, `outcome ${item.outcome} over a sealed ${refusal ? refusal.status : status}`);
+          if (refusal) yield { type: 'refusal', msg: refusal };
+          yield { type: 'outcome', outcome: item.outcome, expected };
+          return;
+        }
+        let f;
+        let o;
+        try {
+          f = decodeFrame(item.frame);
+          if (f.header.requestId !== reqId) throw new Error('another request\'s frame');
+          o = openFrame(f, { key: ch.keys.s2b, senderPub: ch.sellerPub, window: ch.window, expect: { channel: nonce, dir: 's2b' } });
+        } catch (e) {
+          throw codeErr('bad_response', `A seller frame did not open: ${e.message}`);
+        }
+        const msg = JSON.parse(Buffer.from(o.plaintext).toString('utf8'));
+        if (!msg || msg.reqId !== reqId) throw codeErr('bad_response', 'A frame for another request');
+        if (msg.kc !== undefined) {
+          if (msg.kc !== sellerKc) throw codeErr('bad_response', 'The seller\'s key confirmation is wrong');
+        } else if (!ledgerOf(nonce).kcDone) {
+          edit(nonce, (L) => { L.kcDone = true; });
+        }
+        if (refusal || sawLast && !msg.receipt) throw codeErr('bad_response', 'A frame after the answer ended');
+        if (msg.receipt !== undefined) {
+          if (!sawLast || msg.reqCommit !== reqCommit) throw codeErr('bad_response', 'A receipt that is not this call\'s');
+          yield { type: 'receipt', receipt: msg.receipt, raw: { frame: item.frame, kf: hex(o.kf), plaintext: Buffer.from(o.plaintext).toString('base64') } };
+          continue;
+        }
+        if (msg.part === undefined && Number.isInteger(msg.status) && typeof msg.reason === 'string') {
+          if (part !== 0) throw codeErr('bad_response', 'A refusal after content');
+          refusal = msg;
+          continue;
+        }
+        // I6: every content frame names this request's commitment, in order.
+        if (msg.reqCommit !== reqCommit || msg.part !== part || typeof msg.chunk !== 'string') throw codeErr('bad_response', 'An answer frame out of place');
+        if (part === 0) {
+          if (!Number.isInteger(msg.status)) throw codeErr('bad_response', 'An answer with no status');
+          status = msg.status;
+          yield { type: 'head', status, headers: msg.headers || {} };
+        }
+        part += 1;
+        if (msg.chunk) yield { type: 'chunk', text: msg.chunk };
+        if (msg.last === true) sawLast = true;
+      }
+    } finally {
+      store.update(nonce, (rr) => { rr.windows = { ...(rr.windows || {}), [nonce]: { s2b: ch.window.toJSON() } }; });
+    }
+  }
+
+  /** I5, I6: one receipt against the ledger. Returns a divergence reason, or null. */
+  function settle(nonce, receipt, ownUnits, raw) {
+    const r = store.get(nonce);
+    const { unitPriceSats } = termsOf(r);
+    const x = receipt || {};
+    const ints = [x.unitsIn, x.unitsOut, x.cumUnits].every((n) => Number.isInteger(n) && n >= 0);
+    let price;
+    let cumPrice;
+    let balance;
+    try { price = toSats(String(x.price)); cumPrice = toSats(String(x.cumPrice)); balance = signedSats(x.balance); } catch { return 'receipt_shape'; }
+    if (!ints) return 'receipt_shape';
+    const per = x.unitsIn + x.unitsOut;
+    if (price !== BigInt(per) * unitPriceSats) return 'receipt_price';
+    if (!depositSteps(r).includes(balance + cumPrice)) return 'receipt_balance';
+    let reason = null;
+    edit(nonce, (L) => {
+      L.own = { units: L.own.units + ownUnits };
+      L.calls += 1;
+      L.cp = { ...L.cp, calls: L.cp.calls + 1 };
+      L.lastReceipt = raw;
+      const entry = { cumUnits: x.cumUnits, cumPriceSats: cumPrice.toString(), per, priceSats: price.toString() };
+      if (x.cumUnits - per < L.acc.units || cumPrice - price < BigInt(L.acc.priceSats)) { reason = 'receipt_backwards'; return; }
+      L.pending = [...L.pending, entry];
+      // Settle in the seller's order: each receipt starts where the one before it ended.
+      for (let moved = true; moved;) {
+        moved = false;
+        const i = L.pending.findIndex((p) => p.cumUnits - p.per === L.acc.units && BigInt(p.cumPriceSats) - BigInt(p.priceSats) === BigInt(L.acc.priceSats));
+        if (i >= 0) {
+          const p = L.pending[i];
+          L.acc = { units: p.cumUnits, priceSats: p.cumPriceSats };
+          L.pending = L.pending.filter((_, j) => j !== i);
+          moved = true;
+        }
+      }
+      if (L.acc.units * 100 > L.own.units * (100 + DIVERGENCE_PCT)) reason = 'divergence';
+    });
+    return reason;
+  }
+
+  async function pause(nonce, reason) {
+    const r = store.get(nonce);
+    if (r.paused) return;
+    save(nonce, { paused: { reason, at: now() }, state: 'paused' });
+    emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason });
+    try {
+      const text = buildContractPauseText({ nonce, paused: true, ts: now() });
+      await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+    } catch (e) {
+      log(`[contract] ${nonce.slice(0, 12)}… pause not recorded at Junction41: ${e && e.message}`);
+    }
+  }
+
+  /** The call itself, with the retries a refusal before any content allows (each once). */
+  async function* callEvents(nonce, request) {
+    const tried = new Set();
+    const content = !String(request.path || '').startsWith('/j41/');
+    for (;;) {
+      let refusal = null;
+      let head = null;
+      let text = '';
+      let receipt = null;
+      let failed = true;
+      if (content) inflight.set(nonce, (inflight.get(nonce) || 0) + 1);
+      try {
+        for await (const ev of attempt(nonce, request)) {
+          if (ev.type === 'refusal') refusal = ev.msg;
+          else if (ev.type === 'head') { head = ev; yield ev; }
+          else if (ev.type === 'chunk') { text += ev.text; yield ev; }
+          else if (ev.type === 'receipt') receipt = ev;
+          else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 : refusal && (refusal.status >= 500 || refusal.status === 429));
+        }
+      } catch (e) {
+        if (e && e.code === 'bad_response') fault(nonce, e.message);
+        if (content) countHour(nonce, true);
+        throw e;
+      } finally {
+        // No await from here to the settlement below: a concurrent call cannot see this one counted out but unsettled.
+        if (content) inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
+      }
+      if (content) countHour(nonce, failed);
+      if (head && content) {
+        if (!receipt) {
+          fault(nonce, 'an answer with no receipt');
+        } else {
+          const r = store.get(nonce);
+          const own = head.status < 400 ? countUnits(termsOf(r).tokenizer, requestMessages(String(request.body || '')), responseText(text)) : { unitsIn: 0, unitsOut: 0 };
+          const bad = settle(nonce, receipt.receipt, own.unitsIn + own.unitsOut, receipt.raw);
+          if (bad) await pause(nonce, bad);
+        }
+      }
+      // A receipt still waiting for its predecessor once nothing is in flight: the seller charged a call never seen.
+      if (content && !inflight.get(nonce) && ledgerOf(nonce).pending.length > 0 && !store.get(nonce).paused) await pause(nonce, 'receipt_skipped');
+      if (!refusal) return;
+      const why = refusal.reason;
+      if (why === 'key_confirm' && !tried.has(why)) {
+        tried.add(why);
+        edit(nonce, (L) => { L.kcDone = false; });
+        continue;
+      }
+      if (why === 'checkpoint_required' && !tried.has(why)) {
+        tried.add(why);
+        await checkpoint(nonce);
+        continue;
+      }
+      if (why === 'replay' && refusal.resync && Number.isInteger(refusal.resync.floor) && !tried.has(why)) {
+        tried.add(why);
+        await resync(nonce, refusal.resync.floor);
+        continue;
+      }
+      if (refusal.status === 402 && refusal.checkpoint) await cosign(nonce, refusal.checkpoint);
+      yield { type: 'refused', status: refusal.status, reason: why, msg: refusal };
+      return;
+    }
+  }
+
+  /** A control request (/j41/…): its one JSON answer, or the refusal. */
+  async function control(nonce, pathName, payload) {
+    let status = null;
+    let body = '';
+    let refused = null;
+    for await (const ev of callEvents(nonce, { method: 'POST', path: pathName, headers: {}, body: JSON.stringify(payload) })) {
+      if (ev.type === 'head') status = ev.status;
+      else if (ev.type === 'chunk') body += ev.text;
+      else if (ev.type === 'refused') refused = ev;
+    }
+    if (refused) return { ok: false, status: refused.status, reason: refused.reason, msg: refused.msg };
+    try { return { ok: status === 200, status, answer: JSON.parse(body) }; } catch { return { ok: false, status, reason: 'bad_control_answer' }; }
+  }
+
+  async function postCheckpoint(nonce, body) {
+    try {
+      await client.postContractCheckpoint(store.get(nonce).id, body);
+    } catch (e) {
+      // The seller posts every checkpoint too (Task 8): already stored there is landed.
+      if (!(e && e.code === 'CONTRACT_SEQ')) log(`[contract] ${nonce.slice(0, 12)}… checkpoint not posted: ${e && e.message}`);
+    }
+  }
+
+  /**
+   * C4: a checkpoint at the seller's cumulative as the buyer verified it. A seller that answers with other totals is
+   * followed when they are within 2% of the buyer's own count (or always, when the owner chose resume_checkpoint);
+   * beyond that the contract pauses.
+   */
+  async function checkpoint(nonce, { final = false, adopt = 'within' } = {}) {
+    const ch = chanOf(nonce);
+    const L = ledgerOf(nonce);
+    let totals = { units: L.acc.units, priceSats: BigInt(L.acc.priceSats) };
+    let seq = L.cp.seq + 1;
+    for (let i = 0; i < 2; i += 1) {
+      const text = buildContractCheckpointText({ nonce, seq, units: totals.units, price: fromSats(totals.priceSats), final, ts: now() });
+      const buyerSig = hex(ed25519.sign(Buffer.from(text, 'utf8'), ch.sigSk));
+      const r = await control(nonce, '/j41/checkpoint', { text, buyerSig });
+      if (r.ok) {
+        const a = r.answer || {};
+        let good = false;
+        try { good = a.text === text && ed25519.verify(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(text, 'utf8'), ch.sellerPub); } catch { good = false; }
+        if (!good) { fault(nonce, 'a checkpoint countersignature that does not verify'); return false; }
+        edit(nonce, (l) => {
+          l.cp = { seq, at: now(), calls: 0, units: totals.units, price: fromSats(totals.priceSats), final };
+          l.acc = { units: totals.units, priceSats: totals.priceSats.toString() };
+          l.pending = [];
+          if (adopt === 'always') l.own = { units: totals.units };
+        });
+        await postCheckpoint(nonce, { text, buyerSig, sellerSig: a.sellerSig });
+        return true;
+      }
+      const s = r.msg && r.msg.seller;
+      if (r.reason !== 'checkpoint_mismatch' || !s || !Number.isInteger(s.units) || !Number.isInteger(s.seq)) {
+        log(`[contract] ${nonce.slice(0, 12)}… checkpoint refused: ${r.reason || r.status}`);
+        return false;
+      }
+      let sPrice;
+      try { sPrice = toSats(String(s.price)); } catch { return false; }
+      if (adopt !== 'always' && s.units * 100 > ledgerOf(nonce).own.units * (100 + DIVERGENCE_PCT)) {
+        await pause(nonce, 'divergence');
+        return false;
+      }
+      totals = { units: s.units, priceSats: sPrice };
+      seq = Math.max(seq, s.seq + 1);
+    }
+    return false;
+  }
+
+  /** A sealed 402 carries the seller's checkpoint at its totals: co-signed and posted when it is the buyer's view too. */
+  async function cosign(nonce, proposal) {
+    const ch = chanOf(nonce);
+    const L = ledgerOf(nonce);
+    const m = CHECKPOINT_RE.exec(String(proposal && proposal.text));
+    if (!m || m[1] !== nonce || m[5] !== '0' || Number(m[2]) <= L.cp.seq) return false;
+    const units = Number(m[3]);
+    if (units * 100 > L.own.units * (100 + DIVERGENCE_PCT)) return false;
+    let ok = false;
+    try {
+      ok = buildContractCheckpointText({ nonce, seq: Number(m[2]), units, price: m[4], final: false, ts: Number(m[6]) }) === proposal.text
+        && ed25519.verify(Buffer.from(String(proposal.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
+    } catch { ok = false; }
+    if (!ok) return false;
+    const buyerSig = hex(ed25519.sign(Buffer.from(proposal.text, 'utf8'), ch.sigSk));
+    edit(nonce, (l) => { l.cp = { seq: Number(m[2]), at: now(), calls: 0, units, price: m[4], final: false }; });
+    await postCheckpoint(nonce, { text: proposal.text, buyerSig, sellerSig: proposal.sellerSig });
+    return true;
+  }
+
+  /** I5: jump to the seller's floor and show it the last receipt; its cumulative becomes the buyer's view. */
+  async function resync(nonce, floor) {
+    const ch = chanOf(nonce);
+    ch.sendSeq = Math.max(ch.sendSeq, floor);
+    edit(nonce, (L) => { L.resyncs += 1; });
+    const last = ledgerOf(nonce).lastReceipt;
+    if (!last) return;
+    const r = await control(nonce, '/j41/resync', last);
+    const a = r.ok && r.answer;
+    if (!a || !Number.isInteger(a.cumUnits)) return;
+    let p;
+    try { p = toSats(String(a.cumPrice)); } catch { return; }
+    if (Number.isInteger(a.floor)) ch.sendSeq = Math.max(ch.sendSeq, a.floor);
+    edit(nonce, (L) => { L.acc = { units: a.cumUnits, priceSats: p.toString() }; L.pending = []; });
+  }
+
+  async function dueCheckpoint(nonce) {
+    const L = ledgerOf(nonce);
+    const since = L.cp.at ?? store.get(nonce).finishedAt ?? now();
+    if (L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S)) await checkpoint(nonce);
+  }
+
+  async function contractCall(contractId, request = {}, { stream = false } = {}) {
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    if (r.step !== 'done' || r.outcome !== 'active') throw codeErr('not_active', 'The contract is not active');
+    if (r.paused) throw codeErr('contract_paused', `The contract is paused (${r.paused.reason})`);
+    if (typeof request.path !== 'string' || !request.path.startsWith('/') || request.path.startsWith('/j41/')) throw codeErr('bad_request', 'A call names a model path');
+    if (request.body !== undefined && typeof request.body !== 'string') throw codeErr('bad_request', 'A call body is a string');
+    if (request.body && pieces(request.body).length > MAX_REQUEST_FRAMES) throw codeErr('request_too_large', `A request is at most ${MAX_REQUEST_FRAMES} frames`);
+    await dueCheckpoint(nonce);
+    if (store.get(nonce).paused) throw codeErr('contract_paused', 'The contract is paused');
+    const events = callEvents(nonce, request);
+    if (stream) {
+      return (async function* chunks() {
+        for await (const ev of events) {
+          if (ev.type === 'chunk') yield ev.text;
+          else if (ev.type === 'refused') throw codeErr('refused', `The seller refused the call: ${ev.reason}`, { status: ev.status, reason: ev.reason });
+        }
+      }());
+    }
+    let status = null;
+    let headers = {};
+    let body = '';
+    for await (const ev of events) {
+      if (ev.type === 'head') { status = ev.status; headers = ev.headers; }
+      else if (ev.type === 'chunk') body += ev.text;
+      else if (ev.type === 'refused') {
+        status = ev.status;
+        headers = { 'content-type': 'application/json' };
+        body = JSON.stringify({ error: ev.reason });
+      }
+    }
+    return { status, headers, body };
+  }
+
+  async function endContract(contractId, reason = 'buyer') {
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    const text = buildContractEndText({ nonce, by: 'buyer', reason, ts: now() });
+    const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
+    save(nonce, { paused: null });
+    observe(nonce, c && c.state ? c : { state: 'ended' });
+    // C4: the closing checkpoint at the totals both sides hold.
+    await checkpoint(nonce, { final: true });
+    store.flush();
+    return { state: store.get(nonce).state };
+  }
+
+  async function pauseResolution(contractId, choice) {
+    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint or end (a dispute comes with 1F)');
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
+    if (choice === 'end') return endContract(nonce, 'buyer');
+    if (choice === 'resume_checkpoint') {
+      // The owner takes the seller's numbers: they are signed by both before calls resume.
+      if (!(await checkpoint(nonce, { adopt: 'always' }))) throw codeErr('checkpoint_failed', 'The checkpoint did not complete');
+    }
+    const text = buildContractPauseText({ nonce, paused: false, ts: now() });
+    const c = await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+    // From here the comparison starts again at the seller's verified totals.
+    edit(nonce, (L) => {
+      const top = L.pending.reduce((m, p) => (p.cumUnits > m.units ? { units: p.cumUnits, priceSats: p.cumPriceSats } : m), L.acc);
+      L.acc = top;
+      L.pending = [];
+      L.own = { units: top.units };
+    });
+    save(nonce, { paused: null });
+    observe(nonce, c && c.state ? c : { state: 'active' });
+    return { state: store.get(nonce).state };
+  }
+
   return {
     requestContract,
     onContractEvent,
+    contractCall,
+    pauseResolution,
+    endContract,
     /** Resume every unfinished process (I11). */
     start() {
       stopped = false;
@@ -463,6 +940,7 @@ function createBuyerEngine({
     stop() {
       stopped = true;
       for (const nonce of wakers.keys()) wake(nonce);
+      store.flush();
     },
     /** The process's outcome once it ends (null when stopped). */
     whenDone(localId) {

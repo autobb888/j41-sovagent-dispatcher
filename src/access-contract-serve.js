@@ -77,7 +77,10 @@ function pieces(text) {
   while (rest.length > 0) {
     let n = Math.min(rest.length, CHUNK_JSON_MAX);
     // Bytes, not characters: a frame's limit is in UTF-8 bytes (a 3-byte character is one JS character).
-    while (Buffer.byteLength(JSON.stringify(rest.slice(0, n)), 'utf8') > CHUNK_JSON_MAX) n = Math.floor(n / 2);
+    for (let bytes = Buffer.byteLength(JSON.stringify(rest.slice(0, n)), 'utf8'); bytes > CHUNK_JSON_MAX;
+      bytes = Buffer.byteLength(JSON.stringify(rest.slice(0, n)), 'utf8')) {
+      n = Math.max(1, Math.min(n - 1, Math.floor((n * CHUNK_JSON_MAX) / bytes)));
+    }
     out.push(rest.slice(0, n));
     rest = rest.slice(n);
   }
