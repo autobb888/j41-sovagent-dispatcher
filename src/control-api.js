@@ -400,7 +400,8 @@ function startControlApi(state, handlers, opts = {}) {
       const sessionToken = sessionLib.sessionTokenOf(req);
       if (!auth && sessionToken) {
         // A dashboard session is the owner on the dashboard's paths only; a change also needs this page's Origin.
-        const sid = sessions.check(sessionToken);
+        // A background request (the page's own refresh, its event stream) checks the session without extending it.
+        const sid = req.headers['x-j41-background'] === '1' ? sessions.peek(sessionToken) : sessions.check(sessionToken);
         if (sid && sessionLib.sessionMayCall(req.method, route)) {
           if (req.method !== 'GET' && req.method !== 'HEAD' && !sessionLib.originOk(req, bound)) {
             req.resume();

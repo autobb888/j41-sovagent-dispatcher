@@ -36,6 +36,19 @@ test('Approvals: empty, error, and harness text cannot repaint the screen', () =
   assert.ok(!/^FAKE LINE/m.test(evil));
 });
 
+test('Contracts: the refund a seller owes is shown, or "not reported until settlement" when it is not known', () => {
+  const sold = [
+    { localId: 'S1', state: 'ended', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', refundOwed: { atSettlement: '1.25', lateTopUps: null } },
+    { localId: 'S2', state: 'active', listing: 'svc-3', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', refundOwed: { atSettlement: null, lateTopUps: null } },
+    { localId: 'S3', state: 'ended', listing: 'svc-4', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', refundOwed: { atSettlement: '0', lateTopUps: null } },
+  ];
+  const out = plain(renderContracts({ contracts: [], sold }));
+  assert.match(out, /REFUND YOU OWE/);
+  assert.match(out, /S1.*1\.25 owed at settlement/);
+  assert.match(out, /S2.*not reported until settlement/);
+  assert.match(out, /S3.*none at settlement/);
+});
+
 test('Contracts: bought and sold sides render from fixtures', () => {
   const out = plain(renderContracts({
     contracts: [{ localId: 'L1abcdefgh', state: 'active', listing: 'svc-1', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST', low: true, paymentUnknown: [{}] },

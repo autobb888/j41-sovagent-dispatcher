@@ -284,6 +284,8 @@ function buyerView(c, { approvals, autoTopUp }) {
     settlement: settlementOf(c),
     refundOwed: refundOwedOf(c, { buyer: true }),
     uptime: uptimeOf(L),
+    // The dispute the engine keeps for this contract (open or found), so "withdraw" is offered only while one is open.
+    dispute: c.dispute ? { id: c.dispute.id ?? null, state: c.dispute.state ?? null, how: c.dispute.how ?? null } : null,
   };
 }
 function sellerView(agentId, c) {

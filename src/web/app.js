@@ -10,8 +10,8 @@
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.J41Dashboard = api;
-  if (typeof document !== 'undefined') api.boot(document, root);
-}(typeof self !== 'undefined' ? self : this, function () {
+  if (root.document) api.boot(root.document, root);
+}(globalThis, function () {
   /** Rows a panel draws at first; "Show more" adds this many again, up to MAX_ROWS. */
   const ROW_CAP = 100;
   const MAX_ROWS = 1000;
@@ -61,7 +61,7 @@
   // The transport is the browser's fetch (set in boot) or a recorder (tests); the paths are written out at each call.
   let transport = async () => { throw new Error('not signed in'); };
   function setTransport(fn) { transport = fn; }
-  function controlCall(method, path, body) { return transport(method, path, body); }
+  function controlCall(method, path, body, opts) { return transport(method, path, body, opts); }
 
   const enc = encodeURIComponent;
   /** What the owner can do: each one a single control call, on the same routes the CLI uses. */
@@ -84,15 +84,15 @@
   };
   /** What each panel reads. */
   const loaders = {
-    approvals: () => controlCall('GET', '/v1/owner/approvals', undefined),
-    harnesses: () => controlCall('GET', '/v1/owner/harnesses', undefined),
-    contracts: () => controlCall('GET', '/v1/owner/contracts', undefined),
-    sellerContracts: () => controlCall('GET', '/v1/owner/seller/contracts', undefined),
-    sellerDisputes: () => controlCall('GET', '/v1/owner/seller/disputes', undefined),
-    spend: () => controlCall('GET', '/v1/owner/spend', undefined),
-    capacity: () => controlCall('GET', '/v1/owner/seller/capacity', undefined),
-    jobs: () => controlCall('GET', '/v1/jobs', undefined),
-    status: () => controlCall('GET', '/v1/status', undefined),
+    approvals: (o) => controlCall('GET', '/v1/owner/approvals', undefined, o),
+    harnesses: (o) => controlCall('GET', '/v1/owner/harnesses', undefined, o),
+    contracts: (o) => controlCall('GET', '/v1/owner/contracts', undefined, o),
+    sellerContracts: (o) => controlCall('GET', '/v1/owner/seller/contracts', undefined, o),
+    sellerDisputes: (o) => controlCall('GET', '/v1/owner/seller/disputes', undefined, o),
+    spend: (o) => controlCall('GET', '/v1/owner/spend', undefined, o),
+    capacity: (o) => controlCall('GET', '/v1/owner/seller/capacity', undefined, o),
+    jobs: (o) => controlCall('GET', '/v1/jobs', undefined, o),
+    status: (o) => controlCall('GET', '/v1/status', undefined, o),
   };
   /** The live stream: read with fetch (EventSource cannot send the session header). */
   const EVENTS_PATH = '/v1/owner/events';
@@ -119,8 +119,27 @@
       rows.length > shown.length ? h('p', null, btn(`Show more (${rows.length - shown.length} hidden)`, '', { 'data-more': panel })) : null);
   }
 
-  const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute', 'withdraw'];
-  const resolveButtons = (id) => RESOLUTIONS.map((c) => btn(c.replace('_', ' '), c === 'end' || c === 'dispute' ? 'stop' : '', { 'data-do': 'resolve', 'data-id': id, 'data-choice': c }));
+  const CHOICE_LABEL = { resume: 'resume', resume_checkpoint: 'resume from checkpoint', end: 'end', dispute: 'dispute', withdraw: 'withdraw dispute' };
+  /** One button for each resolution the server offers for this case (e.choices), and no other. */
+  const resolveButtons = (id, choices) => list(choices).map((c) => btn(CHOICE_LABEL[c] || String(c), c === 'end' || c === 'dispute' ? 'stop' : '', { 'data-do': 'resolve', 'data-id': id, 'data-choice': c }));
+  const lines = (...ls) => ls.filter((x) => x !== null && x !== undefined && x !== '').map((l) => h('div', null, l));
+  const sellerLine = (s) => {
+    const x = obj(s);
+    const rep = obj(x.reputation);
+    const au = obj(x.authenticity);
+    const rec = obj(x.record);
+    return `reputation ${rep.average !== undefined ? `${fmt(rep.average)} (${fmt(rep.reviewCount)} reviews)` : 'not reported'}; authenticity ${au.tier ? `${fmt(au.tier)}${au.score !== null && au.score !== undefined ? ` ${fmt(au.score)}` : ''}` : 'not reported'}; `
+      + `record: ${fmt(rec.contracts)} contracts, ended early ${fmt(rec.endedEarly)}, not served ${fmt(rec.notServedReports)}`;
+  };
+  /** Time left to an ISO deadline, as text ("2h 30m left"); the deadline itself is shown beside it. */
+  function timeLeft(iso, now) {
+    if (!iso) return 'no deadline';
+    const ms = Date.parse(iso) - now;
+    if (!Number.isFinite(ms)) return 'no deadline';
+    if (ms <= 0) return 'deadline passed';
+    const m = Math.floor(ms / 60000);
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m}m left`;
+  }
 
   // ── panels ─────────────────────────────────────────────────────────────────────────────────────────────────────
   function renderApprovals(items, o = {}) {
@@ -134,11 +153,26 @@
             btn('not sent', 'stop', { 'data-do': 'payment-notsent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null }))));
       }
       if (e.type === 'pause') {
-        const sellerId = e.seller && typeof e.seller === 'object' ? e.seller.id : e.seller;
-        return h('tr', null, cell('paused'), cell(e.contractId || e.localId), cell(`${fmt(e.reason)}; seller ${fmt(sellerId)}`),
-          h('td', null, h('div', { class: 'actions' }, resolveButtons(e.contractId || e.localId))));
+        const sl = obj(e.seller);
+        const d = e.dispute ? obj(e.dispute) : null;
+        return h('tr', null, cell('paused'), cell(e.contractId || e.localId), h('td', null, lines(
+          `paused: ${fmt(e.reason)}; seller ${fmt(sl.id)}`,
+          sellerLine(sl),
+          e.buyerUnits !== undefined ? `your count ${fmt(e.buyerUnits)}, the seller's count ${fmt(e.sellerUnits)}` : null,
+          d ? `dispute ${fmt(d.id)}: ${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}` : null)),
+          h('td', null, h('div', { class: 'actions' }, resolveButtons(e.contractId || e.localId, e.choices))));
       }
-      return h('tr', null, cell('request'), cell(id), cell(`${fmt(e.harnessName || e.harnessId)} wants ${fmt(e.kind)} from ${fmt(e.seller)} (${fmt(e.listingId || e.listing)}), budget ${fmt(e.budget)}: ${fmt(e.purpose)}`),
+      const hn = obj(e.harness);
+      const a = obj(e.asked);
+      const p = obj(e.price);
+      const sp = obj(e.spend);
+      return h('tr', null, cell('request'), cell(id), h('td', null, lines(
+        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`,
+        `budget ${fmt(a.budget)} ${fmt(p.currency, 20)}; first payment ${fmt(p.firstPayment)} ${fmt(p.currency, 20)}`,
+        `spend today ${fmt(sp.today)}; this request ${fmt(sp.thisRequest)}; after ${fmt(sp.after)}`,
+        `queued: ${fmt(e.queueReason)}${e.termsChanged ? '; terms changed since you last approved this' : ''}; SovGuard ${e.sovguard === true ? 'required' : e.sovguard === false ? 'not required' : 'not reported'}`,
+        sellerLine(e.seller),
+        `written by the harness: ${e.purpose ? fmt(e.purpose, 400) : '(none)'}`)),
         h('td', null, h('div', { class: 'actions' },
           btn('Approve', 'go', { 'data-do': 'approve', 'data-id': id }),
           btn('Approve and add rule', 'go', { 'data-do': 'approve-rule', 'data-id': id }),
@@ -186,36 +220,47 @@
     },
   };
 
+  /** The resolutions the server offers for each paused contract, from its pause entries in the approvals queue. */
+  function pauseChoices(approvals) {
+    const m = {};
+    for (const e of list(approvals)) if (e && e.type === 'pause') { if (e.localId) m[e.localId] = e.choices; if (e.contractId) m[e.contractId] = e.choices; }
+    return m;
+  }
+
   function renderContracts(buyer, seller, disputes, o = {}) {
     const lim = o.limits || {};
+    const now = Number.isFinite(o.now) ? o.now : Date.now();
+    const pauses = o.pauses || {};
     const brows = list(buyer).map((c) => {
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
-      return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(c.listing), cell(c.paused ? `paused: ${fmt(c.paused.reason)}` : c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
+      return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(c.listing), cell(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
         cell(`credit ${credit}; paid in ${fmt(c.deposits)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
           h('input', { type: 'text', placeholder: 'amount', 'data-role': 'topup', autocomplete: 'off', class: 'amt' }),
           btn('Top up', 'go', { 'data-do': 'topup', 'data-id': id }),
-          c.paused ? resolveButtons(id) : null,
-          c.disputeOpen ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
+          c.paused ? (pauses[id] || pauses[c.id] ? resolveButtons(id, pauses[id] || pauses[c.id]) : h('span', { class: 'note' }, 'resolve this pause in Approvals')) : null,
+          c.dispute && c.dispute.state === 'open' ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
     });
-    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(c.listing), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement))));
-    const drows = list(disputes).map((d) => h('tr', null, cell(d.id), cell(d.agentId), cell(d.contractId), cell(`${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}`),
+    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(c.listing), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
+    const drows = list(disputes).map((d) => h('tr', null, cell(d.disputeId), cell(d.agentId), cell(d.contractId),
+      cell(`buyer counts ${fmt(d.buyerUnits)}, you count ${fmt(d.sellerUnits)}`), cell(d.deadlineAt ? `${fmt(d.deadlineAt)}; ${timeLeft(d.deadlineAt, now)}` : timeLeft(null, now)),
       h('td', null, h('div', { class: 'actions' }, btn('Accept', 'go', { 'data-do': 'answer-accept', 'data-id': d.contractId }), btn('Reject', 'stop', { 'data-do': 'answer-reject', 'data-id': d.contractId })))));
     return h('section', null,
       h('h2', null, 'Contracts you bought'),
       table('buyer', ['Contract', 'Sovagent', 'Seller', 'Listing', 'State', 'Mode, term', 'Credit', 'Uptime', 'SovGuard', 'Settlement', 'Refund owed', 'Actions'], brows, lim.buyer, 'No contracts bought.'),
       h('h2', null, 'Contracts you sell'),
-      table('seller', ['Contract', 'Sovagent', 'Buyer', 'Listing', 'State', 'Mode, term', 'Price', 'Credited', 'SovGuard', 'Settlement'], srows, lim.seller, 'No contracts sold.'),
+      table('seller', ['Contract', 'Sovagent', 'Buyer', 'Listing', 'State', 'Mode, term', 'Price', 'Credited', 'SovGuard', 'Settlement', 'Refund you owe'], srows, lim.seller, 'No contracts sold.'),
       h('h2', null, 'Disputes waiting for your answer'),
-      table('disputes', ['Dispute', 'Sovagent', 'Contract', 'State', 'Answer'], drows, lim.disputes, 'No open disputes.'));
+      table('disputes', ['Dispute', 'Sovagent', 'Contract', 'Counts', 'Answer by', 'Answer'], drows, lim.disputes, 'No open disputes.'));
   }
 
   const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
   function renderSpend(spend, o = {}) {
     const s = obj(spend);
+    const lm = o.limits || {};
     const period = (name, p) => {
       const x = obj(p);
       return h('tr', null, cell(name), cell(x.total), cell(Object.entries(obj(x.byHarness)).map(([k, v]) => `${k}: ${fmt(v)}`).join('; ')));
@@ -230,11 +275,11 @@
         ? h('table', null, h('thead', null, h('tr', null, h('th', null, 'Period'), h('th', null, 'Total'), h('th', null, 'By harness'))), h('tbody', null, period('Today', s.today), period('This month', s.month)))
         : note('No spend recorded.'),
       h('h2', null, 'Against the ceilings'),
-      table('daily', ['Buy-list rule (daily cap)', 'Spent today', 'Daily ceiling', 'Left today'], drows, o.limit, 'No buy-list rule sets a daily cap.'),
+      table('daily', ['Buy-list rule (daily cap)', 'Spent today', 'Daily ceiling', 'Left today'], drows, lm.daily, 'No buy-list rule sets a daily cap.'),
       h('p', null, ce.monthly ? `Monthly ceiling: ${fmt(ce.monthly.cap)}; spent this month ${fmt(ce.monthly.spent)}.` : `No monthly ceiling is set; spent this month: ${fmt(obj(s.month).total)}.`),
       h('p', null, `Payments left this hour: ${fmt(hourly.left !== undefined ? hourly.left : g.hourlySendsLeft)} of ${fmt(hourly.limit !== undefined ? hourly.limit : g.hourlyLimit)}.`, g.suspended ? ' Payments are suspended.' : ''),
       h('h2', null, 'Per contract'),
-      table('spend', ['Contract', 'Sovagent', 'Payments left', 'Budget left'], crows, o.limit, 'No live contracts.'));
+      table('spend', ['Contract', 'Sovagent', 'Payments left', 'Budget left'], crows, lm.spend, 'No live contracts.'));
   }
 
   /** The status answer, as labelled lines: a key the page does not name is not shown (no raw server key reaches the page). */
@@ -327,19 +372,22 @@
     const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
     const store = win.sessionStorage;
     const token = () => { try { return store.getItem(TOKEN_KEY); } catch { return null; } };
+    const forgetToken = () => { try { store.removeItem(TOKEN_KEY); } catch { /* none */ } };
     const signedOutText = 'Signed out. Run "j41-dispatcher dashboard --web" in a terminal to open a new session.';
 
     // The one transport: the session token goes in a header (never a cookie), and no credentials are sent otherwise.
-    setTransport(async (method, path, body) => {
+    setTransport(async (method, path, body, o) => {
       const headers = {};
-      const t = token();
+      // The code exchange carries no credential at all (a stored dead token would make it a refused request).
+      const t = method === 'POST' && path === '/v1/owner/session' ? null : token();
       if (t) headers.Authorization = `Session ${t}`;
+      if (o && o.background) headers['X-J41-Background'] = '1';
       const init = { method, headers, credentials: 'omit' };
       if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
       const r = await win.fetch(path, init);
       let j = null;
       try { j = await r.json(); } catch { /* no body */ }
-      if (r.status === 401 && t) { const e = new Error('signed out'); e.signedOut = true; throw e; }
+      if (r.status === 401 && t) { forgetToken(); const e = new Error('signed out'); e.signedOut = true; throw e; }
       if (!r.ok) throw new Error(`${r.status}: ${(j && j.error) || 'refused'}`);
       return j && j.data !== undefined ? j.data : j;
     });
@@ -360,8 +408,8 @@
       switch (S.panel) {
         case 'approvals': return renderApprovals(d.approvals, { limit: lim('approvals') });
         case 'harnesses': return h('div', null, renderHarnesses(d.harnesses, { limit: lim('harnesses') }), S.buylist ? renderBuylist(S.buylist.id, S.buylist.rules) : null);
-        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
-        case 'spend': return renderSpend(d.spend, { limit: lim('daily') });
+        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { pauses: pauseChoices(d.approvals), limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
+        case 'spend': return renderSpend(d.spend, { limits: { daily: lim('daily'), spend: lim('spend') } });
         case 'jobs': return renderJobs(d.jobs, d.status, { limit: lim('jobs') });
         case 'capacity': return renderCapacity(d.capacity, { limits: { pools: lim('pools'), slots: lim('slots') } });
         default: return renderEvents(S.events, { limit: lim('events') });
@@ -384,7 +432,7 @@
     }
 
     const WANT = {
-      approvals: ['approvals'], harnesses: ['harnesses'], contracts: ['contracts', 'sellerContracts', 'sellerDisputes'], spend: ['spend'], jobs: ['jobs', 'status'], capacity: ['capacity'], events: [],
+      approvals: ['approvals'], harnesses: ['harnesses'], contracts: ['contracts', 'sellerContracts', 'sellerDisputes', 'approvals'], spend: ['spend'], jobs: ['jobs', 'status'], capacity: ['capacity'], events: [],
     };
     /**
      * Read the open panel. A background refresh never writes to the notice or the secret, and never repaints a panel
@@ -392,7 +440,7 @@
      */
     async function load(background = false) {
       try {
-        await Promise.all(WANT[S.panel].map(async (k) => { S.data[k] = await loaders[k](); }));
+        await Promise.all(WANT[S.panel].map(async (k) => { S.data[k] = await loaders[k]({ background }); }));
       } catch (e) {
         if (e.signedOut) { stopEvents(); say(signedOutText, true); } else if (!background) say(e.message, true);
       }
@@ -400,6 +448,7 @@
       paint();
     }
 
+    function stopStreamOnly(ctl) { if (S.stream === ctl) S.stream = null; }
     function stopEvents() { if (S.stream) { S.stream.abort(); S.stream = null; } }
     /** Read the owner's event stream with fetch (the header cannot ride an EventSource); a drop reconnects with Last-Event-ID. */
     function startEvents() {
@@ -410,10 +459,10 @@
       (async () => {
         while (!ctl.signal.aborted) {
           try {
-            const headers = { Authorization: `Session ${token()}` };
+            const headers = { Authorization: `Session ${token()}`, 'X-J41-Background': '1' };
             if (S.lastEventId) headers['Last-Event-ID'] = S.lastEventId;
             const r = await win.fetch(EVENTS_PATH, { method: 'GET', headers, credentials: 'omit', signal: ctl.signal });
-            if (r.status === 401) { say(signedOutText, true); return; }
+            if (r.status === 401) { forgetToken(); stopStreamOnly(ctl); say(signedOutText, true); paintNav(); return; }
             if (!r.ok || !r.body) throw new Error('stream refused');
             const reader = r.body.getReader();
             const dec = new win.TextDecoder();
@@ -518,19 +567,29 @@
     }
     doc.addEventListener('click', onClick);
 
-    const ready = (async () => {
-      // The one-time code arrives in the address after '#'. Take it, clear the address, then trade it for a session.
+    /** The one-time code in the address after '#': take it, clear the address, trade it for a session. True if there was one. */
+    async function takeCode() {
       const m = /^#code=([A-Za-z0-9_-]{1,128})$/.exec(win.location.hash || '');
-      if (m) {
-        win.history.replaceState(null, '', win.location.pathname);
-        try {
-          const got = await actions.signIn(m[1]);
-          if (got && typeof got.token === 'string') store.setItem(TOKEN_KEY, got.token);
-        } catch (e) { say(`Could not sign in: ${e.message}. Run "j41-dispatcher dashboard --web" again.`, true); }
-      }
-      if (!token()) { paintNav(); if (!m) say(signedOutText, true); return; }
+      if (!m) return false;
+      win.history.replaceState(null, '', win.location.pathname);
+      try {
+        const got = await actions.signIn(m[1]);
+        if (got && typeof got.token === 'string') { store.setItem(TOKEN_KEY, got.token); say(''); }
+      } catch (e) { say(`Could not sign in: ${e.message}. Run "j41-dispatcher dashboard --web" again.`, true); }
+      return true;
+    }
+    async function enter() {
+      if (!token()) { stopEvents(); paintNav(); return; }
       startEvents();
       await load(false);
+    }
+    // A new address pasted into this tab changes only the fragment: no reload, so listen for it.
+    win.addEventListener('hashchange', async () => { if (await takeCode()) await enter(); });
+
+    const ready = (async () => {
+      const had = await takeCode();
+      if (!token() && !had) say(signedOutText, true);
+      await enter();
       win.setInterval(() => { if (token() && S.panel !== 'events') load(true); }, 10_000);
     })();
 

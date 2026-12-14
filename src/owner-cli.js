@@ -13,6 +13,13 @@ const { untrusted } = require('./untrusted.js');
 
 const u = (v, max = 80) => untrusted(v == null ? '?' : String(v), max);
 
+/** The refund a seller owes, as the web page words it: from the record's refundOwed, once settled. */
+function refundOwedText(r) {
+  const at = r && typeof r === 'object' ? r.atSettlement : null;
+  if (at === null || at === undefined) return 'not reported until settlement';
+  return at === '0' ? 'none at settlement' : `${at} owed at settlement`;
+}
+
 function printContract(io, c) {
   const paused = c.paused ? `  PAUSED (${u(c.paused.reason)})` : '';
   io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
@@ -35,7 +42,7 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
       const list = await controlCall('GET', '/v1/owner/seller/contracts', null, opts);
       if (show(list)) return list;
       if (!list.length) io.log('No contracts sold through this dispatcher.');
-      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})`);
+      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
       return list;
     }
     case 'end': {
@@ -89,4 +96,4 @@ async function runEventsCommand(o = {}, io = console, opts = {}) {
   return seen;
 }
 
-module.exports = { runOwnerContractsAction, runSpendCommand, runEventsCommand };
+module.exports = { refundOwedText, runOwnerContractsAction, runSpendCommand, runEventsCommand };

@@ -436,11 +436,11 @@ function tableRows(root) { return tagsOf(root).filter((t) => t === 'tr').length;
 
 const evil = (extra = {}) => ({ ...extra });
 const FIXTURES = {
-  approvals: (i) => ({ id: `r${i}`, type: 'request', harnessId: `h${i}`, harnessName: EVIL, kind: 'model', seller: EVIL, listingId: EVIL, purpose: EVIL, budget: '10', createdAt: '2026-12-14T10:00:00Z' }),
+  approvals: (i) => ({ id: `r${i}`, type: 'purchase', harness: { id: `h${i}`, name: EVIL }, asked: { kind: EVIL, seller: EVIL, listingId: EVIL, listingName: EVIL, mode: EVIL, term: 30, budget: '10' }, purpose: EVIL, price: { firstPayment: '1', currency: EVIL }, seller: { reputation: null, authenticity: { tier: EVIL, score: 1 }, record: { contracts: EVIL } }, sovguard: false, spend: { today: EVIL, thisRequest: '1', after: '2' }, queueReason: EVIL, termsChanged: { from: EVIL, to: 'b' } }),
   harnesses: (i) => ({ id: `h${i}`, name: EVIL, aliases: [EVIL], callbackUrl: EVIL, lastUsedAt: null, revokedAt: null }),
   buyer: (i) => ({ localId: `c${i}`, agentId: EVIL, state: 'active', seller: EVIL, listing: EVIL, mode: 'metered_term', term: 30, balance: '1.5', deposits: '2', currency: 'VRSC', low: false, paused: i % 2 ? { reason: EVIL } : null, sovguard: EVIL, uptime: EVIL, refundOwed: EVIL, outcome: EVIL, outcomeReason: EVIL }),
   seller: (i) => ({ localId: `s${i}`, agentId: EVIL, state: 'active', listing: EVIL, buyer: EVIL, mode: 'x', term: 1, credited: 1 }),
-  disputes: (i) => ({ id: `d${i}`, agentId: EVIL, contractId: `s${i}`, state: 'open', how: EVIL }),
+  disputes: (i) => ({ disputeId: EVIL, agentId: EVIL, contractId: `s${i}`, buyerUnits: EVIL, sellerUnits: EVIL, deadlineAt: EVIL }),
   jobs: (i) => ({ jobId: `j${i}`, agentId: EVIL, runningFor: '3m', paused: false, tokens: { in: 1 } }),
   events: (i) => ({ seq: i + 1, ts: 1, type: EVIL, note: EVIL }),
 };
@@ -469,9 +469,7 @@ for (const [name, render] of Object.entries(PANEL_CASES)) {
     let more = 0;
     walk(dom, (n) => { if (n.attrs && n.attrs['data-more']) more += 1; });
     assert.ok(more >= 1, `${name}: a show-more control`);
-    // a larger limit shows more rows, and is itself bounded
-    const wider = tableRows(app.toDom(fakeDoc(), render(500)));
-    assert.equal(wider, rows);
+    // (a larger limit is tested on its own below)
   });
 
   test(`${name}: a seller-supplied <img onerror> value renders as text, never as an element or attribute`, () => {
@@ -596,7 +594,7 @@ function fakePage(over = {}) {
     location: { hash: over.hash || '', pathname: '/' }, history: { replaceState(...a) { log.push(['replaceState', a]); } },
     sessionStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
     confirm: () => true, setInterval: () => 0, setTimeout: (fn, ms) => { timers.push([fn, ms]); },
-    AbortController, TextDecoder,
+    AbortController, TextDecoder, addEventListener: (type, fn) => { (win.listeners = win.listeners || {})[type] = fn; },
     fetch: over.fetch || (async () => ({ ok: true, status: 200, json: async () => ({ data: [] }) })),
   };
   const click = (el) => doc.click({ target: el });
@@ -981,25 +979,275 @@ test('the status panel labels the real /v1/status keys: no raw key reaches the p
   assert.deepEqual(app.statusLines({ zzz: 1, uptime: '3m' }), [['Uptime', '3m']]);
 });
 
+// ── final fix pass: panels built from the real server shapes ──
+
+/** A real approvals instance, with a purchase request and a pause case queued: entry() and pauseEntry() are the server's own. */
+async function realQueue({ canary = false } = {}) {
+  const { createApprovals } = require('../src/harness-approvals');
+  const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
+  const { TERMS } = require('./helpers/buyer-world');
+  const { SELLER: SELL, TERMS_HASH } = require('./helpers/seller-world');
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ap-'));
+  const LOCAL = 'ab'.repeat(32);
+  const buyer = {
+    contracts: [{ nonce: LOCAL, id: 'c-1', seller: SELL, role: 'buyer' }], requestContract: (o) => ({ localId: o.localId }), whenDone: () => new Promise(() => {}),
+    pauseResolution: async () => ({ ok: true }), listContracts() { return this.contracts; },
+  };
+  const svc = { id: 'svc-model-1', name: 'Model One', verusId: SELL, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS, currency: 'VRSCTEST', sellerAuthenticity: { tier: 'established', score: 81 }, publicRating: { average: 4.5, reviewCount: 12 } };
+  const client = { getService: async () => svc, getSellerRecord: async (s) => ({ seller: s, contracts: 9, endedEarly: 2, notServedReports: 1 }) };
+  const ap = createApprovals({ dir, buyer, client, buylists: createBuyLists({ dir }), ruleSpend: createRuleSpend({ dir }), emit() {}, now: () => Date.UTC(2026, 11, 14, 10), harnessName: (id) => `name-${id}`, log() {} });
+  await ap.submit('h1', { kind: 'model', seller: SELL, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '5', purpose: 'summarise the logs' });
+  await ap.onEvent('contract.paused', { localId: LOCAL, contractId: 'c-1', state: 'paused', reason: canary ? 'canary' : 'contradiction', ...(canary ? {} : { buyerUnits: 10, sellerUnits: 12 }) });
+  return { queue: ap.queue(), SELL };
+}
+const allText = (node) => textsOf(app.toDom(fakeDoc(), node)).join(' | ');
+const buttonsOf = (node, what) => { const out = []; walk(app.toDom(fakeDoc(), node), (n) => { if (n.attrs && n.attrs['data-do'] === what) out.push(n.attrs); }); return out; };
+
+test('the Approvals panel shows what the owner decides on, from the real approvals entry shape', async () => {
+  const { queue, SELL } = await realQueue();
+  const purchase = queue.find((e) => e.type === 'purchase');
+  const text = allText(app.renderApprovals([purchase]));
+  for (const want of ['name-h1', 'model', 'metered_term', '30', 'Model One', 'svc-model-1', SELL, 'budget 5', '0.00105', 'VRSCTEST', 'no_rule']) assert.ok(text.includes(want), `shows ${want}\n${text}`);
+  assert.match(text, /today 0.*this request 0\.00105.*after 0\.00105/i, 'spend today / this request / after');
+  assert.match(text, /budget 5 VRSCTEST; first payment 0\.00105 VRSCTEST/);
+  assert.match(text, /SovGuard not required/i);
+  assert.match(text, /written by the harness: summarise the logs/i, 'the purpose is labelled');
+  assert.match(text, /established/);
+  assert.doesNotMatch(text, /undefined|\[object|(^| )-( |$).*-.*-.*-/);
+  // terms changed is shown when the entry says so
+  const changed = { ...purchase, queueReason: 'terms_changed', termsChanged: { from: 'aa', to: 'bb' } };
+  assert.match(allText(app.renderApprovals([changed])), /terms changed/i);
+  assert.doesNotMatch(allText(app.renderApprovals([purchase])), /terms changed/i);
+  // the decision buttons carry the request id
+  assert.equal(buttonsOf(app.renderApprovals([purchase]), 'approve')[0]['data-id'], purchase.id);
+});
+
+test('a pause entry shows reason, seller, counts and only the choices the server offers', async () => {
+  const both = await realQueue();
+  const pause = both.queue.find((e) => e.type === 'pause');
+  assert.deepEqual(pause.choices, ['resume', 'resume_checkpoint', 'end', 'dispute']);
+  const text = allText(app.renderApprovals([pause]));
+  assert.match(text, /contradiction/);
+  assert.ok(text.includes(`seller ${both.SELL} |`), 'the seller id, from the entry\'s seller object');
+  assert.match(text, /your count 10.*seller's count 12/i);
+  assert.match(text, /ended early 2/i);
+  assert.deepEqual(buttonsOf(app.renderApprovals([pause]), 'resolve').map((b) => b['data-choice']), pause.choices);
+  const canary = (await realQueue({ canary: true })).queue.find((e) => e.type === 'pause');
+  assert.deepEqual(buttonsOf(app.renderApprovals([canary]), 'resolve').map((b) => b['data-choice']), ['resume', 'resume_checkpoint', 'end'], 'no dispute button for a canary pause');
+  // with a dispute open the server offers withdraw: it is shown
+  const open = { ...pause, choices: ['end', 'withdraw'], dispute: { id: 'd-1', state: 'open', how: null } };
+  assert.deepEqual(buttonsOf(app.renderApprovals([open]), 'resolve').map((b) => b['data-choice']), ['end', 'withdraw']);
+  assert.match(allText(app.renderApprovals([open])), /dispute d-1: open/i);
+});
+
+test('the Disputes panel shows what the seller engine\'s disputes() sends: id, both counts, the deadline and the time left', async () => {
+  const { world } = require('./helpers/seller-world');
+  const w = await world();
+  const a = await w.request();
+  await w.engine.onContractRequested(a.record.id);
+  const deadline = '2026-12-14T12:30:00.000Z';
+  w.store.update(a.nonce, (r) => { r.dispute = { disputeId: 'd-77', state: 'open', how: null, buyerUnits: 5, sellerUnits: 6, deadlineAt: deadline }; });
+  const real = w.engine.disputes().map((d) => ({ agentId: 'a1', ...d }));
+  assert.equal(real.length, 1);
+  const now = Date.parse('2026-12-14T10:00:00.000Z');
+  const text = allText(app.renderContracts([], [], real, { now }));
+  for (const want of ['d-77', 'a1', real[0].contractId, deadline, '2h 30m left']) assert.ok(text.includes(want), `shows ${want}\n${text}`);
+  assert.match(text, /buyer counts 5.*you count 6/i);
+  assert.equal(buttonsOf(app.renderContracts([], [], real, { now }), 'answer-accept')[0]['data-id'], real[0].contractId);
+  assert.match(allText(app.renderContracts([], [], [{ ...real[0], deadlineAt: '2026-12-14T09:00:00.000Z' }], { now })), /deadline passed/i);
+  assert.match(allText(app.renderContracts([], [], [{ ...real[0], deadlineAt: null }], { now })), /no deadline/i);
+});
+
+test('the seller table shows the refund the seller owes, or "not reported until settlement"', async () => {
+  const sold = [
+    { localId: 's1', state: 'ended', listing: 'l', buyer: 'b', mode: 'm', refundOwed: { atSettlement: '1.25', lateTopUps: null }, settlement: { status: 'settled', at: 'x' } },
+    { localId: 's2', state: 'active', listing: 'l', buyer: 'b', mode: 'm', refundOwed: { atSettlement: null, lateTopUps: null }, settlement: { status: 'active', at: null } },
+  ];
+  const text = allText(app.renderContracts([], sold, []));
+  assert.match(text, /Refund you owe/);
+  assert.match(text, /1\.25 owed at settlement/);
+  assert.match(text, /not reported until settlement/);
+});
+
+test('Withdraw dispute is offered for a contract whose buyer view holds an open dispute, and not otherwise', async () => {
+  const mk = (n, dispute) => ({ nonce: n, role: 'buyer', agentId: 'a1', state: 'paused', step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5', ...(dispute ? { dispute } : {}) });
+  const { buyer } = await contractViews([mk('d1', { id: 'dsp-1', state: 'open', how: null, checkedAt: 5 }), mk('d2', { id: 'dsp-2', state: 'found_buyer', how: 'proof', checkedAt: 5 }), mk('d3', null)]);
+  assert.deepEqual(buyer[0].dispute, { id: 'dsp-1', state: 'open', how: null });
+  assert.deepEqual(buyer[1].dispute, { id: 'dsp-2', state: 'found_buyer', how: 'proof' });
+  assert.equal(buyer[2].dispute, null);
+  const withdraw = (v) => buttonsOf(app.renderContracts(v, [], []), 'withdraw-dispute').map((b) => b['data-id']);
+  assert.deepEqual(withdraw(buyer), ['d1']);
+  assert.match(allText(app.renderContracts(buyer, [], [])), /dispute dsp-2: found_buyer/);
+});
+
+test('the Spend panel pages its two tables separately', () => {
+  const spend = { today: { total: '1' }, month: { total: '2' }, ceilings: { daily: many((i) => ({ harnessId: 'h', ruleId: `r${i}`, cap: '1', spentToday: '0', left: '1' }), 300) },
+    gate: { contracts: many((i) => ({ localId: `c${i}`, agentId: 'a', sendsLeft: 1, budgetLeft: '1' }), 300) } };
+  const rowsBy = (limits) => { const d = app.toDom(fakeDoc(), app.renderSpend(spend, { limits })); const tables = []; walk(d, (n) => { if (n.tag === 'table') tables.push(tableRows(n) - 1); }); return tables; };
+  assert.deepEqual(rowsBy({}).slice(1), [100, 100]);
+  assert.deepEqual(rowsBy({ daily: 150, spend: 100 }).slice(1), [150, 100]);
+  assert.deepEqual(rowsBy({ daily: 100, spend: 250 }).slice(1), [100, 250]);
+  const more = []; walk(app.toDom(fakeDoc(), app.renderSpend(spend, {})), (n) => { if (n.attrs && n.attrs['data-more']) more.push(n.attrs['data-more']); });
+  assert.deepEqual(more, ['daily', 'spend']);
+});
+
+test('a larger row limit shows more rows, and is itself bounded', () => {
+  const rows = (limit) => tableRows(app.toDom(fakeDoc(), app.renderEvents(many(FIXTURES.events, 500), { limit })));
+  assert.equal(rows(app.ROW_CAP), app.ROW_CAP + 1);
+  assert.equal(rows(app.ROW_CAP * 2), app.ROW_CAP * 2 + 1);
+  assert.equal(rows(10 ** 9), app.MAX_ROWS > 500 ? 501 : app.MAX_ROWS + 1);
+  assert.equal(tableRows(app.toDom(fakeDoc(), app.renderEvents(many(FIXTURES.events, 5000), { limit: 10 ** 9 }))), app.MAX_ROWS + 1);
+});
+
+// ── sign in again after expiry or a restart ──
+
+test('the code exchange is sent with no Authorization header, even when a dead token is stored, and replaces it', async () => {
+  const reqs = [];
+  const pg = fakePage({
+    stored: 'd'.repeat(64), hash: '#code=freshCodeFreshCode1234', fetch: async (p, init) => {
+      reqs.push([p, init]);
+      if (p === '/v1/owner/session') return jsonRes(200, { token: 'e'.repeat(64) });
+      return p === '/v1/owner/events' ? jsonRes(200, {}) : jsonRes(200, { data: [] });
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  const ex = reqs.find(([p]) => p === '/v1/owner/session');
+  assert.equal(ex[1].headers.Authorization, undefined, 'no credential on the exchange');
+  assert.equal(pg.store.get('j41_dashboard_session'), 'e'.repeat(64), 'the new token replaced the dead one');
+  c.stopEvents();
+});
+
+test('a 401 on a request that carried the token clears the stored token and says signed out', async () => {
+  const pg = fakePage({ stored: 'd'.repeat(64), fetch: async (p) => (p === '/v1/owner/events' ? jsonRes(401, { error: 'unauthorized' }) : jsonRes(401, { error: 'unauthorized' })) });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  await flushAll();
+  assert.equal(pg.store.has('j41_dashboard_session'), false, 'the dead token is gone');
+  assert.match(pg.els.notice.textContent, /Signed out.*j41-dispatcher dashboard --web/);
+  c.stopEvents();
+});
+
+test('a new #code= address pasted into the same tab signs in (hashchange)', async () => {
+  const reqs = [];
+  const pg = fakePage({
+    stored: 'd'.repeat(64), fetch: async (p, init) => {
+      reqs.push([p, init]);
+      if (p === '/v1/owner/session') return jsonRes(200, { token: 'f'.repeat(64) });
+      if (p === '/v1/owner/events') return jsonRes(200, {});
+      return init.headers.Authorization === `Session ${'f'.repeat(64)}` ? jsonRes(200, { data: [] }) : jsonRes(401, { error: 'unauthorized' });
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  await flushAll();
+  assert.equal(pg.store.has('j41_dashboard_session'), false, 'signed out first');
+  assert.equal(typeof pg.win.listeners.hashchange, 'function', 'a hashchange handler is registered');
+  pg.win.location.hash = '#code=brandNewCodeBrandNew99';
+  await pg.win.listeners.hashchange();
+  await flushAll();
+  assert.equal(pg.store.get('j41_dashboard_session'), 'f'.repeat(64));
+  assert.equal(pg.log.filter(([k]) => k === 'replaceState').length >= 1, true, 'the fragment is cleared');
+  const ex = reqs.filter(([p]) => p === '/v1/owner/session').pop();
+  assert.equal(ex[1].headers.Authorization, undefined);
+  assert.ok(reqs.some(([p, init]) => p === '/v1/owner/approvals' && init.headers.Authorization === `Session ${'f'.repeat(64)}`), 'the panel loads with the new session');
+  c.stopEvents();
+});
+
+test('background polls and the event stream are marked, so only an owner action extends the session', async () => {
+  const seenHeaders = [];
+  const pg = fakePage({ stored: 'a'.repeat(64), fetch: async (p, init) => { seenHeaders.push([p, init.method, init.headers['X-J41-Background']]); return p === '/v1/owner/events' ? jsonRes(200, {}) : jsonRes(200, { data: [] }); } });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  await flushAll();
+  const ev = seenHeaders.find(([p]) => p === '/v1/owner/events');
+  assert.equal(ev[2], '1', 'the stream is a background request');
+  const fg = seenHeaders.filter(([p]) => p === '/v1/owner/approvals').pop();
+  assert.equal(fg[2], undefined, 'a panel the owner opened is not');
+  seenHeaders.length = 0;
+  await c.load(true);
+  assert.equal(seenHeaders.find(([p]) => p === '/v1/owner/approvals')[2], '1', 'a background refresh is marked');
+  c.stopEvents();
+});
+
+test('only background polls for 31 minutes sign the session out; an owner action at minute 20 keeps it', async () => {
+  const s = await boot();
+  const bgGet = (a) => call(s.port, { p: '/v1/status', headers: { ...a.h, 'X-J41-Background': '1' } });
+  const fgGet = (a) => call(s.port, { p: '/v1/status', headers: a.h });
+  try {
+    const a = await login(s);
+    // background polls at 10 and 20 minutes are fine; by 31 minutes the session is out
+    const b = await login(s);
+    const t0 = s.clock.t;
+    s.clock.t = t0 + 10 * 60 * 1000; assert.equal((await bgGet(b)).status, 200);
+    s.clock.t = t0 + 20 * 60 * 1000; assert.equal((await bgGet(b)).status, 200);
+    s.clock.t = t0 + 31 * 60 * 1000; assert.equal((await bgGet(b)).status, 401, '31 minutes of polling only');
+    const c = await login(s);
+    const u0 = s.clock.t;
+    s.clock.t = u0 + 10 * 60 * 1000; assert.equal((await bgGet(c)).status, 200);
+    s.clock.t = u0 + 20 * 60 * 1000; assert.equal((await fgGet(c)).status, 200, 'the owner acts at minute 20');
+    s.clock.t = u0 + 31 * 60 * 1000; assert.equal((await bgGet(c)).status, 200, 'still in at minute 31');
+    // the stream is the same: opening it in the background does not extend
+    const d = await login(s);
+    const v0 = s.clock.t;
+    s.clock.t = v0 + 29 * 60 * 1000;
+    const st = await openStream(s.port, { ...d.h, 'X-J41-Background': '1' });
+    assert.equal(st.status, 200);
+    st.res.destroy();
+    s.clock.t = v0 + 31 * 60 * 1000;
+    assert.equal((await fgGet(d)).status, 401, 'a background stream open did not extend it');
+  } finally { s.close(); }
+});
+
 // ── the CLI ──
-test('dashboard --web mints a code through the control client and prints the address with the code in the fragment', async () => {
-  const { runWebDashboard } = require('../src/dashboard-session');
+test('dashboard --web mints a code, prints the address, and opens a 0600 page file: the code is in no process argument', async () => {
+  const { runWebDashboard, openInBrowser } = require('../src/dashboard-session');
   const s = await boot();
   const lines = [];
-  let opened = null;
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'launch-'));
+  const argvs = [];
+  let timer = null;
+  let fileDuring = null;
   try {
-    const url = await runWebDashboard({ port: s.port, controlCall: require('../src/control-client').controlCall, open: (u) => { opened = u; }, io: { log: (l) => lines.push(l) } });
+    const opened = [];
+    const run = runWebDashboard({
+      port: s.port, controlCall: require('../src/control-client').controlCall, io: { log: (l) => lines.push(l) }, dir,
+      open: (target) => { opened.push(target); argvs.push([target]); fileDuring = { mode: fs.statSync(target).mode & 0o777, body: fs.readFileSync(target, 'utf8') }; },
+      setTimer: (fn, ms) => { timer = { fn, ms }; return 1; },
+    });
+    for (let i = 0; i < 200 && !timer; i += 1) await new Promise((r) => setTimeout(r, 10));
+    const url = lines.find((l) => l.startsWith('http://'));
     assert.match(url, new RegExp(`^http://127\\.0\\.0\\.1:${s.port}/#code=[A-Za-z0-9_-]{20,}$`));
-    assert.equal(opened, url);
-    assert.ok(lines.includes(url));
-    // the printed code is a real, working, single-use code
     const code = url.split('#code=')[1];
+    assert.equal(opened.length, 1);
+    assert.ok(opened[0].startsWith(dir), 'the opened target is a file in the dispatcher dir');
+    assert.ok(!argvs.flat().join(' ').includes(code), 'the code is in no argument handed to the launcher');
+    assert.equal(fileDuring.mode, 0o600);
+    assert.match(fileDuring.body, new RegExp(`<meta http-equiv="refresh" content="0;url=${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">`));
+    assert.doesNotMatch(fileDuring.body, /<script/i);
+    assert.match(path.basename(opened[0]), /^dashboard-open-[0-9a-f]{16}\.html$/);
+    assert.equal(timer.ms, 60_000);
+    assert.ok(fs.existsSync(opened[0]), 'still there before its timer');
+    timer.fn();
+    await run;
+    assert.equal(fs.existsSync(opened[0]), false, 'removed after its timer');
+    // the printed code is a real, working, single-use code
     assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code } })).status, 200);
     assert.equal((await call(s.port, { method: 'POST', p: '/v1/owner/session', headers: origin(s.port), body: { code } })).status, 401);
-    // --no-open prints only
-    opened = null;
-    await runWebDashboard({ port: s.port, controlCall: require('../src/control-client').controlCall, open: (u) => { opened = u; }, io: { log() {} }, noOpen: true });
-    assert.equal(opened, null);
+    // --no-open prints only: no file, no launcher
+    const before = fs.readdirSync(dir).length;
+    let called = false;
+    await runWebDashboard({ port: s.port, controlCall: require('../src/control-client').controlCall, open: () => { called = true; }, io: { log() {} }, noOpen: true, dir });
+    assert.equal(called, false);
+    assert.equal(fs.readdirSync(dir).length, before);
+    // the real launcher hands the file path, never the address, to the process it spawns
+    const cp = require('child_process');
+    const spawned = [];
+    const orig = cp.spawn;
+    cp.spawn = (cmd, args) => { spawned.push([cmd, ...args]); return { on() {}, unref() {} }; };
+    try { openInBrowser('/tmp/x/dashboard-open-0123456789abcdef.html'); } finally { cp.spawn = orig; }
+    assert.ok(spawned[0].includes('/tmp/x/dashboard-open-0123456789abcdef.html'));
+    assert.ok(!spawned[0].some((a) => /code=|127\.0\.0\.1/.test(a)));
   } finally { s.close(); }
   // the terminal dashboard stays the default
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8'), /if \(options\.web\) \{[\s\S]{0,700}\}\s*require\('\.\/dashboard\.js'\)\.main\(\)/);

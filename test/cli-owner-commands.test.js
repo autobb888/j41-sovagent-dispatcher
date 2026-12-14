@@ -21,7 +21,8 @@ const rec = (method, p, data) => ({ method, path: p, handler: ({ body }) => { se
 async function world() {
   const routes = [
     rec('GET', '/v1/owner/contracts', [{ localId: 'L1', state: 'active', listing: 'svc-1', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST' }]),
-    rec('GET', '/v1/owner/seller/contracts', [{ localId: 'S1', state: 'active', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1' }]),
+    rec('GET', '/v1/owner/seller/contracts', [{ localId: 'S1', state: 'active', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1', refundOwed: { atSettlement: '1.25', lateTopUps: null } },
+      { localId: 'S2', state: 'active', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1', refundOwed: { atSettlement: null, lateTopUps: null } }]),
     rec('POST', '/v1/owner/contracts/:id/end', { state: 'ended' }),
     rec('POST', '/v1/owner/contracts/:id/topup', { amount: '3', txid: 'ab'.repeat(32) }),
     rec('POST', '/v1/owner/contracts/:id/dispute/withdraw', { withdrawn: true }),
@@ -46,6 +47,8 @@ test('contracts list / sold / capacity / spend read their routes; --json prints 
     i = io();
     await runContractsCommand('sold', [], {}, i, w.opts);
     assert.match(i.out.join('\n'), /S1.*buyer iBuyer/);
+    assert.match(i.out[0], /refund you owe: 1\.25 owed at settlement/);
+    assert.match(i.out[1], /refund you owe: not reported until settlement/);
     i = io();
     await runContractsCommand('capacity', [], { json: true }, i, w.opts);
     assert.deepEqual(JSON.parse(i.out[0]), { pools: [] });
