@@ -67,6 +67,9 @@ const guard = (fn) => async (ctx) => {
 };
 
 // ── auto top-up ──────────────────────────────────────────────────────────────────────────────────────────────────
+/** 1C's top-up refusals that come before its wallet send: nothing moved. Any other throw may follow a send. */
+const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_metered', 'bad_amount', 'topup_in_progress', 'gate_refused', 'wallet']);
+
 function createAutoTopUp({
   dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,
 }) {
@@ -115,16 +118,22 @@ function createAutoTopUp({
       return;
     }
     inflight.add(localId);
+    // Review I3: the firing and its spend are on disk before the money moves. A restart mid-send never fires this
+    // crossing again, and the day counts the send. Only a refusal that came before the send gives them back.
+    const prior = s.fired;
+    Object.assign(s, { fired: s.crossing, lastError: null, retryAt: null });
+    ruleSpend.add(req.harnessId, rule.id, amount(outlay), t);
+    save();
     try {
       await fleet.topUp(localId, value);
-      ruleSpend.add(req.harnessId, rule.id, amount(outlay), t);
-      Object.assign(s, { fired: s.crossing, lastError: null, retryAt: null });
       emit('contract.autotopup', { localId, contractId: c.id || null, amount: value });
     } catch (e) {
       const reason = (e && e.code) || 'error';
       s.lastError = reason;
-      if (e && e.retryable === true) s.retryAt = t + RETRY_MS;
-      else s.fired = s.crossing;
+      if (BEFORE_SEND.has(reason)) {
+        ruleSpend.giveBack(req.harnessId, rule.id, amount(outlay), t);
+        if (e.retryable === true) Object.assign(s, { fired: prior, retryAt: t + RETRY_MS });
+      }
       log(`[harness] auto top-up of ${localId.slice(0, 12)}… refused: ${reason}`);
       emit('contract.autotopup_failed', { localId, contractId: c.id || null, reason });
     } finally {

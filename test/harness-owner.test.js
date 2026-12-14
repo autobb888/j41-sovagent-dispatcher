@@ -417,3 +417,38 @@ test('the spend summary counts the gate\'s contract records by day and month, pe
   assert.equal(sum.gate.hourlySendsLeft, 9, 'one send in the gate\'s hour');
   assert.deepEqual(sum.gate.contracts, [{ localId: 'L1', agentId: 'agent-b', sendsLeft: 97, budgetLeft: '3' }]);
 });
+
+test('review I3: a restart while an auto top-up is being sent never sends it again, and the send counts against the day', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { harness, localId, ruleId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.5', '10');
+  const day0 = BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0');
+  e.topUpImpl = () => new Promise(() => {}); // the money went out; the process dies before topUp returns
+  d.fd.autoTopUp.tick();
+  for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(e.topups.length, 1);
+  e.topUpImpl = null;
+  const again = createAutoTopUp({ dir: d.dir, approvals: d.fd.approvals, buylists: d.fd.buylists, ruleSpend: d.fd.ruleSpend, fleet: d.fd.fleet, emit: () => {}, now: () => d.clock.t, log: () => {} });
+  await again.tick();
+  assert.equal(e.topups.length, 1, 'not sent again after the restart');
+  assert.ok(BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0') > day0, 'the send counts against the rule\'s day');
+  d.fd.stop();
+});
+
+test('review I3: a top-up refused before its send gives the day back; a retryable refusal is tried again', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { harness, localId, ruleId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.5', '10');
+  const day0 = BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0');
+  e.topUpImpl = async () => { throw Object.assign(new Error('cooldown'), { code: 'gate_refused', retryable: true }); };
+  await d.fd.autoTopUp.tick();
+  assert.equal(BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0'), day0, 'nothing moved: the day is given back');
+  e.topUpImpl = null;
+  d.clock.t += 10 * 60 * 1000;
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 2, 'tried again after the wait');
+  assert.ok(BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0') > day0);
+  d.fd.stop();
+});

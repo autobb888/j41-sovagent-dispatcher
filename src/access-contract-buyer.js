@@ -1106,7 +1106,7 @@ function createBuyerEngine({
     if (!sent.txid) {
       markTopup(nonce, i, { unknown: true });
       try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: null }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
-      throw codeErr('wallet', 'The top-up may have been broadcast and no transaction id names it: check the wallet before topping up again');
+      throw codeErr('payment_unknown', 'The top-up may have been broadcast and no transaction id names it: check the wallet before topping up again');
     }
     const { txid } = sent;
     markTopup(nonce, i, { txid });

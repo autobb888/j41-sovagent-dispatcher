@@ -170,6 +170,17 @@ function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
       for (const k of keep) next[k] = k === day ? d : days[k];
       writeAtomic(dir, FILE, { v: 1, days: next });
     },
+    /** Review I3: a spend counted before a send that was then refused before it went out (never below zero). */
+    giveBack(harnessId, ruleId, amount, at = Date.now()) {
+      if (!isAmount(String(amount))) throw new Error('A spend is an amount');
+      const days = read();
+      const day = localDay(at);
+      const key = `${harnessId}/${ruleId}`;
+      if (!days[day] || !days[day][key]) return;
+      const left = BigInt(days[day][key]) - sats(String(amount));
+      days[day] = { ...days[day], [key]: (left > 0n ? left : 0n).toString() };
+      writeAtomic(dir, FILE, { v: 1, days });
+    },
     /** { ruleId: satoshis spent today } for one harness. */
     today(harnessId, at = Date.now()) {
       const d = read()[localDay(at)] || {};

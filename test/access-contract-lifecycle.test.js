@@ -310,7 +310,7 @@ test('review I1: a top-up that may have gone out with no txid is unknown, counte
   const t = await activeWorld();
   const before = (SP.loadSendHistory().perJob[`contract:${t.localId}`] || []).length;
   t.walletError = (outputs) => { t.sends.push(outputs); return Object.assign(new Error('broadcast timed out'), { broadcastAmbiguous: true }); };
-  await assert.rejects(topUp(t, '2'), (e) => e.code === 'wallet' && /check the wallet/.test(e.message));
+  await assert.rejects(topUp(t, '2'), (e) => e.code === 'payment_unknown' && /check the wallet/.test(e.message));
   assert.equal(rec(t).topups[0].unknown, true);
   assert.ok(!rec(t).topups[0].failed, 'not marked failed');
   assert.equal(SP.loadSendHistory().perJob[`contract:${t.localId}`].length, before + 1, 'the possible send counts');
