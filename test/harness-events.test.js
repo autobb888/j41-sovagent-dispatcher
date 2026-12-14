@@ -172,6 +172,27 @@ test('the log keeps 7 days and survives a restart; numbering continues', () => {
   assert.equal(fs.statSync(path.join(dir, 'events.jsonl')).mode & 0o777, 0o600);
 });
 
+test('review M5: after a quiet week prunes every event, a restart goes on numbering, never from 1 again', () => {
+  const clock = { t: T0 };
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ev-seq-'));
+  let tick = null;
+  const make = () => createHarnessEvents({
+    dir, ownerOf: () => ({ id: 'req_1', harnessId: 'h1' }), stateOf: () => 'active', now: () => clock.t, log: () => {},
+    registry: { get: () => ({ callbackUrl: null }), callbackSecret: () => null },
+    setIntervalFn: (fn) => { tick = fn; return { unref() {} }; }, clearIntervalFn: () => {},
+  });
+  const ev = make();
+  ev.record('contract.active', { localId: L1, state: 'active' });
+  ev.record('contract.ended', { localId: L1, state: 'ended', reason: 'term' });
+  ev.start();
+  clock.t += 8 * 24 * 3600 * 1000;
+  tick();
+  assert.equal(ev.list('h1').length, 0, 'everything pruned');
+  ev.stop();
+  const again = make();
+  assert.equal(again.record('contract.active', { localId: L1, state: 'active' }).id, '3', 'a harness holding Last-Event-ID 2 misses nothing');
+});
+
 test('a callback is signed, and a failed one is retried at 10 s, 1 min, 10 min, 1 h and 6 h, then given up', async () => {
   const tries = [];
   let answer = false;

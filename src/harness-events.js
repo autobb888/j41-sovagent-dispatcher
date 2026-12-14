@@ -89,6 +89,7 @@ function createHarnessEvents({
 }) {
   const LOG = path.join(dir, 'events.jsonl');
   const QUEUE = path.join(dir, 'callbacks.json');
+  const SEQ = path.join(dir, 'events.seq');
   fs.mkdirSync(dir, { recursive: true });
   /** [{seq, harnessId, at, event}] in seq order. */
   let entries = [];
@@ -98,10 +99,15 @@ function createHarnessEvents({
       try { const e = JSON.parse(line); if (Number.isInteger(e.seq) && e.event) entries.push(e); } catch { /* a torn last line */ }
     }
   } catch { entries = []; }
-  let seq = entries.length ? entries[entries.length - 1].seq : 0;
   /** Pending callback deliveries: {seq, harnessId, attempt, nextAt}. */
   let queue = [];
   try { queue = JSON.parse(fs.readFileSync(QUEUE, 'utf8')).pending || []; } catch { queue = []; }
+  // Review M5: numbering never goes back. A prune that removes events first records the number reached (events.seq),
+  // so a restart after a quiet week goes on from it, and a harness's Last-Event-ID still names the past.
+  let kept = 0;
+  try { kept = Number(fs.readFileSync(SEQ, 'utf8').trim()); } catch { kept = 0; }
+  let seq = Math.max(entries.length ? entries[entries.length - 1].seq : 0, Number.isInteger(kept) && kept > 0 ? kept : 0,
+    ...queue.map((x) => (Number.isInteger(x.seq) ? x.seq : 0)));
   const subscribers = new Map(); // harnessId → Set<(entry) => void>
   let timer = null;
   let draining = null;
@@ -113,10 +119,11 @@ function createHarnessEvents({
     const t = now();
     if (t - prunedAt < 3_600_000 && entries.length && t - entries[0].at < KEEP_MS) return;
     prunedAt = t;
-    const kept = entries.filter((e) => t - e.at < KEEP_MS);
-    if (kept.length === entries.length) return;
-    entries = kept;
-    writeAtomic(LOG, kept.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    const left = entries.filter((e) => t - e.at < KEEP_MS);
+    if (left.length === entries.length) return;
+    writeAtomic(SEQ, String(seq));
+    entries = left;
+    writeAtomic(LOG, left.map((e) => `${JSON.stringify(e)}\n`).join(''));
   }
 
   /** A bus event as a harness event and its harness, or null when it is not one, or no harness owns it. */
