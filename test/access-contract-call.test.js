@@ -455,3 +455,23 @@ test('review C1: the buyer never signs a total it does not stand behind, even it
   for (const [, units, price] of cps) assert.equal(sats(price), BigInt(units) * sats('0.0001'), 'every signed price is what its units make');
   assert.equal(t.w.records.get(t.id).state, 'active');
 });
+
+test('review C1: ending a contract paused for divergence never signs the seller\'s totals past the bound', async () => {
+  const t = await activeWorld();
+  t.tamperMsg = inflate(500);
+  await call(t, 'hi there');
+  assert.equal(pauseReason(t), 'divergence');
+  t.tamperMsg = null;
+  const own = rec(t).ledger.own.units;
+  const { ed25519 } = require('@noble/curves/ed25519');
+  const sign = ed25519.sign;
+  const signed = [];
+  ed25519.sign = (msg, sk) => { signed.push(Buffer.from(msg).toString('utf8')); return sign(msg, sk); };
+  try {
+    await t.engine.pauseResolution(t.localId, 'end');
+  } finally { ed25519.sign = sign; }
+  const units = signed.map((x) => /\|Units:([0-9]+)\|/.exec(x)).filter(Boolean).map((m) => Number(m[1]));
+  assert.ok(units.length > 0, 'a checkpoint was signed');
+  for (const u of units) assert.ok(u * 100 <= own * 102, `signed ${u} units against the buyer's own ${own}`);
+  assert.equal(t.w.records.get(t.id).state, 'ended');
+});
