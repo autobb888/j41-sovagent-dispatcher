@@ -314,3 +314,48 @@ test('deposit kind allows a second similar top-up when jobPrice equals this send
   });
   assert.equal(pay2.allowed, false, 'payment still uses the single-pay 1.1x ceiling');
 });
+
+// ---- Stage 1C Task 9 (M6, R11): the contract kinds ----
+
+const NA = 'a1'.repeat(32);
+const NB = 'b2'.repeat(32);
+const CPAY = 'iSELLERPAYxxxxxxxxxxxxxxxxxxxxxxxx';
+
+test('contract kinds: the payment address is allowed for this contract only, and only while it is allowed', () => {
+  SP._resetDispatcherRateLimit(false);
+  const gate = (jobId) => SP.gateExternalSend({ kind: 'contract_initial', jobId, toAddress: CPAY, amount: 1, jobPrice: 10 });
+  assert.equal(gate(NA).allowed, false, 'nothing approved yet');
+  SP.allowContractRecipient(NA, CPAY);
+  assert.equal(gate(NA).allowed, true);
+  assert.equal(gate(NB).allowed, false, 'another contract to the same seller is not covered');
+  assert.equal(SP.gateExternalSend({ kind: 'contract_initial', jobId: NA, toAddress: 'iOTHERxxxxxxxxxxxxxxxxxxxxxxxxxxxx', amount: 1, jobPrice: 10 }).allowed, false);
+  assert.equal(SP.isAddressInAllowlist(SP.loadFinancialAllowlist(), CPAY), false, 'a contract entry never widens the refund allowlist');
+  SP.addActiveJobToAllowlist('job-refund-x', CPAY);
+  assert.equal(gate(NB).allowed, false, 'nor does a refund entry widen a contract');
+  SP.removeActiveJobFromAllowlist('job-refund-x');
+  SP.removeContractRecipient(NA);
+  assert.equal(gate(NA).allowed, false, 'removed when the contract settles');
+});
+
+test('contract kinds: one limiter key contract:<nonce> for initial and top-ups, 100 sends, and the budget as the ceiling', () => {
+  SP._resetDispatcherRateLimit(false);
+  SP.allowContractRecipient(NA, CPAY);
+  const t0 = 1_900_000_000_000;
+  const HOUR = 3_600_000;
+  SP.recordSendOutcome({ kind: 'contract_initial', jobId: NA, toAddress: CPAY, amount: 1, txid: 'aa'.repeat(32), now: t0 });
+  SP.recordSendOutcome({ kind: 'contract_topup', jobId: NA, toAddress: CPAY, amount: 1, txid: 'bb'.repeat(32), now: t0 + HOUR });
+  assert.equal(SP.loadSendHistory().perJob[`contract:${NA}`].length, 2);
+  const g = (amount, jobPrice, now = t0 + 2 * HOUR) => SP.gateExternalSend({ kind: 'contract_topup', jobId: NA, toAddress: CPAY, amount, jobPrice, now });
+  assert.equal(g(8, 10).allowed, true, '1 + 1 + 8 = the budget');
+  const over = g(8.00000001, 10);
+  assert.equal(over.allowed, false);
+  assert.match(over.reason, /contract budget/);
+  assert.equal(over.checks.valueCeiling, 'fail');
+  assert.match(g(1, undefined).reason, /No contract budget/, 'no budget, no send');
+  for (let i = 2; i < 100; i += 1) SP.recordSendOutcome({ kind: 'contract_topup', jobId: NA, toAddress: CPAY, amount: 0.01, txid: null, now: t0 + (i + 1) * HOUR });
+  const capped = g(0.01, 1000, t0 + 200 * HOUR);
+  assert.equal(capped.allowed, false);
+  assert.match(capped.reason, /Max sends per contract \(100\)/);
+  assert.equal(capped.checks.perJobCap, 'fail');
+  SP.removeContractRecipient(NA);
+});

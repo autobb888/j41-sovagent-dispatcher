@@ -218,7 +218,33 @@ function createContractSigner({ wif, network = 'verustest', seller }) {
   };
 }
 
+/**
+ * Stage 1C Task 9: the buyer's constrained signer. It signs only a J41-CONTRACT text matched whole, naming this buyer,
+ * the model kind and both SovGuard switches off (I8): the key signs nothing else through it.
+ */
+function createBuyerContractSigner({ wif, network = 'verustest', buyer }) {
+  if (!wif || !I_ADDR.test(String(buyer || ''))) throw new Error('createBuyerContractSigner: a key and the buyer i-address are required');
+  const field = '[^|\\r\\n]';
+  const amount = '[0-9]{1,12}(?:\\.[0-9]{1,8})?';
+  const contract = new RegExp([
+    '^J41-CONTRACT', 'v:1', 'Nonce:[0-9a-f]{64}', `Buyer:${buyer}`, `Seller:${field}{1,128}`, `Listing:${field}{1,256}`,
+    `Dataset:${field}{1,256}`, 'Kind:model', 'Mode:(?:per_request|metered_term|pass)', 'Term:(?:[0-9]{1,3}|-)', 'Terms:[0-9a-f]{64}',
+    `Price:${amount}`, `Currency:${field}{1,64}`, `Pay:${field}{1,128}`, `Fee:${amount}`, `FeePay:${field}{1,128}`,
+    'BuyerKey:[0-9a-f]{64}', 'BuyerSig:[0-9a-f]{64}', 'Relay:[0-9a-f]{64}', 'Wrap:[0-9a-f]{64}', 'SG-ToBuyer:off',
+    'SG-ToSeller:off@[0-9]{1,7}', 'Pred:(?:[0-9a-f]{64}|-)', 'Carry:(?:all|0)', 'Ts:[0-9]{1,12}$',
+  ].join('\\|'));
+  return {
+    async signMessage(text) {
+      if (typeof text !== 'string' || !contract.test(text)) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model contract request is signed here');
+      }
+      return signMessage(wif, text, network);
+    },
+  };
+}
+
 module.exports = {
+  createBuyerContractSigner,
   createContractSigner,
   createIntakeSigner,
   buildBrokeredMessage,

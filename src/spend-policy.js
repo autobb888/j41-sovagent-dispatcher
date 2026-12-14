@@ -43,6 +43,34 @@ function loadFinancialAllowlist() {
   }
 }
 
+/**
+ * Stage 1C Task 9 (R11): approving a contract allows its payment address for that contract only, under the allowlist's
+ * own `contracts` list (never `active_jobs`, which the refund check reads). Removed when the contract settles.
+ */
+function _writeAllowlist(list) {
+  fs.mkdirSync(path.dirname(ALLOWLIST_PATH), { recursive: true });
+  const tmp = `${ALLOWLIST_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
+  fs.renameSync(tmp, ALLOWLIST_PATH);
+}
+
+function allowContractRecipient(nonce, address, seller = null) {
+  const list = loadFinancialAllowlist();
+  const contracts = Array.isArray(list.contracts) ? list.contracts.filter((e) => e && e.nonce !== nonce) : [];
+  contracts.push({ nonce, address, seller, addedAt: new Date().toISOString() });
+  _writeAllowlist({ ...list, contracts });
+}
+
+function removeContractRecipient(nonce) {
+  const list = loadFinancialAllowlist();
+  if (!Array.isArray(list.contracts) || !list.contracts.some((e) => e && e.nonce === nonce)) return;
+  _writeAllowlist({ ...list, contracts: list.contracts.filter((e) => e && e.nonce !== nonce) });
+}
+
+function contractRecipientAllowed(allowlist, nonce, address) {
+  return Array.isArray(allowlist.contracts) && allowlist.contracts.some((e) => e && e.nonce === nonce && e.address === address);
+}
+
 function isAddressInAllowlist(allowlist, address) {
   const all = [
     ...allowlist.permanent.map(e => e.address),
@@ -434,7 +462,7 @@ function dispatcherRateLimits() {
  *   outage suspension) from "this will never pass without operator action"
  *   (per-job cap, value ceiling). Callers must not drop a retryable refund.
  */
-function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
+function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), contract = false) {
   // effectiveLimits() clamps the configured limits to the compiled hard ceilings
   // (P2) — this is the single place the value-multiplier / per-job / hourly caps
   // are enforced, so clamping here is what closes the config-widen gap.
@@ -450,8 +478,10 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
   const H = loadSendHistory();
   const jobHistory = H.perJob[jobId] || [];
 
-  if (jobHistory.length >= LIM.maxSendsPerJob) {
-    return { allowed: false, retryable: false, reason: `Max sends per job (${LIM.maxSendsPerJob})` };
+  // A contract (1C Task 9, M6) has its own cap and its budget as the ceiling, with no multiplier.
+  const maxSends = contract ? CONTRACT_MAX_SENDS : LIM.maxSendsPerJob;
+  if (jobHistory.length >= maxSends) {
+    return { allowed: false, retryable: false, reason: contract ? `Max sends per contract (${maxSends})` : `Max sends per job (${maxSends})` };
   }
 
   // A missing/garbage price must not silently disable the value ceiling. The old
@@ -460,9 +490,13 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now()) {
   // Fall back to the amount itself: one send of this size is allowed, a second is
   // then caught by the per-job cap.
   const price = Number.isFinite(jobPrice) && jobPrice > 0 ? jobPrice : amount;
-  const maxValue = price * LIM.maxValueMultiplier;
+  const maxValue = contract ? price : price * LIM.maxValueMultiplier;
   const totalSent = jobHistory.reduce((s, r) => s + r.amount, 0);
-  if (totalSent + amount > maxValue) {
+  if (contract && Math.round((totalSent + amount) * 1e8) > Math.round(maxValue * 1e8)) {
+    return { allowed: false, retryable: false,
+      reason: `Total value ${(totalSent + amount).toFixed(8)} exceeds the contract budget (${maxValue.toFixed(8)})` };
+  }
+  if (!contract && totalSent + amount > maxValue) {
     return {
       allowed: false,
       retryable: false,
@@ -537,8 +571,12 @@ function _resetDispatcherRateLimit(suspended = false) {
 // they are only ledgered, via recordSendOutcome. Routing them through the gate would
 // newly subject an operator's fleet transfer / fee sweep to the financial kill
 // switch, which they have never been subject to. See recordSendOutcome.
-const EXTERNAL_KINDS = new Set(['refund', 'payment', 'deposit']);
-const KNOWN_KINDS = new Set(['refund', 'payment', 'fleet_transfer', 'fee_sweep', 'deposit']);
+const EXTERNAL_KINDS = new Set(['refund', 'payment', 'deposit', 'contract_initial', 'contract_topup']);
+/** Stage 1C Task 9 (M6): a contract's payments share the limiter key contract:<nonce>, 100 sends, budget as ceiling. */
+const CONTRACT_KINDS = new Set(['contract_initial', 'contract_topup']);
+const CONTRACT_MAX_SENDS = 100;
+const limiterKeyOf = (kind, jobId) => (kind === 'refund' ? jobId : CONTRACT_KINDS.has(kind) ? `contract:${jobId}` : `${kind}:${jobId}`);
+const KNOWN_KINDS = new Set(['refund', 'payment', 'fleet_transfer', 'fee_sweep', 'deposit', 'contract_initial', 'contract_topup']);
 
 // ── Compiled hard ceilings (P2) ──────────────────────────────────────────────
 //
@@ -693,8 +731,8 @@ function _ledgerBase(kind, jobId, toAddress, amount, now, amountSatsOverride) {
 /** Map a checkDispatcherRateLimit reason onto the specific `checks` field. */
 function _rateCheckField(checks, reason) {
   const r = String(reason || '');
-  if (/Max sends per job/.test(r)) checks.perJobCap = 'fail';
-  else if (/exceeds job price/.test(r)) checks.valueCeiling = 'fail';
+  if (/Max sends per (job|contract)/.test(r)) checks.perJobCap = 'fail';
+  else if (/exceeds (job price|the contract budget)/.test(r)) checks.valueCeiling = 'fail';
   else if (/Hourly global limit/.test(r)) checks.hourlyCap = 'fail';
   else if (/Cooldown/.test(r)) checks.cooldown = 'fail';
   else if (/suspend/i.test(r)) checks.suspension = 'fail';
@@ -767,7 +805,8 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // Kind-scoped limiter key: refunds keep the bare jobId (behaviour-preserving), every
   // OTHER external kind gets its own namespace so a payment can never deplete a refund's
   // per-job / value-ceiling / cooldown budget for the same job (or vice versa).
-  const limiterKey = kind === 'refund' ? jobId : `${kind}:${jobId}`;
+  const limiterKey = limiterKeyOf(kind, jobId);
+  const contract = CONTRACT_KINDS.has(kind);
 
   // For external kinds, coerce+validate the amount up front: the rate-family math and the
   // cap both need a finite positive number, and a string would corrupt the ceiling
@@ -785,12 +824,19 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   if (external) {
     const ok = kind === 'refund'
       ? isAddressInAllowlist(loadFinancialAllowlist(), toAddress)
-      : (Array.isArray(expectedRecipients) && expectedRecipients.includes(toAddress));
+      : contract
+        ? contractRecipientAllowed(loadFinancialAllowlist(), jobId, toAddress)
+        : (Array.isArray(expectedRecipients) && expectedRecipients.includes(toAddress));
     checks.counterparty = ok ? 'pass' : 'fail';
     if (!ok) {
       return finish(false, false, kind === 'refund'
         ? 'Refund address not in allowlist'
-        : "Payment destination not in the job's expected recipients");
+        : contract ? 'Payment destination not allowed for this contract'
+          : "Payment destination not in the job's expected recipients");
+    }
+    if (contract && !(Number(jobPrice) > 0)) {
+      checks.valueCeiling = 'fail';
+      return finish(false, false, 'No contract budget: a contract payment needs the approved budget as its ceiling');
     }
   }
 
@@ -799,7 +845,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
     const priceForLimit = kind === 'deposit'
       ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey))
       : jobPrice;
-    const rl = checkDispatcherRateLimit(limiterKey, amtNum, priceForLimit, now);
+    const rl = checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
     if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
     checks.suspension = 'pass';
     checks.perJobCap = 'pass'; checks.valueCeiling = 'pass';
@@ -846,8 +892,7 @@ function recordSendOutcome({ kind, jobId, toAddress, amount, amountSats, txid, d
   if (EXTERNAL_KINDS.has(kind)) {
     // Same kind-scoped key the gate read from, so the record lands in the budget the
     // gate checked (refund → jobId; payment → payment:${jobId}).
-    const limiterKey = kind === 'refund' ? jobId : `${kind}:${jobId}`;
-    recordDispatcherSend(limiterKey, amount, now);
+    recordDispatcherSend(limiterKeyOf(kind, jobId), amount, now);
   } else {
     const sats = amountSats != null ? amountSats : _amountSats(amount);
     if (sats !== null && sats > HARD_MAX_SINGLE_SEND_SATS) {
@@ -866,6 +911,7 @@ function recordSendOutcome({ kind, jobId, toAddress, amount, amountSats, txid, d
 module.exports = {
   // allowlist
   ALLOWLIST_PATH, loadFinancialAllowlist, isAddressInAllowlist,
+  allowContractRecipient, removeContractRecipient, contractRecipientAllowed, CONTRACT_MAX_SENDS,
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
   SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,

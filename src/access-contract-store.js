@@ -101,6 +101,13 @@ function createContractStore(dir, {
       must(nonce).keys[name] = encodeKey(bytes);
       write(nonce);
     },
+    /** Task 9: one key spent once its successor exists (the buyer's K_grant and seal seed, after K_contract). */
+    dropKey(nonce, name) {
+      const r = must(nonce);
+      if (!Object.prototype.hasOwnProperty.call(r.keys, name)) return;
+      delete r.keys[name];
+      write(nonce);
+    },
     /** Review 8: a settled or dead contract's keys are erased from memory and disk. */
     eraseKeys(nonce) {
       const r = must(nonce);
