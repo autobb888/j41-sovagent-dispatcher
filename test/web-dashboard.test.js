@@ -813,39 +813,157 @@ async function contractViews(records) {
 }
 
 test('the contract views carry uptime, SovGuard, settlement and refund owed from the local record, and null where it holds none', async () => {
-  const full = {
-    nonce: 'n1', role: 'buyer', agentId: 'a1', state: 'ended', endedAt: 1_800_000_000, sovguard: true, step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5',
-    ledger: { balance: '1', deposits: '2', measure: { calls: 10, errors: 1, timeouts: 1, hist: [0, 0, 0, 5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 20) } },
+  const measure = { calls: 10, errors: 1, timeouts: 1, hist: new Array(20).fill(0).map((_, i) => (i === 3 ? 5 : i === 4 ? 3 : 0)) };
+  const settled = {
+    nonce: 'n1', role: 'buyer', agentId: 'a1', state: 'ended', endedAt: 1_800_000_000, settledAt: '2026-12-14T00:00:00.000Z', refundOwed: '0.4', sovguard: true, step: 'done', outcome: 'active',
+    seller: 's', listing: 'l', mode: 'pass', budget: '5', ledger: { balance: '1', deposits: '2', measure },
     topups: [{ amount: '1.5', owed: true, txid: 't1' }, { amount: '2', owed: false }, { amount: '0.25', owed: true }],
   };
-  const bare = { nonce: 'n2', role: 'buyer', agentId: 'a1', state: 'active', step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5' };
-  const { buyer, seller } = await contractViews([full, bare]);
-  const [f, b] = buyer;
+  const settling = { ...settled, nonce: 'n2', settledAt: undefined }; // a stray refundOwed with no settledAt is not shown
+  const bare = { nonce: 'n3', role: 'buyer', agentId: 'a1', state: 'active', step: 'done', outcome: 'active', seller: 's', listing: 'l', mode: 'pass', budget: '5' };
+  const never = { nonce: 'n4', role: 'buyer', agentId: 'a1', state: 'expired_unpaid', seller: 's', listing: 'l', mode: 'pass', budget: '5' };
+  const { buyer, seller } = await contractViews([settled, settling, bare, never]);
+  const [f, g, b, n] = buyer;
   assert.equal(f.sovguard, true);
-  assert.deepEqual(f.settlement, { settled: true, at: 1_800_000_000 });
-  assert.deepEqual(f.refundOwed, { amount: '1.75', topups: 2 });
+  assert.deepEqual(f.settlement, { status: 'settled', at: '2026-12-14T00:00:00.000Z' });
+  assert.deepEqual(f.refundOwed, { atSettlement: '0.4', lateTopUps: { amount: '1.75', count: 2 } });
   assert.equal(f.uptime.calls, 10);
   assert.equal(f.uptime.okPct, 80);
+  // ended with no settledAt is settling, and the refund at settlement is not yet known
+  assert.deepEqual(g.settlement, { status: 'settling', at: null });
+  assert.deepEqual(g.refundOwed, { atSettlement: null, lateTopUps: { amount: '1.75', count: 2 } });
   assert.equal(b.sovguard, null, 'not held');
-  assert.deepEqual(b.settlement, { settled: false, at: null });
-  assert.deepEqual(b.refundOwed, { amount: '0', topups: 0 });
+  assert.deepEqual(b.settlement, { status: 'active', at: null });
+  assert.deepEqual(b.refundOwed, { atSettlement: null, lateTopUps: { amount: '0', count: 0 } });
   assert.equal(b.uptime, null, 'no call measured');
-  // seller: what its record holds, null for the buyer's own measurements and refund
-  assert.equal(seller[0].sovguard, true);
-  assert.deepEqual(seller[0].settlement, { settled: true, at: 1_800_000_000 });
-  assert.equal(seller[0].refundOwed, null);
+  assert.equal(n.settlement, null, 'a contract that never ran has no settlement');
+  // seller: its record's refund when settled, nothing before
+  assert.deepEqual(seller[0].settlement, { status: 'settled', at: '2026-12-14T00:00:00.000Z' });
+  assert.deepEqual(seller[0].refundOwed, { atSettlement: '0.4', lateTopUps: null });
+  assert.deepEqual(seller[1].settlement, { status: 'settling', at: null });
+  assert.deepEqual(seller[1].refundOwed, { atSettlement: null, lateTopUps: null });
   assert.equal(seller[0].uptime, null);
+  assert.equal(seller[0].sovguard, true);
+  // a seller record settled before settledAt was kept
+  const old = await contractViews([{ nonce: 'o1', role: 'buyer', state: 'ended', settled: true }]);
+  assert.deepEqual(old.seller[0].settlement, { status: 'settled', at: null });
   // the columns, from those views
   const col = (c) => [app.show.uptime(c.uptime), app.show.sovguard(c.sovguard), app.show.settlement(c.settlement), app.show.refundOwed(c.refundOwed)];
-  assert.deepEqual(col(f), ['80% of 10 calls answered (median 16 ms)', 'required', 'settled 2027-01-15T08:00:00.000Z', '1.75 owed (2 top-ups)'].map((x, i) => (i === 0 ? col(f)[0] : x)));
   assert.match(col(f)[0], /^80% of 10 calls answered/);
-  assert.deepEqual(col(b), ['not reported', 'not reported', 'not settled', 'none']);
+  assert.deepEqual(col(f).slice(1), ['required', 'settled 2026-12-14T00:00:00.000Z', '0.4 owed at settlement; late top-ups 1.75 (2)']);
+  assert.deepEqual(col(g).slice(2), ['settling', 'not reported until settlement; late top-ups 1.75 (2)']);
+  assert.deepEqual(col(b), ['not reported', 'not reported', 'active', 'not reported until settlement']);
+  assert.deepEqual(col({ settlement: { status: 'settled', at: 'x' }, refundOwed: { atSettlement: '0', lateTopUps: null } }).slice(2), ['settled x', 'none at settlement']);
   assert.deepEqual(col({}), ['not reported', 'not reported', 'not reported', 'not reported']);
   const text = textsOf(app.toDom(fakeDoc(), app.renderContracts(buyer, seller, []))).join(' | ');
   assert.match(text, /required/);
-  assert.match(text, /1\.75 owed/);
+  assert.match(text, /settling/);
+  assert.match(text, /0\.4 owed at settlement/);
   assert.match(text, /not reported/);
   assert.doesNotMatch(text, /undefined|\[object/);
+});
+
+test('the buyer engine keeps settledAt and refundOwed once, even though the state is already ended', async () => {
+  const { activeWorld } = require('./helpers/buyer-world');
+  const t = await activeWorld();
+  await t.junctionEnds(t.id);
+  const rec = () => t.store.get(t.localId);
+  assert.equal(rec().state, 'ended');
+  assert.equal(rec().settledAt, undefined, 'ended is settling');
+  // Junction41 settles: its record gains settledAt and refundOwed, the state stays ended
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), settledAt: '2026-12-14T00:00:00.000Z', refundOwed: '0.7' });
+  await t.engine.onContractEvent('contract.settled', t.id);
+  assert.equal(rec().settledAt, '2026-12-14T00:00:00.000Z');
+  assert.equal(rec().refundOwed, '0.7');
+  // a second observation, even with other numbers, changes nothing
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), settledAt: '2027-01-01T00:00:00.000Z', refundOwed: '9' });
+  await t.engine.onContractEvent('contract.settled', t.id);
+  assert.equal(rec().settledAt, '2026-12-14T00:00:00.000Z');
+  assert.equal(rec().refundOwed, '0.7');
+});
+
+test('the seller engine keeps settledAt and refundOwed where it marks a contract settled', async () => {
+  const { world } = require('./helpers/seller-world');
+  const w = await world();
+  const a = await w.request();
+  await w.engine.onContractRequested(a.record.id);
+  w.records.set(a.record.id, { ...a.record, state: 'ended', credited: [] });
+  await w.engine.onContractEvent('contract.ended', a.record.id);
+  assert.equal(w.store.get(a.nonce).settledAt, undefined);
+  w.records.set(a.record.id, { ...w.records.get(a.record.id), settledAt: '2026-12-14T00:00:00.000Z', refundOwed: '1.25' });
+  await w.engine.onContractEvent('contract.settled', a.record.id);
+  assert.equal(w.store.get(a.nonce).settled, true);
+  assert.equal(w.store.get(a.nonce).settledAt, '2026-12-14T00:00:00.000Z');
+  assert.equal(w.store.get(a.nonce).refundOwed, '1.25');
+  w.records.set(a.record.id, { ...w.records.get(a.record.id), settledAt: '2030-01-01T00:00:00.000Z', refundOwed: '9' });
+  await w.engine.onContractEvent('contract.settled', a.record.id);
+  assert.equal(w.store.get(a.nonce).settledAt, '2026-12-14T00:00:00.000Z', 'once');
+});
+
+test('a stream that sends more than the buffer cap with no blank line is cut off and reconnects with Last-Event-ID; normal frames still parse', async () => {
+  const reqs = [];
+  const cancelled = [];
+  let n = 0;
+  const enc = new TextEncoder();
+  const body = (chunks, tag) => ({ getReader() { let i = 0; return { read: async () => (i < chunks.length ? { done: false, value: enc.encode(chunks[i++]) } : { done: true }), cancel: async () => { cancelled.push(tag); } }; } });
+  const big = 'x'.repeat(app.STREAM_BUFFER_MAX);
+  const pg = fakePage({
+    stored: 'c'.repeat(64), fetch: async (p, init) => {
+      if (p !== '/v1/owner/events') return jsonRes(200, { data: [] });
+      reqs.push(init);
+      n += 1;
+      if (n === 1) return { ok: true, status: 200, body: body(['id: 3\ndata: {"seq":3,"type":"a"}\n\n', 'data: ', big, 'more-no-blank-line'], 'first') };
+      return { ok: true, status: 200, body: body(['id: 4\ndata: {"seq":4,"type":"b"}\n\n'], 'second') };
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  await flushAll();
+  assert.deepEqual(cancelled, ['first'], 'the oversized stream was cut off');
+  assert.deepEqual(c.state.events.map((e) => e.seq), [3], 'the frame before it parsed');
+  assert.equal(pg.timers.length, 1, 'a reconnect is scheduled');
+  pg.timers[0][0]();
+  await flushAll();
+  assert.equal(reqs[1].headers['Last-Event-ID'], '3');
+  assert.deepEqual(c.state.events.map((e) => e.seq), [4, 3], 'frames after the reconnect parse');
+  // exactly at the cap is allowed
+  assert.equal(app.STREAM_BUFFER_MAX, 1024 * 1024);
+  c.stopEvents();
+});
+
+test('an event stream sends nothing once its session is signed out or expired: checked per frame', async () => {
+  const s = await boot();
+  try {
+    const a = await login(s);
+    const st = await openStream(s.port, a.h);
+    await settle();
+    s.bus.emit('x.one', {});
+    await settle();
+    assert.match(st.text, /x\.one/);
+    s.clock.t += 31 * 60 * 1000; // idle past 30 minutes: the next frame finds it dead
+    const before = st.text;
+    s.bus.emit('x.two', {});
+    await settle();
+    assert.equal(st.text, before, 'no frame after expiry');
+    assert.equal(st.closed, true);
+    // sign-out
+    const b = await login(s);
+    const st2 = await openStream(s.port, b.h);
+    await settle();
+    await call(s.port, { method: 'DELETE', p: '/v1/owner/session', headers: { ...b.h, ...origin(s.port) } });
+    const before2 = st2.text;
+    s.bus.emit('x.three', {});
+    await settle();
+    assert.equal(st2.text, before2);
+    assert.equal(st2.closed, true);
+    // the owner token's stream is unaffected
+    const st3 = await openStream(s.port, bearer(s.token));
+    await settle();
+    s.bus.emit('x.four', {});
+    await settle();
+    assert.match(st3.text, /x\.four/);
+    st3.res.destroy();
+  } finally { s.close(); }
 });
 
 test('the status panel labels the real /v1/status keys: no raw key reaches the page', () => {

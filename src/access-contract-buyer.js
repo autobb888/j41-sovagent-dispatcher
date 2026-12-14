@@ -241,6 +241,11 @@ function createBuyerEngine({
         save(nonce, { termStart: start, termEnd: c.termEnd, extensionSeconds: ext, disputeSeconds: ds });
       }
     }
+    // Settlement arrives after the end with the state still 'ended': read it before the unchanged-state return. Kept once,
+    // as Junction41 gave it (settledAt and the refund it computed), so the owner's view can tell settling from settled.
+    if (c && typeof c.settledAt === 'string' && c.settledAt && !rec.settledAt) {
+      save(nonce, { settledAt: c.settledAt, refundOwed: typeof c.refundOwed === 'string' ? c.refundOwed : null });
+    }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
     save(nonce, c.state === 'ended' ? { state: c.state, endedAt: now() } : { state: c.state });
     if (c.state === 'ended') dropEvidence(nonce); // owner round: no dispute can be opened once it has ended
@@ -639,8 +644,9 @@ function createBuyerEngine({
     } else {
       emit(type, { localId: rec.nonce, contractId: id, state: rec.state });
     }
-    // An extension moves the effective term end: read it (R10: the renewal switch waits for it).
-    if (type === 'contract.extended') {
+    // An extension moves the effective term end (R10: the renewal switch waits for it), and a settlement brings settledAt and
+    // the refund: read the record.
+    if (type === 'contract.extended' || type === 'contract.settled') {
       try { observe(rec.nonce, await client.getContract(id)); } catch (e) { log(`[contract] ${rec.nonce.slice(0, 12)}… term: ${e.message}`); }
     }
     if (type === 'contract.settled') await creditCarried(store.get(rec.nonce));

@@ -242,17 +242,30 @@ function uptimeOf(L) {
   const s = measureSummary(m);
   return { calls: s.calls, errors: s.errors, timeouts: s.timeouts, okPct: Math.round(((s.calls - s.errors - s.timeouts) / s.calls) * 1000) / 10, p50Ms: s.p50Ms, p95Ms: s.p95Ms };
 }
-/** Settled or not, and when (the record's endedAt, seconds), from the local record; null where the record holds no state. */
+/**
+ * Where a contract is: 'active' (not ended), 'settling' (ended, Junction41 has not recorded its settlement) or 'settled'
+ * (the record holds settledAt, which is `at`). A seller record settled before settledAt was kept has only `settled: true`.
+ * null where the record holds no state, or the contract never ran (refused, expired unpaid).
+ */
 function settlementOf(c) {
-  if (!c.state) return null;
-  return { settled: c.state === 'ended', at: Number.isInteger(c.endedAt) ? c.endedAt : null };
+  if (typeof c.settledAt === 'string' && c.settledAt) return { status: 'settled', at: c.settledAt };
+  if (c.settled === true) return { status: 'settled', at: null };
+  if (c.state === 'ended') return { status: 'settling', at: null };
+  if (['requested', 'accepted', 'active', 'paused', 'suspended'].includes(c.state)) return { status: 'active', at: null };
+  return null;
 }
-/** Money the buyer sent to a contract that had ended, which Junction41 files as a refund owed (the engine marks it `owed`). */
-function refundOwedOf(c) {
+/** Top-ups sent to a contract that had ended, which the engine marked `owed`: money Junction41 files as a refund. */
+function lateTopUpsOf(c) {
   const owed = (c.topups || []).filter((tu) => tu && tu.owed === true);
   let total = 0n;
   for (const tu of owed) { const v = signedSats(tu.amount); if (v !== null) total += v; }
-  return { amount: amount(total), topups: owed.length };
+  return { amount: amount(total), count: owed.length };
+}
+/** The refund Junction41 computed at settlement (the record's refundOwed, once settled), and the buyer's late top-ups. */
+function refundOwedOf(c, { buyer }) {
+  const settled = settlementOf(c);
+  const atSettlement = settled && settled.status === 'settled' && typeof c.refundOwed === 'string' ? c.refundOwed : null;
+  return { atSettlement, lateTopUps: buyer ? lateTopUpsOf(c) : null };
 }
 function buyerView(c, { approvals, autoTopUp }) {
   const L = c.ledger || {};
@@ -269,7 +282,7 @@ function buyerView(c, { approvals, autoTopUp }) {
     // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
-    refundOwed: refundOwedOf(c),
+    refundOwed: refundOwedOf(c, { buyer: true }),
     uptime: uptimeOf(L),
   };
 }
@@ -279,7 +292,7 @@ function sellerView(agentId, c) {
     price: c.price || null, currency: c.currency || null, credited: c.credited ? Object.keys(c.credited).length : 0,
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
-    refundOwed: null, // the seller's record holds no refund figure
+    refundOwed: refundOwedOf(c, { buyer: false }), // what the seller must pay, once settled
     uptime: null, // uptime is the buyer's own measurement
   };
 }

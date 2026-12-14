@@ -343,7 +343,11 @@ function startControlApi(state, handlers, opts = {}) {
         if (res.writableLength > OWNER_STREAM_BUFFER_MAX) { res.destroy(); return; }
         res.write(text);
       };
-      const send = (e) => { if (last === null || e.seq > last) { last = e.seq; put(frame(e)); } };
+      // A signed-out or expired session is sent nothing more: checked at every frame, not only at the keepalive.
+      const send = (e) => {
+        if (auth.sid && !sessions.valid(auth.sid)) { res.destroy(); return; }
+        if (last === null || e.seq > last) { last = e.seq; put(frame(e)); }
+      };
       if (after !== null) for (const e of bus.query(after).events) send(e);
       const stop = bus.subscribe ? bus.subscribe(send) : null;
       send.res = res;

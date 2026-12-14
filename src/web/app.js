@@ -172,13 +172,18 @@
   }
 
   const NOT_REPORTED = 'not reported';
-  const when = (sec) => (Number.isInteger(sec) ? new Date(sec * 1000).toISOString() : null);
+
   /** The contract table's four columns, from what the record holds; a value the record does not hold says so. */
   const show = {
     uptime: (u) => (u && typeof u === 'object' && Number.isFinite(u.calls) && u.calls > 0 ? `${fmt(u.okPct)}% of ${fmt(u.calls)} calls answered (median ${fmt(u.p50Ms)} ms)` : NOT_REPORTED),
     sovguard: (b) => (b === true ? 'required' : b === false ? 'not required' : NOT_REPORTED),
-    settlement: (s) => (s && typeof s === 'object' && typeof s.settled === 'boolean' ? (s.settled ? `settled${when(s.at) ? ` ${when(s.at)}` : ''}` : 'not settled') : NOT_REPORTED),
-    refundOwed: (r) => (r && typeof r === 'object' && r.amount !== undefined ? (r.amount === '0' ? 'none' : `${fmt(r.amount)} owed (${fmt(r.topups)} top-up${r.topups === 1 ? '' : 's'})`) : NOT_REPORTED),
+    settlement: (s) => (s && typeof s === 'object' && ['active', 'settling', 'settled'].includes(s.status) ? (s.status === 'settled' && s.at ? `settled ${fmt(s.at)}` : s.status) : NOT_REPORTED),
+    refundOwed: (r) => {
+      if (!r || typeof r !== 'object') return NOT_REPORTED;
+      const at = r.atSettlement === null || r.atSettlement === undefined ? 'not reported until settlement' : r.atSettlement === '0' ? 'none at settlement' : `${fmt(r.atSettlement)} owed at settlement`;
+      const late = r.lateTopUps && r.lateTopUps.count > 0 ? `; late top-ups ${fmt(r.lateTopUps.amount)} (${fmt(r.lateTopUps.count)})` : '';
+      return `${at}${late}`;
+    },
   };
 
   function renderContracts(buyer, seller, disputes, o = {}) {
@@ -308,6 +313,8 @@
   // ── the page ───────────────────────────────────────────────────────────────────────────────────────────────────
   const TOKEN_KEY = 'j41_dashboard_session';
   const RECONNECT_MS = 3000;
+  /** The most of a stream the page holds unparsed: a frame that never ends is cut off, and the stream restarts. */
+  const STREAM_BUFFER_MAX = 1024 * 1024;
 
   function boot(doc, win) {
     const $ = (id) => doc.getElementById(id);
@@ -414,7 +421,11 @@
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
-              buf += dec.decode(value, { stream: true });
+              const text = dec.decode(value, { stream: true });
+              if (buf.length + text.length > STREAM_BUFFER_MAX) { try { await reader.cancel(); } catch { /* gone */ } break; }
+              const joint = buf.slice(-3) + text; // a blank line may straddle two chunks
+              buf += text;
+              if (!joint.includes('\n\n') && !joint.includes('\r\n\r\n')) continue;
               const p = parseSse(buf);
               buf = p.rest;
               for (const f of p.frames) {
@@ -526,5 +537,5 @@
     return { state: S, load, onClick, startEvents, stopEvents, showSecret, ready };
   }
 
-  return { ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, loaders, controlCall, setTransport, parseAmount, parseSse, show, statusLines, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, boot };
+  return { STREAM_BUFFER_MAX, ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, loaders, controlCall, setTransport, parseAmount, parseSse, show, statusLines, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, boot };
 }));

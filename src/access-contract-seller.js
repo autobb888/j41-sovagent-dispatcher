@@ -331,7 +331,7 @@ function createSellerEngine({
     if (CREDITABLE.includes(c.state)) await credit(c);
     if (c.settledAt && !rec.settled) {
       await creditCarried(c);
-      store.update(c.nonce, (r) => { r.settled = true; });
+      store.update(c.nonce, (r) => { r.settled = true; r.settledAt = c.settledAt; r.refundOwed = typeof c.refundOwed === 'string' ? c.refundOwed : null; });
       store.flush();
     }
     if (c.settledAt || DEAD.includes(c.state)) store.eraseKeys(c.nonce);
