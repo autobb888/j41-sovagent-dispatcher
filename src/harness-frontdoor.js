@@ -14,6 +14,7 @@ const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner'
 const { harnessRoutes, createIdempotency, harnessOf } = require('./harness-api');
 const { createHarnessEvents } = require('./harness-events');
 const { modelRoutes } = require('./harness-models');
+const { createAutoRenew } = require('./harness-renew');
 
 /**
  * @param {object} o
@@ -56,6 +57,7 @@ function createFrontDoor({
   approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive });
   const idempotency = createIdempotency({ ...opts, now });
   const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit: internal, now, log });
+  const autoRenew = createAutoRenew({ ...opts, approvals, buylists, fleet, emit: internal, now, log });
   const spend = () => {
     const sp = require('./spend-policy');
     return spendSummary({
@@ -68,20 +70,22 @@ function createFrontDoor({
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency }),
     events.streamRoute({ harnessOf }),
-    ...modelRoutes({ approvals, fleet, log }),
+    ...modelRoutes({ approvals, fleet, now, log }),
   ];
   return {
-    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, events, routes, agentIds,
+    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, autoRenew, events, routes, agentIds,
     /** Start every agent's buyer engine (each resumes its processes), then the queue and the auto top-up timer. */
     start() {
       fleet.startAll(agentIds());
       approvals.start();
       autoTopUp.start();
+      autoRenew.start();
       events.start();
     },
     stop() {
       events.stop();
       autoTopUp.stop();
+      autoRenew.stop();
       approvals.stop();
       fleet.stop();
     },

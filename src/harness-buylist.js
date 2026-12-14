@@ -224,6 +224,6 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
 }
 
 module.exports = {
-  matchRule, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
+  matchRule, ruleMatches, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
   KINDS, MODES,
 };

@@ -193,6 +193,13 @@ function createApprovals({
     return { unitPrice: isAmount(String(terms.unitPrice ?? '')) ? String(terms.unitPrice) : null, firstPayment: amount(sats(String(price)) + sats(fee)), currency: listing.currency || null };
   }
 
+  /** Whether a renewal's price is above the price of the contract it renews: the unit price, and a pass's price. */
+  function priceRose(price, prior, mode) {
+    if (!prior) return false;
+    const up = (a, b) => isAmount(String(a ?? '')) && isAmount(String(b ?? '')) && sats(String(a)) > sats(String(b));
+    return up(price.unitPrice, prior.unitPrice) || (mode === 'pass' && up(price.firstPayment, prior.firstPayment));
+  }
+
   async function sellerInfo(listing, seller) {
     let record = null;
     try {
@@ -237,7 +244,8 @@ function createApprovals({
 
   /**
    * A harness asks to buy. Answers at once with {requestId, state, reason?}: refused, pending_approval, or in_progress
-   * (1C started). `internal` carries what only the dispatcher itself sets (Task 9's renewals): renewal, pred, carry.
+   * (1C started). `internal` carries what only the dispatcher itself sets (Task 9's renewals): renewal, pred, carry,
+   * and priorPrice (the renewed contract's price: a rise queues the renewal).
    */
   async function submit(harnessId, body, internal = {}) {
     sweep();
@@ -274,10 +282,12 @@ function createApprovals({
     // take the same alias.
     const alias = q.alias || defaultAlias(listing);
     aliasFree({ ...r, alias });
-    const m = matchRule(buylists.get(harnessId), {
+    let m = matchRule(buylists.get(harnessId), {
       kind: q.kind, seller: q.seller, listingId: q.listingId, mode: q.mode, term: q.term, budget: q.budget,
       unitPrice: price.unitPrice ?? undefined, firstPayment: price.firstPayment, renewal: r.renewal,
     }, ruleSpend.today(harnessId, now()));
+    // R10: a renewal whose price rose since the contract it renews goes to the owner, whatever the rule allows.
+    if (m.decision === 'allow' && r.renewal && priceRose(price, internal.priorPrice, q.mode)) m = { ...m, decision: 'queue', reason: 'price_rise' };
     if (m.decision === 'queue' && pendingOf(harnessId) >= PENDING_MAX) {
       throw httpErr(429, 'too_many_pending', `A harness holds at most ${PENDING_MAX} requests waiting for approval`);
     }
@@ -429,12 +439,19 @@ function createApprovals({
     moved(x);
   }
 
-  /** Expire requests waiting 24 h; forget finished ones after 30 days. */
+  /**
+   * Expire requests waiting 24 h; forget finished ones after 30 days. An `active` request is its contract's owner
+   * record (alias, events, renewal): kept while the contract is live, and 30 days from when it was seen not live.
+   */
   function sweep() {
     const t = now();
     for (const r of [...reqs.values()]) {
       if (r.state === 'pending_approval' && t >= Date.parse(r.expiresAt)) expire(r);
-      else if (DONE.has(r.state) && t - Date.parse(r.updatedAt) > KEEP_DONE_MS) {
+      else if (r.state === 'active' && r.localId && contractLive(r.localId)) {
+        if (r.notLiveAt) save(r, { notLiveAt: null });
+      } else if (r.state === 'active' && r.localId && !r.notLiveAt) {
+        save(r, { notLiveAt: iso(t) });
+      } else if (DONE.has(r.state) && t - Date.parse(r.updatedAt) > KEEP_DONE_MS) {
         reqs.delete(r.id);
         if (r.localId) byLocal.delete(r.localId);
         try { fs.unlinkSync(path.join(REQ_DIR, `${r.id}.json`)); } catch { /* gone */ }

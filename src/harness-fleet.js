@@ -60,6 +60,12 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
     renewContract: (id, opts) => must(id).renewContract(id, opts),
     contractCall: async (id, req, opts) => must(id).contractCall(id, req, opts),
     pauseContract: async (id, reason) => must(id).pauseContract(id, reason),
+    /** Each engine's due renewal switches (R10), one engine after another. */
+    async switchDue() {
+      for (const e of engines.values()) {
+        if (e && typeof e.switchDue === 'function') await e.switchDue();
+      }
+    },
     fileNotServed: async (id) => must(id).fileNotServed(id),
     /** Every buyer contract of the fleet, each with the agent that holds it. */
     listContracts() {

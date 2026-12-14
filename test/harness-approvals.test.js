@@ -386,3 +386,35 @@ test('two live chains never share an alias: a request waiting for the owner hold
   await t.ap.approve(also.requestId);
   assert.equal(t.buyer.calls.length, 2);
 });
+
+test('an active request is kept while its contract is live and 30 days after it stops; a refused one is forgotten at 30 days', async () => {
+  const t = setup();
+  const live = new Set();
+  t.ap = createApprovals({
+    dir: t.dir, buyer: t.buyer, client: t.client, buylists: t.buylists, ruleSpend: t.spend, emit: (type, data) => t.events.push({ type, data }),
+    now: () => t.clock, harnessName: (id) => `name-${id}`, log: () => {}, contractLive: (id) => live.has(id),
+  });
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['metered_term'], maxTotal: '10', dailyCap: '10' }]);
+  const r = await t.ap.submit('h1', ask());
+  const { localId } = t.ap.get(r.requestId);
+  live.add(localId);
+  await t.buyer.finish(localId, 'active');
+  assert.equal(t.ap.get(r.requestId).state, 'active');
+  const bad = await t.ap.submit('h1', ask({ kind: 'data' }));
+  assert.equal(bad.state, 'refused');
+  const DAYS30 = 30 * 86_400_000;
+  t.clock = T0 + DAYS30 + 1000; // a 30-day term and an extension: still live
+  t.ap.sweep();
+  assert.equal(t.ap.get(bad.requestId), null, 'a refused request is forgotten');
+  assert.equal(t.ap.get(r.requestId).state, 'active', 'kept while its contract is live');
+  assert.equal(t.ap.forContract(localId).id, r.requestId, 'and still names its contract');
+  live.delete(localId);
+  t.ap.sweep();
+  t.clock += DAYS30 - 1000;
+  t.ap.sweep();
+  assert.ok(t.ap.get(r.requestId), 'kept 30 days after its contract stops (settlement events still find their harness)');
+  t.clock += 2000;
+  t.ap.sweep();
+  assert.equal(t.ap.get(r.requestId), null);
+  assert.equal(t.ap.forContract(localId), null);
+});

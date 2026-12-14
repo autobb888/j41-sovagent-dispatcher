@@ -184,10 +184,22 @@ async function renewed(t, opts) {
   return localId;
 }
 
+/** R10: the switch is at the predecessor's effective term end; before it nothing ends. */
+async function switched(t, s) {
+  assert.equal(rec(t, s).switchPending, true, 'waiting for the predecessor\'s term end');
+  await t.engine.switchDue();
+  assert.equal(t.w.records.get(t.id).state, 'active', 'not before its term end');
+  t.clock = t.termEnd(t.id);
+  await t.engine.switchDue();
+  assert.equal(rec(t, s).switchPending, false);
+}
+
 test('a renewal has its own keys, names its predecessor, and ends the predecessor at the switch', async () => {
   const t = await activeWorld();
   await call(t);
   const s = await renewed(t, { carryCredit: true });
+  assert.equal(rec(t, s).termStart, new Date(t.termEnd(t.id) * 1000).toISOString(), 'Junction41 starts it where the predecessor ends');
+  await switched(t, s);
   const [a, b] = [rec(t), rec(t, s)];
   assert.notEqual(s, t.localId);
   for (const k of ['buyerKeyId', 'buyerSigPk', 'relayHash', 'intakeWrap']) assert.notEqual(a[k], b[k], k);
@@ -215,6 +227,7 @@ test('at the switch, the successor\'s balance starts at the predecessor\'s depos
   const t = await activeWorld(); // deposit 1
   for (let i = 0; i < 3; i += 1) await call(t); // 0.0021
   const s = await renewed(t, { carryCredit: true });
+  await switched(t, s);
   await t.settle(t.id);
   assert.equal(rec(t, s).carriedSats, (sats('1') - sats('0.0021')).toString());
   assert.equal((await call(t, s)).status, 200);
@@ -246,4 +259,39 @@ test('a 30% failure hour files one not-served report; 20% files none', async () 
       assert.ok(ed25519.verify(Buffer.from(sig, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(rec(t).buyerSigPk, 'hex')));
     }
   }
+});
+
+test('an extension of the predecessor moves the switch later; calls in flight on it finish before it ends (R10)', async () => {
+  const t = await activeWorld();
+  const s = await renewed(t, { carryCredit: false });
+  assert.equal(rec(t).termEnd, t.w.records.get(t.id).termEnd, 'the buyer keeps Junction41\'s term end');
+  await t.extend(t.id, 7200);
+  assert.equal(rec(t).extensionSeconds, 7200, 'and its extensions');
+  t.clock = t.termEnd(t.id) - 3600; // past the first end, before the extended one
+  await t.engine.switchDue();
+  assert.equal(rec(t, s).switchPending, true);
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  // A call held in flight on the predecessor at its end: it finishes, then the predecessor ends.
+  let release;
+  t.upstream = async () => { await new Promise((r) => { release = r; }); return chatAnswer('last'); };
+  const inflight = call(t);
+  while (!release) await new Promise((r) => setImmediate(r));
+  t.clock = t.termEnd(t.id);
+  const sw = t.engine.switchDue();
+  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(t.w.records.get(t.id).state, 'active', 'not ended while a call is in flight');
+  release();
+  assert.equal((await inflight).status, 200);
+  await sw;
+  assert.equal(t.w.records.get(t.id).state, 'ended');
+  assert.equal(rec(t).ledger.calls, 1, 'counted once, on the predecessor');
+  assert.equal(events(t, 'contract.paused').length, 0, 'its final checkpoint agrees');
+});
+
+test('a renewal that goes live after its predecessor\'s term end switches at once', async () => {
+  const t = await activeWorld();
+  t.clock = t.termEnd(t.id) + 5;
+  const s = await renewed(t, { carryCredit: false });
+  assert.equal(rec(t, s).switchPending, false, 'no wait: the term end has passed');
+  assert.equal(t.w.records.get(t.id).state, 'ended');
 });

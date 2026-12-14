@@ -66,6 +66,13 @@ const CHECKPOINT_EVERY_S = 600;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
 const DIVERGENCE_PCT = 2;
 const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+/** A renewal switch waits at most this long (seconds) for the predecessor's calls in flight to finish. */
+const SWITCH_DRAIN_S = 180;
+/** A contract's effective term end in seconds (R10: extensions included), or null before Junction41 has given one. */
+function effectiveEnd(r) {
+  const t = r && typeof r.termEnd === 'string' ? Date.parse(r.termEnd) : NaN;
+  return Number.isFinite(t) ? Math.floor(t / 1000) + (Number.isInteger(r.extensionSeconds) ? r.extensionSeconds : 0) : null;
+}
 /** Pauses another part of the dispatcher may ask for: the buyer canary check (1D Task 8, M5). */
 const OUTSIDE_PAUSES = ['canary'];
 // Task 11
@@ -113,6 +120,8 @@ function createBuyerEngine({
   now = () => Math.floor(Date.now() / 1000), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = crypto.randomBytes,
 }) {
   const running = new Map();
+  /** Renewals whose switch is being made (switchDue never runs one twice at once). */
+  const switching = new Set();
   const wakers = new Map();
   let stopped = false;
 
@@ -139,6 +148,14 @@ function createBuyerEngine({
   /** A record of Junction41's seen: its state is stored, and re-emitted once per change. */
   function observe(nonce, c) {
     const rec = store.get(nonce);
+    // R10: Junction41's term dates (a renewal starts at its predecessor's effective end; extensions move that end).
+    if (c && typeof c.termEnd === 'string') {
+      const ext = Number.isInteger(c.extensionSeconds) && c.extensionSeconds >= 0 ? c.extensionSeconds : 0;
+      const start = typeof c.termStart === 'string' ? c.termStart : null;
+      if (rec.termEnd !== c.termEnd || rec.extensionSeconds !== ext || rec.termStart !== start) {
+        save(nonce, { termStart: start, termEnd: c.termEnd, extensionSeconds: ext });
+      }
+    }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
     save(nonce, { state: c.state });
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
@@ -399,7 +416,7 @@ function createBuyerEngine({
         // Task 11: a renewal that went live ends its predecessor (the switch); a restart finishes it at start.
         if (outcome === 'active' && rec.pred) save(nonce, { switchPending: true });
         finish(nonce, outcome);
-        if (outcome === 'active' && rec.pred) await switchOver(nonce);
+        if (outcome === 'active' && rec.pred) await switchDue();
         return undefined;
       }
       await nap(nonce, delay);
@@ -492,6 +509,10 @@ function createBuyerEngine({
       observe(rec.nonce, { id, state });
     } else {
       emit(type, { localId: rec.nonce, contractId: id, state: rec.state });
+    }
+    // An extension moves the effective term end: read it (R10: the renewal switch waits for it).
+    if (type === 'contract.extended') {
+      try { observe(rec.nonce, await client.getContract(id)); } catch (e) { log(`[contract] ${rec.nonce.slice(0, 12)}… term: ${e.message}`); }
     }
     if (type === 'contract.settled') await creditCarried(store.get(rec.nonce));
     if (CLOSING.has(type) && !STEPS[store.get(rec.nonce).step]) release(rec.nonce);
@@ -1128,15 +1149,37 @@ function createBuyerEngine({
     });
   }
 
-  /** The switch: the predecessor ends, with its closing checkpoint (C4). Retried at start until it is done. */
+  /**
+   * The switch (R10): at the predecessor's effective term end (extensions included), once the calls in flight on it
+   * have finished (at most SWITCH_DRAIN_S), the predecessor ends with its closing checkpoint (C4). Until then it
+   * serves; a predecessor no longer live needs nothing. Returns whether the switch is done; retried by switchDue()
+   * and at start.
+   */
   async function switchOver(nonce) {
     const rec = store.get(nonce);
     const pred = rec.pred && store.has(rec.pred) ? store.get(rec.pred) : null;
     try {
-      if (pred && mine(pred) && pred.outcome === 'active' && LIVE.includes(pred.state)) await endContract(pred.nonce, 'buyer');
+      if (pred && mine(pred) && pred.outcome === 'active' && LIVE.includes(pred.state)) {
+        const end = effectiveEnd(pred);
+        if (end === null || now() < end) return false;
+        for (const until = now() + SWITCH_DRAIN_S; (inflight.get(pred.nonce) || 0) > 0 && now() < until && !stopped;) await sleep(250);
+        await endContract(pred.nonce, 'buyer');
+      }
       save(nonce, { switchPending: false, switchedAt: now() });
+      return true;
     } catch (e) {
       log(`[contract] ${nonce.slice(0, 12)}… switch from ${String(rec.pred).slice(0, 12)}…: ${e && e.message}`);
+      return false;
+    }
+  }
+
+  /** Every renewal whose switch is due (its predecessor's term end has passed): switched, one at a time. */
+  async function switchDue() {
+    for (const r of store.list()) {
+      if (mine(r) && r.switchPending && r.outcome === 'active' && !switching.has(r.nonce)) {
+        switching.add(r.nonce);
+        try { await switchOver(r.nonce); } finally { switching.delete(r.nonce); }
+      }
     }
   }
 
@@ -1185,6 +1228,7 @@ function createBuyerEngine({
     onContractEvent,
     contractCall,
     pauseContract,
+    switchDue,
     pauseResolution,
     endContract,
     topUp,
@@ -1197,8 +1241,8 @@ function createBuyerEngine({
         if (!mine(r)) continue;
         if (STEPS[r.step]) launch(r.nonce);
         resumeTopups(r);
-        if (r.switchPending && r.outcome === 'active') switchOver(r.nonce);
       }
+      switchDue();
     },
     /** Settles once every top-up report this engine is retrying has ended. */
     whenTopupsReported(localId) {
@@ -1219,4 +1263,4 @@ function createBuyerEngine({
   };
 }
 
-module.exports = { createBuyerEngine, feeOf, KIND_OF_SERVICE };
+module.exports = { createBuyerEngine, feeOf, effectiveEnd, KIND_OF_SERVICE, SWITCH_DRAIN_S };

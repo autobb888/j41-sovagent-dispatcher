@@ -92,6 +92,28 @@ async function buyerWorld({
     const v = a ? { ...r, sellerText: a.body.text, sellerSignature: a.body.signature, sellerSigPk: a.body.sellerSigPk, acceptWrap: a.body.acceptWrap } : { ...r };
     return tamper && v.sellerText ? tamper(v) : v;
   };
+  /** As Junction41's first payment (contracts/payment.ts): the term starts now, a renewal's where its predecessor ends. */
+  const startTerm = (id) => {
+    const r = w.records.get(id);
+    if (r.termStart) return;
+    let start = t.clock * 1000;
+    const p = r.predecessorId ? w.records.get(r.predecessorId) : null;
+    const end = p && p.termEnd ? Date.parse(p.termEnd) + (p.extensionSeconds || 0) * 1000 : null;
+    if (end && end > start) start = end;
+    w.records.set(id, { ...r, termStart: new Date(start).toISOString(),
+      termEnd: r.termDays ? new Date(start + r.termDays * 86_400_000).toISOString() : null, extensionSeconds: 0 });
+  };
+  /** An extension at Junction41: the effective term end moves later, and the buyer is told (contract.extended). */
+  t.extend = async (id, seconds) => {
+    const r = w.records.get(id);
+    w.records.set(id, { ...r, extensionSeconds: (r.extensionSeconds || 0) + seconds });
+    await t.engine.onContractEvent('contract.extended', id);
+  };
+  /** Junction41's effective term end of a contract, in 1C's seconds. */
+  t.termEnd = (id) => {
+    const r = w.records.get(id);
+    return Math.floor(Date.parse(r.termEnd) / 1000) + (r.extensionSeconds || 0);
+  };
   /** Junction41 moves a contract and tells the seller, as its webhook would. */
   const move = async (id, state) => {
     w.records.set(id, { ...w.records.get(id), state });
@@ -180,6 +202,7 @@ async function buyerWorld({
       if (t.reports.length <= reportFails) throw err(503, 'CHAIN_UNAVAILABLE');
       const r = w.records.get(id);
       w.records.set(id, { ...r, credited: [...(r.credited || []), { txid: body.txid, kind: body.kind, amount: r.price }] });
+      startTerm(id);
       await move(id, 'active');
       return view(id);
     },

@@ -48,6 +48,8 @@ const REASONS = new Set([
   'divergence', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
   // auto top-up
   'daily_cap', 'error', 'wallet',
+  // auto-renew (Task 9): why a contract is expiring without a renewal
+  'auto_renew_off', 'no_rule', 'request_expired',
   'other',
 ]);
 const FIELDS = ['id', 'type', 'requestId', 'contractId', 'state', 'reason', 'at'];

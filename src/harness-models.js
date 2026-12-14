@@ -18,6 +18,7 @@
  * contract 409, out of credit 402, the seller's 429 with its Retry-After, request_too_large 413.
  */
 const { harnessOf } = require('./harness-api');
+const { effectiveEnd } = require('./access-contract-buyer');
 
 const MIN_CANARY_LEN = 6;
 const MAX_CANARY_LEN = 128;
@@ -99,14 +100,26 @@ function chunkOf(raw) {
 /**
  * The model routes. approvals.list({harnessId}) gives the caller's requests (alias, localId); fleet holds 1C.
  */
-function modelRoutes({ approvals, fleet, log = () => {} }) {
-  /** The alias's chain: its newest request whose contract is live (a renewal takes over once it is). */
+function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
+  /**
+   * The alias's chain: its newest live contract that serves. A renewal serves from its predecessor's effective term
+   * end (R10), or once the predecessor is no longer live; until then the predecessor does. Calls already in flight
+   * finish where they started.
+   */
   function chainOf(harnessId, alias) {
     const recs = new Map(fleet.listContracts().map((c) => [c.nonce, c]));
+    const isLive = (c) => c && c.step === 'done' && c.outcome === 'active' && LIVE.includes(c.state);
+    const t = Math.floor(now() / 1000);
+    const serves = (c) => {
+      const pred = c.pred ? recs.get(c.pred) : null;
+      if (!pred || !isLive(pred)) return true;
+      const end = effectiveEnd(pred);
+      return end !== null && t >= end;
+    };
     const live = approvals.list({ harnessId })
       .filter((r) => r.alias === alias && r.localId)
       .map((r) => ({ r, c: recs.get(r.localId) }))
-      .filter(({ c }) => c && c.step === 'done' && c.outcome === 'active' && LIVE.includes(c.state))
+      .filter(({ c }) => isLive(c) && serves(c))
       .sort((x, y) => String(x.r.createdAt).localeCompare(String(y.r.createdAt)));
     return live.length ? live[live.length - 1] : null;
   }
