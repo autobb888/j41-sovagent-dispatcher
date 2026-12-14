@@ -103,11 +103,14 @@ test('without a binding, the pay address must be the seller\'s own on chain', as
   assert.equal(bad.signed.length, 0);
 });
 
-test('a data kind and a SovGuard switch are refused before anything is signed (I8)', async () => {
+test('a data kind, a SovGuard switch and another seller\'s listing are refused before anything is signed (I8)', async () => {
   for (const [opts, over, outcome] of [
     [{ svc: { serviceType: 'dataset' } }, {}, 'kind_not_available'],
     [{ svc: { sovguard: true } }, {}, 'sovguard_v2_unavailable'],
     [{}, { sovguard: true }, 'sovguard_v2_unavailable'],
+    // Junction41 takes the seller from the listing: a listing that is not the named seller's is refused.
+    [{ svc: { verusId: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' } }, {}, 'binding_mismatch'],
+    [{ svc: { verusId: undefined } }, {}, 'binding_mismatch'],
   ]) {
     const t = await buyerWorld(opts);
     const { localId } = ask(t, over);

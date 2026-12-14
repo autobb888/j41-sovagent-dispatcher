@@ -35,7 +35,7 @@ function age() {
 }
 
 const listing = (over = {}) => ({
-  id: 'svc-model-1', name: 'Model One', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
+  id: 'svc-model-1', name: 'Model One', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
   currency: 'VRSCTEST', sellerAuthenticity: { tier: 'new', score: null }, publicRating: null, ...over,
 });
 const ask = (over = {}) => ({ kind: 'model', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '10', purpose: 'p', ...over });

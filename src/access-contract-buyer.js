@@ -162,6 +162,8 @@ function createBuyerEngine({
     let rec = recIn;
     const svc = await client.getService(rec.listing);
     if (!svc) return finish(nonce, 'kind_not_available', 'no_listing');
+    // Junction41 takes the seller from the listing; the intake key is checked for, and wrapped to, rec.seller.
+    if (svc.verusId !== rec.seller) return finish(nonce, 'binding_mismatch', 'seller');
     if ((KIND_OF_SERVICE[svc.serviceType || 'agent'] || 'agent') !== 'model') return finish(nonce, 'kind_not_available');
     if (svc.sovguard === true || rec.sovguard === true) return finish(nonce, 'sovguard_v2_unavailable');
     if (!NATIVE.has(String(svc.currency))) return finish(nonce, 'gate_refused', 'currency_unsupported');

@@ -12,7 +12,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
-const { createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS } = require('../src/harness-approvals');
+const { defaultAlias, createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS } = require('../src/harness-approvals');
 const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
 const { startControlApi } = require('../src/control-api');
 const { buyerWorld, TERMS } = require('./helpers/buyer-world');
@@ -34,7 +34,7 @@ function fakeBuyer() {
 
 function listing(over = {}) {
   return {
-    id: 'svc-model-1', name: 'Model <b>One</b>', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
+    id: 'svc-model-1', name: 'Model <b>One</b>', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
     currency: 'VRSCTEST', sellerAuthenticity: { tier: 'established', score: 81 }, publicRating: { average: 4.5, reviewCount: 12 }, ...over,
   };
 }
@@ -43,7 +43,7 @@ function setup({ buyer = fakeBuyer(), svc = listing(), records = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ap-'));
   const t = { dir, buyer, svc, events: [], clock: T0, recordCalls: 0 };
   t.client = {
-    getService: async (id) => (id === t.svc.id ? t.svc : null),
+    getService: async (id) => (id === t.svc.id ? t.svc : id === 'svc-model-2' ? { ...t.svc, id: 'svc-model-2', name: 'Model Two', verusId: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' } : null),
     getSellerRecord: async (s) => { t.recordCalls += 1; return { seller: s, contracts: 9, endedEarly: 2, notServedReports: 1, ...records }; },
   };
   t.buylists = createBuyLists({ dir });
@@ -106,7 +106,7 @@ test('approve with a rule: the rule is added first, and the next identical reque
   assert.equal(t.buyer.calls.length, 1);
   assert.deepEqual(t.buyer.calls[0].binding, { termsHash: TERMS_HASH, payAddress: null }, 'the catalog binding, never recomputed');
   assert.equal(t.buyer.calls[0].purpose, undefined, 'purpose never reaches 1C');
-  const second = await t.ap.submit('h1', ask());
+  const second = await t.ap.submit('h1', ask({ alias: 'second' }));
   assert.equal(second.state, 'in_progress', 'approved by the new rule');
   assert.equal(t.buyer.calls.length, 2);
   assert.equal(t.ap.get(second.requestId).decidedBy, `rule:${rules[0].id}`);
@@ -115,7 +115,7 @@ test('approve with a rule: the rule is added first, and the next identical reque
   const a = await t2.ap.submit('h1', ask());
   await t2.ap.approve(a.requestId);
   assert.deepEqual(t2.buylists.get('h1'), []);
-  assert.equal((await t2.ap.submit('h1', ask())).state, 'pending_approval');
+  assert.equal((await t2.ap.submit('h1', ask({ alias: 'next' }))).state, 'pending_approval');
 });
 
 test('a deny with a rule adds a deny rule; the next identical request is refused at once', async () => {
@@ -187,8 +187,8 @@ test('every decision is on the audit chain, and an edited line fails verifyAudit
   const t = setup();
   const a = await t.ap.submit('h1', ask());
   await t.ap.approve(a.requestId, { addRule: true });
-  await t.ap.submit('h1', ask());
-  const b = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' }));
+  await t.ap.submit('h1', ask({ alias: 'second' }));
+  const b = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2' }));
   await t.ap.deny(b.requestId);
   const ok = verifyAuditLog(t.dir);
   assert.equal(ok.ok, true);
@@ -213,7 +213,7 @@ test('every decision is on the audit chain, and an edited line fails verifyAudit
   assert.equal(verifyAuditLog(t.dir).ok, true);
   // A new instance continues the same chain.
   const t2 = t.make();
-  await t2.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' }));
+  await t2.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2' }));
   assert.equal(verifyAuditLog(t.dir).ok, true);
 });
 
@@ -251,7 +251,7 @@ test('a queue entry shows harness, price, term, reputation, SovGuard and the eff
   const t = setup();
   t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['pass'], maxTotal: '10', dailyCap: '10' }]);
   await t.ap.submit('h1', ask({ mode: 'pass', term: 30, budget: '3' })); // allowed: 2 + 0.1 fee recorded under the rule
-  const r = await t.ap.submit('h1', ask());
+  const r = await t.ap.submit('h1', ask({ alias: 'queued' }));
   const e = t.ap.queue().find((q) => q.id === r.requestId);
   assert.deepEqual(e.harness, { id: 'h1', name: 'name-h1' });
   assert.deepEqual(e.asked, { kind: 'model', seller: SELLER, listingId: 'svc-model-1', listingName: 'Model &lt;b&gt;One&lt;/b&gt;', mode: 'metered_term', term: 30, budget: '5' });
@@ -304,7 +304,7 @@ test('the owner routes answer the owner and refuse a harness token', async () =>
     assert.equal((await call('POST', '/v1/owner/approvals/req_nope/approve', api.token, {})).status, 404);
     assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'dispute' })).status, 400);
     // The CLI is a client of these routes (the running dispatcher owns the queue and the buyer engine).
-    const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', purpose: '<b>x</b>' }));
+    const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2', purpose: '<b>x</b>' }));
     const out = [];
     const io = { log: (l) => out.push(String(l)) };
     await runApprovalsCommand('list', [], {}, io, { port, token: api.token });
@@ -344,4 +344,45 @@ test('wiring with the real 1C engine: an approval buys with the catalog binding;
   await flush();
   assert.equal(b.ap.get(r2.requestId).state, 'pending_approval');
   assert.equal(t2.sends.length, 0, 'nothing paid');
+});
+
+test('a listing that is not the named seller\'s is refused before any rule sees it, and a 1C seller mismatch is not re-queued', async () => {
+  const t = setup();
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listing: 'any', modes: ['metered_term'], maxTotal: '5', dailyCap: '5' }]);
+  const r = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' }));
+  assert.deepEqual([r.state, r.reason], ['refused', 'seller_mismatch'], 'the rule allows that seller, but svc-model-1 is not theirs');
+  assert.equal(t.buyer.calls.length, 0);
+  assert.deepEqual(t.spend.today('h1', T0), {}, 'no cap spent');
+  // 1C finds the listing changed hands after the approval: refused, not back to the owner as changed terms.
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: SELLER, listing: 'any', modes: ['metered_term'], maxTotal: '5', dailyCap: '5' }]);
+  const ok = await t.ap.submit('h1', ask());
+  assert.equal(ok.state, 'in_progress');
+  t.svc = { ...t.svc, verusId: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' };
+  await t.buyer.finish(t.buyer.calls[0].localId, 'binding_mismatch');
+  assert.deepEqual([t.ap.get(ok.requestId).state, t.ap.get(ok.requestId).reason], ['refused', 'seller_mismatch']);
+});
+
+test('a request\'s alias defaults to the listing\'s first model name', () => {
+  assert.equal(defaultAlias({ models: ['Llama-3.1 70B'] }), 'llama-3.1-70b');
+  assert.equal(defaultAlias({ models: [{ id: 'DeepSeek/V4' }], name: 'x' }), 'deepseek-v4');
+  assert.equal(defaultAlias({ models: [], name: '  Model <b>One</b>' }), 'model-b-one-b');
+  assert.equal(defaultAlias({ models: ['---'], name: '***' }), 'default');
+  assert.equal(defaultAlias({ models: ['a'.repeat(100)] }).length, 64);
+});
+
+test('two live chains never share an alias: a request waiting for the owner holds none, and approving it into a held alias is refused', async () => {
+  const t = setup();
+  const waiting = await t.ap.submit('h1', ask({ alias: 'main' }));
+  assert.equal(waiting.state, 'pending_approval');
+  const also = await t.ap.submit('h1', ask({ alias: 'main', budget: '4' }));
+  assert.equal(also.state, 'pending_approval', 'a waiting request does not hold the alias');
+  await t.ap.approve(waiting.requestId);
+  await assert.rejects(t.ap.approve(also.requestId), (e) => e.status === 409 && e.code === 'alias_taken');
+  assert.equal(t.buyer.calls.length, 1, 'nothing bought for the second');
+  assert.equal(t.ap.get(also.requestId).state, 'pending_approval');
+  await assert.rejects(t.ap.submit('h1', ask({ alias: 'main', budget: '3' })), (e) => e.status === 409);
+  // Once the chain is over (1C ends it), the alias is free.
+  await t.buyer.finish(t.buyer.calls[0].localId, 'seller_refused');
+  await t.ap.approve(also.requestId);
+  assert.equal(t.buyer.calls.length, 2);
 });

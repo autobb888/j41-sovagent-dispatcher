@@ -40,6 +40,22 @@ const SWEEP_EVERY_MS = 60 * 1000;
 const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/**
+ * Request states that hold their alias (M9): being bought; an `active` one holds it while its contract is live. A
+ * request waiting for the owner holds none: approving it checks again, so two live chains never share an alias.
+ */
+const ALIAS_HOLDS = ['approved', 'in_progress'];
+
+/** A listing's default alias (Task 6): its first model's name, else its own name, as an alias; else `default`. */
+function defaultAlias(listing) {
+  const m = listing && Array.isArray(listing.models) ? listing.models[0] : null;
+  const first = typeof m === 'string' ? m : m && typeof m === 'object' ? String(m.id || m.name || '') : '';
+  for (const raw of [first, (listing && listing.name) || '']) {
+    const a = String(raw).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 64).replace(/-+$/, '');
+    if (ALIAS_RE.test(a)) return a;
+  }
+  return 'default';
+}
 const ZERO = '0'.repeat(64);
 const DONE = new Set(['active', 'refused', 'expired']);
 
@@ -95,6 +111,8 @@ function createApprovals({
   log = (m) => console.log(m),
   // The agent a harness buys as: an id, null (none can be named: refused), or undefined (not tracked: 1C's default).
   buyerAgentOf = () => undefined,
+  // Whether a contract (its localId) is still live: an `active` request holds its alias only while it is.
+  contractLive = () => true,
 } = {}) {
   if (!buyer || !client || !buylists || !ruleSpend) throw new Error('createApprovals needs buyer, client, buylists and ruleSpend');
   const REQ_DIR = path.join(dir, 'requests');
@@ -204,6 +222,13 @@ function createApprovals({
     };
   }
 
+  const aliasHeld = (harnessId, alias) => [...reqs.values()].some((x) => x.harnessId === harnessId
+    && x.alias === alias && (ALIAS_HOLDS.includes(x.state) || (x.state === 'active' && contractLive(x.localId))));
+  const aliasFree = (r) => {
+    if (!r.pred && r.alias && aliasHeld(r.harnessId, r.alias)) {
+      throw httpErr(409, 'alias_taken', `This harness already has a live contract chain named ${r.alias}`);
+    }
+  };
   const pendingOf = (harnessId) => [...reqs.values()].filter((r) => r.harnessId === harnessId && r.state === 'pending_approval').length;
 
   /**
@@ -233,13 +258,18 @@ function createApprovals({
     if (agent !== undefined) r.buyerAgent = agent;
     const listing = await client.getService(q.listingId);
     if (!listing) return refuse('kind_not_available');
+    // Junction41 takes the seller from the listing: a request naming another seller is refused before any rule sees it.
+    if (listing.verusId !== q.seller) return refuse('seller_mismatch');
     if (listing.sovguard === true) return refuse('sovguard_v2_unavailable');
     let binding;
     try { binding = bindingFor(listing); } catch { return refuse('kind_not_available'); }
     const price = priceOf(listing, q.mode, q.term, q.deposit);
     if (!price) return refuse('kind_not_available');
     const info = await sellerInfo(listing, q.seller);
-    // From here to the decision nothing waits: two requests cannot both pass the same daily cap or pending limit.
+    // From here to the decision nothing waits: two requests cannot both pass the same daily cap or pending limit, or
+    // take the same alias.
+    const alias = q.alias || defaultAlias(listing);
+    aliasFree({ ...r, alias });
     const m = matchRule(buylists.get(harnessId), {
       kind: q.kind, seller: q.seller, listingId: q.listingId, mode: q.mode, term: q.term, budget: q.budget,
       unitPrice: price.unitPrice ?? undefined, firstPayment: price.firstPayment, renewal: r.renewal,
@@ -247,7 +277,7 @@ function createApprovals({
     if (m.decision === 'queue' && pendingOf(harnessId) >= PENDING_MAX) {
       throw httpErr(429, 'too_many_pending', `A harness holds at most ${PENDING_MAX} requests waiting for approval`);
     }
-    r = { ...r, binding, price, listingName: listing.name || null, sovguard: listing.sovguard === true, seller_: info };
+    r = { ...r, alias, binding, price, listingName: listing.name || null, sovguard: listing.sovguard === true, seller_: info };
     const by = m.rule ? `rule:${m.rule.id}` : 'rule:none';
     if (m.decision === 'deny') {
       r = save(r, { state: 'refused', reason: 'deny_rule', decidedBy: by, ruleId: m.rule.id });
@@ -321,7 +351,9 @@ function createApprovals({
       const price = listing && priceOf(listing, r.mode, r.term, r.deposit);
       r = reqs.get(r.id);
       if (r.localId !== localId) return;
-      if (!binding || !price) {
+      if (listing && listing.verusId !== r.seller) {
+        r = save(r, { state: 'refused', reason: 'seller_mismatch' });
+      } else if (!binding || !price) {
         r = save(r, { state: 'refused', reason: 'binding_mismatch' });
       } else {
         r = save(r, {
@@ -350,6 +382,7 @@ function createApprovals({
   /** The owner approves. `addRule` (true, or rule fields to override) puts an allow rule for this purchase first. */
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
     let r = pendingOrConflict(id);
+    aliasFree(r);
     let ruleId = '_owner';
     let added = null;
     if (addRule) {
@@ -568,5 +601,6 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
 }
 
 module.exports = {
+  defaultAlias,
   createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

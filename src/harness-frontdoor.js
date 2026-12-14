@@ -11,6 +11,7 @@ const { createBuyLists, createRuleSpend } = require('./harness-buylist');
 const { createApprovals, approvalRoutes } = require('./harness-approvals');
 const { createBuyerFleet } = require('./harness-fleet');
 const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner');
+const { harnessRoutes, createIdempotency } = require('./harness-api');
 
 /**
  * @param {object} o
@@ -37,7 +38,9 @@ function createFrontDoor({
     if (h.buyerAgent) return ids.includes(h.buyerAgent) ? h.buyerAgent : null;
     return ids.length === 1 ? ids[0] : null;
   }
-  const approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit, now, log, harnessName, buyerAgentOf });
+  const contractLive = (localId) => fleet.live().some((c) => c.nonce === localId);
+  const approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit, now, log, harnessName, buyerAgentOf, contractLive });
+  const idempotency = createIdempotency({ ...opts, now });
   const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit, now, log });
   const spend = () => {
     const sp = require('./spend-policy');
@@ -49,6 +52,7 @@ function createFrontDoor({
   const routes = [
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
+    ...harnessRoutes({ approvals, fleet, publicClient, idempotency }),
   ];
   return {
     registry, buylists, ruleSpend, fleet, approvals, autoTopUp, routes, agentIds,

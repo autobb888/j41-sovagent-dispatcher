@@ -72,7 +72,7 @@ async function buyerWorld({
     failTopups: 0, notServed: [], loseTopupResponses: 0,
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
-  const service = { id: 'svc-model-1', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
+  const service = { id: 'svc-model-1', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
   const srv = { pay: PAY, termsHash: TERMS_HASH, tamperText: null, ...server };
   function serverText(f) {
     const price = f.mode === 'pass' ? TERMS.termOptions.find((o) => o.days === Number(f.term)).passPrice : String(f.price);
