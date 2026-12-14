@@ -677,3 +677,19 @@ test('a relay that goes idle is a timeout; any other failure is an error', async
   assert.deepEqual({ calls: m.calls, errors: m.errors, timeouts: m.timeouts }, { calls: 2, errors: 1, timeouts: 1 });
   assert.equal(m.hist.reduce((a, b) => a + b, 0), 0, 'no first byte, no time');
 });
+
+test('1F review M4: an UNAUTHORIZED review (a dropped session) is tried again, not given up', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  await t.engine.endContract(t.localId, 'buyer');
+  t.reviewRefuse = 'UNAUTHORIZED';
+  t.reviewRefuseStatus = 401;
+  await t.engine.rateContract(t.localId, 4);
+  assert.equal(rec(t).review.failed, undefined, 'not refused for good');
+  assert.equal(rec(t).review.sent, false);
+  t.reviewRefuse = null;
+  t.clock += 300;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviews.length, 1);
+  assert.equal(t.reviews[0].rating, 4);
+});

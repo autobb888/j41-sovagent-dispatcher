@@ -872,14 +872,21 @@ function createBuyerEngine({
       const c = countsOf(nonce);
       counts = { buyerUnits: c.buyerUnits, sellerUnits: c.sellerUnits };
     }
-    save(nonce, { paused: { reason, at: now(), ...counts }, state: 'paused' });
+    save(nonce, { paused: { reason, at: now(), ...counts, posted: false }, state: 'paused' });
     emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason, ...counts });
     try {
-      const text = buildContractPauseText({ nonce, paused: true, ts: now() });
-      await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+      await postPause(nonce);
     } catch (e) {
       log(`[contract] ${nonce.slice(0, 12)}… pause not recorded at Junction41: ${e && e.message}`);
     }
+  }
+  /** The signed pause at Junction41; the local pause notes that it was recorded (review M6: a dispute needs it). */
+  async function postPause(nonce) {
+    const r = store.get(nonce);
+    const text = buildContractPauseText({ nonce, paused: true, ts: now() });
+    await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+    const now_ = store.get(nonce);
+    if (now_.paused) save(nonce, { paused: { ...now_.paused, posted: true } });
   }
 
   /** The call itself, with the retries a refusal before any content allows (each once). */
@@ -1272,7 +1279,9 @@ function createBuyerEngine({
       save(nonce, { review: { ...rv, sent: true, sentAt: now() } });
     } catch (e) {
       if (e && e.code === 'CONTRACT_REVIEWED') { save(nonce, { review: { ...rv, sent: true, sentAt: now() } }); return; }
-      if (refusedForGood(e)) {
+      // Review M4: a 401 is a session Junction41 dropped, not a refusal of the review: tried again with the backoff
+      // (the agent's session cache signs in again within 10 minutes).
+      if (refusedForGood(e) && e.statusCode !== 401) {
         save(nonce, { review: { ...rv, failed: e.code || String(e.statusCode) } });
         log(`[contract] ${nonce.slice(0, 12)}… review refused for good: ${e.code || e.message}`);
         return;
@@ -1336,6 +1345,14 @@ function createBuyerEngine({
     const r = store.get(nonce);
     if (!DISPUTABLE.includes(r.paused.reason)) throw codeErr('not_disputable', `A ${r.paused.reason} pause has no count to dispute`);
     if (r.dispute && r.dispute.state === 'open') throw codeErr('dispute_open', 'A dispute is open on this contract');
+    if (r.paused.posted === false) {
+      // Review M6: Junction41 disputes only a contract it holds paused; a pause it never recorded is posted again first.
+      try {
+        await postPause(nonce);
+      } catch (e) {
+        throw codeErr('pause_unrecorded', `Junction41 has not recorded this pause yet (${(e && (e.code || e.message)) || e}); try again`);
+      }
+    }
     const proof = contradiction(nonce);
     const c = countsOf(nonce);
     if (proof) {

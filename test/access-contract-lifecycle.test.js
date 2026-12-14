@@ -688,3 +688,29 @@ test('1F review I2: a refused proof with no count to dispute is refused with Jun
   await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'CONTRACT_PROOF_SIG');
   assert.equal(t.disputes.length, 1, 'no count was sent: the seller counted no more than the buyer');
 });
+
+// ── 1F final review M6: a pause Junction41 never recorded is posted again before a dispute ──
+test('1F review M6: a pause Junction41 did not record is posted again before the dispute', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  t.pauseFails = 1;
+  await call(t);
+  assert.equal(rec(t).paused.reason, 'divergence');
+  assert.equal(t.w.records.get(t.id).state, 'active', 'Junction41 never heard of the pause');
+  assert.equal(rec(t).paused.posted, false);
+  const out = await t.engine.pauseResolution(t.localId, 'dispute');
+  assert.equal(t.w.records.get(t.id).state, 'paused', 'posted again first');
+  assert.equal(rec(t).paused.posted, true);
+  assert.equal(out.dispute.state, 'open');
+});
+
+test('1F review M6: a pause that still cannot be posted refuses the dispute with its reason, nothing sent', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  t.pauseFails = 2;
+  await call(t);
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'pause_unrecorded');
+  assert.equal(t.disputes.length, 0);
+});

@@ -263,7 +263,7 @@ async function buyerWorld({
     },
     submitContractReview: async (id, body) => {
       t.reviewPosts += 1;
-      if (t.reviewRefuse) throw err(400, t.reviewRefuse);
+      if (t.reviewRefuse) throw err(t.reviewRefuseStatus || 400, t.reviewRefuse);
       if (t.reviewFails > 0) { t.reviewFails -= 1; throw err(503, 'CHAIN_UNAVAILABLE'); }
       const m = /^J41-CONTRACT-REVIEW\|v:1\|Nonce:([0-9a-f]{64})\|Calls:(\d+)\|P50ms:(\d+)\|P95ms:(\d+)\|Errors:(\d+)\|Timeouts:(\d+)\|Rating:([0-5])\|Ts:\d+$/.exec(body.text);
       const r = w.records.get(id);
@@ -281,6 +281,7 @@ async function buyerWorld({
     },
     pauseContract: async (id, body) => {
       t.pauses.push(body);
+      if (t.pauseFails > 0) { t.pauseFails -= 1; throw err(503, 'CHAIN_UNAVAILABLE'); }
       if (/Paused:on/.test(body.text)) w.records.set(id, { ...w.records.get(id), pausedAt: t.clock });
       if (/Paused:off/.test(body.text) && (t.disputeOf.get(id) || {}).state === 'open') throw err(409, 'CONTRACT_DISPUTE_OPEN');
       await move(id, /Paused:on/.test(body.text) ? 'paused' : 'active');
