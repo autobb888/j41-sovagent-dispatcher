@@ -354,6 +354,9 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       if (head.kc !== Buffer.from(keyConfirm(ch.kContract, nonce, 'buyer')).toString('hex')) return out.refuse(reqId, 400, 'key_confirm');
       ch.opened = true;
       store.update(nonce, (r) => { r.opened = true; });
+      // On disk now, once per contract: a seller that forgot it after a crash would demand keyConfirm from a buyer that
+      // has rightly stopped sending it (the batched flush is 10 s away).
+      store.flush();
     }
 
     // 3. Control paths, or content, which only an active contract serves.

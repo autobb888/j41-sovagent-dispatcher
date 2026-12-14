@@ -594,3 +594,12 @@ test('a statement after an overrun says Balance:0, as Junction41 requires', asyn
   const r = await b.control('/j41/statement', {});
   assert.match(r.answer.text, /\|Units:5\|Price:0\.0005\|Balance:0\|/);
 });
+
+test('key confirmation is kept on disk the moment the seller opens a buyer frame, even when a refusal already took the block', async () => {
+  const b = await served();
+  assert.equal((await b.post(b.frames(b.chat(), { kc: false }))).msgs[0].reason, 'key_confirm'); // s2b block 0 written here
+  assert.equal((await b.post(b.frames(b.chat(), { kc: true }))).outcome, 'ok');
+  const { createContractStore } = require('../src/access-contract-store');
+  const { plainKeystore } = require('./helpers/seller-world');
+  assert.equal(createContractStore(b.w.dir, { keystore: plainKeystore }).get(b.nonce).opened, true, 'a crash now would not forget it');
+});
