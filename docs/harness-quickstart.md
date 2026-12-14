@@ -43,10 +43,10 @@ where it stopped.
 
 | Step | What it does |
 |---|---|
-| 1. Identity | Uses a sovagent identity registered on Junction41, or registers one. |
-| 2. Keys and signing broker | Checks the identity's key file and that the signing broker signs. |
-| 3. Chain-source check | Checks that chainvue is reachable **and** agrees with Junction41 about the identity. If not, setup stops. This version has no chainvue source yet, so this step stays closed until a version with one is installed. |
-| 4. Spend ceilings and buy list | Writes a starting ceiling and an empty buy list, so every purchase waits for your approval. It keeps an existing `refund_limits.max_sends_per_hour` below 10 and otherwise sets 5 (the shipped default is 10, so a default install gets 5); it says when it lowers it. |
+| 1. Identity | Takes an existing VerusID, by name or i-address, and looks it up through Junction41. Without one it stops: get a VerusID in Verus Mobile, then run setup again. Setup does not register or fund an identity. |
+| 2. Keys and signing broker | Passes only when this machine's key (its R-address) is a primary address of that VerusID, and the signing broker signs. Otherwise it says how to fix it: add this machine's R-address as a primary address in Verus Mobile, or use the VerusID this machine's key belongs to. With no key at all, run `j41-dispatcher init`. |
+| 3. Chain-source check | This build has no chainvue source. Setup records `not_configured_fail_closed` and goes on to steps 4 to 6; contracts are refused until a version with a chainvue source is installed. If a source is configured but unreachable, or it disagrees with Junction41 about the identity, setup stops here. |
+| 4. Spend ceilings and buy list | Writes an empty buy list, so every purchase waits for your approval, and sets `refund_limits.max_sends_per_hour` to 5 only when `config.toml` sets none. A value you set is kept. |
 | 5. Isolation | Asks where the harness will run: a separate user (recommended), a container without `~/.j41`, or your own user. Your choice is recorded; choosing your own user prints the warning above. |
 | 6. First harness token | Creates the first harness and shows its token **once**, only when setup creates the harness. An existing harness keeps its token and setup does not show it; if the token was not captured, `j41-dispatcher harness rotate <id>` makes a new one. |
 
@@ -54,7 +54,7 @@ At the end it prints the model `base_url`, the token, an MCP client config block
 key-check mode is one of:
 
 - `chainvue cross-check active`: a key counts only where chainvue and Junction41 agree.
-- `chainvue not configured, failing closed`: every key check is refused, so no contract is accepted.
+- `no chainvue source in this build, failing closed`: every key check is refused, so contracts are refused until a chainvue source is available.
 - `chainvue configured but not reachable, failing closed`: every key check is refused.
 - `chainvue and Junction41 disagree about this identity, failing closed`: its keys are refused.
 
@@ -64,7 +64,7 @@ To re-check any time:
 j41-dispatcher doctor
 ```
 
-`doctor` repeats the setup checks, and warns when a harness is seen connecting as your own user.
+`doctor` repeats the setup checks (its setup rows appear only after setup has run or a harness exists), and warns when a harness is seen connecting as your own user.
 
 To issue more tokens by hand: `j41-dispatcher harness add <name>`, `harness list`, `harness rotate <id>`,
 `harness revoke <id>`.
@@ -143,10 +143,13 @@ to the running dispatcher on your machine.
 j41-dispatcher dashboard --web
 ```
 
-It prints a one-time sign-in address and opens it in a browser on the same machine. The code sits in the address
-fragment (after `#`), which the browser never sends anywhere, and works once, for 60 seconds. The page trades it for
-a session that it keeps in that browser tab only. The session signs out after 30 minutes idle or 8 hours after
-sign-in, whichever comes first. Restarting the dispatcher signs everyone out.
+It prints a one-time sign-in address and opens a short-lived local file (mode 0600, deleted after 60 seconds) that
+forwards the browser to it, so the code never appears in a process list. The command waits those 60 seconds.
+`--no-open` prints the address only. The code sits in the address fragment (after `#`), which the browser never sends
+anywhere, and works once, for 60 seconds. The page trades it for a session that it keeps in that browser tab only.
+The session signs out after 30 minutes without an owner action (background refreshes and the event stream do not
+keep it open), and 8 hours after sign-in at most. After an expiry or a dispatcher restart, run
+`j41-dispatcher dashboard --web` again; the open tab picks up a new address.
 
 ### The terminal screens
 
