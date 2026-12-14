@@ -123,7 +123,7 @@ async function buyerWorld({
   let serving = null;
   const servingEngine = () => serving || (serving = createServeEngine({
     seller: SELLER, store: w.store, client: w.client, log: () => {}, now: () => t.clock * 1000,
-    upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }), upstream: (c) => t.upstream(c), ...serveOpts,
+    upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1', maxOutputTokens: 256 }), upstream: (c) => t.upstream(c), ...serveOpts,
   }));
   /** Re-seal one seller frame with its message changed (a seller that lies, holding its own keys). */
   function reseal(line, nonce) {

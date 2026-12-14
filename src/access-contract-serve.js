@@ -40,8 +40,12 @@ const BATCH_MS = 250;
 const BATCH_BYTES = 4096;
 /** The relay drops a seller silent for 60 s; a keep-alive line goes out after 15 s without a write (map §3.3). */
 const KEEPALIVE_MS = 15_000;
-/** The output a call may use when it declares no max_tokens: what it holds against the balance until it settles. */
-const DEFAULT_OUT_UNITS = 256;
+/**
+ * Review M2 (owner's choice B): a call that declares no max_tokens holds the model's whole output against the balance
+ * until it settles, so concurrent undeclared calls cannot overrun it, and nothing caps the answer upstream. The operator
+ * names the model's output limit as maxOutputTokens in the agent's local config; this is the allowance without one.
+ */
+const UNDECLARED_OUT_UNITS = 32768;
 /** A pass-only listing may name no tokenizer; its daily cap is still counted, with this one. */
 const FALLBACK_TOKENIZER = 'j41-utf8-4';
 const DAY_MS = 86_400_000;
@@ -114,13 +118,13 @@ function requestMessages(bodyText) {
   return [];
 }
 
-/** The output units a call declares it may use, else the default allowance. */
-function declaredOutUnits(bodyText) {
+/** The output units a call declares it may use, else `undeclared` (the model's whole output). */
+function declaredOutUnits(bodyText, undeclared = UNDECLARED_OUT_UNITS) {
   try {
     const j = JSON.parse(bodyText);
     for (const k of ['max_completion_tokens', 'max_tokens']) if (Number.isInteger(j[k]) && j[k] > 0) return j[k];
   } catch { /* undeclared */ }
-  return DEFAULT_OUT_UNITS;
+  return undeclared;
 }
 
 /**
@@ -239,6 +243,13 @@ async function handleContractPost({ nonce, body, headers, res, lookup, verify })
 function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, now = () => Date.now(), log = () => {},
   batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS }) {
   const callUpstream = upstream || contractUpstream({ config: upstreamConfig });
+  /** The model's output limit as the operator set it (maxOutputTokens), else the whole-output allowance (review M2). */
+  const modelOutUnits = () => {
+    let c = null;
+    try { c = upstreamConfig ? upstreamConfig() : null; } catch { c = null; }
+    const v = c && c.maxOutputTokens;
+    return Number.isInteger(v) && v > 0 && v <= 10_000_000 ? v : UNDECLARED_OUT_UNITS;
+  };
   const chans = new Map();
   const limits = new Map();
   /** Per contract, the satoshis held by calls in flight (reserve-then-settle). */
@@ -392,7 +403,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       return out.refuse(reqId, 409, 'checkpoint_required');
     }
     const unitPriceSats = toSats(String(terms.unitPrice));
-    const reserve = metered ? BigInt(countUnits(terms.tokenizer, messages, '').unitsIn + declaredOutUnits(bodyIn)) * unitPriceSats : 0n;
+    const reserve = metered ? BigInt(countUnits(terms.tokenizer, messages, '').unitsIn + declaredOutUnits(bodyIn, modelOutUnits())) * unitPriceSats : 0n;
     inflight.set(nonce, held + reserve);
     try {
       return await admitAndCall({ nonce, rec, terms, out, reqId, reqCommit, head, bodyIn, messages, metered, unitPriceSats, t });

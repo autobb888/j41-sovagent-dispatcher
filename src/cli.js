@@ -8194,6 +8194,9 @@ program
               // Operator-only (not git): rewrite a priced grant model before
               // forward so a hung NIM id (e.g. DeepSeek Pro) can map to Flash.
               upstreamModelAlias: localCfg.upstreamModelAlias || {},
+              // Operator-only: the model's output limit in tokens. A contract call that declares no max_tokens holds
+              // this much of the buyer's credit until it settles (review M2); without it, 32768.
+              ...(Number.isInteger(localCfg.maxOutputTokens) && localCfg.maxOutputTokens > 0 ? { maxOutputTokens: localCfg.maxOutputTokens } : {}),
               getJob: async (jobId) => {
                 const session = await getAgentSession(state, a);
                 const jobClient = session._client || session.client;

@@ -314,6 +314,33 @@ test('reserve-then-settle: a small declared max_tokens holds little, so two call
   assert.equal((await first).outcome, 'ok');
 });
 
+test('review M2: a call with no max_tokens reserves the model\'s full output, so concurrent undeclared calls cannot overrun the balance', async () => {
+  const gate = deferred();
+  const calls = [];
+  const b = await served({ credited: '0.05', upstream: async (c) => { calls.push(c); if (calls.length === 1) await gate.promise; return okUpstream([])(c); } });
+  const first = b.post(b.frames(chatWith(b, {}))); // 500 units of credit; the model may answer far past 256 tokens
+  await new Promise((r) => setImmediate(r));
+  let second;
+  try { second = await b.post(b.frames(chatWith(b, {}))); } finally { gate.resolve(); }
+  assert.deepEqual(second.msgs.map((m) => [m.status, m.reason]), [[402, 'no_credit']], 'the first holds the model\'s whole output');
+  assert.equal((await first).outcome, 'ok', 'and is never cut: nothing is sent upstream as max_tokens');
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].body.toString()).max_tokens, undefined);
+});
+
+test('review M2: the operator\'s maxOutputTokens for the model is what an undeclared call reserves', async () => {
+  const gate = deferred();
+  const calls = [];
+  const b = await served({ credited: '0.05', upstream: async (c) => { calls.push(c); if (calls.length === 1) await gate.promise; return okUpstream([])(c); },
+    opts: { upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1', maxOutputTokens: 100 }) } });
+  const first = b.post(b.frames(chatWith(b, {}))); // holds 2 + 100 of 500 units
+  await new Promise((r) => setImmediate(r));
+  let second;
+  try { second = await b.post(b.frames(chatWith(b, {}))); } finally { gate.resolve(); }
+  assert.equal(second.outcome, 'ok');
+  assert.equal((await first).outcome, 'ok');
+});
+
 test('a stream is sealed in batches: 4 KB flushes at once, a pause flushes after the batch time, the end is last', async () => {
   const big = 'x'.repeat(5000);
   const stream = async function* () { yield Buffer.from('a'); await new Promise((r) => setTimeout(r, 120)); yield Buffer.from(big); yield Buffer.from('tail'); };
