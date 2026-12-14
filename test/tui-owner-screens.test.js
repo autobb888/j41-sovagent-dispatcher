@@ -74,3 +74,39 @@ test('the main menu offers both screens', () => {
   assert.ok(values.includes('approvals'));
   assert.ok(values.includes('contracts'));
 });
+
+const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const purchase = (i) => ({ ...PURCHASE, id: `ap-${String(i).padStart(3, '0')}` });
+
+test('Approvals: 500 pending stay within the terminal, oldest first, with the count and a "more" line', () => {
+  for (const rows of [24, 40]) {
+    const out = plain(renderApprovals({ approvals: many(500, purchase), rows }));
+    const lines = out.split('\n');
+    assert.ok(lines.length <= rows, `${lines.length} lines for ${rows} rows`);
+    assert.match(lines[1], /500 waiting/);
+    assert.match(out, /ap-000/);
+    assert.ok(!out.includes('ap-499'));
+    const shown = (out.match(/approvals approve\|deny/g) || []).length;
+    assert.match(out, new RegExp(`… ${500 - shown} more approvals — j41-dispatcher approvals list`));
+    assert.match(lines[lines.length - 1], /q back/);
+  }
+  assert.ok(plain(renderApprovals({ approvals: [], rows: 24 })).split('\n').length <= 24);
+  assert.ok(!/more approvals/.test(plain(renderApprovals({ approvals: many(2, purchase), rows: 40 }))));
+});
+
+test('Approvals: unknown terminal height still caps (24 rows)', () => {
+  const lines = plain(renderApprovals({ approvals: many(500, purchase) })).split('\n');
+  assert.ok(lines.length <= Math.max(24, process.stdout.rows || 0));
+});
+
+test('Contracts: 500 on each side stay within the terminal and name the hidden counts', () => {
+  const c = (i) => ({ localId: `c-${i}`, state: 'active', listing: 'l', seller: 's', buyer: 'b', mode: 'pass', balance: '1', deposits: '2', price: '1' });
+  const out = plain(renderContracts({ contracts: many(500, c), sold: many(500, c), rows: 30 }));
+  const lines = out.split('\n');
+  assert.ok(lines.length <= 30, `${lines.length}`);
+  assert.match(lines[1], /500 bought, 500 sold/);
+  assert.match(out, /… \d+ more contracts you buy — j41-dispatcher contracts list/);
+  assert.match(out, /… \d+ more contracts you sell — j41-dispatcher contracts sold/);
+  assert.match(lines[lines.length - 1], /q back/);
+  assert.ok(plain(renderContracts({ contracts: [], sold: [], rows: 30 })).split('\n').length <= 30);
+});

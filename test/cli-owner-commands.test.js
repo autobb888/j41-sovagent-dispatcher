@@ -86,3 +86,13 @@ test('events prints the bus until --count', async () => {
     await assert.rejects(runEventsCommand({ count: 0 }, io(), w.opts), /--count/);
   } finally { await w.close(); }
 });
+
+test('events: the dispatcher going away is a lost connection (rejects, so the CLI exits non-zero); --count and a stop are not', async () => {
+  const w = await world();
+  const i = io();
+  const p = runEventsCommand({ json: true }, i, w.opts);
+  setTimeout(() => w.api.bus.emit('contract.test', { id: 'x' }), 100);
+  setTimeout(() => { w.api.server.closeAllConnections(); w.api.server.close(); }, 300);
+  await assert.rejects(p, (e) => e.code === 'stream_lost' && /connection to the dispatcher was lost/.test(e.message));
+  assert.equal(JSON.parse(i.out[0]).type, 'contract.test');
+});

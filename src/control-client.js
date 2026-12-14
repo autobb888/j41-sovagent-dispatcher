@@ -51,6 +51,8 @@ function controlStream(method, p, onFrame, { port = 9843, token = null, host = '
   const tok = token || fs.readFileSync(TOKEN_FILE(), 'utf8').trim();
   return new Promise((resolve, reject) => {
     let n = 0;
+    let started = false;
+    let finished = false; // we stopped it (onFrame false, or the caller's signal): not a lost connection
     const rq = http.request({ host, port, method, path: p, headers: { Authorization: `Bearer ${tok}`, Accept: 'text/event-stream' } }, (rs) => {
       if (rs.statusCode >= 400) {
         let s = '';
@@ -63,8 +65,9 @@ function controlStream(method, p, onFrame, { port = 9843, token = null, host = '
         });
         return;
       }
+      started = true;
       let buf = '';
-      const stop = () => { rq.destroy(); resolve(n); };
+      const stop = () => { finished = true; rq.destroy(); resolve(n); };
       rs.setEncoding('utf8');
       rs.on('data', (c) => {
         buf += c;
@@ -80,11 +83,13 @@ function controlStream(method, p, onFrame, { port = 9843, token = null, host = '
           if (onFrame(data) === false) { stop(); return; }
         }
       });
-      rs.on('end', () => resolve(n));
-      rs.on('close', () => resolve(n));
+      const lost = () => { if (!finished) { finished = true; reject(Object.assign(new Error('The connection to the dispatcher was lost: the event stream ended.'), { code: 'stream_lost', frames: n })); } };
+      rs.on('end', lost);
+      rs.on('close', lost);
+      rs.on('error', lost);
     });
-    if (signal) signal.addEventListener('abort', () => { rq.destroy(); resolve(n); }, { once: true });
-    rq.on('error', (e) => reject(new Error(`The dispatcher is not answering on ${host}:${port} (${e.code || e.message}): is it running?`)));
+    if (signal) signal.addEventListener('abort', () => { finished = true; rq.destroy(); resolve(n); }, { once: true });
+    rq.on('error', (e) => { if (started) { if (!finished) { finished = true; reject(Object.assign(new Error('The connection to the dispatcher was lost: the event stream ended.'), { code: 'stream_lost', frames: n })); } return; } if (!finished) reject(new Error(`The dispatcher is not answering on ${host}:${port} (${e.code || e.message}): is it running?`)); });
     rq.end();
   });
 }

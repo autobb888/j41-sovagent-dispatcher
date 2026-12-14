@@ -11,6 +11,28 @@ const { pad } = require('./live-screen.js');
 const DIM = '\x1b[2m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', RED = '\x1b[31m', RESET = '\x1b[0m';
 const u = (v, max = 40) => untrusted(v == null || v === '' ? '-' : String(v), max);
 
+const MIN_ROWS = 12;
+/** Terminal height: the data's own `rows` (tests), the TTY's, or 24 when unknown; never below MIN_ROWS. */
+const rowsOf = (data) => Math.max(MIN_ROWS, Number((data && data.rows) || process.stdout.rows) || 24);
+
+/** Head, then as many whole blocks as fit above the footer, then a "… N more" line when some are hidden. */
+function fit(head, blocks, hint, rows, what, listCmd) {
+  const room = rows - head.length - 3; // blank + hint + the "more" line
+  const out = [...head];
+  let used = 0;
+  let shown = 0;
+  for (const b of blocks) {
+    if (used + b.length > room && shown > 0) break;
+    out.push(...b);
+    used += b.length;
+    shown += 1;
+  }
+  const hidden = blocks.length - shown;
+  if (hidden > 0) out.push(`  … ${hidden} more ${what} — ${listCmd}`);
+  out.push('', hint);
+  return out.join('\n');
+}
+
 function errorScreen(title, data) {
   return ['  ═══ ' + title + ' ═══', '', `  ${RED}${untrusted(String(data.error), 200)}${RESET}`, '', `  ${DIM}press q to go back, r to retry${RESET}`].join('\n');
 }
@@ -19,9 +41,11 @@ function errorScreen(title, data) {
 function renderApprovals(data) {
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
-  const lines = ['  ═══ Approvals ═══', ''];
-  if (!q.length) lines.push(`  ${DIM}Nothing waits for approval.${RESET}`);
+  const head = ['  ═══ Approvals ═══', `  ${q.length} waiting`, ''];
+  const blocks = [];
+  if (!q.length) blocks.push([`  ${DIM}Nothing waits for approval.${RESET}`]);
   for (const e of q) {
+    const lines = [];
     if (e.type === 'payment') {
       const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
       lines.push(`  ${RED}PAYMENT UNKNOWN${RESET}  contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}`);
@@ -37,31 +61,41 @@ function renderApprovals(data) {
       lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     }
+    blocks.push(lines);
   }
-  lines.push('', `  ${q.length} waiting`, '', `  ${DIM}auto-refresh • q back • r refresh${RESET}`);
-  return lines.join('\n');
+  // The server's order is oldest first: what has waited longest is shown, and the rest is counted, never dropped silently.
+  return fit(head, blocks, `  ${DIM}auto-refresh • q back • r refresh${RESET}`, rowsOf(data), 'approvals', 'j41-dispatcher approvals list');
 }
 
 const stateColour = (s) => (s === 'active' ? GREEN : s === 'paused' || s === 'suspended' || s === 'requested' ? YELLOW : s === 'ended' ? DIM : '');
 
-/** @param {{contracts?: object[], sold?: object[], error?: string}} data  contracts = you buy; sold = you sell */
+/** @param {{contracts?: object[], sold?: object[], error?: string, rows?: number}} data  contracts = you buy; sold = you sell */
 function renderContracts(data) {
   if (data && data.error) return errorScreen('Contracts', data);
   const bought = (data && data.contracts) || [];
   const sold = (data && data.sold) || [];
-  const lines = ['  ═══ Contracts you buy ═══', ''];
+  const rows = rowsOf(data);
+  // Fixed lines: title, count, blank, two section titles + blanks + column headers (about 8), footer 2, "more" lines 2.
+  const room = Math.max(2, rows - 14);
+  const half = Math.floor(room / 2);
+  const take = (list, n) => list.slice(0, n);
+  const boughtShown = take(bought, sold.length ? Math.max(1, room - Math.min(sold.length, half)) : room);
+  const soldShown = take(sold, Math.max(1, room - boughtShown.length));
+  const lines = ['  ═══ Contracts ═══', `  ${bought.length} bought, ${sold.length} sold`, '', '  Contracts you buy', ''];
   if (!bought.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          SELLER           MODE          BALANCE / DEPOSITS${RESET}`);
-  for (const c of bought) {
+  for (const c of boughtShown) {
     const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : ''}`;
     lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${flags}`);
   }
-  lines.push('', '  ═══ Contracts you sell ═══', '');
+  if (bought.length > boughtShown.length) lines.push(`  … ${bought.length - boughtShown.length} more contracts you buy — j41-dispatcher contracts list`);
+  lines.push('', '  Contracts you sell', '');
   if (!sold.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          BUYER            MODE          PRICE${RESET}`);
-  for (const c of sold) {
+  for (const c of soldShown) {
     lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}`);
   }
+  if (sold.length > soldShown.length) lines.push(`  … ${sold.length - soldShown.length} more contracts you sell — j41-dispatcher contracts sold`);
   lines.push('', `  ${DIM}j41-dispatcher contracts end|topup|withdraw <id> • auto-refresh • q back • r refresh${RESET}`);
   return lines.join('\n');
 }
