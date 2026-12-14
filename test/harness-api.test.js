@@ -374,5 +374,11 @@ test('review M8: idempotency keys named __proto__ or constructor are ordinary ke
   assert.equal(n, 4);
   idem = createIdempotency({ dir, now: () => clock.t });
   assert.deepEqual(await idem.run('h1', '__proto__', { a: '__proto__' }, fn), { requestId: 'req_1', replay: true }, 'kept on disk');
+  // A harness loaded from disk takes a new __proto__ key as an ordinary key too, and keeps it.
+  await idem.run('h3', 'plain', { a: 1 }, fn);
+  idem = createIdempotency({ dir, now: () => clock.t });
+  const fresh = await idem.run('h3', '__proto__', { z: 1 }, fn);
+  idem = createIdempotency({ dir, now: () => clock.t });
+  assert.deepEqual(await idem.run('h3', '__proto__', { z: 1 }, fn), { requestId: fresh.requestId, replay: true });
   assert.equal(({}).requestId, undefined, 'nothing reached Object.prototype');
 });

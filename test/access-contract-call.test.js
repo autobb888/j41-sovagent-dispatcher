@@ -188,6 +188,7 @@ test('review M3: once the buyer co-signs a 402 proposal the seller holds it, and
   const sellerCp = t.w.store.get(t.localId).ledger.checkpoint;
   assert.ok(sellerCp && sellerCp.seq === last.seq, 'the seller\'s own checkpoint record moved to the co-signed one');
   assert.equal(new Set(posted.map((c) => c.seq)).size, posted.length, 'each checkpoint posted once');
+  assert.equal(t.checkpointTries.filter((q) => q === last.seq).length, 1, 'the co-signed 402 checkpoint is sent once: the buyer does not post what the seller took');
   assert.equal(t.statements.length, 1, 'the zero-balance statement is posted');
   assert.equal(t.statements[0].id, t.id);
 });

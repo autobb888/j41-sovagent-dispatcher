@@ -257,6 +257,7 @@ async function buyerWorld({
     },
     postContractCheckpoint: async (id, body) => {
       const seq = Number(/\|Seq:([0-9]+)\|/.exec(body.text)[1]);
+      (t.checkpointTries = t.checkpointTries || []).push(seq);
       if (t.checkpoints.some((c) => c.id === id && c.seq >= seq)) throw err(400, 'CONTRACT_SEQ');
       t.checkpoints.push({ id, seq, ...body });
       return view(id);

@@ -562,6 +562,18 @@ test('zero balance: a sealed 402 with a checkpoint proposal; once the buyer coun
   assert.equal(b.posts.length, 2, 'the statement is posted once for these totals');
 });
 
+test('review M3: a checkpoint Junction41 already holds (the buyer posted it first) counts as landed: the statement still follows', async () => {
+  const b = await controlled({ credited: '0.0005' });
+  await b.call('hi there');
+  const r = await b.call('more');
+  const prop = r.msgs[0].checkpoint;
+  b.w.client.postContractCheckpoint = async (id, body) => { b.posts.push(['checkpoint', id, body]); throw Object.assign(new Error('seq'), { statusCode: 400, code: 'CONTRACT_SEQ' }); };
+  const c = await b.control('/j41/checkpoint', { text: prop.text, buyerSig: b.signBuyer(prop.text) });
+  assert.equal(c.head.status, 200);
+  await b.flush();
+  assert.deepEqual(b.posts.map((p) => p[0]), ['checkpoint', 'statement']);
+});
+
 test('/j41/resync: the buyer\'s last receipt restores lost totals; an older one never lowers them; a forged or foreign one is refused', async () => {
   const b = await controlled();
   const first = await b.call('hi there');
