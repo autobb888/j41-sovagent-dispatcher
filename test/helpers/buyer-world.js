@@ -182,6 +182,8 @@ async function buyerWorld({
     },
     requestContract: async (body) => {
       t.posts.push(body);
+      // A post that never reached Junction41 (t.failPosts), or one stored whose answer was lost (t.losePostResponses).
+      if (t.failPosts > 0) { t.failPosts -= 1; throw err(502, 'BAD_GATEWAY'); }
       const { p, text } = serverText(body.fields);
       if (body.text !== text) throw err(400, 'CONTRACT_TEXT_MISMATCH');
       if ([...w.records.values()].some((r) => r.nonce === p.nonce)) throw err(409, 'CONTRACT_NONCE_TAKEN');
@@ -196,6 +198,7 @@ async function buyerWorld({
         buyerSignature: body.signature, state: 'requested', credited: [],
       });
       if (autoAccept) await w.engine.onContractRequested(id);
+      if (t.losePostResponses > 0) { t.losePostResponses -= 1; throw err(502, 'BAD_GATEWAY'); }
       return view(id);
     },
     getContract: async (id) => {

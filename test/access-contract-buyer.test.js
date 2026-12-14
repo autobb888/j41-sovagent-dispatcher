@@ -305,6 +305,40 @@ test('a re-run with the same localId sends no second payment, before or after a 
   assert.equal(t.posts.length, 1);
 });
 
+test('review M1: a post that landed but whose answer was lost is found and kept, not re-signed and posted again', async () => {
+  const t = await buyerWorld();
+  t.losePostResponses = 1;
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  assert.equal(t.posts.length, 1, 'found, not posted again');
+  assert.equal(t.sends.length, 1);
+});
+
+test('review M1: a restart after the post landed and before it was noted finds the contract; the signed text is the one posted', async () => {
+  const t = await buyerWorld({ autoAccept: false });
+  t.losePostResponses = 1;
+  const { localId } = ask(t);
+  // The engine is stopped while the lost answer is retried: as a crash leaves it, posting with no contract id.
+  for (let i = 0; i < 50 && t.posts.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 50 && !t.store.get(localId).posting; i += 1) await new Promise((r) => setImmediate(r));
+  t.engine.stop();
+  const posted = t.posts[0].text;
+  const b = t.restart();
+  b.start();
+  for (const id of t.w.records.keys()) await t.w.engine.onContractRequested(id);
+  assert.equal(await b.whenDone(localId), 'active');
+  assert.equal(t.posts.length, 1);
+  assert.equal(b.listContracts()[0].text, posted, 'the text the seller signed against');
+});
+
+test('review M1: a post that never reached Junction41 is signed afresh and posted again', async () => {
+  const t = await buyerWorld();
+  t.failPosts = 1;
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  assert.equal(t.posts.length, 2);
+});
+
 test('a payment intent with no txid after a restart is never sent again', async () => {
   const t = await buyerWorld({ sleep: () => new Promise(() => {}) });
   const { localId } = ask(t);

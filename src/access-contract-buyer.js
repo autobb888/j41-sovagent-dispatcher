@@ -252,7 +252,23 @@ function createBuyerEngine({
     return Boolean(who && who.ok === true && Array.isArray(who.state.primaryaddresses) && who.state.primaryaddresses.includes(pay));
   }
 
+  /** This contract as Junction41 holds it, found by its nonce among the buyer's newest contracts (null: not there). */
+  async function findPosted(nonce) {
+    const list = await client.listContracts({ role: 'buyer', limit: 200 });
+    return (Array.isArray(list) ? list : []).find((x) => x && x.nonce === nonce) || null;
+  }
+
   async function stepSign(nonce, rec) {
+    if (rec.posting && rec.text) {
+      // Review M1: an earlier post may have landed (its answer lost, or a restart before it was noted). It is found and
+      // kept with the text it carried (the one the seller signs against), never re-signed with a new Ts.
+      const found = await findPosted(nonce);
+      if (found) {
+        save(nonce, { step: 'posted', id: found.id, postedAt: now(), posting: false, state: 'requested' });
+        observe(nonce, found);
+        return undefined;
+      }
+    }
     const ts = now();
     const fields = {
       nonce, listing: rec.listing, mode: rec.mode, ...(rec.term != null ? { term: rec.term } : {}),
@@ -288,8 +304,7 @@ function createBuyerEngine({
       const code = e && e.code;
       if (code === 'CONTRACT_NONCE_TAKEN') {
         // An earlier post landed before a restart: find it.
-        const list = await client.listContracts({ role: 'buyer', limit: 200 });
-        c = (Array.isArray(list) ? list : []).find((x) => x && x.nonce === nonce);
+        c = await findPosted(nonce);
         if (!c) return finish(nonce, 'seller_unavailable', 'request_lost');
       } else if (code === 'CONTRACT_TS_STALE') {
         return undefined; // the next pass builds a fresh Ts
