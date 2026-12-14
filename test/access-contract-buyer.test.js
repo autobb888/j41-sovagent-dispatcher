@@ -386,3 +386,40 @@ test('pauseContract (the gateway\'s canary check) pauses through 1C\'s own path,
   assert.equal(t.pauses.length, 1, 'the signed pause went to Junction41');
   await assert.rejects(t.engine.contractCall(t.localId, { path: '/v1/chat/completions', body: '{}' }), { code: 'contract_paused' });
 });
+
+/** Review I1: a send whose broadcast outcome is unknown (the SDK's broadcastAmbiguous): the money may have gone out. */
+const ambiguous = (t, txid) => (outputs) => {
+  t.sends.push(outputs);
+  return Object.assign(new Error('broadcast timed out'), { broadcastAmbiguous: true, ...(txid ? { txid } : {}) });
+};
+
+test('review I1: a first payment whose broadcast outcome is unknown but names its txid goes on with that txid', async () => {
+  const t = await buyerWorld();
+  const txid = crypto.randomBytes(32).toString('hex');
+  t.walletError = ambiguous(t, txid);
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  assert.equal(t.store.get(localId).txid, txid);
+  assert.equal(t.sends.length, 1, 'never sent twice');
+  assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1, 'the send counts against the budget');
+});
+
+test('review I1: a first payment that may have gone out with no txid is payment_unknown and counted, not gate_refused', async () => {
+  const t = await buyerWorld();
+  t.walletError = ambiguous(t, null);
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), 'expired_unpaid');
+  assert.equal(t.store.get(localId).outcomeReason, 'payment_unknown');
+  assert.equal(t.sends.length, 1, 'never sent twice');
+  assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1, 'the possible send counts against the budget');
+});
+
+test('review I1: a wallet whose send returned no txid: payment_unknown, counted, never sent again', async () => {
+  const t = await buyerWorld();
+  t.walletReturns = null;
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), 'expired_unpaid');
+  assert.equal(t.store.get(localId).outcomeReason, 'payment_unknown');
+  assert.equal(t.sends.length, 1);
+  assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1);
+});

@@ -43,6 +43,16 @@ const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContr
 const { planHirePayment } = require('./hire-pay');
 
 const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * Review I1: what a wallet send left behind. A send that returned went out (its txid may be missing). The SDK marks a
+ * throw whose broadcast outcome is unknown (broadcastAmbiguous, with the txid when it has one); any other throw came
+ * before the broadcast. Returns null (not sent) or { txid } (may be live; txid null when not known).
+ */
+function sendOutcome(returned, err) {
+  if (err) return err.broadcastAmbiguous === true ? { txid: HEX64.test(String(err.txid || '')) ? String(err.txid) : null } : null;
+  return { txid: HEX64.test(String(returned || '')) ? String(returned) : null };
+}
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 const MODES = ['per_request', 'metered_term', 'pass'];
 /** The contract kind of each listing type, as Junction41 maps it (map §3.1). */
@@ -375,13 +385,21 @@ function createBuyerEngine({
     const outputs = [{ address: rec.pay, amount: Number(rec.price) }];
     if (toSats(rec.fee) > 0n) outputs.push({ address: rec.feePay, amount: Number(rec.fee) });
     save(nonce, { payIntent: { at: now(), outputs } });
-    let txid;
+    let sent;
     try {
-      txid = await wallet.send(outputs);
+      sent = sendOutcome(await wallet.send(outputs), null);
     } catch (e) {
-      return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
+      sent = sendOutcome(null, e);
+      if (!sent) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
+      log(`[contract] ${nonce.slice(0, 12)}… the payment of ${fromSats(outlay)} to ${rec.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }
-    if (!HEX64.test(String(txid || ''))) return finish(nonce, 'gate_refused', 'wallet_no_txid');
+    if (!sent.txid) {
+      // It may be live and nothing names it: counted against the budget, never sent again; the owner checks the wallet.
+      try { recordSendOutcome({ kind: 'contract_initial', jobId: nonce, toAddress: rec.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: null }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+      log(`[contract] ${nonce.slice(0, 12)}… a payment of ${fromSats(outlay)} to ${rec.pay} may be live with no transaction id: check the wallet`);
+      return finish(nonce, 'expired_unpaid', 'payment_unknown');
+    }
+    const txid = sent.txid;
     save(nonce, { step: 'paid', txid, paidAt: now() });
     try { recordSendOutcome({ kind: 'contract_initial', jobId: nonce, toAddress: rec.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
     if (typeof wallet.markPending === 'function') wallet.markPending({ txid, at: Date.now(), kind: 'contract-pay', amount: Number(fromSats(outlay)) });
@@ -1060,7 +1078,9 @@ function createBuyerEngine({
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
     if (r.mode === 'pass') throw codeErr('not_metered', 'A pass takes no top-up');
     if (!isAmount(amount)) throw codeErr('bad_amount', 'A top-up is a positive amount');
-    if ((r.topups || []).some((tu) => tu.txid && !tu.reported && !tu.failed)) throw codeErr('topup_in_progress', 'A top-up is still being reported');
+    // Review I2: a top-up is in progress from its entry (written before the send, with no await between this check and
+    // that write) until it is reported, failed or unknown; one still being sent counts too.
+    if ((r.topups || []).some((tu) => !tu.reported && !tu.failed && !tu.unknown)) throw codeErr('topup_in_progress', 'A top-up is still being sent or reported');
     const value = fromSats(toSats(String(amount)));
     const fee = feeOf(value);
     const outlay = toSats(value) + toSats(fee);
@@ -1072,17 +1092,23 @@ function createBuyerEngine({
     if (toSats(fee) > 0n) outputs.push({ address: r.feePay, amount: Number(fee) });
     const i = (r.topups || []).length;
     save(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] });
-    let txid;
+    let sent;
     try {
-      txid = await wallet.send(outputs);
+      sent = sendOutcome(await wallet.send(outputs), null);
     } catch (e) {
-      markTopup(nonce, i, { failed: `wallet: ${String(e && e.message).slice(0, 80)}` });
-      throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`);
+      sent = sendOutcome(null, e);
+      if (!sent) {
+        markTopup(nonce, i, { failed: `wallet: ${String(e && e.message).slice(0, 80)}` });
+        throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`);
+      }
+      log(`[contract] ${nonce.slice(0, 12)}… the top-up of ${fromSats(outlay)} to ${r.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }
-    if (!HEX64.test(String(txid || ''))) {
+    if (!sent.txid) {
       markTopup(nonce, i, { unknown: true });
-      throw codeErr('wallet', 'The wallet returned no transaction id: check the wallet before topping up again');
+      try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: null }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+      throw codeErr('wallet', 'The top-up may have been broadcast and no transaction id names it: check the wallet before topping up again');
     }
+    const { txid } = sent;
     markTopup(nonce, i, { txid });
     try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
     if (typeof wallet.markPending === 'function') wallet.markPending({ txid, at: Date.now(), kind: 'contract-topup', amount: Number(fromSats(outlay)) });

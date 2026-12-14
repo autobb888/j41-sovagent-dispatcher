@@ -295,3 +295,45 @@ test('a renewal that goes live after its predecessor\'s term end switches at onc
   assert.equal(rec(t, s).switchPending, false, 'no wait: the term end has passed');
   assert.equal(t.w.records.get(t.id).state, 'ended');
 });
+
+test('review I1: a top-up whose broadcast outcome is unknown but names its txid is reported with that txid', async () => {
+  const t = await activeWorld();
+  const txid = require('node:crypto').randomBytes(32).toString('hex');
+  t.walletError = (outputs) => { t.sends.push(outputs); return Object.assign(new Error('broadcast timed out'), { broadcastAmbiguous: true, txid }); };
+  const r = await topUp(t, '2');
+  assert.equal(r.txid, txid);
+  assert.ok(topupReports(t).some((x) => x.body.txid === txid), 'reported to Junction41');
+  assert.equal(rec(t).topups[0].txid, txid);
+});
+
+test('review I1: a top-up that may have gone out with no txid is unknown, counted against the budget, never failed', async () => {
+  const t = await activeWorld();
+  const before = (SP.loadSendHistory().perJob[`contract:${t.localId}`] || []).length;
+  t.walletError = (outputs) => { t.sends.push(outputs); return Object.assign(new Error('broadcast timed out'), { broadcastAmbiguous: true }); };
+  await assert.rejects(topUp(t, '2'), (e) => e.code === 'wallet' && /check the wallet/.test(e.message));
+  assert.equal(rec(t).topups[0].unknown, true);
+  assert.ok(!rec(t).topups[0].failed, 'not marked failed');
+  assert.equal(SP.loadSendHistory().perJob[`contract:${t.localId}`].length, before + 1, 'the possible send counts');
+  t.walletError = null;
+  assert.ok((await topUp(t, '1')).txid, 'an unknown top-up does not hold the next one forever');
+});
+
+test('review I1: a top-up the wallet refused before broadcasting is failed and not counted', async () => {
+  const t = await activeWorld();
+  const before = (SP.loadSendHistory().perJob[`contract:${t.localId}`] || []).length;
+  t.walletError = () => new Error('No UTXOs available');
+  await assert.rejects(topUp(t, '2'), (e) => e.code === 'wallet');
+  assert.match(rec(t).topups[0].failed, /No UTXOs/);
+  assert.equal((SP.loadSendHistory().perJob[`contract:${t.localId}`] || []).length, before);
+});
+
+test('review I2: two top-ups at once: the second is refused while the first is being sent', async () => {
+  const t = await activeWorld();
+  const before = t.sends.length;
+  age();
+  const [a, b] = await Promise.allSettled([t.engine.topUp(t.localId, '2'), t.engine.topUp(t.localId, '2')]);
+  assert.equal(a.status, 'fulfilled');
+  assert.equal(b.status, 'rejected');
+  assert.equal(b.reason.code, 'topup_in_progress');
+  assert.equal(t.sends.length - before, 1, 'one send');
+});

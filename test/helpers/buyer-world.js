@@ -68,6 +68,7 @@ async function buyerWorld({
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
+    walletError: null, walletReturns: undefined,
     // Task 11: top-up reports that fail (a count), and the not-served reports posted.
     failTopups: 0, notServed: [], loseTopupResponses: 0,
   };
@@ -264,7 +265,11 @@ async function buyerWorld({
       pending: () => null,
       send: async (outputs) => {
         if (walletFails) throw new Error('No UTXOs available');
+        // A wallet whose send throws as t.walletError says (it may push to t.sends: the money went out).
+        const err = t.walletError ? t.walletError(outputs) : null;
+        if (err) throw err;
         t.sends.push(outputs);
+        if (t.walletReturns !== undefined) return t.walletReturns; // a send that went out and named no txid
         return crypto.randomBytes(32).toString('hex');
       },
     },

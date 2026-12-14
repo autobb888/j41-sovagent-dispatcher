@@ -14420,7 +14420,12 @@ function agentContractWallet(state, agentInfo) {
       const agent = await getAgentSession(state, agentInfo);
       assertContractOutputs(outputs);
       const txid = await agent.sendMultiPayment(outputs);
-      saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
+      // Review I1: the money went out; a failed note of pending change must not turn this into a throw.
+      try {
+        saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
+      } catch (e) {
+        console.error(`[contract] wallet pending note not saved (${e && e.message}); sent ${txid}`);
+      }
       return txid;
     },
   };

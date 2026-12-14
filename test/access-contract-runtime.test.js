@@ -309,3 +309,17 @@ test('task 8: the runtime serves sealed calls through its store; an unknown nonc
   assert.equal(res.status, 404);
   rt.stop();
 });
+
+test('review I1: a contract payment that went out returns its txid even when the pending note cannot be written', async () => {
+  process.env.NODE_ENV = 'test';
+  const cli = require('../src/cli.js');
+  const agentInfo = { id: `wallet-note-${process.pid}` };
+  const p = cli.walletPendingPath(agentInfo.id);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.mkdirSync(`${p}.${process.pid}.tmp`, { recursive: true }); // the note's temp file cannot be written
+  try {
+    const state = { agents: [agentInfo], _testAgentSession: { sendMultiPayment: async () => 'e'.repeat(64) } };
+    const w = cli.agentContractWallet(state, agentInfo);
+    assert.equal(await w.send([{ address: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ', amount: 1 }]), 'e'.repeat(64));
+  } finally { fs.rmSync(`${p}.${process.pid}.tmp`, { recursive: true, force: true }); }
+});
