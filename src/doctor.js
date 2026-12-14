@@ -928,7 +928,7 @@ async function runDoctor(opts = {}) {
   if (opts.setup) {
     const { setupChecks } = require('./setup-guided');
     for (const c of await setupChecks({ dir: dispatcherDir, ...opts.setup })) {
-      const row = mkCheck(c.id, c.name, c.status, c.detail, null, null);
+      const row = mkCheck(c.id, c.name, c.status, c.detail, c.status === 'pass' ? null : c.next || null, null);
       // The fix rides in the line itself (one line per step, each with its fix); not cut at the usual 400.
       row.detail = c.fix ? `${c.detail} Fix: ${c.fix}` : c.detail;
       row.fix = c.fix || null;

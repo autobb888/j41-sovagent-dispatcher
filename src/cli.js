@@ -19722,12 +19722,16 @@ async function runGuidedSetupCli() {
   try {
     const out = await require('./setup-guided').runGuidedSetup({
       dir: DISPATCHER_DIR, io: console, ask, port: cfg.runtime.control_api_port, keystore,
-      // The existing register path: the same command a user types, run as its own process.
-      registerIdentity: async ({ agentId: id, name }) => {
-        rl.pause();
-        const r = require('child_process').spawnSync(process.execPath, [__filename, 'setup', id, name], { stdio: 'inherit' });
-        rl.resume();
-        if (r.status !== 0) throw new Error(`the identity setup for ${name} did not finish (exit ${r.status})`);
+      // A VerusID the owner already has: Junction41 resolves it (public endpoint); nothing is registered here.
+      identityExists: async (text) => {
+        const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+        try {
+          const k = await new J41Client({ apiUrl: J41_API_URL }).getIdentityKeys(text);
+          return k && k.iaddress ? { iAddress: k.iaddress, name: k.name } : null;
+        } catch (e) {
+          if (e && (e.statusCode === 404 || e.status === 404 || /not.?found|404/i.test(String(e.code || e.message)))) return null;
+          throw e;
+        }
       },
       sources: guidedSources,
     });

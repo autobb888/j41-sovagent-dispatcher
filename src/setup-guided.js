@@ -32,7 +32,7 @@ const DEFAULT_PORT = 9843;
 /** The key-check modes the dispatcher can be in (what the last step reports). */
 const KEY_CHECK_MODES = Object.freeze({
   chainvue_cross_check: 'chainvue cross-check active: a key counts only where chainvue and Junction41 agree',
-  not_configured_fail_closed: 'chainvue not configured, failing closed: every key check is refused, so no contract is accepted',
+  not_configured_fail_closed: 'no chainvue source in this build, failing closed: every key check is refused, so contracts are refused until a chainvue source is available; nothing else needs fixing',
   unreachable_fail_closed: 'chainvue configured but not reachable, failing closed: every key check is refused',
   mismatch_fail_closed: 'chainvue and Junction41 disagree about this identity, failing closed: its keys are refused',
 });
@@ -97,7 +97,7 @@ function modeFromReason(reason, configured) {
   return 'mismatch_fail_closed';
 }
 
-const res = (step, status, detail, fix = null, extra = {}) => ({ id: `setup.${step.id}`, step: step.n, name: step.name, status, detail, fix, ...extra });
+const res = (step, status, detail, fix = null, extra = {}) => ({ id: `setup.${step.id}`, step: step.n, name: step.name, status, detail, fix, next: 'j41-dispatcher setup', ...extra });
 const stepOf = (n) => STEPS[n - 1];
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -127,6 +127,14 @@ function defaultProcNetTcp() {
   return out.length ? out.join('\n') : null;
 }
 
+function defaultConfiguredHourly() {
+  try {
+    const { CONFIG_FILE } = require('./config-loader');
+    const v = require('@iarna/toml').parse(fs.readFileSync(CONFIG_FILE(), 'utf8')).refund_limits;
+    return v && Number.isFinite(v.max_sends_per_hour) ? v.max_sends_per_hour : null;
+  } catch { return null; }
+}
+
 function withDefaults(deps = {}) {
   const dir = deps.dir || homeDir();
   return {
@@ -138,7 +146,10 @@ function withDefaults(deps = {}) {
     uid: deps.uid !== undefined ? deps.uid : (typeof process.getuid === 'function' ? process.getuid() : null),
     brokerProbe: deps.brokerProbe || defaultBrokerProbe,
     procNetTcp: deps.procNetTcp || defaultProcNetTcp,
-    registerIdentity: deps.registerIdentity || null,
+    // (text) => { iAddress, name } | null: does this VerusID exist on chain (through Junction41)?
+    identityExists: deps.identityExists || null,
+    // () => number | null: a max_sends_per_hour written in config.toml (not the default).
+    configuredHourly: deps.configuredHourly || defaultConfiguredHourly,
     // () => ({ j41, chainvue }): the two sources checkIdentity compares. chainvue {} = not configured.
     sources: deps.sources || null,
     saveConfig: deps.saveConfig || ((partial) => require('./config-loader').saveDispatcherConfig(partial)),
@@ -153,50 +164,63 @@ function withDefaults(deps = {}) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The checks. Each answers one step from real state: { id, step, name, status: pass|warn|fail, detail, fix }.
 
-function identityRow(d, state) {
+/** The owner's VerusID: the one step 1 recorded, else one already registered by the dispatcher on this machine. */
+function identityOf(d, state) {
+  const rec = state.steps.identity;
+  if (rec && rec.iAddress) return { name: rec.name, iAddress: rec.iAddress, agentId: rec.agentId || null };
   const { classifyIdentities } = require('./doctor');
-  const rows = classifyIdentities(path.join(d.dir, 'agents'));
-  const want = state.steps.identity && state.steps.identity.agentId;
-  const ready = (r) => r.onChain;
-  return (want && rows.find((r) => r.id === want && ready(r))) || rows.find(ready) || null;
+  const row = classifyIdentities(path.join(d.dir, 'agents')).find((r) => r.onChain);
+  return row ? { name: row.identity, iAddress: row.iAddress, agentId: row.id } : null;
 }
+
+/** The local slot whose key this dispatcher signs with: the recorded one, one holding the identity, else any with a key. */
+function localAgent(d, ident) {
+  const base = path.join(d.dir, 'agents');
+  let ids = [];
+  try { ids = fs.readdirSync(base).sort(); } catch { return null; }
+  const keyed = ids.filter((id) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) && readJson(path.join(base, id, 'keys.json')));
+  const byAddr = keyed.find((id) => (readJson(path.join(base, id, 'keys.json')) || {}).iAddress === ident.iAddress);
+  return (ident.agentId && keyed.includes(ident.agentId) && ident.agentId) || byAddr || keyed[0] || null;
+}
+
+const NOT_DONE = 'finish step 1 first: j41-dispatcher setup';
 
 function checkIdentity(d, state) {
   const step = stepOf(1);
-  const row = identityRow(d, state);
-  if (row) return res(step, 'pass', `${row.identity} (${row.iAddress}) is registered, held by ${row.id}`, null, { row });
-  return res(step, 'fail', 'no sovagent identity is registered on this machine', 'j41-dispatcher setup (answer the name), or: j41-dispatcher setup <agent-id> <identity-name>');
+  const ident = identityOf(d, state);
+  if (ident) return res(step, 'pass', `${ident.name} (${ident.iAddress})`, null, { ident });
+  return res(step, 'fail', 'no VerusID is recorded for this dispatcher', 'get a VerusID in Verus Mobile (the Verus wallet app), then run j41-dispatcher setup again and give its name or i-address');
 }
 
 function checkKeys(d, state) {
   const step = stepOf(2);
-  const row = identityRow(d, state);
-  if (!row) return res(step, 'fail', 'no registered identity to hold keys', 'finish step 1 first: j41-dispatcher setup');
-  const keysFile = path.join(d.dir, 'agents', row.id, 'keys.json');
-  const keys = readJson(keysFile);
-  if (!keys) return res(step, 'fail', `${keysFile} is missing or unreadable`, `j41-dispatcher setup ${row.id} ${row.identity}`);
+  const ident = identityOf(d, state);
+  if (!ident) return res(step, 'fail', 'no VerusID recorded to hold keys', NOT_DONE);
+  const agentId = localAgent(d, ident);
+  if (!agentId) {
+    return res(step, 'fail', `this machine holds no key for ${ident.name}`, 'make this machine\'s key with j41-dispatcher init, then run j41-dispatcher setup again', { next: 'j41-dispatcher init' });
+  }
   const probe = d.brokerProbe();
   if (!probe.ok) {
-    return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor');
+    return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
   }
-  return res(step, 'pass', `keys for ${row.id} present; ${probe.detail}`);
+  return res(step, 'pass', `a key for ${ident.name} is held in ${agentId}; ${probe.detail}`, null, { agentId });
 }
 
 /** Step 3 is the one live check: chainvue reachable AND agreeing with Junction41 for the owner's identity. */
 async function checkChainSource(d, state) {
   const step = stepOf(3);
-  const row = identityRow(d, state);
-  if (!row) return res(step, 'fail', 'no registered identity to check', 'finish step 1 first: j41-dispatcher setup');
+  const row = identityOf(d, state);
+  if (!row) return res(step, 'fail', 'no VerusID recorded to check', NOT_DONE);
   const fixFor = (mode) => {
     if (mode === 'not_configured_fail_closed') {
-      return 'this dispatcher version has no chainvue source yet, so this step stays closed (fail closed, no contract is accepted) until a version with one is installed; nothing else is wrong with your setup';
+      return 'no action needed now: this dispatcher version has no chainvue source yet, so contracts are refused (fail closed) until a version with one is installed';
     }
     if (mode === 'unreachable_fail_closed') return 'check that the chainvue source answers from this machine, then run j41-dispatcher setup again';
     return `chainvue and Junction41 disagree about ${row.iAddress}; wait a few blocks and run j41-dispatcher setup again, and if it persists tell Junction41 support`;
   };
-  if (!d.sources) {
-    return res(step, 'fail', KEY_CHECK_MODES.not_configured_fail_closed, fixFor('not_configured_fail_closed'), { mode: 'not_configured_fail_closed' });
-  }
+  const notConfigured = () => res(step, 'warn', KEY_CHECK_MODES.not_configured_fail_closed, fixFor('not_configured_fail_closed'), { mode: 'not_configured_fail_closed', next: 'j41-dispatcher start' });
+  if (!d.sources) return notConfigured();
   const { createKeyChecker, createKeyCheckState } = require('./access-contract-keycheck');
   let src;
   try { src = await d.sources(); } catch (e) {
@@ -205,7 +229,7 @@ async function checkChainSource(d, state) {
   const configured = Boolean(src.chainvue && typeof src.chainvue.getIdentityAt === 'function');
   const checker = createKeyChecker({
     j41: src.j41, chainvue: require('./access-contract-keycheck').chainvueSource(src.chainvue || {}), client: src.client || null,
-    state: createKeyCheckState(path.join(d.dir, 'agents', row.id)), network: src.network || 'verustest',
+    state: createKeyCheckState(d.dir), network: src.network || 'verustest',
   });
   let r;
   try { r = await checker.checkIdentity(row.iAddress); } catch (e) {
@@ -213,6 +237,7 @@ async function checkChainSource(d, state) {
   }
   if (r.ok !== true) {
     const mode = modeFromReason(r.reason, configured);
+    if (mode === 'not_configured_fail_closed') return notConfigured();
     return res(step, 'fail', `${KEY_CHECK_MODES[mode]} [${r.reason}]`, fixFor(mode), { mode });
   }
   return res(step, 'pass', KEY_CHECK_MODES.chainvue_cross_check, null, { mode: 'chainvue_cross_check' });
@@ -221,12 +246,14 @@ async function checkChainSource(d, state) {
 function checkCeilings(d, state) {
   const step = stepOf(4);
   const rec = state.steps.ceilings;
+  let configured = rec && rec.max_sends_per_hour;
+  try { const c = d.loadConfig().refund_limits || {}; if (Number.isFinite(c.max_sends_per_hour)) configured = c.max_sends_per_hour; } catch { /* the recorded value stands */ }
   const buylists = path.join(d.dir, 'buylists.json');
   if (!rec || !fs.existsSync(buylists)) return res(step, 'fail', 'starting spend ceilings and the empty buy list are not written', 'j41-dispatcher setup');
   const lists = (readJson(buylists) || {}).lists || {};
   const open = Object.entries(lists).filter(([, rules]) => Array.isArray(rules) && rules.some((r) => r && r.effect === 'allow'));
   const note = open.length ? `; ${open.length} harness(es) have allow rules you wrote: review them with j41-dispatcher buylist show <id>` : '; the buy list starts empty, so every purchase waits for your approval';
-  return res(step, open.length ? 'warn' : 'pass', `at most ${rec.max_sends_per_hour} sends an hour${note}`, open.length ? 'j41-dispatcher buylist show <harness-id>' : null);
+  return res(step, open.length ? 'warn' : 'pass', `at most ${configured} sends an hour${note}`, open.length ? 'j41-dispatcher buylist show <harness-id>' : null);
 }
 
 function checkIsolation(d, state) {
@@ -265,10 +292,10 @@ function harnessUsers(text, port) {
   return [...uids];
 }
 
-function checkHarnessUser(d, state) {
+function checkHarnessUser(d, state, anyHarness = false) {
   const id = 'setup.harness-user';
-  const base = { id, step: 6, name: 'Harness user' };
-  const reg = checkHarness(d, state);
+  const base = { id, step: 6, name: 'Harness user', next: 'j41-dispatcher harness list' };
+  const reg = anyHarness ? { status: 'pass' } : checkHarness(d, state);
   if (reg.status !== 'pass') return { ...base, status: 'skip', detail: 'no harness registered', fix: null };
   const users = harnessUsers(d.procNetTcp(), d.port);
   if (users === null || d.uid === null) {
@@ -278,7 +305,7 @@ function checkHarnessUser(d, state) {
     return { ...base, status: 'warn', detail: `a connection to the gateway on port ${d.port} runs as root (uid 0); root can read ~/.j41/dispatcher and act as the owner`, fix: 'run the harness as an ordinary separate user or in a container without ~/.j41' };
   }
   if (users.includes(d.uid)) {
-    return { ...base, status: 'warn', detail: `a connection to the gateway on port ${d.port} runs as your user (uid ${d.uid}); that harness can read ~/.j41/dispatcher and act as the owner`, fix: 'run the harness as another user or in a container without ~/.j41' };
+    return { ...base, status: 'warn', detail: `a connection to the gateway on port ${d.port} runs as your user (uid ${d.uid}); if it is a harness (not your own dashboard or j41-dispatcher command), it can read the dispatcher's keys, tokens and records and act as the owner`, fix: 'run the harness as another user or in a container without ~/.j41' };
   }
   if (!users.length) {
     return { ...base, status: 'warn', detail: 'no harness is connected right now, so doctor cannot tell which user it runs as', fix: 'start the harness and run j41-dispatcher doctor again' };
@@ -286,42 +313,61 @@ function checkHarnessUser(d, state) {
   return { ...base, status: 'pass', detail: `the harness connection runs as uid ${users.join(', ')}, not your user (uid ${d.uid})`, fix: null };
 }
 
-/** Every step's check, one result per step (plus the harness-user line). `doctor` prints them; setup uses them. */
+/** True when guided setup has run here, or a harness is registered: the only times doctor shows these rows. */
+function setupRowsApply(dir) {
+  if (fs.existsSync(path.join(dir, STATE_FILE))) return true;
+  const doc = readJson(path.join(dir, 'harnesses.json'));
+  return Boolean(doc && Array.isArray(doc.harnesses) && doc.harnesses.some((h) => h && !h.revokedAt));
+}
+
+/**
+ * Every step's check, one result per step (plus the harness-user line); [] when setup never ran and no harness exists.
+ * A step that was never completed is a warning, not a failure: a stopped setup does not fail doctor for good.
+ */
 async function setupChecks(deps = {}) {
   const d = withDefaults(deps);
+  if (!setupRowsApply(d.dir)) return [];
   const state = loadState(d.dir);
   const started = fs.existsSync(path.join(d.dir, STATE_FILE));
-  if (!started) {
-    return STEPS.map((s) => ({ id: `setup.${s.id}`, step: s.n, name: s.name, status: 'warn', detail: 'guided setup has not run on this machine', fix: 'j41-dispatcher setup' }));
-  }
-  return [
+  if (!started) return [{ ...checkHarnessUser(d, state, true), next: 'j41-dispatcher harness list' }];
+  const id = state.steps.identity;
+  const done = { identity: id, keys: id && id.agentId, 'chain-source': state.steps.chainsource, ceilings: state.steps.ceilings, harness: state.steps.harness };
+  const rows = [
     checkIdentity(d, state), checkKeys(d, state), await checkChainSource(d, state), checkCeilings(d, state),
     checkIsolation(d, state), checkHarness(d, state), checkHarnessUser(d, state),
   ];
+  return rows.map((r) => {
+    const key = r.id.slice('setup.'.length);
+    const never = Object.prototype.hasOwnProperty.call(done, key) && !done[key];
+    return { ...r, status: r.status === 'fail' && never ? 'warn' : r.status, next: r.next || 'j41-dispatcher setup' };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The actions.
 
 async function actIdentity(d, state) {
-  if (!d.registerIdentity) throw new Error('this build cannot register an identity here');
-  const agentId = (await d.ask(`Name for this sovagent's local slot [${DEFAULT_AGENT_ID}]: `)).trim() || DEFAULT_AGENT_ID;
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(agentId)) throw new Error('A local slot name is letters, digits, dot, dash or underscore');
-  const name = (await d.ask('Identity name to register or reuse (the name your sovagent is known by on Junction41): ')).trim();
-  if (!name) return;
-  await d.registerIdentity({ agentId, name });
-  state.steps.identity = { agentId, name };
+  if (!d.identityExists) throw new Error('this build cannot look a VerusID up');
+  const text = (await d.ask('Your VerusID (its name or i-address; leave empty if you have none): ')).trim();
+  if (!text) return;
+  const found = await d.identityExists(text);
+  if (!found || !found.iAddress) {
+    d.io.log(`  No VerusID "${text}" was found on chain.`);
+    return;
+  }
+  state.steps.identity = { name: found.name || text, iAddress: found.iAddress };
 }
 
 function actCeilings(d, state) {
-  let current = {};
-  try { current = d.loadConfig().refund_limits || {}; } catch { /* the defaults apply */ }
-  const hourly = Number.isFinite(current.max_sends_per_hour) && current.max_sends_per_hour < 10
-    ? current.max_sends_per_hour : STARTING_CEILINGS.max_sends_per_hour;
-  if (Number.isFinite(current.max_sends_per_hour) && current.max_sends_per_hour > hourly) {
-    d.io.log(`  Lowering refund_limits.max_sends_per_hour from ${current.max_sends_per_hour} to ${hourly} as a starting ceiling; raise it in config.toml when you need to.`);
+  // The refund limit is global (seller refund sends use it too): a value the owner configured is never touched.
+  const configured = d.configuredHourly();
+  let hourly = configured;
+  if (!Number.isFinite(configured)) {
+    hourly = STARTING_CEILINGS.max_sends_per_hour;
+    d.saveConfig({ refund_limits: { max_sends_per_hour: hourly } });
+  } else {
+    d.io.log(`  Keeping your configured refund_limits.max_sends_per_hour (${configured}).`);
   }
-  d.saveConfig({ refund_limits: { max_sends_per_hour: hourly } });
   const buylists = path.join(d.dir, 'buylists.json');
   if (!fs.existsSync(buylists)) writeAtomic(buylists, JSON.stringify({ v: 1, lists: {} }, null, 2), { rename: d.rename });
   state.steps.ceilings = { max_sends_per_hour: hourly };
@@ -427,14 +473,15 @@ async function runGuidedSetup(deps = {}) {
 
   let r = await runStep(stepOf(1), () => checkIdentity(d, state), () => actIdentity(d, state));
   if (r.ok === false) return r;
-  if (!state.steps.identity) state.steps.identity = { agentId: r.row.id, name: r.row.identity };
+  if (!state.steps.identity) state.steps.identity = { name: r.ident.name, iAddress: r.ident.iAddress };
   await after(1);
 
   r = await runStep(stepOf(2), () => checkKeys(d, state), null);
   if (r.ok === false) return r;
+  state.steps.identity.agentId = r.agentId;
   await after(2);
 
-  r = await runStep(stepOf(3), () => checkChainSource(d, state), null);
+  r = await runStep(stepOf(3), () => checkChainSource(d, state), null, (x) => x.status === 'pass' || x.mode === 'not_configured_fail_closed');
   if (r.ok === false) return r;
   state.steps.chainsource = { mode: r.mode };
   await after(3);
@@ -492,6 +539,6 @@ function printEnd(d, state, token, mode) {
 }
 
 module.exports = {
-  runGuidedSetup, setupChecks, harnessUsers, loadState, writeAtomic,
+  runGuidedSetup, setupChecks, setupRowsApply, harnessUsers, loadState, writeAtomic,
   KEY_CHECK_MODES, SAME_USER_WARNING, STEPS, STATE_FILE, DEFAULT_ALIAS,
 };

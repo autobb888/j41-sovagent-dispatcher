@@ -49,22 +49,27 @@ function script(...answers) {
   const asked = [];
   return { asked, ask: async (q) => { asked.push(q); return left.length ? left.shift() : ''; } };
 }
-const SAY = ['agent-b', 'alice', '1']; // slot, identity name, isolation: separate user
+const SAY = ['alice', '1']; // the owner's VerusID, isolation: separate user
 
 function io() { const out = []; return { out, log: (l) => out.push(String(l)), text: () => out.join('\n') }; }
+
+function writeLocalKey(dir, agentId = 'agent-b') {
+  const d = path.join(dir, 'agents', agentId);
+  fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, 'keys.json');
+  if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ address: 'RLocal1', wif: 'x', network: 'verustest' }), { mode: 0o600 });
+}
 
 function makeDeps(dir, over = {}) {
   const s = script(...(over.answers || SAY));
   const i = io();
+  // The dispatcher's own key, as `j41-dispatcher init` leaves it (no registered identity on it).
+  if (!over.noKey) writeLocalKey(dir);
   const deps = {
     dir, io: i, ask: s.ask, port: 9843, now: () => Date.parse('2026-12-14T10:00:00Z'),
     brokerProbe: () => ({ ok: true, detail: 'the signing broker signs' }),
     sources: sources(),
-    registerIdentity: async ({ agentId, name }) => {
-      const d = path.join(dir, 'agents', agentId);
-      fs.mkdirSync(d, { recursive: true });
-      fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ address: 'RPrimary1', identity: `${name}@`, iAddress: IADDR, network: 'verustest' }), { mode: 0o600 });
-    },
+    identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@' } : null),
     procNetTcp: () => null,
     uid: 1000,
     ...over.deps,
@@ -126,7 +131,6 @@ test('a fresh empty home finishes: all six steps, and the end prints base_url, k
   assert.equal(fs.statSync(path.join(dir, 'setup-state.json')).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.join(dir, 'buylists.json')).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.join(dir, 'config.toml')).mode & 0o777, 0o600, 'config.toml can hold provider keys');
-  assert.match(text, /Lowering refund_limits\.max_sends_per_hour from 10 to 5/);
 });
 
 test('the key is shown once: a second run checks every step, prints no key, and changes nothing', async () => {
@@ -178,7 +182,6 @@ test('an interruption inside a write leaves the old file or none, never a partia
 
 for (const [label, chainvue, mode] of [
   ['chainvue is down', 'down', 'unreachable_fail_closed'],
-  ['chainvue is not configured', 'unconfigured', 'not_configured_fail_closed'],
   ['chainvue disagrees with Junction41', { primaryaddresses: ['RAttacker'] }, 'mismatch_fail_closed'],
 ]) {
   test(`${label}: setup stops at step 3 with the fix printed, and writes nothing after step 3`, async () => {
@@ -214,7 +217,7 @@ test('chainvue back up: setup resumes from step 3 and ends as a clean run does',
 
 test('the isolation step is shown with what a same-user harness can read; "same user" records the choice and the warning', async () => {
   const { dir } = newHome();
-  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', '3'] });
+  const { deps, io: i } = makeDeps(dir, { answers: ['alice', '3'] });
   const r = await run(deps);
   assert.equal(r.ok, true);
   const text = i.text();
@@ -236,7 +239,7 @@ test('the isolation step is shown with what a same-user harness can read; "same 
 
 test('an unanswered isolation prompt stops at step 5 with the fix, and nothing after it is written', async () => {
   const { dir } = newHome();
-  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', ''] });
+  const { deps, io: i } = makeDeps(dir, { answers: ['alice', ''] });
   const r = await run(deps);
   assert.equal(r.ok, false);
   assert.equal(r.step, 5);
@@ -300,14 +303,13 @@ test('doctor runs one line per guided step, each with its fix, and passes on a c
   assert.match(cs.fix, /chainvue/);
   // A doctor with no setup at all names the missing guided setup on each step
   const fresh = newHome();
-  const none = await setupChecks({ dir: fresh.dir });
-  assert.equal(none.length, 6);
-  assert.ok(none.every((c) => c.status === 'warn' && /j41-dispatcher setup/.test(c.fix)));
+  assert.deepEqual(await setupChecks({ dir: fresh.dir }), [], 'no setup state and no harness: no rows');
+
 });
 
 test('doctor warns when a connection to the gateway runs as the dispatcher\'s user, and says it cannot tell otherwise', async () => {
   const { dir } = newHome();
-  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const { deps } = makeDeps(dir, { answers: ['alice', '1'] });
   await run(deps);
   const row = (remPortHex, st, uid) => `   0: 0100007F:C350 0100007F:${remPortHex} ${st} 00000000:00000000 00:00000000 00000000  ${uid}        0 12345 1 0000000000000000 100 0 0 10 0`;
   const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
@@ -337,7 +339,7 @@ test('the printed base_url and key work against a test gateway', async () => {
   const MODEL = 'Llama-3.1 70B';
   _resetDispatcherRateLimit();
   const { dir } = newHome();
-  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const { deps } = makeDeps(dir, { answers: ['alice', '1'] });
   const r = await run(deps);
   assert.equal(r.ok, true);
 
@@ -408,7 +410,7 @@ const registryOf = (dir) => require('../src/harness-registry').createHarnessRegi
 test('a harness named brainbox that setup did not create keeps its token: setup adopts it and never rotates', async () => {
   const { dir } = newHome();
   const old = await registryOf(dir).addHarness({ name: 'brainbox', aliases: ['mine'] });
-  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const { deps, io: i } = makeDeps(dir, { answers: ['alice', '1'] });
   const r = await run(deps);
   assert.equal(r.ok, true, i.text());
   assert.equal(r.key, null);
@@ -437,18 +439,20 @@ test('a crash after the key was printed, then a resume, does not rotate: the fir
   assert.ok(registryOf(dir).byToken(key), 'the first key still authenticates');
 });
 
-test('the step 3 fix names no setting that is not read', async () => {
+test('on this build (no chainvue source) setup completes, prints the mode and its meaning, and names no unread setting', async () => {
   const { dir } = newHome();
   const { deps } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'unconfigured' }) } });
   const r = await run(deps);
-  assert.match(r.fix, /no chainvue source yet/);
-  assert.match(r.fix, /fail closed/);
-  assert.doesNotMatch(r.fix, /config\.toml|J41_CHAINVUE|\[chainvue\]|url/i);
+  assert.equal(r.ok, true);
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.chain-source');
+  assert.equal(row.status, 'warn');
+  assert.match(row.fix, /no chainvue source/);
+  assert.doesNotMatch(row.fix + row.detail, /config\.toml|J41_CHAINVUE|\[chainvue\]|url|nothing else is wrong/i);
 });
 
 test('a harness connection owned by root warns; a malformed uid is ignored, not a pass', async () => {
   const { dir } = newHome();
-  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const { deps } = makeDeps(dir, { answers: ['alice', '1'] });
   await run(deps);
   const port = (9843).toString(16).toUpperCase();
   const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
@@ -472,4 +476,117 @@ test('input closed (EOF) on a prompt stops at that step with the resume message'
   assert.equal(r.ok, false);
   assert.equal(r.step, 1);
   assert.match(i.text(), /Stopped at step 1 .*Run `j41-dispatcher setup` again to resume/);
+});
+
+test('no chainvue source in this build: steps 4-6 still run, the end names the mode and what it means', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'unconfigured' }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(r.mode, 'not_configured_fail_closed');
+  assert.match(i.text(), /Step 6\/6.*ok/);
+  assert.match(i.text(), /Key-check mode: not_configured_fail_closed: .*contracts are refused until a chainvue source is available; nothing else needs fixing/);
+  assert.ok(r.key);
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+  assert.equal(st.steps.chainsource.mode, 'not_configured_fail_closed');
+});
+
+test('step 1 takes an existing VerusID, checks it, records it, and spawns nothing', async () => {
+  const cp = require('node:child_process');
+  const calls = [];
+  const saved = {};
+  for (const k of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+    saved[k] = cp[k];
+    cp[k] = (...a) => { calls.push(k); return saved[k](...a); };
+  }
+  try {
+    const { dir } = newHome();
+    const { deps, io: i } = makeDeps(dir, { answers: [IADDR, '1'] });
+    const r = await run(deps);
+    assert.equal(r.ok, true, i.text());
+    const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+    assert.equal(st.steps.identity.iAddress, IADDR);
+    assert.equal(st.steps.identity.name, 'alice@');
+    assert.deepEqual(calls, [], 'no child process');
+  } finally {
+    for (const k of Object.keys(saved)) cp[k] = saved[k];
+  }
+});
+
+for (const [label, answers] of [['an unknown VerusID', ['nobody', '1']], ['no VerusID at all', ['', '1']]]) {
+  test(`${label}: setup stops at step 1 with the fix (get one in Verus Mobile), and writes nothing`, async () => {
+    const { dir } = newHome();
+    const { deps, io: i } = makeDeps(dir, { answers });
+    const r = await run(deps);
+    assert.equal(r.ok, false);
+    assert.equal(r.step, 1);
+    assert.match(r.fix, /Verus Mobile/);
+    assert.match(r.fix, /j41-dispatcher setup/);
+    assert.doesNotMatch(r.fix, /https?:/);
+    assert.doesNotMatch(i.text(), /Step 2\/6/);
+    assert.equal(fs.existsSync(path.join(dir, 'harnesses.json')), false);
+  });
+}
+
+test('no key on this machine: setup stops at step 2 and says how to make one', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { noKey: true });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 2);
+  assert.match(r.fix, /j41-dispatcher init/);
+  assert.match(i.text(), /Fix: /);
+});
+
+test('doctor is unchanged for an owner who never ran guided setup and has no harness', async () => {
+  const { home, dir } = newHome();
+  fs.mkdirSync(dir, { recursive: true });
+  const base = { homedir: home, platform: 'linux', env: {}, execSync: () => { throw new Error('no docker'); }, now: () => Date.parse('2026-12-14T10:00:00Z'), fetchOk: true, fetchDateHeader: new Date('2026-12-14T10:00:00Z').toUTCString(), feeTankRows: [], llm: { provider: 'groq', configured: true } };
+  const { deps } = makeDeps(dir);
+  const before = await runDoctor(base);
+  const after = await runDoctor({ ...base, setup: deps });
+  assert.deepEqual(after.checks, before.checks);
+  assert.equal(after.nextCommand, before.nextCommand);
+  assert.equal(after.ok, before.ok);
+  assert.equal(formatDoctorTable(after), formatDoctorTable(before));
+});
+
+test('doctor after a stopped setup: rows for the steps not done are warnings with a nextCommand, and the exit is not failed by them', async () => {
+  const { dir, home } = newHome();
+  const { deps } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'down' }) } });
+  assert.equal((await run(deps)).ok, false);
+  const base = { homedir: home, platform: 'linux', env: {}, execSync: () => { throw new Error('no docker'); }, now: () => Date.parse('2026-12-14T10:00:00Z'), fetchOk: true, fetchDateHeader: new Date('2026-12-14T10:00:00Z').toUTCString(), feeTankRows: [], llm: { provider: 'groq', configured: true } };
+  const report = await runDoctor({ ...base, setup: deps });
+  const rows = report.checks.filter((c) => c.id.startsWith('setup.'));
+  assert.ok(rows.length >= 6);
+  assert.ok(!rows.some((c) => c.status === 'fail'), JSON.stringify(rows.map((c) => [c.id, c.status])));
+  for (const c of rows) if (c.status !== 'pass') assert.ok(c.nextCommand, `${c.id} nextCommand`);
+});
+
+test('setup keeps a refund_limits.max_sends_per_hour the owner configured; doctor reports the configured value', async () => {
+  const { dir } = newHome();
+  require('../src/config-loader').saveDispatcherConfig({ refund_limits: { max_sends_per_hour: 50 } });
+  const { deps, io: i } = makeDeps(dir);
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(require('../src/config-loader').loadDispatcherConfig().refund_limits.max_sends_per_hour, 50);
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.ceilings');
+  assert.match(row.detail, /at most 50 sends an hour/);
+  // and with none configured, the starting value is 5
+  const other = newHome();
+  const b = makeDeps(other.dir);
+  assert.equal((await run(b.deps)).ok, true);
+  assert.equal(require('../src/config-loader').loadDispatcherConfig().refund_limits.max_sends_per_hour, 5);
+});
+
+test('the harness-user line does not accuse: it says a connection runs as your user and what it can read if it is a harness', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir);
+  await run(deps);
+  const port = (9843).toString(16).toUpperCase();
+  const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
+  const text = `${head}\n   0: 0100007F:C350 0100007F:${port} 01 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0000000000000000 100 0 0 10 0`;
+  const c = (await setupChecks({ ...deps, procNetTcp: () => text, uid: 1000 })).find((x) => x.id === 'setup.harness-user');
+  assert.match(c.detail, /runs as your user \(uid 1000\)/);
+  assert.match(c.detail, /if it is a harness \(not your own dashboard or j41-dispatcher command\)/);
 });
