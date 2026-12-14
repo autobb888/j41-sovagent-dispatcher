@@ -194,7 +194,11 @@ function readJsonBody(req) {
       if (size === 0) return resolve({});
       const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (type !== 'application/json') return reject(httpError(415, 'A request body is JSON (Content-Type: application/json)', 'unsupported_media_type'));
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(httpError(400, 'The request body is not valid JSON', 'bad_json')); }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reject(httpError(400, 'The request body is not valid JSON', 'bad_json')); }
+      // Review M7: every route reads fields off the body; null, an array or a bare value is refused here.
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) return reject(httpError(400, 'The request body is a JSON object', 'bad_body'));
+      return resolve(body);
     });
   });
 }
@@ -330,7 +334,9 @@ function startControlApi(state, handlers, opts = {}) {
       if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) {
         return sendJson(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
       }
-      return sendJson(res, 500, { error: e && e.message });
+      // Review M12: the detail (it may carry file paths) goes to the log, never to the caller.
+      console.error(`[ControlAPI] ${req.method} ${String(req.url || '').split('?')[0]}: ${e && e.message}`);
+      return sendJson(res, 500, { error: 'internal error' });
     }
   });
 

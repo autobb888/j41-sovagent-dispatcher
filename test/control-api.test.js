@@ -228,3 +228,38 @@ test('a crashed container flips containers_unhealthy and the status to degraded'
   assert.equal(doc.status, 'degraded');
   assert.equal(doc.agents[0].lastError, 'job process exited with code 1');
 });
+
+/** A server with extra routes, and a raw POST (the body sent as given). */
+async function withRoutes(routes, fn) {
+  const handle = startControlApi(makeState(), { getAgentSession: async () => ({}) }, { port: 0, routes });
+  await new Promise((res) => handle.server.on('listening', res));
+  const port = handle.server.address().port;
+  const post = (p, raw) => new Promise((res, rej) => {
+    const rq = require('http').request({ host: '127.0.0.1', port, method: 'POST', path: p, headers: { Authorization: `Bearer ${handle.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } }, (rs) => {
+      let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => res({ status: rs.statusCode, body: s ? JSON.parse(s) : null }));
+    });
+    rq.on('error', rej); rq.write(raw); rq.end();
+  });
+  try { await fn(post); } finally { handle.server.close(); }
+}
+
+test('review M7: a JSON body that is not an object (null, an array, a string) is refused with 400, never reaches a route', async () => {
+  let reached = 0;
+  await withRoutes([{ method: 'POST', path: '/v1/owner/echo', handler: ({ body }) => { reached += 1; return { status: 200, body: { data: body.rules ?? null } }; } }], async (post) => {
+    for (const raw of ['null', '[1,2]', '"text"', '7', 'true']) {
+      const r = await post('/v1/owner/echo', raw);
+      assert.equal(r.status, 400, raw);
+      assert.equal(r.body.code, 'bad_body', raw);
+    }
+    assert.equal(reached, 0);
+    assert.equal((await post('/v1/owner/echo', '{"rules":[1]}')).status, 200);
+  });
+});
+
+test('review M12: an unexpected error answers 500 with no detail (the message may carry paths)', async () => {
+  await withRoutes([{ method: 'POST', path: '/v1/owner/boom', handler: () => { throw new Error('ENOENT: /home/someone/.j41/secret/file.json'); } }], async (post) => {
+    const r = await post('/v1/owner/boom', '{}');
+    assert.equal(r.status, 500);
+    assert.deepEqual(r.body, { error: 'internal error' });
+  });
+});

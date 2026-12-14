@@ -39,8 +39,13 @@ function canonical(v) {
 
 function createIdempotency({ dir = DEFAULT_DIR(), now = Date.now } = {}) {
   const FILE = path.join(dir, 'idempotency.json');
-  let keys = {};
-  try { keys = JSON.parse(fs.readFileSync(FILE, 'utf8')).keys || {}; } catch { keys = {}; }
+  // Review M8: maps with no prototype, so a key (or harness id) named __proto__ or constructor is an ordinary key.
+  const table = () => Object.create(null);
+  let keys = table();
+  try {
+    const raw = JSON.parse(fs.readFileSync(FILE, 'utf8')).keys || {};
+    for (const h of Object.keys(raw)) keys[h] = Object.assign(table(), raw[h]);
+  } catch { keys = table(); }
   const inflight = new Map();
   function save() {
     const t = now();
@@ -70,7 +75,7 @@ function createIdempotency({ dir = DEFAULT_DIR(), now = Date.now } = {}) {
       const p = (async () => {
         const out = await fn();
         if (out && out.requestId) {
-          keys[harnessId] = keys[harnessId] || {};
+          keys[harnessId] = keys[harnessId] || table();
           keys[harnessId][key] = { hash, requestId: out.requestId, at: now() };
           save();
         }

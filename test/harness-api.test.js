@@ -357,3 +357,22 @@ test('an idempotency key is kept 7 days per harness, then free; a failed call ke
   assert.equal((fs.statSync(path.join(dir, 'idempotency.json')).mode & 0o777), 0o600);
   assert.ok(!raw.includes('"a"'), 'bodies are kept as hashes only');
 });
+
+test('review M8: idempotency keys named __proto__ or constructor are ordinary keys, kept across a restart', async () => {
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'idem-proto-'));
+  const clock = { t: T0 };
+  let idem = createIdempotency({ dir, now: () => clock.t });
+  let n = 0;
+  const fn = async () => { n += 1; return { requestId: `req_${n}`, state: 'in_progress' }; };
+  for (const k of ['__proto__', 'constructor', 'toString']) {
+    const first = await idem.run('h1', k, { a: k }, fn);
+    assert.deepEqual(await idem.run('h1', k, { a: k }, fn), { requestId: first.requestId, replay: true }, k);
+    await assert.rejects(idem.run('h1', k, { b: 1 }, fn), (e) => e.status === 409, k);
+  }
+  const first = await idem.run('__proto__', 'k', { a: 1 }, fn);
+  assert.deepEqual(await idem.run('__proto__', 'k', { a: 1 }, fn), { requestId: first.requestId, replay: true }, 'a harness id too');
+  assert.equal(n, 4);
+  idem = createIdempotency({ dir, now: () => clock.t });
+  assert.deepEqual(await idem.run('h1', '__proto__', { a: '__proto__' }, fn), { requestId: 'req_1', replay: true }, 'kept on disk');
+  assert.equal(({}).requestId, undefined, 'nothing reached Object.prototype');
+});
