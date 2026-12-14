@@ -754,9 +754,10 @@ async function forkWorld(oldIsBig) {
   if (oldIsBig) { await callP('y'); await callP('z'); } else { await callP('w'.repeat(600)); }
   const before = { ...b.w.store.get(b.nonce).ledger };
   assert.equal((await b.control('/j41/resync', packOf(x))).head.status, 200);
+  const atResync = { ...b.w.store.get(b.nonce).ledger };
   await callP('after one');
   await callP('after two');
-  return { b, x, before, found: findContradiction(signed.map(packOf), { unitPriceSats: 10000n }) };
+  return { b, x, before, atResync, found: findContradiction(signed.map(packOf), { unitPriceSats: 10000n }) };
 }
 
 test('1F review C1: resync with an old-fork receipt (more units, fewer calls) leaves no contradiction among the seller\'s receipts', async () => {
@@ -768,7 +769,8 @@ test('1F review C1: resync with an old-fork receipt (more units, fewer calls) le
 });
 
 test('1F review C1: resync with an old-fork receipt (more calls, fewer units) leaves no contradiction either', async () => {
-  const { b, x, before, found } = await forkWorld(false);
+  const { b, x, before, atResync, found } = await forkWorld(false);
+  assert.ok(atResync.cumUnits >= before.cumUnits && BigInt(atResync.cumPriceSats) >= BigInt(before.cumPriceSats), 'a resync never lowers the totals (I5)');
   assert.ok(receiptOf(x).calls > before.calls && receiptOf(x).cumUnits < before.cumUnits, 'the fixture is the reverse mixed fork');
   assert.equal(found, null, `an honest seller's own receipts contradict each other: ${found && found.rule}`);
   assert.ok(b.w.store.get(b.nonce).ledger.calls > receiptOf(x).calls, 'the call count still follows the seller\'s own signed receipt');

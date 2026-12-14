@@ -660,6 +660,7 @@ test('1F review I1: the renewal switch waits while the predecessor\'s dispute is
   assert.equal(t.w.records.get(t.id).state, 'paused', 'the switch did not end the disputed predecessor');
   assert.equal(rec(t).dispute.state, 'open', 'and did not withdraw its dispute');
   assert.equal(rec(t, s).switchPending, true, 'it is tried again');
+  assert.equal(t.logs.filter((l) => /switch from/.test(l)).length, 0, 'a held predecessor is waited on, not an error every minute');
   t.resolveDispute(t.id, 'rejected', 'rejected');
   await t.engine.onContractEvent('contract.dispute_resolved', t.id);
   await t.engine.switchDue();
@@ -713,4 +714,14 @@ test('1F review M6: a pause that still cannot be posted refuses the dispute with
   await call(t);
   await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'pause_unrecorded');
   assert.equal(t.disputes.length, 0);
+});
+
+test('1F review I2: only a proof refusal falls back to a count; any other failure is reported as it is', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, t.localId, 'one')).status, 200);
+  t.tamperMsg = (msg) => { const o = overCount(21)(msg); return o ? skipCall(o) : null; };
+  await call(t, t.localId, 'two');
+  t.proofRefuse = 'CHAIN_UNAVAILABLE';
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'CHAIN_UNAVAILABLE');
+  assert.equal(t.disputes.length, 1, 'no count sent after a failure that was not the proof\'s');
 });

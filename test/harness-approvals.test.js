@@ -537,8 +537,12 @@ test('end with an open dispute needs --withdraw', async () => {
   try {
     const out = [];
     await assert.rejects(runApprovalsCommand('resolve', ['c-1', 'end'], {}, { log: (l) => out.push(l) }, { port, token: api.token }), /withdraw/);
+    const opts = [];
+    const resolve = t.buyer.pauseResolution;
+    t.buyer.pauseResolution = async (id, choice, o) => { opts.push(o); return resolve(id, choice, o); };
     await runApprovalsCommand('resolve', ['c-1', 'end'], { withdraw: true }, { log: (l) => out.push(l) }, { port, token: api.token });
     assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute'], [LOCAL, 'end']]);
+    assert.deepEqual(opts, [{ withdraw: true }], 'review I1: the withdraw reaches 1C, whose end refuses without it');
     assert.equal(pauseCase(t), undefined);
   } finally {
     await new Promise((res) => api.server.close(res));

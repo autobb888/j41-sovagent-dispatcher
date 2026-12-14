@@ -74,7 +74,7 @@ async function buyerWorld({
     // 1F Task 7: disputes posted, Junction41's latest per contract, and how often one was read.
     disputes: [], disputeOf: new Map(), disputeReads: 0,
     // 1F Task 9: reviews posted (and how many to fail first), and a millisecond clock a test may drive (t.ms).
-    reviews: [], reviewFails: 0, ms: null, reviewPosts: 0, reviewRefuse: null,
+    reviews: [], reviewFails: 0, ms: null, reviewPosts: 0, reviewRefuse: null, logs: [],
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -341,6 +341,7 @@ async function buyerWorld({
     emit: (type, data) => t.bus.push({ type, data }),
     now: () => t.clock,
     nowMs: () => (t.ms === null ? Date.now() : t.ms),
+    log: (line) => t.logs.push(String(line)),
     sleep: sleep || (async (ms) => {
       t.clock += Math.ceil(ms / 1000);
       if (t.sellerLearns) { const f = t.sellerLearns; t.sellerLearns = null; await f(); } // a late webhook arrives meanwhile
