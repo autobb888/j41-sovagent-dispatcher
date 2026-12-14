@@ -76,6 +76,13 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
         try { await e.sendReviewsDue(); } catch (err) { log(`[harness] reviews: ${err && err.message}`); }
       }
     },
+    /** Owner round: each engine's pauses Junction41 has not recorded, posted again (with backoff). */
+    async postPausesDue(log = () => {}) {
+      for (const e of engines.values()) {
+        if (!e || typeof e.postPausesDue !== 'function') continue;
+        try { await e.postPausesDue(); } catch (err) { log(`[harness] pauses: ${err && err.message}`); }
+      }
+    },
     /** 1F: each engine's open disputes not read for 10 minutes are read again (a lost webhook is not a lost finding). */
     async checkDisputesDue(log = () => {}) {
       for (const e of engines.values()) {

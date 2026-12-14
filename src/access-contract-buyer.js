@@ -921,9 +921,37 @@ function createBuyerEngine({
   async function postPause(nonce) {
     const r = store.get(nonce);
     const text = buildContractPauseText({ nonce, paused: true, ts: now() });
-    await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+    try {
+      await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
+    } catch (e) {
+      // Owner round: an earlier post can have landed with its answer lost; Junction41 then refuses a second pause.
+      // It holding the contract paused is the pause recorded.
+      if (!(e && e.code === 'CONTRACT_STATE')) throw e;
+      const c = await client.getContract(r.id);
+      if (!c || c.state !== 'paused') throw e;
+    }
     const now_ = store.get(nonce);
     if (now_.paused) save(nonce, { paused: { ...now_.paused, posted: true } });
+  }
+  /**
+   * Owner round: each pause Junction41 has not recorded is posted again from the minute's housekeeping (its term clock
+   * runs and the seller is not told until it is), with the review's backoff: 2 s doubling, at most 5 minutes.
+   */
+  async function postPausesDue() {
+    for (const r of store.list()) {
+      if (!mine(r) || !r.id || !r.paused || r.paused.posted !== false || !LIVE.includes(r.state)) continue;
+      if (now() < (r.paused.nextAt || 0)) continue;
+      try {
+        await postPause(r.nonce);
+      } catch (e) {
+        const cur = store.get(r.nonce);
+        if (!cur.paused) continue;
+        const tries = (cur.paused.tries || 0) + 1;
+        const wait = Math.min((POLL_MIN_MS / 1000) * 2 ** (tries - 1), REPORT_MAX_MS / 1000);
+        save(r.nonce, { paused: { ...cur.paused, tries, nextAt: now() + wait } });
+        log(`[contract] ${r.nonce.slice(0, 12)}… pause still not recorded at Junction41 (${(e && (e.code || e.message)) || e}); again in ${wait}s`);
+      }
+    }
   }
 
   /** The call itself, with the retries a refusal before any content allows (each once). */
@@ -1725,6 +1753,7 @@ function createBuyerEngine({
     contractCall,
     pauseContract,
     switchDue,
+    postPausesDue,
     pauseResolution,
     endContract,
     withdrawDispute,

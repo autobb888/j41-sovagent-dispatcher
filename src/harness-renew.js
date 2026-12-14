@@ -101,6 +101,8 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
       try { await fleet.switchDue(); } catch (e) { log(`[harness] renewal switch: ${e && e.message}`); }
       // Review I6: the same minute's housekeeping files the not-served reports of finished hours.
       if (typeof fleet.fileNotServedDue === 'function') await fleet.fileNotServedDue(log);
+      // Owner round: and posts again each pause Junction41 has not recorded.
+      if (typeof fleet.postPausesDue === 'function') await fleet.postPausesDue(log);
       // 1F: and reads open disputes again every 10 minutes.
       if (typeof fleet.checkDisputesDue === 'function') await fleet.checkDisputesDue(log);
       // 1F: and sends the end-of-contract reviews that are due.

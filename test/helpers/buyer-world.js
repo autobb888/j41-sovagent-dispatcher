@@ -290,9 +290,12 @@ async function buyerWorld({
     pauseContract: async (id, body) => {
       t.pauses.push(body);
       if (t.pauseFails > 0) { t.pauseFails -= 1; throw err(503, 'CHAIN_UNAVAILABLE'); }
+      // As Junction41: a pause only from active (a second one is refused).
+      if (/Paused:on/.test(body.text) && w.records.get(id).state !== 'active') throw err(409, 'CONTRACT_STATE');
       if (/Paused:on/.test(body.text)) w.records.set(id, { ...w.records.get(id), pausedAt: t.clock });
       if (/Paused:off/.test(body.text) && (t.disputeOf.get(id) || {}).state === 'open') throw err(409, 'CONTRACT_DISPUTE_OPEN');
       await move(id, /Paused:on/.test(body.text) ? 'paused' : 'active');
+      if (t.losePauseResponses > 0) { t.losePauseResponses -= 1; throw err(502, 'BAD_GATEWAY'); } // recorded; the answer lost
       return view(id);
     },
     endContract: async (id, body) => {

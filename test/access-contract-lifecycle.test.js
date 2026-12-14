@@ -769,6 +769,64 @@ test('1F review I2: a refused proof with no count to dispute is refused with Jun
   assert.equal(t.disputes.length, 1, 'no count was sent: the seller counted no more than the buyer');
 });
 
+// ── Owner round: an unrecorded pause is posted again from the minute's housekeeping ──
+test('owner round: an unrecorded pause is posted again from the housekeeping, with backoff, until Junction41 records it', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  t.pauseFails = 3;
+  await call(t);
+  assert.equal(rec(t).paused.posted, false);
+  assert.equal(t.pauses.length, 1);
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 2, 'posted again at once');
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 2, 'then not before its backoff');
+  t.clock += 2;
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 3);
+  t.clock += 3;
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 3, 'the backoff doubles');
+  t.clock += 1;
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 4);
+  assert.equal(rec(t).paused.posted, true);
+  assert.equal(t.w.records.get(t.id).state, 'paused');
+  t.clock += 3600;
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 4, 'a recorded pause is not posted again');
+});
+
+test('owner round: a pause Junction41 already holds (its answer was lost) counts as recorded', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  t.losePauseResponses = 1;
+  await call(t);
+  assert.equal(rec(t).paused.posted, false);
+  assert.equal(t.w.records.get(t.id).state, 'paused', 'Junction41 recorded it');
+  await t.engine.postPausesDue();
+  assert.equal(rec(t).paused.posted, true, 'its refusal of a second pause is read as recorded');
+  t.clock += 3600;
+  await t.engine.postPausesDue();
+  assert.equal(t.pauses.length, 2);
+});
+
+test('owner round: a pause Junction41 refuses because the contract is not active (suspended) stays unrecorded and is tried later', async () => {
+  const t = await activeWorld();
+  await call(t);
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), state: 'suspended' });
+  await t.engine.pauseContract(t.localId, 'canary');
+  await t.engine.postPausesDue();
+  assert.equal(rec(t).paused.posted, false);
+  assert.equal(t.pauses.length, 2);
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), state: 'active' });
+  t.clock += 2;
+  await t.engine.postPausesDue();
+  assert.equal(rec(t).paused.posted, true);
+});
+
 // ── 1F final review M6: a pause Junction41 never recorded is posted again before a dispute ──
 test('1F review M6: a pause Junction41 did not record is posted again before the dispute', async () => {
   const t = await activeWorld();

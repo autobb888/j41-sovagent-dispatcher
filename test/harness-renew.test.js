@@ -326,6 +326,21 @@ test('1F: an unrated review goes out from the minute\'s housekeeping once the ho
   }
 });
 
+test('owner round: the minute\'s housekeeping posts an unrecorded pause again', async () => {
+  const m = await renewDoor();
+  try {
+    const a = await buy(m);
+    m.t.pauseFails = 1;
+    await m.t.engine.pauseContract(a.localId, 'canary');
+    assert.equal(m.t.store.get(a.localId).paused.posted, false);
+    await m.fd.autoRenew.tick();
+    assert.equal(m.t.store.get(a.localId).paused.posted, true);
+    assert.equal(m.t.w.records.get(a.id).state, 'paused');
+  } finally {
+    await m.close();
+  }
+});
+
 test('owner round: paused time given back after the renewal started does not take the alias back', async () => {
   const m = await renewDoor();
   try {
