@@ -8832,8 +8832,12 @@ program
     const { startControlApi, stopControlApi } = require('./control-api');
     let controlApi = null;
     try {
+      // Stage 1D: harness tokens (hashed, ~/.j41/dispatcher/harnesses.json) reach /v1/harness/* only.
+      const harnessRegistry = require('./harness-registry').createHarnessRegistry();
+      state._harnessRegistry = harnessRegistry;
       controlApi = startControlApi(state, { getAgentSession }, {
         port: cfg.runtime.control_api_port,
+        harnessByToken: harnessRegistry.byToken,
       });
       state.emitEvent = (type, data) => controlApi.bus.emit(type, data);
       state._controlApi = controlApi;
@@ -19133,6 +19137,25 @@ async function walletConfirm(ctx) {
     rl.close();
   }
 }
+
+// Stage 1D Task 2: harnesses that buy through this dispatcher (src/harness-registry.js).
+program
+  .command('harness [action] [args...]')
+  .description('Harnesses that buy through this dispatcher — actions: add <name> | list (default) | rotate <id> | revoke <id>. '
+    + 'A harness token reaches /v1/harness/* on the control server only. A harness that can read ~/.j41 (your files) is the owner: '
+    + 'run it as another user or in a sandbox without ~/.j41 (docs/harness-quickstart.md).')
+  .option('--callback <url>', 'add: where events are POSTed (loopback, or https off this machine; pinned to the address it resolves to now)')
+  .option('--alias <names>', 'add: model alias names this harness uses, comma-separated')
+  .action(async (action, args = [], options) => {
+    ensureDirs();
+    try {
+      await ensureKeystoreUnlockedIfEncrypted();
+      await require('./harness-registry').runHarnessCommand(action, args, options);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
 
 // One registration, internal dispatch — Commander uses only the FIRST word as
 // the command name, so `wallet sweep` as its own `.command()` would collide on
