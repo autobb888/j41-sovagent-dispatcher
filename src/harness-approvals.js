@@ -569,7 +569,7 @@ function createApprovals({
     }
     let out;
     try {
-      out = await buyer.pauseResolution(target, choice);
+      out = await buyer.pauseResolution(target, choice, { withdraw: withdraw === true });
     } catch (e) {
       if (e && e.code === 'unknown_contract') throw httpErr(404, e.code, e.message);
       if (e && e.code) throw httpErr(409, e.code, e.message);

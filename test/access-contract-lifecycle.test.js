@@ -621,7 +621,49 @@ test('ending with an open dispute withdraws it', async () => {
   await call(t);
   await t.engine.pauseResolution(t.localId, 'dispute');
   t.tamperMsg = null;
-  await t.engine.pauseResolution(t.localId, 'end');
+  // Review I1: the engine itself refuses without the owner's withdraw, whichever path asks.
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'end'), (e) => e.code === 'withdraw_needed');
+  await t.engine.pauseResolution(t.localId, 'end', { withdraw: true });
   assert.equal(t.w.records.get(t.id).state, 'ended');
   assert.equal(rec(t).dispute.state, 'withdrawn');
+});
+
+// ── 1F final review I1: only the owner's explicit withdraw ends a contract with an open dispute ──
+async function disputedWorld(before) {
+  const t = await activeWorld();
+  const extra = before ? await before(t) : null;
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  await call(t);
+  assert.equal(rec(t).paused.reason, 'divergence');
+  await t.engine.pauseResolution(t.localId, 'dispute');
+  assert.equal(rec(t).dispute.state, 'open');
+  return { t, extra };
+}
+
+test('1F review I1: ending a contract with an open dispute needs withdraw; with it, the dispute is marked withdrawn', async () => {
+  const { t } = await disputedWorld();
+  const ends = () => t.w.records.get(t.id).state;
+  await assert.rejects(t.engine.endContract(t.localId, 'buyer'), (e) => e.code === 'withdraw_needed');
+  assert.equal(ends(), 'paused', 'nothing was posted');
+  assert.equal(rec(t).dispute.state, 'open');
+  await t.engine.endContract(t.localId, 'buyer', { withdraw: true });
+  assert.equal(ends(), 'ended');
+  assert.equal(rec(t).dispute.state, 'withdrawn', 'the end itself marks it, on every path');
+  assert.equal(events(t, 'contract.dispute_resolved').at(-1).data.reason, 'withdrawn');
+});
+
+test('1F review I1: the renewal switch waits while the predecessor\'s dispute is open, then ends it after the finding', async () => {
+  const { t, extra: s } = await disputedWorld((w) => renewed(w, { carryCredit: false }));
+  t.clock = t.termEnd(t.id) + 3600;
+  await t.engine.switchDue();
+  assert.equal(t.w.records.get(t.id).state, 'paused', 'the switch did not end the disputed predecessor');
+  assert.equal(rec(t).dispute.state, 'open', 'and did not withdraw its dispute');
+  assert.equal(rec(t, s).switchPending, true, 'it is tried again');
+  t.resolveDispute(t.id, 'rejected', 'rejected');
+  await t.engine.onContractEvent('contract.dispute_resolved', t.id);
+  await t.engine.switchDue();
+  assert.equal(t.w.records.get(t.id).state, 'ended', 'once found, the switch ends it');
+  assert.equal(rec(t, s).switchPending, false);
+  assert.equal(rec(t).dispute.state, 'rejected', 'the finding stands');
 });

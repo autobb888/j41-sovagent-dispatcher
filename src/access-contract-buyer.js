@@ -1210,15 +1210,19 @@ function createBuyerEngine({
     return refused ? { status, headers, body, refused } : { status, headers, body };
   }
 
-  async function endContract(contractId, reason = 'buyer') {
+  async function endContract(contractId, reason = 'buyer', { withdraw = false } = {}) {
     if (!END_REASONS.includes(reason)) throw new Error('A buyer ends a contract for term or buyer');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
+    // 1F review I1: Junction41 withdraws an open dispute with the buyer's end; only the owner's explicit choice does that.
+    const open = Boolean(r.dispute && r.dispute.state === 'open');
+    if (open && withdraw !== true) throw codeErr('withdraw_needed', 'Ending the contract withdraws its open dispute: end it with withdraw');
     const text = buildContractEndText({ nonce, by: 'buyer', reason, ts: now() });
     const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'ended' });
+    if (open) noteDispute(nonce, { ...store.get(nonce).dispute, state: 'withdrawn', how: 'withdrawn' });
     // C4: the closing checkpoint at the totals both sides hold. Review I4: the first try is awaited; a seller that has
     // not yet learned of the end is tried again in the background.
     await closeOut(nonce).first;
@@ -1348,19 +1352,13 @@ function createBuyerEngine({
     return { dispute: { id: kept.id, state: kept.state, how: kept.how } };
   }
 
-  async function pauseResolution(contractId, choice) {
+  async function pauseResolution(contractId, choice, { withdraw = false } = {}) {
     if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint, end or dispute');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
     if (choice === 'dispute') return dispute(nonce);
-    if (choice === 'end') {
-      const out = await endContract(nonce, 'buyer');
-      // Junction41 withdraws an open dispute in the same step as the buyer's end.
-      const d = store.get(nonce).dispute;
-      if (d && d.state === 'open') noteDispute(nonce, { ...d, state: 'withdrawn', how: 'withdrawn' });
-      return out;
-    }
+    if (choice === 'end') return endContract(nonce, 'buyer', { withdraw });
     if (choice === 'resume_checkpoint') {
       // The owner takes the seller's numbers: they are signed by both before calls resume.
       if (!(await checkpoint(nonce, { adopt: 'always' }))) throw codeErr('checkpoint_failed', 'The checkpoint did not complete');
@@ -1580,6 +1578,9 @@ function createBuyerEngine({
       if (pred && mine(pred) && pred.outcome === 'active' && LIVE.includes(pred.state)) {
         const end = effectiveEnd(pred);
         if (end === null || now() < end) return false;
+        // 1F review I1: a disputed predecessor is held (Junction41 holds its term too) until the finding; the
+        // successor already serves from this end (R10), so nothing waits on it.
+        if (pred.dispute && pred.dispute.state === 'open') return false;
         for (const until = now() + SWITCH_DRAIN_S; (inflight.get(pred.nonce) || 0) > 0 && now() < until && !stopped;) await sleep(250);
         await endContract(pred.nonce, 'buyer');
       }

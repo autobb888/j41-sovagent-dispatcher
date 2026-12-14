@@ -274,7 +274,12 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
       }),
     },
     { method: 'GET', path: '/v1/owner/contracts', handler: () => ({ status: 200, body: { data: fleet.listContracts().map((c) => buyerView(c, { approvals, autoTopUp })) } }) },
-    { method: 'POST', path: '/v1/owner/contracts/:id/end', handler: guard(async ({ params }) => ({ status: 200, body: { data: (await fleet.endContract(params.id, 'buyer')) ?? null } })) },
+    {
+      // 1F review I1: a contract with an open dispute ends only with { withdraw: true } (409 withdraw_needed).
+      method: 'POST', path: '/v1/owner/contracts/:id/end', handler: guard(async ({ params, body }) => ({
+        status: 200, body: { data: (await fleet.endContract(params.id, 'buyer', { withdraw: Boolean(body && body.withdraw === true) })) ?? null },
+      })),
+    },
     {
       method: 'POST', path: '/v1/owner/contracts/:id/topup', handler: guard(async ({ params, body }) => {
         const r = await fleet.topUp(params.id, body.amount);

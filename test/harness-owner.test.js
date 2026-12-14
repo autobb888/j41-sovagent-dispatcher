@@ -361,8 +361,15 @@ test('wiring with the real 1C engine and gate: a top-up over budget is refused w
     assert.equal(toSats(live.budgetLeft), toSats('10') - gateSats);
     assert.equal(live.sendsLeft, 100 - records.length);
 
-    const end = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {});
+    // 1F review I1: with a dispute open, the owner's end needs { withdraw: true }.
+    t.store.update(localId, (r) => { r.dispute = { id: 'd-9', state: 'open', how: null }; });
+    const held = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {});
+    assert.equal(held.status, 409);
+    assert.equal(held.body.code, 'withdraw_needed');
+    assert.equal(t.w.records.get(t.engine.listContracts().find((c) => c.nonce === localId).id).state, 'active', 'nothing posted');
+    const end = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, { withdraw: true });
     assert.equal(end.status, 200);
+    assert.equal(t.engine.listContracts().find((c) => c.nonce === localId).dispute.state, 'withdrawn');
   } finally {
     await s.close();
     d.fd.stop();
