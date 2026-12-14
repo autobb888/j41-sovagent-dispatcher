@@ -347,6 +347,10 @@ test('review I4: a contract Junction41 ends (the term sweep) gets its Final:1 ch
   await t.engine.whenClosed(t.localId);
   assert.equal(finals(t).length, 1);
   assert.match(finals(t)[0].text, new RegExp(`\\|Units:${rec(t).ledger.acc.units}\\|`));
+  t.restart();
+  t.engine.start();
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 1, 'a closed contract is not closed again after a restart');
 });
 
 test('review I4: the seller learns of the end after the buyer: Final:1 is tried again until it lands', async () => {
@@ -383,9 +387,17 @@ test('review I4: a seller past the bound at the end: nothing signed, the ended c
   const t = await activeWorld();
   assert.equal((await call(t)).status, 200);
   t.w.store.update(t.localId, (r) => { r.ledger.cumUnits += 500; r.ledger.cumPriceSats = String(BigInt(r.ledger.cumPriceSats) + 500n * sats('0.0001')); });
+  const c0 = t.clock;
   await t.junctionEnds(t.id);
   await t.engine.whenClosed(t.localId);
   assert.equal(finals(t).length, 0);
+  assert.equal(t.clock, c0, 'a divergence is not tried again');
   assert.equal(rec(t).state, 'ended');
   assert.equal(t.w.records.get(t.id).state, 'ended');
+  // Junction41 settles from the last checkpoint; the keys are erased and nothing is tried after a restart.
+  await t.settle(t.id);
+  t.restart();
+  t.engine.start();
+  await t.engine.whenClosed(t.localId);
+  assert.equal(t.clock, c0, 'a settled contract is not closed out again');
 });
