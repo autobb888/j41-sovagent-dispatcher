@@ -76,7 +76,8 @@ function pieces(text) {
   let rest = text;
   while (rest.length > 0) {
     let n = Math.min(rest.length, CHUNK_JSON_MAX);
-    while (JSON.stringify(rest.slice(0, n)).length > CHUNK_JSON_MAX) n = Math.floor(n / 2);
+    // Bytes, not characters: a frame's limit is in UTF-8 bytes (a 3-byte character is one JS character).
+    while (Buffer.byteLength(JSON.stringify(rest.slice(0, n)), 'utf8') > CHUNK_JSON_MAX) n = Math.floor(n / 2);
     out.push(rest.slice(0, n));
     rest = rest.slice(n);
   }
@@ -657,4 +658,5 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
   return { serve };
 }
 
-module.exports = { createServeEngine, handleContractPost, lookupAcrossRuntimes, contractUpstream, CONTRACT_BODY_LIMIT, OUTCOME_OF, fromSats, CHECKPOINT_CALLS, CHECKPOINT_MS };
+module.exports = {
+  pieces, responseText, requestMessages, CHUNK_JSON_MAX, createServeEngine, handleContractPost, lookupAcrossRuntimes, contractUpstream, CONTRACT_BODY_LIMIT, OUTCOME_OF, fromSats, CHECKPOINT_CALLS, CHECKPOINT_MS };

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 const { createServeEngine, handleContractPost, OUTCOME_OF } = require('../src/access-contract-serve');
-const { sealFrame, openFrame, verifyFrank, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { sealFrame, openFrame, verifyFrank, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { world, SELLER } = require('./helpers/seller-world');
@@ -602,4 +602,15 @@ test('key confirmation is kept on disk the moment the seller opens a buyer frame
   const { createContractStore } = require('../src/access-contract-store');
   const { plainKeystore } = require('./helpers/seller-world');
   assert.equal(createContractStore(b.w.dir, { keystore: plainKeystore }).get(b.nonce).opened, true, 'a crash now would not forget it');
+});
+
+test('a long non-ASCII answer is cut into frames by bytes, not characters, and arrives whole', async () => {
+  const long = 'é漢'.repeat(12000); // 2- and 3-byte characters: 60 KB of UTF-8 in 24000 characters
+  const b = await served({ upstream: async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: long } }] })) }) });
+  const r = await b.call('hi');
+  assert.equal(r.outcome, 'ok');
+  const body = r.msgs.filter((m) => m.chunk !== undefined).map((m) => m.chunk).join('');
+  assert.equal(JSON.parse(body).choices[0].message.content, long);
+  for (const x of r.opened) assert.ok(x.plaintext.length <= MAX_FRAME_PLAINTEXT, 'every frame within the limit');
 });
