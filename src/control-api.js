@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const sessionLib = require('./dashboard-session');
 
 const DISPATCHER_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const TOKEN_PATH = () => path.join(DISPATCHER_DIR(), 'control.token');
@@ -104,6 +105,7 @@ function createEventBus() {
   } catch { /* no prior events — fresh start */ }
 
   let appendsSinceCompaction = 0;
+  const subscribers = new Set();
 
   function emit(type, data = {}) {
     if (!type) return null;
@@ -111,6 +113,7 @@ function createEventBus() {
     const ev = { seq, ts: Date.now(), type, ...data };
     ring.push(ev);
     if (ring.length > RING_CAP) ring = ring.slice(-RING_CAP);
+    for (const fn of [...subscribers]) { try { fn(ev); } catch { /* a bad listener never stops an emit */ } }
     try {
       fs.appendFileSync(EVENTS_PATH(), JSON.stringify(ev) + '\n');
       // Compact opportunistically so the file can't grow without bound.
@@ -128,7 +131,10 @@ function createEventBus() {
     return { events, cursor: seq };
   }
 
-  return { emit, query, cursor: () => seq };
+  /** Live events, as they are emitted; returns the way to stop. */
+  function subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); }
+
+  return { emit, query, subscribe, cursor: () => seq };
 }
 
 // ─────────────────────────────────────────
@@ -140,6 +146,21 @@ const HARNESS_PREFIX = '/v1/harness/';
 /** Request bodies: JSON only, at most 1 MB. */
 const BODY_MAX = 1024 * 1024;
 const BIND_HOST = '127.0.0.1';
+/**
+ * The dashboard's files (src/web/), served with no token: they hold no data. Every response of this server carries
+ * the strict CSP: nothing inline, nothing from elsewhere, never framed.
+ */
+const CSP = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const WEB_DIR = path.join(__dirname, 'web');
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+/** The owner's event stream: streams held at once, and the most one may buffer unread. */
+const OWNER_STREAMS = 4;
+const OWNER_STREAM_BUFFER_MAX = 1024 * 1024;
+const OWNER_KEEPALIVE_MS = 25_000;
 
 function bearerOf(req) {
   const m = /^Bearer\s+(.+)$/i.exec((req.headers && req.headers['authorization']) || '');
@@ -284,7 +305,47 @@ function startControlApi(state, handlers, opts = {}) {
   ]);
   mount(opts.routes);
 
+  const sessions = sessionLib.createSessions({ now: opts.now || Date.now });
+  const ownerStreams = new Set();
+
+  // GET /v1/owner/events: the control bus as server-sent events, for the dashboard's live panel (owner only).
+  mount([{
+    method: 'GET', path: '/v1/owner/events', handler: ({ req, res, url, auth }) => {
+      const raw = req.headers['last-event-id'] ?? url.searchParams.get('lastEventId');
+      const after = raw != null && /^[0-9]{1,15}$/.test(String(raw)) ? Number(raw) : null;
+      // No `event:` line: the type is in the data, and a page listens to one message stream.
+      const frame = (e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write(': stream open\n\n');
+      let last = after;
+      const put = (text) => {
+        if (res.writableLength > OWNER_STREAM_BUFFER_MAX) { res.destroy(); return; }
+        res.write(text);
+      };
+      const send = (e) => { if (last === null || e.seq > last) { last = e.seq; put(frame(e)); } };
+      if (after !== null) for (const e of bus.query(after).events) send(e);
+      const stop = bus.subscribe ? bus.subscribe(send) : null;
+      send.res = res;
+      ownerStreams.add(send);
+      while (ownerStreams.size > OWNER_STREAMS) {
+        const oldest = ownerStreams.values().next().value;
+        ownerStreams.delete(oldest);
+        try { oldest.res.destroy(); } catch { /* gone */ }
+      }
+      const ping = setInterval(() => {
+        // A session that ended takes its stream with it.
+        if (auth.sid && !sessions.valid(auth.sid)) { res.destroy(); return; }
+        put(': keepalive\n\n');
+      }, OWNER_KEEPALIVE_MS);
+      ping.unref();
+      res.on('close', () => { clearInterval(ping); ownerStreams.delete(send); if (stop) stop(); });
+      return undefined;
+    },
+  }]);
+
   const server = http.createServer(async (req, res) => {
+    // The CSP rides every response: static, JSON, errors and streams (writeHead keeps what is set here).
+    res.setHeader('Content-Security-Policy', CSP);
     try {
       const bound = server.address()?.port ?? port;
       if (!checkHost(req, bound)) {
@@ -294,11 +355,53 @@ function startControlApi(state, handlers, opts = {}) {
       const url = new URL(req.url, `http://${BIND_HOST}`);
       const route = url.pathname;
 
+      if (Object.prototype.hasOwnProperty.call(STATIC, route)) {
+        req.resume();
+        if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' }, { Allow: 'GET' });
+        const [file, type] = STATIC[route];
+        let content;
+        try { content = fs.readFileSync(path.join(WEB_DIR, file)); } catch { return sendJson(res, 404, { error: 'not found' }); }
+        res.writeHead(200, {
+          'Content-Type': type, 'Content-Length': content.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+        });
+        return res.end(content);
+      }
       if (!route.startsWith('/v1/')) {
         req.resume();
         return sendJson(res, 404, { error: 'not found', hint: 'API is under /v1/' });
       }
-      const auth = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
+
+      // The dashboard's sign-in. With the control token and no body: a one-time code. With {code} and no token: that code
+      // for a session cookie (and this page's own Origin).
+      if (route === '/v1/owner/session') {
+        if (req.method !== 'POST') { req.resume(); return sendJson(res, 405, { error: 'method not allowed on /v1/owner/session' }, { Allow: 'POST' }); }
+        if (bearerOf(req)) {
+          const a = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
+          if (!a) { req.resume(); res.setHeader('WWW-Authenticate', 'Bearer'); return sendJson(res, 401, { error: 'unauthorized' }); }
+          if (a.role !== 'owner') { req.resume(); return sendJson(res, 403, { error: 'this path is for the owner' }); }
+          req.resume();
+          return sendJson(res, 200, sessions.mintCode(), { 'Cache-Control': 'no-store' });
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.code !== 'string') return sendJson(res, 401, { error: 'send the control token, or a code from `j41-dispatcher dashboard --web`' });
+        if (!sessionLib.originOk(req, bound)) return sendJson(res, 403, { error: 'this request must come from the dashboard page' });
+        const got = sessions.exchange(body.code);
+        if (!got) return sendJson(res, 401, { error: 'that code is not valid (it works once, for 60 seconds)' });
+        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionLib.setCookieHeader(got.value, got.maxAgeSeconds), 'Cache-Control': 'no-store' });
+      }
+
+      let auth = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
+      if (!auth && !bearerOf(req) && req.headers.cookie) {
+        // A dashboard session is the owner on the dashboard's paths only; a change also needs this page's Origin.
+        const sid = sessions.check(req.headers.cookie);
+        if (sid && sessionLib.cookieMayCall(req.method, route)) {
+          if (req.method !== 'GET' && req.method !== 'HEAD' && !sessionLib.originOk(req, bound)) {
+            req.resume();
+            return sendJson(res, 403, { error: 'a change from the dashboard must come from its own page' });
+          }
+          auth = { role: 'owner', via: 'cookie', sid };
+        }
+      }
       if (!auth) {
         req.resume();
         res.setHeader('WWW-Authenticate', 'Bearer');
@@ -368,6 +471,7 @@ module.exports = {
   checkHost,
   httpError,
   HARNESS_PREFIX,
+  CSP,
   BODY_MAX,
   TOKEN_PATH,
   EVENTS_PATH,

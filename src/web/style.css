@@ -1,0 +1,27 @@
+:root { color-scheme: light dark; --fg: #1b1f24; --bg: #f6f7f9; --card: #ffffff; --line: #d5d9df; --accent: #1f6feb; --bad: #b42318; --muted: #5b6573; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e9ee; --bg: #14171c; --card: #1d2128; --line: #323843; --accent: #6ea8ff; --bad: #ff8a80; --muted: #9aa5b4; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+header { padding: 12px 20px 0; border-bottom: 1px solid var(--line); background: var(--card); }
+h1 { margin: 0; font-size: 18px; }
+h2 { font-size: 15px; margin: 18px 0 6px; }
+.sub { margin: 2px 0 8px; color: var(--muted); }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
+nav button { border: 0; border-bottom: 3px solid transparent; background: none; color: var(--fg); padding: 8px 12px; cursor: pointer; font: inherit; }
+nav button.on { border-bottom-color: var(--accent); font-weight: 600; }
+main { padding: 12px 20px 40px; overflow-x: auto; }
+.notice { margin: 0; padding: 8px 20px; min-height: 0; }
+.notice:empty { display: none; }
+.notice.err { color: var(--bad); }
+.note { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; background: var(--card); margin: 4px 0 8px; }
+th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+th { font-weight: 600; background: var(--bg); }
+button { font: inherit; padding: 3px 9px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 4px; cursor: pointer; }
+button.go { border-color: var(--accent); color: var(--accent); }
+button.stop { border-color: var(--bad); color: var(--bad); }
+input, textarea { font: inherit; padding: 3px 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 4px; }
+textarea { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; }
+.actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.low, .bad { color: var(--bad); }
+.token { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

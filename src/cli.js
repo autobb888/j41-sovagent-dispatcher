@@ -7027,8 +7027,20 @@ program
 // Dashboard command — launch interactive TUI
 program
   .command('dashboard')
-  .description('Launch the interactive TUI menu')
-  .action(() => {
+  .description('Launch the interactive TUI menu (--web: a local web page instead)')
+  .option('--web', 'Open the local web dashboard: prints a one-time sign-in address (the dispatcher must be running)')
+  .option('--no-open', 'With --web: print the address, do not open a browser')
+  .action(async (options) => {
+    if (options.web) {
+      try {
+        const { runWebDashboard, openInBrowser } = require('./dashboard-session');
+        await runWebDashboard({ port: cfg.runtime.control_api_port, controlCall: require('./control-client').controlCall, open: openInBrowser, noOpen: options.open === false });
+      } catch (e) {
+        console.error(`❌ ${e.message}`);
+        process.exit(1);
+      }
+      return;
+    }
     require('./dashboard.js').main().catch((e) => { console.error(e); process.exit(1); });
   });
 
