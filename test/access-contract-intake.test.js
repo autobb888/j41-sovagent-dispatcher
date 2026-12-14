@@ -185,3 +185,24 @@ test('the timer re-publishes every 3 days and rotates through currentIntake', as
   await fn();
   assert.deepEqual(ticks, ['tick', 'tick']);
 });
+
+test('review 9: a failed refresh is retried after 1 minute, doubling to at most 1 hour, until one succeeds', async () => {
+  let fails = 2;
+  let every = null;
+  const retries = [];
+  const t = intake.startIntakeTimer({
+    tick: async () => { if (fails > 0) { fails -= 1; throw new Error('Junction41 is down'); } },
+    setIntervalFn: (f) => { every = f; return { unref() {} }; },
+    setTimeoutFn: (f, ms) => { retries.push([f, ms]); return { unref() {} }; },
+  });
+  await t.first;
+  assert.deepEqual(retries.map(([, ms]) => ms), [60_000]);
+  await retries[0][0]();
+  assert.deepEqual(retries.map(([, ms]) => ms), [60_000, 120_000]);
+  await retries[1][0]();
+  assert.equal(retries.length, 2, 'a success schedules no retry');
+  fails = 9;
+  await every();
+  for (let i = 0; i < 8; i += 1) await retries.at(-1)[0]();
+  assert.deepEqual(retries.slice(2).map(([, ms]) => ms), [60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000, 3_600_000, 3_600_000]);
+});

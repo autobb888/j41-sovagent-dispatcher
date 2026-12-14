@@ -33,14 +33,23 @@ function createContractStore(dir, {
     }
   }
 
-  function write(nonce) {
+  function writeFile(nonce, record) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     const file = path.join(folder, `${nonce}.json`);
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(records.get(nonce)), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, file);
+  }
+
+  function write(nonce) {
+    writeFile(nonce, records.get(nonce));
     dirty.delete(nonce);
+  }
+
+  function encodeKey(bytes) {
+    const buf = Buffer.from(bytes);
+    return keystore.isUnlocked() ? { encrypted: keystore.encryptSecret(keystore.getMasterKey(), buf) } : { hex: buf.toString('hex') };
   }
 
   function must(nonce) {
@@ -60,15 +69,19 @@ function createContractStore(dir, {
 
   return {
     dir,
-    create(nonce, facts) {
+    /** A new contract with its keys, in one write (review 3): on disk before it exists in memory, or not at all. */
+    create(nonce, facts, keys = {}) {
       if (!HEX64.test(String(nonce))) throw new Error('A contract nonce is 64 lowercase hex');
       if (records.has(nonce)) {
         const e = new Error('The contract is already in the store');
         e.code = 'CONTRACT_EXISTS';
         throw e;
       }
-      records.set(nonce, { ...facts, nonce, keys: {}, windows: {}, ceilings: {}, ledger: {}, counters: {} });
-      write(nonce);
+      const encoded = {};
+      for (const [name, bytes] of Object.entries(keys)) encoded[name] = encodeKey(bytes);
+      const record = { ...facts, nonce, keys: encoded, windows: {}, ceilings: {}, ledger: {}, counters: {} };
+      writeFile(nonce, record);
+      records.set(nonce, record);
     },
     has(nonce) {
       return records.has(nonce);
@@ -85,11 +98,14 @@ function createContractStore(dir, {
       dirty.add(nonce);
     },
     setKey(nonce, name, bytes) {
+      must(nonce).keys[name] = encodeKey(bytes);
+      write(nonce);
+    },
+    /** Review 8: a settled or dead contract's keys are erased from memory and disk. */
+    eraseKeys(nonce) {
       const r = must(nonce);
-      const buf = Buffer.from(bytes);
-      r.keys[name] = keystore.isUnlocked()
-        ? { encrypted: keystore.encryptSecret(keystore.getMasterKey(), buf) }
-        : { hex: buf.toString('hex') };
+      if (Object.keys(r.keys).length === 0) return;
+      r.keys = {};
       write(nonce);
     },
     key(nonce, name) {

@@ -80,7 +80,7 @@ test('a full queue returns 429 with a Retry-After; a buyer with fewer waiting ca
   const c1 = pool.admit('hc', 'C');
   assert.ok(c1 instanceof Promise, 'C has fewer waiting calls than B');
   assert.deepEqual(await b[2], { reject: 429, retryAfterSec: 3 }, 'B\'s newest call is pushed out');
-  assert.deepEqual(pool.stats(), { active: 1, queued: 3, buyers: 2 });
+  assert.deepEqual(pool.stats(), { active: 1, queued: 3, buyers: 2, held: 0 });
   assert.equal(pool.admit('hc', 'C').reject, 429, 'C (1 waiting, then 2) does not push out B (2)');
 });
 
@@ -115,7 +115,7 @@ test('releasing in any order never leaks a slot (1,000 random sequences)', async
       await Promise.resolve();
       await Promise.resolve();
     }
-    assert.deepEqual(pool.stats(), { active: 0, queued: 0, buyers: 0 }, `run ${run}`);
+    assert.deepEqual(pool.stats(), { active: 0, queued: 0, buyers: 0, held: 0 }, `run ${run}`);
   }
 });
 
@@ -158,7 +158,7 @@ test('a legacy proxy call and a per-job model call take slots from the same pool
   const legacy = await adm.admitCall({ upstreamUrl: 'https://api.example.com/v1/chat/completions', holder: 'proxy:agent:B2', buyer: 'B2' });
   assert.equal(adm.holdJob('job-1', 'https://api.example.com/v1', 'B3'), true);
   assert.equal(adm.holdJob('job-1', 'https://api.example.com/v1', 'B3'), false, 'one hold per job');
-  assert.equal(pool.stats().active, 3);
+  assert.deepEqual([pool.stats().active, pool.stats().held], [2, 1]);
   const waiting = pool.admit('contract:n2', 'B4');
   assert.ok(waiting instanceof Promise, 'the pool is full: the next contract call waits');
   adm.releaseJob('job-1');
@@ -239,4 +239,80 @@ test('the proxy handler and the CLI take and release slots', () => {
   assert.equal((cli.match(/holdJob\(job\.id, /g) || []).length, 2, 'both spawn paths hold a slot');
   assert.equal((cli.match(/releaseJob\(jobId\)/g) || []).length, 3, 'every active.delete releases it');
   assert.match(cli, /sweepJobHolds\(new Set\(state\.active\.keys\(\)\)\)/);
+});
+
+test('review 2: running jobs never take the last slot, so proxy and contract calls are still served', async () => {
+  const pool = adm.createPool({ upstreamId: 'u', maxConcurrent: 2 });
+  const holds = [pool.hold(), pool.hold(), pool.hold()];
+  const slot = pool.admit('c1', 'B1');
+  assert.equal(typeof (await slot), 'function', 'one slot is always left for calls');
+  assert.deepEqual(pool.stats(), { active: 1, queued: 0, buyers: 0, held: 3 });
+  const waiting = pool.admit('c2', 'B2');
+  assert.equal(pool.stats().queued, 1);
+  holds.forEach((h) => h());
+  await flush();
+  assert.equal(typeof (await waiting), 'function', 'released holds give their slots back');
+});
+
+test('review 2: a queued call waits at most 30 s, then is refused with Retry-After; the line keeps its order', async () => {
+  const timers = [];
+  const pool = adm.createPool({ upstreamId: 'u', maxConcurrent: 1,
+    setTimeoutFn: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; },
+    clearTimeoutFn: (t) => { t.cleared = true; } });
+  const first = await pool.admit('x', 'X');
+  const order = [];
+  const track = (name, p) => p.then((r) => { order.push(typeof r === 'function' ? name : `${name}:${r.reject}`); if (typeof r === 'function') r(); });
+  track('a', pool.admit('a', 'A'));
+  track('b', pool.admit('b', 'B'));
+  track('c', pool.admit('c', 'C'));
+  assert.deepEqual(timers.map((t) => t.ms), [30_000, 30_000, 30_000]);
+  timers[1].fn(); // B has waited 30 s
+  await flush();
+  assert.deepEqual(order, ['b:429']);
+  assert.deepEqual(pool.stats(), { active: 1, queued: 2, buyers: 2, held: 0 });
+  first();
+  await flush(); await flush();
+  assert.deepEqual(order, ['b:429', 'a', 'c']);
+  assert.equal(timers[0].cleared && timers[2].cleared, true, 'a served call\'s timer is cleared');
+});
+
+test('review 2: the default pool size comes from J41_UPSTREAM_MAX_CONCURRENT', () => {
+  adm._resetPools();
+  const was = process.env.J41_UPSTREAM_MAX_CONCURRENT;
+  try {
+    process.env.J41_UPSTREAM_MAX_CONCURRENT = '9';
+    const pool = adm.poolFor('https://big.example/v1');
+    for (let i = 0; i < 9; i += 1) pool.admit(`h${i}`, `B${i}`);
+    assert.deepEqual(pool.stats(), { active: 9, queued: 0, buyers: 0, held: 0 });
+    for (const bad of ['lots', '-3', '2.5', '0']) {
+      process.env.J41_UPSTREAM_MAX_CONCURRENT = bad;
+      const fallback = adm.poolFor(`https://other-${bad.replace(/\W/g, '')}.example/v1`);
+      for (let i = 0; i < 5; i += 1) fallback.admit(`h${i}`, `B${i}`);
+      assert.equal(fallback.stats().active, 4, `${bad}: not a whole number ≥ 1, so the default 4`);
+    }
+  } finally {
+    if (was === undefined) delete process.env.J41_UPSTREAM_MAX_CONCURRENT; else process.env.J41_UPSTREAM_MAX_CONCURRENT = was;
+    adm._resetPools();
+  }
+});
+
+test('review 2: a timed-out buyer ahead of the pointer leaves the next turn where it was', async () => {
+  const timers = [];
+  const pool = adm.createPool({ upstreamId: 'u', maxConcurrent: 1,
+    setTimeoutFn: (fn, ms) => { const t = { fn, ms, unref() {} }; timers.push(t); return t; }, clearTimeoutFn: () => {} });
+  const first = await pool.admit('x', 'X');
+  const order = [];
+  let current = null;
+  const track = (name, p) => p.then((r) => { if (typeof r === 'function') { order.push(name); current = r; } else order.push(`${name}:429`); });
+  track('a1', pool.admit('a', 'A'));
+  track('a2', pool.admit('a', 'A'));
+  track('b1', pool.admit('b', 'B'));
+  track('c1', pool.admit('c', 'C'));
+  first();
+  await flush();
+  assert.deepEqual(order, ['a1'], 'A served; B has the next turn');
+  timers[1].fn(); // a2 times out: A leaves the line from ahead of the pointer
+  await flush();
+  for (let i = 0; i < 2; i += 1) { current(); await flush(); }
+  assert.deepEqual(order, ['a1', 'a2:429', 'b1', 'c1']);
 });

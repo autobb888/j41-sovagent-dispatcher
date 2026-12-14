@@ -37,6 +37,11 @@ const { intakeKeypair } = require('./access-contract-intake');
 const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
 /** States a predecessor may be in (as Junction41 checks it). */
 const PRED_LIVE = ['active', 'paused', 'suspended'];
+/** States with no further use for a contract's keys. */
+const DEAD = ['refused', 'expired_unpaid'];
+/** States whose record's confirmed payments reconcile credits. */
+const CREDITABLE = ['active', 'paused', 'suspended', 'ended'];
+const HEX64 = /^[0-9a-f]{64}$/;
 
 /** A decimal amount (up to 8 places) in satoshis. */
 function toSats(v) {
@@ -205,10 +210,7 @@ function createSellerEngine({
       role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, kind: c.kind, mode: c.mode, termDays: c.termDays,
       price: c.price, currency: c.currency, pay: c.payAddress, pred, carry: c.carry, ref, buyerKeyId: c.buyerKeyId,
       buyerSigPk: c.buyerSigPk, sellerSigPk: hex(sellerSigPk), state: 'accepting', answer,
-    });
-    store.setKey(c.nonce, 'kGrant', kGrant);
-    store.setKey(c.nonce, 'kContract', kContract);
-    store.setKey(c.nonce, 'sellerSigSk', sellerSigSk);
+    }, { kContract, sellerSigSk }); // review 3: one write; review 8: K_grant is spent once K_contract exists
     // 11.
     return send(c, store.get(c.nonce), 'accepted');
   }
@@ -229,10 +231,13 @@ function createSellerEngine({
     }
     if (!fresh.length) return;
     store.update(c.nonce, (r) => {
+      // Review 10: another event may have credited these while txCheck ran: filter again where the ledger changes.
+      const have = new Set(r.ledger.creditedTxids || []);
+      const add = fresh.filter((p) => !have.has(p.txid));
       let sats = BigInt(r.ledger.creditedSats || '0');
-      for (const p of fresh) sats += toSats(p.amount);
+      for (const p of add) sats += toSats(p.amount);
       r.ledger.creditedSats = sats.toString();
-      r.ledger.creditedTxids = [...(r.ledger.creditedTxids || []), ...fresh.map((p) => p.txid)];
+      r.ledger.creditedTxids = [...(r.ledger.creditedTxids || []), ...add.map((p) => p.txid)];
     });
     store.flush();
   }
@@ -250,7 +255,7 @@ function createSellerEngine({
 
   /**
    * A contract webhook: contract.requested answers the request; every other event mirrors the record's state into
-   * the store (the pool counts it); contract.active and contract.topup credit, contract.settled credits renewals.
+   * the store (the pool counts it); a live or ended contract's confirmed payments are credited, a settlement credits renewals.
    */
   async function onContractEvent(type, id) {
     if (type === 'contract.requested') return onContractRequested(id);
@@ -258,16 +263,73 @@ function createSellerEngine({
     if (!c || c.seller !== seller) return { ok: false, reason: 'not_ours' };
     const rec = store.get(c.nonce);
     if (!rec || rec.role !== 'seller' || !rec.answer || !rec.answer.text) return { ok: false, reason: 'unknown' };
+    await sync(c, rec);
+    return { ok: true };
+  }
+
+  /**
+   * Mirror Junction41's record into the store: its state, its confirmed payments (credit is once per txid), and its
+   * settlement (renewals credited). A dead or settled contract's keys are erased (review 8).
+   */
+  async function sync(c, rec) {
     if (rec.state !== c.state) {
       store.update(c.nonce, (r) => { r.state = c.state; });
       store.flush();
     }
-    if (type === 'contract.active' || type === 'contract.topup') await credit(c);
-    if (type === 'contract.settled') await creditCarried(c);
-    return { ok: true };
+    if (CREDITABLE.includes(c.state)) await credit(c);
+    if (c.settledAt && !rec.settled) {
+      await creditCarried(c);
+      store.update(c.nonce, (r) => { r.settled = true; });
+      store.flush();
+    }
+    if (c.settledAt || DEAD.includes(c.state)) store.eraseKeys(c.nonce);
   }
 
-  return { onContractRequested, onContractEvent };
+  /**
+   * Review 7: webhooks can be missed (a restart, an outage). Read every open contract's record again, answer an accept
+   * that never reached Junction41, and answer requests this dispatcher never heard of. Run at start and on a timer.
+   */
+  async function reconcile() {
+    const out = { synced: 0, answered: 0, failed: 0 };
+    for (const rec of store.list()) {
+      if (rec.role !== 'seller' || rec.settled || DEAD.includes(rec.state) || rec.state === 'full') continue;
+      try {
+        const c = await client.getContract(rec.id);
+        if (!c || c.seller !== seller || c.nonce !== rec.nonce) continue;
+        if (c.state === 'requested' && (rec.state === 'accepting' || rec.state === 'full_pending')) {
+          await onContractRequested(rec.id);
+          out.answered += 1;
+        } else if (rec.answer && rec.answer.text) {
+          await sync(c, rec);
+          out.synced += 1;
+        }
+      } catch (e) {
+        out.failed += 1;
+        log(`${tag(rec.nonce)} reconcile failed: ${String((e && e.message) || e).slice(0, 200)}`);
+      }
+    }
+    let waiting = [];
+    try {
+      const listed = await client.listContracts({ role: 'seller', state: 'requested', limit: 200 });
+      waiting = Array.isArray(listed) ? listed : [];
+    } catch (e) {
+      out.failed += 1;
+      log(`reconcile: listing requested contracts failed: ${String((e && e.message) || e).slice(0, 200)}`);
+    }
+    for (const c of waiting) {
+      if (!c || typeof c.id !== 'string' || !HEX64.test(String(c.nonce)) || store.has(c.nonce)) continue;
+      try {
+        await onContractRequested(c.id);
+        out.answered += 1;
+      } catch (e) {
+        out.failed += 1;
+        log(`${tag(c.nonce)} reconcile: answering failed: ${String((e && e.message) || e).slice(0, 200)}`);
+      }
+    }
+    return out;
+  }
+
+  return { onContractRequested, onContractEvent, reconcile };
 }
 
 module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE };

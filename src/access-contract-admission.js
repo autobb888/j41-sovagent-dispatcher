@@ -12,7 +12,10 @@
  *   at once or, for a call pushed out, as what its promise resolves to.
  * - A per-job hire holds one slot from spawn to end (hold): it never waits and is never refused (the job is paid and
  *   running), but contracts and proxy calls see the capacity it uses. The job's model calls run in the job's own
- *   process, so the dispatcher counts the job, not each call; a sweep releases a hold whose job is gone.
+ *   process, so the dispatcher counts the job, not each call; a sweep releases a hold whose job is gone. Holds never
+ *   take the last slot (review 2): however many jobs run, one call at a time is still served.
+ * - A queued call waits at most QUEUE_WAIT_MS, then resolves to the 429 (review 2).
+ * - The default size is J41_UPSTREAM_MAX_CONCURRENT (a whole number ≥ 1), else 4; a seller's terms set their pool's.
  * - Before the pool, perContractLimits applies a contract's rps and concurrency, and a pass's daily unit cap.
  */
 
@@ -20,11 +23,23 @@ const { takeToken } = require('./proxy-rate-limiter');
 
 const DEFAULT_MAX_CONCURRENT = 4;
 const DEFAULT_QUEUE_BOUND = 64;
+const QUEUE_WAIT_MS = 30_000;
 
-function createPool({ upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueBound = DEFAULT_QUEUE_BOUND }) {
+function defaultMax() {
+  const n = Number(process.env.J41_UPSTREAM_MAX_CONCURRENT);
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_CONCURRENT;
+}
+
+function createPool({
+  upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueBound = DEFAULT_QUEUE_BOUND, queueWaitMs = QUEUE_WAIT_MS,
+  setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
+}) {
   let max = Math.max(1, maxConcurrent);
-  let active = 0;
+  let active = 0; // calls holding a slot
+  let held = 0; // running per-job hires
   let queued = 0;
+  /** Slots in use: calls, and holds up to all but one slot. */
+  const used = () => active + Math.min(held, max - 1);
   const ring = []; // buyers with waiting work, in serving order
   let at = 0; // the next buyer to serve
   const byBuyer = new Map(); // buyer → { ring: holders with waiting work, at, queues: Map<holder, resolve[]>, count }
@@ -40,14 +55,15 @@ function createPool({ upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueB
   }
 
   function pump() {
-    while (active < max && queued > 0) {
+    while (used() < max && queued > 0) {
       if (at >= ring.length) at = 0;
       const buyer = ring[at];
       const b = byBuyer.get(buyer);
       if (b.at >= b.ring.length) b.at = 0;
       const holder = b.ring[b.at];
       const q = b.queues.get(holder);
-      const resolve = q.shift();
+      const waiter = q.shift();
+      clearTimeoutFn(waiter.timer);
       queued -= 1;
       b.count -= 1;
       active += 1;
@@ -63,31 +79,46 @@ function createPool({ upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueB
       } else {
         at += 1;
       }
-      resolve(makeRelease());
+      waiter.resolve(makeRelease());
     }
   }
 
   const retryAfter = () => Math.max(1, Math.ceil((queued + 1) / max));
 
-  /** Drop the newest waiting call of `buyer`'s longest holder queue; its promise resolves to a 429. */
+  /** Take one waiting call out of the line, keeping both pointers on the same next turn; it resolves to the 429. */
+  function drop(buyer, holder, waiter) {
+    const b = byBuyer.get(buyer);
+    const q = b && b.queues.get(holder);
+    const i = q ? q.indexOf(waiter) : -1;
+    if (i < 0) return;
+    q.splice(i, 1);
+    clearTimeoutFn(waiter.timer);
+    queued -= 1;
+    b.count -= 1;
+    if (q.length === 0) {
+      b.queues.delete(holder);
+      const hi = b.ring.indexOf(holder);
+      b.ring.splice(hi, 1);
+      if (hi < b.at) b.at -= 1;
+    }
+    if (b.ring.length === 0) {
+      byBuyer.delete(buyer);
+      const bi = ring.indexOf(buyer);
+      ring.splice(bi, 1);
+      if (bi < at) at -= 1;
+    }
+    waiter.resolve({ reject: 429, retryAfterSec: retryAfter() });
+  }
+
+  /** Drop the newest waiting call of `buyer`'s longest holder queue. */
   function pushOut(buyer) {
     const b = byBuyer.get(buyer);
     let hi = 0;
     for (let i = 1; i < b.ring.length; i += 1) {
       if (b.queues.get(b.ring[i]).length > b.queues.get(b.ring[hi]).length) hi = i;
     }
-    const holder = b.ring[hi];
-    const q = b.queues.get(holder);
-    const resolve = q.pop();
-    queued -= 1;
-    b.count -= 1;
-    if (q.length === 0) {
-      b.queues.delete(holder);
-      b.ring.splice(hi, 1);
-      if (hi < b.at) b.at -= 1;
-    }
-    // The buyer keeps waiting work: it is pushed out only while it has at least two calls waiting.
-    resolve({ reject: 429, retryAfterSec: retryAfter() });
+    const q = b.queues.get(b.ring[hi]);
+    drop(buyer, b.ring[hi], q[q.length - 1]);
   }
 
   return {
@@ -97,7 +128,7 @@ function createPool({ upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueB
      * queue is full. A queued call pushed out by a buyer with fewer waiting calls resolves to that 429 instead.
      */
     admit(holder, buyer) {
-      if (active < max && queued === 0) {
+      if (used() < max && queued === 0) {
         active += 1;
         return Promise.resolve(makeRelease());
       }
@@ -125,19 +156,30 @@ function createPool({ upstreamId, maxConcurrent = DEFAULT_MAX_CONCURRENT, queueB
       }
       queued += 1;
       entry.count += 1;
-      return new Promise((resolve) => q.push(resolve));
+      return new Promise((resolve) => {
+        const waiter = { resolve, timer: null };
+        waiter.timer = setTimeoutFn(() => drop(buyer, holder, waiter), queueWaitMs);
+        if (waiter.timer && typeof waiter.timer.unref === 'function') waiter.timer.unref();
+        q.push(waiter);
+      });
     },
-    /** A slot taken at once, past the pool if need be (a running per-job hire). */
+    /** A slot taken at once, past the pool if need be (a running per-job hire); holds never take the last slot. */
     hold() {
-      active += 1;
-      return makeRelease();
+      held += 1;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        held -= 1;
+        pump();
+      };
     },
     setMax(n) {
       max = Math.max(1, n);
       pump();
     },
     stats() {
-      return { active, queued, buyers: ring.length };
+      return { active, queued, buyers: ring.length, held };
     },
   };
 }
@@ -161,7 +203,7 @@ function poolFor(url, opts = {}) {
   if (!id) throw new Error('An upstream is an http(s) URL');
   let pool = pools.get(id);
   if (!pool) {
-    pool = createPool({ upstreamId: id, ...opts });
+    pool = createPool({ upstreamId: id, maxConcurrent: defaultMax(), ...opts });
     pools.set(id, pool);
   } else if (Number.isInteger(opts.maxConcurrent)) {
     pool.setMax(opts.maxConcurrent);

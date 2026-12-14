@@ -20,47 +20,7 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const { testKey } = require('./helpers/real-identity');
 const { makeContractRequest, resign, sha256Hex, hex } = require('./helpers/contract-fixtures');
 
-const SELLER = 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH';
-const BUYER = 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km';
-const OTHER_BUYER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
-const PAY = 'RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP';
-const FEE = 'RFgbPkbeFADR2tMk6sAW9teTKtzTbWnTMT';
-const TERMS_HASH = 'ab'.repeat(32);
-const NOW = Math.floor(Date.now() / 1000);
-
-function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'accept-')); }
-const plainKeystore = { isUnlocked: () => false };
-
-async function world({ maxContracts = 2, listingOver = {}, txCheck = null } = {}) {
-  const sellerKey = testKey();
-  const buyerKey = testKey();
-  const intakeStore = intake.createIntakeStore(tmpDir(), { keystore: plainKeystore });
-  const sellerIntake = await intake.currentIntake({ store: intakeStore, seller: SELLER, now: NOW });
-  const store = createContractStore(tmpDir(), { keystore: plainKeystore });
-  const records = new Map();
-  const answers = [];
-  const logs = [];
-  const client = {
-    getContract: async (id) => records.get(id),
-    acceptContract: async (id, body) => { answers.push({ id, body }); return { id }; },
-  };
-  const engine = createSellerEngine({
-    seller: SELLER, network: 'verustest', client, intakeStore, store,
-    keyChecker: { checkIdentity: async (iaddr) => (iaddr === BUYER
-      ? { ok: true, state: { primaryaddresses: [buyerKey.address], minimumsignatures: 1 } }
-      : { ok: false, reason: 'chain_mismatch' }) },
-    signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
-    listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
-    now: () => NOW, log: (l) => logs.push(l), txCheck,
-  });
-  const request = async (over = {}) => {
-    const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: sellerIntake.keypair.pub,
-      termsHash: TERMS_HASH, pay: PAY, feePay: FEE, ts: NOW, ...over });
-    records.set(req.record.id, req.record);
-    return req;
-  };
-  return { sellerKey, buyerKey, sellerIntake, store, records, answers, logs, engine, request, client };
-}
+const { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore } = require('./helpers/seller-world');
 
 test('a good request is accepted: the accept wrap opens to the buyer\'s keys and both sides derive one K_contract', async () => {
   const w = await world();
@@ -83,7 +43,7 @@ test('a good request is accepted: the accept wrap opens to the buyer\'s keys and
   });
   const kBuyer = deriveContractKey({ kGrant: req.kGrant, s, contractNonce: req.nonce, ref: req.record.ref });
   assert.equal(hex(w.store.key(req.nonce, 'kContract')), hex(kBuyer));
-  assert.equal(hex(w.store.key(req.nonce, 'kGrant')), hex(req.kGrant));
+  assert.equal(w.store.key(req.nonce, 'kGrant'), null, 'K_grant is spent once K_contract exists (review 8)');
   const rec = w.store.get(req.nonce);
   assert.equal(rec.state, 'accepted');
   assert.equal(rec.buyer, BUYER);
@@ -334,7 +294,7 @@ test('credit: a carried amount is credited when the predecessor settles (C2), on
   const otherRenewal = await w.request({ pred: second.nonce, carry: 'all' });
   await w.engine.onContractRequested(otherRenewal.record.id);
   w.records.set(otherRenewal.record.id, { ...otherRenewal.record, state: 'active', carriedAmount: '0.7', credited: [] });
-  w.records.set(first.record.id, { ...first.record, state: 'ended', credited: [] });
+  w.records.set(first.record.id, { ...first.record, state: 'ended', settledAt: '2026-12-14T00:00:00.000Z', credited: [] });
   await w.engine.onContractEvent('contract.settled', first.record.id);
   assert.equal(w.store.get(renewal.nonce).ledger.carriedSats, '30000000');
   assert.equal(w.store.get(noCarry.nonce).ledger.carriedSats, undefined, 'Carry:0 carries nothing');

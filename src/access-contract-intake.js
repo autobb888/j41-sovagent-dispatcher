@@ -74,7 +74,8 @@ function createIntakeStore(dir, { keystore }) {
   return {
     dir,
     epochs() {
-      return read().map((e) => ({ epoch: e.epoch, createdAt: e.createdAt })).sort((a, b) => a.epoch - b.epoch);
+      return read().map((e) => ({ epoch: e.epoch, createdAt: e.createdAt, publishedAt: e.publishedAt }))
+        .sort((a, b) => a.epoch - b.epoch);
     },
     secret(epoch) {
       const e = read().find((x) => x.epoch === epoch);
@@ -96,6 +97,14 @@ function createIntakeStore(dir, { keystore }) {
     },
     erase(epoch) {
       write(read().filter((x) => x.epoch !== epoch));
+    },
+    /** Review 9: when an epoch's binding was first published (buyers can only use an epoch from then on). */
+    markPublished(epoch, at) {
+      const epochs = read();
+      const e = epochs.find((x) => x.epoch === epoch);
+      if (!e || e.publishedAt !== undefined) return;
+      e.publishedAt = at;
+      write(epochs);
     },
   };
 }
@@ -161,18 +170,44 @@ function retireEpochs({ store, currentEpoch, isPending, log = () => {} }) {
  * Run `tick` now and every 3 days (the timer does not keep the process alive). A tick that throws is logged and the
  * next one runs on time. The seller engine's tick is: currentIntake, publishIntake, retireEpochs.
  */
-function startIntakeTimer({ tick, everyMs = REFRESH_MS, setIntervalFn = setInterval, clearIntervalFn = clearInterval, log = () => {} }) {
+/** Review 9: a failed refresh is retried after 1 minute, doubling to at most 1 hour, until one succeeds. */
+const RETRY_FIRST_MS = 60_000;
+const RETRY_MAX_MS = 3_600_000;
+
+function startIntakeTimer({
+  tick, everyMs = REFRESH_MS, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
+  setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, log = () => {},
+}) {
+  let backoff = 0;
+  let retry = null;
+  let stopped = false;
   const run = async () => {
+    if (retry) {
+      clearTimeoutFn(retry);
+      retry = null;
+    }
     try {
       await tick();
+      backoff = 0;
     } catch (e) {
-      log(`intake: refresh failed (${(e && e.code) || 'error'}): ${String((e && e.message) || e).slice(0, 200)}`);
+      backoff = backoff ? Math.min(backoff * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
+      log(`intake: refresh failed (${(e && e.code) || 'error'}): ${String((e && e.message) || e).slice(0, 200)}; retry in ${backoff / 1000} s`);
+      if (stopped) return;
+      retry = setTimeoutFn(run, backoff);
+      if (retry && typeof retry.unref === 'function') retry.unref();
     }
   };
   const first = run();
   const handle = setIntervalFn(run, everyMs);
   if (handle && typeof handle.unref === 'function') handle.unref();
-  return { first, stop: () => clearIntervalFn(handle) };
+  return {
+    first,
+    stop: () => {
+      stopped = true;
+      clearIntervalFn(handle);
+      if (retry) clearTimeoutFn(retry);
+    },
+  };
 }
 
 module.exports = {

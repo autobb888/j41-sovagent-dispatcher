@@ -32,6 +32,11 @@ const STATE_FILE = 'contract-keychecks.json';
 const BINDING_RE = /^J41-KEY-V2\|intake\|j41-seal-v2\|(i[1-9A-HJ-NP-Za-km-z]{20,60})\|-\|([0-9]{1,10})\|([0-9a-f]{86})\|([0-9a-f]{64})\|([a-z0-9-]+(?:,[a-z0-9-]+)*)\|([0-9]{1,12})\|([0-9]{1,12})$/;
 const FRESH_RE = /^J41-FRESH\|(i[1-9A-HJ-NP-Za-km-z]{20,60})\|([0-9a-f]{64})\|([0-9]{1,10})\|([0-9]{1,12})$/;
 
+/** The identity flag a revoked identity carries (verus-wiki command-reference/identity.md). */
+const IDENTITY_REVOKED = 0x8000;
+/** Review 4: Junction41's and chainvue's chain tips may differ by this many blocks; the lower is used. */
+const TIP_SLACK = 3;
+
 function sha256Hex(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
@@ -44,6 +49,7 @@ function normalState(identity, entryHeight, atHeight) {
     minimumsignatures: identity.minimumsignatures,
     revocationauthority: identity.revocationauthority,
     recoveryauthority: identity.recoveryauthority,
+    revoked: (Number(identity.flags) & IDENTITY_REVOKED) !== 0,
   };
 }
 
@@ -72,14 +78,19 @@ function j41Source(client) {
  * chainvue as a source. Its address is an open owner question (preflight step 1); until one is configured every call
  * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly.
  */
-function chainvueSource({ getIdentityAt } = {}) {
+function chainvueSource({ getIdentityAt, getHeight } = {}) {
+  const unconfigured = () => {
+    const e = new Error('chainvue is not configured');
+    e.code = 'CHAINVUE_UNCONFIGURED';
+    return e;
+  };
   return {
+    async getHeight() {
+      if (typeof getHeight !== 'function') throw unconfigured();
+      return getHeight();
+    },
     async getIdentityAt(iaddr, height) {
-      if (typeof getIdentityAt !== 'function') {
-        const e = new Error('chainvue is not configured');
-        e.code = 'CHAINVUE_UNCONFIGURED';
-        throw e;
-      }
+      if (typeof getIdentityAt !== 'function') throw unconfigured();
       return getIdentityAt(iaddr, height);
     },
   };
@@ -90,7 +101,8 @@ function sameState(a, b) {
   const keys = (s) => [...s.primaryaddresses].map(String).sort().join(',');
   return a.atHeight === b.atHeight && a.height === b.height && keys(a) === keys(b)
     && a.minimumsignatures === b.minimumsignatures
-    && a.revocationauthority === b.revocationauthority && a.recoveryauthority === b.recoveryauthority;
+    && a.revocationauthority === b.revocationauthority && a.recoveryauthority === b.recoveryauthority
+    && typeof a.revoked === 'boolean' && a.revoked === b.revoked;
 }
 
 /** Verify a `signdata` (over sha256 of the text) or `signmessage` signature locally against an identity's state. */
@@ -161,8 +173,17 @@ function refuse(reason) {
 function createKeyChecker({ j41, chainvue, client, state, network, now = () => Math.floor(Date.now() / 1000) }) {
   const cache = new Map();
 
-  async function checkIdentity(iaddr, height) {
-    const h = Number.isInteger(height) ? height : await j41.getHeight();
+  async function checkIdentity(iaddr) {
+    // Review 4: the height is not Junction41's alone, so it cannot name an old height where both agree on old keys.
+    const ourTip = await j41.getHeight();
+    let cvTip;
+    try {
+      cvTip = await chainvue.getHeight();
+    } catch {
+      return refuse('chainvue_unreachable');
+    }
+    if (!Number.isInteger(cvTip) || Math.abs(cvTip - ourTip) > TIP_SLACK) return refuse('height_mismatch');
+    const h = Math.min(ourTip, cvTip);
     let cv;
     try {
       cv = await chainvue.getIdentityAt(iaddr, h);
@@ -171,6 +192,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     }
     const ours = await j41.getIdentityAt(iaddr, h);
     if (!sameState(cv, ours)) return refuse('chain_mismatch');
+    if (ours.revoked) return refuse('revoked');
     return { ok: true, state: ours };
   }
 

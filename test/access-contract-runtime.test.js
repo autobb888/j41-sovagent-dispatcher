@@ -35,15 +35,17 @@ const identityWith = (services) => ({ data: { identity: { name: 'seller', identi
 
 function fakeClient({ sellerKey, buyerKey }) {
   const records = new Map();
-  const calls = { bindings: [], answers: [] };
+  const calls = { bindings: [], answers: [], lists: 0 };
+  const fail = { putKeyBinding: false };
   const entry = (h, primaries, who) => ({ height: h, identity: { primaryaddresses: primaries, minimumsignatures: 1, revocationauthority: who, recoveryauthority: who } });
   return {
-    records, calls,
+    records, calls, fail,
     getChainInfo: async () => ({ blockHeight: 1360000 }),
     getIdentityHistory: async ({ identity }) => ({ data: { history: [entry(1000, [identity === BUYER ? buyerKey.address : sellerKey.address], identity)] } }),
     getService: async (id) => (id === 'svc-1' ? { id, name: 'duskseek' } : null),
     getIdentityRaw: async (iaddr) => (iaddr === SELLER ? identityWith([ENTRY]) : null),
-    putKeyBinding: async (b) => { calls.bindings.push(b); return { ok: true }; },
+    putKeyBinding: async (b) => { if (fail.putKeyBinding) throw new Error('Junction41 is down'); calls.bindings.push(b); return { ok: true }; },
+    listContracts: async (q) => { calls.lists += 1; return [...records.values()].filter((r) => r.state === q.state); },
     getKeyBinding: async () => { throw new Error('not used'); },
     getContract: async (id) => records.get(id),
     acceptContract: async (id, body) => { calls.answers.push({ id, body }); return { id }; },
@@ -83,7 +85,7 @@ test('the runtime publishes its intake binding at start and answers a request en
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
   const rt = createContractRuntime({
     iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
-    keystore: { isUnlocked: () => false }, client, chainvue: { getIdentityAt: kc.j41Source(client).getIdentityAt }, now: () => NOW,
+    keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
   });
   await rt.first;
   assert.equal(client.calls.bindings.length, 1);
@@ -114,7 +116,7 @@ test('the runtime retires an old intake epoch only once its successor is 2 hours
   });
   await rt.first;
   assert.ok(ticks.some(([, ms]) => ms === 10_000), 'the store flushes every 10 s');
-  const intakeTick = ticks.find(([, ms]) => ms !== 10_000)[0];
+  const intakeTick = ticks.find(([, ms]) => ms === require('../src/access-contract-intake').REFRESH_MS)[0];
   const intakeMod = require('../src/access-contract-intake');
   t += intakeMod.EPOCH_SECONDS;
   await intakeTick();
@@ -125,6 +127,63 @@ test('the runtime retires an old intake epoch only once its successor is 2 hours
   t += 1;
   await intakeTick();
   assert.deepEqual(rt.intakeStore.epochs().map((e) => e.epoch), [2]);
+  rt.stop();
+});
+
+test('review 9: an epoch is retired 2 hours after its successor was first published, not created', async () => {
+  const sellerKey = testKey();
+  const client = fakeClient({ sellerKey, buyerKey: testKey() });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
+  let t = NOW;
+  const ticks = [];
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    keystore: { isUnlocked: () => false }, client, chainvue: {}, now: () => t,
+    setIntervalFn: (fn, ms) => { ticks.push([fn, ms]); return { unref() {} }; }, clearIntervalFn: () => {},
+    setTimeoutFn: () => ({ unref() {} }),
+  });
+  await rt.first;
+  const intakeMod = require('../src/access-contract-intake');
+  const intakeTick = ticks.find(([, ms]) => ms === intakeMod.REFRESH_MS)[0];
+  t += intakeMod.EPOCH_SECONDS;
+  client.fail.putKeyBinding = true; // epoch 2 is made, but its binding cannot be published
+  await intakeTick();
+  t += 3 * 3600;
+  await intakeTick();
+  assert.deepEqual(rt.intakeStore.epochs().map((e) => e.epoch), [1, 2], 'no buyer can know epoch 2 yet: epoch 1 stays');
+  client.fail.putKeyBinding = false;
+  await intakeTick();
+  t += 2 * 3600 - 1;
+  await intakeTick();
+  assert.deepEqual(rt.intakeStore.epochs().map((e) => e.epoch), [1, 2]);
+  t += 1;
+  await intakeTick();
+  assert.deepEqual(rt.intakeStore.epochs().map((e) => e.epoch), [2]);
+  rt.stop();
+});
+
+test('review 7: the runtime reconciles at start and every 5 minutes', async () => {
+  const sellerKey = testKey();
+  const buyerKey = testKey();
+  const client = fakeClient({ sellerKey, buyerKey });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
+  const ticks = [];
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
+    setIntervalFn: (fn, ms) => { ticks.push([fn, ms]); return { unref() {} }; }, clearIntervalFn: () => {},
+    setTimeoutFn: () => ({ unref() {} }),
+  });
+  await rt.first;
+  assert.equal(client.calls.lists, 1, 'one reconcile at start, after the intake binding is published');
+  const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
+  const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-1',
+    termsHash: termsHash(TERMS), pay: sellerKey.address, feePay: FEE, ts: NOW });
+  client.records.set(req.record.id, { ...req.record, seller: SELLER });
+  const every = ticks.find(([, ms]) => ms === 5 * 60_000);
+  assert.ok(every, 'a 5-minute reconcile timer');
+  await every[0]();
+  assert.equal(client.calls.answers.length, 1, 'the missed request is answered');
   rt.stop();
 });
 

@@ -24,14 +24,17 @@ const T0 = 1_800_000_000;
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'keycheck-')); }
 function stateOf(primaries, over = {}) {
   return { atHeight: H, height: 1359000, primaryaddresses: primaries, minimumsignatures: 1,
-    revocationauthority: SELLER, recoveryauthority: SELLER, ...over };
+    revocationauthority: SELLER, recoveryauthority: SELLER, revoked: false, ...over };
 }
-function sources(state, { cv = state, j41 = state, cvThrows = false } = {}) {
+function sources(state, { cv = state, j41 = state, cvThrows = false, cvHeight = H } = {}) {
   const calls = { cv: 0, j41: 0 };
   return {
     calls,
     j41: { getHeight: async () => H, getIdentityAt: async (iaddr, h) => { calls.j41++; return j41 && { ...j41, atHeight: h }; } },
-    chainvue: { getIdentityAt: async (iaddr, h) => { calls.cv++; if (cvThrows) throw new Error('down'); return cv && { atHeight: h, ...cv }; } },
+    chainvue: {
+      getHeight: async () => cvHeight,
+      getIdentityAt: async (iaddr, h) => { calls.cv++; if (cvThrows) throw new Error('down'); return cv && { ...cv, atHeight: h }; },
+    },
   };
 }
 
@@ -67,7 +70,6 @@ test('identity state must agree between chainvue and Junction41 on keys, thresho
     { ...s, revocationauthority: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' },
     { ...s, recoveryauthority: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' },
     { ...s, height: 1359001 },
-    { ...s, atHeight: H - 1 },
     null,
   ]) {
     const r = await checker({ src: sources(s, { cv }), now: () => T0 }).checkIdentity(SELLER);
@@ -91,7 +93,7 @@ test('Junction41\'s state is the last history entry at or below the height', asy
   } };
   const src = kc.j41Source(client);
   assert.equal(await src.getHeight(), H);
-  assert.deepEqual(await src.getIdentityAt(SELLER, 1359400), { atHeight: 1359400, height: 1359000, primaryaddresses: ['Rb'], minimumsignatures: 1, revocationauthority: SELLER, recoveryauthority: SELLER });
+  assert.deepEqual(await src.getIdentityAt(SELLER, 1359400), { atHeight: 1359400, height: 1359000, primaryaddresses: ['Rb'], minimumsignatures: 1, revocationauthority: SELLER, recoveryauthority: SELLER, revoked: false });
 });
 
 test('signatures verify locally against the agreed state, in both forms', async () => {
@@ -243,4 +245,36 @@ test('sticky v2: once a seller\'s v2 binding has passed, the legacy grant path r
   assert.notEqual(other.code, 'use_contract');
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   assert.equal((cli.match(/keyState: createKeyCheckState\(path\.join\(AGENTS_DIR, buyerAgentId\)\)/g) || []).length, 2, 'both legacy call sites pass the buyer\'s key-check state');
+});
+
+test('review 4: a revoked identity is refused, and both sources must agree on the revoked flag', async () => {
+  const s = stateOf(['RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP']);
+  const gone = { ...s, revoked: true };
+  assert.deepEqual(await checker({ src: sources(gone), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'revoked' });
+  assert.deepEqual(await checker({ src: sources(s, { cv: gone }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chain_mismatch' });
+  assert.deepEqual(await checker({ src: sources(s, { cv: { ...s, revoked: undefined } }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chain_mismatch' },
+    'a source that does not say is not taken as unrevoked');
+  const silent = { ...s, revoked: undefined };
+  assert.deepEqual(await checker({ src: sources(silent), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chain_mismatch' },
+    'nor are two sources that both do not say');
+  // Junction41's source reads the flag (0x8000) from the history entry.
+  const entry = (flags) => ({ height: 1359000, identity: { primaryaddresses: ['Rb'], minimumsignatures: 1, revocationauthority: SELLER, recoveryauthority: SELLER, flags } });
+  for (const [flags, revoked] of [[0x8000, true], [0x8002, true], [0x2, false], [0, false]]) {
+    const src = kc.j41Source({ getIdentityHistory: async () => ({ data: { history: [entry(flags)] } }) });
+    assert.equal((await src.getIdentityAt(SELLER, 1359400)).revoked, revoked, `flags ${flags}`);
+  }
+});
+
+test('review 4: the chain tip comes from both sources; more than 3 blocks apart is refused, else the lower is used', async () => {
+  const s = stateOf(['RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP']);
+  const near = await checker({ src: sources(s, { cvHeight: H - 3 }), now: () => T0 }).checkIdentity(SELLER);
+  assert.equal(near.ok, true);
+  assert.equal(near.state.atHeight, H - 3, 'the lower tip');
+  assert.equal((await checker({ src: sources(s, { cvHeight: H + 3 }), now: () => T0 }).checkIdentity(SELLER)).state.atHeight, H);
+  assert.deepEqual(await checker({ src: sources(s, { cvHeight: H - 4 }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'height_mismatch' });
+  assert.deepEqual(await checker({ src: sources(s, { cvHeight: H + 4 }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'height_mismatch' });
+  const noTip = sources(s);
+  delete noTip.chainvue.getHeight;
+  assert.deepEqual(await checker({ src: noTip, now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chainvue_unreachable' });
+  assert.deepEqual(await kc.chainvueSource({ getIdentityAt: async () => s }).getHeight().catch((e) => e.code), 'CHAINVUE_UNCONFIGURED');
 });

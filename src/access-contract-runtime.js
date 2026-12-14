@@ -18,6 +18,7 @@ const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const RETIRE_AFTER_SECONDS = 2 * 3600;
+const RECONCILE_MS = 5 * 60_000;
 
 const identityOf = (raw) => (raw && raw.data) || raw;
 
@@ -57,6 +58,7 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
 function createContractRuntime({
   iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
   now = () => Math.floor(Date.now() / 1000), log = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
+  setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -76,25 +78,44 @@ function createContractRuntime({
     const t = now();
     const intake = await currentIntake({ store: intakeStore, seller: iAddress, now: t, log });
     await publishIntake({ client, signer: intakeSigner, seller: iAddress, intake, now: t, log });
+    intakeStore.markPublished(intake.epoch, t);
     const epochs = intakeStore.epochs();
     retireEpochs({
       store: intakeStore, currentEpoch: intake.epoch, log,
       isPending: (e) => {
         const next = epochs.find((x) => x.epoch === e + 1);
-        return !next || t - next.createdAt < RETIRE_AFTER_SECONDS;
+        // Review 9: from the successor's first publish; until then no buyer can know it.
+        return !next || next.publishedAt === undefined || t - next.publishedAt < RETIRE_AFTER_SECONDS;
       },
     });
   }
 
+  // Review 7: missed webhooks are recovered by reading Junction41 again, at start and every 5 minutes.
+  let reconciling = null;
+  const reconcile = () => {
+    if (!reconciling) {
+      reconciling = engine.reconcile()
+        .then((n) => { if (n.answered || n.failed) log(`contracts: reconcile answered ${n.answered}, synced ${n.synced}, failed ${n.failed}`); })
+        .catch((e) => log(`contracts: reconcile failed: ${String((e && e.message) || e).slice(0, 200)}`))
+        .finally(() => { reconciling = null; });
+    }
+    return reconciling;
+  };
+
   store.start();
-  const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn });
+  const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
+  const first = timer.first.then(reconcile);
+  const every = setIntervalFn(reconcile, RECONCILE_MS);
+  if (every && typeof every.unref === 'function') every.unref();
   return {
     intakeStore,
     store,
-    first: timer.first,
+    first,
     onContractEvent: (type, id) => engine.onContractEvent(type, id),
+    reconcile,
     stop() {
       timer.stop();
+      clearIntervalFn(every);
       store.stop();
     },
   };
