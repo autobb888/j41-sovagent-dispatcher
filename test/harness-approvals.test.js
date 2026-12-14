@@ -169,7 +169,7 @@ test('an approval survives a restart between the decision and 1C: the same local
   const t = setup();
   const a = await t.ap.submit('h1', ask());
   t.buyer.requestContract = (o) => { t.buyer.calls.push(o); throw new Error('crash before 1C stored it'); };
-  await assert.rejects(t.ap.approve(a.requestId));
+  assert.equal((await t.ap.approve(a.requestId)).state, 'approved', 'review M10: answered as approved, asked again later');
   assert.equal(t.ap.get(a.requestId).state, 'approved');
   const localId = t.ap.get(a.requestId).localId;
   t.buyer = fakeBuyer();
@@ -215,6 +215,26 @@ test('every decision is on the audit chain, and an edited line fails verifyAudit
   const t2 = t.make();
   await t2.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2' }));
   assert.equal(verifyAuditLog(t.dir).ok, true);
+});
+
+test('review M10: 1C failing in an unexpected way leaves the request approved and answered; it is asked again with the same localId', async () => {
+  const t = setup();
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['metered_term'], maxTotal: '10', dailyCap: '10' }]);
+  let fail = 1;
+  const real = t.buyer.requestContract;
+  t.buyer.requestContract = (o) => { if (fail > 0) { fail -= 1; throw new Error('EIO: the store could not be written'); } return real(o); };
+  const r = await t.ap.submit('h1', ask());
+  assert.equal(r.state, 'approved', 'answered, so the harness\'s idempotency key records it');
+  assert.ok(r.requestId);
+  const localId = t.ap.get(r.requestId).localId;
+  assert.match(localId, /^[0-9a-f]{64}$/);
+  t.ap.retryApproved();
+  assert.equal(t.ap.get(r.requestId).state, 'in_progress');
+  assert.equal(t.buyer.calls.length, 1);
+  assert.equal(t.buyer.calls[0].localId, localId, 'the same purchase, never a second');
+  assert.equal(t.ap.list({ harnessId: 'h1' }).length, 1);
+  t.ap.retryApproved();
+  assert.equal(t.buyer.calls.length, 1, 'a request in progress is not asked again');
 });
 
 test('review M4: a crash between the audit line and its head is read as that, not as tampering, and the chain goes on', async () => {

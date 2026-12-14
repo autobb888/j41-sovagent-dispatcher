@@ -365,9 +365,13 @@ function createApprovals({
         moved(r);
         return r;
       }
-      throw e; // left `approved`: start() asks 1C again with the same localId
+      // Review M10: anything else leaves the request `approved` with its localId, and answers with it, so the harness's
+      // idempotency key records it and a retry replays it rather than buying again. 1C is asked again with the same
+      // localId (retryApproved, on the sweep timer, and at start).
+      log(`[approvals] ${r.id}: 1C did not take the purchase yet (${e && e.message}); it is asked again`);
+      return save(r, { beginError: String((e && e.message) || 'error').slice(0, 120) });
     }
-    r = save(r, { state: 'in_progress' });
+    r = save(r, { state: 'in_progress', beginError: null });
     moved(r, { localId: r.localId });
     follow(r.localId);
     return r;
@@ -375,6 +379,14 @@ function createApprovals({
 
   function follow(localId) {
     Promise.resolve(buyer.whenDone(localId)).then((outcome) => settle(localId, outcome)).catch((e) => log(`[approvals] following ${localId.slice(0, 12)}…: ${e.message}`));
+  }
+
+  /** Ask 1C again for every approved request it has not taken (same localId: never a second purchase). */
+  function retryApproved() {
+    for (const r of [...reqs.values()]) {
+      if (r.state !== 'approved' || !r.localId) continue;
+      try { begin(r, r.decidedBy || 'owner'); } catch (e) { log(`[approvals] ${r.id} not resumed: ${e.message}`); }
+    }
   }
 
   /** 1C's outcome code becomes the request's state (I11). */
@@ -587,7 +599,7 @@ function createApprovals({
   }
 
   return {
-    submit, approve, deny, resolvePause, onEvent, sweep, queue, settle,
+    submit, approve, deny, resolvePause, onEvent, sweep, queue, settle, retryApproved,
     get: (id) => { const r = reqs.get(String(id)); return r ? view(r) : null; },
     /** The request that bought a contract (its localId), or null. */
     forContract: (localId) => { const id = byLocal.get(String(localId)); return id && reqs.get(id) ? view(reqs.get(id)) : null; },
@@ -596,12 +608,18 @@ function createApprovals({
     start() {
       for (const r of [...reqs.values()]) {
         try {
-          if (r.state === 'approved') begin(r, r.decidedBy || 'owner');
-          else if (r.state === 'in_progress') follow(r.localId);
+          if (r.state === 'in_progress') follow(r.localId);
         } catch (e) { log(`[approvals] ${r.id} not resumed: ${e.message}`); }
       }
+      retryApproved();
       sweep();
-      if (!timer) { timer = setInterval(() => { try { sweep(); } catch (e) { log(`[approvals] sweep: ${e.message}`); } }, SWEEP_EVERY_MS); timer.unref(); }
+      if (!timer) {
+        timer = setInterval(() => {
+          try { sweep(); } catch (e) { log(`[approvals] sweep: ${e.message}`); }
+          retryApproved();
+        }, SWEEP_EVERY_MS);
+        timer.unref();
+      }
     },
     stop() { if (timer) clearInterval(timer); timer = null; },
   };
