@@ -337,3 +337,55 @@ test('review I2: two top-ups at once: the second is refused while the first is b
   assert.equal(b.reason.code, 'topup_in_progress');
   assert.equal(t.sends.length - before, 1, 'one send');
 });
+
+const finals = (t) => t.checkpoints.filter((c) => c.id === t.id && /\|Final:1\|/.test(c.text));
+
+test('review I4: a contract Junction41 ends (the term sweep) gets its Final:1 checkpoint', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  await t.junctionEnds(t.id);
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 1);
+  assert.match(finals(t)[0].text, new RegExp(`\\|Units:${rec(t).ledger.acc.units}\\|`));
+});
+
+test('review I4: the seller learns of the end after the buyer: Final:1 is tried again until it lands', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  await t.junctionEnds(t.id, { seller: false });
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 1);
+});
+
+test('review I4: the buyer ends before the seller knows: endContract answers, and Final:1 lands once the seller learns', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  t.sellerLate = true;
+  assert.equal((await t.engine.endContract(t.localId)).state, 'ended');
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 1);
+});
+
+test('review I4: a restart while closing out resumes it', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  await t.junctionEnds(t.id, { seller: false });
+  const learns = t.sellerLearns;
+  t.sellerLearns = null;
+  t.restart();
+  t.sellerLearns = learns;
+  t.engine.start();
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 1);
+});
+
+test('review I4: a seller past the bound at the end: nothing signed, the ended contract is not turned back into paused', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  t.w.store.update(t.localId, (r) => { r.ledger.cumUnits += 500; r.ledger.cumPriceSats = String(BigInt(r.ledger.cumPriceSats) + 500n * sats('0.0001')); });
+  await t.junctionEnds(t.id);
+  await t.engine.whenClosed(t.localId);
+  assert.equal(finals(t).length, 0);
+  assert.equal(rec(t).state, 'ended');
+  assert.equal(t.w.records.get(t.id).state, 'ended');
+});

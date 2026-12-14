@@ -75,6 +75,9 @@ const CHECKPOINT_EVERY_CALLS = 100;
 const CHECKPOINT_EVERY_S = 600;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
 const DIVERGENCE_PCT = 2;
+/** Review I4: waits between tries of a refused closing checkpoint (seconds; about 19 minutes in all). */
+const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
+const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch']);
 const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
 /** A renewal switch waits at most this long (seconds) for the predecessor's calls in flight to finish. */
 const SWITCH_DRAIN_S = 180;
@@ -141,6 +144,9 @@ function createBuyerEngine({
     store.flush();
   }
 
+  const closing = new Map();
+  const refusals = new Map();
+
   /** Sleep, cut short by a webhook for this contract (wake). */
   function nap(nonce, ms) {
     return new Promise((resolve) => {
@@ -168,6 +174,7 @@ function createBuyerEngine({
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
     save(nonce, { state: c.state });
+    if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active') closeOut(nonce);
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
     emit(`contract.${c.state}`, { localId: nonce, contractId: rec.id || c.id || null, state: c.state, reason: reason || null });
   }
@@ -757,6 +764,7 @@ function createBuyerEngine({
   async function pause(nonce, reason) {
     const r = store.get(nonce);
     if (r.paused) return;
+    if (!LIVE.includes(r.state)) { log(`[contract] ${nonce.slice(0, 12)}… not paused (${reason}): the contract is ${r.state}`); return; }
     save(nonce, { paused: { reason, at: now() }, state: 'paused' });
     emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason });
     try {
@@ -889,7 +897,7 @@ function createBuyerEngine({
         const a = r.answer || {};
         let good = false;
         try { good = a.text === text && ed25519.verify(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(text, 'utf8'), ch.sellerPub); } catch { good = false; }
-        if (!good) { fault(nonce, 'a checkpoint countersignature that does not verify'); return false; }
+        if (!good) { fault(nonce, 'a checkpoint countersignature that does not verify'); refusals.set(nonce, 'fault'); return false; }
         edit(nonce, (l) => {
           l.cp = { seq, at: now(), calls: 0, units: totals.units, price: fromSats(totals.priceSats), final };
           l.acc = { units: totals.units, priceSats: totals.priceSats.toString() };
@@ -902,16 +910,66 @@ function createBuyerEngine({
       const s = r.msg && r.msg.seller;
       if (r.reason !== 'checkpoint_mismatch' || !s || !Number.isInteger(s.units) || !Number.isInteger(s.seq)) {
         log(`[contract] ${nonce.slice(0, 12)}… checkpoint refused: ${r.reason || r.status}`);
+        refusals.set(nonce, r.reason || `status_${r.status}`);
         return false;
       }
       let sPrice;
-      try { sPrice = toSats(String(s.price)); } catch { return false; }
+      try { sPrice = toSats(String(s.price)); } catch { refusals.set(nonce, 'mismatch'); return false; }
       const bad = totalsFault(nonce, s.units, sPrice, { anyUnits: adopt === 'always' });
-      if (bad) { await pause(nonce, bad); return false; }
+      if (bad) { await pause(nonce, bad); refusals.set(nonce, bad); return false; }
       totals = { units: s.units, priceSats: sPrice };
       seq = Math.max(seq, s.seq + 1);
     }
+    refusals.set(nonce, 'mismatch');
     return false;
+  }
+
+  /**
+   * Review I4: every ended contract gets its Final:1 checkpoint, whoever ended it (the buyer, the seller, Junction41's
+   * term sweep). The seller may learn of the end after the buyer and refuse not_ended until then: the checkpoint is
+   * tried again for about 19 minutes, inside Junction41's 30-minute settle_by. Totals the buyer cannot stand behind,
+   * or a countersignature that does not verify, are not tried again. { first, done }: after the first try, and at the
+   * end.
+   */
+  function closeOut(nonce) {
+    if (closing.has(nonce)) return closing.get(nonce);
+    let firstDone;
+    const first = new Promise((resolve) => { firstDone = resolve; });
+    const done = (async () => {
+      try {
+        for (let i = 0; ; i += 1) {
+          const r = store.get(nonce);
+          if (r.state !== 'ended' || (r.ledger && r.ledger.cp && r.ledger.cp.final)) return true;
+          if (!store.key(nonce, 'kContract')) return false; // settled: the keys are gone
+          let ok = false;
+          let why = null;
+          refusals.delete(nonce);
+          try {
+            ok = await checkpoint(nonce, { final: true });
+            why = ok ? null : refusals.get(nonce) || 'refused';
+          } catch (e) {
+            if (e === STOP) return false;
+            why = (e && e.code) || 'unreachable';
+          }
+          firstDone(ok);
+          if (ok) return true;
+          if (NO_FINAL_RETRY.has(why) || i >= FINAL_RETRY_S.length) {
+            log(`[contract] ${nonce.slice(0, 12)}… the closing checkpoint was not made (${why}): Junction41 settles from the last one`);
+            return false;
+          }
+          await nap(nonce, FINAL_RETRY_S[i] * 1000);
+        }
+      } catch (e) {
+        if (e !== STOP) log(`[contract] ${nonce.slice(0, 12)}… closing checkpoint: ${e && e.message}`);
+        return false;
+      } finally {
+        firstDone(false);
+        closing.delete(nonce);
+      }
+    })();
+    const entry = { first, done };
+    closing.set(nonce, entry);
+    return entry;
   }
 
   /** A sealed 402 carries the seller's checkpoint at its totals: co-signed and posted when it is the buyer's view too. */
@@ -1016,8 +1074,9 @@ function createBuyerEngine({
     const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'ended' });
-    // C4: the closing checkpoint at the totals both sides hold.
-    await checkpoint(nonce, { final: true });
+    // C4: the closing checkpoint at the totals both sides hold. Review I4: the first try is awaited; a seller that has
+    // not yet learned of the end is tried again in the background.
+    await closeOut(nonce).first;
     store.flush();
     return { state: store.get(nonce).state };
   }
@@ -1287,6 +1346,7 @@ function createBuyerEngine({
         if (!mine(r)) continue;
         if (STEPS[r.step]) launch(r.nonce);
         resumeTopups(r);
+        if (r.state === 'ended' && r.step === 'done' && r.outcome === 'active') closeOut(r.nonce);
       }
       switchDue();
     },
@@ -1298,6 +1358,11 @@ function createBuyerEngine({
       stopped = true;
       for (const nonce of wakers.keys()) wake(nonce);
       store.flush();
+    },
+    /** Settles once the contract's closing checkpoint process (review I4) has ended. */
+    whenClosed(localId) {
+      const c = closing.get(localId);
+      return c ? c.done : Promise.resolve();
     },
     /** The process's outcome once it ends (null when stopped). */
     whenDone(localId) {

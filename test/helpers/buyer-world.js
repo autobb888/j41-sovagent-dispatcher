@@ -68,7 +68,7 @@ async function buyerWorld({
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
-    walletError: null, walletReturns: undefined,
+    walletError: null, walletReturns: undefined, sellerLate: false, sellerLearns: null,
     // Task 11: top-up reports that fail (a count), and the not-served reports posted.
     failTopups: 0, notServed: [], loseTopupResponses: 0,
   };
@@ -153,6 +153,13 @@ async function buyerWorld({
     if (t.loseTopupResponses > 0) { t.loseTopupResponses -= 1; throw err(502, 'BAD_GATEWAY'); }
     return view(id);
   }
+  /** Review I4: Junction41 ends a contract itself (the term sweep, the seller's end); each side learns by its own webhook. */
+  t.junctionEnds = async (id, { seller = true, buyer = true } = {}) => {
+    w.records.set(id, { ...w.records.get(id), state: 'ended', endReason: 'term' });
+    if (seller) await w.engine.onContractEvent('contract.ended', id);
+    else t.sellerLearns = () => w.engine.onContractEvent('contract.ended', id);
+    if (buyer) await t.engine.onContractEvent('contract.ended', id);
+  };
   /** Junction41's settlement (1B ledger.settle): a Carry:all successor that has paid gets the deposits less the final cumulative. */
   t.settle = async (id) => {
     const r = w.records.get(id);
@@ -233,7 +240,13 @@ async function buyerWorld({
     },
     endContract: async (id, body) => {
       t.ends.push(body);
-      await move(id, 'ended');
+      if (!t.sellerLate) {
+        await move(id, 'ended');
+        return view(id);
+      }
+      // Review I4: Junction41 ends it at once; the seller's webhook arrives later (t.sellerLearns).
+      w.records.set(id, { ...w.records.get(id), state: 'ended', endReason: 'buyer' });
+      t.sellerLearns = () => w.engine.onContractEvent('contract.ended', id);
       return view(id);
     },
     postContractCheckpoint: async (id, body) => {
@@ -275,7 +288,11 @@ async function buyerWorld({
     },
     emit: (type, data) => t.bus.push({ type, data }),
     now: () => t.clock,
-    sleep: sleep || (async (ms) => { t.clock += Math.ceil(ms / 1000); await new Promise((r) => setImmediate(r)); }),
+    sleep: sleep || (async (ms) => {
+      t.clock += Math.ceil(ms / 1000);
+      if (t.sellerLearns) { const f = t.sellerLearns; t.sellerLearns = null; await f(); } // a late webhook arrives meanwhile
+      await new Promise((r) => setImmediate(r));
+    }),
   });
   t.engine = t.make();
   /** A restart: a new store read from disk, and a new engine over it. */
