@@ -71,4 +71,55 @@ function findContradiction(packs, { unitPriceSats }) {
   return null;
 }
 
-module.exports = { findContradiction, readReceipt };
+/**
+ * Owner round: the buyer's kept receipts, checked as they arrive. Each receipt is read once: its price, the kept receipt
+ * it names as the one before it, and any kept receipt that names it (receipts settle in any order). What load() reads
+ * back is kept and never judged again. Past `max` the oldest is forgotten, as the kept set is. Over the same set it
+ * finds a contradiction exactly when findContradiction does (test/contract-proof.test.js pins it on the vectors).
+ */
+function createReceiptChain({ unitPriceSats, max = 64 }) {
+  const kept = []; // { p, r }, oldest first; r is null for a pack that is not a receipt
+  const byHash = new Map();
+  const byPrev = new Map();
+  const chain = { reads: 0 };
+  function keep(p) {
+    chain.reads += 1;
+    const e = { p, r: readReceipt(p) };
+    kept.push(e);
+    if (e.r) {
+      byHash.set(e.r.hash, e);
+      if (!byPrev.has(e.r.prev)) byPrev.set(e.r.prev, new Set());
+      byPrev.get(e.r.prev).add(e);
+    }
+    while (kept.length > max) forget(kept.shift());
+    return e;
+  }
+  function forget(e) {
+    if (!e.r) return;
+    if (byHash.get(e.r.hash) === e) byHash.delete(e.r.hash);
+    const s = byPrev.get(e.r.prev);
+    if (s) { s.delete(e); if (s.size === 0) byPrev.delete(e.r.prev); }
+  }
+  const broken = (a, b) => b.r.calls !== a.r.calls + 1 || b.r.cumUnits !== a.r.cumUnits + b.r.unitsIn + b.r.unitsOut
+    || b.r.cumPrice !== a.r.cumPrice + b.r.price;
+  chain.load = (packs) => { for (const p of Array.isArray(packs) ? packs : []) keep(p); };
+  chain.add = (p) => {
+    const e = keep(p);
+    if (!e.r) return null;
+    if (e.r.price !== BigInt(e.r.unitsIn + e.r.unitsOut) * unitPriceSats) return { rule: 'price', packs: [p] };
+    const a = byHash.get(e.r.prev);
+    if (a && a !== e && broken(a, e)) return { rule: 'chain', packs: [a.p, p] };
+    for (const b of byPrev.get(e.r.hash) || []) if (b !== e && broken(e, b)) return { rule: 'chain', packs: [p, b.p] };
+    return null;
+  };
+  chain.packs = () => kept.map((e) => e.p);
+  /** The furthest kept receipt (its cumulative is the seller's count), or null. */
+  chain.top = () => {
+    let top = null;
+    for (const e of kept) if (e.r && (!top || e.r.cumUnits > top.cumUnits)) top = { pack: e.p, cumUnits: e.r.cumUnits };
+    return top;
+  };
+  return chain;
+}
+
+module.exports = { findContradiction, readReceipt, createReceiptChain };

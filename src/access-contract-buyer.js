@@ -33,7 +33,7 @@ const {
   buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash, buildContractReviewText,
   buildContractDisputeWithdrawText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
-const { findContradiction, readReceipt } = require('./contract-proof');
+const { createReceiptChain } = require('./contract-proof');
 const {
   sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT,
 } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
@@ -240,6 +240,7 @@ function createBuyerEngine({
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
     save(nonce, c.state === 'ended' ? { state: c.state, endedAt: now() } : { state: c.state });
+    if (c.state === 'ended') dropEvidence(nonce); // owner round: no dispute can be opened once it has ended
     if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active') closeOut(nonce);
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
     emit(`contract.${c.state}`, { localId: nonce, contractId: rec.id || c.id || null, state: c.state, reason: reason || null });
@@ -248,6 +249,7 @@ function createBuyerEngine({
   function release(nonce) {
     removeContractRecipient(nonce);
     store.eraseKeys(nonce);
+    dropEvidence(nonce);
     chans.delete(nonce);
   }
 
@@ -661,7 +663,7 @@ function createBuyerEngine({
 
   function freshLedger() {
     return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
-      faults: 0, kcDone: false, lastReceipt: null, receipts: [], resyncs: 0, hour: null, measure: freshMeasure() };
+      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure() };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -811,10 +813,33 @@ function createBuyerEngine({
     }
   }
 
+  /**
+   * Owner round: each contract's kept receipts, checked once as each arrives. Read from the store's evidence the first
+   * time; the evidence (never in the record views, which are copied on every read) is what a restart reads back.
+   */
+  const chains = new Map();
+  function chainOf(nonce) {
+    let c = chains.get(nonce);
+    if (!c) {
+      c = createReceiptChain({ unitPriceSats: termsOf(store.get(nonce)).unitPriceSats, max: RECEIPTS_KEPT });
+      c.load(store.evidence(nonce).packs);
+      chains.set(nonce, c);
+    }
+    return c;
+  }
+  function dropEvidence(nonce) {
+    chains.delete(nonce);
+    store.dropEvidence(nonce);
+  }
+
   /** I5, I6: one receipt against the ledger. Returns a divergence reason, or null. */
   function settle(nonce, receipt, ownUnits, raw) {
     // 1F: every receipt the seller signed is kept, in revealable form, before any check: a lying one is the evidence.
-    if (raw) edit(nonce, (L) => { L.receipts = [...(L.receipts || []), raw].slice(-RECEIPTS_KEPT); });
+    if (raw) {
+      const c = chainOf(nonce);
+      const found = c.add(raw);
+      store.updateEvidence(nonce, (ev) => { ev.packs = c.packs(); if (found && !ev.found) ev.found = found; });
+    }
     const r = store.get(nonce);
     const { unitPriceSats } = termsOf(r);
     const x = receipt || {};
@@ -864,18 +889,14 @@ function createBuyerEngine({
     return reason;
   }
 
-  /** 1F: a contradiction among the receipts kept, or null. */
+  /** 1F: a contradiction among the receipts kept, or null (owner round: found as each receipt arrived). */
   function contradiction(nonce) {
-    return findContradiction(ledgerOf(nonce).receipts || [], { unitPriceSats: termsOf(store.get(nonce)).unitPriceSats });
+    return store.evidence(nonce).found;
   }
   /** 1F: the buyer's own count, and the seller's furthest signed receipt (its cumulative is the seller's count). */
   function countsOf(nonce) {
     const L = ledgerOf(nonce);
-    let top = null;
-    for (const pack of L.receipts || []) {
-      const x = readReceipt(pack);
-      if (x && (!top || x.cumUnits > top.cumUnits)) top = { pack, cumUnits: x.cumUnits };
-    }
+    const top = chainOf(nonce).top();
     return { buyerUnits: L.own.units, sellerUnits: top ? top.cumUnits : L.acc.units, top };
   }
 
@@ -1427,8 +1448,10 @@ function createBuyerEngine({
       L.acc = top;
       L.pending = [];
       L.own = { units: top.units };
-      L.receipts = []; // 1F: what was disputed (or let go) is not found again; the chain checks start from here
     });
+    // 1F: what was disputed (or let go) is not found again. Owner round: the receipts stay, so the first receipt after
+    // the resume is checked against the last one before it.
+    store.updateEvidence(nonce, (ev) => { ev.found = null; });
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'active' });
     return { state: store.get(nonce).state };

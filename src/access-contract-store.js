@@ -9,6 +9,8 @@
  *   covers is sent or accepted, so a restart resumes above it;
  * - the ledger totals and counters.
  * Updates are kept in memory and flushed every 10 s and at stop; creation, keys and ceilings are written at once.
+ * Owner round: a buyer's evidence (its kept receipts and any contradiction found among them) is kept beside the
+ * record in `<nonce>.evidence.json` (0600): never copied into a record view, flushed with the records, dropped at end.
  */
 
 const fs = require('fs');
@@ -24,22 +26,43 @@ function createContractStore(dir, {
   const folder = path.join(dir, 'contracts');
   const records = new Map();
   const dirty = new Set();
+  const evidenceOf = new Map();
+  const dirtyEvidence = new Set();
   let timer = null;
+  const evidenceFile = (nonce) => path.join(folder, `${nonce}.evidence.json`);
 
   if (fs.existsSync(folder)) {
+    const found = new Map();
     for (const name of fs.readdirSync(folder)) {
       const m = /^([0-9a-f]{64})\.json$/.exec(name);
       if (m) records.set(m[1], JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+      const e = /^([0-9a-f]{64})\.evidence\.json$/.exec(name);
+      if (e) found.set(e[1], JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+    }
+    for (const [nonce, ev] of found) if (records.has(nonce)) evidenceOf.set(nonce, ev);
+    // A record written before the owner round kept its receipts in the ledger: they move to the evidence file.
+    for (const [nonce, r] of records) {
+      if (!r.ledger || !Array.isArray(r.ledger.receipts)) continue;
+      if (!evidenceOf.has(nonce)) evidenceOf.set(nonce, { packs: r.ledger.receipts, found: null });
+      delete r.ledger.receipts;
+      dirty.add(nonce);
+      dirtyEvidence.add(nonce);
     }
   }
 
-  function writeFile(nonce, record) {
+  function writeAt(file, value) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const file = path.join(folder, `${nonce}.json`);
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, file);
+  }
+  function writeFile(nonce, record) {
+    writeAt(path.join(folder, `${nonce}.json`), record);
+  }
+  function writeEvidence(nonce) {
+    if (evidenceOf.has(nonce)) writeAt(evidenceFile(nonce), evidenceOf.get(nonce));
+    dirtyEvidence.delete(nonce);
   }
 
   function write(nonce) {
@@ -138,8 +161,28 @@ function createContractStore(dir, {
       write(nonce);
       return c[dirName];
     },
+    /** Owner round: the buyer's kept receipts and the contradiction found among them (copies of the lists). */
+    evidence(nonce) {
+      must(nonce);
+      const ev = evidenceOf.get(nonce);
+      return ev ? { packs: [...ev.packs], found: ev.found || null } : { packs: [], found: null };
+    },
+    updateEvidence(nonce, fn) {
+      must(nonce);
+      const ev = evidenceOf.get(nonce) || { packs: [], found: null };
+      fn(ev);
+      evidenceOf.set(nonce, ev);
+      dirtyEvidence.add(nonce);
+    },
+    /** At the end of a contract: no dispute can be opened any more (Junction41 disputes only a paused contract). */
+    dropEvidence(nonce) {
+      evidenceOf.delete(nonce);
+      dirtyEvidence.delete(nonce);
+      try { fs.unlinkSync(evidenceFile(nonce)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    },
     flush() {
       for (const nonce of [...dirty]) write(nonce);
+      for (const nonce of [...dirtyEvidence]) writeEvidence(nonce);
     },
     start() {
       if (timer) return;

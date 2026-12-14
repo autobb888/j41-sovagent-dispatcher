@@ -78,3 +78,42 @@ test('1F review I2: a receipt Junction41 would refuse never makes a contradictio
   const p = { frame: 'f', kf: 'k', plaintext: Buffer.from(JSON.stringify(r)).toString('base64') };
   assert.equal(findContradiction([p], { unitPriceSats: 10000n }), null);
 });
+
+// ── Owner round: the buyer checks each receipt once as it arrives (the kept set is never re-read) ──
+const { createReceiptChain } = require('../src/contract-proof');
+
+test('owner round: the receipt chain reads each receipt once and finds what the whole set does, in either order', () => {
+  for (const v of VECTORS) {
+    const opts = { unitPriceSats: BigInt(v.unitPriceSats) };
+    for (const order of [v.packs, [...v.packs].reverse()]) {
+      const c = createReceiptChain(opts);
+      let found = null;
+      for (const p of order) { const f = c.add(p); found = found || f; }
+      assert.equal(found ? found.rule : null, v.expect, v.name);
+      if (found) assert.equal(findContradiction(found.packs, opts).rule, v.expect, `${v.name}: the packs prove it alone`);
+      assert.equal(c.reads, order.length, `${v.name}: each receipt read once`);
+      assert.deepEqual(c.packs(), order, 'kept oldest first');
+    }
+  }
+});
+
+test('owner round: the chain forgets its oldest past the limit; load() keeps without judging', () => {
+  const c = createReceiptChain({ unitPriceSats: P, max: 1 });
+  assert.equal(c.add(A), null);
+  assert.equal(c.add(fake({ unitsIn: 1, unitsOut: 0, price: '0.000001', cumUnits: 9, cumPrice: '0.000009', balance: '1', calls: 5, prev: 'ab'.repeat(32) })), null);
+  assert.equal(c.packs().length, 1);
+  assert.equal(c.add(next({ calls: 9 })), null, 'A was forgotten: no pair');
+  // A forgotten receipt never pairs with the one it named, arriving late.
+  const e = createReceiptChain({ unitPriceSats: P, max: 1 });
+  e.add(next({ calls: 9 }));
+  e.add(fake({ unitsIn: 1, unitsOut: 0, price: '0.000001', cumUnits: 9, cumPrice: '0.000009', balance: '1', calls: 5, prev: 'cd'.repeat(32) }));
+  assert.equal(e.add(A), null, 'the receipt naming A was forgotten');
+  const d = createReceiptChain({ unitPriceSats: P });
+  d.load([A, next({ calls: 9 })]);
+  assert.equal(d.reads, 2);
+  assert.equal(d.add(fake({ unitsIn: 1, unitsOut: 1, price: '0.000002', cumUnits: 4, cumPrice: '0.000004', balance: '1', calls: 2, prev: hashOf(A) })), null,
+    'what was kept is not judged again; a new honest receipt finds nothing');
+  assert.equal(d.add(next({ calls: 7 })).rule, 'chain', 'a new receipt still pairs with a kept one');
+  assert.deepEqual(d.top().pack, next({ calls: 9 }), 'the furthest kept receipt (the seller\'s count)');
+  assert.equal(createReceiptChain({ unitPriceSats: P }).top(), null);
+});

@@ -532,7 +532,7 @@ test('a contradiction pauses the contract with both counts', async () => {
   const p = events(t, 'contract.paused');
   assert.equal(p.length, 1);
   const L = rec(t).ledger;
-  const top = Math.max(...L.receipts.map((x) => readReceipt(x).cumUnits));
+  const top = Math.max(...t.store.evidence(t.localId).packs.map((x) => readReceipt(x).cumUnits));
   assert.deepEqual({ reason: p[0].data.reason, buyerUnits: p[0].data.buyerUnits, sellerUnits: p[0].data.sellerUnits },
     { reason: 'contradiction', buyerUnits: L.own.units, sellerUnits: top });
   assert.equal(rec(t).paused.reason, 'contradiction');
@@ -554,7 +554,7 @@ test('dispute on a contradiction sends a proof and the case shows found_buyer', 
   assert.equal(m[2], 'proof');
   assert.equal(body.evidence.length, 2, 'the two receipts whose chain breaks');
   assert.equal(m[5], contractEvidenceHash(body.evidence));
-  assert.deepEqual(body.evidence, rec(t).ledger.receipts.slice(-2));
+  assert.deepEqual(body.evidence, t.store.evidence(t.localId).packs.slice(-2));
   assert.deepEqual(out.dispute, { id: 'd-1', state: 'found_buyer', how: 'proof' });
   assert.equal(rec(t).dispute.state, 'found_buyer');
   const done = events(t, 'contract.dispute_resolved');
@@ -568,6 +568,22 @@ test('dispute on a contradiction sends a proof and the case shows found_buyer', 
   assert.equal(events(t, 'contract.paused').length, 1);
 });
 
+test('owner round: a contradiction found stays found when an honest receipt still in flight lands after it', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, t.localId, 'one')).status, 200);
+  t.upstream = async (c) => {
+    if (/three/.test(c.body.toString())) await new Promise((r) => setTimeout(r, 30));
+    return chatAnswer('ok');
+  };
+  t.tamperMsg = (msg) => (msg.receipt && msg.receipt.calls === 2 ? skipCall(msg) : null);
+  const outs = await Promise.allSettled([call(t, t.localId, 'two'), call(t, t.localId, 'three')]);
+  assert.equal(outs[1].status, 'fulfilled', 'the third call was in flight and is answered');
+  assert.equal(rec(t).paused.reason, 'contradiction');
+  assert.equal(rec(t).ledger.calls, 3, 'its receipt landed after the contradiction was found');
+  await t.engine.pauseResolution(t.localId, 'dispute');
+  assert.equal(disputeText.exec(t.disputes[0].text)[2], 'proof', 'the proof is still the evidence');
+});
+
 test('dispute on a divergence sends a count with the last receipt', async () => {
   const t = await activeWorld();
   t.upstream = async () => chatAnswer('x'.repeat(3992));
@@ -578,8 +594,9 @@ test('dispute on a divergence sends a count with the last receipt', async () => 
   const body = t.disputes[0];
   const m = disputeText.exec(body.text);
   const L = rec(t).ledger;
+  const kept = t.store.evidence(t.localId).packs;
   assert.equal(m[2], 'count');
-  assert.deepEqual(body.evidence, [L.receipts[L.receipts.length - 1]]);
+  assert.deepEqual(body.evidence, [kept[kept.length - 1]]);
   assert.equal(Number(m[3]), L.own.units);
   assert.equal(Number(m[4]), readReceipt(body.evidence[0]).cumUnits);
   assert.ok(Number(m[3]) < Number(m[4]));

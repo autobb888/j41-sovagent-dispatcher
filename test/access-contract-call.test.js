@@ -127,11 +127,53 @@ test('a receipt that goes backwards pauses the contract', async () => {
 test('a receipt that goes backwards with no receipt kept before it pauses as receipt_backwards', async () => {
   const t = await activeWorld();
   await call(t, 'one');
-  t.store.update(t.localId, (r) => { r.ledger.receipts = []; }); // the receipt it chains from is no longer kept
+  // The receipt it chains from is no longer kept (its evidence file lost before a restart).
+  t.store.updateEvidence(t.localId, (ev) => { ev.packs = []; });
+  t.restart();
   t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: 1 } } : null);
   await call(t, 'two');
   assert.equal(paused(t), 1);
   assert.equal(pauseReason(t), 'receipt_backwards');
+});
+
+test('owner round: the first receipt after a resume is checked against the last one before it', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  await t.engine.pauseContract(t.localId, 'canary');
+  await t.engine.pauseResolution(t.localId, 'resume');
+  t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: 1 } } : null);
+  await call(t, 'two');
+  assert.equal(pauseReason(t), 'contradiction', 'the pair across the resume is a proof');
+});
+
+test('owner round: a restart reads the kept receipts back: the next receipt is still checked against them', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  t.restart();
+  t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, calls: msg.receipt.calls + 1 } } : null);
+  await call(t, 'two');
+  assert.equal(pauseReason(t), 'contradiction');
+});
+
+test('owner round: a settled contract\'s evidence is dropped even when its end was never seen', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  t.w.records.set(t.id, { ...t.w.records.get(t.id), state: 'ended' });
+  t.store.update(t.localId, (r) => { r.state = 'ended'; }); // the end's webhook was lost
+  assert.equal(t.store.evidence(t.localId).packs.length, 1);
+  await t.engine.onContractEvent('contract.settled', t.id);
+  assert.deepEqual(t.store.evidence(t.localId), { packs: [], found: null });
+});
+
+test('owner round: the evidence is dropped when the contract ends', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  t.store.flush();
+  const file = require('node:path').join(t.dir, 'contracts', `${t.localId}.evidence.json`);
+  assert.equal(require('node:fs').existsSync(file), true);
+  await t.engine.endContract(t.localId, 'buyer');
+  assert.deepEqual(t.store.evidence(t.localId), { packs: [], found: null });
+  assert.equal(require('node:fs').existsSync(file), false);
 });
 
 test('a receipt that skips a call (cumulative ahead of this call) pauses the contract once nothing is in flight', async () => {
@@ -515,7 +557,8 @@ test('1F: the buyer keeps the last 64 receipts as revealable packs', async () =>
   const { verifyFrank } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
   const t = await activeWorld();
   for (let i = 0; i < 70; i++) assert.equal((await call(t, `call ${i}`)).status, 200);
-  const kept = rec(t).ledger.receipts;
+  const kept = t.store.evidence(t.localId).packs;
+  assert.equal(rec(t).ledger.receipts, undefined, 'owner round: not in the record (copied on every read)');
   assert.equal(kept.length, 64);
   assert.equal(receiptIn(kept[0]).calls, 7, 'oldest first, the six oldest dropped');
   const pub = new Uint8Array(Buffer.from(rec(t).sellerSigPk, 'hex'));
@@ -529,7 +572,7 @@ test('1F: concurrent calls chain in settle order', async () => {
     return chatAnswer(`echo:${JSON.parse(c.body.toString()).messages[0].content}`);
   };
   await Promise.all([1, 2, 3, 4].map((i) => call(t, `c${i}`)));
-  const kept = [...rec(t).ledger.receipts].sort((x, y) => receiptIn(x).calls - receiptIn(y).calls);
+  const kept = [...t.store.evidence(t.localId).packs].sort((x, y) => receiptIn(x).calls - receiptIn(y).calls);
   assert.deepEqual(kept.map((p) => receiptIn(p).calls), [1, 2, 3, 4]);
   assert.equal(receiptIn(kept[0]).prev, '0'.repeat(64));
   for (let i = 1; i < 4; i++) assert.equal(receiptIn(kept[i]).prev, sha256hex1F(Buffer.from(kept[i - 1].plaintext, 'base64')));

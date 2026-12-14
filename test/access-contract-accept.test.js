@@ -220,6 +220,50 @@ test('the store survives a restart with the same windows, ceilings, totals and k
   assert.equal(JSON.stringify(r).includes('07'.repeat(32)), false, 'get() never returns key bytes');
 });
 
+test('owner round: evidence is kept beside the record: never in get() or list(), its own 0600 file, read back, dropped with its file', () => {
+  const dir = tmpDir();
+  const store = createContractStore(dir, { keystore: plainKeystore });
+  const nonce = 'aa'.repeat(32);
+  store.create(nonce, { role: 'buyer', state: 'active' });
+  assert.deepEqual(store.evidence(nonce), { packs: [], found: null });
+  const pack = { frame: 'f', kf: '00', plaintext: 'cGFjaw==' };
+  store.updateEvidence(nonce, (ev) => { ev.packs = [pack]; ev.found = { rule: 'price', packs: [pack] }; });
+  assert.deepEqual(store.evidence(nonce), { packs: [pack], found: { rule: 'price', packs: [pack] } });
+  store.evidence(nonce).packs.push({ frame: 'x' });
+  assert.equal(store.evidence(nonce).packs.length, 1, 'a reader cannot change what is kept');
+  assert.equal(JSON.stringify(store.get(nonce)).includes('cGFjaw=='), false, 'not in the record view');
+  assert.equal(JSON.stringify(store.list()).includes('cGFjaw=='), false);
+  const file = path.join(dir, 'contracts', `${nonce}.evidence.json`);
+  assert.equal(fs.existsSync(file), false, 'an update waits for the flush');
+  store.flush();
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const again = createContractStore(dir, { keystore: plainKeystore });
+  assert.deepEqual(again.evidence(nonce).packs, [pack]);
+  assert.equal(again.get(nonce).state, 'active', 'the evidence file is not read as a contract');
+  assert.equal(again.list().length, 1);
+  again.dropEvidence(nonce);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(again.evidence(nonce), { packs: [], found: null });
+  assert.deepEqual(createContractStore(dir, { keystore: plainKeystore }).evidence(nonce), { packs: [], found: null });
+  assert.throws(() => again.evidence('bb'.repeat(32)), (e) => e.code === 'CONTRACT_UNKNOWN');
+});
+
+test('owner round: a record written before keeps its ledger receipts, as evidence, on load', () => {
+  const dir = tmpDir();
+  const nonce = 'cc'.repeat(32);
+  const pack = { frame: 'f', kf: '00', plaintext: 'b2xk' };
+  fs.mkdirSync(path.join(dir, 'contracts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'contracts', `${nonce}.json`), JSON.stringify({ nonce, role: 'buyer', state: 'active', keys: {}, windows: {}, ceilings: {}, ledger: { calls: 3, receipts: [pack] }, counters: {} }));
+  const store = createContractStore(dir, { keystore: plainKeystore });
+  assert.deepEqual(store.evidence(nonce).packs, [pack]);
+  assert.equal(store.get(nonce).ledger.receipts, undefined);
+  assert.equal(store.get(nonce).ledger.calls, 3);
+  store.flush();
+  const again = createContractStore(dir, { keystore: plainKeystore });
+  assert.deepEqual(again.evidence(nonce).packs, [pack], 'written to its own file');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'contracts', `${nonce}.json`), 'utf8')).ledger.receipts, undefined);
+});
+
 test('the store flushes every 10 s and at stop, with its timer unref\'d', async () => {
   let fn = null;
   let every = null;
