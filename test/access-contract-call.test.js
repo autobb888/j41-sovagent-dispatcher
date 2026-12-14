@@ -383,3 +383,75 @@ test('a resync brings the seller\'s cumulative into the buyer\'s view (a receipt
   assert.equal(paused(t), 0, 'the next receipt follows the seller\'s cumulative');
   assert.equal(rec(t).ledger.acc.units, 1014);
 });
+
+/** Review C1: a seller that adds k sats to its own cumulative price and keeps its units; everything it signs carries it. */
+const overcharge = (t, k) => t.w.store.update(t.localId, (r) => { r.ledger.cumPriceSats = String(BigInt(r.ledger.cumPriceSats || '0') + BigInt(k)); });
+
+test('review C1: a 402 proposal priced above what its units make is not co-signed, and the contract pauses', async () => {
+  const t = await activeWorld({}, { deposit: '0.001' });
+  assert.equal((await call(t, 'hi there', { max_tokens: 1 })).status, 200);
+  const L = t.w.store.get(t.localId).ledger;
+  overcharge(t, BigInt(L.creditedSats) - BigInt(L.cumPriceSats)); // the rest of the deposit, no more units
+  const before = t.checkpoints.length;
+  assert.equal((await call(t, 'hi there', { max_tokens: 1 })).status, 402);
+  assert.equal(t.checkpoints.length, before, 'nothing co-signed');
+  assert.equal(pauseReason(t), 'checkpoint_price');
+});
+
+test('review C1: resume_checkpoint takes the seller\'s units, never a price those units do not make', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, 'hi there')).status, 200);
+  await t.engine.pauseContract(t.localId, 'canary');
+  overcharge(t, 5000);
+  const before = t.checkpoints.length;
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume_checkpoint'), /checkpoint/);
+  assert.equal(t.checkpoints.length, before, 'nothing co-signed');
+  assert.ok(rec(t).paused, 'still paused');
+});
+
+test('review C1: a resync answer priced above what its units make is not adopted, and the contract pauses', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  await call(t, 'hi there'); // 1000 units
+  t.upstream = async () => chatAnswer();
+  await call(t, 'hi there');
+  t.store.update(t.localId, (r) => { r.ledger.acc = { units: 1000, priceSats: '10000000' }; r.ledger.own = { units: 1000 }; r.ceilings = {}; });
+  t.store.flush();
+  overcharge(t, 3000000);
+  t.restart();
+  await call(t, 'hi there');
+  assert.equal(rec(t).ledger.acc.priceSats, '10000000', 'the seller\'s total was not taken');
+  assert.equal(pauseReason(t), 'checkpoint_price');
+});
+
+test('review C1: a resync answer with more units than the divergence bound is not adopted', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  await call(t, 'hi there'); // 1000 units
+  await call(t, 'hi there'); // 2000
+  t.store.update(t.localId, (r) => { r.ledger.acc = { units: 1000, priceSats: '10000000' }; r.ledger.own = { units: 1000 }; r.ceilings = {}; });
+  t.store.flush();
+  t.restart();
+  t.upstream = async () => chatAnswer();
+  await call(t, 'hi there');
+  assert.equal(rec(t).ledger.acc.units, 1000, 'the seller\'s total was not taken');
+  assert.equal(pauseReason(t), 'divergence');
+});
+
+test('review C1: the buyer never signs a total it does not stand behind, even its own', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, 'hi there')).status, 200);
+  await t.engine.pauseContract(t.localId, 'canary');
+  t.store.update(t.localId, (r) => { r.ledger.acc = { ...r.ledger.acc, priceSats: String(BigInt(r.ledger.acc.priceSats) + 1n) }; });
+  const { ed25519 } = require('@noble/curves/ed25519');
+  const sign = ed25519.sign;
+  const signed = [];
+  ed25519.sign = (msg, sk) => { signed.push(Buffer.from(msg).toString('utf8')); return sign(msg, sk); };
+  try {
+    await t.engine.pauseResolution(t.localId, 'resume_checkpoint');
+  } finally { ed25519.sign = sign; }
+  const cps = signed.map((x) => /\|Units:([0-9]+)\|Price:([0-9.]+)\|/.exec(x)).filter(Boolean);
+  assert.ok(cps.length > 0, 'a checkpoint was signed');
+  for (const [, units, price] of cps) assert.equal(sats(price), BigInt(units) * sats('0.0001'), 'every signed price is what its units make');
+  assert.equal(t.w.records.get(t.id).state, 'active');
+});

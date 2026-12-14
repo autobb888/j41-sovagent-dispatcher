@@ -840,10 +840,28 @@ function createBuyerEngine({
    * followed when they are within 2% of the buyer's own count (or always, when the owner chose resume_checkpoint);
    * beyond that the contract pauses.
    */
+  /**
+   * Review C1: the buyer signs only totals it can stand behind. The price must be what the units make at the agreed
+   * unit price (a pass: 0), and the units must be within the divergence bound of the buyer's own count, unless the
+   * owner chose to take the seller's units (resume_checkpoint). Junction41 settles from what both signed.
+   * Returns null, or the reason to pause.
+   */
+  function totalsFault(nonce, units, priceSats, { anyUnits = false } = {}) {
+    if (!Number.isInteger(units) || units < 0) return 'checkpoint_price';
+    if (priceSats !== BigInt(units) * termsOf(store.get(nonce)).unitPriceSats) return 'checkpoint_price';
+    if (!anyUnits && units * 100 > ledgerOf(nonce).own.units * (100 + DIVERGENCE_PCT)) return 'divergence';
+    return null;
+  }
+
   async function checkpoint(nonce, { final = false, adopt = 'within' } = {}) {
     const ch = chanOf(nonce);
     const L = ledgerOf(nonce);
     let totals = { units: L.acc.units, priceSats: BigInt(L.acc.priceSats) };
+    // Review C1: the first proposal is one the buyer stands behind. The seller's totals it holds while paused for a
+    // divergence are not: past the bound it proposes its own count, and the seller answers with its totals.
+    if (totalsFault(nonce, totals.units, totals.priceSats, { anyUnits: adopt === 'always' })) {
+      totals = { units: L.own.units, priceSats: BigInt(L.own.units) * termsOf(store.get(nonce)).unitPriceSats };
+    }
     let seq = L.cp.seq + 1;
     for (let i = 0; i < 2; i += 1) {
       const text = buildContractCheckpointText({ nonce, seq, units: totals.units, price: fromSats(totals.priceSats), final, ts: now() });
@@ -870,10 +888,8 @@ function createBuyerEngine({
       }
       let sPrice;
       try { sPrice = toSats(String(s.price)); } catch { return false; }
-      if (adopt !== 'always' && s.units * 100 > ledgerOf(nonce).own.units * (100 + DIVERGENCE_PCT)) {
-        await pause(nonce, 'divergence');
-        return false;
-      }
+      const bad = totalsFault(nonce, s.units, sPrice, { anyUnits: adopt === 'always' });
+      if (bad) { await pause(nonce, bad); return false; }
       totals = { units: s.units, priceSats: sPrice };
       seq = Math.max(seq, s.seq + 1);
     }
@@ -887,13 +903,15 @@ function createBuyerEngine({
     const m = CHECKPOINT_RE.exec(String(proposal && proposal.text));
     if (!m || m[1] !== nonce || m[5] !== '0' || Number(m[2]) <= L.cp.seq) return false;
     const units = Number(m[3]);
-    if (units * 100 > L.own.units * (100 + DIVERGENCE_PCT)) return false;
     let ok = false;
     try {
       ok = buildContractCheckpointText({ nonce, seq: Number(m[2]), units, price: m[4], final: false, ts: Number(m[6]) }) === proposal.text
         && ed25519.verify(Buffer.from(String(proposal.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
     } catch { ok = false; }
     if (!ok) return false;
+    // Signed by the seller: a total the buyer cannot stand behind pauses the contract.
+    const bad = totalsFault(nonce, units, toSats(m[4]));
+    if (bad) { await pause(nonce, bad); return false; }
     const buyerSig = hex(ed25519.sign(Buffer.from(proposal.text, 'utf8'), ch.sigSk));
     edit(nonce, (l) => { l.cp = { seq: Number(m[2]), at: now(), calls: 0, units, price: m[4], final: false }; });
     await postCheckpoint(nonce, { text: proposal.text, buyerSig, sellerSig: proposal.sellerSig });
@@ -913,6 +931,8 @@ function createBuyerEngine({
     let p;
     try { p = toSats(String(a.cumPrice)); } catch { return; }
     if (Number.isInteger(a.floor)) ch.sendSeq = Math.max(ch.sendSeq, a.floor);
+    const bad = totalsFault(nonce, a.cumUnits, p);
+    if (bad) { await pause(nonce, bad); return; }
     edit(nonce, (L) => { L.acc = { units: a.cumUnits, priceSats: p.toString() }; L.pending = []; });
   }
 

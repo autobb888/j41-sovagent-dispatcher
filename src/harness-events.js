@@ -45,7 +45,7 @@ const REASONS = new Set([
   // a contract ended or suspended (Junction41: CONTRACT_END_REASONS, the credit sweeps)
   'term', 'buyer', 'seller_revoked', 'credit', 'credit_exhausted',
   // a contract paused by 1C (a receipt it could not accept)
-  'divergence', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
+  'divergence', 'checkpoint_price', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
   // auto top-up
   'daily_cap', 'error', 'wallet',
   // auto-renew (Task 9): why a contract is expiring without a renewal
