@@ -237,6 +237,10 @@ test('the CLI gives each agent one contract store, shared by its seller runtime 
   let stops = 0;
   const realStop = cx.store.stop;
   cx.store.stop = () => { stops += 1; return realStop.call(cx.store); };
+  // An event the front door makes itself reaches the harness's log once (cli.js hands it the bus, not its own path back in).
+  const { harness } = await fd.registry.addHarness({ name: `wired-${process.pid}` });
+  await fd.approvals.submit(harness.id, { kind: 'data', seller: SELLER, listingId: 'svc-1', mode: 'pass', term: 30, budget: '1' });
+  assert.deepEqual(fd.events.list(harness.id).map((e) => e.type), ['request.refused']);
   rt.stop();
   assert.equal(stops, 0, 'the seller runtime does not stop the shared store (its 10 s flush goes on for the buyer side)');
   assert.ok(cx.store.get(nonce), 'stopping the seller runtime leaves the shared store working');

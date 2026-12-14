@@ -14436,8 +14436,12 @@ function createHarnessFrontDoor(state, busEmit) {
   const { createBuyerEngine } = require('./access-contract-buyer');
   const { createBuyerContractSigner } = require('./sign-broker');
   let frontDoor = null;
-  const emit = (type, data) => {
+  const bus = (type, data) => {
     try { busEmit(type, data); } catch { /* the bus is best effort */ }
+  };
+  /** A buyer engine's events: the bus, then the front door (the approval queue and the harness's events). */
+  const emit = (type, data) => {
+    bus(type, data);
     if (frontDoor) frontDoor.onEvent(type, data);
   };
   const canBuy = (a) => Boolean(a && a.wif && a.iAddress);
@@ -14463,7 +14467,8 @@ function createHarnessFrontDoor(state, busEmit) {
       }),
     }),
     sellerRuntimes: () => state.contractRuntimes || new Map(),
-    emit,
+    // The front door records its own events; it only needs the bus.
+    emit: bus,
     log: (line) => console.log(line),
   });
   return frontDoor;

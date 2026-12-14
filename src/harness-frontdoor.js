@@ -11,7 +11,8 @@ const { createBuyLists, createRuleSpend } = require('./harness-buylist');
 const { createApprovals, approvalRoutes } = require('./harness-approvals');
 const { createBuyerFleet } = require('./harness-fleet');
 const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner');
-const { harnessRoutes, createIdempotency } = require('./harness-api');
+const { harnessRoutes, createIdempotency, harnessOf } = require('./harness-api');
+const { createHarnessEvents } = require('./harness-events');
 
 /**
  * @param {object} o
@@ -39,9 +40,21 @@ function createFrontDoor({
     return ids.length === 1 ? ids[0] : null;
   }
   const contractLive = (localId) => fleet.live().some((c) => c.nonce === localId);
-  const approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit, now, log, harnessName, buyerAgentOf, contractLive });
+  let approvals = null;
+  // Task 7: every event about a harness's request or contract goes to its stream and callback.
+  const events = createHarnessEvents({
+    ...opts, registry, now, log,
+    ownerOf: (localId) => (approvals ? approvals.forContract(localId) : null),
+    stateOf: (localId) => { const c = fleet.listContracts().find((x) => x.nonce === localId); return c ? c.state || null : null; },
+  });
+  /** What the front door itself emits: the dispatcher's bus, and the harness's events. */
+  const internal = (type, data) => {
+    try { emit(type, data); } catch { /* the bus is best effort */ }
+    events.record(type, data);
+  };
+  approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive });
   const idempotency = createIdempotency({ ...opts, now });
-  const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit, now, log });
+  const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit: internal, now, log });
   const spend = () => {
     const sp = require('./spend-policy');
     return spendSummary({
@@ -53,22 +66,28 @@ function createFrontDoor({
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency }),
+    events.streamRoute({ harnessOf }),
   ];
   return {
-    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, routes, agentIds,
+    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, events, routes, agentIds,
     /** Start every agent's buyer engine (each resumes its processes), then the queue and the auto top-up timer. */
     start() {
       fleet.startAll(agentIds());
       approvals.start();
       autoTopUp.start();
+      events.start();
     },
     stop() {
+      events.stop();
       autoTopUp.stop();
       approvals.stop();
       fleet.stop();
     },
-    /** A bus event from a buyer engine: the queue follows outcomes and pauses. */
-    onEvent: (type, data) => approvals.onEvent(type, data),
+    /** A bus event from a buyer engine: the queue follows outcomes and pauses; the harness hears of it. */
+    onEvent: (type, data) => {
+      events.record(type, data);
+      return approvals.onEvent(type, data);
+    },
     /** A contract.* webhook for one agent's buyer side. */
     onContractEvent: (agentId, type, id) => fleet.onContractEvent(agentId, type, id),
   };
