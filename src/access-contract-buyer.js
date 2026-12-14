@@ -556,7 +556,6 @@ function createBuyerEngine({
     const ch = chanOf(nonce);
     const reqId = hex(random(8));
     const chunks = request.body ? pieces(String(request.body)) : [''];
-    if (chunks.length > MAX_REQUEST_FRAMES) throw codeErr('request_too_large', `A request is at most ${MAX_REQUEST_FRAMES} frames`);
     const kc = !ledgerOf(nonce).kcDone;
     const plaintexts = chunks.map((chunk, i) => {
       const pt = { reqId, part: i, last: i === chunks.length - 1 };

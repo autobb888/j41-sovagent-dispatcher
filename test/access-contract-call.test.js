@@ -22,6 +22,7 @@ const call = (t, content, more, opts) => t.engine.contractCall(t.localId, chat(c
 const seqsOf = (relay) => relay.wires.map((wire) => decodeFrame(wire).header.seq);
 const rec = (t) => t.store.get(t.localId);
 const paused = (t) => t.bus.filter((e) => e.type === 'contract.paused').length;
+const pauseReason = (t) => (t.bus.filter((e) => e.type === 'contract.paused').pop() || { data: {} }).data.reason;
 
 /** A seller that over-counts its receipts by k units, with every receipt field kept consistent. */
 const inflate = (k, unitPrice = '0.0001') => (msg) => {
@@ -43,6 +44,15 @@ const both = (...fs) => (msg) => fs.reduce((m, f) => (m && (f(m) || m)), msg);
 
 test.beforeEach(() => SP._resetDispatcherRateLimit(false));
 
+test('after a plain restart the buyer goes on above its last seq: no replay, no resync', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, 'one')).status, 200);
+  t.restart();
+  assert.equal((await call(t, 'two')).status, 200);
+  assert.equal(t.relays.length, 2);
+  assert.equal(rec(t).ledger.resyncs, 0);
+});
+
 test('a call is sealed, relayed, answered and receipted; the ledger holds both counts', async () => {
   const t = await activeWorld();
   const r = await call(t, 'hi there');
@@ -53,6 +63,7 @@ test('a call is sealed, relayed, answered and receipted; the ledger holds both c
   // 'hi there' is 2 units in, the answer 5 out (j41-utf8-4).
   assert.deepEqual({ acc: L.acc, own: L.own, calls: L.calls }, { acc: { units: 7, priceSats: '70000' }, own: { units: 7 }, calls: 1 });
   assert.ok(L.lastReceipt && L.lastReceipt.frame && L.lastReceipt.kf, 'the last receipt is kept for a resync');
+  assert.equal(L.kcDone, true, 'the seller answered without kc: the buyer stops sending it');
 });
 
 test('a 40 KB request goes as 3 frames and is answered; a 2 MB request is refused before sending (C5)', async () => {
@@ -93,10 +104,12 @@ test('a receipt 2.1% over the buyer\'s own count pauses the contract; 1.9% does 
   over.tamperMsg = inflate(21);
   assert.equal((await call(over, 'hi there')).status, 200, 'the answer itself is delivered');
   assert.equal(paused(over), 1);
+  assert.equal(pauseReason(over), 'divergence');
   assert.equal(over.pauses.length, 1);
   assert.match(over.pauses[0].text, /^J41-CONTRACT-PAUSE\|v:1\|Nonce:[0-9a-f]{64}\|Paused:on\|Ts:[0-9]+$/);
   assert.equal(over.w.records.get(over.id).state, 'paused');
   const before = over.relays.length;
+  over.store.update(over.localId, (r) => { r.ledger.cp.calls = 100; }); // a checkpoint is due: still nothing is sent
   await assert.rejects(call(over, 'again'), (e) => e.code === 'contract_paused');
   assert.equal(over.relays.length, before, 'refused without sending');
 });
@@ -107,6 +120,7 @@ test('a receipt that goes backwards pauses the contract', async () => {
   t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: 1 } } : null);
   await call(t, 'two');
   assert.equal(paused(t), 1);
+  assert.equal(pauseReason(t), 'receipt_backwards');
 });
 
 test('a receipt that skips a call (cumulative ahead of this call) pauses the contract once nothing is in flight', async () => {
@@ -114,6 +128,7 @@ test('a receipt that skips a call (cumulative ahead of this call) pauses the con
   t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: msg.receipt.cumUnits + 50 } } : null);
   await call(t, 'one');
   assert.equal(paused(t), 1);
+  assert.equal(pauseReason(t), 'receipt_skipped');
 });
 
 test('an answer bound to another request\'s commit is refused and never returned', async () => {
@@ -185,6 +200,7 @@ test('every pause resolution reaches its state', async () => {
   t.tamperMsg = null;
   await t.engine.pauseResolution(t.localId, 'end');
   assert.equal(t.w.records.get(t.id).state, 'ended');
+  assert.match(t.checkpoints[t.checkpoints.length - 1].text, /\|Final:1\|/, 'the closing checkpoint follows the end');
   assert.match(t.ends[0].text, /^J41-CONTRACT-END\|v:1\|Nonce:[0-9a-f]{64}\|By:buyer\|Reason:buyer\|Ts:[0-9]+$/);
   await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), /resume, resume_checkpoint or end/);
 });
@@ -271,4 +287,99 @@ test('a resync floor from the seller: the buyer jumps its seq, sends its last re
   assert.equal(paused(t), 0);
   assert.ok(seqsOf(t.relays[t.relays.length - 1])[0] >= 1, 'resent at or above the floor');
   assert.ok(t.relays.some((x) => x.wires.length === 1 && rec(t).ledger.resyncs >= 1), 'a resync control was sent');
+});
+
+for (const [name, set] of [
+  ['a frame sealed under another request id', (t) => { t.tamperHeader = (h) => ({ ...h, requestId: 'ffffffffffffffff' }); }],
+  ['a frame whose message names another request', (t) => { t.tamperMsg = (m) => (m.part === 0 ? { ...m, reqId: 'ffffffffffffffff' } : null); }],
+  ['a seller key confirmation that is wrong', (t) => { t.tamperMsg = (m) => (m.part === 0 ? { ...m, kc: 'ff'.repeat(32) } : null); }],
+  ['a receipt bound to another commitment', (t) => { t.tamperMsg = (m) => (m.receipt ? { ...m, reqCommit: 'ab'.repeat(32) } : null); }],
+]) {
+  test(`${name} is refused as bad_response`, async () => {
+    const t = await activeWorld();
+    set(t);
+    await assert.rejects(call(t, 'hi'), (e) => e.code === 'bad_response');
+    assert.equal(rec(t).ledger.faults, 1);
+  });
+}
+
+for (const [name, change, reason] of [
+  ['a price that is not units × the unit price', (r) => ({ ...r, price: '0.5' }), 'receipt_price'],
+  ['a balance no deposit explains', (r) => ({ ...r, balance: amt(sats(r.balance) - 1n) }), 'receipt_balance'],
+]) {
+  test(`a receipt with ${name} pauses (${reason})`, async () => {
+    const t = await activeWorld();
+    t.tamperMsg = (m) => (m.receipt ? { ...m, receipt: change(m.receipt) } : null);
+    await call(t, 'hi there');
+    assert.equal(pauseReason(t), reason);
+  });
+}
+
+test('two concurrent over-counted calls pause once', async () => {
+  const t = await activeWorld();
+  t.tamperMsg = inflate(500);
+  await Promise.all([call(t, 'a'), call(t, 'b')]);
+  assert.equal(paused(t), 1);
+  assert.equal(t.pauses.length, 1);
+});
+
+test('a 402 proposal whose seller signature does not verify is not co-signed', async () => {
+  const t = await activeWorld({}, { deposit: '0.001' });
+  t.tamperMsg = (m) => (m.status === 402 && m.checkpoint ? { ...m, checkpoint: { ...m.checkpoint, sellerSig: 'ab'.repeat(64) } } : null);
+  let r;
+  for (let i = 0; i < 8; i += 1) {
+    r = await call(t, 'hi there', { max_tokens: 1 });
+    if (r.status === 402) break;
+  }
+  assert.equal(r.status, 402);
+  assert.ok(!t.checkpoints.some((c) => c.sellerSig === 'ab'.repeat(64)), 'never posted');
+});
+
+test('a checkpoint countersignature that does not verify is a fault, and the buyer keeps no checkpoint', async () => {
+  const t = await activeWorld({}, { deposit: '0.003' });
+  assert.equal((await call(t, 'hi there', { max_tokens: 1 })).status, 200);
+  t.tamperMsg = (m) => {
+    if (typeof m.chunk !== 'string' || !m.chunk.includes('sellerSig')) return null;
+    const a = JSON.parse(m.chunk);
+    return { ...m, chunk: JSON.stringify({ ...a, sellerSig: 'cd'.repeat(64) }) };
+  };
+  await call(t, 'hi there', { max_tokens: 1 });
+  assert.equal(rec(t).ledger.cp.seq, 0);
+  assert.equal(rec(t).ledger.faults, 1);
+});
+
+test('a checkpoint the seller answers with totals far over the buyer\'s own count pauses instead of following them', async () => {
+  const t = await activeWorld();
+  for (let i = 0; i < 3; i += 1) await call(t, `call ${i}`);
+  // The buyer's ledger was restored from an old copy: it has seen none of the seller's 21 units.
+  t.store.update(t.localId, (r) => { r.ledger.acc = { units: 0, priceSats: '0' }; r.ledger.own = { units: 0 }; r.ledger.cp.calls = 100; });
+  await assert.rejects(call(t, 'next'), (e) => e.code === 'contract_paused');
+  assert.equal(pauseReason(t), 'divergence');
+});
+
+test('a resync floor above the next seq: the buyer jumps to it', async () => {
+  const t = await activeWorld();
+  for (let i = 0; i < 5; i += 1) assert.equal((await call(t, `call ${i}`)).status, 200);
+  t.store.update(t.localId, (r) => { r.ceilings = {}; });
+  t.store.flush();
+  t.restart();
+  const before = t.relays.length;
+  assert.equal((await call(t, 'after')).status, 200);
+  assert.equal(t.relays.length - before, 3, 'refused, one resync, resent: no walk up through used seqs');
+  assert.ok(seqsOf(t.relays[t.relays.length - 1])[0] >= 5);
+});
+
+test('a resync brings the seller\'s cumulative into the buyer\'s view (a receipt the buyer lost)', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  await call(t, 'hi there'); // 1000 units
+  t.upstream = async () => chatAnswer();
+  await call(t, 'hi there'); // 7 more
+  // Restored from a copy taken between the two calls, but holding the last receipt frame.
+  t.store.update(t.localId, (r) => { r.ledger.acc = { units: 1000, priceSats: '10000000' }; r.ledger.own = { units: 1000 }; r.ceilings = {}; });
+  t.store.flush();
+  t.restart();
+  assert.equal((await call(t, 'hi there')).status, 200);
+  assert.equal(paused(t), 0, 'the next receipt follows the seller\'s cumulative');
+  assert.equal(rec(t).ledger.acc.units, 1014);
 });

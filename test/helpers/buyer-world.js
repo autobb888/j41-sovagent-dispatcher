@@ -67,7 +67,7 @@ async function buyerWorld({
     w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [],
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
-    tamperMsg: null, tamperOutcome: null,
+    tamperMsg: null, tamperOutcome: null, tamperHeader: null,
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -102,15 +102,17 @@ async function buyerWorld({
   }));
   /** Re-seal one seller frame with its message changed (a seller that lies, holding its own keys). */
   function reseal(line, nonce) {
-    if (!t.tamperMsg) return line;
+    if (!t.tamperMsg && !t.tamperHeader) return line;
     const f = decodeFrame(line);
     const keys = deriveDirectionKeys(w.store.key(nonce, 'kContract'));
     const o = openFrame(f, { key: keys.s2b, senderPub: Buffer.from(w.store.get(nonce).sellerSigPk, 'hex'), window: new ReplayWindow(4096), expect: { channel: nonce, dir: 's2b' } });
     const msg = JSON.parse(Buffer.from(o.plaintext).toString('utf8'));
-    const next = t.tamperMsg(msg);
-    if (!next) return line;
-    return encodeFrame(sealFrame({ key: keys.s2b, signSecret: w.store.key(nonce, 'sellerSigSk'), header: { channel: f.header.channel, dir: 's2b', seq: f.header.seq, requestId: f.header.requestId },
-      plaintext: Buffer.from(JSON.stringify(next)) }));
+    const next = t.tamperMsg ? t.tamperMsg(msg) : null;
+    const header = { channel: f.header.channel, dir: 's2b', seq: f.header.seq, requestId: f.header.requestId };
+    const head = t.tamperHeader ? t.tamperHeader(header, msg) : null;
+    if (!next && !head) return line;
+    return encodeFrame(sealFrame({ key: keys.s2b, signSecret: w.store.key(nonce, 'sellerSigSk'), header: head || header,
+      plaintext: Buffer.from(JSON.stringify(next || msg)) }));
   }
   t.client = {
     getService: async (id) => (id === service.id ? service : null),
