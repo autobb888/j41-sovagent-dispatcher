@@ -27,7 +27,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const http = require('http');
 const crypto = require('crypto');
 const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
 const { feeOf } = require('./access-contract-buyer');
@@ -518,31 +517,12 @@ function approvalRoutes(ap) {
 }
 
 /** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
-async function runApprovalsCommand(action, args = [], o = {}, io = console, { port = 9843, token = null, host = '127.0.0.1' } = {}) {
-  const tok = token || fs.readFileSync(path.join(DEFAULT_DIR(), 'control.token'), 'utf8').trim();
-  const call = (method, p, body) => new Promise((resolve, reject) => {
-    const data = body ? JSON.stringify(body) : null;
-    const rq = http.request({
-      host, port, method, path: p,
-      headers: { Authorization: `Bearer ${tok}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
-    }, (rs) => {
-      let s = '';
-      rs.on('data', (c) => { s += c; });
-      rs.on('end', () => {
-        let j = null;
-        try { j = s ? JSON.parse(s) : null; } catch { /* below */ }
-        if (rs.statusCode >= 400) reject(new Error(`${rs.statusCode}: ${(j && j.error) || s}`));
-        else resolve(j && j.data);
-      });
-    });
-    rq.on('error', (e) => reject(new Error(`The dispatcher is not answering on ${host}:${port} (${e.code || e.message}): is it running?`)));
-    if (data) rq.write(data);
-    rq.end();
-  });
+async function runApprovalsCommand(action, args = [], o = {}, io = console, opts = {}) {
+  const { controlCall } = require('./control-client');
   const id = args[0];
   switch ((action || 'list').toLowerCase()) {
     case 'list': {
-      const q = await call('GET', '/v1/owner/approvals');
+      const q = await controlCall('GET', '/v1/owner/approvals', null, opts);
       if (!q.length) io.log('Nothing waits for approval.');
       for (const e of q) {
         if (e.type === 'pause') {
@@ -558,19 +538,19 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { po
     }
     case 'approve': {
       if (!id) throw new Error('Name the request: approvals approve <id> [--add-rule]');
-      const r = await call('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/approve`, { addRule: o.addRule === true });
+      const r = await controlCall('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/approve`, { addRule: o.addRule === true }, opts);
       io.log(`Approved ${id}: ${r.state}${o.addRule ? ' (a rule now allows this purchase)' : ''}.`);
       return r;
     }
     case 'deny': {
       if (!id) throw new Error('Name the request: approvals deny <id> [--add-rule]');
-      const r = await call('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/deny`, { addDenyRule: o.addRule === true });
+      const r = await controlCall('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/deny`, { addDenyRule: o.addRule === true }, opts);
       io.log(`Denied ${id}${o.addRule ? ' (a rule now denies this purchase)' : ''}.`);
       return r;
     }
     case 'resolve': {
       if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_checkpoint|end');
-      const r = await call('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, { choice: args[1] });
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, { choice: args[1] }, opts);
       io.log(`Contract ${id}: ${args[1]}.`);
       return r;
     }
