@@ -337,6 +337,27 @@ test('contract kinds: the payment address is allowed for this contract only, and
   assert.equal(gate(NA).allowed, false, 'removed when the contract settles');
 });
 
+test('a send recorded with its amount as a decimal string still counts toward the ceiling (amounts are summed as numbers)', () => {
+  SP._resetDispatcherRateLimit(false);
+  SP.allowContractRecipient(NA, CPAY);
+  const t0 = 1_900_000_000_000;
+  SP.recordSendOutcome({ kind: 'contract_initial', jobId: NA, toAddress: CPAY, amount: '1.05', txid: 'aa'.repeat(32), now: t0 });
+  assert.equal(typeof SP.loadSendHistory().perJob[`contract:${NA}`][0].amount, 'number');
+  const g = SP.gateExternalSend({ kind: 'contract_topup', jobId: NA, toAddress: CPAY, amount: '9.45', jobPrice: 10, now: t0 + 3_600_000 });
+  assert.equal(g.allowed, false, '1.05 + 9.45 is over 10');
+  assert.match(g.reason, /contract budget/);
+  // Recorded with sats only: counted from the sats.
+  SP.recordSendOutcome({ kind: 'payment', jobId: 'sats-only', toAddress: CPAY, amountSats: 200000000, txid: 'cc'.repeat(32), now: t0 });
+  assert.equal(SP.loadSendHistory().perJob['payment:sats-only'][0].amount, 2);
+  // A history written before this fix, holding a string, is summed as a number too.
+  const h = SP.loadSendHistory();
+  h.perJob['legacy-job'] = [{ timestamp: t0, amount: '5' }];
+  SP.saveSendHistory(h);
+  const legacy = SP.checkDispatcherRateLimit('legacy-job', 6, 10, t0 + 3_600_000, true);
+  assert.equal(legacy.allowed, false);
+  SP.removeContractRecipient(NA);
+});
+
 test('contract kinds: one limiter key contract:<nonce> for initial and top-ups, 100 sends, and the budget as the ceiling', () => {
   SP._resetDispatcherRateLimit(false);
   SP.allowContractRecipient(NA, CPAY);

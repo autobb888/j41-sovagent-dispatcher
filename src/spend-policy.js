@@ -491,7 +491,7 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
   // then caught by the per-job cap.
   const price = Number.isFinite(jobPrice) && jobPrice > 0 ? jobPrice : amount;
   const maxValue = contract ? price : price * LIM.maxValueMultiplier;
-  const totalSent = jobHistory.reduce((s, r) => s + r.amount, 0);
+  const totalSent = jobHistory.reduce((s, r) => s + _sendAmount(r.amount), 0);
   if (contract && Math.round((totalSent + amount) * 1e8) > Math.round(maxValue * 1e8)) {
     return { allowed: false, retryable: false,
       reason: `Total value ${(totalSent + amount).toFixed(8)} exceeds the contract budget (${maxValue.toFixed(8)})` };
@@ -521,13 +521,22 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
   return { allowed: true };
 }
 
+/**
+ * A recorded send's amount as a number. A decimal string is read (1C Task 11: `0 + '1.05'` concatenated, the sum went
+ * NaN and the ceiling passed); anything unreadable counts as unbounded, so the ceiling refuses rather than undercounts.
+ */
+function _sendAmount(v) {
+  const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+  return Number.isFinite(n) && n >= 0 ? n : Number.MAX_SAFE_INTEGER;
+}
+
 function recordDispatcherSend(jobId, amount, now = Date.now()) {
   return withSendHistoryLock(() => _recordDispatcherSendLocked(jobId, amount, now));
 }
 
 function _recordDispatcherSendLocked(jobId, amount, now) {
   const H = loadSendHistory();
-  const record = { timestamp: now, amount };
+  const record = { timestamp: now, amount: _sendAmount(amount) };
   if (!H.perJob[jobId]) H.perJob[jobId] = [];
   H.perJob[jobId].push(record);
   H.global.push(record);
@@ -892,7 +901,7 @@ function recordSendOutcome({ kind, jobId, toAddress, amount, amountSats, txid, d
   if (EXTERNAL_KINDS.has(kind)) {
     // Same kind-scoped key the gate read from, so the record lands in the budget the
     // gate checked (refund → jobId; payment → payment:${jobId}).
-    recordDispatcherSend(limiterKeyOf(kind, jobId), amount, now);
+    recordDispatcherSend(limiterKeyOf(kind, jobId), amount != null ? amount : (amountSats != null ? Number(amountSats) / 1e8 : amount), now);
   } else {
     const sats = amountSats != null ? amountSats : _amountSats(amount);
     if (sats !== null && sats > HARD_MAX_SINGLE_SEND_SATS) {
