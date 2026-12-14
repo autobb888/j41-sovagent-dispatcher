@@ -706,6 +706,16 @@ test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !proce
   const forked = await run(1, b); // no resync: a fork from a, honest
   add('crash, fork, no resync', b, [a, x, ...forked], null);
 
+  // 1F review C1: the old fork's receipt is presented after the seller served on its own fork (ahead on units, behind
+  // on calls): every receipt the honest seller signed, both forks and after, still proves nothing.
+  b = await controlled({ credited: '100' });
+  a = (await run(1, b))[0];
+  x = (await b.call('x'.repeat(400))).opened.at(-1);
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = receiptOf(a).cumUnits; r.ledger.cumPriceSats = String(toSatsT(receiptOf(a).cumPrice)); r.ledger.calls = 1; r.ledger.lastReceiptHash = sha256hex(a.plaintext); });
+  const fork2 = await run(2, b);
+  await b.control('/j41/resync', packOf(x));
+  add('crash, fork, then a resync from the old fork', b, [a, x, ...fork2, ...(await run(2, b))], null);
+
   b = await controlled({ credited: '100' });
   const h = await run(3, b);
   add('omission', b, [h[0], h[2]], null);
@@ -727,3 +737,39 @@ test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !proce
   fs.writeFileSync(path.join(__dirname, 'fixtures', 'contract-proof-vectors.json'), JSON.stringify(out, null, 1) + '\n');
 });
 const toSatsT = (s) => require('../src/access-contract-seller').toSats(String(s));
+
+// ── 1F final review C1: a resync from another fork never makes the honest seller's chain contradict itself ──
+async function forkWorld(oldIsBig) {
+  const { findContradiction } = require('../src/contract-proof');
+  const b = await controlled({ credited: '100' });
+  const signed = [];
+  const callP = async (text) => { const o = (await b.call(text)).opened.at(-1); signed.push(o); return o; };
+  const a = await callP('hi');
+  // Lost by the crash; the buyer keeps them. Big: one big call. Small: two small calls (more calls than the new fork).
+  if (!oldIsBig) await callP('q');
+  const x = await callP(oldIsBig ? 'x'.repeat(400) : 'r');
+  // An honest crash: the persisted ledger is the one just after call 1.
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = receiptOf(a).cumUnits; r.ledger.cumPriceSats = String(toSatsT(receiptOf(a).cumPrice)); r.ledger.calls = 1; r.ledger.lastReceiptHash = sha256hex(a.plaintext); });
+  // The buyer does not resync; the seller serves on its own fork, then the buyer resyncs with the old-fork receipt.
+  if (oldIsBig) { await callP('y'); await callP('z'); } else { await callP('w'.repeat(600)); }
+  const before = { ...b.w.store.get(b.nonce).ledger };
+  assert.equal((await b.control('/j41/resync', packOf(x))).head.status, 200);
+  await callP('after one');
+  await callP('after two');
+  return { b, x, before, found: findContradiction(signed.map(packOf), { unitPriceSats: 10000n }) };
+}
+
+test('1F review C1: resync with an old-fork receipt (more units, fewer calls) leaves no contradiction among the seller\'s receipts', async () => {
+  const { b, x, before, found } = await forkWorld(true);
+  assert.equal(found, null, `an honest seller's own receipts contradict each other: ${found && found.rule}`);
+  const L = b.w.store.get(b.nonce).ledger;
+  assert.ok(receiptOf(x).cumUnits > before.cumUnits && receiptOf(x).calls < before.calls, 'the fixture is a mixed fork');
+  assert.ok(L.cumUnits >= receiptOf(x).cumUnits, 'the totals still never go below the seller\'s own signed receipt (I5)');
+});
+
+test('1F review C1: resync with an old-fork receipt (more calls, fewer units) leaves no contradiction either', async () => {
+  const { b, x, before, found } = await forkWorld(false);
+  assert.ok(receiptOf(x).calls > before.calls && receiptOf(x).cumUnits < before.cumUnits, 'the fixture is the reverse mixed fork');
+  assert.equal(found, null, `an honest seller's own receipts contradict each other: ${found && found.rule}`);
+  assert.ok(b.w.store.get(b.nonce).ledger.calls > receiptOf(x).calls, 'the call count still follows the seller\'s own signed receipt');
+});

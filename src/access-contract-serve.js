@@ -550,11 +550,23 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       // I5: the seller's own signed receipt restores what a crash lost; it never lowers the totals (an old receipt).
       store.update(nonce, (r) => {
         const l = r.ledger;
-        if (receipt.cumUnits > (l.cumUnits || 0)) l.cumUnits = receipt.cumUnits;
+        const units = l.cumUnits || 0;
+        const price = BigInt(l.cumPriceSats || '0');
+        const calls = l.calls || 0;
         const p = toSats(receipt.cumPrice);
-        if (p > BigInt(l.cumPriceSats || '0')) l.cumPriceSats = p.toString();
-        // 1F: a newer receipt also restores the call count and the chain head, so the next receipt follows it.
-        if (receipt.calls > (l.calls || 0)) { l.calls = receipt.calls; l.lastReceiptHash = receipt.hash; }
+        if (receipt.calls > calls && receipt.cumUnits >= units && p >= price) {
+          // 1F: a receipt ahead on all three restores them with the chain head, so the next receipt follows it.
+          Object.assign(l, { cumUnits: receipt.cumUnits, cumPriceSats: p.toString(), calls: receipt.calls, lastReceiptHash: receipt.hash });
+        } else if (receipt.cumUnits > units || p > price || receipt.calls > calls) {
+          // 1F review C1: a receipt from another fork (a crash, then calls served before this resync) is ahead on
+          // some and behind on others. The totals and the count still take the higher of each (I5), and the chain
+          // head is cleared: the next receipt links to no earlier one, so no receipt this seller signed can be paired
+          // with it into a contradiction.
+          Object.assign(l, {
+            cumUnits: Math.max(units, receipt.cumUnits), cumPriceSats: (p > price ? p : price).toString(),
+            calls: Math.max(calls, receipt.calls), lastReceiptHash: null,
+          });
+        }
       });
       const t = totalsOf(store.get(nonce).ledger);
       const dep = depositsOf(store.get(nonce).ledger);
