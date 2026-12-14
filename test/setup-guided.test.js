@@ -125,6 +125,8 @@ test('a fresh empty home finishes: all six steps, and the end prints base_url, k
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'buylists.json'), 'utf8')).lists[JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')).steps.harness.id], []);
   assert.equal(fs.statSync(path.join(dir, 'setup-state.json')).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.join(dir, 'buylists.json')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(dir, 'config.toml')).mode & 0o777, 0o600, 'config.toml can hold provider keys');
+  assert.match(text, /Lowering refund_limits\.max_sends_per_hour from 10 to 5/);
 });
 
 test('the key is shown once: a second run checks every step, prints no key, and changes nothing', async () => {
@@ -157,7 +159,7 @@ test('Review focus 2: interrupt after each step, resume, and the end state equal
     const r = await run(second.deps);
     assert.equal(r.ok, true, `resume after step ${n}: ${second.io.text()}`);
     assert.deepEqual(snapshot(h.dir), want, `end state after an interruption at step ${n}`);
-    if (n >= 6) assert.ok(r.key, 'a token lost to an interruption is replaced, so the resumed run shows one');
+    if (n >= 6) assert.equal(r.key, null, 'a token lost to an interruption is never rotated away by a later run');
   }
 });
 
@@ -385,6 +387,8 @@ test('`setup` with no arguments runs the guided flow; with arguments it is today
   const home = fs.mkdtempSync(path.join(TEST_HOME, 'cli-'));
   const none = cli(['setup'], home);
   assert.match(none.stdout, /guided setup \(6 steps\)/, none.stdout + none.stderr);
+  assert.notEqual(none.status, 0, 'EOF on the first prompt exits non-zero');
+  assert.match(none.stdout, /Stopped at step 1/);
 
   const home2 = fs.mkdtempSync(path.join(TEST_HOME, 'cli-'));
   const withArgs = cli(['setup', 'agent-x', 'bob', '--template', 'no-such-template'], home2);
@@ -397,4 +401,75 @@ test('`setup` with no arguments runs the guided flow; with arguments it is today
   assert.notEqual(one.status, 0);
   assert.match(one.stderr, /missing required argument 'identity-name'/);
   assert.doesNotMatch(one.stdout, /guided setup/);
+});
+
+const registryOf = (dir) => require('../src/harness-registry').createHarnessRegistry({ dir });
+
+test('a harness named brainbox that setup did not create keeps its token: setup adopts it and never rotates', async () => {
+  const { dir } = newHome();
+  const old = await registryOf(dir).addHarness({ name: 'brainbox', aliases: ['mine'] });
+  const { deps, io: i } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(r.key, null);
+  assert.ok(registryOf(dir).byToken(old.token), 'the old token still authenticates');
+  assert.match(i.text(), /already existed; setup keeps its token/);
+  assert.match(i.text(), /harness rotate/);
+  assert.equal(r.baseUrl, 'http://127.0.0.1:9843/v1/harness/models/mine/v1');
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+  assert.equal(st.steps.harness.createdBySetup, false);
+});
+
+test('a crash after the key was printed, then a resume, does not rotate: the first key still works', async () => {
+  const { dir } = newHome();
+  const first = makeDeps(dir);
+  const real = first.io.log;
+  first.io.log = (l) => { real(l); if (String(l).startsWith('Key-check mode')) throw new Interrupt('crash after the printout'); };
+  await assert.rejects(run(first.deps), Interrupt);
+  const key = /key:      (j41h_[0-9a-f]+)/.exec(first.io.text())[1];
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+  assert.equal(st.steps.harness.tokenShown, true, 'saved before it was printed');
+  assert.equal(st.steps.harness.createdBySetup, true);
+  const second = makeDeps(dir, { answers: [] });
+  const r = await run(second.deps);
+  assert.equal(r.ok, true);
+  assert.equal(r.key, null);
+  assert.ok(registryOf(dir).byToken(key), 'the first key still authenticates');
+});
+
+test('the step 3 fix names no setting that is not read', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'unconfigured' }) } });
+  const r = await run(deps);
+  assert.match(r.fix, /no chainvue source yet/);
+  assert.match(r.fix, /fail closed/);
+  assert.doesNotMatch(r.fix, /config\.toml|J41_CHAINVUE|\[chainvue\]|url/i);
+});
+
+test('a harness connection owned by root warns; a malformed uid is ignored, not a pass', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir, { answers: ['agent-b', 'alice', '1'] });
+  await run(deps);
+  const port = (9843).toString(16).toUpperCase();
+  const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
+  const row = (uid) => `   0: 0100007F:C350 0100007F:${port} 01 00000000:00000000 00:00000000 00000000  ${uid}        0 12345 1 0000000000000000 100 0 0 10 0`;
+  const check = async (text) => (await setupChecks({ ...deps, procNetTcp: () => text, uid: 1000 })).find((c) => c.id === 'setup.harness-user');
+  let c = await check(`${head}\n${row(0)}`);
+  assert.equal(c.status, 'warn');
+  assert.match(c.detail, /runs as root \(uid 0\)/);
+  c = await check(`${head}\n${row('x1')}`);
+  assert.equal(c.status, 'warn');
+  assert.match(c.detail, /no harness is connected/);
+  c = await check(`${head}\n${row('-5')}`);
+  assert.equal(c.status, 'warn');
+});
+
+test('input closed (EOF) on a prompt stops at that step with the resume message', async () => {
+  const { dir } = newHome();
+  const eof = async () => { throw Object.assign(new Error('input closed'), { code: 'INPUT_CLOSED' }); };
+  const { deps, io: i } = makeDeps(dir, { deps: { ask: eof } });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 1);
+  assert.match(i.text(), /Stopped at step 1 .*Run `j41-dispatcher setup` again to resume/);
 });

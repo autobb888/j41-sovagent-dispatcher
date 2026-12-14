@@ -508,7 +508,6 @@ async function runDoctor(opts = {}) {
     webhookUrl: opts.webhookUrl,
     outboundSshV1: !!opts.outboundSshV1,
   };
-  // Setup checks read the dispatcher dir under the same home as the rest of this doctor.
 
   const osInfo = detectOs(deps);
   const dispatcherDir = path.join(deps.homedir, '.j41', 'dispatcher');

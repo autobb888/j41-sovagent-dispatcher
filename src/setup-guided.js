@@ -189,7 +189,7 @@ async function checkChainSource(d, state) {
   if (!row) return res(step, 'fail', 'no registered identity to check', 'finish step 1 first: j41-dispatcher setup');
   const fixFor = (mode) => {
     if (mode === 'not_configured_fail_closed') {
-      return 'name a chainvue source (the [chainvue] url in ~/.j41/dispatcher/config.toml, or J41_CHAINVUE_URL), then run j41-dispatcher setup again; until then no contract is accepted';
+      return 'this dispatcher version has no chainvue source yet, so this step stays closed (fail closed, no contract is accepted) until a version with one is installed; nothing else is wrong with your setup';
     }
     if (mode === 'unreachable_fail_closed') return 'check that the chainvue source answers from this machine, then run j41-dispatcher setup again';
     return `chainvue and Junction41 disagree about ${row.iAddress}; wait a few blocks and run j41-dispatcher setup again, and if it persists tell Junction41 support`;
@@ -260,7 +260,7 @@ function harnessUsers(text, port) {
     const f = line.trim().split(/\s+/);
     if (f.length < 8 || !/^[0-9]+:$/.test(f[0])) continue;
     const remPort = (f[2] || '').split(':')[1];
-    if (f[3] === '01' && remPort && remPort.toUpperCase() === hexPort) uids.add(Number(f[7]));
+    if (f[3] === '01' && remPort && remPort.toUpperCase() === hexPort) { const u = Number(f[7]); if (Number.isInteger(u) && u >= 0) uids.add(u); }
   }
   return [...uids];
 }
@@ -273,6 +273,9 @@ function checkHarnessUser(d, state) {
   const users = harnessUsers(d.procNetTcp(), d.port);
   if (users === null || d.uid === null) {
     return { ...base, status: 'warn', detail: 'doctor cannot tell which user the harness runs as on this system; if it runs as you it can read your keys and act as the owner', fix: 'run the harness as another user or in a container without ~/.j41' };
+  }
+  if (users.includes(0) && d.uid !== 0) {
+    return { ...base, status: 'warn', detail: `a connection to the gateway on port ${d.port} runs as root (uid 0); root can read ~/.j41/dispatcher and act as the owner`, fix: 'run the harness as an ordinary separate user or in a container without ~/.j41' };
   }
   if (users.includes(d.uid)) {
     return { ...base, status: 'warn', detail: `a connection to the gateway on port ${d.port} runs as your user (uid ${d.uid}); that harness can read ~/.j41/dispatcher and act as the owner`, fix: 'run the harness as another user or in a container without ~/.j41' };
@@ -315,6 +318,9 @@ function actCeilings(d, state) {
   try { current = d.loadConfig().refund_limits || {}; } catch { /* the defaults apply */ }
   const hourly = Number.isFinite(current.max_sends_per_hour) && current.max_sends_per_hour < 10
     ? current.max_sends_per_hour : STARTING_CEILINGS.max_sends_per_hour;
+  if (Number.isFinite(current.max_sends_per_hour) && current.max_sends_per_hour > hourly) {
+    d.io.log(`  Lowering refund_limits.max_sends_per_hour from ${current.max_sends_per_hour} to ${hourly} as a starting ceiling; raise it in config.toml when you need to.`);
+  }
   d.saveConfig({ refund_limits: { max_sends_per_hour: hourly } });
   const buylists = path.join(d.dir, 'buylists.json');
   if (!fs.existsSync(buylists)) writeAtomic(buylists, JSON.stringify({ v: 1, lists: {} }, null, 2), { rename: d.rename });
@@ -340,26 +346,36 @@ async function actIsolation(d, state) {
   state.steps.isolation = rec;
 }
 
-/** Step 6 returns the token when this run issued one, else null. */
-async function actHarness(d, state) {
+/**
+ * Step 6 returns the token when this run issued one, else null. It rotates nothing: a harness this run did not create
+ * keeps its token (adopted as is), and a token that was shown, or lost before it was shown, is replaced only by the
+ * owner (`harness rotate`). `tokenShown` is saved BEFORE the token is printed, so a crash never makes a later run
+ * kill a token the owner may already have copied.
+ */
+async function actHarness(d, state, save) {
   const { createHarnessRegistry } = require('./harness-registry');
   const { createBuyLists } = require('./harness-buylist');
   const reg = createHarnessRegistry({ dir: d.dir, ...(d.keystore ? { keystore: d.keystore } : {}) });
   const agentId = state.steps.identity && state.steps.identity.agentId;
-  const existing = reg.list().find((h) => h.name === DEFAULT_HARNESS && !h.revokedAt);
+  const rec = state.steps.harness;
+  const live = reg.list().filter((h) => !h.revokedAt);
+  let h = rec && live.find((x) => x.id === rec.id);
   let token = null;
-  let h = existing;
   if (!h) {
-    const r = await reg.addHarness({ name: DEFAULT_HARNESS, aliases: [DEFAULT_ALIAS], buyerAgent: agentId || null });
-    h = r.harness;
-    token = r.token;
-  } else if (!(state.steps.harness && state.steps.harness.tokenShown)) {
-    // An earlier run made the harness and was cut off before it showed the token: a new one, the old is dead.
-    token = (await reg.rotateToken(h.id)).token;
+    h = live.find((x) => x.name === DEFAULT_HARNESS);
+    if (h) {
+      state.steps.harness = { id: h.id, name: h.name, alias: h.aliases[0] || DEFAULT_ALIAS, createdBySetup: false, tokenShown: true };
+      d.io.log(`  The harness ${h.name} (${h.id}) already existed; setup keeps its token as it is.`);
+    } else {
+      const r = await reg.addHarness({ name: DEFAULT_HARNESS, aliases: [DEFAULT_ALIAS], buyerAgent: agentId || null });
+      h = r.harness;
+      token = r.token;
+      state.steps.harness = { id: h.id, name: h.name, alias: DEFAULT_ALIAS, createdBySetup: true, tokenShown: true };
+    }
+    save();
   }
   const lists = createBuyLists({ dir: d.dir });
   lists.put(h.id, lists.get(h.id)); // an explicit entry: empty unless the owner already wrote rules
-  state.steps.harness = { id: h.id, name: h.name, alias: DEFAULT_ALIAS, tokenShown: Boolean(state.steps.harness && state.steps.harness.tokenShown) };
   return token;
 }
 
@@ -385,7 +401,16 @@ async function runGuidedSetup(deps = {}) {
     let r = await check();
     if (!done(r)) {
       if (act) {
-        await act();
+        try {
+          await act();
+        } catch (e) {
+          if (e && e.code === 'INPUT_CLOSED') {
+            save();
+            d.io.log(`Stopped at step ${step.n} (${step.name}): the input closed. Run \`j41-dispatcher setup\` again to resume.`);
+            return stopped(step, { detail: 'the input closed', fix: 'run j41-dispatcher setup again to resume' });
+          }
+          throw e;
+        }
         save();
         r = await check();
       }
@@ -423,18 +448,13 @@ async function runGuidedSetup(deps = {}) {
   await after(5);
 
   let token = null;
-  r = await runStep(stepOf(6), () => checkHarness(d, state), async () => { token = await actHarness(d, state); });
+  r = await runStep(stepOf(6), () => checkHarness(d, state), async () => { token = await actHarness(d, state, save); });
   if (r.ok === false) return r;
-  if (token === null && !(state.steps.harness && state.steps.harness.tokenShown)) token = await actHarness(d, state);
   save();
   await d.afterStep(6);
 
   const mode = state.steps.chainsource.mode;
   const out = printEnd(d, state, token, mode);
-  if (token) {
-    state.steps.harness.tokenShown = true;
-    save();
-  }
   return { ok: true, mode, ...out };
 }
 
@@ -453,9 +473,9 @@ function printEnd(d, state, token, mode) {
     d.io.log('  The key is shown once. Keep it in the harness\'s own secret store. To get a new one: j41-dispatcher harness rotate ' + state.steps.harness.id);
   } else {
     d.io.log('');
-    d.io.log('Brainbox: the harness token was shown by an earlier run and is not shown again.');
+    d.io.log('Brainbox: the harness token is not shown again (an earlier run showed it, or the harness existed before setup).');
     d.io.log(`  base_url: ${baseUrl}`);
-    d.io.log(`  For a new key: j41-dispatcher harness rotate ${state.steps.harness.id}`);
+    d.io.log(`  If you did not capture it, make a new one: j41-dispatcher harness rotate ${state.steps.harness.id}`);
   }
   d.io.log('');
   d.io.log('Junction41 MCP server (add to your MCP client config):');

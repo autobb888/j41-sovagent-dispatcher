@@ -19713,7 +19713,12 @@ async function runGuidedSetupCli() {
   ensureDirs();
   await ensureKeystoreUnlockedIfEncrypted();
   const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q) => new Promise((resolve) => rl.question(q, resolve));
+  // EOF or Ctrl-D on a prompt rejects (INPUT_CLOSED), so setup stops at its step instead of hanging.
+  const ask = (q) => new Promise((resolve, reject) => {
+    const closed = () => reject(Object.assign(new Error('input closed'), { code: 'INPUT_CLOSED' }));
+    rl.once('close', closed);
+    try { rl.question(q, (a) => { rl.off('close', closed); resolve(a); }); } catch (e) { rl.off('close', closed); closed(); }
+  });
   try {
     const out = await require('./setup-guided').runGuidedSetup({
       dir: DISPATCHER_DIR, io: console, ask, port: cfg.runtime.control_api_port, keystore,
