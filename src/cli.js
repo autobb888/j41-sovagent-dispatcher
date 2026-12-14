@@ -8832,13 +8832,18 @@ program
     const { startControlApi, stopControlApi } = require('./control-api');
     let controlApi = null;
     try {
-      // Stage 1D: harness tokens (hashed, ~/.j41/dispatcher/harnesses.json) reach /v1/harness/* only.
-      const harnessRegistry = require('./harness-registry').createHarnessRegistry();
-      state._harnessRegistry = harnessRegistry;
+      // Stage 1D: the harness front door. Harness tokens (hashed, ~/.j41/dispatcher/harnesses.json) reach
+      // /v1/harness/* only; the owner routes (/v1/owner/*) take the control token.
+      const frontDoor = createHarnessFrontDoor(state, (type, data) => controlApi && controlApi.bus.emit(type, data));
+      state._frontDoor = frontDoor;
       controlApi = startControlApi(state, { getAgentSession }, {
         port: cfg.runtime.control_api_port,
-        harnessByToken: harnessRegistry.byToken,
+        harnessByToken: frontDoor.registry.byToken,
+        routes: frontDoor.routes,
       });
+      // The agents are known by now, in poll and webhook mode alike: every agent's buyer engine resumes its
+      // purchases, then the approval queue and auto top-up start.
+      try { frontDoor.start(); } catch (e) { console.error(`[Harness] front door did not start: ${e.message}`); }
       state.emitEvent = (type, data) => controlApi.bus.emit(type, data);
       state._controlApi = controlApi;
     } catch (e) {
@@ -9198,6 +9203,8 @@ program
       for (const rt of (state.contractRuntimes || new Map()).values()) {
         try { rt.stop(); } catch (e) { console.error(`[Contract] stop failed: ${e.message}`); }
       }
+      try { if (state._frontDoor) state._frontDoor.stop(); } catch (e) { console.error(`[Harness] stop failed: ${e.message}`); }
+      try { if (state.contractContexts) state.contractContexts.stop(); } catch (e) { console.error(`[Contract] store stop failed: ${e.message}`); }
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -14367,6 +14374,8 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   const rt = createContractRuntime({
     iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
     agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: {},
+    // 1D Task 5: the store and key checker this agent's buyer engine uses too (one per agent).
+    context: contractContextsOf(state).for(agentInfo.id),
     log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
     // Task 8: the agent's own upstream (its API endpoint config), read per call so a changed endpoint takes effect.
     upstreamConfig: () => (state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentInfo.id)) || null,
@@ -14374,6 +14383,88 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   state.contractRuntimes.set(agentInfo.id, rt);
   console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);
   return true;
+}
+
+/** An agent's signed-in Junction41 client, followed lazily (re-login included). Not a thenable. */
+function agentClientProxy(state, agentInfo) {
+  return new Proxy({}, {
+    get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined
+      : async (...args) => (await getAgentSession(state, agentInfo)).client[name](...args)),
+  });
+}
+
+/** 1D Task 5: one contract context (store + key checker) per agent, shared by its seller runtime and buyer engine. */
+function contractContextsOf(state) {
+  if (!state.contractContexts) {
+    const { createContractContexts } = require('./access-contract-runtime');
+    state.contractContexts = createContractContexts({
+      agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: J41_NETWORK,
+      client: (id) => agentClientProxy(state, state.agents.find((a) => a.id === id) || { id }),
+    });
+  }
+  return state.contractContexts;
+}
+
+/**
+ * An agent's wallet for its 1C buyer engine: the hire path's send (sendMultiPayment) and its rule that no new send
+ * goes out while an earlier one's change is unconfirmed (planHirePayment over the agent's pending record).
+ */
+function agentContractWallet(state, agentInfo) {
+  return {
+    pending: () => {
+      const p = loadWalletPending(agentInfo.id);
+      return planHirePayment({ pending: p, now: Date.now(), force: false }).ok ? null : p;
+    },
+    send: async (outputs) => {
+      const agent = await getAgentSession(state, agentInfo);
+      const txid = await agent.sendMultiPayment(outputs);
+      saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
+      return txid;
+    },
+  };
+}
+
+/**
+ * Stage 1D: the harness front door (src/harness-frontdoor.js). Each agent can buy as itself: its 1C buyer engine
+ * signs with the agent's key through the constrained buyer signer and pays from the agent's wallet (the hire path's
+ * sendMultiPayment, with its pending-change check), over the agent's one contract context.
+ */
+function createHarnessFrontDoor(state, busEmit) {
+  const { createFrontDoor } = require('./harness-frontdoor');
+  const { createBuyerEngine } = require('./access-contract-buyer');
+  const { createBuyerContractSigner } = require('./sign-broker');
+  let frontDoor = null;
+  const emit = (type, data) => {
+    try { busEmit(type, data); } catch { /* the bus is best effort */ }
+    if (frontDoor) frontDoor.onEvent(type, data);
+  };
+  const canBuy = (a) => Boolean(a && a.wif && a.iAddress);
+  frontDoor = createFrontDoor({
+    agentIds: () => (state.agents || []).filter(canBuy).map((a) => a.id),
+    makeEngine: (agentId) => {
+      const agentInfo = (state.agents || []).find((a) => a.id === agentId);
+      if (!canBuy(agentInfo)) return null;
+      const cx = contractContextsOf(state).for(agentId);
+      return createBuyerEngine({
+        agentId, buyer: agentInfo.iAddress, network: J41_NETWORK, client: agentClientProxy(state, agentInfo), store: cx.store,
+        keyChecker: cx.keyChecker, signer: createBuyerContractSigner({ wif: agentInfo.wif, network: J41_NETWORK, buyer: agentInfo.iAddress }),
+        wallet: agentContractWallet(state, agentInfo),
+        emit,
+        log: (line) => console.log(`[Harness] ${agentId}: ${line}`),
+      });
+    },
+    publicClient: new Proxy({}, {
+      get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined : async (...args) => {
+        const first = (state.agents || [])[0];
+        if (!first) throw new Error('No agent is signed in to read the catalog');
+        return (await getAgentSession(state, first)).client[name](...args);
+      }),
+    }),
+    sellerRuntimes: () => state.contractRuntimes || new Map(),
+    emit,
+    log: (line) => console.log(line),
+  });
+  return frontDoor;
 }
 
 async function startContractRuntimes(state) {
@@ -14991,6 +15082,10 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'contract.ended':
     case 'contract.settled':
     case 'contract.requested': {
+      if (state._frontDoor && data && typeof data.contractId === 'string') {
+        state._frontDoor.onContractEvent(agentInfo.id, event, data.contractId)
+          .catch((e) => console.error(`[Harness] ${agentInfo.id}: ${event} failed: ${e.message}`));
+      }
       const rt = state.contractRuntimes && state.contractRuntimes.get(agentInfo.id);
       if (!rt || !data || typeof data.contractId !== 'string') return;
       try {
@@ -19146,6 +19241,7 @@ program
     + 'run it as another user or in a sandbox without ~/.j41 (docs/harness-quickstart.md).')
   .option('--callback <url>', 'add: where events are POSTed (loopback, or https off this machine; pinned to the address it resolves to now)')
   .option('--alias <names>', 'add: model alias names this harness uses, comma-separated')
+  .option('--as <agent-id>', 'add: the agent this harness buys as (its wallet pays); needed when this dispatcher runs several')
   .action(async (action, args = [], options) => {
     ensureDirs();
     try {
@@ -19524,7 +19620,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Execution-harness seam: `program` so a test can drive the REAL `start`

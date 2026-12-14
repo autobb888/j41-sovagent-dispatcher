@@ -60,11 +60,14 @@ function createContractRuntime({
   iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
   now = () => Math.floor(Date.now() / 1000), log = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, upstreamConfig = () => null, upstream = null,
+  // 1D Task 5: the agent's one contract context (createContractContexts), shared with its buyer engine. Without it the
+  // runtime makes its own, as before.
+  context = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
-  const store = createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
+  const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
   const j41 = j41Source(client);
-  const keyChecker = createKeyChecker({
+  const keyChecker = context ? context.keyChecker : createKeyChecker({
     j41, chainvue: chainvueSource(chainvue), client, state: createKeyCheckState(agentDir), network, now,
   });
   const engine = createSellerEngine({
@@ -120,9 +123,37 @@ function createContractRuntime({
     stop() {
       timer.stop();
       clearIntervalFn(every);
-      store.stop();
+      // A shared store is stopped by its context's owner; a flush is always safe.
+      if (context) store.flush(); else store.stop();
     },
   };
 }
 
-module.exports = { createContractRuntime, sellsByContract, sellerListing, RETIRE_AFTER_SECONDS };
+/**
+ * 1D Task 5: one contract context per agent — its contract store and its key checker — made once and handed to both
+ * its seller runtime and its buyer engine. Two stores over one directory would overwrite each other's records, and two
+ * key-check states would each think the other's epoch floors were unseen.
+ */
+function createContractContexts({ agentDir, keystore, network, client, chainvue = () => ({}) }) {
+  const made = new Map();
+  return {
+    for(agentId) {
+      if (made.has(agentId)) return made.get(agentId);
+      const dir = agentDir(agentId);
+      const c = client(agentId);
+      const store = createContractStore(dir, { keystore });
+      store.start();
+      const keyChecker = createKeyChecker({
+        j41: j41Source(c), chainvue: chainvueSource(chainvue(agentId) || {}), client: c, state: createKeyCheckState(dir), network,
+      });
+      const cx = { agentId, store, keyChecker };
+      made.set(agentId, cx);
+      return cx;
+    },
+    stop() {
+      for (const cx of made.values()) cx.store.stop();
+    },
+  };
+}
+
+module.exports = { createContractRuntime, createContractContexts, sellsByContract, sellerListing, RETIRE_AFTER_SECONDS };

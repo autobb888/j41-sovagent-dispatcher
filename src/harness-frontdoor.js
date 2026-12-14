@@ -1,0 +1,73 @@
+'use strict';
+/**
+ * Stage 1D: the harness front door, assembled once for the running dispatcher (src/cli.js) and for its tests, so
+ * both run the same wiring. It holds the registry, the buy lists, the rule spend, the buyer fleet (one 1C engine per
+ * agent, each over that agent's one contract store), the approval queue and auto top-up, and the route list the
+ * control server mounts: the owner routes here, the harness routes from later tasks.
+ */
+
+const { createHarnessRegistry } = require('./harness-registry');
+const { createBuyLists, createRuleSpend } = require('./harness-buylist');
+const { createApprovals, approvalRoutes } = require('./harness-approvals');
+const { createBuyerFleet } = require('./harness-fleet');
+const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner');
+
+/**
+ * @param {object} o
+ * @param {string} [o.dir] - ~/.j41/dispatcher by default
+ * @param {() => string[]} o.agentIds - the agents this dispatcher runs (each can buy as itself)
+ * @param {(agentId: string) => object|null} o.makeEngine - that agent's 1C buyer engine, over its contract context
+ * @param {object} o.publicClient - a Junction41 client for the catalog and seller records (getService, getSellerRecord)
+ * @param {() => Map} o.sellerRuntimes - the seller contract runtimes, by agent
+ */
+function createFrontDoor({
+  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m),
+}) {
+  const opts = dir ? { dir } : {};
+  const registry = createHarnessRegistry({ ...opts, now });
+  const buylists = createBuyLists(opts);
+  const ruleSpend = createRuleSpend(opts);
+  const fleet = createBuyerFleet({ makeEngine, log });
+  const harnessName = (id) => { try { return registry.get(id).name; } catch { return null; } };
+  /** The agent a harness buys as: the one it names (if this dispatcher runs it), else the only agent; else null. */
+  function buyerAgentOf(harnessId) {
+    let h = null;
+    try { h = registry.get(harnessId); } catch { return null; }
+    const ids = agentIds();
+    if (h.buyerAgent) return ids.includes(h.buyerAgent) ? h.buyerAgent : null;
+    return ids.length === 1 ? ids[0] : null;
+  }
+  const approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit, now, log, harnessName, buyerAgentOf });
+  const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit, now, log });
+  const spend = () => {
+    const sp = require('./spend-policy');
+    return spendSummary({
+      approvals, fleet, now, history: sp.loadSendHistory, limits: () => sp.effectiveLimits(), suspended: sp.isFinanciallySuspended,
+      contractMaxSends: sp.CONTRACT_MAX_SENDS,
+    });
+  };
+  const routes = [
+    ...approvalRoutes(approvals),
+    ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
+  ];
+  return {
+    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, routes, agentIds,
+    /** Start every agent's buyer engine (each resumes its processes), then the queue and the auto top-up timer. */
+    start() {
+      fleet.startAll(agentIds());
+      approvals.start();
+      autoTopUp.start();
+    },
+    stop() {
+      autoTopUp.stop();
+      approvals.stop();
+      fleet.stop();
+    },
+    /** A bus event from a buyer engine: the queue follows outcomes and pauses. */
+    onEvent: (type, data) => approvals.onEvent(type, data),
+    /** A contract.* webhook for one agent's buyer side. */
+    onContractEvent: (agentId, type, id) => fleet.onContractEvent(agentId, type, id),
+  };
+}
+
+module.exports = { createFrontDoor };

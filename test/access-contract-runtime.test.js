@@ -214,6 +214,72 @@ test('the CLI starts a runtime for a selling agent, through its session client, 
   assert.equal(seen.length, events.length, 'no contract id, no call');
 });
 
+test('the CLI gives each agent one contract store, shared by its seller runtime and its buyer engine; contract webhooks reach both sides', async () => {
+  process.env.NODE_ENV = 'test';
+  const cli = require('../src/cli.js');
+  const sellerKey = testKey();
+  const client = fakeClient({ sellerKey, buyerKey: testKey() });
+  const agentInfo = { id: `fd-test-${process.pid}`, wif: sellerKey.wif, iAddress: SELLER, address: sellerKey.address };
+  const state = { agents: [agentInfo, { id: 'no-key' }], _testAgentSession: { client }, emitEvent: () => {} };
+  fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id), { recursive: true });
+  const fd = cli.createHarnessFrontDoor(state, () => {});
+  assert.equal(cli.ensureContractRuntime(state, agentInfo, identityWith([ENTRY])), true);
+  const rt = state.contractRuntimes.get(agentInfo.id);
+  await rt.first;
+  const cx = state.contractContexts.for(agentInfo.id);
+  assert.equal(rt.store, cx.store, 'the seller runtime uses the agent\'s one store');
+  assert.equal(fd.fleet.engine('no-key'), null, 'an agent without a key cannot buy');
+  assert.deepEqual(fd.agentIds(), [agentInfo.id], 'nor counts as the only agent a harness can buy as');
+  assert.ok(fd.fleet.engine(agentInfo.id), 'an agent with a key can');
+  const nonce = 'ab'.repeat(32);
+  cx.store.create(nonce, { role: 'buyer', step: 'done', outcome: 'active', state: 'active', seller: 'iSeller', listing: 'svc-1', mode: 'pass', budget: '1' });
+  assert.deepEqual(fd.fleet.listContracts().map((r) => [r.agentId, r.nonce]), [[agentInfo.id, nonce]], 'the buyer engine reads the same store');
+  let stops = 0;
+  const realStop = cx.store.stop;
+  cx.store.stop = () => { stops += 1; return realStop.call(cx.store); };
+  rt.stop();
+  assert.equal(stops, 0, 'the seller runtime does not stop the shared store (its 10 s flush goes on for the buyer side)');
+  assert.ok(cx.store.get(nonce), 'stopping the seller runtime leaves the shared store working');
+  cx.store.stop = realStop;
+  state.contractContexts.stop();
+
+  const seen = [];
+  state._frontDoor = { onContractEvent: async (agentId, ev, id) => { seen.push([agentId, ev, id]); return { ok: true }; } };
+  state.contractRuntimes.set(agentInfo.id, { onContractEvent: async () => ({ ok: true }) });
+  await cli.handleWebhookEvent(state, agentInfo.id, { event: 'contract.active', data: { contractId: 'c-9', nonce: 'n', state: 'active' } });
+  assert.deepEqual(seen, [[agentInfo.id, 'contract.active', 'c-9']]);
+  await cli.handleWebhookEvent(state, agentInfo.id, { event: 'contract.active', data: {} });
+  assert.equal(seen.length, 1, 'no contract id, no call');
+});
+
+test('an agent\'s contract wallet pays through its session and holds new sends while the change is unconfirmed', async () => {
+  process.env.NODE_ENV = 'test';
+  const cli = require('../src/cli.js');
+  const agentInfo = { id: `wallet-test-${process.pid}` };
+  const sent = [];
+  const state = { agents: [agentInfo], _testAgentSession: { sendMultiPayment: async (outputs) => { sent.push(outputs); return 'f'.repeat(64); } } };
+  const w = cli.agentContractWallet(state, agentInfo);
+  assert.equal(w.pending(), null, 'nothing pending: free to send');
+  const outputs = [{ address: 'RSeller', amount: 1 }, { address: 'RFee', amount: 0.05 }];
+  assert.equal(await w.send(outputs), 'f'.repeat(64));
+  assert.deepEqual(sent, [outputs]);
+  const p = cli.loadWalletPending(agentInfo.id);
+  assert.equal(p.txid, 'f'.repeat(64));
+  assert.equal(p.amount, 1.05);
+  assert.equal(w.pending().txid, 'f'.repeat(64), 'a fresh send holds the next one');
+});
+
+test('the start command mounts the front door\'s routes and starts it; shutdown stops it and the shared stores', () => {
+  const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const start = cli.slice(cli.indexOf('const frontDoor = createHarnessFrontDoor('), cli.indexOf('state.emitEvent = (type, data) => controlApi.bus.emit(type, data);'));
+  assert.match(start, /harnessByToken: frontDoor\.registry\.byToken/);
+  assert.match(start, /routes: frontDoor\.routes/);
+  assert.match(start, /frontDoor\.start\(\)/);
+  const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal) {'), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
+  assert.match(shutdown, /state\._frontDoor\.stop\(\)/);
+  assert.match(shutdown, /state\.contractContexts\.stop\(\)/);
+});
+
 test('the start command starts the runtimes, the profile sync starts new ones, and shutdown flushes them', () => {
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const afterServer = cli.slice(cli.indexOf('state._webhookServer = startWebhookServer('), cli.indexOf('state._webhookServer = startWebhookServer(') + 600);

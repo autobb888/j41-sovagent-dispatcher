@@ -146,3 +146,13 @@ test('the CLI: add prints the token once with the boundary warning; list shows n
   await runHarnessCommand('revoke', [id], {}, io, opts);
   assert.ok(createHarnessRegistry(opts).list()[0].revokedAt);
 });
+
+test('a harness\'s buying agent is an agent id', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-reg-agent-'));
+  const reg = createHarnessRegistry({ dir });
+  await assert.rejects(reg.addHarness({ name: 'evil', buyerAgent: '../../etc' }), /agent id/);
+  await assert.rejects(reg.addHarness({ name: 'evil2', buyerAgent: 7 }), /agent id/);
+  const { harness } = await reg.addHarness({ name: 'ok', buyerAgent: 'agent-1' });
+  assert.equal(reg.get(harness.id).buyerAgent, 'agent-1');
+  assert.equal(reg.list()[0].buyerAgent, 'agent-1');
+});

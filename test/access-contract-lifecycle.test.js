@@ -57,6 +57,7 @@ test('a top-up pays the seller and the fee, reports its signed text, and is cred
   assert.equal((await call(t)).status, 200);
   assert.equal(events(t, 'contract.paused').length, 0);
   assert.equal(rec(t).ledger.balance, amt(sats('3') - sats('0.0007')));
+  assert.equal(rec(t).ledger.deposits, '3', 'the deposits the receipt counts, kept beside the balance (1D auto top-up)');
 });
 
 test('a top-up refused by the gate sends nothing', async () => {

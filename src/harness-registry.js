@@ -25,6 +25,7 @@ const TOKEN_PREFIX = 'j41h_';
 const TOKEN_RE = /^j41h_[0-9a-f]{64}$/;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const USAGE_EVERY_MS = 60_000;
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
@@ -120,7 +121,7 @@ function createHarnessRegistry({ dir = DEFAULT_DIR(), keystore = require('./keys
   function view(h) {
     const u = loadUsage().map[h.id];
     return {
-      id: h.id, name: h.name, callbackUrl: h.callbackUrl || null, aliases: [...(h.aliases || [])],
+      id: h.id, name: h.name, buyerAgent: h.buyerAgent || null, callbackUrl: h.callbackUrl || null, aliases: [...(h.aliases || [])],
       createdAt: h.createdAt, lastUsedAt: (u && u.lastUsedAt) || null, revokedAt: h.revokedAt || null,
     };
   }
@@ -130,18 +131,20 @@ function createHarnessRegistry({ dir = DEFAULT_DIR(), keystore = require('./keys
     return h;
   }
 
-  async function addHarness({ name, callbackUrl = null, aliases = [], typedByOwner = true } = {}) {
+  /** `buyerAgent`: the fleet agent this harness buys as (its wallet pays, its key signs); null: the only agent, if one. */
+  async function addHarness({ name, callbackUrl = null, aliases = [], typedByOwner = true, buyerAgent = null } = {}) {
     if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('A harness name is 1–64 letters, digits, space, dot, dash or underscore');
     if (!Array.isArray(aliases) || aliases.some((a) => typeof a !== 'string' || !ALIAS_RE.test(a))) {
       throw new Error('An alias is 1–64 lowercase letters, digits, dot, dash or underscore');
     }
+    if (buyerAgent !== null && (typeof buyerAgent !== 'string' || !AGENT_RE.test(buyerAgent))) throw new Error('A buying agent is an agent id');
     if (load().list.some((h) => !h.revokedAt && h.name === name)) throw new Error(`A harness named ${name} already exists`);
     let pin = null;
     if (callbackUrl) pin = await validateCallbackUrl(callbackUrl, { typedByOwner, lookup });
     const token = newToken();
     const callbackSecret = crypto.randomBytes(32).toString('hex');
     const rec = {
-      id: `h_${crypto.randomBytes(8).toString('hex')}`, name, tokenHash: sha256(token),
+      id: `h_${crypto.randomBytes(8).toString('hex')}`, name, buyerAgent, tokenHash: sha256(token),
       callbackUrl: pin ? pin.url : null, callbackPin: pin ? { address: pin.address, family: pin.family } : null,
       callbackSecretEnc: sealSecret(callbackSecret), aliases: [...new Set(aliases)], createdAt: new Date(now()).toISOString(), revokedAt: null,
     };
@@ -180,7 +183,7 @@ function createHarnessRegistry({ dir = DEFAULT_DIR(), keystore = require('./keys
         usage = null;
       } catch { /* a lost usage stamp never blocks a call */ }
     }
-    return { id: h.id, name: h.name, aliases: [...(h.aliases || [])] };
+    return { id: h.id, name: h.name, buyerAgent: h.buyerAgent || null, aliases: [...(h.aliases || [])] };
   }
 
   function callbackSecret(id) {
@@ -205,8 +208,8 @@ async function runHarnessCommand(action, args = [], options = {}, io = console, 
   switch ((action || 'list').toLowerCase()) {
     case 'add': {
       const aliases = options.alias ? String(options.alias).split(',').map((s) => s.trim()).filter(Boolean) : [];
-      const r = await reg.addHarness({ name: args[0], callbackUrl: options.callback || null, aliases, typedByOwner: true });
-      io.log(`Harness ${r.harness.name} added (${r.harness.id}).`);
+      const r = await reg.addHarness({ name: args[0], callbackUrl: options.callback || null, aliases, typedByOwner: true, buyerAgent: options.as || null });
+      io.log(`Harness ${r.harness.name} added (${r.harness.id}), buying as ${r.harness.buyerAgent || 'the only agent of this dispatcher (name one with --as when there are several)'}.`);
       io.log(`Token (shown once; store it in the harness's own secret store): ${r.token}`);
       if (r.harness.callbackUrl) io.log(`Callback secret (shown once; the harness checks X-J41-Signature with it): ${r.callbackSecret}`);
       io.log(BOUNDARY);

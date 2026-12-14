@@ -1,0 +1,419 @@
+'use strict';
+// Stage 1D Task 5: the owner routes, the spend summary, auto top-up and the front door's wiring (I10, R11, map §3.5).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-owner-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { createFrontDoor } = require('../src/harness-frontdoor');
+const { createAutoTopUp, spendSummary } = require('../src/harness-owner');
+const { createBuyerFleet } = require('../src/harness-fleet');
+const { createContractContexts } = require('../src/access-contract-runtime');
+const { startControlApi } = require('../src/control-api');
+const { loadSendHistory, saveSendHistory, _resetDispatcherRateLimit } = require('../src/spend-policy');
+const { poolFor, _resetPools } = require('../src/access-contract-admission');
+const { buyerWorld, TERMS } = require('./helpers/buyer-world');
+const { SELLER, TERMS_HASH, plainKeystore } = require('./helpers/seller-world');
+
+const flush = () => new Promise((r) => setImmediate(r));
+const T0 = new Date(2026, 11, 14, 10, 0, 0).getTime();
+const HTOKEN_RE = /^j41h_[0-9a-f]{64}$/;
+const codeErr = (code, extra = {}) => Object.assign(new Error(code), { code }, extra);
+/** The gate's per-contract cooldown is 30 s: move every recorded send a minute into the past. */
+function age() {
+  const H = loadSendHistory();
+  for (const k of Object.keys(H.perJob)) H.perJob[k] = H.perJob[k].map((r) => ({ ...r, timestamp: r.timestamp - 60_000 }));
+  H.global = H.global.map((r) => ({ ...r, timestamp: r.timestamp - 60_000 }));
+  saveSendHistory(H);
+}
+
+const listing = (over = {}) => ({
+  id: 'svc-model-1', name: 'Model One', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
+  currency: 'VRSCTEST', sellerAuthenticity: { tier: 'new', score: null }, publicRating: null, ...over,
+});
+const ask = (over = {}) => ({ kind: 'model', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '10', purpose: 'p', ...over });
+
+/** A fake 1C engine for one agent: records calls; contracts the test shapes. */
+function fakeEngine(agentId) {
+  const e = { agentId, calls: [], topups: [], ends: [], records: [], waiters: new Map(), topUpImpl: null };
+  e.requestContract = (o) => {
+    e.calls.push(o);
+    e.records.push({ nonce: o.localId, role: 'buyer', step: 'check', state: null, outcome: null, seller: o.seller, listing: o.listingId, mode: o.mode, budget: o.budget, ledger: {} });
+    return { localId: o.localId };
+  };
+  e.whenDone = (id) => new Promise((res) => e.waiters.set(id, res));
+  e.listContracts = () => e.records;
+  e.topUp = async (id, amount) => { e.topups.push([id, amount]); if (e.topUpImpl) return e.topUpImpl(id, amount); return { txid: 'tx', amount, reported: true }; };
+  e.endContract = async (id, reason) => { e.ends.push([id, reason]); return { ok: true }; };
+  e.pauseResolution = async () => ({ ok: true });
+  e.onContractEvent = async () => ({ ok: true });
+  e.start = () => {};
+  e.stop = () => {};
+  /** Make a contract active with a balance and deposits as 1C's ledger keeps them. */
+  e.activate = async (localId, balance, deposits) => {
+    const r = e.records.find((x) => x.nonce === localId);
+    Object.assign(r, { step: 'done', outcome: 'active', state: 'active', id: `c-${localId.slice(0, 6)}`, ledger: { balance, deposits } });
+    e.waiters.get(localId)('active');
+    await flush(); await flush();
+  };
+  return e;
+}
+
+function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), runtimes = new Map(), clock = { t: T0 } } = {}) {
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'fd-'));
+  const events = [];
+  const fd = createFrontDoor({
+    dir,
+    agentIds: () => Object.keys(engines),
+    makeEngine: (agentId) => engines[agentId] || null,
+    publicClient: { getService: async (id) => (id === svc.id ? svc : null), getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }) },
+    sellerRuntimes: () => runtimes,
+    emit: (type, data) => events.push({ type, data }),
+    now: () => clock.t,
+    log: () => {},
+  });
+  fd.start();
+  return { fd, dir, events, engines, clock, svc };
+}
+
+async function serve(fd) {
+  const api = startControlApi({}, {}, { port: 0, routes: fd.routes, harnessByToken: fd.registry.byToken });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  const call = (method, p, token, body) => new Promise((res, rej) => {
+    const data = body !== undefined ? JSON.stringify(body) : null;
+    const rq = http.request({ host: '127.0.0.1', port, method, path: p, headers: { Authorization: `Bearer ${token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) } }, (rs) => {
+      let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => res({ status: rs.statusCode, body: s ? JSON.parse(s) : null }));
+    });
+    rq.on('error', rej); if (data) rq.write(data); rq.end();
+  });
+  return { api, call, close: () => new Promise((r) => api.server.close(r)) };
+}
+
+const allowRule = (over = {}) => ({ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['metered_term', 'pass'], maxTotal: '10', dailyCap: '20', ...over });
+
+/** A harness whose purchases the rule allows, and one active contract bought through it. */
+async function bought(d, ruleOver = {}, askOver = {}) {
+  const { harness } = await d.fd.registry.addHarness({ name: `h${Math.random().toString(16).slice(2, 8)}`, buyerAgent: 'agent-b' });
+  d.fd.buylists.put(harness.id, [allowRule(ruleOver)]);
+  const r = await d.fd.approvals.submit(harness.id, ask(askOver));
+  assert.equal(r.state, 'in_progress');
+  const localId = d.fd.approvals.get(r.requestId).localId;
+  return { harness, requestId: r.requestId, localId, ruleId: d.fd.buylists.get(harness.id)[0].id };
+}
+
+test('every owner route answers the owner and refuses a harness token', async () => {
+  const runtimes = new Map([['agent-s', { store: { list: () => [
+    { nonce: 'ab'.repeat(32), role: 'seller', id: 'c-s', state: 'active', listing: 'svc-model-1', mode: 'metered_term', buyer: 'iBuyer' },
+    { nonce: 'ef'.repeat(32), role: 'seller', id: 'c-e', state: 'ended', listing: 'svc-model-1', mode: 'metered_term', buyer: 'iBuyer' },
+    { nonce: 'cd'.repeat(32), role: 'buyer' },
+  ] } }]]);
+  _resetPools();
+  poolFor('http://127.0.0.1:9/v1', { maxConcurrent: 3 });
+  const d = door({ runtimes });
+  const { harness, token } = await d.fd.registry.addHarness({ name: 'coder', buyerAgent: 'agent-b' });
+  const s = await serve(d.fd);
+  try {
+    const owner = s.api.token;
+    const routes = d.fd.routes.filter((r) => r.path.startsWith('/v1/owner/'));
+    const sample = (p) => p.replace(':id', harness.id);
+    const expected = [
+      'GET /v1/owner/harnesses', 'POST /v1/owner/harnesses', 'POST /v1/owner/harnesses/:id/rotate', 'DELETE /v1/owner/harnesses/:id',
+      'GET /v1/owner/harnesses/:id/buylist', 'PUT /v1/owner/harnesses/:id/buylist', 'GET /v1/owner/contracts', 'POST /v1/owner/contracts/:id/end',
+      'POST /v1/owner/contracts/:id/topup', 'GET /v1/owner/spend', 'GET /v1/owner/seller/contracts', 'GET /v1/owner/seller/capacity',
+      'GET /v1/owner/approvals', 'POST /v1/owner/approvals/:id/approve', 'POST /v1/owner/approvals/:id/deny', 'POST /v1/owner/contracts/:id/pause-resolution',
+    ];
+    assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
+    for (const r of routes) {
+      assert.equal((await s.call(r.method, sample(r.path), token, r.method === 'GET' ? undefined : {})).status, 403, `${r.method} ${r.path} with a harness token`);
+    }
+    const list = await s.call('GET', '/v1/owner/harnesses', owner);
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data[0].id, harness.id);
+    assert.ok(!JSON.stringify(list.body).includes('tokenHash') && !JSON.stringify(list.body).includes(token));
+    const add = await s.call('POST', '/v1/owner/harnesses', owner, { name: 'second', buyerAgent: 'agent-b' });
+    assert.equal(add.status, 200);
+    assert.match(add.body.data.token, HTOKEN_RE);
+    assert.equal((await s.call('POST', '/v1/owner/harnesses', owner, { name: 'third', buyerAgent: 'agent-zz' })).status, 400, 'an agent this dispatcher does not run');
+    const rot = await s.call('POST', `/v1/owner/harnesses/${harness.id}/rotate`, owner, {});
+    assert.match(rot.body.data.token, HTOKEN_RE);
+    assert.equal(d.fd.registry.byToken(token), null, 'the old token is dead');
+    const sc = await s.call('GET', '/v1/owner/seller/contracts', owner);
+    assert.deepEqual(sc.body.data.map((c) => [c.agentId, c.id, c.state]), [['agent-s', 'c-s', 'active'], ['agent-s', 'c-e', 'ended']]);
+    const cap = await s.call('GET', '/v1/owner/seller/capacity', owner);
+    assert.equal(cap.status, 200);
+    assert.deepEqual(Object.keys(cap.body.data).sort(), ['pools', 'queueDepth', 'slotsHeld']);
+    assert.deepEqual(cap.body.data.slotsHeld, [{ agentId: 'agent-s', listing: 'svc-model-1', held: 1 }], 'an ended contract holds no slot');
+    assert.deepEqual(cap.body.data.pools.map((p) => [p.max, p.active, p.queued]), [[3, 0, 0]]);
+    assert.equal(cap.body.data.queueDepth, 0);
+    assert.equal((await s.call('GET', '/v1/owner/spend', owner)).status, 200);
+    assert.equal((await s.call('GET', '/v1/owner/contracts', owner)).status, 200);
+    const del = await s.call('DELETE', `/v1/owner/harnesses/${harness.id}`, owner);
+    assert.equal(del.status, 200);
+    assert.ok(d.fd.registry.get(harness.id).revokedAt);
+    assert.equal((await s.call('POST', '/v1/owner/harnesses/h_nope/rotate', owner, {})).status, 404);
+  } finally {
+    await s.close();
+    d.fd.stop();
+    _resetPools();
+  }
+});
+
+test('a buy-list PUT with one bad rule is refused whole', async () => {
+  const d = door();
+  const { harness } = await d.fd.registry.addHarness({ name: 'coder', buyerAgent: 'agent-b' });
+  const s = await serve(d.fd);
+  try {
+    const owner = s.api.token;
+    const ok = await s.call('PUT', `/v1/owner/harnesses/${harness.id}/buylist`, owner, { rules: [allowRule({ id: 'a' })] });
+    assert.equal(ok.status, 200);
+    const bad = await s.call('PUT', `/v1/owner/harnesses/${harness.id}/buylist`, owner, { rules: [allowRule({ id: 'b' }), allowRule({ id: 'c', autoTopUp: { belowPct: 80, amount: '1' } })] });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /rule 2/);
+    const got = await s.call('GET', `/v1/owner/harnesses/${harness.id}/buylist`, owner);
+    assert.deepEqual(got.body.data.map((r) => r.id), ['a']);
+    assert.equal((await s.call('PUT', '/v1/owner/harnesses/h_nope/buylist', owner, { rules: [] })).status, 404);
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('a harness with no buying agent, or one the dispatcher does not run, is refused (nothing bought)', async () => {
+  const d = door({ engines: { 'agent-b': fakeEngine('agent-b'), 'agent-c': fakeEngine('agent-c') } });
+  const { harness } = await d.fd.registry.addHarness({ name: 'nobody' });
+  d.fd.buylists.put(harness.id, [allowRule()]);
+  assert.deepEqual(await d.fd.approvals.submit(harness.id, ask()).then((r) => [r.state, r.reason]), ['refused', 'no_buyer_agent'], 'two agents: the owner must name one');
+  const { harness: q } = await d.fd.registry.addHarness({ name: 'nobody-queued' });
+  assert.deepEqual(await d.fd.approvals.submit(q.id, ask()).then((r) => [r.state, r.reason]), ['refused', 'no_buyer_agent'], 'not queued for an approval that could never buy');
+  assert.deepEqual(d.fd.ruleSpend.today(harness.id, d.clock.t), {}, 'no cap spent');
+  const { harness: gone } = await d.fd.registry.addHarness({ name: 'gone-agent', buyerAgent: 'agent-gone' });
+  d.fd.buylists.put(gone.id, [allowRule()]);
+  assert.deepEqual(await d.fd.approvals.submit(gone.id, ask()).then((r) => [r.state, r.reason]), ['refused', 'no_buyer_agent'], 'an agent no longer run here');
+  assert.deepEqual(d.fd.ruleSpend.today(gone.id, d.clock.t), {});
+  const one = door();
+  const { harness: h1 } = await one.fd.registry.addHarness({ name: 'solo' });
+  one.fd.buylists.put(h1.id, [allowRule()]);
+  assert.equal((await one.fd.approvals.submit(h1.id, ask())).state, 'in_progress', 'one agent: it buys');
+  assert.equal(one.engines['agent-b'].calls[0].agentId, 'agent-b');
+  d.fd.stop(); one.fd.stop();
+});
+
+test('an approval buys as the harness\'s own agent', async () => {
+  const engines = { 'agent-b': fakeEngine('agent-b'), 'agent-c': fakeEngine('agent-c') };
+  const d = door({ engines });
+  const { harness } = await d.fd.registry.addHarness({ name: 'c-buyer', buyerAgent: 'agent-c' });
+  const r = await d.fd.approvals.submit(harness.id, ask());
+  await d.fd.approvals.approve(r.requestId);
+  assert.equal(engines['agent-b'].calls.length, 0);
+  assert.equal(engines['agent-c'].calls.length, 1);
+  await engines['agent-c'].activate(engines['agent-c'].calls[0].localId, '5', '10');
+  assert.equal(d.fd.approvals.get(r.requestId).state, 'active', 'the fleet follows the outcome on the right engine');
+  d.fd.stop();
+});
+
+test('auto top-up fires once per crossing', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { localId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.5', '10');
+  await d.fd.autoTopUp.tick();
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(e.topups, [[localId, '1']], 'below 20%: once');
+  e.records[0].ledger = { balance: '1.5', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 1, 'still below: no second top-up for this crossing');
+  e.records[0].ledger = { balance: '3', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  e.records[0].ledger = { balance: '2', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 2, 'back above 20% and down again: a new crossing');
+  // A restart in the middle of a crossing does not top up again.
+  const again = createAutoTopUp({ dir: d.dir, approvals: d.fd.approvals, buylists: d.fd.buylists, ruleSpend: d.fd.ruleSpend, fleet: d.fd.fleet, emit: () => {}, now: () => d.clock.t, log: () => {} });
+  await again.tick();
+  assert.equal(e.topups.length, 2);
+  // An ended contract is never topped up, however low.
+  const d4 = door();
+  const { localId: l4 } = await bought(d4, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await d4.engines['agent-b'].activate(l4, '0.1', '10');
+  d4.engines['agent-b'].records[0].state = 'ended';
+  await d4.fd.autoTopUp.tick();
+  assert.equal(d4.engines['agent-b'].topups.length, 0);
+  d4.fd.stop();
+  // A pass is not metered: never topped up.
+  const d3 = door();
+  const { localId: l3 } = await bought(d3, { autoTopUp: { belowPct: 20, amount: '1' } }, { mode: 'pass' });
+  await d3.engines['agent-b'].activate(l3, '0.1', '10');
+  d3.engines['agent-b'].records[0].mode = 'pass';
+  await d3.fd.autoTopUp.tick();
+  assert.equal(d3.engines['agent-b'].topups.length, 0);
+  d3.fd.stop();
+  // No autoTopUp on the rule: nothing.
+  const d2 = door();
+  const { localId: l2 } = await bought(d2);
+  await d2.engines['agent-b'].activate(l2, '0.1', '10');
+  await d2.fd.autoTopUp.tick();
+  assert.equal(d2.engines['agent-b'].topups.length, 0);
+  d.fd.stop(); d2.fd.stop();
+});
+
+test('auto top-up stops at the rule\'s daily cap', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  // The first payment (0.001 + fee = 0.00105) and one top-up (1 + 0.05) fit a cap of 2; a second does not.
+  const { localId, harness, ruleId } = await bought(d, { dailyCap: '2', autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.1', '10');
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 1);
+  assert.equal(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId], String(105000n + 105000000n), 'the top-up counts on the rule\'s day');
+  e.records[0].ledger = { balance: '5', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  e.records[0].ledger = { balance: '0.1', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 1, 'the cap holds');
+  const skipped = d.events.filter((x) => x.type === 'contract.autotopup_skipped');
+  assert.deepEqual(skipped.map((x) => x.data.reason), ['daily_cap'], 'said once');
+  // The next day the cap is fresh and the same crossing tops up.
+  d.clock.t += 24 * 3600 * 1000;
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 2);
+  d.fd.stop();
+});
+
+test('a gate refusal is shown and not retried in a loop', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { localId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.1', '10');
+  e.topUpImpl = async () => { throw codeErr('gate_refused', { message: 'Total value exceeds the contract budget', retryable: false }); };
+  for (let i = 0; i < 4; i += 1) await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 1);
+  assert.deepEqual(d.events.filter((x) => x.type === 'contract.autotopup_failed').map((x) => x.data.reason), ['gate_refused']);
+  const s = await serve(d.fd);
+  try {
+    const c = (await s.call('GET', '/v1/owner/contracts', s.api.token)).body.data.find((x) => x.localId === localId);
+    assert.equal(c.autoTopUp.lastError, 'gate_refused', 'shown to the owner');
+  } finally { await s.close(); }
+  // A retryable refusal (the gate's cooldown) is tried again, but not before 5 minutes.
+  e.topUpImpl = async () => { throw codeErr('gate_refused', { retryable: true }); };
+  e.records[0].ledger = { balance: '5', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  e.records[0].ledger = { balance: '0.1', deposits: '11' };
+  await d.fd.autoTopUp.tick();
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 2);
+  d.clock.t += 5 * 60 * 1000;
+  e.topUpImpl = null;
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 3);
+  d.fd.stop();
+});
+
+test('wiring with the real 1C engine and gate: a top-up over budget is refused with nothing sent; the spend summary is the gate\'s records', async () => {
+  _resetDispatcherRateLimit();
+  const t = await buyerWorld();
+  const engines = { 'agent-b': t.engine };
+  // The gate stamps its records with the real clock: the summary's day is today's.
+  const d = door({ engines, svc: await t.client.getService('svc-model-1'), clock: { t: Date.now() } });
+  d.fd.fleet.engine('agent-b');
+  const { harness, localId, ruleId } = await bought(d);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  await flush();
+  const s = await serve(d.fd);
+  try {
+    const owner = s.api.token;
+    const id = t.store.get(localId).id;
+    age();
+    // The first payment was the listing's minDeposit (0.001 + fee); 9.6 + its fee (0.48) goes past the budget of 10.
+    const over = await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: '9.6' });
+    assert.equal(over.status, 409);
+    assert.equal(over.body.code, 'gate_refused');
+    assert.match(over.body.error, /budget/);
+    assert.equal(t.sends.length, 1, 'only the first payment was ever sent');
+    const ok = await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: '1' });
+    assert.equal(ok.status, 200);
+    assert.equal(t.sends.length, 2);
+    assert.equal(d.fd.ruleSpend.today(harness.id, Date.now())._owner, String(105000000n), 'the owner\'s top-up counts on the harness\'s day, not the rule\'s');
+    assert.equal((await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: 'lots' })).status, 400);
+    assert.equal((await s.call('POST', '/v1/owner/contracts/nope/topup', owner, { amount: '1' })).status, 404);
+
+    const sum = (await s.call('GET', '/v1/owner/spend', owner)).body.data;
+    const records = loadSendHistory().perJob[`contract:${localId}`];
+    const gateSats = records.reduce((a, r) => a + BigInt(Math.round(r.amount * 1e8)), 0n);
+    const toSats = (v) => { const [i, f = ''] = String(v).split('.'); return BigInt(i) * 100000000n + BigInt((f + '00000000').slice(0, 8)); };
+    assert.equal(toSats(sum.today.total), gateSats);
+    assert.equal(toSats(sum.month.total), gateSats);
+    assert.equal(toSats(sum.today.byHarness[harness.id]), gateSats);
+    assert.equal(toSats(sum.today.byRule[`${harness.id}/${ruleId}`]), gateSats);
+    assert.equal(sum.gate.suspended, false);
+    assert.equal(typeof sum.gate.hourlySendsLeft, 'number');
+    const live = sum.gate.contracts.find((c) => c.localId === localId);
+    assert.equal(toSats(live.budgetLeft), toSats('10') - gateSats);
+    assert.equal(live.sendsLeft, 100 - records.length);
+
+    const end = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {});
+    assert.equal(end.status, 200);
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('the seller runtime and the buyer engine of one agent share one contract store and one key checker', () => {
+  const dirs = fs.mkdtempSync(path.join(TEST_HOME, 'cx-'));
+  const cx = createContractContexts({ agentDir: (id) => path.join(dirs, id), keystore: plainKeystore, network: 'verustest', client: () => ({}) });
+  const a = cx.for('agent-b');
+  assert.equal(cx.for('agent-b'), a, 'one context per agent');
+  assert.equal(cx.for('agent-b').store, a.store);
+  assert.notEqual(cx.for('agent-c').store, a.store);
+  assert.equal(typeof a.keyChecker.checkSellerIntake, 'function');
+  cx.stop();
+});
+
+test('the fleet routes a contract call to the engine that holds the contract', async () => {
+  const b = fakeEngine('agent-b');
+  const c = fakeEngine('agent-c');
+  const made = [];
+  const fleet = createBuyerFleet({ makeEngine: (id) => { made.push(id); return { 'agent-b': b, 'agent-c': c }[id] || null; }, log: () => {} });
+  fleet.startAll(['agent-b', 'agent-c', 'agent-x']);
+  fleet.engine('agent-b'); fleet.engine('agent-c');
+  assert.deepEqual(made.filter((x) => x !== 'agent-x'), ['agent-b', 'agent-c'], 'one engine per agent, made once');
+  c.requestContract({ localId: 'ef'.repeat(32), seller: SELLER, listingId: 'svc-model-1', mode: 'pass', budget: '3' });
+  await fleet.endContract('ef'.repeat(32), 'buyer');
+  assert.deepEqual(c.ends, [['ef'.repeat(32), 'buyer']]);
+  assert.equal(b.ends.length, 0);
+  await assert.rejects(fleet.endContract('00'.repeat(32), 'buyer'), (e) => e.code === 'unknown_contract');
+  assert.throws(() => fleet.requestContract({ agentId: 'agent-x', localId: '11'.repeat(32) }), (e) => e.code === 'no_buyer_agent');
+  assert.deepEqual(fleet.listContracts().map((r) => r.agentId), ['agent-c']);
+  fleet.stop();
+});
+
+test('the spend summary counts the gate\'s contract records by day and month, per harness and rule, and the gate\'s hour as it does', () => {
+  const DAY = 24 * 3600 * 1000;
+  const sum = spendSummary({
+    approvals: { list: () => [{ id: 'req_1', harnessId: 'h_1', ruleId: 'r1', attempts: ['L1'] }, { id: 'req_2', harnessId: 'h_1', ruleId: null, attempts: ['L3'] }] },
+    fleet: { live: () => [{ nonce: 'L1', agentId: 'agent-b', budget: '10' }] },
+    history: () => ({
+      perJob: {
+        'contract:L1': [{ timestamp: T0, amount: 1 }, { timestamp: T0 - DAY, amount: 2 }, { timestamp: T0 - 40 * DAY, amount: 4 }],
+        'contract:L2': [{ timestamp: T0, amount: 0.5 }],
+        'contract:L3': [{ timestamp: T0, amount: 0.25 }],
+        'job-x': [{ timestamp: T0, amount: 8 }],
+      },
+      global: [{ timestamp: T0 - 1000 }, { timestamp: T0 - 2 * 3600 * 1000 }],
+    }),
+    limits: () => ({ maxSendsPerHour: 10 }), suspended: () => false, contractMaxSends: 100, now: () => T0,
+  });
+  assert.deepEqual(sum.today, { total: '1.75', byHarness: { h_1: '1.25', _other: '0.5' }, byRule: { 'h_1/r1': '1', 'h_1/_owner': '0.25', _other: '0.5' } });
+  assert.deepEqual(sum.month, { total: '3.75', byHarness: { h_1: '3.25', _other: '0.5' }, byRule: { 'h_1/r1': '3', 'h_1/_owner': '0.25', _other: '0.5' } });
+  assert.equal(sum.gate.hourlySendsLeft, 9, 'one send in the gate\'s hour');
+  assert.deepEqual(sum.gate.contracts, [{ localId: 'L1', agentId: 'agent-b', sendsLeft: 97, budgetLeft: '3' }]);
+});

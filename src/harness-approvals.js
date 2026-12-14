@@ -93,6 +93,8 @@ function verifyAuditLog(dir = DEFAULT_DIR()) {
 function createApprovals({
   dir = DEFAULT_DIR(), buyer, client, buylists, ruleSpend, emit = () => {}, now = Date.now, harnessName = () => null,
   log = (m) => console.log(m),
+  // The agent a harness buys as: an id, null (none can be named: refused), or undefined (not tracked: 1C's default).
+  buyerAgentOf = () => undefined,
 } = {}) {
   if (!buyer || !client || !buylists || !ruleSpend) throw new Error('createApprovals needs buyer, client, buylists and ruleSpend');
   const REQ_DIR = path.join(dir, 'requests');
@@ -226,6 +228,9 @@ function createApprovals({
     };
     // Map §5 ruling 3: only model contracts can be bought in this stage.
     if (q.kind !== 'model') return refuse('kind_not_available');
+    const agent = buyerAgentOf(harnessId);
+    if (agent === null) return refuse('no_buyer_agent');
+    if (agent !== undefined) r.buyerAgent = agent;
     const listing = await client.getService(q.listingId);
     if (!listing) return refuse('kind_not_available');
     if (listing.sovguard === true) return refuse('sovguard_v2_unavailable');
@@ -273,13 +278,14 @@ function createApprovals({
     }
     try {
       buyer.requestContract({
-        localId: r.localId, seller: r.seller, listingId: r.listingId, mode: r.mode, term: r.term ?? undefined, budget: r.budget,
+        ...(r.buyerAgent ? { agentId: r.buyerAgent } : {}), localId: r.localId, seller: r.seller, listingId: r.listingId, mode: r.mode, term: r.term ?? undefined, budget: r.budget,
         ...(r.deposit ? { deposit: r.deposit } : {}), binding: { ...r.binding }, ...(r.pred ? { pred: r.pred, carry: r.carry } : {}),
       });
     } catch (e) {
-      if (e && /localId|requestContract:/.test(String(e.message))) {
-        r = save(r, { state: 'refused', reason: 'invalid_request' });
-        audit({ action: 'outcome', by: 'dispatcher', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: 'invalid_request' });
+      const why = e && e.code === 'no_buyer_agent' ? 'no_buyer_agent' : e && /localId|requestContract:/.test(String(e.message)) ? 'invalid_request' : null;
+      if (why) {
+        r = save(r, { state: 'refused', reason: why });
+        audit({ action: 'outcome', by: 'dispatcher', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: why });
         moved(r);
         return r;
       }
@@ -481,6 +487,8 @@ function createApprovals({
   return {
     submit, approve, deny, resolvePause, onEvent, sweep, queue, settle,
     get: (id) => { const r = reqs.get(String(id)); return r ? view(r) : null; },
+    /** The request that bought a contract (its localId), or null. */
+    forContract: (localId) => { const id = byLocal.get(String(localId)); return id && reqs.get(id) ? view(reqs.get(id)) : null; },
     list: ({ harnessId } = {}) => [...reqs.values()].filter((r) => !harnessId || r.harnessId === harnessId).map(view),
     /** Ask 1C again for every approval it may not have stored (same localId), follow every one in progress. */
     start() {

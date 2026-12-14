@@ -1,0 +1,303 @@
+'use strict';
+/**
+ * Stage 1D Task 5: the owner routes (I10), the spend summary, and auto top-up (map §3.5).
+ *
+ * Every route here is under /v1/owner/: the control server gives it the owner's token only (a harness token gets 403).
+ * Each has a CLI twin, which 1E's parity test checks. Money always goes through 1C's engines and the spend gate: a
+ * route never sends, it asks the engine, and the engine asks the gate (an over-budget top-up is refused before any
+ * send).
+ *
+ * The spend summary is read from the gate's own send records (spend-policy's history), attributed through the
+ * approval queue (a contract's localId → its request → harness and rule), so what the owner sees is what was sent.
+ *
+ * Auto top-up: a rule's `autoTopUp {belowPct, amount}` tops a live metered contract up when its verified balance
+ * falls below belowPct of its deposits — once per crossing (the balance must rise above the line again before the
+ * next one), within the rule's daily cap and the gate. A gate refusal is shown on the contract and not retried for
+ * that crossing; a retryable one (the gate's cooldown, its hourly cap) is tried again after 5 minutes.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { sats, localDay } = require('./harness-buylist');
+const { feeOf } = require('./access-contract-buyer');
+
+const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
+const RETRY_MS = 5 * 60 * 1000;
+const TICK_MS = 60 * 1000;
+const SLOT_STATES = new Set(['requested', 'accepted', 'active', 'paused', 'suspended']);
+const httpErr = (status, code, message) => Object.assign(new Error(message), { status, code });
+
+function amount(v) {
+  const s = BigInt(v);
+  const neg = s < 0n;
+  const a = neg ? -s : s;
+  const i = a / 100000000n;
+  const f = a % 100000000n;
+  return `${neg ? '-' : ''}${f === 0n ? `${i}` : `${i}.${f.toString().padStart(8, '0').replace(/0+$/, '')}`}`;
+}
+/** A ledger amount, which may be negative (a seller statement can run past the deposits). null if unreadable. */
+function signedSats(v) {
+  const m = /^(-?)(0|[1-9][0-9]{0,11})(\.[0-9]{1,8})?$/.exec(String(v ?? ''));
+  if (!m) return null;
+  const x = sats(`${m[2]}${m[3] || ''}`);
+  return m[1] ? -x : x;
+}
+const monthOf = (ms) => localDay(ms).slice(0, 7);
+const recordSats = (r) => BigInt(Math.round(Number(r.amount) * 1e8));
+
+function writeAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** A 1C error as an HTTP answer: unknown → 404, a bad input → 400, anything else 1C refused → 409. */
+function asHttp(e) {
+  if (!e || Number.isInteger(e.status)) return e;
+  if (!e.code) return httpErr(400, 'bad_request', e.message);
+  if (e.code === 'unknown_contract' || e.code === 'harness_not_found') return httpErr(404, e.code, e.message);
+  if (/^bad_/.test(e.code)) return httpErr(400, e.code, e.message);
+  return httpErr(409, e.code, e.message);
+}
+const guard = (fn) => async (ctx) => {
+  try { return await fn(ctx); } catch (e) { throw asHttp(e); }
+};
+
+// ── auto top-up ──────────────────────────────────────────────────────────────────────────────────────────────────
+function createAutoTopUp({
+  dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,
+}) {
+  const FILE = path.join(dir, 'autotopup.json');
+  let st = {};
+  try { st = JSON.parse(fs.readFileSync(FILE, 'utf8')).contracts || {}; } catch { st = {}; }
+  const inflight = new Set();
+  let timer = null;
+  let ticking = null;
+  const save = () => writeAtomic(FILE, { v: 1, contracts: st });
+
+  async function one(c) {
+    const localId = c.nonce;
+    const req = approvals.forContract(localId);
+    if (!req || !req.ruleId || c.mode === 'pass') return;
+    const rule = (buylists.get(req.harnessId) || []).find((r) => r.id === req.ruleId && r.effect === 'allow');
+    if (!rule || !rule.autoTopUp) return;
+    const L = c.ledger || {};
+    const balance = signedSats(L.balance);
+    const deposits = signedSats(L.deposits);
+    if (balance === null || deposits === null || deposits <= 0n) return;
+    const s = st[localId] || { low: false, crossing: 0, fired: 0, skipped: null, lastError: null, retryAt: null };
+    st[localId] = s;
+    const low = balance * 100n < deposits * BigInt(rule.autoTopUp.belowPct);
+    if (!low) {
+      if (s.low) { s.low = false; save(); }
+      return;
+    }
+    if (!s.low) {
+      Object.assign(s, { low: true, crossing: s.crossing + 1, skipped: null, lastError: null, retryAt: null });
+      save();
+    }
+    if (s.fired === s.crossing || inflight.has(localId)) return;
+    const t = now();
+    if (s.retryAt && t < s.retryAt) return;
+    const value = rule.autoTopUp.amount;
+    const outlay = sats(value) + sats(feeOf(value));
+    const spent = BigInt((ruleSpend.today(req.harnessId, t) || {})[rule.id] || '0');
+    if (spent + outlay > sats(rule.dailyCap)) {
+      const mark = `${s.crossing}:${localDay(t)}`;
+      if (s.skipped !== mark) {
+        s.skipped = mark;
+        save();
+        emit('contract.autotopup_skipped', { localId, contractId: c.id || null, reason: 'daily_cap' });
+      }
+      return;
+    }
+    inflight.add(localId);
+    try {
+      await fleet.topUp(localId, value);
+      ruleSpend.add(req.harnessId, rule.id, amount(outlay), t);
+      Object.assign(s, { fired: s.crossing, lastError: null, retryAt: null });
+      emit('contract.autotopup', { localId, contractId: c.id || null, amount: value });
+    } catch (e) {
+      const reason = (e && e.code) || 'error';
+      s.lastError = reason;
+      if (e && e.retryable === true) s.retryAt = t + RETRY_MS;
+      else s.fired = s.crossing;
+      log(`[harness] auto top-up of ${localId.slice(0, 12)}… refused: ${reason}`);
+      emit('contract.autotopup_failed', { localId, contractId: c.id || null, reason });
+    } finally {
+      inflight.delete(localId);
+      save();
+    }
+  }
+
+  async function tick() {
+    if (ticking) return ticking;
+    ticking = (async () => {
+      for (const c of fleet.live()) {
+        try { await one(c); } catch (e) { log(`[harness] auto top-up: ${e.message}`); }
+      }
+    })().finally(() => { ticking = null; });
+    return ticking;
+  }
+
+  return {
+    tick,
+    status: (localId) => {
+      const s = st[localId];
+      return s ? { low: s.low, crossing: s.crossing, lastError: s.lastError, retryAt: s.retryAt ? new Date(s.retryAt).toISOString() : null } : null;
+    },
+    start() {
+      if (!timer) { timer = setInterval(() => { tick().catch(() => {}); }, everyMs); timer.unref(); }
+    },
+    stop() { if (timer) clearInterval(timer); timer = null; },
+  };
+}
+
+// ── spend ────────────────────────────────────────────────────────────────────────────────────────────────────────
+/**
+ * Today's and this month's spend, per harness and per rule, from the gate's send records; and what the gate has
+ * left: the kill switch, the hourly sends, and each live contract's sends and budget.
+ */
+function spendSummary({ approvals, fleet, history, limits, suspended, contractMaxSends, now = Date.now }) {
+  const H = history();
+  const t = now();
+  const day = localDay(t);
+  const month = monthOf(t);
+  const owners = new Map();
+  for (const r of approvals.list()) for (const l of r.attempts || []) owners.set(l, r);
+  const blank = () => ({ total: 0n, byHarness: {}, byRule: {} });
+  const today = blank();
+  const thisMonth = blank();
+  const add = (into, req, v) => {
+    into.total += v;
+    const h = req ? req.harnessId : '_other';
+    const k = req ? `${req.harnessId}/${req.ruleId || '_owner'}` : '_other';
+    into.byHarness[h] = (into.byHarness[h] || 0n) + v;
+    into.byRule[k] = (into.byRule[k] || 0n) + v;
+  };
+  for (const [key, recs] of Object.entries(H.perJob || {})) {
+    if (!key.startsWith('contract:')) continue;
+    const req = owners.get(key.slice('contract:'.length)) || null;
+    for (const r of recs) {
+      const v = recordSats(r);
+      if (monthOf(r.timestamp) !== month) continue;
+      add(thisMonth, req, v);
+      if (localDay(r.timestamp) === day) add(today, req, v);
+    }
+  }
+  const out = (x) => ({
+    total: amount(x.total),
+    byHarness: Object.fromEntries(Object.entries(x.byHarness).map(([k, v]) => [k, amount(v)])),
+    byRule: Object.fromEntries(Object.entries(x.byRule).map(([k, v]) => [k, amount(v)])),
+  });
+  const LIM = limits();
+  const recent = (H.global || []).filter((r) => r.timestamp > t - 3_600_000).length; // as the gate counts its hour
+  return {
+    today: out(today),
+    month: out(thisMonth),
+    gate: {
+      suspended: suspended(),
+      hourlySendsLeft: Math.max(0, LIM.maxSendsPerHour - recent),
+      hourlyLimit: LIM.maxSendsPerHour,
+      contracts: fleet.live().map((c) => {
+        const recs = (H.perJob || {})[`contract:${c.nonce}`] || [];
+        const sent = recs.reduce((a, r) => a + recordSats(r), 0n);
+        return { localId: c.nonce, agentId: c.agentId, sendsLeft: Math.max(0, contractMaxSends - recs.length), budgetLeft: amount(sats(String(c.budget)) - sent) };
+      }),
+    },
+  };
+}
+
+// ── views ────────────────────────────────────────────────────────────────────────────────────────────────────────
+function buyerView(c, { approvals, autoTopUp }) {
+  const L = c.ledger || {};
+  const req = approvals.forContract(c.nonce);
+  return {
+    agentId: c.agentId, localId: c.nonce, id: c.id || null, state: c.state, step: c.step, outcome: c.outcome, outcomeReason: c.outcomeReason || null,
+    seller: c.seller, listing: c.listing, mode: c.mode, term: c.term ?? null, budget: c.budget, price: c.price || null, currency: c.currency || null,
+    paused: c.paused ? { reason: c.paused.reason || null } : null, balance: L.balance ?? null, deposits: L.deposits ?? null, low: L.low === true,
+    harnessId: req ? req.harnessId : null, requestId: req ? req.id : null, pred: c.pred || null,
+    autoTopUp: autoTopUp.status(c.nonce),
+  };
+}
+function sellerView(agentId, c) {
+  return {
+    agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
+    price: c.price || null, currency: c.currency || null, credited: c.credited ? Object.keys(c.credited).length : 0,
+  };
+}
+
+/** The owner routes for harnesses, buy lists, buyer contracts, spend and the seller side. */
+function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now = Date.now }) {
+  const harness = (id) => registry.get(id); // 404 when unknown
+  const sellers = () => {
+    const out = [];
+    for (const [agentId, rt] of sellerRuntimes() || new Map()) {
+      for (const c of (rt.store && rt.store.list()) || []) if (c.role === 'seller') out.push(sellerView(agentId, c));
+    }
+    return out;
+  };
+  return [
+    { method: 'GET', path: '/v1/owner/harnesses', handler: () => ({ status: 200, body: { data: registry.list() } }) },
+    {
+      method: 'POST', path: '/v1/owner/harnesses', handler: guard(async ({ body }) => {
+        if (body.buyerAgent != null && !agentIds().includes(body.buyerAgent)) throw httpErr(400, 'bad_agent', `This dispatcher runs no agent ${body.buyerAgent}`);
+        const r = await registry.addHarness({
+          name: body.name, callbackUrl: body.callbackUrl || null, aliases: body.aliases || [], buyerAgent: body.buyerAgent ?? null, typedByOwner: true,
+        });
+        return { status: 200, body: { data: r } };
+      }),
+    },
+    { method: 'POST', path: '/v1/owner/harnesses/:id/rotate', handler: guard(async ({ params }) => ({ status: 200, body: { data: await registry.rotateToken(params.id) } })) },
+    { method: 'DELETE', path: '/v1/owner/harnesses/:id', handler: guard(({ params }) => ({ status: 200, body: { data: registry.revoke(params.id) } })) },
+    { method: 'GET', path: '/v1/owner/harnesses/:id/buylist', handler: guard(({ params }) => { harness(params.id); return { status: 200, body: { data: buylists.get(params.id) } }; }) },
+    {
+      method: 'PUT', path: '/v1/owner/harnesses/:id/buylist', handler: guard(({ params, body }) => {
+        harness(params.id);
+        return { status: 200, body: { data: buylists.put(params.id, body.rules) } };
+      }),
+    },
+    { method: 'GET', path: '/v1/owner/contracts', handler: () => ({ status: 200, body: { data: fleet.listContracts().map((c) => buyerView(c, { approvals, autoTopUp })) } }) },
+    { method: 'POST', path: '/v1/owner/contracts/:id/end', handler: guard(async ({ params }) => ({ status: 200, body: { data: (await fleet.endContract(params.id, 'buyer')) ?? null } })) },
+    {
+      method: 'POST', path: '/v1/owner/contracts/:id/topup', handler: guard(async ({ params, body }) => {
+        const r = await fleet.topUp(params.id, body.amount);
+        // The owner's own top-up counts on the harness's day under `_owner`, never against a rule's cap.
+        const c = fleet.listContracts().find((x) => x.nonce === params.id || x.id === params.id);
+        const req = c && approvals.forContract(c.nonce);
+        if (req && r && r.amount) ruleSpend.add(req.harnessId, '_owner', amount(sats(String(r.amount)) + sats(String(r.fee || feeOf(r.amount)))), now());
+        return { status: 200, body: { data: r } };
+      }),
+    },
+    { method: 'GET', path: '/v1/owner/spend', handler: () => ({ status: 200, body: { data: spend() } }) },
+    { method: 'GET', path: '/v1/owner/seller/contracts', handler: () => ({ status: 200, body: { data: sellers() } }) },
+    {
+      method: 'GET', path: '/v1/owner/seller/capacity', handler: () => {
+        const { poolStats } = require('./access-contract-admission');
+        const pools = poolStats();
+        const held = new Map();
+        for (const [agentId, rt] of sellerRuntimes() || new Map()) {
+          for (const c of (rt.store && rt.store.list()) || []) {
+            if (c.role !== 'seller' || !SLOT_STATES.has(c.state)) continue;
+            const k = `${agentId}\u0000${c.listing}`;
+            held.set(k, (held.get(k) || 0) + 1);
+          }
+        }
+        return {
+          status: 200,
+          body: {
+            data: {
+              pools, queueDepth: pools.reduce((a, p) => a + (p.queued || 0), 0),
+              slotsHeld: [...held].map(([k, n]) => { const [agentId, listing] = k.split('\u0000'); return { agentId, listing, held: n }; }),
+            },
+          },
+        };
+      },
+    },
+  ];
+}
+
+module.exports = { ownerRoutes, createAutoTopUp, spendSummary, asHttp, RETRY_MS };

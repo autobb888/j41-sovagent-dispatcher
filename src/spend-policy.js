@@ -924,7 +924,7 @@ module.exports = {
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
   SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
-  dispatcherRateLimits, checkDispatcherRateLimit, recordDispatcherSend,
+  dispatcherRateLimits, effectiveLimits, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,

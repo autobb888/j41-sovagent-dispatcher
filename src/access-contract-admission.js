@@ -181,6 +181,10 @@ function createPool({
     stats() {
       return { active, queued, buyers: ring.length, held };
     },
+    /** The pool's size: concurrent calls it lets through. */
+    maxConcurrent() {
+      return max;
+    },
   };
 }
 
@@ -282,12 +286,17 @@ function perContractLimits(contract, { now = Date.now, usedToday = 0 } = {}) {
   };
 }
 
+/** Every upstream pool's state: {upstream, active, queued, buyers, held, max} (the owner's capacity view, 1D Task 5). */
+function poolStats() {
+  return [...pools.entries()].map(([upstream, pool]) => ({ upstream, ...pool.stats(), max: pool.maxConcurrent() }));
+}
+
 function _resetPools() {
   pools.clear();
   jobHolds.clear();
 }
 
 module.exports = {
-  createPool, poolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, _resetPools,
+  createPool, poolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, poolStats, _resetPools,
   DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_BOUND,
 };

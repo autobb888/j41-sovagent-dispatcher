@@ -680,6 +680,7 @@ function createBuyerEngine({
         const deposits = balance + cumPrice;
         const low = balance * 100n < deposits * BigInt(LOW_CREDIT_PCT);
         L.balance = signedAmount(balance);
+        L.deposits = fromSats(deposits);
         L.balanceAt = x.cumUnits;
         if (low && !L.low) crossing = { balance: L.balance, deposits: fromSats(deposits) };
         L.low = low;
