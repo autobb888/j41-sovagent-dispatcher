@@ -432,3 +432,165 @@ test('contractLookup: the runtime whose store holds the nonce as seller serves i
   assert.equal(look(n3), null, 'a buyer-side record is not served');
   assert.equal(look('44'.repeat(32)), null);
 });
+
+// ---- 8c: control frames: /j41/checkpoint, /j41/statement, /j41/resync, and the zero-balance flow ----
+
+const { ed25519 } = require('@noble/curves/ed25519');
+const { buildContractCheckpointText, buildContractStatementText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const verifyEd = (pkHex, text, sigHex) => ed25519.verify(Buffer.from(sigHex, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(pkHex, 'hex'));
+
+/** A served contract whose client records what the seller posts; control calls as the buyer would make them. */
+async function controlled(opts = {}) {
+  const b = await served(opts);
+  b.posts = [];
+  b.w.client.postContractCheckpoint = async (id, body) => { b.posts.push(['checkpoint', id, body]); return {}; };
+  b.w.client.postContractStatement = async (id, body) => { b.posts.push(['statement', id, body]); return {}; };
+  b.control = async (path, payload) => {
+    const r = await b.post(b.frames([{ method: 'POST', path, headers: {}, chunk: JSON.stringify(payload) }]));
+    const head = r.msgs[0];
+    return { ...r, head, answer: head && head.chunk !== undefined ? JSON.parse(head.chunk) : null };
+  };
+  b.signBuyer = (text) => Buffer.from(ed25519.sign(Buffer.from(text, 'utf8'), b.buyerSeed)).toString('hex');
+  b.cp = (over = {}) => {
+    const l = b.w.store.get(b.nonce).ledger;
+    const text = buildContractCheckpointText({ nonce: b.nonce, seq: 1, units: l.cumUnits || 0, price: fromSats(BigInt(l.cumPriceSats || '0')),
+      final: false, ts: Math.floor(Date.now() / 1000), ...over });
+    return { text, buyerSig: b.signBuyer(text) };
+  };
+  b.flush = () => new Promise((r) => setImmediate(r));
+  return b;
+}
+const { fromSats } = require('../src/access-contract-serve');
+
+test('/j41/checkpoint: equal numbers are countersigned, posted, and reset the bound, so call 201 is served', async () => {
+  const b = await controlled({ credited: '100' });
+  await b.call('hi there');
+  b.w.store.update(b.nonce, (r) => { r.ledger.uncheckpointed = { calls: 200, priceSats: '0', since: Date.now() }; });
+  assert.equal((await b.call()).outcome, 'checkpoint_required');
+  const cp = b.cp();
+  const r = await b.control('/j41/checkpoint', cp);
+  assert.equal(r.outcome, 'ok');
+  assert.equal(r.head.status, 200);
+  assert.equal(r.answer.text, cp.text);
+  assert.ok(verifyEd(b.w.store.get(b.nonce).sellerSigPk, cp.text, r.answer.sellerSig));
+  await b.flush();
+  assert.deepEqual(b.posts, [['checkpoint', b.req.record.id, { text: cp.text, buyerSig: cp.buyerSig, sellerSig: r.answer.sellerSig }]]);
+  assert.equal(b.w.store.get(b.nonce).ledger.uncheckpointed.calls, 0);
+  assert.equal((await b.call()).outcome, 'ok', 'call 201 after a checkpoint');
+});
+
+test('/j41/checkpoint: numbers that disagree are refused with the seller\'s; so are an old seq, a stale ts and a bad signature', async () => {
+  const b = await controlled();
+  await b.call('hi there'); // 5 units, 0.0005
+  const off = await b.control('/j41/checkpoint', b.cp({ units: 4 }));
+  assert.deepEqual([off.head.status, off.head.reason, off.head.seller], [409, 'checkpoint_mismatch', { units: 5, price: '0.0005', seq: 0 }]);
+  assert.equal((await b.control('/j41/checkpoint', b.cp())).head.status, 200);
+  assert.equal((await b.control('/j41/checkpoint', b.cp({ seq: 1 }))).head.reason, 'checkpoint_mismatch', 'seq must rise');
+  assert.equal((await b.control('/j41/checkpoint', b.cp({ seq: 2, ts: Math.floor(Date.now() / 1000) - 700 }))).head.reason, 'checkpoint_stale');
+  const forged = b.cp({ seq: 2 });
+  assert.equal((await b.control('/j41/checkpoint', { text: forged.text, buyerSig: 'ab'.repeat(64) })).head.reason, 'bad_signature');
+  assert.equal((await b.control('/j41/checkpoint', { text: `${forged.text}x`, buyerSig: forged.buyerSig })).head.reason, 'checkpoint_mismatch');
+  assert.equal(b.w.store.get(b.nonce).ledger.checkpoint.seq, 1);
+});
+
+test('/j41/checkpoint: Final:1 is taken only on an ended contract, and posted before the answer', async () => {
+  const b = await controlled();
+  await b.call('hi there');
+  assert.equal((await b.control('/j41/checkpoint', b.cp({ final: true }))).head.reason, 'not_ended');
+  b.w.store.update(b.nonce, (r) => { r.state = 'ended'; });
+  assert.equal((await b.call()).msgs[0].reason, 'contract_ended', 'an ended contract serves no content');
+  let posted = false;
+  b.w.client.postContractCheckpoint = async () => { await new Promise((r) => setTimeout(r, 20)); posted = true; return {}; };
+  const r = await b.control('/j41/checkpoint', b.cp({ final: true }));
+  assert.equal(r.head.status, 200);
+  assert.equal(posted, true, 'awaited, not fired');
+});
+
+test('/j41/statement: the seller\'s signed statement of its totals', async () => {
+  const b = await controlled();
+  await b.call('hi there');
+  const r = await b.control('/j41/statement', {});
+  const want = buildContractStatementText({ nonce: b.nonce, units: 5, price: '0.0005', balance: '4.9995', ts: JSON.parse(JSON.stringify(r.answer)).text.split('Ts:')[1] * 1 });
+  assert.equal(r.answer.text, want);
+  assert.ok(verifyEd(b.w.store.get(b.nonce).sellerSigPk, r.answer.text, r.answer.sig));
+});
+
+test('zero balance: a sealed 402 with a checkpoint proposal; once the buyer countersigns, the checkpoint then the statement are posted', async () => {
+  const b = await controlled({ credited: '0.0005' });
+  await b.call('hi there'); // spends it all
+  const r = await b.call('more');
+  assert.deepEqual([r.msgs[0].status, r.msgs[0].reason], [402, 'no_credit']);
+  const prop = r.msgs[0].checkpoint;
+  assert.ok(verifyEd(b.w.store.get(b.nonce).sellerSigPk, prop.text, prop.sellerSig), 'the proposal is signed by the seller');
+  assert.match(prop.text, /\|Units:5\|Price:0\.0005\|Final:0\|/);
+  assert.deepEqual(b.posts, []);
+  const c = await b.control('/j41/checkpoint', { text: prop.text, buyerSig: b.signBuyer(prop.text) });
+  assert.equal(c.head.status, 200);
+  await b.flush();
+  assert.deepEqual(b.posts.map((p) => p[0]), ['checkpoint', 'statement']);
+  assert.match(b.posts[1][2].text, /\|Units:5\|Price:0\.0005\|Balance:0\|/);
+  assert.ok(verifyEd(b.w.store.get(b.nonce).sellerSigPk, b.posts[1][2].text, b.posts[1][2].sig));
+  await b.call('more');
+  await b.flush();
+  assert.equal(b.posts.length, 2, 'the statement is posted once for these totals');
+});
+
+test('/j41/resync: the buyer\'s last receipt restores lost totals; an older one never lowers them; a forged or foreign one is refused', async () => {
+  const b = await controlled();
+  const first = await b.call('hi there');
+  const second = await b.call('abcdefgh');
+  const pack = (o) => ({ frame: encodeFrame(o.f), kf: Buffer.from(o.kf).toString('hex'), plaintext: Buffer.from(o.plaintext).toString('base64') });
+  const last = pack(second.opened.at(-1));
+  b.w.store.update(b.nonce, (r) => { r.ledger.cumUnits = 5; r.ledger.cumPriceSats = '50000'; }); // a crash lost the second call
+  const r = await b.control('/j41/resync', last);
+  assert.equal(r.head.status, 200);
+  assert.equal(r.answer.floor, b.seq);
+  assert.deepEqual([b.w.store.get(b.nonce).ledger.cumUnits, b.w.store.get(b.nonce).ledger.cumPriceSats], [10, '100000']);
+  await b.control('/j41/resync', pack(first.opened.at(-1)));
+  assert.deepEqual([b.w.store.get(b.nonce).ledger.cumUnits, b.w.store.get(b.nonce).ledger.cumPriceSats], [10, '100000'], 'an older receipt does not lower the totals');
+  const tampered = { ...last, plaintext: Buffer.from(Buffer.from(last.plaintext, 'base64').toString().replace('"cumUnits":10', '"cumUnits":99')).toString('base64') };
+  assert.equal((await b.control('/j41/resync', tampered)).head.reason, 'bad_receipt');
+  const other = await controlled();
+  const theirs = pack((await other.call('hi there')).opened.at(-1));
+  assert.equal((await b.control('/j41/resync', theirs)).head.reason, 'bad_receipt');
+  assert.equal((await b.control('/j41/resync', pack(second.opened[0]))).head.reason, 'bad_receipt', 'a content frame is not a receipt');
+  assert.equal(b.w.store.get(b.nonce).ledger.cumUnits, 10);
+});
+
+test('control frames: an unpaid contract takes none', async () => {
+  const b = await controlled({ state: 'accepted' });
+  b.w.store.update(b.nonce, (r) => { r.state = 'accepted'; });
+  const r = await b.control('/j41/statement', {});
+  assert.deepEqual([r.head.status, r.head.reason], [409, 'contract_accepted']);
+});
+
+test('zero balance with a checkpoint behind the totals: no statement until the buyer countersigns the current one', async () => {
+  const b = await controlled({ credited: '0.001' });
+  await b.call('hi there'); // 5 units
+  assert.equal((await b.control('/j41/checkpoint', b.cp())).head.status, 200);
+  await b.call('hi there'); // 10 units: balance 0
+  await b.call('more');
+  await b.flush();
+  assert.deepEqual(b.posts.map((p) => p[0]), ['checkpoint'], 'the stored checkpoint is behind: no statement');
+});
+
+test('a statement that failed to post is retried by the next refused call', async () => {
+  const b = await controlled({ credited: '0.0005' });
+  await b.call('hi there');
+  const prop = (await b.call('more')).msgs[0].checkpoint;
+  let fail = true;
+  b.w.client.postContractStatement = async (id, body) => { if (fail) { fail = false; throw new Error('503'); } b.posts.push(['statement', id, body]); return {}; };
+  await b.control('/j41/checkpoint', { text: prop.text, buyerSig: b.signBuyer(prop.text) });
+  await b.flush();
+  assert.deepEqual(b.posts.map((p) => p[0]), ['checkpoint']);
+  await b.call('more');
+  await b.flush();
+  assert.deepEqual(b.posts.map((p) => p[0]), ['checkpoint', 'statement']);
+});
+
+test('a statement after an overrun says Balance:0, as Junction41 requires', async () => {
+  const b = await controlled({ credited: '0.0003' });
+  await b.call('hi there'); // 5 units = 0.0005 against 0.0003
+  const r = await b.control('/j41/statement', {});
+  assert.match(r.answer.text, /\|Units:5\|Price:0\.0005\|Balance:0\|/);
+});

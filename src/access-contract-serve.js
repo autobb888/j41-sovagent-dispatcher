@@ -17,7 +17,9 @@
  */
 
 const crypto = require('crypto');
-const { sealFrame, openFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { sealFrame, openFrame, verifyFrank, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { buildContractCheckpointText, buildContractStatementText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { ed25519 } = require('@noble/curves/ed25519');
 const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
@@ -43,6 +45,12 @@ const DEFAULT_OUT_UNITS = 256;
 /** A pass-only listing may name no tokenizer; its daily cap is still counted, with this one. */
 const FALLBACK_TOKENIZER = 'j41-utf8-4';
 const DAY_MS = 86_400_000;
+/** Control paths take any state a contract can still be accounted in (C4); content takes only active. */
+const CONTROL_STATES = ['active', 'paused', 'suspended', 'ended'];
+const CHECKPOINT_RE = /^J41-CONTRACT-CHECKPOINT\|v:1\|Nonce:([0-9a-f]{64})\|Seq:(\d{1,15})\|Units:(\d{1,15})\|Price:(\d{1,12}(?:\.\d{1,8})?)\|Final:([01])\|Ts:(\d{1,12})$/;
+/** Junction41 refuses a text whose Ts is more than 10 minutes from its clock; the seller holds the buyer to the same. */
+const TS_SKEW_S = 600;
+const DECIMAL = /^\d{1,12}(?:\.\d{1,8})?$/;
 
 /** The unsigned outcome line for a sealed status (map §3.3); a checkpoint refusal has its own. */
 function OUTCOME_OF(status) {
@@ -348,8 +356,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       store.update(nonce, (r) => { r.opened = true; });
     }
 
-    // 3. Control paths (8c) or content, which only an active contract serves.
-    if (head.path.startsWith('/j41/')) return out.refuse(reqId, 404, 'unknown_control');
+    // 3. Control paths, or content, which only an active contract serves.
+    if (head.path.startsWith('/j41/')) {
+      if (!CONTROL_STATES.includes(rec.state)) return out.refuse(reqId, 409, `contract_${rec.state}`);
+      return control({ nonce, rec, ch, out, reqId, reqCommit, path: head.path, bodyText: parts.map((p) => p.msg.chunk).join('') });
+    }
     if (rec.state !== 'active') return out.refuse(reqId, 409, `contract_${rec.state}`);
     const terms = contractTerms(rec);
     if (!terms) return out.refuse(reqId, 503, 'upstream_unavailable');
@@ -363,7 +374,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const t = now();
     const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
     const held = inflight.get(nonce) || 0n;
-    if (metered && deposits - BigInt(L.cumPriceSats || '0') - held <= 0n) return out.refuse(reqId, 402, 'no_credit');
+    if (metered && deposits - BigInt(L.cumPriceSats || '0') - held <= 0n) {
+      // I4: a checkpoint proposal at the seller's totals; once the buyer countersigns, the statement goes to Junction41.
+      afterCheckpoint(nonce);
+      return out.refuse(reqId, 402, 'no_credit', { checkpoint: proposal(nonce, rec, ch) });
+    }
     const u = L.uncheckpointed || { calls: 0, priceSats: '0', since: null };
     if (u.calls >= CHECKPOINT_CALLS || (u.since !== null && u.since !== undefined && t - u.since >= CHECKPOINT_MS)
       || (metered && deposits > 0n && BigInt(u.priceSats || '0') * 10n >= deposits)) {
@@ -378,6 +393,141 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       const left = (inflight.get(nonce) || 0n) - reserve;
       if (left > 0n) inflight.set(nonce, left); else inflight.delete(nonce);
     }
+  }
+
+  const nowSec = () => Math.floor(now() / 1000);
+  const signText = (ch, text) => Buffer.from(ed25519.sign(Buffer.from(text, 'utf8'), ch.sk)).toString('hex');
+  const depositsOf = (L) => BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
+  const totalsOf = (L) => ({ units: L.cumUnits || 0, priceSats: BigInt(L.cumPriceSats || '0') });
+
+  /** The seller's checkpoint proposal at its own totals, the next seq, Final:0. */
+  function proposal(nonce, rec, ch) {
+    const L = rec.ledger || {};
+    const t = totalsOf(L);
+    const text = buildContractCheckpointText({ nonce, seq: ((L.checkpoint && L.checkpoint.seq) || 0) + 1, units: t.units,
+      price: fromSats(t.priceSats), final: false, ts: nowSec() });
+    return { text, sellerSig: signText(ch, text) };
+  }
+
+  /** J41-CONTRACT-STATEMENT of the seller's totals, signed with its per-contract key. */
+  function statement(nonce, rec, ch) {
+    const L = rec.ledger || {};
+    const t = totalsOf(L);
+    const dep = depositsOf(L);
+    const text = buildContractStatementText({ nonce, units: t.units, price: fromSats(t.priceSats),
+      balance: fromSats(dep > t.priceSats ? dep - t.priceSats : 0n), ts: nowSec() });
+    return { text, sig: signText(ch, text) };
+  }
+
+  /**
+   * I4: at zero balance, once a co-signed checkpoint stands at the seller's totals, post the statement once for those
+   * totals (Junction41 suspends for credit only against such a checkpoint).
+   */
+  async function afterCheckpoint(nonce) {
+    const rec = store.get(nonce);
+    const ch = chans.get(nonce);
+    if (!rec || !ch || rec.mode === 'pass') return;
+    const L = rec.ledger || {};
+    const t = totalsOf(L);
+    const cp = L.checkpoint;
+    if (depositsOf(L) > t.priceSats || !cp || cp.units !== t.units || toSats(cp.price) !== t.priceSats) return;
+    if (L.statementFor === String(t.priceSats)) return;
+    store.update(nonce, (r) => { r.ledger.statementFor = String(t.priceSats); });
+    try {
+      await client.postContractStatement(rec.id, statement(nonce, rec, ch));
+    } catch (e) {
+      store.update(nonce, (r) => { delete r.ledger.statementFor; });
+      log(`contract ${nonce.slice(0, 12)}… statement not posted: ${String((e && e.message) || e).slice(0, 200)}`);
+    }
+  }
+
+  async function postCheckpoint(nonce, rec, body) {
+    try {
+      await client.postContractCheckpoint(rec.id, body);
+    } catch (e) {
+      log(`contract ${nonce.slice(0, 12)}… checkpoint ${body.text.split('|')[3]} not posted: ${String((e && e.message) || e).slice(0, 200)}`);
+      return;
+    }
+    await afterCheckpoint(nonce);
+  }
+
+  function verifyBuyer(rec, text, sigHex) {
+    if (typeof sigHex !== 'string' || !/^[0-9a-f]{128}$/.test(sigHex)) return false;
+    try {
+      return ed25519.verify(Buffer.from(sigHex, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(rec.buyerSigPk, 'hex'));
+    } catch {
+      return false;
+    }
+  }
+
+  /** /j41/checkpoint, /j41/statement and /j41/resync (C4, I4, I5); the answer is one sealed frame, no receipt. */
+  async function control({ nonce, rec, ch, out, reqId, reqCommit, path, bodyText }) {
+    let payload;
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      return out.refuse(reqId, 400, 'bad_control');
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return out.refuse(reqId, 400, 'bad_control');
+    const answer = (obj) => {
+      out.seal(reqId, { reqId, reqCommit, part: 0, last: true, status: 200, headers: { 'content-type': 'application/json' }, chunk: JSON.stringify(obj) });
+      out.finish('ok');
+    };
+    const L = rec.ledger || {};
+
+    if (path === '/j41/statement') return answer(statement(nonce, rec, ch));
+
+    if (path === '/j41/checkpoint') {
+      const last = L.checkpoint || { seq: 0 };
+      const t = totalsOf(L);
+      const mine = { units: t.units, price: fromSats(t.priceSats), seq: last.seq };
+      const m = typeof payload.text === 'string' ? CHECKPOINT_RE.exec(payload.text) : null;
+      if (!m || m[1] !== nonce) return out.refuse(reqId, 409, 'checkpoint_mismatch', { seller: mine });
+      const seq = Number(m[2]);
+      const final = m[5] === '1';
+      const ts = Number(m[6]);
+      const expected = buildContractCheckpointText({ nonce, seq, units: mine.units, price: mine.price, final, ts });
+      if (payload.text !== expected || seq <= last.seq) return out.refuse(reqId, 409, 'checkpoint_mismatch', { seller: mine });
+      if (Math.abs(nowSec() - ts) > TS_SKEW_S) return out.refuse(reqId, 409, 'checkpoint_stale');
+      if (!verifyBuyer(rec, payload.text, payload.buyerSig)) return out.refuse(reqId, 400, 'bad_signature');
+      if (final && rec.state !== 'ended') return out.refuse(reqId, 409, 'not_ended');
+      const sellerSig = signText(ch, payload.text);
+      store.update(nonce, (r) => {
+        r.ledger.checkpoint = { seq, units: mine.units, price: mine.price, final, text: payload.text, buyerSig: payload.buyerSig, sellerSig };
+        r.ledger.uncheckpointed = { calls: 0, priceSats: '0', since: null };
+      });
+      const posting = postCheckpoint(nonce, rec, { text: payload.text, buyerSig: payload.buyerSig, sellerSig });
+      if (final) await posting; // C4: a Final:1 checkpoint goes to Junction41 at once
+      return answer({ text: payload.text, sellerSig });
+    }
+
+    if (path === '/j41/resync') {
+      let receipt;
+      try {
+        const f = decodeFrame(String(payload.frame));
+        if (f.header.channel !== nonce || f.header.dir !== 's2b') throw new Error('not this contract\'s seller frame');
+        const pt = Buffer.from(String(payload.plaintext), 'base64');
+        verifyFrank(f, Buffer.from(rec.sellerSigPk, 'hex'), new Uint8Array(Buffer.from(String(payload.kf), 'hex')), new Uint8Array(pt));
+        receipt = JSON.parse(pt.toString('utf8')).receipt;
+        if (!receipt || !Number.isInteger(receipt.cumUnits) || receipt.cumUnits < 0 || typeof receipt.cumPrice !== 'string' || !DECIMAL.test(receipt.cumPrice)) {
+          throw new Error('not a receipt');
+        }
+      } catch {
+        return out.refuse(reqId, 400, 'bad_receipt');
+      }
+      // I5: the seller's own signed receipt restores what a crash lost; it never lowers the totals (an old receipt).
+      store.update(nonce, (r) => {
+        const l = r.ledger;
+        if (receipt.cumUnits > (l.cumUnits || 0)) l.cumUnits = receipt.cumUnits;
+        const p = toSats(receipt.cumPrice);
+        if (p > BigInt(l.cumPriceSats || '0')) l.cumPriceSats = p.toString();
+      });
+      const t = totalsOf(store.get(nonce).ledger);
+      const dep = depositsOf(store.get(nonce).ledger);
+      return answer({ floor: floorOf(ch), cumUnits: t.units, cumPrice: fromSats(t.priceSats), balance: fromSats(dep - t.priceSats) });
+    }
+
+    return out.refuse(reqId, 404, 'unknown_control');
   }
 
   /** The contract's own limits, its pass cap restored from the ledger for today. */
