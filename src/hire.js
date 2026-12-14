@@ -126,6 +126,19 @@ function assertPaysJobAddress(outputs, job) {
 }
 
 /**
+ * A contract payment's outputs (1D's contract wallet), checked immediately before sendMultiPayment: the seller's
+ * output, then at most the platform fee's, each to a Verus address with a positive amount of at most 8 decimals.
+ * Which address is right is 1C's to decide: it builds them from the contract's verified terms and gates on that
+ * address before it asks the wallet.
+ */
+function assertContractOutputs(outputs) {
+  const ok = Array.isArray(outputs) && outputs.length >= 1 && outputs.length <= 2 && outputs.every((o) => o && isVerusAddr(o.address)
+    && typeof o.amount === 'number' && Number.isFinite(o.amount) && o.amount > 0 && Math.round(o.amount * 1e8) / 1e8 === o.amount);
+  if (!ok) throw new Error('PAY_OUTPUTS_MALFORMED: a contract payment is one seller output and at most one fee output');
+  return outputs;
+}
+
+/**
  * Transparent addresses controlled by one identity: the i-address and every
  * primary R-address, plus any extra already resolved. A z-address is not a
  * transparent recipient. Accepts getIdentityKeys ({ iaddress, primaryAddresses })
@@ -357,6 +370,7 @@ function listingTableLine(r) {
 }
 
 module.exports = {
+  assertContractOutputs,
   listingTableLine,
   LISTING_TABLE_HEADER,
   assertHireAllowed,

@@ -14410,6 +14410,7 @@ function contractContextsOf(state) {
  * goes out while an earlier one's change is unconfirmed (planHirePayment over the agent's pending record).
  */
 function agentContractWallet(state, agentInfo) {
+  const { assertContractOutputs } = require('./hire.js');
   return {
     pending: () => {
       const p = loadWalletPending(agentInfo.id);
@@ -14417,6 +14418,7 @@ function agentContractWallet(state, agentInfo) {
     },
     send: async (outputs) => {
       const agent = await getAgentSession(state, agentInfo);
+      assertContractOutputs(outputs);
       const txid = await agent.sendMultiPayment(outputs);
       saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
       return txid;

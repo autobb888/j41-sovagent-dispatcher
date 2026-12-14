@@ -21,7 +21,7 @@ test('paymentOutputs and the pay guard keep job.payment.address', () => {
   assert.throws(() => assertPaysJobAddress(outputs, { payment: {} }), /PAY_ADDRESS_MISMATCH/);
 });
 
-test('both pay paths assert the job address immediately before sendMultiPayment', () => {
+test('every pay path checks its outputs immediately before sendMultiPayment: the two job paths the job address, the contract wallet its outputs', () => {
   const cli = fs.readFileSync('src/cli.js', 'utf8');
   const sites = [];
   let from = 0;
@@ -31,11 +31,27 @@ test('both pay paths assert the job address immediately before sendMultiPayment'
     sites.push(at);
     from = at + 1;
   }
-  assert.equal(sites.length, 2);
-  for (const at of sites) {
+  assert.equal(sites.length, 3);
+  const kinds = sites.map((at) => {
     const window = cli.slice(Math.max(0, at - 500), at);
-    assert.match(window, /assertPaysJobAddress\(outputs, job\)/);
-  }
+    if (/assertPaysJobAddress\(outputs, job\)/.test(window)) return 'job';
+    if (/assertContractOutputs\(outputs\);\s*const txid = await agent\.sendMultiPayment\(outputs\)$/.test(window + 'agent.sendMultiPayment(outputs)')) return 'contract';
+    return 'unchecked';
+  });
+  assert.deepEqual(kinds.sort(), ['contract', 'job', 'job']);
+});
+
+test('a contract payment is one seller output and at most one fee output, each to a Verus address with a positive amount', () => {
+  const { assertContractOutputs } = require('../src/hire');
+  const R = 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ';
+  const I = 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx';
+  assert.doesNotThrow(() => assertContractOutputs([{ address: R, amount: 1 }]));
+  assert.doesNotThrow(() => assertContractOutputs([{ address: I, amount: 0.00105 }, { address: R, amount: 0.05 }]));
+  for (const bad of [
+    [], [{ address: R, amount: 1 }, { address: R, amount: 1 }, { address: R, amount: 1 }], [{ address: 'zs1abc', amount: 1 }],
+    [{ address: R, amount: 0 }], [{ address: R, amount: -1 }], [{ address: R, amount: '1' }], [{ address: R, amount: 0.123456789 }],
+    [{ address: R, amount: Infinity }], null, [null],
+  ]) assert.throws(() => assertContractOutputs(bad), /PAY_OUTPUTS_MALFORMED/, JSON.stringify(bad));
 });
 
 test('identityReceivingAddresses keeps the i-address and every primary R, and drops z', () => {

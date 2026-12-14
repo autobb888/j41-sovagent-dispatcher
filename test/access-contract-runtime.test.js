@@ -260,7 +260,9 @@ test('an agent\'s contract wallet pays through its session and holds new sends w
   const state = { agents: [agentInfo], _testAgentSession: { sendMultiPayment: async (outputs) => { sent.push(outputs); return 'f'.repeat(64); } } };
   const w = cli.agentContractWallet(state, agentInfo);
   assert.equal(w.pending(), null, 'nothing pending: free to send');
-  const outputs = [{ address: 'RSeller', amount: 1 }, { address: 'RFee', amount: 0.05 }];
+  await assert.rejects(w.send([{ address: 'not-an-address', amount: 1 }]), /PAY_OUTPUTS_MALFORMED/);
+  assert.equal(sent.length, 0, 'malformed outputs: nothing sent');
+  const outputs = [{ address: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ', amount: 1 }, { address: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ', amount: 0.05 }];
   assert.equal(await w.send(outputs), 'f'.repeat(64));
   assert.deepEqual(sent, [outputs]);
   const p = cli.loadWalletPending(agentInfo.id);
