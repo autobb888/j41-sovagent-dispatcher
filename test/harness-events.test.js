@@ -304,3 +304,52 @@ test('a buyer engine\'s contract events reach the harness that bought the contra
   waiter('active');
   fd.stop();
 });
+
+/** A stand-in for the stream's response: what it was sent, and whether it was ended. */
+function fakeStreamRes() {
+  const r = new (require('node:events'))();
+  Object.assign(r, { out: [], ended: false, writableLength: 0 });
+  r.writeHead = () => {};
+  r.write = (s) => { if (!r.ended) r.out.push(String(s)); return true; };
+  r.end = () => { if (!r.ended) { r.ended = true; r.emit('close'); } };
+  r.destroy = () => r.end();
+  return r;
+}
+const openStream = (ev, harnessId) => {
+  const res = fakeStreamRes();
+  ev.streamRoute({ harnessOf: (a) => a.h }).handler({ auth: { h: harnessId }, req: { headers: {} }, res, url: new URL('http://127.0.0.1/v1/harness/events') });
+  return res;
+};
+const got = (res) => res.out.filter((s) => s.startsWith('id:') || s.includes('\nid:') || /"type"/.test(s)).length;
+
+test('review M9: a harness holds at most 4 event streams; a fifth closes its oldest', () => {
+  const { ev } = eventsWith();
+  const streams = [1, 2, 3, 4, 5].map(() => openStream(ev, 'h1'));
+  assert.equal(streams[0].ended, true, 'the oldest is closed (a reconnecting harness wins)');
+  assert.ok(streams.slice(1).every((s) => !s.ended));
+  ev.record('contract.active', { localId: L1, state: 'active' });
+  assert.deepEqual(streams.map(got), [0, 1, 1, 1, 1]);
+});
+
+test('review M9: a stream whose reader stopped reading is closed, not buffered without end; it reconnects with Last-Event-ID', () => {
+  const { ev } = eventsWith();
+  const slow = openStream(ev, 'h1');
+  const fine = openStream(ev, 'h1');
+  slow.writableLength = 2 * 1024 * 1024;
+  ev.record('contract.active', { localId: L1, state: 'active' });
+  assert.equal(slow.ended, true);
+  assert.equal(got(slow), 0, 'nothing more is queued on it');
+  assert.equal(got(fine), 1);
+});
+
+test('review M9: a revoked harness\'s open stream is closed at its next event, and is sent nothing', () => {
+  let revokedAt = null;
+  const { ev } = eventsWith({ registry: { get: () => ({ callbackUrl: null, revokedAt }), callbackSecret: () => null } });
+  const s = openStream(ev, 'h1');
+  ev.record('contract.active', { localId: L1, state: 'active' });
+  assert.equal(got(s), 1);
+  revokedAt = new Date(T0).toISOString();
+  ev.record('contract.ended', { localId: L1, state: 'ended', reason: 'term' });
+  assert.equal(s.ended, true);
+  assert.equal(got(s), 1, 'the event after the revoke is not sent');
+});

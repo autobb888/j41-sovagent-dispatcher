@@ -29,6 +29,9 @@ const KEEP_MS = 7 * 24 * 3600 * 1000;
 const RETRY_MS = [10_000, 60_000, 600_000, 3_600_000, 21_600_000];
 const TICK_MS = 5_000;
 const KEEPALIVE_MS = 25_000;
+/** Review M9: open event streams a harness may hold (a fifth closes its oldest), and the most one may buffer unread. */
+const STREAMS_PER_HARNESS = 4;
+const STREAM_BUFFER_MAX = 1024 * 1024;
 const DELIVER_TIMEOUT_MS = 10_000;
 
 const REQUEST_TYPES = new Set(['request.pending_approval', 'request.approved', 'request.in_progress', 'request.active', 'request.refused', 'request.expired']);
@@ -239,10 +242,24 @@ function createHarnessEvents({
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.write(': stream open\n\n');
         if (after !== null) for (const e of entries) if (e.seq > after && e.harnessId === harnessId) res.write(frame(e));
-        const send = (e) => res.write(frame(e));
+        // Review M9: a revoked harness is sent nothing more, and a reader that stopped reading is closed rather than
+        // buffered without end (it reconnects with Last-Event-ID and the log gives it what it missed).
+        const revoked = () => { try { return Boolean(registry.get(harnessId).revokedAt); } catch { return true; } };
+        const put = (text) => {
+          if (revoked() || res.writableLength > STREAM_BUFFER_MAX) { res.destroy(); return; }
+          res.write(text);
+        };
+        const send = (e) => put(frame(e));
         if (!subscribers.has(harnessId)) subscribers.set(harnessId, new Set());
-        subscribers.get(harnessId).add(send);
-        const ping = setIntervalFn(() => res.write(': keepalive\n\n'), KEEPALIVE_MS);
+        const set = subscribers.get(harnessId);
+        set.add(send);
+        send.res = res;
+        while (set.size > STREAMS_PER_HARNESS) {
+          const oldest = set.values().next().value;
+          set.delete(oldest);
+          try { oldest.res.destroy(); } catch { /* gone */ }
+        }
+        const ping = setIntervalFn(() => put(': keepalive\n\n'), KEEPALIVE_MS);
         if (ping && typeof ping.unref === 'function') ping.unref();
         const close = () => {
           clearIntervalFn(ping);
