@@ -98,6 +98,24 @@ test('a top-up whose report fails is retried after a restart, and credited once'
   assert.equal(rec(t).topups[0].reported, true);
 });
 
+test('a top-up whose first reports fail is reported in the background, without a restart', async () => {
+  const t = await activeWorld();
+  t.failTopups = 3;
+  const r = await topUp(t, '2');
+  assert.equal(r.reported, false);
+  await t.engine.whenTopupsReported(t.localId);
+  assert.equal(rec(t).topups[0].reported, true);
+  assert.equal(topupReports(t).length, 4);
+});
+
+test('a top-up credited by Junction41 whose answer was lost counts as reported on the next try', async () => {
+  const t = await activeWorld();
+  t.loseTopupResponses = 1;
+  const r = await topUp(t, '2');
+  assert.equal(r.reported, true, 'TXID_ALREADY_USED on the retry');
+  assert.equal(t.w.records.get(t.id).credited.filter((c) => c.txid === r.txid).length, 1);
+});
+
 test('a top-up that lands after the contract ended is shown as owed', async () => {
   const t = await activeWorld();
   // Junction41 ended it; the buyer has not heard yet.
@@ -121,6 +139,21 @@ test('low_credit fires once per crossing below 10% of deposits', async () => {
   assert.equal(events(t, 'contract.low_credit').length, 1);
   assert.equal((await call(t)).status, 200); // 0.0004
   assert.equal(events(t, 'contract.low_credit').length, 2);
+  // Still below: no new crossing, no new event.
+  t.upstream = async () => chatAnswer('ab');
+  assert.equal((await t.engine.contractCall(t.localId, chat('hi'))).status, 200); // 2 units: 0.0002
+  assert.equal(rec(t).ledger.balance, '0.0002');
+  assert.equal(events(t, 'contract.low_credit').length, 2);
+});
+
+test('a balance of exactly 10% of the deposits is not low credit; below it is', async () => {
+  const t = await activeWorld({}, { deposit: '0.007' });
+  for (let i = 0; i < 9; i += 1) assert.equal((await call(t)).status, 200);
+  assert.equal(rec(t).ledger.balance, '0.0007');
+  assert.equal(events(t, 'contract.low_credit').length, 0);
+  t.upstream = async () => chatAnswer('ab');
+  assert.equal((await t.engine.contractCall(t.localId, chat('hi'))).status, 200);
+  assert.equal(events(t, 'contract.low_credit').length, 1);
 });
 
 test('endContract sends the end text, then a Final:1 checkpoint at the totals both hold', async () => {
@@ -199,6 +232,7 @@ test('a 30% failure hour files one not-served report; 20% files none', async () 
     };
     for (let i = 0; i < 10; i += 1) await call(t);
     t.clock += 3600;
+    await call(t); // the next hour's first call: the outage hour is kept as the previous one
     await t.engine.fileNotServed(t.localId);
     await t.engine.fileNotServed(t.localId);
     assert.equal(t.notServed.length, filed, `${failing} of 10`);

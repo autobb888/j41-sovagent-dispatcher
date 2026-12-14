@@ -69,7 +69,7 @@ async function buyerWorld({
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
     // Task 11: top-up reports that fail (a count), and the not-served reports posted.
-    failTopups: 0, notServed: [],
+    failTopups: 0, notServed: [], loseTopupResponses: 0,
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -126,6 +126,8 @@ async function buyerWorld({
     if (!['active', 'paused', 'suspended'].includes(r.state)) return view(id); // the refund is filed; the SDK returns data only
     w.records.set(id, { ...r, credited: [...(r.credited || []), { txid: body.txid, kind: 'topup', amount: m[3] }] });
     await move(id, r.state);
+    // Credited, but the answer is lost on the way back.
+    if (t.loseTopupResponses > 0) { t.loseTopupResponses -= 1; throw err(502, 'BAD_GATEWAY'); }
     return view(id);
   }
   /** Junction41's settlement (1B ledger.settle): a Carry:all successor that has paid gets the deposits less the final cumulative. */

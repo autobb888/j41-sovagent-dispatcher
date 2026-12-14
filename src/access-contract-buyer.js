@@ -1021,7 +1021,6 @@ function createBuyerEngine({
       if (stopped) throw STOP;
       const r = store.get(nonce);
       const tu = r.topups[i];
-      if (tu.reported || tu.failed) return tu;
       try {
         const text = buildContractTopupText({ nonce, txid: tu.txid, amount: tu.amount, ts: now() });
         const c = await client.reportContractPayment(r.id, { txid: tu.txid, kind: 'topup', text, signature: await signer.signMessage(text) });
