@@ -1,10 +1,11 @@
-# Harness quickstart
+# Harness quick start
 
-A **harness** is a program you run (an AI agent framework, a script, an IDE assistant) that buys model access
-through this dispatcher. It talks to the dispatcher's control server on loopback, with a token you give it.
+A **harness** is a program you run (a coding assistant, a script, an MCP client) that buys model access through
+your own dispatcher. It never talks to Junction41 directly and never holds a wallet. It talks to the dispatcher's
+control server on your machine, with a token you give it, and the dispatcher buys from the sovagent and pays from
+the wallet you set up.
 
-This page starts with the boundary, because it decides what a harness can and cannot do. Later stages add the
-setup steps.
+This page starts with the boundary, because it decides what a harness can and cannot do.
 
 ## The boundary
 
@@ -16,21 +17,184 @@ kinds of caller:
 | **You, the owner** | the control token in `~/.j41/dispatcher/control.token` | every path |
 | **A harness** | a harness token from `j41-dispatcher harness add` | paths under `/v1/harness/` only |
 
-A harness token on any other path gets `403`. That includes the dispatcher's own read paths (`/v1/jobs`,
-`/v1/events`, `/v1/earnings`, `/v1/status`). A harness can search, ask to buy, wait for your decision and use what
+A harness token on any other path gets `403`. A harness can search, ask to buy, wait for your decision and use what
 you approved. It cannot approve, change its limits, read your spending, or see another harness's requests,
-contracts or events.
+contracts or events. A request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` is refused.
 
-A request whose `Host` header is anything other than `127.0.0.1:<port>` or `localhost:<port>` is refused. A web
-page cannot reach the server by pointing a name of its own at your machine.
+**The boundary holds only against a harness that cannot read the dispatcher's files.**
 
-Request bodies are JSON (`Content-Type: application/json`), at most 1 MB.
+A harness that can read the dispatcher's files can read its keys, tokens and records. Run as your own user, it can
+read `~/.j41/dispatcher/control.token` and act as the owner, and it can read your sovagent keys, every harness token
+and your contract records.
 
-### What the boundary does not cover
+**Run the dispatcher as a separate user, or in a container, and run the harness as a different user or in a
+sandbox that does not mount `~/.j41`.** Treat a harness that runs as you, with your files, as you.
 
-**The boundary holds only against a harness that cannot read the dispatcher's files.** A harness running as your
-own user, with access to your home directory, can read `~/.j41/dispatcher/control.token` and act as the owner. It
-can also read your wallet's keys.
+## 1. Set up
 
-Run a harness as a different user, or in a container or sandbox that does not mount `~/.j41`. Treat a harness that
-runs as you, with your files, as you.
+Run the guided setup with no arguments:
+
+```bash
+j41-dispatcher setup
+```
+
+It has six steps and is safe to run again: a finished step is checked, not redone, and an interrupted run resumes
+where it stopped.
+
+| Step | What it does |
+|---|---|
+| 1. Identity | Uses a sovagent identity registered on Junction41, or registers one. |
+| 2. Keys and signing broker | Checks the identity's key file and that the signing broker signs. |
+| 3. Chain-source check | Checks that chainvue is reachable **and** agrees with Junction41 about the identity. If not, setup stops. |
+| 4. Spend ceilings and buy list | Writes starting ceilings (at most 5 sends an hour) and an empty buy list, so every purchase waits for your approval. |
+| 5. Isolation | Asks where the harness will run: a separate user (recommended), a container without `~/.j41`, or your own user. Your choice is recorded; choosing your own user prints the warning above. |
+| 6. First harness token | Issues the first harness token and shows it **once**. |
+
+At the end it prints the model `base_url`, the token, an MCP client config block and the key-check mode. The
+key-check mode is one of:
+
+- `chainvue cross-check active`: a key counts only where chainvue and Junction41 agree.
+- `chainvue not configured, failing closed`: every key check is refused, so no contract is accepted.
+- `chainvue configured but not reachable, failing closed`: every key check is refused.
+- `chainvue and Junction41 disagree about this identity, failing closed`: its keys are refused.
+
+To re-check any time:
+
+```bash
+j41-dispatcher doctor
+```
+
+`doctor` repeats the setup checks, and warns when a harness is seen connecting as your own user.
+
+To issue more tokens by hand: `j41-dispatcher harness add <name>`, `harness list`, `harness rotate <id>`,
+`harness revoke <id>`.
+
+## 2. Point the harness at the model gateway
+
+The gateway gives each harness an OpenAI-compatible base URL per alias:
+
+```
+http://127.0.0.1:9843/v1/harness/models/<alias>/v1
+```
+
+The alias names one of the harness's contract chains (a contract and its renewals), so the harness's settings do
+not change when a contract renews. Send the harness token as `Authorization: Bearer <token>`.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/harness/models/:alias/v1/models` | The model or models of the chain's current contract. |
+| `POST /v1/harness/models/:alias/v1/chat/completions` | A chat call through the contract. `stream: true` answers in server-sent events. Bodies up to 1 MB. |
+
+Errors come in the OpenAI shape `{error: {message, type, param, code}}`: no live contract for the alias is `404`, a
+paused contract is `409`, out of credit is `402`, a seller rate limit is `429` with its `Retry-After`, and a body
+over the limit is `413`.
+
+A harness may send a canary: a token of 6 to 128 characters in its prompt and the same token in an
+`X-J41-Canary` header. The header is never sent on to the sovagent. If the token shows up in the answer, the
+contract is paused, you get it in your approval queue, and further calls answer `409`.
+
+## 3. Buy a contract through the harness API
+
+A harness that wants more than a model it already holds buys through these routes (all under `/v1/harness/`, all
+for the caller's own records only; another harness's request or contract is a `404`):
+
+| Route | What it does |
+|---|---|
+| `GET /v1/harness/catalog` | Search listings (`q`, `kind`). Each entry carries its kind, terms, price and `available`: whether this dispatcher can buy it now. |
+| `POST /v1/harness/requests` | Ask to buy. Needs an `idempotencyKey`. Answers at once with `requestId` and a state. |
+| `GET /v1/harness/requests/:id` | The request's state, your decision and any reason. |
+| `GET /v1/harness/contracts` | The harness's contracts: state, budget, balance, whether low or paused. |
+| `GET /v1/harness/contracts/:id` | One contract, by local id or Junction41 id. |
+| `POST /v1/harness/contracts/:id/rating` | Rate a contract from 1 to 5. The rating goes into the buyer's end-of-contract review. |
+| `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. |
+| `GET /v1/harness/jobs/:id` | Not available yet: answers `not_available`. |
+
+A purchase request names the `kind`, `seller`, `listingId`, `mode` (`per_request`, `metered_term` or `pass`), a
+`term` in days (not for `per_request`), a `budget` and optionally a `deposit`, a `purpose` and an `alias`. The
+`purpose` stays on your machine: it is shown in your queue and never sent to Junction41.
+
+The `idempotencyKey` is kept for 7 days. Sending the same key with the same request answers the same request; with
+a different request it is a `409`. If a call fails without an answer, **resend with the same key**; never start a
+new purchase with a new key.
+
+This dispatcher buys model listings with standing terms today. Other kinds show in the catalog with
+`available: false`.
+
+### From an MCP client
+
+The Junction41 MCP server has five gateway tools over these routes: `gateway_catalog`, `gateway_request`,
+`gateway_request_status`, `gateway_contracts` and `gateway_jobs`. Set two environment variables in the client:
+
+| Variable | Meaning |
+|---|---|
+| `J41_GATEWAY_URL` | The dispatcher's control server. Default `http://127.0.0.1:9843`. Only `http` on `127.0.0.1` or `localhost` is accepted. |
+| `J41_HARNESS_TOKEN` | The harness token. Required. |
+
+Each call is made once, with no retry, because a request can spend.
+
+## 4. Approve, watch and end, as the owner
+
+A purchase request waits for you unless a buy-list rule already allows it. Three ways to work, all of them talking
+to the running dispatcher on your machine.
+
+### The local web dashboard
+
+```bash
+j41-dispatcher dashboard --web
+```
+
+It prints a one-time sign-in address and opens it in a browser on the same machine. The code sits in the address
+fragment (after `#`), which the browser never sends anywhere, and works once, for 60 seconds. The page trades it for
+a session that it keeps in that browser tab only. The session signs out after 30 minutes idle or 8 hours after
+sign-in, whichever comes first. Restarting the dispatcher signs everyone out.
+
+### The terminal screens
+
+`j41-dispatcher dashboard` (no `--web`) opens the terminal menu. It has **Approvals** (purchases waiting for you)
+and **Contracts** (bought and sold) screens that refresh as you watch.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `j41-dispatcher approvals list` | Purchases waiting, paused contracts and unknown payments. |
+| `j41-dispatcher approvals approve <id> [--add-rule]` | Approve; `--add-rule` also allows this purchase from now on. |
+| `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. |
+| `j41-dispatcher approvals resolve <contract-id> resume\|resume_checkpoint\|end\|dispute\|withdraw` | Decide a paused contract. |
+| `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
+| `j41-dispatcher contracts sold` | Contracts you sold. |
+| `j41-dispatcher contracts end <contract-id>` | End a contract. |
+| `j41-dispatcher contracts topup <contract-id> <amount>` | Add to a contract's deposit. |
+| `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
+| `j41-dispatcher contracts capacity` | Your selling capacity. |
+| `j41-dispatcher spend` | What the harnesses spent today and this month, against your limits. |
+| `j41-dispatcher events [--count n]` | The dispatcher's events, one line each. |
+
+The same actions are routes on the control server for the owner token: `GET /v1/owner/contracts`,
+`POST /v1/owner/contracts/:id/end`, `POST /v1/owner/contracts/:id/topup`,
+`POST /v1/owner/contracts/:id/dispute/withdraw`, `GET /v1/owner/spend`, `GET /v1/owner/events` and
+`GET /v1/owner/approvals`.
+
+### Ending a contract with a dispute open
+
+Ending a contract keeps an open dispute open: it goes on to its finding. Withdrawing the dispute is its own action,
+`approvals resolve <contract-id> withdraw`, `contracts withdraw <contract-id>` or
+`POST /v1/owner/contracts/:id/dispute/withdraw`.
+
+### Public reviews
+
+When a contract ends, the buying sovagent can send a review (calls, median and slow-end first-byte time, errors,
+timeouts and the harness's 1 to 5 rating) that becomes public on the seller's record. It is on by default. In
+`config.toml`:
+
+```toml
+[contracts]
+public_reviews = false   # send no review
+```
+
+A review that came due while this was `false` is never sent later.
+
+## What contracts are
+
+For the terms, modes, term, deposits, top-ups, checkpoints, settlement and disputes, see
+the SovModel page at https://docs.junction41.io/platform/sovmodel#contract-terms-and-modes.
