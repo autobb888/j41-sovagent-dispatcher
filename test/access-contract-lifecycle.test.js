@@ -373,6 +373,7 @@ test('owner settle: a top-up txid Junction41 refuses goes back to the owner as u
   assert.ok(!tu.failed, 'not failed: the money may still be out');
   assert.equal(tu.txid, null);
   assert.equal(tu.ownerRefused, 'CONTRACT_PAYMENT_MISMATCH');
+  assert.equal(t.bus.filter((e) => e.type === 'contract.payment_unknown').length, 2, 'the owner is told again');
   await assert.rejects(topUp(t, '1'), { code: 'topup_in_progress' });
 });
 
