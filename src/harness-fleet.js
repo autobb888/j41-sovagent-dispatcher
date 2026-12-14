@@ -59,6 +59,7 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
     topUp: async (id, amount) => must(id).topUp(id, amount),
     renewContract: (id, opts) => must(id).renewContract(id, opts),
     contractCall: async (id, req, opts) => must(id).contractCall(id, req, opts),
+    pauseContract: async (id, reason) => must(id).pauseContract(id, reason),
     fileNotServed: async (id) => must(id).fileNotServed(id),
     /** Every buyer contract of the fleet, each with the agent that holds it. */
     listContracts() {

@@ -13,6 +13,7 @@ const { createBuyerFleet } = require('./harness-fleet');
 const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner');
 const { harnessRoutes, createIdempotency, harnessOf } = require('./harness-api');
 const { createHarnessEvents } = require('./harness-events');
+const { modelRoutes } = require('./harness-models');
 
 /**
  * @param {object} o
@@ -67,6 +68,7 @@ function createFrontDoor({
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency }),
     events.streamRoute({ harnessOf }),
+    ...modelRoutes({ approvals, fleet, log }),
   ];
   return {
     registry, buylists, ruleSpend, fleet, approvals, autoTopUp, events, routes, agentIds,

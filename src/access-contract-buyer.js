@@ -66,6 +66,8 @@ const CHECKPOINT_EVERY_S = 600;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
 const DIVERGENCE_PCT = 2;
 const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+/** Pauses another part of the dispatcher may ask for: the buyer canary check (1D Task 8, M5). */
+const OUTSIDE_PAUSES = ['canary'];
 // Task 11
 const LIVE = ['active', 'paused', 'suspended'];
 const END_REASONS = ['buyer', 'term'];
@@ -899,7 +901,7 @@ function createBuyerEngine({
     if (L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S)) await checkpoint(nonce);
   }
 
-  async function contractCall(contractId, request = {}, { stream = false } = {}) {
+  async function contractCall(contractId, request = {}, { stream = false, head = false } = {}) {
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_active', 'The contract is not active');
@@ -910,27 +912,40 @@ function createBuyerEngine({
     await dueCheckpoint(nonce);
     if (store.get(nonce).paused) throw codeErr('contract_paused', 'The contract is paused');
     const events = callEvents(nonce, request);
+    // A refusal's Retry-After (a seller's 429), in whole seconds, when it gave one.
+    const retryAfterOf = (ev) => {
+      const sec = ev.msg && ev.msg.retryAfter;
+      return Number.isInteger(sec) && sec > 0 ? sec : null;
+    };
     if (stream) {
+      // head: the answer's status and headers come first, as {type: 'head'}, and each chunk as {type: 'chunk', text}.
       return (async function* chunks() {
         for await (const ev of events) {
-          if (ev.type === 'chunk') yield ev.text;
-          else if (ev.type === 'refused') throw codeErr('refused', `The seller refused the call: ${ev.reason}`, { status: ev.status, reason: ev.reason });
+          if (ev.type === 'head') { if (head) yield { type: 'head', status: ev.status, headers: ev.headers }; }
+          else if (ev.type === 'chunk') yield head ? { type: 'chunk', text: ev.text } : ev.text;
+          else if (ev.type === 'refused') {
+            throw codeErr('refused', `The seller refused the call: ${ev.reason}`, { status: ev.status, reason: ev.reason, retryAfter: retryAfterOf(ev) });
+          }
         }
       }());
     }
     let status = null;
     let headers = {};
     let body = '';
+    let refused = null;
     for await (const ev of events) {
       if (ev.type === 'head') { status = ev.status; headers = ev.headers; }
       else if (ev.type === 'chunk') body += ev.text;
       else if (ev.type === 'refused') {
         status = ev.status;
-        headers = { 'content-type': 'application/json' };
+        const ra = retryAfterOf(ev);
+        headers = { 'content-type': 'application/json', ...(ra ? { 'retry-after': String(ra) } : {}) };
         body = JSON.stringify({ error: ev.reason });
+        refused = ev.reason;
       }
     }
-    return { status, headers, body };
+    // `refused`: the seller's own refusal (its reason), not an answer from its model.
+    return refused ? { status, headers, body, refused } : { status, headers, body };
   }
 
   async function endContract(contractId, reason = 'buyer') {
@@ -946,6 +961,19 @@ function createBuyerEngine({
     await checkpoint(nonce, { final: true });
     store.flush();
     return { state: store.get(nonce).state };
+  }
+
+  /**
+   * A pause the gateway asks for (Task 8): only for a reason the buyer's own checks give (OUTSIDE_PAUSES). It goes
+   * through the same path as 1C's own pauses: contract.paused, the owner's queue, the signed pause at Junction41.
+   */
+  async function pauseContract(contractId, reason) {
+    if (!OUTSIDE_PAUSES.includes(reason)) throw codeErr('bad_reason', `A pause from outside 1C is for ${OUTSIDE_PAUSES.join(', ')}`);
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_active', 'The contract is not active');
+    await pause(nonce, reason);
+    return { localId: nonce, paused: store.get(nonce).paused };
   }
 
   async function pauseResolution(contractId, choice) {
@@ -1156,6 +1184,7 @@ function createBuyerEngine({
     requestContract,
     onContractEvent,
     contractCall,
+    pauseContract,
     pauseResolution,
     endContract,
     topUp,

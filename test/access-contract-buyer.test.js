@@ -30,7 +30,7 @@ const sats = (v) => { const [i, f = ''] = String(v).split('.'); return BigInt(i)
 const amt = (s) => { const i = s / 100000000n; const f = s % 100000000n; return f === 0n ? `${i}` : `${i}.${f.toString().padStart(8, '0').replace(/0+$/, '')}`; };
 const feeOf = (price) => amt((sats(price) * 5n + 50n) / 100n);
 const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
-const { buyerWorld, ask, BINDING } = require('./helpers/buyer-world');
+const { buyerWorld, activeWorld, ask, BINDING } = require('./helpers/buyer-world');
 
 const outcomes = (t) => t.bus.filter((e) => e.type === 'contract.outcome').map((e) => e.data.outcome);
 const allowed = (nonce, address = PAY) => SP.contractRecipientAllowed(SP.loadFinancialAllowlist(), nonce, address);
@@ -373,4 +373,16 @@ test('requestContract answers before its process starts: the first step waits fo
   assert.equal(reads.length, 0, 'nothing ran in the asker\'s turn (its answer goes out first)');
   assert.equal(await t.engine.whenDone(localId), 'active', 'whenDone follows it from the start');
   assert.ok(reads.length >= 1);
+});
+
+test('pauseContract (the gateway\'s canary check) pauses through 1C\'s own path, for the canary reason only', async () => {
+  const t = await activeWorld();
+  await assert.rejects(t.engine.pauseContract(t.localId, 'divergence'), { code: 'bad_reason' });
+  assert.equal(t.store.get(t.localId).paused, undefined);
+  const out = await t.engine.pauseContract(t.localId, 'canary');
+  assert.equal(out.paused.reason, 'canary');
+  assert.equal(t.store.get(t.localId).state, 'paused');
+  assert.ok(t.bus.some((e) => e.type === 'contract.paused' && e.data.reason === 'canary'));
+  assert.equal(t.pauses.length, 1, 'the signed pause went to Junction41');
+  await assert.rejects(t.engine.contractCall(t.localId, { path: '/v1/chat/completions', body: '{}' }), { code: 'contract_paused' });
 });

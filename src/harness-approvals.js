@@ -46,6 +46,10 @@ const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
  */
 const ALIAS_HOLDS = ['approved', 'in_progress'];
 
+/** A listing's model names (Task 8: an alias's /v1/models lists them): at most 16 strings of 1–128 characters. */
+const modelsOf = (listing) => (Array.isArray(listing && listing.models) ? listing.models : [])
+  .filter((m) => typeof m === 'string' && m.length > 0 && m.length <= 128).slice(0, 16);
+
 /** A listing's default alias (Task 6): its first model's name, else its own name, as an alias; else `default`. */
 function defaultAlias(listing) {
   const m = listing && Array.isArray(listing.models) ? listing.models[0] : null;
@@ -277,7 +281,7 @@ function createApprovals({
     if (m.decision === 'queue' && pendingOf(harnessId) >= PENDING_MAX) {
       throw httpErr(429, 'too_many_pending', `A harness holds at most ${PENDING_MAX} requests waiting for approval`);
     }
-    r = { ...r, alias, binding, price, listingName: listing.name || null, sovguard: listing.sovguard === true, seller_: info };
+    r = { ...r, alias, binding, price, listingName: listing.name || null, models: modelsOf(listing), sovguard: listing.sovguard === true, seller_: info };
     const by = m.rule ? `rule:${m.rule.id}` : 'rule:none';
     if (m.decision === 'deny') {
       r = save(r, { state: 'refused', reason: 'deny_rule', decidedBy: by, ruleId: m.rule.id });

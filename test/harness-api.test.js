@@ -104,7 +104,8 @@ test('every harness route answers only its own harness: the owner gets 403, anot
     const routes = d.fd.routes.filter((r) => r.path.startsWith('/v1/harness/'));
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), [
       'GET /v1/harness/catalog', 'GET /v1/harness/contracts', 'GET /v1/harness/contracts/:id', 'GET /v1/harness/events', 'GET /v1/harness/jobs/:id',
-      'GET /v1/harness/requests/:id', 'POST /v1/harness/requests',
+      'GET /v1/harness/models/:alias/v1/models', 'GET /v1/harness/requests/:id', 'POST /v1/harness/models/:alias/v1/chat/completions',
+      'POST /v1/harness/requests',
     ]);
     const sample = (p) => p.replace(':id', p.includes('requests') ? reqId : localId);
     for (const r of routes) {
