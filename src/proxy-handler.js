@@ -747,6 +747,19 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     releaseSession({ agentId, jobId, estimatedCostSats: reservedSats, jobAmountSats: jobAmountHeld });
   };
 
+  // Stage 1C Task 7 (R7, I15): the call takes a slot from its upstream's pool, the one contracts and per-job hires on
+  // that upstream share; past the fair queue's bound it is refused with Retry-After, and nothing is charged.
+  const { admitCall } = require('./access-contract-admission');
+  const admitted = admitCall({ upstreamUrl: upstreamUrl.href, holder: `proxy:${agentId}:${record.buyerVerusId}`, buyer: record.buyerVerusId });
+  const slot = admitted instanceof Promise ? await admitted : admitted;
+  if (typeof slot !== 'function') {
+    refundOnce();
+    releaseOnce();
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(slot.retryAfterSec) });
+    res.end(JSON.stringify({ error: 'The seller is at capacity', retryAfter: slot.retryAfterSec }));
+    return;
+  }
+
   return withUpstreamGate(agentId, async () => {
   const session = http1Fetch();
   const started = Date.now();
@@ -1056,7 +1069,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} VRSC, remaining ${left}`);
     }
   }
-  });
+  }).finally(slot);
 }
 
 module.exports = { noteUpstreamTimeout, timeoutCooldownMs,

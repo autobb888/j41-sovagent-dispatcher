@@ -8640,6 +8640,11 @@ program
       console.log(`  Fee-tank sweep: DISABLED (${options.feeSweep === false ? '--no-fee-sweep' : 'config/env fee_sweep.enabled=false'}) — agents will not refill their own fee wallets`);
     }
 
+    // Stage 1C Task 7: a per-job slot whose job left the active map by a path that missed releaseJob is released here.
+    safeInterval(() => {
+      require('./access-contract-admission').sweepJobHolds(new Set(state.active.keys()));
+    }, 60000, 'JobSlotSweep');
+
     // ── Profile sync — detect on-chain changes and re-register with platform ──
     const _profileHashes = new Map(); // agentId -> last known contentmultimap hash
     safeInterval(async () => {
@@ -10701,6 +10706,7 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true } = {})
 
   // Remove from active map and flush so active-jobs.json no longer lists it.
   state.active.delete(jobId);
+  require('./access-contract-admission').releaseJob(jobId);
   if (persist) persistActiveJobs(state.active);
 
   // Best-effort teardown LAST — failure here cannot lose the job.
@@ -16251,6 +16257,8 @@ async function startJobContainer(state, job, agentInfo) {
       _egressToken: egressToken,
       _canaryToken: canaryToken,
     });
+    // Stage 1C Task 7 (R7): a running per-job hire holds one slot on its model upstream's pool until it ends.
+    require('./access-contract-admission').holdJob(job.id, containerEnvObj.J41_LLM_BASE_URL);
 
     // Deliver the dispute policy + markup to the container.
     //
@@ -16634,6 +16642,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   }
 
   state.active.delete(jobId);
+  require('./access-contract-admission').releaseJob(jobId);
   persistActiveJobs(state.active);
 
   // Prune per-job tracking Maps to prevent memory leaks
@@ -16841,6 +16850,8 @@ async function startJobLocal(state, job, agentInfo) {
       _logStream: logStream,
       _canaryToken: canaryToken,
     });
+    // Stage 1C Task 7 (R7): a running per-job hire holds one slot on its model upstream's pool until it ends.
+    require('./access-contract-admission').holdJob(job.id, containerEnv.J41_LLM_BASE_URL);
 
     state.emitEvent?.('container.started', {
       jobId: job.id, agentId: agentInfo.id, pid: child.pid, runtime: 'local',
@@ -16951,6 +16962,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   }
 
   state.active.delete(jobId);
+  require('./access-contract-admission').releaseJob(jobId);
   persistActiveJobs(state.active);
 
   // Prune per-job tracking Maps to prevent memory leaks

@@ -65,17 +65,24 @@ function checkRate(agentId, buyerVerusId, cfg) {
     }
     _buckets.set(bucketKey, b);
   } else {
-    const elapsed = (now - b.lastRefill) / 1000;
-    b.tokens = Math.min(burst, b.tokens + elapsed * rps);
-    b.lastRefill = now;
     b.lastTouch = now;
   }
+  return takeToken(b, now, rps, burst);
+}
+
+/**
+ * One token-bucket step, shared with the contract limits (access-contract-admission.js): refill `b` at `rps` up to
+ * `burst` for the time since its last refill, then take a token if one is there.
+ */
+function takeToken(b, nowMs, rps, burst) {
+  const elapsed = Math.max(0, (nowMs - b.lastRefill) / 1000);
+  b.tokens = Math.min(burst, b.tokens + elapsed * rps);
+  b.lastRefill = nowMs;
   if (b.tokens >= 1) {
     b.tokens -= 1;
     return { allowed: true };
   }
-  const retryAfterSec = Math.max(1, Math.ceil((1 - b.tokens) / rps));
-  return { allowed: false, retryAfterSec };
+  return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((1 - b.tokens) / rps)) };
 }
 
 function _reset() {
@@ -85,4 +92,4 @@ function _reset() {
 }
 function _size() { return _buckets.size; }
 
-module.exports = { checkRate, _reset, _size, IDLE_TTL_MS, SWEEP_MS };
+module.exports = { checkRate, takeToken, _reset, _size, IDLE_TTL_MS, SWEEP_MS };
