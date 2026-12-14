@@ -1,0 +1,133 @@
+'use strict';
+/**
+ * Stage 1C Task 6: per-contract state (R16, I5), one file per contract in `<dir>/contracts/<nonce>.json` (0600,
+ * written atomically):
+ * - the contract's facts (role, buyer, listing, mode, currency, state, …);
+ * - its keys, encrypted under the keystore's master key when the keystore is unlocked (as keys.json is);
+ * - the replay windows, keyed by channel (the frame channel is the contract nonce; stage 3 adds sub-channels);
+ * - the reserved sequence ceilings, per channel and direction: a ceiling is written before any frame of the block it
+ *   covers is sent or accepted, so a restart resumes above it;
+ * - the ledger totals and counters.
+ * Updates are kept in memory and flushed every 10 s and at stop; creation, keys and ceilings are written at once.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const BLOCK = 1024;
+const FLUSH_MS = 10_000;
+
+function createContractStore(dir, {
+  keystore, blockSize = BLOCK, flushMs = FLUSH_MS, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
+}) {
+  const folder = path.join(dir, 'contracts');
+  const records = new Map();
+  const dirty = new Set();
+  let timer = null;
+
+  if (fs.existsSync(folder)) {
+    for (const name of fs.readdirSync(folder)) {
+      const m = /^([0-9a-f]{64})\.json$/.exec(name);
+      if (m) records.set(m[1], JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+    }
+  }
+
+  function write(nonce) {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const file = path.join(folder, `${nonce}.json`);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(records.get(nonce)), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+    dirty.delete(nonce);
+  }
+
+  function must(nonce) {
+    const r = records.get(nonce);
+    if (!r) {
+      const e = new Error(`No contract ${String(nonce).slice(0, 12)}… in the store`);
+      e.code = 'CONTRACT_UNKNOWN';
+      throw e;
+    }
+    return r;
+  }
+
+  function publicView(r) {
+    const { keys, ...rest } = r;
+    return JSON.parse(JSON.stringify(rest));
+  }
+
+  return {
+    create(nonce, facts) {
+      if (!HEX64.test(String(nonce))) throw new Error('A contract nonce is 64 lowercase hex');
+      if (records.has(nonce)) {
+        const e = new Error('The contract is already in the store');
+        e.code = 'CONTRACT_EXISTS';
+        throw e;
+      }
+      records.set(nonce, { ...facts, nonce, keys: {}, windows: {}, ceilings: {}, ledger: {}, counters: {} });
+      write(nonce);
+    },
+    has(nonce) {
+      return records.has(nonce);
+    },
+    get(nonce) {
+      const r = records.get(nonce);
+      return r ? publicView(r) : null;
+    },
+    list() {
+      return [...records.values()].map(publicView);
+    },
+    update(nonce, fn) {
+      fn(must(nonce));
+      dirty.add(nonce);
+    },
+    setKey(nonce, name, bytes) {
+      const r = must(nonce);
+      const buf = Buffer.from(bytes);
+      r.keys[name] = keystore.isUnlocked()
+        ? { encrypted: keystore.encryptSecret(keystore.getMasterKey(), buf) }
+        : { hex: buf.toString('hex') };
+      write(nonce);
+    },
+    key(nonce, name) {
+      const k = must(nonce).keys[name];
+      if (!k) return null;
+      if (k.encrypted !== undefined) {
+        if (!keystore.isUnlocked()) {
+          const e = new Error('The contract keys are encrypted and the keystore is locked');
+          e.code = 'ELOCKED';
+          throw e;
+        }
+        return Buffer.from(keystore.decryptSecret(keystore.getMasterKey(), k.encrypted));
+      }
+      return Buffer.from(k.hex, 'hex');
+    },
+    /** The ceiling covering sequence `seq` on (channel, dir); a new block's ceiling is on disk before this returns. */
+    reserve(nonce, channel, dirName, seq) {
+      const r = must(nonce);
+      const c = (r.ceilings[channel] = r.ceilings[channel] || {});
+      const current = Number.isInteger(c[dirName]) ? c[dirName] : 0;
+      if (seq < current) return current;
+      c[dirName] = (Math.floor(seq / blockSize) + 1) * blockSize;
+      write(nonce);
+      return c[dirName];
+    },
+    flush() {
+      for (const nonce of [...dirty]) write(nonce);
+    },
+    start() {
+      if (timer) return;
+      timer = setIntervalFn(() => this.flush(), flushMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    },
+    stop() {
+      if (timer) clearIntervalFn(timer);
+      timer = null;
+      this.flush();
+    },
+  };
+}
+
+module.exports = { createContractStore };

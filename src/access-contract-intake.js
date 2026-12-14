@@ -114,8 +114,13 @@ async function currentIntake({ store, seller, now, random = crypto.randomBytes, 
     latest = { epoch, createdAt: now };
     log(`intake: epoch ${epoch} started`);
   }
-  const keypair = await generateSealKeys(new Uint8Array(store.secret(latest.epoch)), { fromIAddr: seller, toIAddr: seller, index: 0 });
+  const keypair = await intakeKeypair({ store, seller, epoch: latest.epoch });
   return { epoch: latest.epoch, createdAt: latest.createdAt, keypair };
+}
+
+/** The seal keys of a held intake epoch (the seller's own scope, index 0). */
+function intakeKeypair({ store, seller, epoch }) {
+  return generateSealKeys(new Uint8Array(store.secret(epoch)), { fromIAddr: seller, toIAddr: seller, index: 0 });
 }
 
 /** The binding and freshness statement for `intake` at `now`, and ek as base64url (what PUT /v1/keys/bindings takes). */
@@ -171,6 +176,7 @@ function startIntakeTimer({ tick, everyMs = REFRESH_MS, setIntervalFn = setInter
 }
 
 module.exports = {
+  intakeKeypair,
   EPOCH_SECONDS,
   BINDING_EXP_SECONDS,
   REFRESH_MS,

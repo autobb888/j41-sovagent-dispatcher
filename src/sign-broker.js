@@ -199,7 +199,27 @@ function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
   };
 }
 
+/**
+ * Stage 1C Task 6: the seller's `signmessage` signer for its answers to contract requests — CONSTRAINED. It signs only
+ * a J41-CONTRACT-ACCEPT or a J41-CONTRACT-FULL text, each matched whole, with the key's compact signature (what
+ * Junction41 verifies against a primary address). The contract code gets this object and never the key.
+ */
+function createContractSigner({ wif, network = 'verustest', seller }) {
+  if (!wif || !I_ADDR.test(String(seller || ''))) throw new Error('createContractSigner: a key and the seller i-address are required');
+  const accept = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:[0-9a-f]{64}\|Ref:[0-9a-f]{64}\|SellerSig:[0-9a-f]{64}\|SWrap:[0-9a-f]{64}\|SG-ToSeller:(on|off)@[0-9]{1,7}\|Ts:[0-9]{1,12}$/;
+  const full = /^J41-CONTRACT-FULL\|v:1\|Nonce:[0-9a-f]{64}\|Listing:[^|\r\n]{1,256}\|Ts:[0-9]{1,12}$/;
+  return {
+    async signMessage(text) {
+      if (typeof text !== 'string' || !(accept.test(text) || full.test(text))) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept or full answer is signed here');
+      }
+      return signMessage(wif, text, network);
+    },
+  };
+}
+
 module.exports = {
+  createContractSigner,
   createIntakeSigner,
   buildBrokeredMessage,
   signBrokeredRequest,

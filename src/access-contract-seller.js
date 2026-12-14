@@ -1,0 +1,210 @@
+'use strict';
+/**
+ * Stage 1C Task 6: the seller's answer to a contract request (rev5 §6.4 step 8).
+ *
+ * onContractRequested(id), in order:
+ *  1. fetch the contract record (it carries buyerKey and intakeWrap, I1);
+ *  2. rebuild the buyer's J41-CONTRACT text from the record and refuse a 1-byte difference (Relay, Pred and Ts are
+ *     the only values taken from the text: the record holds no relay hash, and names the predecessor by id);
+ *  3. check the buyer's identity (D5) and verify its signature on the text;
+ *  4. BuyerKey is the keyId of the record's buyerKey, Kind is model, and the listing, its terms hash and its pay
+ *     address are this seller's own (Wrap is checked by the rebuild: it is computed from the record's intakeWrap);
+ *  5. SG-ToSeller and its epoch equal the seller's setting, and neither switch is on (I8);
+ *  6. Pred and Carry against the local store (C2);
+ *  7. the capacity pool: full → a signed J41-CONTRACT-FULL instead (a renewal skips it: it takes over a live slot);
+ *  8. open the intake wrap under the intake epochs still held;
+ *  9. generate s, wrap it to the buyer's key, derive K_contract (map §3.1) and a per-contract Ed25519 key;
+ * 10. sign J41-CONTRACT-ACCEPT with Ref = contractRef(text) through the constrained signer;
+ * 11. send it with client.acceptContract.
+ *
+ * Until the buyer's signature has verified, nothing is stored (the input is nobody's). From then on every outcome is
+ * stored under the nonce, so a webhook is answered at most once. The keys and the accept are stored before the accept
+ * is sent: a send that fails is retried with the same accept by the next webhook, and an accepted contract never
+ * exists without its keys.
+ */
+
+const crypto = require('crypto');
+const { unwrapSecret, wrapSecret } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { decodeWrap, encodeWrap, wrapHash, decodeSealPublicKey } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
+const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
+const {
+  buildContractText, buildContractAcceptText, buildContractFullText, contractRef,
+} = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { verifyIdentitySig } = require('./access-contract-keycheck');
+const { intakeKeypair } = require('./access-contract-intake');
+
+/** States that hold a capacity slot. */
+const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
+/** States a predecessor may be in (as Junction41 checks it). */
+const PRED_LIVE = ['active', 'paused', 'suspended'];
+
+const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const hex = (u8) => Buffer.from(u8).toString('hex');
+
+/** The buyer's text rebuilt from the record, or null when the record cannot make one. */
+function rebuildBuyerText(c) {
+  const text = String(c.buyerText || '');
+  const relay = /\|Relay:([0-9a-f]{64})\|/.exec(text);
+  const pred = /\|Pred:([0-9a-f]{64}|-)\|/.exec(text);
+  const ts = /\|Ts:([0-9]{1,12})$/.exec(text);
+  if (!relay || !pred || !ts || !/^[0-9a-f]{64}$/.test(String(c.buyerSigPk))) return null;
+  try {
+    return buildContractText({
+      nonce: c.nonce, buyer: c.buyer, seller: c.seller, listing: c.listingId, dataset: c.datasetId, kind: c.kind,
+      mode: c.mode, term: c.termDays, termsHash: c.termsHash, price: c.price, currency: c.currency, pay: c.payAddress,
+      fee: c.fee, feePay: c.feeAddress, buyerKey: c.buyerKeyId, buyerSig: sha256Hex(Buffer.from(c.buyerSigPk, 'hex')),
+      relay: relay[1], wrap: wrapHash(c.intakeWrap), sgToBuyer: c.sgBuyer, sgToSeller: c.sgSeller, sgEpoch: c.sgEpoch,
+      pred: pred[1] === '-' ? null : pred[1], carry: c.carry, ts: Number(ts[1]),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {object} o
+ * @param {string} o.seller - this seller's i-address
+ * @param {{getContract(id): Promise<object>, acceptContract(id, body): Promise<object>}} o.client
+ * @param {object} o.intakeStore - createIntakeStore
+ * @param {object} o.store - createContractStore
+ * @param {{checkIdentity(iaddr): Promise<{ok: boolean, state?: object, reason?: string}>}} o.keyChecker
+ * @param {{signMessage(text): Promise<string>}} o.signer - createContractSigner
+ * @param {(listingId: string) => Promise<{termsHash: string, terms: object, payAddresses: string[], sovguard: boolean, sgEpoch?: number}|null>} o.listing
+ */
+function createSellerEngine({
+  seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing,
+  now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes,
+}) {
+  const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
+
+  function fail(nonce, reason) {
+    log(`${tag(nonce)} not answered: ${reason}`);
+    return { ok: false, reason };
+  }
+
+  /** A refusal of the buyer's own signed request, kept so the webhook is answered once. */
+  function refuse(c, reason) {
+    store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'refused', reason });
+    log(`${tag(c.nonce)} refused: ${reason}`);
+    return { ok: false, reason };
+  }
+
+  async function send(c, rec, okState) {
+    try {
+      await client.acceptContract(c.id, rec.answer);
+    } catch (err) {
+      log(`${tag(c.nonce)} answer not sent (${err && err.message}); the next webhook sends it again`);
+      return { ok: false, reason: 'send_failed' };
+    }
+    store.update(c.nonce, (r) => { r.state = okState; });
+    store.flush();
+    return { ok: true, action: okState === 'accepted' ? 'accepted' : 'full' };
+  }
+
+  async function openIntake(c) {
+    let w;
+    try { w = decodeWrap(c.intakeWrap); } catch { return null; }
+    const epochs = intakeStore.epochs().map((e) => e.epoch).reverse();
+    for (const epoch of epochs) {
+      const keys = await intakeKeypair({ store: intakeStore, seller, epoch });
+      try {
+        return await unwrapSecret(w, keys, {
+          jobRef: c.nonce, senderIAddr: c.buyer, recipientIAddr: seller, recipientKeyId: keys.pub.keyId, purpose: 'contract-intake',
+        });
+      } catch { /* not this epoch's key */ }
+    }
+    return null;
+  }
+
+  async function onContractRequested(id) {
+    // 1.
+    const c = await client.getContract(id);
+    if (!c || c.seller !== seller) return fail(c && c.nonce, 'not_ours');
+    if (store.has(c.nonce)) {
+      const rec = store.get(c.nonce);
+      if (rec.state === 'accepting') return send(c, rec, 'accepted');
+      if (rec.state === 'full_pending') return send(c, rec, 'full');
+      return { ok: false, reason: 'already_answered' };
+    }
+    if (c.state !== 'requested') return fail(c.nonce, 'not_requested');
+    // 2.
+    const text = rebuildBuyerText(c);
+    if (text === null || text !== c.buyerText) return fail(c.nonce, 'text_mismatch');
+    // 3.
+    const who = await keyChecker.checkIdentity(c.buyer);
+    if (!who || who.ok !== true) return fail(c.nonce, (who && who.reason) || 'identity_unchecked');
+    if (!verifyIdentitySig(who.state, text, c.buyerSignature, 'signmessage', { signerIAddress: c.buyer, network })) {
+      return fail(c.nonce, 'bad_signature');
+    }
+    // 4. From here the request is the buyer's own.
+    let buyerPub = null;
+    try { buyerPub = decodeSealPublicKey(c.buyerKey); } catch { /* refused below */ }
+    if (!buyerPub || hex(buyerPub.keyId) !== c.buyerKeyId) return refuse(c, 'buyer_key_mismatch');
+    if (c.kind !== 'model') return refuse(c, 'kind_not_available');
+    const l = await listing(c.listingId);
+    if (!l) return refuse(c, 'no_listing');
+    if (l.termsHash !== c.termsHash) return refuse(c, 'terms_mismatch');
+    if (!Array.isArray(l.payAddresses) || !l.payAddresses.includes(c.payAddress)) return refuse(c, 'pay_mismatch');
+    // 5.
+    const sgEpoch = Number.isInteger(l.sgEpoch) ? l.sgEpoch : 0;
+    if (c.sgBuyer !== false || c.sgSeller !== false || l.sovguard !== false || c.sgEpoch !== sgEpoch) {
+      return refuse(c, 'sovguard_or_epoch');
+    }
+    // 6.
+    const pred = /\|Pred:([0-9a-f]{64})\|/.exec(text)?.[1] || null;
+    if (pred) {
+      const p = store.get(pred);
+      if (!p || p.role !== 'seller' || p.buyer !== c.buyer || p.listing !== c.listingId || !PRED_LIVE.includes(p.state)) {
+        return refuse(c, 'bad_carry');
+      }
+      if (c.carry === 'all' && (p.mode !== 'metered_term' || c.mode !== 'metered_term' || p.currency !== c.currency)) {
+        return refuse(c, 'bad_carry');
+      }
+    } else if (c.carry !== '0') {
+      return refuse(c, 'bad_carry');
+    }
+    // 7.
+    const max = l.terms && l.terms.capacity && l.terms.capacity.maxContracts;
+    if (!Number.isInteger(max) || max < 1) return refuse(c, 'no_capacity_terms');
+    // A renewal takes over its predecessor's slot and skips the pool (R10), as Junction41 does.
+    const held = store.list().filter((r) => r.role === 'seller' && r.listing === c.listingId && LIVE.includes(r.state)).length;
+    if (!pred && held >= max) {
+      const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
+      const answer = { fullText, signature: await signer.signMessage(fullText) };
+      store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'full_pending', answer });
+      return send(c, store.get(c.nonce), 'full');
+    }
+    // 8.
+    const kGrant = await openIntake(c);
+    if (!kGrant) return refuse(c, 'intake_unopenable');
+    // 9.
+    const s = new Uint8Array(random(32));
+    const acceptWrap = encodeWrap(await wrapSecret(s, buyerPub, {
+      jobRef: c.nonce, senderIAddr: seller, recipientIAddr: c.buyer, recipientKeyId: buyerPub.keyId, purpose: 'contract-accept',
+    }));
+    const ref = contractRef(text);
+    const kContract = deriveContractKey({ kGrant, s, contractNonce: c.nonce, ref });
+    const ed = crypto.generateKeyPairSync('ed25519');
+    const sellerSigPk = Buffer.from(ed.publicKey.export({ format: 'jwk' }).x, 'base64url');
+    const sellerSigSk = Buffer.from(ed.privateKey.export({ format: 'jwk' }).d, 'base64url');
+    // 10.
+    const acceptText = buildContractAcceptText({
+      nonce: c.nonce, ref, sellerSig: sha256Hex(sellerSigPk), swrap: wrapHash(acceptWrap), sgToSeller: false, sgEpoch, ts: now(),
+    });
+    const answer = { text: acceptText, signature: await signer.signMessage(acceptText), sellerSigPk: hex(sellerSigPk), acceptWrap };
+    store.create(c.nonce, {
+      role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, kind: c.kind, mode: c.mode, termDays: c.termDays,
+      price: c.price, currency: c.currency, pay: c.payAddress, pred, carry: c.carry, ref, buyerKeyId: c.buyerKeyId,
+      buyerSigPk: c.buyerSigPk, sellerSigPk: hex(sellerSigPk), state: 'accepting', answer,
+    });
+    store.setKey(c.nonce, 'kGrant', kGrant);
+    store.setKey(c.nonce, 'kContract', kContract);
+    store.setKey(c.nonce, 'sellerSigSk', sellerSigSk);
+    // 11.
+    return send(c, store.get(c.nonce), 'accepted');
+  }
+
+  return { onContractRequested };
+}
+
+module.exports = { createSellerEngine, rebuildBuyerText, LIVE };
