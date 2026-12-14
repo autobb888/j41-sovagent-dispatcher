@@ -196,6 +196,8 @@ function createBuyerEngine({
   now = () => Math.floor(Date.now() / 1000), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = crypto.randomBytes,
   // 1F: the clock each call's time to first byte is read from (ms).
   nowMs = () => Date.now(),
+  // Owner round: whether this buyer's end-of-contract reviews are sent (config.toml [contracts] public_reviews).
+  publicReviews = () => true,
 }) {
   const running = new Map();
   /** Renewals whose switch is being made (switchDue never runs one twice at once). */
@@ -1322,18 +1324,24 @@ function createBuyerEngine({
     const rv = reviewOf(r);
     const live = r.step === 'done' && r.outcome === 'active' && LIVE.includes(r.state);
     const ended = r.state === 'ended' && r.outcome === 'active' && (!Number.isInteger(r.endedAt) || now() < r.endedAt + RATING_WINDOW_S);
-    if (rv.sent || rv.failed || !(live || ended)) {
+    if (rv.sent || rv.failed || rv.optedOut || !(live || ended)) {
       throw codeErr('rating_closed', 'A contract is rated while it is live, or within an hour of its end before its review is sent');
     }
     save(nonce, { review: { ...rv, rating } });
     if (r.state === 'ended') await sendReview(nonce); // ended and rated: sent now
     const after = reviewOf(store.get(nonce));
-    return { localId: nonce, rating, sent: after.sent === true };
+    return { localId: nonce, rating, sent: after.sent === true, optedOut: after.optedOut === true };
   }
   /** The signed review, sent once; a failure is tried again with the report backoff; CONTRACT_REVIEWED counts as sent. */
   async function sendReview(nonce) {
     const r = store.get(nonce);
     const rv = reviewOf(r);
+    // Owner round: the owner turned public reviews off: this one is never sent, nor signed (not later either).
+    if (!publicReviews()) {
+      save(nonce, { review: { ...rv, optedOut: true } });
+      log(`[contract] ${nonce.slice(0, 12)}… review not sent: public reviews are off`);
+      return;
+    }
     const s = measureSummary(ledgerOf(nonce).measure || freshMeasure());
     try {
       const text = buildContractReviewText({ nonce, ...s, rating: rv.rating || 0, ts: now() });
@@ -1359,7 +1367,7 @@ function createBuyerEngine({
     for (const r of store.list()) {
       if (!mine(r) || !r.id || r.state !== 'ended' || r.outcome !== 'active') continue;
       const rv = reviewOf(r);
-      if (rv.sent || rv.failed) continue;
+      if (rv.sent || rv.failed || rv.optedOut) continue;
       if (!Number.isInteger(r.endedAt)) { save(r.nonce, { endedAt: now() }); continue; } // ended before 1F: the window starts now
       if (rv.rating == null && now() < r.endedAt + RATING_WINDOW_S) continue;
       if (now() < (rv.nextAt || 0)) continue;

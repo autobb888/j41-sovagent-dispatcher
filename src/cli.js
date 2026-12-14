@@ -14466,6 +14466,8 @@ function createHarnessFrontDoor(state, busEmit) {
         wallet: agentContractWallet(state, agentInfo),
         emit,
         log: (line) => console.log(`[Harness] ${agentId}: ${line}`),
+        // Owner round: [contracts] public_reviews in config.toml (on unless set false); read at each review.
+        publicReviews: () => require('./config-loader.js').loadDispatcherConfig().contracts.public_reviews !== false,
       });
     },
     publicClient: new Proxy({}, {

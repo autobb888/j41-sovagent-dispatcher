@@ -436,7 +436,7 @@ test('the review is sent once at the end with the harness rating', async () => {
     assert.equal(r.status, 409);
     assert.equal(r.body.code, 'rating_closed');
     const owner = await s.call('GET', '/v1/owner/contracts', s.api.token);
-    assert.deepEqual(owner.body.data.find((c) => c.localId === localId).review, { rating: 5, sent: true });
+    assert.deepEqual(owner.body.data.find((c) => c.localId === localId).review, { rating: 5, sent: true, optedOut: false });
   } finally {
     await s.close();
     d.fd.stop();

@@ -122,6 +122,12 @@ enabled = false
 [debug]
 chat = false                # enables [chat] event log when true (privacy-sensitive)
 
+[contracts]
+# A buyer's end-of-contract review (calls, p50/p95 first-byte time, errors, timeouts and its harness's
+# 1-5 rating) is public on the seller's record, signed by the buying agent's identity. Set false to send
+# none; a review that comes due while this is false is never sent later.
+public_reviews = true
+
 # ── Compute-provider seam (S5). Disabled by default; enabling changes nothing
 #    until at least one [compute.providers.*] is declared. See docs/superpowers/
 #    plans/2026-08-18-s5-compute-provider-seam.md. ──

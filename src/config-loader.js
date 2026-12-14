@@ -100,6 +100,10 @@ const DEFAULTS = Object.freeze({
     extension_wait_ms: 600000,      // exhausted + unapproved this long → deliver partial
   },
   debug: { chat: false },
+  // Owner round (1F): a buyer's end-of-contract reviews (measured numbers and its harness's rating) are public on the
+  // seller's record, signed by the buyer's identity. On by default; false sends none (a review that comes due while
+  // it is off is never sent later).
+  contracts: { public_reviews: true },
   // Jailbox (legacy "workspace") — admitting an agent into the buyer's
   // environment. PARKED in favour of deliver-and-review (see JAILBOX_PARKED.md
   // and docs spec 2026-06-12-vdxf-v2-schema-design §3b). Default OFF: the

@@ -351,6 +351,8 @@ async function buyerWorld({
     emit: (type, data) => t.bus.push({ type, data }),
     now: () => t.clock,
     nowMs: () => (t.ms === null ? Date.now() : t.ms),
+    // Owner round: the owner's public-reviews setting (config.toml [contracts] public_reviews), on unless t.publicReviews is false.
+    publicReviews: () => t.publicReviews !== false,
     log: (line) => t.logs.push(String(line)),
     sleep: sleep || (async (ms) => {
       t.clock += Math.ceil(ms / 1000);

@@ -238,6 +238,16 @@ test('the CLI gives each agent one contract store, shared by its seller runtime 
   const nonce = 'ab'.repeat(32);
   cx.store.create(nonce, { role: 'buyer', step: 'done', outcome: 'active', state: 'active', seller: 'iSeller', listing: 'svc-1', mode: 'pass', budget: '1' });
   assert.deepEqual(fd.fleet.listContracts().map((r) => [r.agentId, r.nonce]), [[agentInfo.id, nonce]], 'the buyer engine reads the same store');
+  // Owner round: the engine reads the owner's public-reviews setting from config.toml.
+  const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
+  fs.writeFileSync(path.join(cfgDir, 'config.toml'), '[contracts]\npublic_reviews = false\n');
+  require('../src/config-loader.js').invalidateConfigCache();
+  const ended = 'cd'.repeat(32);
+  cx.store.create(ended, { role: 'buyer', step: 'done', outcome: 'active', state: 'ended', endedAt: 1, id: 'c-ended', seller: 'iSeller', listing: 'svc-1', mode: 'metered_term', budget: '1' });
+  await fd.fleet.sendReviewsDue();
+  assert.equal(cx.store.get(ended).review.optedOut, true, 'off in config.toml: the review is not sent');
+  fs.rmSync(path.join(cfgDir, 'config.toml'));
+  require('../src/config-loader.js').invalidateConfigCache();
   let stops = 0;
   const realStop = cx.store.stop;
   cx.store.stop = () => { stops += 1; return realStop.call(cx.store); };

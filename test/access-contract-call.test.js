@@ -624,6 +624,32 @@ test('the measure record stays the same size after 10,000 calls; p50 and p95 are
   assert.deepEqual(measureSummary(freshMeasure()), { calls: 0, p50Ms: 0, p95Ms: 0, errors: 0, timeouts: 0 });
 });
 
+test('owner round: with public reviews off nothing is sent, rated or not; turned on later, it stays unsent', async () => {
+  const t = await activeWorld();
+  t.publicReviews = false;
+  await call(t, 'one');
+  await t.engine.endContract(t.localId, 'buyer');
+  const out = await t.engine.rateContract(t.localId, 4);
+  assert.deepEqual(out, { localId: t.localId, rating: 4, sent: false, optedOut: true });
+  assert.equal(t.reviewPosts, 0, 'nothing posted');
+  assert.equal(t.signed.filter((s) => /^J41-CONTRACT-REVIEW/.test(s)).length, 0, 'nor signed');
+  assert.equal(rec(t).review.optedOut, true);
+  t.publicReviews = true;
+  await assert.rejects(t.engine.rateContract(t.localId, 5), (e) => e.code === 'rating_closed', 'its review is settled: not sent');
+  t.clock += 86_400;
+  await t.engine.sendReviewsDue();
+  assert.equal(t.reviewPosts, 0, 'a review that came due while off is never sent later');
+  // An unrated one, due at the end of the window while off.
+  const u = await activeWorld();
+  u.publicReviews = false;
+  await call(u, 'one');
+  await u.engine.endContract(u.localId, 'buyer');
+  u.clock += 3600;
+  await u.engine.sendReviewsDue();
+  assert.equal(u.reviewPosts, 0);
+  assert.equal(rec(u).review.optedOut, true);
+});
+
 test('without a rating the review is sent after the window, rating 0', async () => {
   const t = await activeWorld();
   t.ms = 1_000_000;

@@ -185,6 +185,15 @@ test('an old [deposit] table still loads', withTmpHome(async (t, tmp) => {
   assert.strictEqual(cfg.proxy.max_inflight_per_buyer, 4);
 }));
 
+test('owner round: contracts.public_reviews defaults to true; config.toml turns it off', withTmpHome(async () => {
+  const { loadDispatcherConfig } = require('../src/config-loader.js');
+  assert.strictEqual(loadDispatcherConfig({ skipMigration: true }).contracts.public_reviews, true);
+  const dir = path.join(os.homedir(), '.j41', 'dispatcher');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config.toml'), '[contracts]\npublic_reviews = false\n');
+  assert.strictEqual(loadDispatcherConfig({ skipMigration: true }).contracts.public_reviews, false);
+}));
+
 test('jailbox.enabled defaults to false (parked)', withTmpHome(async () => {
   const { loadDispatcherConfig } = require('../src/config-loader.js');
   const cfg = loadDispatcherConfig({ skipMigration: true });
