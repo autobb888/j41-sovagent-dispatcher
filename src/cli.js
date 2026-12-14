@@ -19157,6 +19157,35 @@ program
     }
   });
 
+// Stage 1D Task 3: a harness's buy list (src/harness-buylist.js). The first matching rule decides.
+program
+  .command('buylist [action] [args...]')
+  .description('A harness\'s buy list — actions: show <harness-id> (default) | add <harness-id> | remove <harness-id> <rule-id>. '
+    + 'The first matching rule decides; no match goes to the approval queue; the spend gate always applies on top.')
+  .option('--kind <kind>', 'add: model | data | compute | agent')
+  .option('--seller <i-address>', 'add: one seller (default any)')
+  .option('--listing <id>', 'add: one listing (default any)')
+  .option('--deny', 'add: a deny rule (matches kind, seller and listing)')
+  .option('--modes <list>', 'add: allowed modes, comma-separated: metered_term,pass,per_request')
+  .option('--max-unit-price <amount>', 'add: the largest price per unit')
+  .option('--max-total <amount>', 'add: the largest total per contract, top-ups included')
+  .option('--max-term <days>', 'add: the longest term in days')
+  .option('--daily-cap <amount>', 'add: the most this rule may spend in a day (resets at local midnight)')
+  .option('--auto-renew', 'add: renew contracts this rule bought')
+  .option('--carry-credit', 'add: a renewal carries the unused credit (metered only)')
+  .option('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)')
+  .option('--auto-topup-amount <amount>', 'add: the amount of each automatic top-up')
+  .option('--position <n>', 'add: the rule\'s place in the list (1 = first)')
+  .action(async (action, args = [], options) => {
+    ensureDirs();
+    try {
+      await require('./harness-buylist').runBuylistCommand(action, args, options);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
 // One registration, internal dispatch — Commander uses only the FIRST word as
 // the command name, so `wallet sweep` as its own `.command()` would collide on
 // "wallet". Same shape as `refunds [action] [job-id]` below.

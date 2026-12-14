@@ -1,0 +1,229 @@
+'use strict';
+/**
+ * Stage 1D Task 3: buy lists (spec §5.3; map §3.5 autoTopUp; R11; I7).
+ *
+ * A buy list is per harness: an ordered list of rules, stored in ~/.j41/dispatcher/buylists.json (0600). The first
+ * rule whose kind, seller and listing match decides: a deny rule denies; an allow rule allows when the request is
+ * inside every one of its limits (modes, unit price, total, term, auto-renew, today's cap), and queues otherwise. No
+ * match queues. The spend gate (src/spend-policy.js) always applies on top: an allow never passes it.
+ *
+ * Amounts are decimal strings with at most 8 places, compared in satoshis.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
+const KINDS = ['model', 'data', 'compute', 'agent'];
+const MODES = ['metered_term', 'pass', 'per_request'];
+const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
+const AMOUNT = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,8})?$/;
+const SPEND_DAYS_KEPT = 40;
+
+const isAmount = (v) => typeof v === 'string' && AMOUNT.test(v);
+function sats(v) {
+  const [i, f = ''] = String(v).split('.');
+  return BigInt(i) * 100000000n + BigInt((f + '00000000').slice(0, 8));
+}
+
+/** The local calendar day of a time: the daily cap resets at local midnight. */
+function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function writeAtomic(dir, file, value) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** Check one rule; returns it normalised. `n` is its 1-based place, named in every error. */
+function validateRule(r, n) {
+  const bad = (what) => { throw new Error(`rule ${n}: ${what}`); };
+  if (!r || typeof r !== 'object') bad('is not an object');
+  if (!['allow', 'deny'].includes(r.effect)) bad('effect is allow or deny');
+  if (!KINDS.includes(r.kind)) bad(`kind is one of ${KINDS.join(', ')}`);
+  const seller = r.seller === undefined ? 'any' : r.seller;
+  if (seller !== 'any' && !(typeof seller === 'string' && I_ADDR.test(seller))) bad('seller is an i-address or any');
+  const listing = r.listing === undefined ? 'any' : r.listing;
+  if (typeof listing !== 'string' || !listing || listing.length > 128) bad('listing is a listing id or any');
+  if (r.id !== undefined && !(typeof r.id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(r.id))) bad('id is 1–32 letters, digits, dash or underscore');
+  const id = r.id || `r_${crypto.randomBytes(4).toString('hex')}`;
+  if (r.effect === 'deny') return { id, effect: 'deny', kind: r.kind, seller, listing };
+  if (!Array.isArray(r.modes) || !r.modes.length || r.modes.some((m) => !MODES.includes(m))) bad(`modes is a non-empty list of ${MODES.join(', ')}`);
+  if (r.maxUnitPrice !== null && r.maxUnitPrice !== undefined && !isAmount(r.maxUnitPrice)) bad('maxUnitPrice is an amount or null');
+  if (!isAmount(r.maxTotal) || sats(r.maxTotal) <= 0n) bad('maxTotal is a positive amount');
+  if (r.maxTermDays !== null && r.maxTermDays !== undefined && !(Number.isInteger(r.maxTermDays) && r.maxTermDays >= 1 && r.maxTermDays <= 365)) {
+    bad('maxTermDays is 1–365 or null');
+  }
+  if (r.autoRenew !== undefined && typeof r.autoRenew !== 'boolean') bad('autoRenew is true or false');
+  if (r.carryCredit !== undefined && typeof r.carryCredit !== 'boolean') bad('carryCredit is true or false');
+  if (!isAmount(r.dailyCap) || sats(r.dailyCap) <= 0n) bad('dailyCap is a positive amount');
+  let autoTopUp = null;
+  if (r.autoTopUp !== null && r.autoTopUp !== undefined) {
+    const a = r.autoTopUp;
+    if (!a || !Number.isInteger(a.belowPct) || a.belowPct < 1 || a.belowPct > 50) bad('autoTopUp.belowPct is a whole number from 1 to 50');
+    if (!isAmount(a.amount) || sats(a.amount) <= 0n || sats(a.amount) > sats(r.maxTotal)) bad('autoTopUp.amount is positive and no more than maxTotal');
+    autoTopUp = { belowPct: a.belowPct, amount: a.amount };
+  }
+  return {
+    id, effect: 'allow', kind: r.kind, seller, listing, modes: [...new Set(r.modes)], maxUnitPrice: r.maxUnitPrice ?? null,
+    maxTotal: r.maxTotal, maxTermDays: r.maxTermDays ?? null, autoRenew: r.autoRenew === true, carryCredit: r.carryCredit === true,
+    dailyCap: r.dailyCap, autoTopUp,
+  };
+}
+
+/** A whole list, validated whole: one bad rule refuses the list (1D Task 5's PUT). */
+function validateRules(rules) {
+  if (!Array.isArray(rules)) throw new Error('A buy list is a list of rules');
+  if (rules.length > 200) throw new Error('A buy list holds at most 200 rules');
+  const out = rules.map((r, i) => validateRule(r, i + 1));
+  const ids = out.map((r) => r.id);
+  if (new Set(ids).size !== ids.length) throw new Error('Each rule id appears once');
+  return out;
+}
+
+const ruleMatches = (rule, req) => rule.kind === req.kind
+  && (rule.seller === 'any' || rule.seller === req.seller)
+  && (rule.listing === 'any' || rule.listing === req.listingId);
+
+/** Why an allow rule does not cover the request, or null. */
+function overLimit(rule, req, today) {
+  if (!rule.modes.includes(req.mode)) return 'mode';
+  // A unit price is checked for metered and per-request purchases; a pass is bounded by the total.
+  if (req.mode !== 'pass' && rule.maxUnitPrice !== null) {
+    if (!isAmount(req.unitPrice) || sats(req.unitPrice) > sats(rule.maxUnitPrice)) return 'unit_price';
+  }
+  if (!isAmount(req.budget) || sats(req.budget) > sats(rule.maxTotal)) return 'total';
+  if (rule.maxTermDays !== null && req.term !== null && req.term !== undefined && !(Number(req.term) <= rule.maxTermDays)) return 'term';
+  if (req.renewal === true && !rule.autoRenew) return 'auto_renew_off';
+  const spent = BigInt((today && today[rule.id]) || '0');
+  const next = isAmount(req.firstPayment) ? sats(req.firstPayment) : sats(req.budget);
+  if (spent + next > sats(rule.dailyCap)) return 'daily_cap';
+  return null;
+}
+
+/**
+ * The buy list's decision for a request {kind, seller, listingId, mode, term, budget, unitPrice, firstPayment, renewal?}.
+ * `today` maps rule id → satoshis already spent under it today, for this harness.
+ */
+function matchRule(rules, req, today = {}) {
+  for (const rule of rules || []) {
+    if (!ruleMatches(rule, req)) continue;
+    if (rule.effect === 'deny') return { decision: 'deny', rule, reason: 'deny_rule' };
+    const why = overLimit(rule, req, today);
+    return why ? { decision: 'queue', rule, reason: why } : { decision: 'allow', rule };
+  }
+  return { decision: 'queue', reason: 'no_rule' };
+}
+
+/**
+ * R11, I7: the binding an approval carries is the catalog's own termsHash (never recomputed here) and the listing's
+ * pay address when it names one; null means 1C's identity rule (the seller's i-address or its primary addresses).
+ */
+function bindingFor(listing) {
+  const termsHash = listing && listing.termsHash;
+  if (typeof termsHash !== 'string' || !/^[0-9a-f]{64}$/.test(termsHash)) throw new Error('The listing carries no terms hash: it offers no contract');
+  const pay = listing.payAddress;
+  return { termsHash, payAddress: typeof pay === 'string' && pay ? pay : null };
+}
+
+/** Per-harness buy lists on disk. */
+function createBuyLists({ dir = DEFAULT_DIR() } = {}) {
+  const FILE = path.join(dir, 'buylists.json');
+  const read = () => {
+    try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).lists || {}; } catch (e) {
+      if (e.code === 'ENOENT') return {};
+      throw new Error(`buylists.json is unreadable: ${e.message}`);
+    }
+  };
+  return {
+    get: (harnessId) => read()[harnessId] || [],
+    put(harnessId, rules) {
+      const checked = validateRules(rules);
+      writeAtomic(dir, FILE, { v: 1, lists: { ...read(), [harnessId]: checked } });
+      return checked;
+    },
+    all: read,
+    FILE,
+  };
+}
+
+/** Spend per rule per local day, kept 40 days: what the daily cap counts. */
+function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
+  const FILE = path.join(dir, 'buylist-spend.json');
+  const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).days || {}; } catch { return {}; } };
+  return {
+    add(harnessId, ruleId, amount, at = Date.now()) {
+      if (!isAmount(String(amount))) throw new Error('A spend is an amount');
+      const days = read();
+      const day = localDay(at);
+      const key = `${harnessId}/${ruleId}`;
+      const d = { ...(days[day] || {}) };
+      d[key] = (BigInt(d[key] || '0') + sats(String(amount))).toString();
+      const keep = Object.keys({ ...days, [day]: d }).sort().slice(-SPEND_DAYS_KEPT);
+      const next = {};
+      for (const k of keep) next[k] = k === day ? d : days[k];
+      writeAtomic(dir, FILE, { v: 1, days: next });
+    },
+    /** { ruleId: satoshis spent today } for one harness. */
+    today(harnessId, at = Date.now()) {
+      const d = read()[localDay(at)] || {};
+      const out = {};
+      for (const [k, v] of Object.entries(d)) if (k.startsWith(`${harnessId}/`)) out[k.slice(harnessId.length + 1)] = v;
+      return out;
+    },
+    FILE,
+  };
+}
+
+/** `j41-dispatcher buylist show|add|remove <harness>`: the CLI twin of the owner buy-list routes. */
+async function runBuylistCommand(action, args = [], o = {}, io = console, opts = {}) {
+  const bl = createBuyLists(opts);
+  const harnessId = args[0];
+  if (!harnessId) throw new Error('Name the harness: buylist show|add|remove <harness-id>');
+  switch ((action || 'show').toLowerCase()) {
+    case 'show': {
+      const rules = bl.get(harnessId);
+      if (!rules.length) io.log(`No rules for ${harnessId}: every request goes to the approval queue.`);
+      rules.forEach((r, i) => io.log(r.effect === 'deny'
+        ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}`
+        : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`));
+      return rules;
+    }
+    case 'add': {
+      const rule = o.deny ? { effect: 'deny', kind: o.kind, seller: o.seller, listing: o.listing } : {
+        effect: 'allow', kind: o.kind, seller: o.seller, listing: o.listing,
+        modes: String(o.modes || '').split(',').map((s) => s.trim()).filter(Boolean),
+        maxUnitPrice: o.maxUnitPrice ?? null, maxTotal: o.maxTotal, maxTermDays: o.maxTerm !== undefined ? Number(o.maxTerm) : null,
+        autoRenew: o.autoRenew === true, carryCredit: o.carryCredit === true, dailyCap: o.dailyCap,
+        autoTopUp: o.autoTopupBelow !== undefined ? { belowPct: Number(o.autoTopupBelow), amount: o.autoTopupAmount } : null,
+      };
+      const rules = [...bl.get(harnessId)];
+      const at = o.position !== undefined ? Math.max(0, Math.min(rules.length, Number(o.position) - 1)) : rules.length;
+      rules.splice(at, 0, rule);
+      const saved = bl.put(harnessId, rules);
+      io.log(`Rule ${saved[at].id} added at ${at + 1} for ${harnessId}.`);
+      return saved[at];
+    }
+    case 'remove': {
+      const id = args[1];
+      const rules = bl.get(harnessId);
+      if (!rules.some((r) => r.id === id)) throw new Error(`No rule ${id} for ${harnessId}`);
+      bl.put(harnessId, rules.filter((r) => r.id !== id));
+      io.log(`Rule ${id} removed from ${harnessId}.`);
+      return id;
+    }
+    default:
+      throw new Error(`Unknown buylist action ${action}: show | add | remove`);
+  }
+}
+
+module.exports = {
+  matchRule, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
+  KINDS, MODES,
+};

@@ -1,0 +1,140 @@
+'use strict';
+// Stage 1D Task 3: buy lists (spec §5.3, map §3.5 autoTopUp, R11, I7).
+// A zone far from UTC, so local midnight and UTC midnight fall on different instants.
+process.env.TZ = 'Pacific/Auckland';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-buylist-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { matchRule, validateRules, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand } = require('../src/harness-buylist');
+
+const SELLER = 'iSeLLeRxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+const OTHER = 'iOtHeRxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+const allow = (over = {}) => ({
+  effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['metered_term', 'pass'], maxUnitPrice: '0.0001',
+  maxTotal: '10', maxTermDays: 30, autoRenew: true, dailyCap: '20', autoTopUp: null, ...over,
+});
+const deny = (over = {}) => ({ effect: 'deny', kind: 'model', seller: 'any', listing: 'any', ...over });
+const req = (over = {}) => ({
+  kind: 'model', seller: SELLER, listingId: 'svc-1', mode: 'metered_term', term: 30, budget: '5', unitPrice: '0.0001', firstPayment: '1.05', ...over,
+});
+const fresh = () => fs.mkdtempSync(path.join(TEST_HOME, 'bl-'));
+
+test('the first matching rule wins', () => {
+  const rules = validateRules([allow({ id: 'a', seller: SELLER, maxTotal: '3' }), allow({ id: 'b' })]);
+  const r = matchRule(rules, req({ budget: '5' }), {});
+  assert.equal(r.decision, 'queue', 'rule a matched first and its total is 3');
+  assert.equal(r.rule.id, 'a');
+  assert.equal(matchRule(rules, req({ seller: OTHER }), {}).rule.id, 'b');
+});
+
+test('a deny rule above an allow rule denies; one below it does not', () => {
+  assert.equal(matchRule(validateRules([deny({ seller: SELLER }), allow()]), req(), {}).decision, 'deny');
+  assert.equal(matchRule(validateRules([allow(), deny({ seller: SELLER })]), req(), {}).decision, 'allow');
+});
+
+test('no matching rule queues', () => {
+  const r = matchRule(validateRules([allow({ listing: 'svc-other' }), allow({ kind: 'data' })]), req(), {});
+  assert.deepEqual({ d: r.decision, reason: r.reason }, { d: 'queue', reason: 'no_rule' });
+  assert.equal(matchRule([], req(), {}).decision, 'queue');
+});
+
+test('each field outside its rule\'s limit queues', () => {
+  const rules = validateRules([allow({ id: 'r' })]);
+  const cases = [
+    ['mode', req({ mode: 'per_request', term: null })],
+    ['unit_price', req({ unitPrice: '0.00010001' })],
+    ['unit_price', req({ unitPrice: undefined })],
+    ['total', req({ budget: '10.00000001' })],
+    ['term', req({ term: 31 })],
+    ['daily_cap', req({ firstPayment: '20.00000001' })],
+    ['auto_renew_off', null],
+  ];
+  for (const [why, r] of cases) {
+    if (!r) continue;
+    const m = matchRule(rules, r, {});
+    assert.deepEqual({ d: m.decision, why: m.reason }, { d: 'queue', why }, why);
+  }
+  assert.equal(matchRule(rules, req(), {}).decision, 'allow');
+  assert.equal(matchRule(rules, req({ budget: '10', term: 30, unitPrice: '0.0001' }), {}).decision, 'allow', 'exactly at each limit');
+  assert.equal(matchRule(rules, req({ mode: 'pass', unitPrice: undefined }), {}).decision, 'allow', 'a pass has no unit price');
+});
+
+test('an auto-renew-off rule never renews', () => {
+  const rules = validateRules([allow({ autoRenew: false })]);
+  assert.equal(matchRule(rules, req(), {}).decision, 'allow', 'a first purchase is fine');
+  const m = matchRule(rules, req({ renewal: true }), {});
+  assert.deepEqual({ d: m.decision, why: m.reason }, { d: 'queue', why: 'auto_renew_off' });
+  assert.equal(matchRule(validateRules([allow({ autoRenew: true })]), req({ renewal: true }), {}).decision, 'allow');
+});
+
+test('the daily cap is counted per rule and resets at local midnight', () => {
+  const dir = fresh();
+  const late = new Date(2026, 11, 14, 23, 59, 0).getTime();
+  const early = new Date(2026, 11, 15, 0, 1, 0).getTime();
+  const spend = createRuleSpend({ dir });
+  spend.add('h1', 'r', '19', late);
+  spend.add('h1', 'other', '15', late);
+  spend.add('h2', 'r', '15', late);
+  const rules = validateRules([allow({ id: 'r' })]);
+  assert.equal(matchRule(rules, req({ firstPayment: '1.05' }), spend.today('h1', late)).reason, 'daily_cap', '19 + 1.05 > 20');
+  assert.equal(matchRule(rules, req({ firstPayment: '1' }), spend.today('h1', late)).decision, 'allow', 'exactly the cap');
+  assert.equal(matchRule(rules, req({ firstPayment: '1.05' }), spend.today('h1', early)).decision, 'allow', 'a new day');
+  assert.equal(matchRule(rules, req({ firstPayment: '5' }), spend.today('h2', late)).decision, 'allow', 'per harness');
+  assert.equal(createRuleSpend({ dir }).today('h1', late).r, String(19n * 100000000n), 'kept on disk');
+});
+
+test('bindingFor takes the catalog\'s termsHash as it is, and never recomputes it', () => {
+  const listing = { id: 'svc-1', termsHash: 'ab'.repeat(32), contractTerms: { modes: ['pass'], unitPrice: '9' }, payAddress: 'RPay' };
+  assert.deepEqual(bindingFor(listing), { termsHash: 'ab'.repeat(32), payAddress: 'RPay' });
+  assert.deepEqual(bindingFor({ ...listing, payAddress: undefined }), { termsHash: 'ab'.repeat(32), payAddress: null });
+  assert.throws(() => bindingFor({ ...listing, termsHash: null }), /terms hash/);
+});
+
+test('autoTopUp is checked: belowPct 1–50, amount no more than the rule\'s total; a bad rule names its place', () => {
+  assert.doesNotThrow(() => validateRules([allow({ autoTopUp: { belowPct: 50, amount: '10' } })]));
+  for (const bad of [{ belowPct: 0, amount: '1' }, { belowPct: 51, amount: '1' }, { belowPct: 10, amount: '10.1' }, { belowPct: 10, amount: '0' }, { belowPct: 1.5, amount: '1' }]) {
+    assert.throws(() => validateRules([allow(), allow({ autoTopUp: bad })]), /rule 2/);
+  }
+  assert.throws(() => validateRules([allow({ modes: [] })]), /modes/);
+  assert.throws(() => validateRules([allow({ kind: 'cheese' })]), /kind/);
+  assert.throws(() => validateRules([allow({ seller: 'bob' })]), /seller/);
+  assert.throws(() => validateRules([allow({ dailyCap: undefined })]), /dailyCap/);
+  assert.throws(() => validateRules([allow({ id: 'x' }), allow({ id: 'x' })]), /id/);
+  const ids = validateRules([allow(), deny()]).map((r) => r.id);
+  assert.equal(new Set(ids).size, 2);
+});
+
+test('buy lists are stored per harness, replaced whole, and a bad list leaves the old one', () => {
+  const dir = fresh();
+  const bl = createBuyLists({ dir });
+  bl.put('h1', [allow({ id: 'a' })]);
+  assert.equal(bl.get('h1')[0].id, 'a');
+  assert.deepEqual(bl.get('h2'), []);
+  assert.throws(() => bl.put('h1', [allow({ id: 'b' }), allow({ id: 'c', autoTopUp: { belowPct: 99, amount: '1' } })]));
+  assert.equal(bl.get('h1')[0].id, 'a', 'unchanged');
+  assert.equal(fs.statSync(path.join(dir, 'buylists.json')).mode & 0o777, 0o600);
+});
+
+test('the CLI: show, add (with --deny and --position) and remove', async () => {
+  const dir = fresh();
+  const out = [];
+  const io = { log: (l) => out.push(String(l)) };
+  const o = { dir };
+  await runBuylistCommand('add', ['h1'], { kind: 'model', modes: 'metered_term', maxUnitPrice: '0.0001', maxTotal: '10', maxTerm: '30', dailyCap: '5', autoRenew: true }, io, o);
+  await runBuylistCommand('add', ['h1'], { kind: 'model', seller: SELLER, deny: true, position: '1' }, io, o);
+  const rules = createBuyLists(o).get('h1');
+  assert.deepEqual(rules.map((r) => r.effect), ['deny', 'allow']);
+  out.length = 0;
+  await runBuylistCommand('show', ['h1'], {}, io, o);
+  assert.match(out.join('\n'), /deny .*model/);
+  await runBuylistCommand('remove', ['h1', rules[0].id], {}, io, o);
+  assert.deepEqual(createBuyLists(o).get('h1').map((r) => r.effect), ['allow']);
+});
