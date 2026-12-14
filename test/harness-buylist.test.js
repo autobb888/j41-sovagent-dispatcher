@@ -138,3 +138,16 @@ test('the CLI: show, add (with --deny and --position) and remove', async () => {
   await runBuylistCommand('remove', ['h1', rules[0].id], {}, io, o);
   assert.deepEqual(createBuyLists(o).get('h1').map((r) => r.effect), ['allow']);
 });
+
+test('review I3: giving back a spend takes the day down to zero, never below', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-spend-back-'));
+  const spend = createRuleSpend({ dir });
+  const at = Date.UTC(2026, 11, 14, 12);
+  spend.add('h1', 'r1', '1.5', at);
+  spend.giveBack('h1', 'r1', '1', at);
+  assert.equal(spend.today('h1', at).r1, '50000000');
+  spend.giveBack('h1', 'r1', '2', at);
+  assert.equal(spend.today('h1', at).r1, '0');
+  spend.add('h1', 'r1', '0.25', at);
+  assert.equal(spend.today('h1', at).r1, '25000000', 'a give-back never leaves room beyond what was spent');
+});

@@ -452,3 +452,21 @@ test('review I3: a top-up refused before its send gives the day back; a retryabl
   assert.ok(BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0') > day0);
   d.fd.stop();
 });
+
+test('review I3: a top-up whose send may have gone out keeps its spend and is not tried again', async () => {
+  for (const code of ['payment_unknown', 'STOP', undefined]) {
+    const d = door();
+    const e = d.engines['agent-b'];
+    const { harness, localId, ruleId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+    await e.activate(localId, '0.5', '10');
+    const day0 = BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0');
+    e.topUpImpl = async () => { e.topups.length; throw Object.assign(new Error('after the send'), { code, retryable: true }); };
+    await d.fd.autoTopUp.tick();
+    assert.ok(BigInt(d.fd.ruleSpend.today(harness.id, d.clock.t)[ruleId] || '0') > day0, `${code}: the spend stays`);
+    e.topUpImpl = null;
+    d.clock.t += 10 * 60 * 1000;
+    await d.fd.autoTopUp.tick();
+    assert.equal(e.topups.length, 1, `${code}: not tried again`);
+    d.fd.stop();
+  }
+});
