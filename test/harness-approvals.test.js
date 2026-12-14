@@ -1,0 +1,347 @@
+'use strict';
+// Stage 1D Task 4: the approval queue and the audit log (spec §5.3, map §3.5, I11, R4, I15, M9).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-approvals-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS } = require('../src/harness-approvals');
+const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
+const { startControlApi } = require('../src/control-api');
+const { buyerWorld, TERMS } = require('./helpers/buyer-world');
+const { SELLER, TERMS_HASH } = require('./helpers/seller-world');
+
+const NEW_HASH = 'cd'.repeat(32);
+const T0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+const flush = () => new Promise((r) => setImmediate(r));
+
+function fakeBuyer() {
+  const b = { calls: [], resolutions: [], waiters: new Map(), contracts: [] };
+  b.requestContract = (o) => { b.calls.push(o); return { localId: o.localId }; };
+  b.whenDone = (localId) => new Promise((res) => b.waiters.set(localId, res));
+  b.finish = async (localId, outcome) => { b.waiters.get(localId)(outcome); await flush(); await flush(); };
+  b.pauseResolution = async (id, choice) => { b.resolutions.push([id, choice]); return { ok: true }; };
+  b.listContracts = () => b.contracts;
+  return b;
+}
+
+function listing(over = {}) {
+  return {
+    id: 'svc-model-1', name: 'Model <b>One</b>', serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, contractTerms: TERMS,
+    currency: 'VRSCTEST', sellerAuthenticity: { tier: 'established', score: 81 }, publicRating: { average: 4.5, reviewCount: 12 }, ...over,
+  };
+}
+
+function setup({ buyer = fakeBuyer(), svc = listing(), records = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ap-'));
+  const t = { dir, buyer, svc, events: [], clock: T0, recordCalls: 0 };
+  t.client = {
+    getService: async (id) => (id === t.svc.id ? t.svc : null),
+    getSellerRecord: async (s) => { t.recordCalls += 1; return { seller: s, contracts: 9, endedEarly: 2, notServedReports: 1, ...records }; },
+  };
+  t.buylists = createBuyLists({ dir });
+  t.spend = createRuleSpend({ dir });
+  t.make = () => createApprovals({
+    dir, buyer: t.buyer, client: t.client, buylists: t.buylists, ruleSpend: t.spend, emit: (type, data) => t.events.push({ type, data }),
+    now: () => t.clock, harnessName: (id) => `name-${id}`, log: () => {},
+  });
+  t.ap = t.make();
+  return t;
+}
+
+const ask = (over = {}) => ({
+  kind: 'model', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '5', purpose: 'summarise the logs', ...over,
+});
+
+test('a queued request expires at 24 h and emits request.expired', async () => {
+  const t = setup();
+  const r = await t.ap.submit('h1', ask());
+  assert.equal(r.state, 'pending_approval');
+  t.clock = T0 + EXPIRE_MS - 1;
+  t.ap.sweep();
+  assert.equal(t.ap.get(r.requestId).state, 'pending_approval');
+  t.clock = T0 + EXPIRE_MS;
+  t.ap.sweep();
+  assert.equal(t.ap.get(r.requestId).state, 'expired');
+  assert.deepEqual(t.events.filter((e) => e.type === 'request.expired').map((e) => e.data), [{ requestId: r.requestId, harnessId: 'h1', state: 'expired', reason: 'expired' }]);
+  await assert.rejects(t.ap.approve(r.requestId), (e) => e.status === 409);
+  assert.equal(t.buyer.calls.length, 0);
+  // Approving at the deadline, with no sweep in between, expires it instead.
+  const r2 = await t.ap.submit('h1', ask());
+  t.clock += EXPIRE_MS;
+  await assert.rejects(t.ap.approve(r2.requestId), (e) => e.status === 409);
+  assert.equal(t.ap.get(r2.requestId).state, 'expired');
+  assert.equal(t.buyer.calls.length, 0);
+});
+
+test('a 21st pending request from one harness is refused with 429; another harness is not affected', async () => {
+  const t = setup();
+  assert.equal(PENDING_MAX, 20);
+  for (let i = 0; i < 20; i += 1) assert.equal((await t.ap.submit('h1', ask())).state, 'pending_approval');
+  await assert.rejects(t.ap.submit('h1', ask()), (e) => e.status === 429 && e.code === 'too_many_pending');
+  assert.equal((await t.ap.submit('h2', ask())).state, 'pending_approval');
+  t.clock = T0 + EXPIRE_MS;
+  t.ap.sweep();
+  assert.equal((await t.ap.submit('h1', ask())).state, 'pending_approval', 'expired requests free the slots');
+});
+
+test('approve with a rule: the rule is added first, and the next identical request skips the queue', async () => {
+  const t = setup();
+  // A narrower rule matches first and queues (its total is too small): the new rule must go above it.
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: SELLER, listing: 'svc-model-1', modes: ['metered_term'], maxUnitPrice: '1', maxTotal: '1', maxTermDays: 30, dailyCap: '1' }]);
+  const first = await t.ap.submit('h1', ask());
+  assert.equal(first.state, 'pending_approval');
+  const v = await t.ap.approve(first.requestId, { addRule: true });
+  assert.equal(v.state, 'in_progress');
+  const rules = t.buylists.get('h1');
+  assert.equal(rules.length, 2);
+  assert.deepEqual({ e: rules[0].effect, s: rules[0].seller, l: rules[0].listing, m: rules[0].modes, tot: rules[0].maxTotal }, { e: 'allow', s: SELLER, l: 'svc-model-1', m: ['metered_term'], tot: '5' });
+  assert.equal(t.buyer.calls.length, 1);
+  assert.deepEqual(t.buyer.calls[0].binding, { termsHash: TERMS_HASH, payAddress: null }, 'the catalog binding, never recomputed');
+  assert.equal(t.buyer.calls[0].purpose, undefined, 'purpose never reaches 1C');
+  const second = await t.ap.submit('h1', ask());
+  assert.equal(second.state, 'in_progress', 'approved by the new rule');
+  assert.equal(t.buyer.calls.length, 2);
+  assert.equal(t.ap.get(second.requestId).decidedBy, `rule:${rules[0].id}`);
+  // Without addRule nothing is added and the next one queues.
+  const t2 = setup();
+  const a = await t2.ap.submit('h1', ask());
+  await t2.ap.approve(a.requestId);
+  assert.deepEqual(t2.buylists.get('h1'), []);
+  assert.equal((await t2.ap.submit('h1', ask())).state, 'pending_approval');
+});
+
+test('a deny with a rule adds a deny rule; the next identical request is refused at once', async () => {
+  const t = setup();
+  const a = await t.ap.submit('h1', ask());
+  const v = await t.ap.deny(a.requestId, { addDenyRule: true });
+  assert.deepEqual({ s: v.state, r: v.reason }, { s: 'refused', r: 'owner_denied' });
+  assert.equal(t.buylists.get('h1')[0].effect, 'deny');
+  const b = await t.ap.submit('h1', ask());
+  assert.deepEqual({ s: b.state, r: b.reason }, { s: 'refused', r: 'deny_rule' });
+  assert.equal(t.buyer.calls.length, 0);
+});
+
+test('each 1C outcome code reaches its request state; binding_mismatch returns the request to the queue with the new terms', async () => {
+  const codes = ['active', 'keycheck_failed', 'gate_refused', 'seller_refused', 'seller_full', 'seller_unavailable', 'expired_unpaid', 'sovguard_v2_unavailable', 'kind_not_available'];
+  for (const code of codes) {
+    const t = setup();
+    const a = await t.ap.submit('h1', ask());
+    await t.ap.approve(a.requestId);
+    await t.buyer.finish(t.buyer.calls[0].localId, code);
+    const r = t.ap.get(a.requestId);
+    if (code === 'active') assert.equal(r.state, 'active');
+    else assert.deepEqual({ s: r.state, why: r.reason }, { s: 'refused', why: code }, code);
+    assert.ok(t.events.some((e) => e.type === `request.${r.state}` && e.data.requestId === a.requestId), code);
+  }
+  const t = setup();
+  const a = await t.ap.submit('h1', ask());
+  await t.ap.approve(a.requestId);
+  const first = t.buyer.calls[0].localId;
+  t.svc = listing({ termsHash: NEW_HASH, contractTerms: { ...TERMS, unitPrice: '0.0002' } });
+  await t.buyer.finish(first, 'binding_mismatch');
+  const r = t.ap.get(a.requestId);
+  assert.equal(r.state, 'pending_approval');
+  assert.equal(r.localId, null);
+  const entry = t.ap.queue().find((q) => q.id === a.requestId);
+  assert.deepEqual(entry.termsChanged, { from: TERMS_HASH, to: NEW_HASH });
+  assert.equal(entry.price.unitPrice, '0.0002', 'the new terms are shown');
+  await t.ap.approve(a.requestId);
+  assert.equal(t.buyer.calls.length, 2);
+  assert.notEqual(t.buyer.calls[1].localId, first, 'a new contract');
+  assert.equal(t.buyer.calls[1].binding.termsHash, NEW_HASH);
+  // A late outcome for the first contract, or a second one for a finished request, changes nothing.
+  await t.ap.onEvent('contract.outcome', { localId: first, outcome: 'active' });
+  await t.buyer.finish(t.buyer.calls[1].localId, 'active');
+  await t.ap.onEvent('contract.outcome', { localId: t.buyer.calls[1].localId, outcome: 'seller_refused' });
+  await t.ap.settle(t.buyer.calls[1].localId, 'gate_refused');
+  assert.equal(t.ap.get(a.requestId).state, 'active');
+});
+
+test('an approval survives a restart between the decision and 1C: the same localId is asked again', async () => {
+  const t = setup();
+  const a = await t.ap.submit('h1', ask());
+  t.buyer.requestContract = (o) => { t.buyer.calls.push(o); throw new Error('crash before 1C stored it'); };
+  await assert.rejects(t.ap.approve(a.requestId));
+  assert.equal(t.ap.get(a.requestId).state, 'approved');
+  const localId = t.ap.get(a.requestId).localId;
+  t.buyer = fakeBuyer();
+  t.ap = t.make();
+  t.ap.start();
+  assert.equal(t.buyer.calls.length, 1);
+  assert.equal(t.buyer.calls[0].localId, localId);
+  assert.equal(t.ap.get(a.requestId).state, 'in_progress');
+  await t.buyer.finish(localId, 'active');
+  assert.equal(t.ap.get(a.requestId).state, 'active');
+  t.ap.stop();
+});
+
+test('every decision is on the audit chain, and an edited line fails verifyAuditLog', async () => {
+  const t = setup();
+  const a = await t.ap.submit('h1', ask());
+  await t.ap.approve(a.requestId, { addRule: true });
+  await t.ap.submit('h1', ask());
+  const b = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' }));
+  await t.ap.deny(b.requestId);
+  const ok = verifyAuditLog(t.dir);
+  assert.equal(ok.ok, true);
+  const lines = fs.readFileSync(path.join(t.dir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => [l.action, l.by]), [
+    ['queued', 'rule:none'], ['approve', 'owner'], ['rule_added', 'owner'], ['allow', `rule:${t.buylists.get('h1')[0].id}`],
+    ['queued', 'rule:none'], ['deny', 'owner'],
+  ]);
+  assert.ok(lines.every((l) => /^[0-9a-f]{64}$/.test(l.prevHash) && typeof l.at === 'string' && l.requestId));
+  assert.equal(lines[0].prevHash, '0'.repeat(64));
+  assert.ok(!fs.readFileSync(path.join(t.dir, 'audit.jsonl'), 'utf8').includes('summarise'), 'purpose stays out of the log');
+  const file = path.join(t.dir, 'audit.jsonl');
+  const raw = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, raw.replace('"deny"', '"approve"'));
+  assert.deepEqual({ ok: verifyAuditLog(t.dir).ok, line: verifyAuditLog(t.dir).line }, { ok: false, line: 6 });
+  const rows = raw.split('\n');
+  fs.writeFileSync(file, [rows[0], rows[1].replace('"approve"', '"deny"'), ...rows.slice(2)].join('\n'));
+  assert.deepEqual({ ok: verifyAuditLog(t.dir).ok, line: verifyAuditLog(t.dir).line }, { ok: false, line: 2 }, 'a middle line');
+  fs.writeFileSync(file, raw.split('\n').slice(0, -2).join('\n') + '\n');
+  assert.equal(verifyAuditLog(t.dir).ok, false, 'a cut tail fails too');
+  fs.writeFileSync(file, raw);
+  assert.equal(verifyAuditLog(t.dir).ok, true);
+  // A new instance continues the same chain.
+  const t2 = t.make();
+  await t2.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx' }));
+  assert.equal(verifyAuditLog(t.dir).ok, true);
+});
+
+test('a pause case is in the queue with the seller record, and each resolution reaches 1C', async () => {
+  for (const choice of ['resume', 'resume_checkpoint', 'end']) {
+    const t = setup({ records: { endedEarly: 3, notServedReports: 4 } });
+    const localId = 'ab'.repeat(32);
+    t.buyer.contracts = [{ nonce: localId, id: 'c-1', seller: SELLER, role: 'buyer' }];
+    await t.ap.onEvent('contract.paused', { localId, contractId: 'c-1', state: 'paused', reason: 'receipt_skipped' });
+    const q = t.ap.queue();
+    assert.equal(q.length, 1);
+    assert.deepEqual({ type: q[0].type, reason: q[0].reason, rec: q[0].seller.record }, {
+      type: 'pause', reason: 'receipt_skipped', rec: { contracts: 9, endedEarly: 3, notServedReports: 4 },
+    });
+    await t.ap.resolvePause('c-1', choice);
+    assert.deepEqual(t.buyer.resolutions, [[localId, choice]]);
+    assert.deepEqual(t.ap.queue(), [], choice);
+    await assert.rejects(t.ap.resolvePause('c-1', 'dispute'), (e) => e.status === 400);
+  }
+});
+
+test('a purpose holding markup is shown as text', async () => {
+  const t = setup();
+  const r = await t.ap.submit('h1', ask({ purpose: '<img src=x onerror="alert(1)">&' }));
+  const e = t.ap.queue().find((q) => q.id === r.requestId);
+  assert.equal(e.purpose, '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;');
+  assert.equal(e.asked.listingName, 'Model &lt;b&gt;One&lt;/b&gt;', 'the seller\'s listing name too');
+  assert.equal(escapeText("it's"), 'it&#39;s');
+  assert.equal(t.ap.get(r.requestId).purpose, undefined, 'a request view carries no purpose (R13)');
+  assert.ok(t.ap.list().every((x) => x.purpose === undefined));
+  await assert.rejects(t.ap.submit('h1', ask({ purpose: 'x'.repeat(1001) })), (e2) => e2.status === 400);
+});
+
+test('a queue entry shows harness, price, term, reputation, SovGuard and the effect on today\'s spend', async () => {
+  const t = setup();
+  t.buylists.put('h1', [{ effect: 'allow', kind: 'model', seller: 'any', listing: 'any', modes: ['pass'], maxTotal: '10', dailyCap: '10' }]);
+  await t.ap.submit('h1', ask({ mode: 'pass', term: 30, budget: '3' })); // allowed: 2 + 0.1 fee recorded under the rule
+  const r = await t.ap.submit('h1', ask());
+  const e = t.ap.queue().find((q) => q.id === r.requestId);
+  assert.deepEqual(e.harness, { id: 'h1', name: 'name-h1' });
+  assert.deepEqual(e.asked, { kind: 'model', seller: SELLER, listingId: 'svc-model-1', listingName: 'Model &lt;b&gt;One&lt;/b&gt;', mode: 'metered_term', term: 30, budget: '5' });
+  assert.deepEqual(e.price, { unitPrice: '0.0001', firstPayment: '0.00105', currency: 'VRSCTEST' });
+  assert.deepEqual(e.seller.reputation, { average: 4.5, reviewCount: 12 });
+  assert.deepEqual(e.seller.authenticity, { tier: 'established', score: 81 });
+  assert.equal(e.sovguard, false);
+  assert.deepEqual(e.spend, { today: '2.1', thisRequest: '0.00105', after: '2.10105' });
+  assert.equal(e.queueReason, 'mode');
+});
+
+test('submit refuses what 1C cannot buy, before anything is queued', async () => {
+  const t = setup();
+  assert.deepEqual(await t.ap.submit('h1', ask({ kind: 'data' })).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
+  t.svc = listing({ sovguard: true });
+  assert.deepEqual(await t.ap.submit('h1', ask()).then((r) => [r.state, r.reason]), ['refused', 'sovguard_v2_unavailable']);
+  t.svc = listing({ termsHash: null });
+  assert.deepEqual(await t.ap.submit('h1', ask()).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
+  await assert.rejects(t.ap.submit('h1', ask({ budget: 'lots' })), (e) => e.status === 400);
+  await assert.rejects(t.ap.submit('h1', ask({ seller: 'bob' })), (e) => e.status === 400);
+  assert.deepEqual(t.ap.queue(), []);
+});
+
+test('the owner routes answer the owner and refuse a harness token', async () => {
+  const t = setup();
+  const r = await t.ap.submit('h1', ask());
+  const harnessByToken = (tok) => (tok === 'j41h_' + 'a'.repeat(64) ? { id: 'h1' } : null);
+  const api = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap), harnessByToken });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  const call = (method, p, token, body) => new Promise((res, rej) => {
+    const data = body ? JSON.stringify(body) : null;
+    const rq = http.request({ host: '127.0.0.1', port, method, path: p, headers: { Authorization: `Bearer ${token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) } }, (rs) => {
+      let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => res({ status: rs.statusCode, body: s ? JSON.parse(s) : null }));
+    });
+    rq.on('error', rej); if (data) rq.write(data); rq.end();
+  });
+  try {
+    const h = 'j41h_' + 'a'.repeat(64);
+    for (const [m, p] of [['GET', '/v1/owner/approvals'], ['POST', `/v1/owner/approvals/${r.requestId}/approve`], ['POST', `/v1/owner/approvals/${r.requestId}/deny`], ['POST', '/v1/owner/contracts/c-1/pause-resolution']]) {
+      assert.equal((await call(m, p, h, {})).status, 403, `${m} ${p}`);
+    }
+    const g = await call('GET', '/v1/owner/approvals', api.token);
+    assert.equal(g.status, 200);
+    assert.equal(g.body.data[0].id, r.requestId);
+    const ap = await call('POST', `/v1/owner/approvals/${r.requestId}/approve`, api.token, { addRule: true });
+    assert.equal(ap.status, 200);
+    assert.equal(ap.body.data.state, 'in_progress');
+    assert.equal((await call('POST', `/v1/owner/approvals/${r.requestId}/deny`, api.token, {})).status, 409);
+    assert.equal((await call('POST', '/v1/owner/approvals/req_nope/approve', api.token, {})).status, 404);
+    assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'dispute' })).status, 400);
+    // The CLI is a client of these routes (the running dispatcher owns the queue and the buyer engine).
+    const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', purpose: '<b>x</b>' }));
+    const out = [];
+    const io = { log: (l) => out.push(String(l)) };
+    await runApprovalsCommand('list', [], {}, io, { port, token: api.token });
+    assert.match(out.join('\n'), new RegExp(r3.requestId));
+    assert.match(out.join('\n'), /&lt;b&gt;x&lt;\/b&gt;/);
+    await runApprovalsCommand('deny', [r3.requestId], { addRule: true }, io, { port, token: api.token });
+    assert.equal(t.ap.get(r3.requestId).state, 'refused');
+    assert.equal(t.buylists.get('h1')[0].effect, 'deny', '--add-rule on deny adds a deny rule');
+    await assert.rejects(runApprovalsCommand('approve', [r3.requestId], {}, io, { port, token: api.token }), /409|not pending/i);
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
+});
+
+test('wiring with the real 1C engine: an approval buys with the catalog binding; changed terms come back to the queue and nothing is paid', async () => {
+  const t = await buyerWorld();
+  const a = setup({ buyer: t.engine });
+  a.client.getService = t.client.getService;
+  const r = await a.ap.submit('h1', ask({ budget: '10' }));
+  await a.ap.approve(r.requestId);
+  const localId = a.ap.get(r.requestId).localId;
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  await flush();
+  assert.equal(a.ap.get(r.requestId).state, 'active');
+  assert.equal(t.sends.length, 1);
+
+  // Review focus 4: the seller's terms change after the request was queued; 1C refuses to sign, nothing is paid.
+  const t2 = await buyerWorld();
+  const b = setup({ buyer: t2.engine });
+  b.client.getService = t2.client.getService;
+  const r2 = await b.ap.submit('h1', ask({ budget: '10' }));
+  const svc = await t2.client.getService('svc-model-1');
+  svc.termsHash = NEW_HASH;
+  await b.ap.approve(r2.requestId);
+  const lid = b.ap.get(r2.requestId).localId;
+  assert.equal(await t2.engine.whenDone(lid), 'binding_mismatch');
+  await flush();
+  assert.equal(b.ap.get(r2.requestId).state, 'pending_approval');
+  assert.equal(t2.sends.length, 0, 'nothing paid');
+});

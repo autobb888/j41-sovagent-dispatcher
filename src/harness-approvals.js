@@ -1,0 +1,584 @@
+'use strict';
+/**
+ * Stage 1D Task 4: the approval queue and the audit log (spec §5.3; map §3.5; I11; R4; I15; M9).
+ *
+ * A harness's purchase request is decided by its buy list (src/harness-buylist.js): a deny rule refuses it, an allow
+ * rule starts it, anything else waits here for the owner. Requests are files, ~/.j41/dispatcher/requests/<id>.json
+ * (0600), written before each step they lead to, so a restart picks every one up where it stood:
+ *
+ *   pending_approval → approved → in_progress → active
+ *                    ↘ refused / expired           ↘ refused (1C's outcome code) / pending_approval (binding_mismatch)
+ *
+ * `approved` holds the localId 1C will use: 1C's requestContract is idempotent on it, so an approval that crashed
+ * before 1C stored it is asked again at start with the same localId and never buys twice (I11).
+ * The approval's binding is the catalog's {termsHash, payAddress} taken when the request arrived (I7, R11); the spend
+ * gate still applies inside 1C, and an approval never passes it.
+ *
+ * Paused contracts are queued as pause cases, with the seller's public record (R4, I15), for the owner to resume,
+ * resume from a checkpoint, or end.
+ *
+ * Every decision goes on audit.jsonl, a hash chain (each line names the sha256 of the line before), with audit.head
+ * naming the last line so a cut tail is seen too. `purpose` never leaves the dispatcher (R13): it is not in the log,
+ * never sent to 1C or Junction41, and shown to the owner only escaped as text (M9).
+ *
+ * The running dispatcher owns the queue: the owner routes below and the CLI (through them) are its only writers.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
+const { feeOf } = require('./access-contract-buyer');
+
+const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
+const EXPIRE_MS = 24 * 60 * 60 * 1000;
+const PENDING_MAX = 20;
+const PURPOSE_MAX = 1000;
+const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000;
+const SWEEP_EVERY_MS = 60 * 1000;
+const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
+const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const ZERO = '0'.repeat(64);
+const DONE = new Set(['active', 'refused', 'expired']);
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const httpErr = (status, code, message) => Object.assign(new Error(message), { status, code });
+
+/** Text for an HTML page: the owner sees a purpose or a listing name as text, never as markup (M9). */
+function escapeText(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function amount(satoshis) {
+  const s = BigInt(satoshis);
+  const i = s / 100000000n;
+  const f = s % 100000000n;
+  return f === 0n ? `${i}` : `${i}.${f.toString().padStart(8, '0').replace(/0+$/, '')}`;
+}
+
+function writeAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Check the audit chain in `dir`: every line's prevHash is the sha256 of the line before (the first names 64 zeros),
+ * and audit.head names the last line. Returns {ok, lines} or {ok: false, line, reason} (line: 1-based, the one that
+ * was changed or the last one present).
+ */
+function verifyAuditLog(dir = DEFAULT_DIR()) {
+  const file = path.join(dir, 'audit.jsonl');
+  let raw = '';
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return { ok: false, line: 0, reason: e.message }; }
+  const lines = raw.split('\n').filter((l) => l !== '');
+  let prev = ZERO;
+  for (let i = 0; i < lines.length; i += 1) {
+    let entry;
+    try { entry = JSON.parse(lines[i]); } catch { return { ok: false, line: i + 1, reason: 'not JSON' }; }
+    if (entry.prevHash !== prev) return { ok: false, line: Math.max(1, i), reason: 'the line before was changed' };
+    prev = sha256(lines[i]);
+  }
+  let head = null;
+  try { head = JSON.parse(fs.readFileSync(path.join(dir, 'audit.head'), 'utf8')); } catch { /* none */ }
+  if (lines.length === 0 && !head) return { ok: true, lines: 0 };
+  // The head names the last line's hash: a cut tail or an edited last line changes it (its line count is for people).
+  if (!head || head.hash !== prev) return { ok: false, line: lines.length, reason: 'the head does not name the last line' };
+  return { ok: true, lines: lines.length };
+}
+
+function createApprovals({
+  dir = DEFAULT_DIR(), buyer, client, buylists, ruleSpend, emit = () => {}, now = Date.now, harnessName = () => null,
+  log = (m) => console.log(m),
+} = {}) {
+  if (!buyer || !client || !buylists || !ruleSpend) throw new Error('createApprovals needs buyer, client, buylists and ruleSpend');
+  const REQ_DIR = path.join(dir, 'requests');
+  const PAUSE_DIR = path.join(dir, 'pauses');
+  const AUDIT = path.join(dir, 'audit.jsonl');
+  const HEAD = path.join(dir, 'audit.head');
+  const iso = (ms = now()) => new Date(ms).toISOString();
+
+  const reqs = new Map();
+  const byLocal = new Map();
+  const pauses = new Map();
+  let timer = null;
+
+  function loadDir(d, into) {
+    let names = [];
+    try { names = fs.readdirSync(d).filter((n) => n.endsWith('.json')); } catch { return; }
+    for (const n of names) {
+      try { const r = JSON.parse(fs.readFileSync(path.join(d, n), 'utf8')); into.set(r.id, r); } catch (e) { log(`[approvals] ${n} is unreadable: ${e.message}`); }
+    }
+  }
+  loadDir(REQ_DIR, reqs);
+  loadDir(PAUSE_DIR, pauses);
+  for (const r of reqs.values()) if (r.localId) byLocal.set(r.localId, r.id);
+
+  // ── the audit chain ────────────────────────────────────────────────────────────────────────────────────────────
+  let head = null;
+  function chainHead() {
+    if (head) return head;
+    try { head = JSON.parse(fs.readFileSync(HEAD, 'utf8')); } catch {
+      let lines = [];
+      try { lines = fs.readFileSync(AUDIT, 'utf8').split('\n').filter((l) => l !== ''); } catch { /* none */ }
+      head = { lines: lines.length, hash: lines.length ? sha256(lines[lines.length - 1]) : ZERO };
+    }
+    return head;
+  }
+  function audit(entry) {
+    const h = chainHead();
+    const line = JSON.stringify({ at: iso(), ...entry, prevHash: h.hash });
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(AUDIT, `${line}\n`, { mode: 0o600 });
+    head = { lines: h.lines + 1, hash: sha256(line) };
+    writeAtomic(HEAD, head);
+  }
+
+  // ── records ────────────────────────────────────────────────────────────────────────────────────────────────────
+  function save(r, patch = {}) {
+    const next = { ...r, ...patch, updatedAt: iso() };
+    reqs.set(next.id, next);
+    if (next.localId) byLocal.set(next.localId, next.id);
+    writeAtomic(path.join(REQ_DIR, `${next.id}.json`), next);
+    return next;
+  }
+  function moved(r, extra = {}) {
+    emit(`request.${r.state}`, { requestId: r.id, harnessId: r.harnessId, state: r.state, ...(r.reason ? { reason: r.reason } : {}), ...extra });
+  }
+  function must(id) {
+    const r = reqs.get(String(id));
+    if (!r) throw httpErr(404, 'request_not_found', `No request ${id}`);
+    return r;
+  }
+
+  /** The listing's price for a request, as 1C will compute it (deposit or minDeposit, or the pass price; plus the fee). */
+  function priceOf(listing, mode, term, deposit) {
+    const terms = listing.contractTerms || {};
+    let price = deposit ?? null;
+    if (mode === 'pass') {
+      const o = (terms.termOptions || []).find((x) => x && x.days === term);
+      price = o ? o.passPrice : null;
+    } else if (price == null) {
+      price = terms.minDeposit;
+    }
+    if (!isAmount(String(price ?? ''))) return null;
+    const fee = feeOf(String(price));
+    return { unitPrice: isAmount(String(terms.unitPrice ?? '')) ? String(terms.unitPrice) : null, firstPayment: amount(sats(String(price)) + sats(fee)), currency: listing.currency || null };
+  }
+
+  async function sellerInfo(listing, seller) {
+    let record = null;
+    try {
+      const r = await client.getSellerRecord(seller);
+      if (r) record = { contracts: Number(r.contracts) || 0, endedEarly: Number(r.endedEarly) || 0, notServedReports: Number(r.notServedReports) || 0 };
+    } catch (e) {
+      log(`[approvals] seller record for ${seller} unavailable: ${e.message}`);
+    }
+    return {
+      reputation: (listing && listing.publicRating) || null, authenticity: (listing && listing.sellerAuthenticity) || null, record,
+    };
+  }
+
+  function validate(body) {
+    const b = body && typeof body === 'object' ? body : {};
+    const bad = (m) => { throw httpErr(400, 'bad_request', m); };
+    if (!KINDS.includes(b.kind)) bad(`kind is one of ${KINDS.join(', ')}`);
+    if (!I_ADDR.test(String(b.seller || ''))) bad('seller is an i-address');
+    if (typeof b.listingId !== 'string' || !b.listingId || b.listingId.length > 128) bad('listingId is required');
+    if (!MODES.includes(b.mode)) bad(`mode is one of ${MODES.join(', ')}`);
+    const term = b.mode === 'per_request' ? null : Number(b.term);
+    if (term !== null && !(Number.isInteger(term) && term >= 1 && term <= 365)) bad('term is 1–365 days');
+    if (!isAmount(String(b.budget ?? '')) || sats(String(b.budget)) <= 0n) bad('budget is a positive amount');
+    if (b.deposit !== undefined && (!isAmount(String(b.deposit)) || sats(String(b.deposit)) <= 0n)) bad('deposit is a positive amount');
+    if (b.purpose !== undefined && typeof b.purpose !== 'string') bad('purpose is text');
+    if ((b.purpose || '').length > PURPOSE_MAX) bad(`purpose is at most ${PURPOSE_MAX} characters`);
+    if (b.alias !== undefined && b.alias !== null && !ALIAS_RE.test(String(b.alias))) bad('alias is 1–64 lowercase letters, digits, dot, dash or underscore');
+    return {
+      kind: b.kind, seller: b.seller, listingId: b.listingId, mode: b.mode, term, budget: amount(sats(String(b.budget))),
+      deposit: b.deposit === undefined ? null : String(b.deposit), purpose: b.purpose || '', alias: b.alias || null,
+    };
+  }
+
+  const pendingOf = (harnessId) => [...reqs.values()].filter((r) => r.harnessId === harnessId && r.state === 'pending_approval').length;
+
+  /**
+   * A harness asks to buy. Answers at once with {requestId, state, reason?}: refused, pending_approval, or in_progress
+   * (1C started). `internal` carries what only the dispatcher itself sets (Task 9's renewals): renewal, pred, carry.
+   */
+  async function submit(harnessId, body, internal = {}) {
+    sweep();
+    const q = validate(body);
+    const id = `req_${crypto.randomBytes(8).toString('hex')}`;
+    const t = now();
+    let r = {
+      v: 1, id, harnessId, state: null, ...q, renewal: internal.renewal === true, pred: internal.pred || null, carry: internal.carry === 'all' ? 'all' : '0',
+      binding: null, price: null, listingName: null, sovguard: false, seller_: null, queueReason: null, decidedBy: null, reason: null, ruleId: null,
+      localId: null, attempts: [], termsChanged: null, createdAt: iso(t), expiresAt: iso(t + EXPIRE_MS),
+    };
+    const refuse = (reason) => {
+      r = save(r, { state: 'refused', reason, decidedBy: 'dispatcher' });
+      audit({ action: 'refuse', by: 'dispatcher', requestId: id, harnessId, decision: 'refuse', reason });
+      moved(r);
+      return { requestId: id, state: r.state, reason };
+    };
+    // Map §5 ruling 3: only model contracts can be bought in this stage.
+    if (q.kind !== 'model') return refuse('kind_not_available');
+    const listing = await client.getService(q.listingId);
+    if (!listing) return refuse('kind_not_available');
+    if (listing.sovguard === true) return refuse('sovguard_v2_unavailable');
+    let binding;
+    try { binding = bindingFor(listing); } catch { return refuse('kind_not_available'); }
+    const price = priceOf(listing, q.mode, q.term, q.deposit);
+    if (!price) return refuse('kind_not_available');
+    const info = await sellerInfo(listing, q.seller);
+    // From here to the decision nothing waits: two requests cannot both pass the same daily cap or pending limit.
+    const m = matchRule(buylists.get(harnessId), {
+      kind: q.kind, seller: q.seller, listingId: q.listingId, mode: q.mode, term: q.term, budget: q.budget,
+      unitPrice: price.unitPrice ?? undefined, firstPayment: price.firstPayment, renewal: r.renewal,
+    }, ruleSpend.today(harnessId, now()));
+    if (m.decision === 'queue' && pendingOf(harnessId) >= PENDING_MAX) {
+      throw httpErr(429, 'too_many_pending', `A harness holds at most ${PENDING_MAX} requests waiting for approval`);
+    }
+    r = { ...r, binding, price, listingName: listing.name || null, sovguard: listing.sovguard === true, seller_: info };
+    const by = m.rule ? `rule:${m.rule.id}` : 'rule:none';
+    if (m.decision === 'deny') {
+      r = save(r, { state: 'refused', reason: 'deny_rule', decidedBy: by, ruleId: m.rule.id });
+      audit({ action: 'deny', by, requestId: id, harnessId, decision: 'deny', reason: 'deny_rule' });
+      moved(r);
+      return { requestId: id, state: r.state, reason: r.reason };
+    }
+    if (m.decision === 'queue') {
+      r = save(r, { state: 'pending_approval', queueReason: m.reason, decidedBy: by });
+      audit({ action: 'queued', by, requestId: id, harnessId, decision: 'queue', reason: m.reason });
+      moved(r);
+      return { requestId: id, state: r.state };
+    }
+    ruleSpend.add(harnessId, m.rule.id, price.firstPayment, now());
+    r = save(r, { ruleId: m.rule.id });
+    audit({ action: 'allow', by, requestId: id, harnessId, decision: 'allow' });
+    r = begin(r, by);
+    return { requestId: id, state: r.state, ...(r.reason ? { reason: r.reason } : {}) };
+  }
+
+  /** Approved: write the localId first, then ask 1C (idempotent on it), then follow the outcome. */
+  function begin(rIn, by) {
+    let r = rIn;
+    if (!r.localId) {
+      const localId = crypto.randomBytes(32).toString('hex');
+      r = save(r, { state: 'approved', decidedBy: by, localId, attempts: [...r.attempts, localId] });
+      moved(r);
+    }
+    try {
+      buyer.requestContract({
+        localId: r.localId, seller: r.seller, listingId: r.listingId, mode: r.mode, term: r.term ?? undefined, budget: r.budget,
+        ...(r.deposit ? { deposit: r.deposit } : {}), binding: { ...r.binding }, ...(r.pred ? { pred: r.pred, carry: r.carry } : {}),
+      });
+    } catch (e) {
+      if (e && /localId|requestContract:/.test(String(e.message))) {
+        r = save(r, { state: 'refused', reason: 'invalid_request' });
+        audit({ action: 'outcome', by: 'dispatcher', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: 'invalid_request' });
+        moved(r);
+        return r;
+      }
+      throw e; // left `approved`: start() asks 1C again with the same localId
+    }
+    r = save(r, { state: 'in_progress' });
+    moved(r, { localId: r.localId });
+    follow(r.localId);
+    return r;
+  }
+
+  function follow(localId) {
+    Promise.resolve(buyer.whenDone(localId)).then((outcome) => settle(localId, outcome)).catch((e) => log(`[approvals] following ${localId.slice(0, 12)}…: ${e.message}`));
+  }
+
+  /** 1C's outcome code becomes the request's state (I11). */
+  async function settle(localId, outcome) {
+    const id = byLocal.get(localId);
+    let r = id && reqs.get(id);
+    if (!r || r.localId !== localId || !['approved', 'in_progress'].includes(r.state) || !outcome) return;
+    if (outcome === 'active') {
+      r = save(r, { state: 'active' });
+      audit({ action: 'outcome', by: 'system', requestId: r.id, harnessId: r.harnessId, decision: 'active' });
+      moved(r, { localId });
+      return;
+    }
+    if (outcome === 'binding_mismatch') {
+      // The seller's terms changed: back to the owner with the new terms; nothing was paid (1C checks before paying).
+      let listing = null;
+      try { listing = await client.getService(r.listingId); } catch { /* shown as refused below */ }
+      let binding = null;
+      try { binding = bindingFor(listing); } catch { /* none */ }
+      const price = listing && priceOf(listing, r.mode, r.term, r.deposit);
+      r = reqs.get(r.id);
+      if (r.localId !== localId) return;
+      if (!binding || !price) {
+        r = save(r, { state: 'refused', reason: 'binding_mismatch' });
+      } else {
+        r = save(r, {
+          state: 'pending_approval', localId: null, queueReason: 'terms_changed', binding, price, listingName: listing.name || null,
+          termsChanged: { from: r.binding.termsHash, to: binding.termsHash }, expiresAt: iso(now() + EXPIRE_MS),
+        });
+      }
+      byLocal.delete(localId);
+      audit({ action: 'outcome', by: 'system', requestId: r.id, harnessId: r.harnessId, decision: r.state, reason: 'binding_mismatch' });
+      moved(r);
+      return;
+    }
+    r = save(r, { state: 'refused', reason: String(outcome) });
+    audit({ action: 'outcome', by: 'system', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: r.reason });
+    moved(r, { localId });
+  }
+
+  function pendingOrConflict(id) {
+    const r = must(id);
+    if (r.state === 'pending_approval' && now() >= Date.parse(r.expiresAt)) expire(r);
+    const cur = reqs.get(r.id);
+    if (cur.state !== 'pending_approval') throw httpErr(409, 'not_pending', `Request ${id} is ${cur.state}, not pending approval`);
+    return cur;
+  }
+
+  /** The owner approves. `addRule` (true, or rule fields to override) puts an allow rule for this purchase first. */
+  async function approve(id, { addRule = false, by = 'owner' } = {}) {
+    let r = pendingOrConflict(id);
+    let ruleId = '_owner';
+    let added = null;
+    if (addRule) {
+      const over = addRule === true ? {} : addRule;
+      if (typeof over !== 'object' || Array.isArray(over)) throw httpErr(400, 'bad_request', 'addRule is true or rule fields');
+      const rule = {
+        effect: 'allow', kind: r.kind, seller: r.seller, listing: r.listingId, modes: [r.mode], maxUnitPrice: r.mode === 'pass' ? null : r.price.unitPrice,
+        maxTotal: r.budget, maxTermDays: r.term, autoRenew: false, dailyCap: r.budget, autoTopUp: null,
+        ...over, effect: 'allow',
+      };
+      let list;
+      try { list = buylists.put(r.harnessId, [rule, ...buylists.get(r.harnessId)]); } catch (e) { throw httpErr(400, 'bad_rule', e.message); }
+      added = list[0];
+      ruleId = added.id;
+    }
+    ruleSpend.add(r.harnessId, ruleId, r.price.firstPayment, now());
+    r = save(r, { ruleId: added ? added.id : null });
+    audit({ action: 'approve', by, requestId: r.id, harnessId: r.harnessId, decision: 'allow' });
+    if (added) audit({ action: 'rule_added', by, requestId: r.id, harnessId: r.harnessId, decision: 'allow', ruleId: added.id });
+    return view(begin(r, by));
+  }
+
+  /** The owner denies. `addDenyRule` puts a deny rule for this seller and listing first. */
+  async function deny(id, { addDenyRule = false, by = 'owner' } = {}) {
+    let r = pendingOrConflict(id);
+    let added = null;
+    if (addDenyRule) {
+      added = buylists.put(r.harnessId, [{ effect: 'deny', kind: r.kind, seller: r.seller, listing: r.listingId }, ...buylists.get(r.harnessId)])[0];
+    }
+    r = save(r, { state: 'refused', reason: 'owner_denied', decidedBy: by });
+    audit({ action: 'deny', by, requestId: r.id, harnessId: r.harnessId, decision: 'deny', reason: 'owner_denied' });
+    if (added) audit({ action: 'rule_added', by, requestId: r.id, harnessId: r.harnessId, decision: 'deny', ruleId: added.id });
+    moved(r);
+    return view(r);
+  }
+
+  function expire(r) {
+    const x = save(r, { state: 'expired', reason: 'expired' });
+    audit({ action: 'expire', by: 'system', requestId: x.id, harnessId: x.harnessId, decision: 'expire', reason: 'expired' });
+    moved(x);
+  }
+
+  /** Expire requests waiting 24 h; forget finished ones after 30 days. */
+  function sweep() {
+    const t = now();
+    for (const r of [...reqs.values()]) {
+      if (r.state === 'pending_approval' && t >= Date.parse(r.expiresAt)) expire(r);
+      else if (DONE.has(r.state) && t - Date.parse(r.updatedAt) > KEEP_DONE_MS) {
+        reqs.delete(r.id);
+        if (r.localId) byLocal.delete(r.localId);
+        try { fs.unlinkSync(path.join(REQ_DIR, `${r.id}.json`)); } catch { /* gone */ }
+      }
+    }
+  }
+
+  // ── pause cases ────────────────────────────────────────────────────────────────────────────────────────────────
+  async function onEvent(type, data = {}) {
+    if (type === 'contract.outcome' && data.localId) return settle(data.localId, data.outcome);
+    if (type !== 'contract.paused' || !/^[0-9a-f]{64}$/.test(String(data.localId || ''))) return undefined;
+    const c = (buyer.listContracts() || []).find((x) => x && x.nonce === data.localId);
+    const reqId = byLocal.get(data.localId);
+    const seller = (c && c.seller) || (reqId && reqs.get(reqId).seller) || null;
+    let listing = null;
+    try { listing = c && c.listing ? await client.getService(c.listing) : null; } catch { /* none */ }
+    const info = seller ? await sellerInfo(listing, seller) : { reputation: null, authenticity: null, record: null };
+    const id = `pause_${data.localId.slice(0, 16)}`;
+    const pc = {
+      id, type: 'pause', localId: data.localId, contractId: data.contractId || (c && c.id) || null, reason: String(data.reason || 'unknown'),
+      harnessId: reqId ? reqs.get(reqId).harnessId : null, seller, seller_: info, state: 'open', openedAt: iso(), resolvedAt: null, choice: null,
+    };
+    pauses.set(id, pc);
+    writeAtomic(path.join(PAUSE_DIR, `${id}.json`), pc);
+    audit({ action: 'pause_case', by: 'system', requestId: id, harnessId: pc.harnessId, decision: 'queue', reason: pc.reason });
+    emit('approval.pause', { caseId: id, localId: pc.localId, contractId: pc.contractId, reason: pc.reason });
+    return pc;
+  }
+
+  /** The owner resolves a pause: resume, resume_checkpoint or end (a dispute comes with 1F). */
+  async function resolvePause(contractId, choice, { by = 'owner' } = {}) {
+    if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_checkpoint or end (a dispute comes with 1F)');
+    const key = String(contractId);
+    const pc = [...pauses.values()].find((p) => p.state === 'open' && (p.localId === key || p.contractId === key));
+    const target = pc ? pc.localId : key;
+    let out;
+    try {
+      out = await buyer.pauseResolution(target, choice);
+    } catch (e) {
+      if (e && e.code === 'unknown_contract') throw httpErr(404, e.code, e.message);
+      if (e && e.code) throw httpErr(409, e.code, e.message);
+      throw e;
+    }
+    if (pc) {
+      const done = { ...pc, state: 'resolved', choice, resolvedAt: iso() };
+      pauses.set(pc.id, done);
+      writeAtomic(path.join(PAUSE_DIR, `${pc.id}.json`), done);
+    }
+    audit({ action: 'pause_resolution', by, requestId: pc ? pc.id : key, harnessId: pc ? pc.harnessId : null, decision: choice });
+    return { contractId: key, choice, result: out ?? null };
+  }
+
+  // ── views ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  /** A request as stored, without purpose (R13: it stays in the request file and the owner's escaped queue view). */
+  function view(r) {
+    const { purpose, seller_, ...rest } = r;
+    return rest;
+  }
+  function spendToday(harnessId) {
+    return Object.values(ruleSpend.today(harnessId, now())).reduce((a, v) => a + BigInt(v), 0n);
+  }
+  function entry(r) {
+    const today = spendToday(r.harnessId);
+    const mine = sats(r.price.firstPayment);
+    return {
+      id: r.id, type: 'purchase', state: r.state, harness: { id: r.harnessId, name: harnessName(r.harnessId) },
+      asked: { kind: r.kind, seller: r.seller, listingId: r.listingId, listingName: escapeText(r.listingName ?? ''), mode: r.mode, term: r.term, budget: r.budget },
+      purpose: escapeText(r.purpose), price: { ...r.price }, seller: r.seller_, sovguard: r.sovguard,
+      spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
+      queueReason: r.queueReason, termsChanged: r.termsChanged, createdAt: r.createdAt, expiresAt: r.expiresAt,
+    };
+  }
+  function pauseEntry(p) {
+    return {
+      id: p.id, type: 'pause', localId: p.localId, contractId: p.contractId, reason: p.reason,
+      harness: p.harnessId ? { id: p.harnessId, name: harnessName(p.harnessId) } : null,
+      seller: { id: p.seller, ...p.seller_ }, openedAt: p.openedAt, choices: [...RESOLUTIONS],
+    };
+  }
+  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases. */
+  function queue() {
+    sweep();
+    const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open').map(pauseEntry)];
+  }
+
+  return {
+    submit, approve, deny, resolvePause, onEvent, sweep, queue, settle,
+    get: (id) => { const r = reqs.get(String(id)); return r ? view(r) : null; },
+    list: ({ harnessId } = {}) => [...reqs.values()].filter((r) => !harnessId || r.harnessId === harnessId).map(view),
+    /** Ask 1C again for every approval it may not have stored (same localId), follow every one in progress. */
+    start() {
+      for (const r of [...reqs.values()]) {
+        try {
+          if (r.state === 'approved') begin(r, r.decidedBy || 'owner');
+          else if (r.state === 'in_progress') follow(r.localId);
+        } catch (e) { log(`[approvals] ${r.id} not resumed: ${e.message}`); }
+      }
+      sweep();
+      if (!timer) { timer = setInterval(() => { try { sweep(); } catch (e) { log(`[approvals] sweep: ${e.message}`); } }, SWEEP_EVERY_MS); timer.unref(); }
+    },
+    stop() { if (timer) clearInterval(timer); timer = null; },
+  };
+}
+
+/** The owner routes for the queue (mounted on the control server; a harness token gets 403 there). */
+function approvalRoutes(ap) {
+  return [
+    { method: 'GET', path: '/v1/owner/approvals', handler: () => ({ status: 200, body: { data: ap.queue() } }) },
+    {
+      method: 'POST', path: '/v1/owner/approvals/:id/approve',
+      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.approve(params.id, { addRule: body.addRule || false }) } }),
+    },
+    {
+      method: 'POST', path: '/v1/owner/approvals/:id/deny',
+      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.deny(params.id, { addDenyRule: body.addDenyRule === true }) } }),
+    },
+    {
+      method: 'POST', path: '/v1/owner/contracts/:id/pause-resolution',
+      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.resolvePause(params.id, body.choice) } }),
+    },
+  ];
+}
+
+/** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
+async function runApprovalsCommand(action, args = [], o = {}, io = console, { port = 9843, token = null, host = '127.0.0.1' } = {}) {
+  const tok = token || fs.readFileSync(path.join(DEFAULT_DIR(), 'control.token'), 'utf8').trim();
+  const call = (method, p, body) => new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const rq = http.request({
+      host, port, method, path: p,
+      headers: { Authorization: `Bearer ${tok}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
+    }, (rs) => {
+      let s = '';
+      rs.on('data', (c) => { s += c; });
+      rs.on('end', () => {
+        let j = null;
+        try { j = s ? JSON.parse(s) : null; } catch { /* below */ }
+        if (rs.statusCode >= 400) reject(new Error(`${rs.statusCode}: ${(j && j.error) || s}`));
+        else resolve(j && j.data);
+      });
+    });
+    rq.on('error', (e) => reject(new Error(`The dispatcher is not answering on ${host}:${port} (${e.code || e.message}): is it running?`)));
+    if (data) rq.write(data);
+    rq.end();
+  });
+  const id = args[0];
+  switch ((action || 'list').toLowerCase()) {
+    case 'list': {
+      const q = await call('GET', '/v1/owner/approvals');
+      if (!q.length) io.log('Nothing waits for approval.');
+      for (const e of q) {
+        if (e.type === 'pause') {
+          io.log(`${e.id}  PAUSED contract ${e.contractId || e.localId}  reason: ${e.reason}  seller ${e.seller.id}  ended early: ${e.seller.record ? e.seller.record.endedEarly : '?'}  not served: ${e.seller.record ? e.seller.record.notServedReports : '?'}`);
+          io.log(`    resolve: j41-dispatcher approvals resolve ${e.contractId || e.localId} resume|resume_checkpoint|end`);
+        } else {
+          io.log(`${e.id}  ${e.harness.name || e.harness.id}  ${e.asked.kind} ${e.asked.mode} ${e.asked.term ?? '-'}d  budget ${e.asked.budget}  first ${e.price.firstPayment} ${e.price.currency || ''}  seller ${e.asked.seller}  (${e.queueReason}${e.termsChanged ? ', terms changed' : ''})`);
+          io.log(`    purpose: ${e.purpose}`);
+          io.log(`    today ${e.spend.today} → ${e.spend.after}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? e.seller.record.endedEarly : '?'}  not served: ${e.seller && e.seller.record ? e.seller.record.notServedReports : '?'}  expires ${e.expiresAt}`);
+        }
+      }
+      return q;
+    }
+    case 'approve': {
+      if (!id) throw new Error('Name the request: approvals approve <id> [--add-rule]');
+      const r = await call('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/approve`, { addRule: o.addRule === true });
+      io.log(`Approved ${id}: ${r.state}${o.addRule ? ' (a rule now allows this purchase)' : ''}.`);
+      return r;
+    }
+    case 'deny': {
+      if (!id) throw new Error('Name the request: approvals deny <id> [--add-rule]');
+      const r = await call('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/deny`, { addDenyRule: o.addRule === true });
+      io.log(`Denied ${id}${o.addRule ? ' (a rule now denies this purchase)' : ''}.`);
+      return r;
+    }
+    case 'resolve': {
+      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_checkpoint|end');
+      const r = await call('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, { choice: args[1] });
+      io.log(`Contract ${id}: ${args[1]}.`);
+      return r;
+    }
+    default:
+      throw new Error(`Unknown approvals action ${action}: list | approve | deny | resolve`);
+  }
+}
+
+module.exports = {
+  createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
+};

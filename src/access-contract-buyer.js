@@ -458,8 +458,11 @@ function createBuyerEngine({
     if (!isAmount(o.budget)) throw new Error('requestContract: budget is a positive amount');
     if (o.deposit !== undefined && !isAmount(o.deposit)) throw new Error('requestContract: deposit is a positive amount');
     const b = o.binding || {};
-    if (o.binding !== undefined && (!HEX64.test(String(b.termsHash || '')) || typeof b.payAddress !== 'string' || !b.payAddress)) {
-      throw new Error('requestContract: binding is {termsHash, payAddress}');
+    // payAddress null: the catalog names none, and the payment rule decides at sign (the seller's i-address or a
+    // primary address on chain); the termsHash stays bound (1D Task 3 ruling).
+    const payOk = b.payAddress === null || (typeof b.payAddress === 'string' && b.payAddress !== '');
+    if (o.binding !== undefined && (!HEX64.test(String(b.termsHash || '')) || !payOk)) {
+      throw new Error('requestContract: binding is {termsHash, payAddress (or null)}');
     }
     const nonce = o.localId || hex(random(32));
     store.create(nonce, {

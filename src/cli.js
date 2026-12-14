@@ -19157,6 +19157,21 @@ program
     }
   });
 
+// Stage 1D Task 4: the approval queue (src/harness-approvals.js), through the running dispatcher's owner routes.
+program
+  .command('approvals [action] [args...]')
+  .description('Purchases waiting for you, and paused contracts — actions: list (default) | approve <id> | deny <id> | '
+    + 'resolve <contract-id> resume|resume_checkpoint|end. Talks to the running dispatcher on loopback.')
+  .option('--add-rule', 'approve: also allow this purchase from now on; deny: also deny it from now on')
+  .action(async (action, args = [], options) => {
+    try {
+      await require('./harness-approvals').runApprovalsCommand(action, args, options, console, { port: cfg.runtime.control_api_port });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
 // Stage 1D Task 3: a harness's buy list (src/harness-buylist.js). The first matching rule decides.
 program
   .command('buylist [action] [args...]')
