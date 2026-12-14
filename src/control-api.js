@@ -13,7 +13,7 @@
  * impossible. This mirrors brainbox's serve.token / auth.py idiom so the two
  * daemons feel the same to operate.
  *
- * v1 surface (read-only skeleton; write endpoints land in a later increment):
+ * v1 surface (owner-only reads below; stage 1D mounts the owner write routes and the harness routes):
  *   GET /v1/status          — uptime, pool, queue
  *   GET /v1/agents          — registered agents + state
  *   GET /v1/jobs            — active jobs + queue depth
@@ -132,12 +132,89 @@ function createEventBus() {
 }
 
 // ─────────────────────────────────────────
+// Roles and the loopback boundary (stage 1D Task 1, I9)
+// ─────────────────────────────────────────
+
+/** Paths a harness token may call; every other path takes the owner (control) token. */
+const HARNESS_PREFIX = '/v1/harness/';
+/** Request bodies: JSON only, at most 1 MB. */
+const BODY_MAX = 1024 * 1024;
+const BIND_HOST = '127.0.0.1';
+
+function bearerOf(req) {
+  const m = /^Bearer\s+(.+)$/i.exec((req.headers && req.headers['authorization']) || '');
+  return m ? m[1].trim() : null;
+}
+
+/**
+ * The caller's role: the control token is the owner; a registered harness token (looked up by `harnessByToken`,
+ * which compares hashes: stage 1D Task 2) is that harness. Anything else is no one.
+ */
+function authenticate(req, { ownerToken, harnessByToken } = {}) {
+  const tok = bearerOf(req);
+  if (!tok) return null;
+  if (ownerToken && checkAuth(req, ownerToken)) return { role: 'owner' };
+  if (typeof harnessByToken === 'function') {
+    const h = harnessByToken(tok);
+    if (h && typeof h.id === 'string' && h.id) return { role: 'harness', harnessId: h.id };
+  }
+  return null;
+}
+
+/** `/v1/harness/*` takes either role; every other path the owner role only. */
+function requireRole(pathname, auth) {
+  if (!auth) return false;
+  if (auth.role === 'owner') return true;
+  return auth.role === 'harness' && typeof pathname === 'string' && pathname.startsWith(HARNESS_PREFIX);
+}
+
+/** Only the two loopback forms of this server's own address (a page elsewhere cannot rebind a name to us). */
+function checkHost(req, port) {
+  const h = req.headers && req.headers.host;
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+}
+
+const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
+
+/** Read a JSON body of at most BODY_MAX bytes. An empty body is {}. */
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let over = false;
+    req.on('data', (c) => {
+      if (over) return;
+      size += c.length;
+      if (size > BODY_MAX) { over = true; chunks.length = 0; return; }
+      chunks.push(c);
+    });
+    req.on('error', reject);
+    req.on('end', () => {
+      if (over) return reject(httpError(413, `A request body is at most ${BODY_MAX} bytes`, 'body_too_large'));
+      if (size === 0) return resolve({});
+      const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (type !== 'application/json') return reject(httpError(415, 'A request body is JSON (Content-Type: application/json)', 'unsupported_media_type'));
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(httpError(400, 'The request body is not valid JSON', 'bad_json')); }
+    });
+  });
+}
+
+function compileRoute(r) {
+  const names = [];
+  const re = new RegExp(`^${r.path.split('/').map((seg) => {
+    if (seg.startsWith(':')) { names.push(seg.slice(1)); return '([^/]+)'; }
+    return seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join('/')}$`);
+  return { method: r.method, path: r.path, handler: r.handler, re, names };
+}
+
+// ─────────────────────────────────────────
 // HTTP server
 // ─────────────────────────────────────────
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), ...headers });
   res.end(payload);
 }
 
@@ -145,71 +222,119 @@ function sendJson(res, status, body) {
  * Start the control API.
  * @param {object} state — dispatcher state (shared with the ctl socket)
  * @param {object} handlers — { getAgentSession }
- * @param {object} opts — { port, startedAt, bus }
- * @returns {{ server, bus, token }}
+ * @param {object} opts — { port, startedAt, bus, harnessByToken, routes }
+ *   routes: [{method, path ('/v1/…', ':name' segments), handler(ctx) → {status, body, headers?} | undefined}]
+ *   A handler that returns undefined has written the response itself (a stream).
+ * @returns {{ server, bus, token, routes, mount }}
  */
 function startControlApi(state, handlers, opts = {}) {
   const {
     buildStatus, buildJobs, buildJob, buildAgents, buildEarnings,
   } = require('./control.js');
 
+  if (opts.host !== undefined && opts.host !== BIND_HOST) {
+    throw new Error(`The control API binds ${BIND_HOST} only (asked for ${opts.host})`);
+  }
   const token = ensureToken();
   const bus = opts.bus || createEventBus();
   const startedAt = opts.startedAt || Date.now();
   const port = opts.port ?? 9843; // allow port 0 (ephemeral) for tests
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const route = url.pathname;
+  const table = [];
+  const mount = (routes) => {
+    for (const r of routes || []) {
+      if (!r || !['GET', 'POST', 'PUT', 'DELETE'].includes(r.method) || typeof r.path !== 'string' || !r.path.startsWith('/v1/') || typeof r.handler !== 'function') {
+        throw new Error(`A control route is {method, path under /v1/, handler}: ${r && r.method} ${r && r.path}`);
+      }
+      if (table.some((x) => x.method === r.method && x.path === r.path)) throw new Error(`Route ${r.method} ${r.path} is mounted twice`);
+      table.push(compileRoute(r));
+    }
+  };
 
-      if (req.method !== 'GET') {
-        return sendJson(res, 405, { error: 'method not allowed (v1 is read-only)' });
-      }
-      if (!route.startsWith('/v1/')) {
-        return sendJson(res, 404, { error: 'not found', hint: 'API is under /v1/' });
-      }
-      if (!checkAuth(req, token)) {
-        res.setHeader('WWW-Authenticate', 'Bearer');
-        return sendJson(res, 401, { error: 'unauthorized — send Authorization: Bearer <control.token>' });
-      }
-
-      if (route === '/v1/status') {
-        return sendJson(res, 200, buildStatus(state, startedAt));
-      }
-      if (route === '/v1/agents') {
-        return sendJson(res, 200, buildAgents(state));
-      }
-      if (route === '/v1/jobs') {
-        return sendJson(res, 200, buildJobs(state));
-      }
-      const jobMatch = /^\/v1\/jobs\/([^/]+)$/.exec(route);
-      if (jobMatch) {
-        const detail = buildJob(state, decodeURIComponent(jobMatch[1]));
-        if (!detail) return sendJson(res, 404, { error: 'job not active' });
-        return sendJson(res, 200, detail);
-      }
-      if (route === '/v1/earnings') {
-        return sendJson(res, 200, await buildEarnings(state, handlers.getAgentSession));
-      }
-      if (route === '/v1/events') {
-        const since = parseInt(url.searchParams.get('since') || '0', 10);
-        return sendJson(res, 200, bus.query(Number.isNaN(since) ? 0 : since));
-      }
-      if (route === '/v1/leases') {
+  // Today's read routes, unchanged, now owner-only (I9).
+  mount([
+    { method: 'GET', path: '/v1/status', handler: () => ({ status: 200, body: buildStatus(state, startedAt) }) },
+    { method: 'GET', path: '/v1/agents', handler: () => ({ status: 200, body: buildAgents(state) }) },
+    { method: 'GET', path: '/v1/jobs', handler: () => ({ status: 200, body: buildJobs(state) }) },
+    {
+      method: 'GET', path: '/v1/jobs/:id', handler: (ctx) => {
+        const detail = buildJob(state, ctx.params.id);
+        return detail ? { status: 200, body: detail } : { status: 404, body: { error: 'job not active' } };
+      },
+    },
+    { method: 'GET', path: '/v1/earnings', handler: async () => ({ status: 200, body: await buildEarnings(state, handlers.getAgentSession) }) },
+    {
+      method: 'GET', path: '/v1/events', handler: (ctx) => {
+        const since = parseInt(ctx.url.searchParams.get('since') || '0', 10);
+        return { status: 200, body: bus.query(Number.isNaN(since) ? 0 : since) };
+      },
+    },
+    {
+      method: 'GET', path: '/v1/leases', handler: () => {
         // S5 — compute-supply leases. Empty array when [compute] is disabled.
         const { getCurrentController } = require('./compute-supply');
         const ctrl = getCurrentController();
-        return sendJson(res, 200, { leases: ctrl ? ctrl.getLeases() : [] });
-      }
+        return { status: 200, body: { leases: ctrl ? ctrl.getLeases() : [] } };
+      },
+    },
+  ]);
+  mount(opts.routes);
 
-      return sendJson(res, 404, { error: `unknown endpoint: ${route}` });
+  const server = http.createServer(async (req, res) => {
+    try {
+      const bound = server.address()?.port ?? port;
+      if (!checkHost(req, bound)) {
+        req.resume();
+        return sendJson(res, 403, { error: 'Host must be 127.0.0.1 or localhost on this port' });
+      }
+      const url = new URL(req.url, `http://${BIND_HOST}`);
+      const route = url.pathname;
+
+      if (!route.startsWith('/v1/')) {
+        req.resume();
+        return sendJson(res, 404, { error: 'not found', hint: 'API is under /v1/' });
+      }
+      const auth = authenticate(req, { ownerToken: token, harnessByToken: opts.harnessByToken });
+      if (!auth) {
+        req.resume();
+        res.setHeader('WWW-Authenticate', 'Bearer');
+        return sendJson(res, 401, { error: 'unauthorized — send Authorization: Bearer <control.token> or a harness token' });
+      }
+      if (!requireRole(route, auth)) {
+        req.resume();
+        return sendJson(res, 403, { error: 'this path is for the owner' });
+      }
+      const matches = table.map((r) => ({ r, m: r.re.exec(route) })).filter((x) => x.m);
+      if (!matches.length) {
+        req.resume();
+        return sendJson(res, 404, { error: `unknown endpoint: ${route}` });
+      }
+      const hit = matches.find((x) => x.r.method === req.method);
+      if (!hit) {
+        req.resume();
+        return sendJson(res, 405, { error: `method not allowed on ${route}` }, { Allow: matches.map((x) => x.r.method).join(', ') });
+      }
+      const params = {};
+      try {
+        hit.r.names.forEach((n, i) => { params[n] = decodeURIComponent(hit.m[i + 1]); });
+      } catch {
+        req.resume();
+        return sendJson(res, 400, { error: 'bad path' });
+      }
+      const body = req.method === 'GET' ? (req.resume(), {}) : await readJsonBody(req);
+      const out = await hit.r.handler({ req, res, url, route, params, auth, body, state, handlers, bus });
+      if (out === undefined) return undefined;
+      return sendJson(res, out.status || 200, out.body === undefined ? {} : out.body, out.headers || {});
     } catch (e) {
-      return sendJson(res, 500, { error: e.message });
+      if (res.headersSent) { try { res.end(); } catch {} return undefined; }
+      if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) {
+        return sendJson(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
+      }
+      return sendJson(res, 500, { error: e && e.message });
     }
   });
 
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, BIND_HOST, () => {
     const bound = server.address()?.port ?? port;
     console.log(`[ControlAPI] http://127.0.0.1:${bound}/v1/  (bearer token: ${TOKEN_PATH()})`);
   });
@@ -217,7 +342,7 @@ function startControlApi(state, handlers, opts = {}) {
     console.error(`[ControlAPI] Server error: ${err.message}`);
   });
 
-  return { server, bus, token };
+  return { server, bus, token, routes: table.map((r) => ({ method: r.method, path: r.path })), mount };
 }
 
 function stopControlApi(handle) {
@@ -232,6 +357,12 @@ module.exports = {
   createEventBus,
   ensureToken,
   checkAuth,
+  authenticate,
+  requireRole,
+  checkHost,
+  httpError,
+  HARNESS_PREFIX,
+  BODY_MAX,
   TOKEN_PATH,
   EVENTS_PATH,
   RING_CAP,
