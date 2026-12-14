@@ -25,6 +25,7 @@
 
 const crypto = require('crypto');
 const { ed25519 } = require('@noble/curves/ed25519');
+const { verifyEd25519 } = require('./contract-ed25519.js');
 const { generateSealKeys, wrapSecret, unwrapSecret } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { encodeWrap, decodeWrap, wrapHash, encodeSealPublicKey } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
@@ -1104,7 +1105,7 @@ function createBuyerEngine({
       if (r.ok) {
         const a = r.answer || {};
         let good = false;
-        try { good = a.text === text && ed25519.verify(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(text, 'utf8'), ch.sellerPub); } catch { good = false; }
+        try { good = a.text === text && verifyEd25519(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(text, 'utf8'), ch.sellerPub); } catch { good = false; }
         if (!good) { fault(nonce, 'a checkpoint countersignature that does not verify'); refusals.set(nonce, 'fault'); return false; }
         edit(nonce, (l) => {
           l.cp = { seq, at: now(), calls: 0, units: totals.units, price: fromSats(totals.priceSats), final };
@@ -1190,7 +1191,7 @@ function createBuyerEngine({
     let ok = false;
     try {
       ok = buildContractCheckpointText({ nonce, seq: Number(m[2]), units, price: m[4], final: false, ts: Number(m[6]) }) === proposal.text
-        && ed25519.verify(Buffer.from(String(proposal.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
+        && verifyEd25519(Buffer.from(String(proposal.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
     } catch { ok = false; }
     if (!ok) return false;
     // Signed by the seller: a total the buyer cannot stand behind pauses the contract.
@@ -1204,7 +1205,7 @@ function createBuyerEngine({
     try {
       const r = await control(nonce, '/j41/checkpoint', { text: proposal.text, buyerSig });
       const a = (r && r.ok && r.answer) || {};
-      taken = a.text === proposal.text && ed25519.verify(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
+      taken = a.text === proposal.text && verifyEd25519(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(proposal.text, 'utf8'), ch.sellerPub);
     } catch (e) {
       if (e === STOP) throw e;
       taken = false;

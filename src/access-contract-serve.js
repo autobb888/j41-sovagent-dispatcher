@@ -23,6 +23,7 @@ const ZERO_HASH = '0'.repeat(64);
 const { sealFrame, openFrame, verifyFrank, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { buildContractCheckpointText, buildContractStatementText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { ed25519 } = require('@noble/curves/ed25519');
+const { verifyEd25519 } = require('./contract-ed25519.js');
 const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
@@ -484,7 +485,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
   function verifyBuyer(rec, text, sigHex) {
     if (typeof sigHex !== 'string' || !/^[0-9a-f]{128}$/.test(sigHex)) return false;
     try {
-      return ed25519.verify(Buffer.from(sigHex, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(rec.buyerSigPk, 'hex'));
+      return verifyEd25519(Buffer.from(sigHex, 'hex'), Buffer.from(text, 'utf8'), Buffer.from(rec.buyerSigPk, 'hex'));
     } catch {
       return false;
     }

@@ -1,0 +1,92 @@
+[
+ {
+  "name": "valid",
+  "why": "an ordinary signature",
+  "pub": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "5d39bcf5b03e48200586c0369d62e34133b83f8d94a08e56d066507caa00fe2fd7bf4a5f52cd3956156b3759f21c0f0f59bc59f2dfaa92e54d9d8eeee6f91a01",
+  "strict": true,
+  "openssl": true,
+  "permissive": true
+ },
+ {
+  "name": "s_plus_l",
+  "why": "S replaced by S + L (not reduced below the group order)",
+  "pub": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "5d39bcf5b03e48200586c0369d62e34133b83f8d94a08e56d066507caa00fe2fc49340bc6c304caeeb072ffcd016ee2359bc59f2dfaa92e54d9d8eeee6f91a11",
+  "strict": false,
+  "openssl": false,
+  "permissive": false
+ },
+ {
+  "name": "identity_key",
+  "why": "the public key is the identity point; R the identity, S = 0",
+  "pub": "0100000000000000000000000000000000000000000000000000000000000000",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "strict": false,
+  "openssl": true,
+  "permissive": true
+ },
+ {
+  "name": "order8_key",
+  "why": "the public key is a point of order 8; R the identity, S = 0",
+  "pub": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "strict": false,
+  "openssl": false,
+  "permissive": true
+ },
+ {
+  "name": "noncanonical_identity_key",
+  "why": "the identity point encoded with y = p + 1; R the identity, S = 0",
+  "pub": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "strict": false,
+  "openssl": true,
+  "permissive": true
+ },
+ {
+  "name": "noncanonical_r",
+  "why": "R the identity encoded with y = p + 1, S = k·a",
+  "pub": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fe4630cb2ad7e7166efbe351b8e4f3a4fcd9a7e2cc115a115cced9f92a31d330a",
+  "strict": false,
+  "openssl": false,
+  "permissive": true
+ },
+ {
+  "name": "identity_r",
+  "why": "R the identity (canonical), S = k·a",
+  "pub": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "0100000000000000000000000000000000000000000000000000000000000000e4630cb2ad7e7166efbe351b8e4f3a4fcd9a7e2cc115a115cced9f92a31d330a",
+  "strict": true,
+  "openssl": true,
+  "permissive": true
+ },
+ {
+  "name": "mixed_order_key",
+  "why": "the key A + T8 (T8 of order 8), S = r + k·a: only the cofactored equation holds",
+  "pub": "1f4f580e73ac208f06760190e9edc6f5916775dabd9c1cdca393175c2d6d1083",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "cb2df73d787bcc2c421c68b963a2974372466e30088c8beba19ba78613e87d203d0b6a9ad0bf60bfe6c0d85a2e745b0f96e20eaa4087a214e0f787a49022f605",
+  "strict": true,
+  "openssl": false,
+  "permissive": true
+ },
+ {
+  "name": "wrong_message",
+  "why": "a valid signature over another message",
+  "pub": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "msg": "4a34312d434f4e54524143542d434845434b504f494e547c763a317c65646765",
+  "sig": "7da42e02bc30358dd63d5b4471b18c496cb7bfa336a4cdc2a97984c2f8fe8beb6a58074026743b8174aead4af5e8f90a5fa27c8cfa2a4b713389f290542e5a00",
+  "strict": false,
+  "openssl": false,
+  "permissive": false
+ }
+]
