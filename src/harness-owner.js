@@ -295,6 +295,27 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
     },
     { method: 'GET', path: '/v1/owner/spend', handler: () => ({ status: 200, body: { data: spend() } }) },
     { method: 'GET', path: '/v1/owner/seller/contracts', handler: () => ({ status: 200, body: { data: sellers() } }) },
+    // 1F Task 8: the seller's open contract disputes, and the owner's answer (nothing answers on its own).
+    {
+      method: 'GET', path: '/v1/owner/seller/disputes', handler: () => {
+        const out = [];
+        for (const [agentId, rt] of sellerRuntimes() || new Map()) {
+          if (rt && typeof rt.disputes === 'function') for (const d of rt.disputes()) out.push({ agentId, ...d });
+        }
+        return { status: 200, body: { data: out } };
+      },
+    },
+    {
+      method: 'POST', path: '/v1/owner/seller/contracts/:id/answer', handler: guard(async ({ params, body }) => {
+        if (body.answer !== 'accept' && body.answer !== 'reject') throw httpErr(400, 'bad_answer', 'An answer is accept or reject');
+        for (const [, rt] of sellerRuntimes() || new Map()) {
+          if (!rt || !rt.store || typeof rt.answerDispute !== 'function') continue;
+          if (!rt.store.list().some((c) => c.role === 'seller' && c.id === params.id)) continue;
+          return { status: 200, body: { data: await rt.answerDispute(params.id, body.answer) } };
+        }
+        throw httpErr(404, 'unknown_contract', `No seller contract ${String(params.id).slice(0, 64)}`);
+      }),
+    },
     {
       method: 'GET', path: '/v1/owner/seller/capacity', handler: () => {
         const { poolStats } = require('./access-contract-admission');

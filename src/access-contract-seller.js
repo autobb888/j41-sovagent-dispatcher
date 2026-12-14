@@ -28,7 +28,7 @@ const { unwrapSecret, wrapSecret } = require('@junction41/sovagent-sdk/dist/cryp
 const { decodeWrap, encodeWrap, wrapHash, decodeSealPublicKey } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const {
-  buildContractText, buildContractAcceptText, buildContractFullText, contractRef,
+  buildContractText, buildContractAcceptText, buildContractFullText, contractRef, buildContractDisputeAnswerText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { intakeKeypair } = require('./access-contract-intake');
@@ -87,7 +87,7 @@ function rebuildBuyerText(c) {
  */
 function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
-  now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes,
+  now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -265,7 +265,58 @@ function createSellerEngine({
     const rec = store.get(c.nonce);
     if (!rec || rec.role !== 'seller' || !rec.answer || !rec.answer.text) return { ok: false, reason: 'unknown' };
     await sync(c, rec);
+    if (type === 'contract.disputed' || type === 'contract.dispute_resolved') await readDispute(c);
     return { ok: true };
+  }
+
+  // ── 1F: disputes. The owner answers (contracts answer); unanswered, Junction41 finds for the buyer at the deadline. ──
+  const codeErr = (code, message) => Object.assign(new Error(message), { code });
+  /** Keep Junction41's dispute as the owner's note; tell the owner once when it opens and once when it is found. */
+  function writeNote(c, d, pausedAt) {
+    const was = store.get(c.nonce).dispute || null;
+    const note = {
+      disputeId: String(d.id), state: String(d.state), how: d.how == null ? null : String(d.how),
+      buyerUnits: Number(d.buyerUnits), sellerUnits: Number(d.sellerUnits), deadlineAt: d.deadlineAt || null,
+    };
+    store.update(c.nonce, (r) => { r.dispute = note; if (pausedAt !== undefined) r.disputeSeenPause = pausedAt; });
+    store.flush();
+    const fresh = !was || was.disputeId !== note.disputeId;
+    const base = { localId: c.nonce, contractId: c.id, disputeId: note.disputeId };
+    if (note.state === 'open' && fresh) {
+      log(`${tag(c.nonce)} disputed by the buyer: the buyer counts ${note.buyerUnits} units, you ${note.sellerUnits}; answer by ${note.deadlineAt} `
+        + `(unanswered, Junction41 finds for the buyer): j41-dispatcher contracts answer ${c.id} accept|reject`);
+      emit('contract.disputed', { ...base, buyerUnits: note.buyerUnits, sellerUnits: note.sellerUnits, deadlineAt: note.deadlineAt });
+    } else if (note.state !== 'open' && (fresh || was.state === 'open')) {
+      log(`${tag(c.nonce)} dispute ${note.disputeId} found: ${note.state}${note.how ? ` (${note.how})` : ''}`);
+      emit('contract.dispute_resolved', { ...base, state: note.state, reason: note.how });
+    }
+    return note;
+  }
+  /** Read the contract's latest dispute from Junction41 (none: null). */
+  async function readDispute(c) {
+    let d;
+    try { d = await client.getContractDispute(c.id); } catch (e) { if (e && e.statusCode === 404) { store.update(c.nonce, (r) => { r.disputeSeenPause = c.pausedAt ?? null; }); return null; } throw e; }
+    return writeNote(c, d, c.pausedAt ?? null);
+  }
+  /** The open disputes, for the owner: both counts and the deadline. */
+  function disputes() {
+    return store.list().filter((r) => r.role === 'seller' && r.dispute && r.dispute.state === 'open').map((r) => ({
+      contractId: r.id, localId: r.nonce, disputeId: r.dispute.disputeId, buyerUnits: r.dispute.buyerUnits,
+      sellerUnits: r.dispute.sellerUnits, deadlineAt: r.dispute.deadlineAt,
+    }));
+  }
+  /** The owner's answer: signed with the seller identity (the constrained signer) and posted. */
+  async function answerDispute(contractId, answer) {
+    if (answer !== 'accept' && answer !== 'reject') throw codeErr('bad_answer', 'An answer is accept or reject');
+    const rec = store.list().find((r) => r.role === 'seller' && r.id === contractId);
+    if (!rec) throw codeErr('unknown_contract', `No seller contract ${String(contractId).slice(0, 64)}`);
+    let d = null;
+    try { d = await client.getContractDispute(contractId); } catch (e) { if (!(e && e.statusCode === 404)) throw e; }
+    if (!d || d.state !== 'open') throw codeErr('no_open_dispute', `Contract ${contractId} has no open dispute`);
+    const text = buildContractDisputeAnswerText({ nonce: rec.nonce, answer, ts: now() });
+    const out = await client.answerContractDispute(contractId, { text, signature: await signer.signMessage(text) });
+    const note = writeNote({ id: contractId, nonce: rec.nonce }, out);
+    return { contractId, disputeId: note.disputeId, state: note.state, how: note.how };
   }
 
   /**
@@ -302,6 +353,11 @@ function createSellerEngine({
           out.answered += 1;
         } else if (rec.answer && rec.answer.text) {
           await sync(c, rec);
+          // 1F: a paused contract's dispute is read again unless this pause was read and its dispute is not open.
+          const note = store.get(c.nonce).dispute;
+          if (c.state === 'paused' && ((note && note.state === 'open') || store.get(c.nonce).disputeSeenPause !== (c.pausedAt ?? null) || !('disputeSeenPause' in store.get(c.nonce)))) {
+            await readDispute(c);
+          }
           out.synced += 1;
         }
       } catch (e) {
@@ -330,7 +386,35 @@ function createSellerEngine({
     return out;
   }
 
-  return { onContractRequested, onContractEvent, reconcile };
+  return { onContractRequested, onContractEvent, reconcile, disputes, answerDispute };
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE };
+/** `j41-dispatcher contracts disputes | answer <contract-id> accept|reject`: a client of the running dispatcher's owner routes. */
+async function runContractsCommand(action, args = [], o = {}, io = console, opts = {}) {
+  const { controlCall } = require('./control-client');
+  const { untrusted } = require('./untrusted.js');
+  const u = (v, max = 80) => untrusted(v == null ? '?' : String(v), max);
+  switch ((action || 'disputes').toLowerCase()) {
+    case 'disputes': {
+      const list = await controlCall('GET', '/v1/owner/seller/disputes', null, opts);
+      if (!list.length) io.log('No open disputes.');
+      for (const d of list) {
+        io.log(`${u(d.contractId)}  DISPUTED (${u(d.agentId)})  you ${u(d.sellerUnits)} units, the buyer ${u(d.buyerUnits)}  answer by ${u(d.deadlineAt)}`);
+        io.log(`    answer: j41-dispatcher contracts answer ${u(d.contractId)} accept|reject  (unanswered, Junction41 finds for the buyer)`);
+      }
+      return list;
+    }
+    case 'answer': {
+      const id = args[0];
+      const answer = args[1];
+      if (!id || (answer !== 'accept' && answer !== 'reject')) throw new Error('contracts answer <contract-id> accept|reject');
+      const r = await controlCall('POST', `/v1/owner/seller/contracts/${encodeURIComponent(id)}/answer`, { answer }, opts);
+      io.log(`Contract ${u(id)}: ${answer}ed — the dispute is ${u(r.state)}.`);
+      return r;
+    }
+    default:
+      throw new Error(`Unknown action: ${action} (disputes | answer <contract-id> accept|reject)`);
+  }
+}
+
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE, runContractsCommand };

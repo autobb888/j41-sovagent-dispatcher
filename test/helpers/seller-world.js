@@ -32,6 +32,10 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   const records = new Map();
   const answers = [];
   const logs = [];
+  // 1F Task 8: what the engine emits, Junction41's latest dispute per contract, and the answers posted.
+  const events = [];
+  const disputes = new Map();
+  const disputeAnswers = [];
   const client = {
     getContract: async (id) => records.get(id),
     listContracts: async (q = {}) => [...records.values()].filter((r) => r.seller === SELLER && (!q.state || r.state === q.state)),
@@ -41,6 +45,20 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
       if (body.text && records.has(id)) records.set(id, { ...records.get(id), state: 'accepted' });
       return { id };
     },
+    getContractDispute: async (id) => {
+      const d = disputes.get(id);
+      if (!d) throw Object.assign(new Error('This contract has no dispute'), { statusCode: 404, code: 'CONTRACT_DISPUTE_NONE' });
+      return d;
+    },
+    answerContractDispute: async (id, body) => {
+      disputeAnswers.push({ id, body });
+      const d = disputes.get(id);
+      if (!d || d.state !== 'open') throw Object.assign(new Error('No open dispute'), { statusCode: 409, code: 'CONTRACT_DISPUTE_NONE' });
+      const accept = /\|Answer:accept\|/.test(body.text);
+      const next = { ...d, state: accept ? 'found_buyer' : 'found_seller', how: accept ? 'accepted' : 'rejected' };
+      disputes.set(id, next);
+      return next;
+    },
   };
   const engine = createSellerEngine({
     seller: SELLER, network: 'verustest', client, intakeStore, store,
@@ -49,7 +67,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
       : { ok: false, reason: 'chain_mismatch' }) },
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
-    now: () => NOW, log: (l) => logs.push(l), txCheck,
+    now: () => NOW, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
   });
   const request = async (over = {}) => {
     const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: sellerIntake.keypair.pub,
@@ -57,7 +75,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     records.set(req.record.id, req.record);
     return req;
   };
-  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, client };
+  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, client, events, disputes, disputeAnswers };
 }
 
 module.exports = { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore };

@@ -208,10 +208,12 @@ function createContractSigner({ wif, network = 'verustest', seller }) {
   if (!wif || !I_ADDR.test(String(seller || ''))) throw new Error('createContractSigner: a key and the seller i-address are required');
   const accept = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:[0-9a-f]{64}\|Ref:[0-9a-f]{64}\|SellerSig:[0-9a-f]{64}\|SWrap:[0-9a-f]{64}\|SG-ToSeller:(on|off)@[0-9]{1,7}\|Ts:[0-9]{1,12}$/;
   const full = /^J41-CONTRACT-FULL\|v:1\|Nonce:[0-9a-f]{64}\|Listing:[^|\r\n]{1,256}\|Ts:[0-9]{1,12}$/;
+  // 1F: the seller's answer to a count dispute (the owner's command; nothing answers on its own).
+  const answer = /^J41-CONTRACT-DISPUTE-ANSWER\|v:1\|Nonce:[0-9a-f]{64}\|Answer:(?:accept|reject)\|Ts:[0-9]{1,12}$/;
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !(accept.test(text) || full.test(text))) {
-        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept or full answer is signed here');
+      if (typeof text !== 'string' || !(accept.test(text) || full.test(text) || answer.test(text))) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept, full answer or dispute answer is signed here');
       }
       return signMessage(wif, text, network);
     },

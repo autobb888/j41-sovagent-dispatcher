@@ -14380,6 +14380,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // 1D Task 5: the store and key checker this agent's buyer engine uses too (one per agent).
     context: contractContextsOf(state).for(agentInfo.id),
     log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
+    emit: (type, data) => { if (typeof state.emitEvent === 'function') state.emitEvent(type, { agentId: agentInfo.id, ...data }); },
     // Task 8: the agent's own upstream (its API endpoint config), read per call so a changed endpoint takes effect.
     upstreamConfig: () => (state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentInfo.id)) || null,
   });
@@ -15096,6 +15097,8 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'contract.extended':
     case 'contract.ended':
     case 'contract.settled':
+    case 'contract.disputed': // 1F: the seller's owner is told; the buyer reads the finding
+    case 'contract.dispute_resolved':
     case 'contract.requested': {
       if (state._frontDoor && data && typeof data.contractId === 'string') {
         state._frontDoor.onContractEvent(agentInfo.id, event, data.contractId)
@@ -19262,6 +19265,20 @@ program
     try {
       await ensureKeystoreUnlockedIfEncrypted();
       await require('./harness-registry').runHarnessCommand(action, args, options);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+// Stage 1F Task 8: the seller's contract disputes (src/access-contract-seller.js), through the running dispatcher.
+program
+  .command('contracts [action] [args...]')
+  .description('Contracts you sell — actions: disputes (default) | answer <contract-id> accept|reject. '
+    + 'Nothing answers a dispute on its own: unanswered at its deadline (72 hours), Junction41 finds for the buyer.')
+  .action(async (action, args = []) => {
+    try {
+      await require('./access-contract-seller').runContractsCommand(action, args, {}, console, { port: cfg.runtime.control_api_port });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

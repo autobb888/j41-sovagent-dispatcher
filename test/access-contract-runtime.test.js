@@ -202,12 +202,16 @@ test('the CLI starts a runtime for a selling agent, through its session client, 
   const rt = state.contractRuntimes.get(agentInfo.id);
   await rt.first;
   assert.equal(client.calls.bindings.length, 1, 'the intake binding went out through the session client');
+  // 1F: the owner's dispute commands reach the runtime's engine.
+  assert.deepEqual(rt.disputes(), []);
+  await assert.rejects(rt.answerDispute('c-none', 'accept'), (e) => e.code === 'unknown_contract');
   rt.stop();
   const seen = [];
   state.agents.push(agentInfo);
   state.contractRuntimes.set(agentInfo.id, { onContractEvent: async (ev, id) => { seen.push([ev, id]); return { ok: true }; } });
   const events = ['contract.requested', 'contract.topup', 'contract.accepted', 'contract.refused', 'contract.active', 'contract.paused',
-    'contract.suspended', 'contract.expired_unpaid', 'contract.extended', 'contract.ended', 'contract.settled'];
+    'contract.suspended', 'contract.expired_unpaid', 'contract.extended', 'contract.ended', 'contract.settled',
+    'contract.disputed', 'contract.dispute_resolved']; // 1F
   for (const ev of events) await handleWebhookEvent(state, agentInfo.id, { event: ev, data: { contractId: 'c-1', nonce: 'n', state: 'x' } });
   assert.deepEqual(seen, events.map((ev) => [ev, 'c-1']));
   await handleWebhookEvent(state, agentInfo.id, { event: 'contract.requested', data: {} });

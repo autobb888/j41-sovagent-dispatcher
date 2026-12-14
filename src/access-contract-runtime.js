@@ -63,6 +63,8 @@ function createContractRuntime({
   // 1D Task 5: the agent's one contract context (createContractContexts), shared with its buyer engine. Without it the
   // runtime makes its own, as before.
   context = null,
+  // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
+  emit = () => {},
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -74,7 +76,7 @@ function createContractRuntime({
     seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, now, log,
     signer: createContractSigner({ wif, network, seller: iAddress }),
     listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
-    random: crypto.randomBytes,
+    random: crypto.randomBytes, emit,
   });
   const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
 
@@ -118,6 +120,9 @@ function createContractRuntime({
     first,
     onContractEvent: (type, id) => engine.onContractEvent(type, id),
     reconcile,
+    /** 1F: the open disputes, and the owner's answer to one. */
+    disputes: () => engine.disputes(),
+    answerDispute: (id, answer) => engine.answerDispute(id, answer),
     /** Task 8: a sealed call, after the route has checked the relay's HMAC. The engine keeps its own clock (ms). */
     serve: (nonce, body, res) => serving.serve(nonce, body, res),
     stop() {

@@ -130,6 +130,7 @@ test('every owner route answers the owner and refuses a harness token', async ()
       'POST /v1/owner/contracts/:id/topup', 'GET /v1/owner/spend', 'GET /v1/owner/seller/contracts', 'GET /v1/owner/seller/capacity',
       'GET /v1/owner/approvals', 'POST /v1/owner/approvals/:id/approve', 'POST /v1/owner/approvals/:id/deny', 'POST /v1/owner/contracts/:id/pause-resolution',
       'POST /v1/owner/contracts/:id/payment',
+      'GET /v1/owner/seller/disputes', 'POST /v1/owner/seller/contracts/:id/answer', // 1F Task 8
     ];
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
     for (const r of routes) {
