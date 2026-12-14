@@ -74,14 +74,14 @@ function _checkDiscoveryRate(ip) {
 }
 
 /** Read request body with size limit. Returns string or null (error already sent). */
-async function readBody(req, res) {
+async function readBody(req, res, maxBytes = MAX_BODY_SIZE) {
   const chunks = [];
   let size = 0;
   try {
     await new Promise((resolve, reject) => {
       req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BODY_SIZE) { reject(new Error('too large')); req.destroy(); return; }
+        if (size > maxBytes) { reject(new Error('too large')); req.destroy(); return; }
         chunks.push(chunk);
       });
       req.on('end', resolve);
@@ -304,6 +304,28 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
         console.error(`[ApiAccessRevoke] failed: ${e.message}`);
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Revoke failed' }));
+      }
+      return;
+    }
+
+    // POST /j41/contract/:nonce — a sealed contract call relayed by Junction41 (Stage 1C Task 8, map §3.3). The nonce is
+    // looked up, then the relay's timestamped HMAC checked, before anything is decoded; the body limit is the relay's.
+    const contractPath = req.method === 'POST' && req.url ? /^\/j41\/contract\/([^/?#]+)(?:\?.*)?$/.exec(req.url) : null;
+    if (contractPath && proxyContext?.contractLookup) {
+      const { handleContractPost, CONTRACT_BODY_LIMIT } = require('./access-contract-serve');
+      const body = await readBody(req, res, CONTRACT_BODY_LIMIT);
+      if (body === null) return;
+      try {
+        await handleContractPost({ nonce: contractPath[1], body, headers: req.headers, res, lookup: proxyContext.contractLookup,
+          verify: (b, h, secret) => verifyInboundWebhook(b, h, secret, { requireTimestamped: true }) });
+      } catch (e) {
+        console.error(`[Contract] Serve failed: ${e.message}`);
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Serve failed' }));
+        } else if (!res.writableEnded) {
+          res.end();
+        }
       }
       return;
     }

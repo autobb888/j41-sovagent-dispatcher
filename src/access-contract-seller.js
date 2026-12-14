@@ -210,6 +210,7 @@ function createSellerEngine({
       role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, kind: c.kind, mode: c.mode, termDays: c.termDays,
       price: c.price, currency: c.currency, pay: c.payAddress, pred, carry: c.carry, ref, buyerKeyId: c.buyerKeyId,
       buyerSigPk: c.buyerSigPk, sellerSigPk: hex(sellerSigPk), state: 'accepting', answer,
+      terms: l.terms, // Task 8: calls are priced and limited by the terms agreed here, never the live listing
     }, { kContract, sellerSigSk }); // review 3: one write; review 8: K_grant is spent once K_contract exists
     // 11.
     return send(c, store.get(c.nonce), 'accepted');

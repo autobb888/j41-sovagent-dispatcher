@@ -7,6 +7,7 @@
  * 15 minutes). Every contract.* webhook goes to onContractEvent.
  */
 
+const { createServeEngine } = require('./access-contract-serve');
 const crypto = require('crypto');
 const { createIntakeStore, currentIntake, publishIntake, retireEpochs, startIntakeTimer } = require('./access-contract-intake');
 const { createContractStore } = require('./access-contract-store');
@@ -58,7 +59,7 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
 function createContractRuntime({
   iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
   now = () => Math.floor(Date.now() / 1000), log = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
-  setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
+  setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, upstreamConfig = () => null, upstream = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -103,6 +104,7 @@ function createContractRuntime({
   };
 
   store.start();
+  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, log });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
   const every = setIntervalFn(reconcile, RECONCILE_MS);
@@ -113,6 +115,8 @@ function createContractRuntime({
     first,
     onContractEvent: (type, id) => engine.onContractEvent(type, id),
     reconcile,
+    /** Task 8: a sealed call, after the route has checked the relay's HMAC. The engine keeps its own clock (ms). */
+    serve: (nonce, body, res) => serving.serve(nonce, body, res),
     stop() {
       timer.stop();
       clearIntervalFn(every);

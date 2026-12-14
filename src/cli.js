@@ -8455,6 +8455,12 @@ program
       // platform delivers proxy.access_revoked on the generic /webhook/:agentId
       // path. J41 never POSTs /j41/api-access/revoke (that route stays for
       // direct callers); the signed platform event is the real channel.
+      if (proxyContext) {
+        // Stage 1C Task 8: a sealed contract call goes to the runtime holding its nonce, checked with that agent's secret.
+        const { lookupAcrossRuntimes } = require('./access-contract-serve');
+        proxyContext.contractLookup = (nonce) => lookupAcrossRuntimes(state.contractRuntimes,
+          (agentId) => (agentWebhooks.get(agentId) && agentWebhooks.get(agentId).secret) || null, nonce);
+      }
       state.proxyContext = proxyContext;
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
@@ -14349,6 +14355,8 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
     agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: {},
     log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
+    // Task 8: the agent's own upstream (its API endpoint config), read per call so a changed endpoint takes effect.
+    upstreamConfig: () => (state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentInfo.id)) || null,
   });
   state.contractRuntimes.set(agentInfo.id, rt);
   console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);

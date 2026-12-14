@@ -223,3 +223,17 @@ test('the start command starts the runtimes, the profile sync starts new ones, a
   const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal) {'), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
   assert.match(shutdown, /for \(const rt of \(state\.contractRuntimes \|\| new Map\(\)\)\.values\(\)\)[\s\S]*rt\.stop\(\)/);
 });
+
+test('task 8: the runtime serves sealed calls through its store; an unknown nonce is 404', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
+  const sellerKey = testKey();
+  const rt = createContractRuntime({ iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    keystore: { isUnlocked: () => false }, client: new Proxy({}, { get: (_, k) => (k === 'then' ? undefined : async () => []) }),
+    upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }),
+    setIntervalFn: () => ({ unref() {} }), clearIntervalFn: () => {}, setTimeoutFn: () => ({ unref() {} }), clearTimeoutFn: () => {} });
+  assert.equal(typeof rt.serve, 'function');
+  const res = { status: null, writeHead(s) { this.status = s; }, end() {}, write() {} };
+  await rt.serve('ab'.repeat(32), 'x\n', res);
+  assert.equal(res.status, 404);
+  rt.stop();
+});
