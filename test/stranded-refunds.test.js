@@ -292,3 +292,19 @@ test('strandedRefundChatText: a cancelled hire is called that; a top-up keeps it
   const ext = sr.buildStrandedRefundEntry(sr.parseLeg(LEG), 'agent-1', {});
   assert.match(sr.strandedRefundChatText(ext, 'f'.repeat(64)), /^Refund of your stranded payment: /);
 });
+
+test('parseLeg (1C Task 8, I14): a contract leg has no job, a contract id its leg id names, and the buyer\'s i-address', () => {
+  const C = '0b9d3c1e-1111-4222-8333-444455556666';
+  const base = { legId: `contract:${C}`, kind: 'contract', jobId: null, contractId: C, payAddress: 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i', amount: 1.5 };
+  const leg = sr.parseLeg(base);
+  assert.deepEqual([leg.kind, leg.jobId, leg.contractId, leg.amountSats], ['contract', null, C, 150000000]);
+  assert.equal(sr.parseLeg({ ...base, legId: `contract:${C}:late:${'ab'.repeat(32)}` }).contractId, C);
+  assert.equal(sr.parseLeg({ ...base, contractId: 'another' }), null, 'the id names another contract');
+  assert.equal(sr.parseLeg({ ...base, contractId: null }), null);
+  assert.equal(sr.parseLeg({ ...base, legId: `contract:${C}:late:xyz` }), null);
+  assert.equal(sr.parseLeg({ ...base, kind: 'extension' }).kind, 'contract', 'the id decides the kind');
+  assert.equal(sr.parseLeg({ ...base, legId: `ext:${C}`, jobId: 'job-1' }), null, 'a contract row under another id');
+  assert.equal(sr.parseLeg({ ...base, jobId: 'job-1' }), null, 'a contract leg names no job');
+  assert.ok(sr.LEG_ID_RE.test(`contract:${C}:late:${'ab'.repeat(32)}`));
+  assert.ok(!sr.LEG_ID_RE.test(`contract:${C}:late:xyz`), 'refunds report takes only a real late leg id');
+});

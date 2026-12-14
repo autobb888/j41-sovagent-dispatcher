@@ -37,16 +37,25 @@ const PAGE_SIZE = 100;
 const STALE_REPORT_MS = 2 * 60 * 60 * 1000;
 /** A stop for a server that never ends its pages. 2,000 pages is 200,000 legs for one seller. */
 const MAX_PAGES = 2000;
-const LEG_ID_RE = /^(ext|react|hire):[A-Za-z0-9_-]{1,80}$/;
+/** Junction41's leg ids (stranded-refund.ts): a contract's settlement leg is contract:<id>, its late money contract:<id>:late:<txid>. */
+const LEG_ID_RE = /^(?:(?:ext|react|hire):[A-Za-z0-9_-]{1,80}|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?)$/;
+const CONTRACT_LEG_RE = /^contract:([A-Za-z0-9_-]{1,80})(:late:[0-9a-f]{64})?$/;
 const HIRE_LEG_PREFIX = 'hire:';
 
 /** The leg id of a hire cancelled before it was accepted: one per job. */
 function hireLegId(jobId) { return HIRE_LEG_PREFIX + jobId; }
 function isHireLegId(legId) { return typeof legId === 'string' && legId.startsWith(HIRE_LEG_PREFIX) && LEG_ID_RE.test(legId); }
 
-/** The kind of a leg. The id's prefix decides a hire: a `hire:` leg is never an extension, whatever `kind` says. */
+/** The contract a `contract:` leg id names, or null. */
+function contractOfLegId(legId) {
+  const m = typeof legId === 'string' ? CONTRACT_LEG_RE.exec(legId) : null;
+  return m ? m[1] : null;
+}
+
+/** The kind of a leg. The id's prefix decides a hire or a contract, whatever `kind` says. */
 function legKind(raw) {
   if (isHireLegId(raw.legId)) return 'hire';
+  if (contractOfLegId(raw.legId)) return 'contract';
   return raw.kind === 'reactivation' ? 'reactivation' : 'extension';
 }
 const TXID_RE = /^[0-9a-f]{64}$/i;
@@ -67,7 +76,13 @@ function amountSats(amount) {
 function parseLeg(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (typeof raw.legId !== 'string' || !LEG_ID_RE.test(raw.legId)) return null;
-  if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
+  // 1C Task 8 (I14): a contract leg names no job, and its contract is the one its id names.
+  const contractId = contractOfLegId(raw.legId);
+  if (raw.kind === 'contract' && !contractId) return null;
+  if (contractId) {
+    if (raw.jobId !== null && raw.jobId !== undefined) return null;
+    if (raw.contractId !== contractId) return null;
+  } else if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
   const sats = amountSats(raw.amount);
   if (sats === null) return null;
   // A row that says `hire` under another id, or a `hire:` id for another job, is not one to act on.
@@ -76,7 +91,8 @@ function parseLeg(raw) {
   return {
     legId: raw.legId,
     kind: legKind(raw),
-    jobId: raw.jobId,
+    jobId: contractId ? null : raw.jobId,
+    contractId,
     buyerVerusId: typeof raw.buyerVerusId === 'string' ? raw.buyerVerusId : null,
     payAddress: typeof raw.payAddress === 'string' && raw.payAddress ? raw.payAddress : null,
     amount: sats / 1e8,
@@ -156,12 +172,16 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
   else if (selfAddresses.has(leg.payAddress)) problem = 'the pay address is one of this dispatcher\'s own';
   else if (String(currency).toUpperCase() !== String(nativeCoin).toUpperCase()) problem = `paid in ${currency}, which this dispatcher does not send`;
   const hire = leg.kind === 'hire';
+  const contract = leg.kind === 'contract';
+  const late = contract && leg.legId.includes(':late:');
   const what = hire ? 'hire cancelled before it was accepted' : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
+  const where = contract ? `access contract ${leg.contractId}` : `job ${leg.jobId}`;
   return {
     kind: 'stranded',
     legId: leg.legId,
     legKind: leg.kind,
-    strandedJobId: leg.jobId,
+    strandedJobId: contract ? null : leg.jobId,
+    ...(contract ? { strandedContractId: leg.contractId } : {}),
     strandedTxid: leg.txid,
     agentInfoId,
     orphan: {
@@ -177,7 +197,11 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
     buyerAddress: leg.payAddress,
     status: problem ? 'needs_review' : 'pending_approval',
     reason: problem
-      ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${what} on job ${leg.jobId})`
+      ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${contract ? (late ? 'late payment' : 'settlement') : what} on ${where})`
+      : contract
+        ? (late
+          ? `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} on ${where} after the contract closed`
+          : `${STRANDED_REASON} — ${where} settled: ${leg.amount} ${currency} is owed back to the buyer`)
       : hire
         // The fact first: `refunds list` shows only the start of a reason.
         ? `${STRANDED_REASON} — hire cancelled before it was accepted: the buyer had paid ${leg.amount} ${currency} for job ${leg.jobId}`

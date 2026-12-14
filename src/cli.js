@@ -11948,7 +11948,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // A stranded payment: tell J41 which transaction refunded the leg. J41 checks
       // it on chain before the leg reads refunded; until it answers, the txid stays
       // in stranded-reports.json and the stranded sweep reports it again.
-      await recordStrandedRefundSent(agent, jobId, entry, txid, ledgerPath);
+      await recordStrandedRefundSent(agent, jobId, entry, txid, ledgerPath, state);
     } else {
       // Only close the dispute on-chain when this refund is tied to a dispute.
       // J41 records a refund only once it is in a block, so the first answer is
@@ -12426,7 +12426,7 @@ async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
  * it, report it once now, and tell the buyer. Never throws (the money has left;
  * nothing here may make the caller think it has not).
  */
-async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath) {
+async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath, state = null) {
   try {
     queueStrandedReport(STRANDED_REPORTS_PATH, key, {
       legId: entry.legId, txid, agentInfoId: entry.agentInfoId, strandedJobId: entry.strandedJobId || null,
@@ -12437,6 +12437,15 @@ async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath) {
     console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${key} ${txid}`);
   }
   await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
+  if (entry.strandedContractId) {
+    // 1C Task 8 (I14): a contract has no job chat; the refund is announced on the bus.
+    try {
+      state?.emitEvent?.('contract.refund_sent', { contractId: entry.strandedContractId, legId: entry.legId, amount: entry.refundAmount,
+        currency: entry.orphan?.currency || NATIVE_COIN, txid, agentId: entry.agentInfoId });
+    } catch (e) {
+      console.log(`  [refund] ⚠️  Could not announce the contract refund: ${e.message}`);
+    }
+  }
   if (entry.strandedJobId) {
     try {
       await agent.client.sendChatMessage(entry.strandedJobId, strandedRefundChatText(entry, txid, NATIVE_COIN));
@@ -12881,7 +12890,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
-    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (job ${untrusted(e.strandedJobId, 40) || '?'})`);
+    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
         console.log(`  ${result ? '✓' : '✗'} ${check}`);

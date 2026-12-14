@@ -45,7 +45,7 @@ function fakeJ41(legs) {
     legs: new Map(legs.map((l) => [l.legId, { claimId: null, status: 'owed', refundTxid: null, currency: NATIVE_COIN, kind: 'extension', buyerVerusId: BUYER_I, txid: TX('9'), createdAt: '2026-12-11T00:00:00.000Z', ...l }])),
     calls: [], chat: [], down: false, reportAnswer: null, pageSizes: [],
     staleList: false,
-    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId }; },
+    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId }; },
     client: {
       request: async (method, p, body) => {
         j.calls.push({ method, path: p, body });
@@ -1074,4 +1074,45 @@ test('W41: `refunds report` takes a hire id with nothing left but the id', async
   assert.equal(yes.out.recorded, true);
   assert.equal(j.legs.get(LEG_H.legId).refundTxid, TX('d'));
   assert.equal(sends.length, 0);
+});
+
+const CONTRACT_ID = '0b9d3c1e-1111-4222-8333-444455556666';
+const LEG_C = { legId: `contract:${CONTRACT_ID}`, kind: 'contract', jobId: null, contractId: CONTRACT_ID, payAddress: BUYER_I, amount: 2.5 };
+const LEG_CL = { legId: `contract:${CONTRACT_ID}:late:${'ab'.repeat(32)}`, kind: 'contract', jobId: null, contractId: CONTRACT_ID, payAddress: BUYER_I, amount: 0.75 };
+const KEY_C = `stranded:${LEG_C.legId}`;
+const KEY_CL = `stranded:${LEG_CL.legId}`;
+
+test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-address, reported once across a restart, and announced on the bus', async () => {
+  reset();
+  const j = fakeJ41([LEG_C, LEG_CL]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  const l = ledger();
+  assert.deepEqual(Object.keys(l).sort(), [KEY_C, KEY_CL].sort());
+  assert.equal(l[KEY_C].status, 'pending_approval');
+  assert.equal(l[KEY_C].legKind, 'contract');
+  assert.equal(l[KEY_C].strandedJobId, null);
+  assert.equal(l[KEY_C].strandedContractId, CONTRACT_ID);
+  assert.equal(l[KEY_C].buyerAddress, BUYER_I);
+  assert.match(l[KEY_C].reason, /access contract/);
+  assert.match(l[KEY_CL].reason, /after the contract closed/);
+  assert.deepEqual(j.calls.filter((c) => c.path === '/v1/me/stranded-refunds/claim').map((c) => c.body.legId).sort(), [LEG_C.legId, LEG_CL.legId].sort());
+
+  const restarted = makeState(j, sends); // a restart: a new process over the same files
+  await quiet(() => sweepStrandedRefunds(restarted));
+  assert.deepEqual(Object.keys(ledger()).sort(), [KEY_C, KEY_CL].sort(), 'nothing filed twice');
+
+  const { out } = await quiet(() => refundsApprove(restarted, KEY_C, { yes: true }));
+  assert.equal(out.status, 'refunded');
+  assert.deepEqual(sends, [{ addr: BUYER_I, amt: 2.5 }]);
+  assert.equal(j.legs.get(LEG_C.legId).refundTxid, TX('1'));
+  assert.deepEqual(j.chat, [], 'a contract has no job chat');
+  assert.deepEqual(restarted.events.filter((e) => e.t === 'contract.refund_sent').map((e) => e.d),
+    [{ contractId: CONTRACT_ID, legId: LEG_C.legId, amount: 2.5, currency: NATIVE_COIN, txid: TX('1'), agentId: 'agent-1' }]);
+
+  _resetDispatcherRateLimit(false);
+  const again = makeState(j, sends);
+  await quiet(() => refundsApprove(again, KEY_C, { yes: true }));
+  await quiet(() => sweepStrandedRefunds(again));
+  assert.equal(sends.length, 1, 'one contract leg, one refund');
+  assert.equal(j.calls.filter((c) => c.path === '/v1/me/stranded-refunds/refund-txid' && c.body.legId === LEG_C.legId).length, 1, 'reported once');
 });
