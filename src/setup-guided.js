@@ -150,6 +150,7 @@ function withDefaults(deps = {}) {
     identityExists: deps.identityExists || null,
     // () => number | null: a max_sends_per_hour written in config.toml (not the default).
     configuredHourly: deps.configuredHourly || defaultConfiguredHourly,
+    deriveAddress: deps.deriveAddress || ((wif, network) => require('@junction41/sovagent-sdk/dist/index.js').wifToAddress(wif, network === 'verus' ? 'verus' : 'verustest')),
     // () => ({ j41, chainvue }): the two sources checkIdentity compares. chainvue {} = not configured.
     sources: deps.sources || null,
     saveConfig: deps.saveConfig || ((partial) => require('./config-loader').saveDispatcherConfig(partial)),
@@ -167,20 +168,41 @@ function withDefaults(deps = {}) {
 /** The owner's VerusID: the one step 1 recorded, else one already registered by the dispatcher on this machine. */
 function identityOf(d, state) {
   const rec = state.steps.identity;
-  if (rec && rec.iAddress) return { name: rec.name, iAddress: rec.iAddress, agentId: rec.agentId || null };
+  if (rec && rec.iAddress) return { name: rec.name, iAddress: rec.iAddress, agentId: rec.agentId || null, primaries: Array.isArray(rec.primaryAddresses) ? rec.primaryAddresses : null };
   const { classifyIdentities } = require('./doctor');
   const row = classifyIdentities(path.join(d.dir, 'agents')).find((r) => r.onChain);
-  return row ? { name: row.identity, iAddress: row.iAddress, agentId: row.id } : null;
+  return row ? { name: row.identity, iAddress: row.iAddress, agentId: row.id, primaries: null } : null;
 }
 
-/** The local slot whose key this dispatcher signs with: the recorded one, one holding the identity, else any with a key. */
+/**
+ * The R-address of a slot's key: derived from its key (as the spend side does), and the stored address only when the
+ * slot has no key. A key that will not derive gives null, never a fallback. The key itself goes nowhere.
+ */
+function slotAddress(d, id) {
+  const keys = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};
+  if (typeof keys.wif === 'string' && keys.wif) {
+    try { return d.deriveAddress(keys.wif, keys.network) || null; } catch { return null; }
+  }
+  return typeof keys.address === 'string' ? keys.address : null;
+}
+
+/**
+ * The slot whose key signs for this identity: its R-address must be one of the identity's primary addresses. The
+ * recorded slot first, then any matching slot; never an unrelated one. { slots } lists what was found when none match.
+ */
 function localAgent(d, ident) {
   const base = path.join(d.dir, 'agents');
   let ids = [];
-  try { ids = fs.readdirSync(base).sort(); } catch { return null; }
+  try { ids = fs.readdirSync(base).sort(); } catch { return { agentId: null, addresses: [] }; }
   const keyed = ids.filter((id) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) && readJson(path.join(base, id, 'keys.json')));
-  const byAddr = keyed.find((id) => (readJson(path.join(base, id, 'keys.json')) || {}).iAddress === ident.iAddress);
-  return (ident.agentId && keyed.includes(ident.agentId) && ident.agentId) || byAddr || keyed[0] || null;
+  const order = [...(ident.agentId && keyed.includes(ident.agentId) ? [ident.agentId] : []), ...keyed.filter((id) => id !== ident.agentId)];
+  const addresses = [];
+  for (const id of order) {
+    const a = slotAddress(d, id);
+    if (a) addresses.push(a);
+    if (a && ident.primaries && ident.primaries.includes(a)) return { agentId: id, addresses };
+  }
+  return { agentId: null, addresses, anyKey: keyed.length > 0 };
 }
 
 const NOT_DONE = 'finish step 1 first: j41-dispatcher setup';
@@ -188,7 +210,8 @@ const NOT_DONE = 'finish step 1 first: j41-dispatcher setup';
 function checkIdentity(d, state) {
   const step = stepOf(1);
   const ident = identityOf(d, state);
-  if (ident) return res(step, 'pass', `${ident.name} (${ident.iAddress})`, null, { ident });
+  if (ident && ident.primaries) return res(step, 'pass', `${ident.name} (${ident.iAddress})`, null, { ident });
+  if (ident) return res(step, 'fail', `${ident.name} was recorded without its primary addresses`, 'run j41-dispatcher setup again: it looks the VerusID up once more');
   return res(step, 'fail', 'no VerusID is recorded for this dispatcher', 'get a VerusID in Verus Mobile (the Verus wallet app), then run j41-dispatcher setup again and give its name or i-address');
 }
 
@@ -196,15 +219,23 @@ function checkKeys(d, state) {
   const step = stepOf(2);
   const ident = identityOf(d, state);
   if (!ident) return res(step, 'fail', 'no VerusID recorded to hold keys', NOT_DONE);
-  const agentId = localAgent(d, ident);
-  if (!agentId) {
+  if (!ident.primaries) {
+    return res(step, 'fail', `${ident.name} was recorded without its primary addresses`, 'run j41-dispatcher setup again: it looks the VerusID up once more', { next: 'j41-dispatcher setup' });
+  }
+  const found = localAgent(d, ident);
+  const agentId = found.agentId;
+  if (!agentId && !found.anyKey) {
     return res(step, 'fail', `this machine holds no key for ${ident.name}`, 'make this machine\'s key with j41-dispatcher init, then run j41-dispatcher setup again', { next: 'j41-dispatcher init' });
+  }
+  if (!agentId) {
+    return res(step, 'fail', `this machine's key (${found.addresses.join(', ') || 'no address'}) is not a primary key of ${ident.name}`,
+      `in Verus Mobile, add this machine's R-address as a primary address of ${ident.name} (update identity), or run j41-dispatcher setup again with the VerusID this machine's key belongs to`, { next: 'j41-dispatcher setup' });
   }
   const probe = d.brokerProbe();
   if (!probe.ok) {
     return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
   }
-  return res(step, 'pass', `a key for ${ident.name} is held in ${agentId}; ${probe.detail}`, null, { agentId });
+  return res(step, 'pass', `this machine's key in ${agentId} is a primary key of ${ident.name}; ${probe.detail}`, null, { agentId });
 }
 
 /** Step 3 is the one live check: chainvue reachable AND agreeing with Junction41 for the owner's identity. */
@@ -348,14 +379,21 @@ async function setupChecks(deps = {}) {
 
 async function actIdentity(d, state) {
   if (!d.identityExists) throw new Error('this build cannot look a VerusID up');
-  const text = (await d.ask('Your VerusID (its name or i-address; leave empty if you have none): ')).trim();
+  const known = identityOf(d, state);
+  // Recorded by an earlier build without its primary addresses: look it up again, by its i-address, without asking.
+  const text = known ? known.iAddress : (await d.ask('Your VerusID (its name or i-address; leave empty if you have none): ')).trim();
   if (!text) return;
   const found = await d.identityExists(text);
   if (!found || !found.iAddress) {
     d.io.log(`  No VerusID "${text}" was found on chain.`);
     return;
   }
-  state.steps.identity = { name: found.name || text, iAddress: found.iAddress };
+  const primaryAddresses = Array.isArray(found.primaryAddresses) ? found.primaryAddresses.filter((a) => typeof a === 'string') : [];
+  if (!primaryAddresses.length) {
+    d.io.log(`  Junction41 gave no primary addresses for "${text}".`);
+    return;
+  }
+  state.steps.identity = { ...(known && known.agentId ? { agentId: known.agentId } : {}), name: found.name || text, iAddress: found.iAddress, primaryAddresses };
 }
 
 function actCeilings(d, state) {
@@ -473,7 +511,6 @@ async function runGuidedSetup(deps = {}) {
 
   let r = await runStep(stepOf(1), () => checkIdentity(d, state), () => actIdentity(d, state));
   if (r.ok === false) return r;
-  if (!state.steps.identity) state.steps.identity = { name: r.ident.name, iAddress: r.ident.iAddress };
   await after(1);
 
   r = await runStep(stepOf(2), () => checkKeys(d, state), null);

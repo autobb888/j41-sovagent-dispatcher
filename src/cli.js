@@ -19727,7 +19727,7 @@ async function runGuidedSetupCli() {
         const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
         try {
           const k = await new J41Client({ apiUrl: J41_API_URL }).getIdentityKeys(text);
-          return k && k.iaddress ? { iAddress: k.iaddress, name: k.name } : null;
+          return k && k.iaddress ? { iAddress: k.iaddress, name: k.name, primaryAddresses: Array.isArray(k.primaryAddresses) ? k.primaryAddresses : [] } : null;
         } catch (e) {
           if (e && (e.statusCode === 404 || e.status === 404 || /not.?found|404/i.test(String(e.code || e.message)))) return null;
           throw e;

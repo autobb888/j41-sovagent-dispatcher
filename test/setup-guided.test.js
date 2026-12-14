@@ -53,23 +53,24 @@ const SAY = ['alice', '1']; // the owner's VerusID, isolation: separate user
 
 function io() { const out = []; return { out, log: (l) => out.push(String(l)), text: () => out.join('\n') }; }
 
-function writeLocalKey(dir, agentId = 'agent-b') {
+function writeLocalKey(dir, agentId = 'agent-b', wif = 'WIF-MATCH') {
   const d = path.join(dir, 'agents', agentId);
   fs.mkdirSync(d, { recursive: true });
   const f = path.join(d, 'keys.json');
-  if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ address: 'RLocal1', wif: 'x', network: 'verustest' }), { mode: 0o600 });
+  if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ address: 'RLocal1', wif, network: 'verustest' }), { mode: 0o600 });
 }
 
 function makeDeps(dir, over = {}) {
   const s = script(...(over.answers || SAY));
   const i = io();
   // The dispatcher's own key, as `j41-dispatcher init` leaves it (no registered identity on it).
-  if (!over.noKey) writeLocalKey(dir);
+  if (!over.noKey) writeLocalKey(dir, 'agent-b', over.wif || 'WIF-MATCH');
   const deps = {
     dir, io: i, ask: s.ask, port: 9843, now: () => Date.parse('2026-12-14T10:00:00Z'),
     brokerProbe: () => ({ ok: true, detail: 'the signing broker signs' }),
     sources: sources(),
-    identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@' } : null),
+    identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@', primaryAddresses: ['RPrimary1'] } : null),
+    deriveAddress: (wif) => ({ 'WIF-MATCH': 'RPrimary1', 'WIF-OTHER': 'ROtherIdentity' }[wif] || null),
     procNetTcp: () => null,
     uid: 1000,
     ...over.deps,
@@ -589,4 +590,76 @@ test('the harness-user line does not accuse: it says a connection runs as your u
   const c = (await setupChecks({ ...deps, procNetTcp: () => text, uid: 1000 })).find((x) => x.id === 'setup.harness-user');
   assert.match(c.detail, /runs as your user \(uid 1000\)/);
   assert.match(c.detail, /if it is a harness \(not your own dashboard or j41-dispatcher command\)/);
+});
+
+test('a key slot that belongs to another identity: step 2 fails closed with the fix, printing only R-addresses', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { wif: 'WIF-OTHER' });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 2);
+  assert.match(r.detail, /this machine's key \(ROtherIdentity\) is not a primary key of alice@/);
+  assert.match(r.fix, /Verus Mobile, add this machine's R-address as a primary address of alice@/);
+  assert.match(r.fix, /or run j41-dispatcher setup again with the VerusID this machine's key belongs to/);
+  assert.doesNotMatch(i.text(), /Step 3\/6/);
+  assert.ok(!i.text().includes('WIF-OTHER'));
+  assert.ok(!fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8').includes('WIF-OTHER'));
+});
+
+test('a slot whose derived R-address is a primary key passes; the key itself is never printed or saved', async () => {
+  const { dir } = newHome();
+  writeLocalKey(dir, 'agent-a', 'WIF-OTHER'); // an unrelated slot sorts first and is skipped, never used as a fallback
+  const { deps, io: i } = makeDeps(dir);
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
+  assert.equal(st.steps.identity.agentId, 'agent-b');
+  assert.deepEqual(st.steps.identity.primaryAddresses, ['RPrimary1']);
+  const everything = i.text() + Object.values(snapshot(dir)).join('\n').replace(/"wif": "WIF-[A-Z]+"/g, '');
+  assert.ok(!i.text().includes('WIF-'), 'never printed');
+  assert.ok(!fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8').includes('WIF-'), 'never saved by setup');
+  void everything;
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
+  assert.equal(row.status, 'pass');
+  assert.ok(!row.detail.includes('WIF-'));
+});
+
+test('doctor\'s keys row runs the same primary-key check', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir);
+  await run(deps);
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-b', 'keys.json'), JSON.stringify({ address: 'RLocal1', wif: 'WIF-OTHER', network: 'verustest' }));
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
+  assert.equal(row.status, 'fail');
+  assert.match(row.detail, /not a primary key of alice@/);
+});
+
+test('a state recorded without primary addresses (an earlier build): the step 1 lookup runs again, and step 2 does not pass without it', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'setup-state.json'), JSON.stringify({ v: 1, steps: { identity: { name: 'alice@', iAddress: IADDR, agentId: 'agent-b' } } }));
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
+  assert.equal(row.status, 'fail');
+  const looked = [];
+  const again = makeDeps(dir, { answers: ['1'], deps: { identityExists: async (t) => { looked.push(t); return { iAddress: IADDR, name: 'alice@', primaryAddresses: ['RPrimary1'] }; } } });
+  const r = await run(again.deps);
+  assert.equal(r.ok, true, again.io.text());
+  assert.deepEqual(looked, [IADDR], 'looked up by the recorded i-address, without asking');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')).steps.identity.primaryAddresses, ['RPrimary1']);
+});
+
+test('a slot with no key uses its stored address; a key that will not derive never falls back to it', async () => {
+  const a = newHome();
+  const keyless = makeDeps(a.dir, { noKey: true });
+  fs.mkdirSync(path.join(a.dir, 'agents', 'agent-k'), { recursive: true });
+  fs.writeFileSync(path.join(a.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: 'RPrimary1', network: 'verustest' }));
+  assert.equal((await run(keyless.deps)).ok, true, keyless.io.text());
+  const b = newHome();
+  const broken = makeDeps(b.dir, { noKey: true });
+  fs.mkdirSync(path.join(b.dir, 'agents', 'agent-k'), { recursive: true });
+  fs.writeFileSync(path.join(b.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: 'RPrimary1', wif: 'WIF-UNKNOWN', network: 'verustest' }));
+  const r = await run(broken.deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 2);
 });
