@@ -120,6 +120,17 @@ test('a receipt that goes backwards pauses the contract', async () => {
   t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: 1 } } : null);
   await call(t, 'two');
   assert.equal(paused(t), 1);
+  // 1F: it names the receipt before it (prev), so the two signed receipts contradict each other: a proof.
+  assert.equal(pauseReason(t), 'contradiction');
+});
+
+test('a receipt that goes backwards with no receipt kept before it pauses as receipt_backwards', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  t.store.update(t.localId, (r) => { r.ledger.receipts = []; }); // the receipt it chains from is no longer kept
+  t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, cumUnits: 1 } } : null);
+  await call(t, 'two');
+  assert.equal(paused(t), 1);
   assert.equal(pauseReason(t), 'receipt_backwards');
 });
 
@@ -221,7 +232,7 @@ test('every pause resolution reaches its state', async () => {
   assert.equal(t.w.records.get(t.id).state, 'ended');
   assert.match(t.checkpoints[t.checkpoints.length - 1].text, /\|Final:1\|/, 'the closing checkpoint follows the end');
   assert.match(t.ends[0].text, /^J41-CONTRACT-END\|v:1\|Nonce:[0-9a-f]{64}\|By:buyer\|Reason:buyer\|Ts:[0-9]+$/);
-  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), /resume, resume_checkpoint or end/);
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'not_paused', 'an ended contract is not disputed');
 });
 
 test('a stream is delivered in order and ends on the last part', async () => {
@@ -323,7 +334,8 @@ for (const [name, set] of [
 }
 
 for (const [name, change, reason] of [
-  ['a price that is not units × the unit price', (r) => ({ ...r, price: '0.5' }), 'receipt_price'],
+  // 1F: a signed price that is not units × the unit price is a proof (contradiction), which outranks receipt_price.
+  ['a price that is not units × the unit price', (r) => ({ ...r, price: '0.5' }), 'contradiction'],
   ['a balance no deposit explains', (r) => ({ ...r, balance: amt(sats(r.balance) - 1n) }), 'receipt_balance'],
 ]) {
   test(`a receipt with ${name} pauses (${reason})`, async () => {

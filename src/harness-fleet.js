@@ -67,6 +67,13 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
         if (e && typeof e.switchDue === 'function') await e.switchDue();
       }
     },
+    /** 1F: each engine's open disputes not read for 10 minutes are read again (a lost webhook is not a lost finding). */
+    async checkDisputesDue(log = () => {}) {
+      for (const e of engines.values()) {
+        if (!e || typeof e.checkDisputesDue !== 'function') continue;
+        try { await e.checkDisputesDue(); } catch (err) { log(`[harness] dispute check: ${err && err.message}`); }
+      }
+    },
     fileNotServed: async (id) => must(id).fileNotServed(id),
     /**
      * Review I6: R4's not-served reports, filed by the running dispatcher. Each live contract's finished hours are

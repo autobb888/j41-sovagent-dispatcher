@@ -30,8 +30,9 @@ const { encodeWrap, decodeWrap, wrapHash, encodeSealPublicKey } = require('@junc
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const {
   buildContractText, contractRef, buildContractPauseText, buildContractEndText, buildContractCheckpointText,
-  buildContractTopupText, buildContractNotServedText,
+  buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { findContradiction, readReceipt } = require('./contract-proof');
 const {
   sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT,
 } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
@@ -80,13 +81,20 @@ const DIVERGENCE_PCT = 2;
 /** Review I4: waits between tries of a refused closing checkpoint (seconds; about 19 minutes in all). */
 const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
 const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch']);
-const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end'];
+/** How the owner resolves a pause (1F: dispute). The approvals queue imports this list. */
+const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute'];
+/** 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. */
+const DISPUTABLE = ['divergence', 'contradiction'];
+/** 1F: an open dispute is read again this often, in case its webhook was lost. */
+const DISPUTE_CHECK_S = 600;
 /** A renewal switch waits at most this long (seconds) for the predecessor's calls in flight to finish. */
 const SWITCH_DRAIN_S = 180;
 /** A contract's effective term end in seconds (R10: extensions included), or null before Junction41 has given one. */
 function effectiveEnd(r) {
   const t = r && typeof r.termEnd === 'string' ? Date.parse(r.termEnd) : NaN;
-  return Number.isFinite(t) ? Math.floor(t / 1000) + (Number.isInteger(r.extensionSeconds) ? r.extensionSeconds : 0) : null;
+  const add = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
+  // 1F: paused time a dispute gave back moves the end as an extension does.
+  return Number.isFinite(t) ? Math.floor(t / 1000) + add(r.extensionSeconds) + add(r.disputeSeconds) : null;
 }
 /** Pauses another part of the dispatcher may ask for: the buyer canary check (1D Task 8, M5). */
 const OUTSIDE_PAUSES = ['canary'];
@@ -169,9 +177,10 @@ function createBuyerEngine({
     // R10: Junction41's term dates (a renewal starts at its predecessor's effective end; extensions move that end).
     if (c && typeof c.termEnd === 'string') {
       const ext = Number.isInteger(c.extensionSeconds) && c.extensionSeconds >= 0 ? c.extensionSeconds : 0;
+      const ds = Number.isInteger(c.disputeSeconds) && c.disputeSeconds >= 0 ? c.disputeSeconds : 0;
       const start = typeof c.termStart === 'string' ? c.termStart : null;
-      if (rec.termEnd !== c.termEnd || rec.extensionSeconds !== ext || rec.termStart !== start) {
-        save(nonce, { termStart: start, termEnd: c.termEnd, extensionSeconds: ext });
+      if (rec.termEnd !== c.termEnd || rec.extensionSeconds !== ext || rec.termStart !== start || (rec.disputeSeconds || 0) !== ds) {
+        save(nonce, { termStart: start, termEnd: c.termEnd, extensionSeconds: ext, disputeSeconds: ds });
       }
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
@@ -563,7 +572,9 @@ function createBuyerEngine({
     const rec = store.list().find((r) => mine(r) && r.id === id);
     if (!rec) return { ok: false, reason: 'not_ours' };
     const state = String(type).replace(/^contract\./, '');
-    if (STATES.has(state)) {
+    if (type === 'contract.disputed' || type === 'contract.dispute_resolved') {
+      await refreshDispute(rec.nonce); // 1F: the finding is read from Junction41; it is emitted once, when it lands
+    } else if (STATES.has(state)) {
       observe(rec.nonce, { id, state });
     } else {
       emit(type, { localId: rec.nonce, contractId: id, state: rec.state });
@@ -798,12 +809,32 @@ function createBuyerEngine({
     return reason;
   }
 
+  /** 1F: a contradiction among the receipts kept, or null. */
+  function contradiction(nonce) {
+    return findContradiction(ledgerOf(nonce).receipts || [], { unitPriceSats: termsOf(store.get(nonce)).unitPriceSats });
+  }
+  /** 1F: the buyer's own count, and the seller's furthest signed receipt (its cumulative is the seller's count). */
+  function countsOf(nonce) {
+    const L = ledgerOf(nonce);
+    let top = null;
+    for (const pack of L.receipts || []) {
+      const x = readReceipt(pack);
+      if (x && (!top || x.cumUnits > top.cumUnits)) top = { pack, cumUnits: x.cumUnits };
+    }
+    return { buyerUnits: L.own.units, sellerUnits: top ? top.cumUnits : L.acc.units, top };
+  }
+
   async function pause(nonce, reason) {
     const r = store.get(nonce);
     if (r.paused) return;
     if (!LIVE.includes(r.state)) { log(`[contract] ${nonce.slice(0, 12)}… not paused (${reason}): the contract is ${r.state}`); return; }
-    save(nonce, { paused: { reason, at: now() }, state: 'paused' });
-    emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason });
+    let counts = {};
+    if (DISPUTABLE.includes(reason)) {
+      const c = countsOf(nonce);
+      counts = { buyerUnits: c.buyerUnits, sellerUnits: c.sellerUnits };
+    }
+    save(nonce, { paused: { reason, at: now(), ...counts }, state: 'paused' });
+    emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason, ...counts });
     try {
       const text = buildContractPauseText({ nonce, paused: true, ts: now() });
       await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
@@ -847,7 +878,9 @@ function createBuyerEngine({
           const r = store.get(nonce);
           const own = head.status < 400 ? countUnits(termsOf(r).tokenizer, requestMessages(String(request.body || '')), responseText(text)) : { unitsIn: 0, unitsOut: 0 };
           const bad = settle(nonce, receipt.receipt, own.unitsIn + own.unitsOut, receipt.raw);
-          if (bad) await pause(nonce, bad);
+          // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason.
+          if (contradiction(nonce)) await pause(nonce, 'contradiction');
+          else if (bad) await pause(nonce, bad);
         }
       }
       // A receipt still waiting for its predecessor once nothing is in flight: the seller charged a call never seen.
@@ -1142,12 +1175,75 @@ function createBuyerEngine({
     return { localId: nonce, paused: store.get(nonce).paused };
   }
 
+  // ── 1F: disputes ──
+  /** Junction41's dispute, as the buyer keeps it: emitted once when it is found (or withdrawn). */
+  function noteDispute(nonce, d) {
+    const r = store.get(nonce);
+    const was = r.dispute || null;
+    const next = { id: String(d.id), state: String(d.state), how: d.how == null ? null : String(d.how), checkedAt: now() };
+    save(nonce, { dispute: next });
+    if (next.state !== 'open' && (!was || was.id !== next.id || was.state === 'open')) {
+      emit('contract.dispute_resolved', { localId: nonce, contractId: r.id, state: store.get(nonce).state, reason: next.how,
+        dispute: { id: next.id, state: next.state, how: next.how } });
+    }
+    return next;
+  }
+  async function refreshDispute(nonce) {
+    const r = store.get(nonce);
+    try {
+      const d = noteDispute(nonce, await client.getContractDispute(r.id));
+      // A finding for the buyer moves the term end (the paused time added back).
+      if (d.state === 'found_buyer') observe(nonce, await client.getContract(r.id));
+    } catch (e) {
+      if (r.dispute) save(nonce, { dispute: { ...r.dispute, checkedAt: now() } });
+      log(`[contract] ${nonce.slice(0, 12)}… dispute not read: ${e && e.message}`);
+    }
+  }
+  /** Each open dispute not read for DISPUTE_CHECK_S is read again (a lost webhook is not a lost finding). */
+  async function checkDisputesDue() {
+    for (const r of store.list()) {
+      if (!mine(r) || !r.id || !r.dispute || r.dispute.state !== 'open') continue;
+      if (now() < (r.dispute.checkedAt || 0) + DISPUTE_CHECK_S) continue;
+      await refreshDispute(r.nonce);
+    }
+  }
+  /**
+   * The owner disputes a divergence or a contradiction: a contradiction is sent as a proof with the receipts that
+   * show it; otherwise the seller's furthest receipt is sent with both counts, for the seller to accept or reject.
+   */
+  async function dispute(nonce) {
+    const r = store.get(nonce);
+    if (!DISPUTABLE.includes(r.paused.reason)) throw codeErr('not_disputable', `A ${r.paused.reason} pause has no count to dispute`);
+    if (r.dispute && r.dispute.state === 'open') throw codeErr('dispute_open', 'A dispute is open on this contract');
+    const proof = contradiction(nonce);
+    const c = countsOf(nonce);
+    let basis = 'proof';
+    let packs = proof ? proof.packs : null;
+    if (!proof) {
+      if (!c.top || c.buyerUnits >= c.sellerUnits) throw codeErr('no_evidence', 'No receipt counts more than the buyer did');
+      basis = 'count';
+      packs = [c.top.pack];
+    }
+    const text = buildContractDisputeText({ nonce, basis, buyerUnits: c.buyerUnits, sellerUnits: c.sellerUnits, evidence: contractEvidenceHash(packs), ts: now() });
+    const d = await client.openContractDispute(r.id, { text, signature: await signer.signMessage(text), evidence: packs });
+    const kept = noteDispute(nonce, d);
+    if (kept.state === 'found_buyer') { try { observe(nonce, await client.getContract(r.id)); } catch { /* read at the next check */ } }
+    return { dispute: { id: kept.id, state: kept.state, how: kept.how } };
+  }
+
   async function pauseResolution(contractId, choice) {
-    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint or end (a dispute comes with 1F)');
+    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint, end or dispute');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
-    if (choice === 'end') return endContract(nonce, 'buyer');
+    if (choice === 'dispute') return dispute(nonce);
+    if (choice === 'end') {
+      const out = await endContract(nonce, 'buyer');
+      // Junction41 withdraws an open dispute in the same step as the buyer's end.
+      const d = store.get(nonce).dispute;
+      if (d && d.state === 'open') noteDispute(nonce, { ...d, state: 'withdrawn', how: 'withdrawn' });
+      return out;
+    }
     if (choice === 'resume_checkpoint') {
       // The owner takes the seller's numbers: they are signed by both before calls resume.
       if (!(await checkpoint(nonce, { adopt: 'always' }))) throw codeErr('checkpoint_failed', 'The checkpoint did not complete');
@@ -1160,6 +1256,7 @@ function createBuyerEngine({
       L.acc = top;
       L.pending = [];
       L.own = { units: top.units };
+      L.receipts = []; // 1F: what was disputed (or let go) is not found again; the chain checks start from here
     });
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'active' });
@@ -1439,6 +1536,7 @@ function createBuyerEngine({
     settlePayment,
     renewContract,
     fileNotServed,
+    checkDisputesDue,
     /** Resume every unfinished process (I11), top-up report and renewal switch. */
     start() {
       stopped = false;
@@ -1492,4 +1590,4 @@ function unknownPayments(rec) {
   return out;
 }
 
-module.exports = { createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S };
+module.exports = { createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE };

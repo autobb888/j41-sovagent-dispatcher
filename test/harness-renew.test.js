@@ -272,3 +272,38 @@ test('review I6: a running dispatcher files the not-served report for a bad hour
   assert.equal(m.t.notServed.length, 1, 'once');
   await m.close();
 });
+
+// ── 1F Task 7: the minute's housekeeping reads open disputes every 10 minutes ───────────────────────────────────────
+test('1F: a dispute found while its webhook was lost reaches the queue and the harness at the next 10-minute check', async () => {
+  const { sats, amt } = require('./helpers/buyer-world');
+  const m = await renewDoor();
+  try {
+    const a = await buy(m);
+    m.t.upstream = async () => chatAnswer('x'.repeat(3992));
+    m.t.tamperMsg = (msg) => {
+      if (!msg.receipt) return null;
+      const r = msg.receipt;
+      const extra = 21n * sats('0.0001');
+      return { ...msg, receipt: { ...r, unitsOut: r.unitsOut + 21, cumUnits: r.cumUnits + 21, price: amt(sats(r.price) + extra),
+        cumPrice: amt(sats(r.cumPrice) + extra), balance: amt(sats(r.balance) - extra) } };
+    };
+    assert.equal((await callAlias(m, a)).status, 200);
+    await tick();
+    const pc = () => m.fd.approvals.queue().find((e) => e.type === 'pause' && e.localId === a.localId);
+    assert.equal(pc().reason, 'divergence');
+    assert.ok(pc().choices.includes('dispute'));
+    await m.fd.approvals.resolvePause(a.localId, 'dispute');
+    assert.equal(pc().dispute.state, 'open');
+    m.t.resolveDispute(a.id, 'found_buyer', 'unanswered'); // and no webhook arrives
+    m.t.clock += 600;
+    await m.fd.autoRenew.tick();
+    await tick();
+    assert.deepEqual(pc().dispute, { id: 'd-1', state: 'found_buyer', how: 'unanswered' });
+    assert.deepEqual(pc().choices, ['resume', 'resume_checkpoint', 'end']);
+    const ev = m.fd.events.list(a.h.id).filter((e) => e.type === 'contract.dispute_resolved');
+    assert.equal(ev.length, 1);
+    assert.deepEqual({ reason: ev[0].reason, contractId: ev[0].contractId }, { reason: 'unanswered', contractId: a.localId });
+  } finally {
+    await m.close();
+  }
+});

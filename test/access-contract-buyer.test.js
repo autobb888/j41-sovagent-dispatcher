@@ -406,6 +406,19 @@ test('the buyer signer signs only this buyer\'s model request with SovGuard off'
   await assert.rejects(signer.signMessage(`${buildContractText(base)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
 });
 
+test('1F: the buyer signer signs a dispute text, and nothing shaped like one that is not', async () => {
+  const w = await world();
+  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const { buildContractDisputeText, buildContractDisputeAnswerText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+  const d = { nonce: 'ab'.repeat(32), basis: 'count', buyerUnits: 10, sellerUnits: 12, evidence: 'cd'.repeat(32), ts: NOW };
+  assert.match(await signer.signMessage(buildContractDisputeText(d)), /\S/);
+  assert.match(await signer.signMessage(buildContractDisputeText({ ...d, basis: 'proof' })), /\S/);
+  await assert.rejects(signer.signMessage(`${buildContractDisputeText(d)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  await assert.rejects(signer.signMessage(buildContractDisputeText(d).replace('Basis:count', 'Basis:other')), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  // The seller answers a dispute; the buyer's key never signs an answer.
+  await assert.rejects(signer.signMessage(buildContractDisputeAnswerText({ nonce: d.nonce, answer: 'accept', ts: NOW })), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+});
+
 test('requestContract answers before its process starts: the first step waits for the next turn of the event loop', async () => {
   const t = await buyerWorld();
   const reads = [];

@@ -485,3 +485,143 @@ test('review I4: a seller past the bound at the end: nothing signed, the ended c
   await t.engine.whenClosed(t.localId);
   assert.equal(t.clock, c0, 'a settled contract is not closed out again');
 });
+
+// ── 1F Task 7: the buyer disputes from the pause queue ──────────────────────────────────────────────────────────────
+const { contractEvidenceHash } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { readReceipt } = require('../src/contract-proof');
+const { RESOLUTIONS, effectiveEnd } = require('../src/access-contract-buyer');
+/** A seller whose next receipt skips a call number: the chain of its own receipts contradicts it. */
+const skipCall = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, calls: msg.receipt.calls + 1 } } : null);
+/** A seller that over-counts the first receipt by k units, every field consistent (no contradiction, a divergence). */
+const overCount = (k) => (msg) => {
+  if (!msg.receipt) return null;
+  const r = msg.receipt;
+  const extra = BigInt(k) * sats('0.0001');
+  return { ...msg, receipt: { ...r, unitsOut: r.unitsOut + k, cumUnits: r.cumUnits + k, price: amt(sats(r.price) + extra),
+    cumPrice: amt(sats(r.cumPrice) + extra), balance: amt(sats(r.balance) - extra) } };
+};
+const disputeText = /^J41-CONTRACT-DISPUTE\|v:1\|Nonce:([0-9a-f]{64})\|Basis:(proof|count)\|BuyerUnits:(\d+)\|SellerUnits:(\d+)\|Evidence:([0-9a-f]{64})\|Ts:\d+$/;
+
+async function contradicted() {
+  const t = await activeWorld();
+  assert.equal((await call(t, t.localId, 'one')).status, 200);
+  t.tamperMsg = skipCall;
+  assert.equal((await call(t, t.localId, 'two')).status, 200, 'the answer itself is delivered');
+  return t;
+}
+
+test('RESOLUTIONS offers a dispute', () => {
+  assert.deepEqual(RESOLUTIONS, ['resume', 'resume_checkpoint', 'end', 'dispute']);
+});
+
+test('a contradiction pauses the contract with both counts', async () => {
+  const t = await contradicted();
+  const p = events(t, 'contract.paused');
+  assert.equal(p.length, 1);
+  const L = rec(t).ledger;
+  const top = Math.max(...L.receipts.map((x) => readReceipt(x).cumUnits));
+  assert.deepEqual({ reason: p[0].data.reason, buyerUnits: p[0].data.buyerUnits, sellerUnits: p[0].data.sellerUnits },
+    { reason: 'contradiction', buyerUnits: L.own.units, sellerUnits: top });
+  assert.equal(rec(t).paused.reason, 'contradiction');
+  assert.equal(rec(t).paused.sellerUnits, top);
+  assert.equal(t.w.records.get(t.id).state, 'paused');
+  await assert.rejects(call(t, t.localId, 'three'), (e) => e.code === 'contract_paused');
+});
+
+test('dispute on a contradiction sends a proof and the case shows found_buyer', async () => {
+  const t = await contradicted();
+  const end0 = effectiveEnd(rec(t));
+  assert.ok(Number.isInteger(end0));
+  const out = await t.engine.pauseResolution(t.localId, 'dispute');
+  assert.equal(t.disputes.length, 1);
+  const body = t.disputes[0];
+  const m = disputeText.exec(body.text);
+  assert.ok(m, body.text);
+  assert.equal(m[1], t.localId);
+  assert.equal(m[2], 'proof');
+  assert.equal(body.evidence.length, 2, 'the two receipts whose chain breaks');
+  assert.equal(m[5], contractEvidenceHash(body.evidence));
+  assert.deepEqual(body.evidence, rec(t).ledger.receipts.slice(-2));
+  assert.deepEqual(out.dispute, { id: 'd-1', state: 'found_buyer', how: 'proof' });
+  assert.equal(rec(t).dispute.state, 'found_buyer');
+  const done = events(t, 'contract.dispute_resolved');
+  assert.equal(done.length, 1);
+  assert.deepEqual({ reason: done[0].data.reason, dispute: done[0].data.dispute }, { reason: 'proof', dispute: { id: 'd-1', state: 'found_buyer', how: 'proof' } });
+  assert.equal(rec(t).disputeSeconds, 600, 'the paused time added back is read');
+  assert.equal(effectiveEnd(rec(t)), end0 + 600, 'and moves the effective term end');
+  assert.equal(t.w.records.get(t.id).state, 'paused', 'the contract stays paused until the owner resumes');
+  await t.engine.pauseResolution(t.localId, 'resume');
+  assert.equal((await call(t, t.localId, 'after')).status, 200, 'calls flow again: the old contradiction is not found twice');
+  assert.equal(events(t, 'contract.paused').length, 1);
+});
+
+test('dispute on a divergence sends a count with the last receipt', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  await call(t);
+  assert.equal(rec(t).paused.reason, 'divergence');
+  const out = await t.engine.pauseResolution(t.localId, 'dispute');
+  const body = t.disputes[0];
+  const m = disputeText.exec(body.text);
+  const L = rec(t).ledger;
+  assert.equal(m[2], 'count');
+  assert.deepEqual(body.evidence, [L.receipts[L.receipts.length - 1]]);
+  assert.equal(Number(m[3]), L.own.units);
+  assert.equal(Number(m[4]), readReceipt(body.evidence[0]).cumUnits);
+  assert.ok(Number(m[3]) < Number(m[4]));
+  assert.deepEqual(out.dispute, { id: 'd-1', state: 'open', how: null });
+  assert.equal(events(t, 'contract.dispute_resolved').length, 0);
+  // Junction41 finds it; its webhook brings the finding.
+  t.resolveDispute(t.id, 'found_buyer', 'accepted');
+  await t.engine.onContractEvent('contract.dispute_resolved', t.id);
+  assert.deepEqual(rec(t).dispute, { ...rec(t).dispute, state: 'found_buyer', how: 'accepted' });
+  assert.equal(events(t, 'contract.dispute_resolved').length, 1);
+  await t.engine.onContractEvent('contract.dispute_resolved', t.id); // the same webhook again (a retry)
+  assert.equal(events(t, 'contract.dispute_resolved').length, 1, 'a finding is told once');
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'CONTRACT_DISPUTE_DONE', 'one dispute per pause');
+});
+
+test('an open dispute is checked every 10 minutes', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  await call(t);
+  await t.engine.pauseResolution(t.localId, 'dispute');
+  t.resolveDispute(t.id, 'found_buyer', 'unanswered'); // no webhook arrives
+  const reads = () => t.disputeReads;
+  const before = reads();
+  t.clock += 599;
+  await t.engine.checkDisputesDue();
+  assert.equal(reads(), before, 'not before 10 minutes');
+  assert.equal(rec(t).dispute.state, 'open');
+  t.clock += 1;
+  await t.engine.checkDisputesDue();
+  assert.equal(reads(), before + 1);
+  assert.equal(rec(t).dispute.state, 'found_buyer');
+  assert.equal(events(t, 'contract.dispute_resolved')[0].data.reason, 'unanswered');
+  t.clock += 3600;
+  await t.engine.checkDisputesDue();
+  assert.equal(reads(), before + 1, 'a dispute found is not read again');
+});
+
+test('dispute is not offered for a canary pause', async () => {
+  const t = await activeWorld();
+  await call(t);
+  await t.engine.pauseContract(t.localId, 'canary');
+  assert.equal(events(t, 'contract.paused')[0].data.buyerUnits, undefined, 'a canary pause carries no counts');
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'not_disputable');
+  assert.equal(t.disputes.length, 0);
+});
+
+test('ending with an open dispute withdraws it', async () => {
+  const t = await activeWorld();
+  t.upstream = async () => chatAnswer('x'.repeat(3992));
+  t.tamperMsg = overCount(21);
+  await call(t);
+  await t.engine.pauseResolution(t.localId, 'dispute');
+  t.tamperMsg = null;
+  await t.engine.pauseResolution(t.localId, 'end');
+  assert.equal(t.w.records.get(t.id).state, 'ended');
+  assert.equal(rec(t).dispute.state, 'withdrawn');
+});

@@ -39,7 +39,8 @@ const CONTRACT_STATE_TYPES = new Set([
   'contract.requested', 'contract.accepted', 'contract.refused', 'contract.active', 'contract.paused', 'contract.suspended',
   'contract.expired_unpaid', 'contract.extended', 'contract.ended', 'contract.settled',
 ]);
-const CONTRACT_TYPES = new Set([...CONTRACT_STATE_TYPES, 'contract.low_credit', 'contract.expiring', 'contract.autotopup', 'contract.autotopup_failed', 'contract.autotopup_skipped']);
+const CONTRACT_TYPES = new Set([...CONTRACT_STATE_TYPES, 'contract.low_credit', 'contract.expiring', 'contract.autotopup', 'contract.autotopup_failed', 'contract.autotopup_skipped',
+  'contract.dispute_resolved']);
 /** Every reason a harness event may carry. */
 const REASONS = new Set([
   // a request refused (approvals) or a purchase that ended without a contract (1C, map §3.5)
@@ -49,6 +50,8 @@ const REASONS = new Set([
   'term', 'buyer', 'seller_revoked', 'credit', 'credit_exhausted',
   // a contract paused by 1C (a receipt it could not accept)
   'divergence', 'checkpoint_price', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
+  // 1F: the seller's receipts contradict each other; and how a dispute was found (or withdrawn)
+  'contradiction', 'proof', 'accepted', 'rejected', 'unanswered', 'withdrawn',
   // auto top-up
   'daily_cap', 'error', 'wallet', 'payment_unknown', 'payment_not_sent',
   // auto-renew (Task 9): why a contract is expiring without a renewal

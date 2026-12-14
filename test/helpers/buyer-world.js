@@ -9,7 +9,7 @@ const { createContractStore } = require('../../src/access-contract-store');
 const { createBuyerContractSigner } = require('../../src/sign-broker');
 const { createServeEngine } = require('../../src/access-contract-serve');
 const { world, SELLER, BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore } = require('./seller-world');
-const { buildContractText, contractRef } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { buildContractText, contractRef, contractEvidenceHash } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { decodeSealPublicKey, wrapHash } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 
@@ -71,6 +71,8 @@ async function buyerWorld({
     walletError: null, walletReturns: undefined, sellerLate: false, sellerLearns: null,
     // Task 11: top-up reports that fail (a count), and the not-served reports posted.
     failTopups: 0, notServed: [], loseTopupResponses: 0,
+    // 1F Task 7: disputes posted, Junction41's latest per contract, and how often one was read.
+    disputes: [], disputeOf: new Map(), disputeReads: 0,
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
@@ -239,13 +241,40 @@ async function buyerWorld({
       await done;
       throw err(502, 'RELAY_TRUNCATED');
     },
+    // 1F Task 7: Junction41's dispute routes. A proof is found for the buyer at once (600 s added back); a count waits.
+    openContractDispute: async (id, body) => {
+      t.disputes.push(body);
+      const m = /^J41-CONTRACT-DISPUTE\|v:1\|Nonce:([0-9a-f]{64})\|Basis:(proof|count)\|BuyerUnits:(\d+)\|SellerUnits:(\d+)\|Evidence:([0-9a-f]{64})\|Ts:\d+$/.exec(body.text);
+      const r = w.records.get(id);
+      if (!m || m[1] !== r.nonce || m[5] !== contractEvidenceHash(body.evidence)) throw err(400, 'CONTRACT_TEXT_MISMATCH');
+      if (r.state !== 'paused') throw err(409, 'CONTRACT_STATE');
+      const last = t.disputeOf.get(id);
+      if (last && last.state === 'open') throw err(409, 'CONTRACT_DISPUTE_OPEN');
+      if (last && last.pausedAt === r.pausedAt) throw err(409, 'CONTRACT_DISPUTE_DONE');
+      const proof = m[2] === 'proof';
+      const d = { id: `d-${t.disputes.length}`, contractId: id, state: proof ? 'found_buyer' : 'open', how: proof ? 'proof' : null, basis: m[2],
+        buyerUnits: Number(m[3]), sellerUnits: Number(m[4]), pausedAt: r.pausedAt, addedSeconds: proof ? 600 : null };
+      t.disputeOf.set(id, d);
+      if (proof) w.records.set(id, { ...r, disputeSeconds: (r.disputeSeconds || 0) + 600 });
+      return d;
+    },
+    getContractDispute: async (id) => {
+      t.disputeReads += 1;
+      const d = t.disputeOf.get(id);
+      if (!d) throw err(404, 'CONTRACT_DISPUTE_NONE');
+      return d;
+    },
     pauseContract: async (id, body) => {
       t.pauses.push(body);
+      if (/Paused:on/.test(body.text)) w.records.set(id, { ...w.records.get(id), pausedAt: t.clock });
+      if (/Paused:off/.test(body.text) && (t.disputeOf.get(id) || {}).state === 'open') throw err(409, 'CONTRACT_DISPUTE_OPEN');
       await move(id, /Paused:on/.test(body.text) ? 'paused' : 'active');
       return view(id);
     },
     endContract: async (id, body) => {
       t.ends.push(body);
+      const open = t.disputeOf.get(id);
+      if (open && open.state === 'open') t.disputeOf.set(id, { ...open, state: 'withdrawn', how: 'withdrawn' });
       if (!t.sellerLate) {
         await move(id, 'ended');
         return view(id);
@@ -301,6 +330,12 @@ async function buyerWorld({
       await new Promise((r) => setImmediate(r));
     }),
   });
+  /** 1F Task 7: Junction41 finds the latest dispute (the seller answered, or the deadline passed). */
+  t.resolveDispute = (id, state, how) => {
+    const d = t.disputeOf.get(id);
+    t.disputeOf.set(id, { ...d, state, how, addedSeconds: state === 'found_buyer' ? 600 : 0 });
+    if (state === 'found_buyer') w.records.set(id, { ...w.records.get(id), disputeSeconds: (w.records.get(id).disputeSeconds || 0) + 600 });
+  };
   t.engine = t.make();
   /** A restart: a new store read from disk, and a new engine over it. */
   t.restart = () => {

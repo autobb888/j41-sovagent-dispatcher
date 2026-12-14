@@ -12,7 +12,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
-const { defaultAlias, createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS } = require('../src/harness-approvals');
+const { defaultAlias, createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS } = require('../src/harness-approvals');
 const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
 const { startControlApi } = require('../src/control-api');
 const { buyerWorld, TERMS } = require('./helpers/buyer-world');
@@ -273,7 +273,8 @@ test('a pause case is in the queue with the seller record, and each resolution r
     await t.ap.resolvePause('c-1', choice);
     assert.deepEqual(t.buyer.resolutions, [[localId, choice]]);
     assert.deepEqual(t.ap.queue(), [], choice);
-    await assert.rejects(t.ap.resolvePause('c-1', 'dispute'), (e) => e.status === 400);
+    await assert.rejects(t.ap.resolvePause('c-1', 'dispute'), (e) => e.status === 409 && e.code === 'not_disputable', 'no open case to dispute');
+    await assert.rejects(t.ap.resolvePause('c-1', 'bogus'), (e) => e.status === 400);
   }
 });
 
@@ -344,7 +345,8 @@ test('the owner routes answer the owner and refuse a harness token', async () =>
     assert.equal(ap.body.data.state, 'in_progress');
     assert.equal((await call('POST', `/v1/owner/approvals/${r.requestId}/deny`, api.token, {})).status, 409);
     assert.equal((await call('POST', '/v1/owner/approvals/req_nope/approve', api.token, {})).status, 404);
-    assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'dispute' })).status, 400);
+    assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'bogus' })).status, 400);
+    assert.equal((await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'dispute' })).status, 409, '1F: no paused contract to dispute');
     // The CLI is a client of these routes (the running dispatcher owns the queue and the buyer engine).
     const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2', purpose: '<b>x</b>\u001b[1A\u001b[2K\nbudget 0.01  first 0.01\r' }));
     const out = [];
@@ -462,4 +464,83 @@ test('an active request is kept while its contract is live and 30 days after it 
   t.ap.sweep();
   assert.equal(t.ap.get(r.requestId), null);
   assert.equal(t.ap.forContract(localId), null);
+});
+
+// ── 1F Task 7: disputes in the pause queue ─────────────────────────────────────────────────────────────────────────
+const { RESOLUTIONS: ENGINE_RESOLUTIONS } = require('../src/access-contract-buyer');
+const LOCAL = 'ab'.repeat(32);
+/** A queue with one pause case; the fake 1C answers a dispute with `found`. */
+async function pausedCase(reason, { found = { id: 'd-1', state: 'open', how: null }, counts = { buyerUnits: 10, sellerUnits: 12 } } = {}) {
+  const t = setup();
+  t.buyer.contracts = [{ nonce: LOCAL, id: 'c-1', seller: SELLER, role: 'buyer' }];
+  t.buyer.pauseResolution = async (id, choice) => { t.buyer.resolutions.push([id, choice]); return choice === 'dispute' ? { dispute: found } : { ok: true }; };
+  await t.ap.onEvent('contract.paused', { localId: LOCAL, contractId: 'c-1', state: 'paused', reason, ...counts });
+  return t;
+}
+const pauseCase = (t) => t.ap.queue().find((e) => e.type === 'pause');
+
+test('the queue offers the engine\'s own resolutions, imported from one place', () => {
+  assert.deepEqual(RESOLUTIONS, ENGINE_RESOLUTIONS);
+});
+
+test('a contradiction pauses the contract with both counts', async () => {
+  const t = await pausedCase('contradiction');
+  const e = pauseCase(t);
+  assert.deepEqual({ reason: e.reason, buyerUnits: e.buyerUnits, sellerUnits: e.sellerUnits, choices: e.choices },
+    { reason: 'contradiction', buyerUnits: 10, sellerUnits: 12, choices: ['resume', 'resume_checkpoint', 'end', 'dispute'] });
+});
+
+test('dispute is not offered for a canary pause', async () => {
+  const t = await pausedCase('canary', { counts: {} });
+  const e = pauseCase(t);
+  assert.deepEqual(e.choices, ['resume', 'resume_checkpoint', 'end']);
+  assert.equal(e.buyerUnits, undefined);
+  await assert.rejects(t.ap.resolvePause('c-1', 'dispute'), (x) => x.status === 409 && x.code === 'not_disputable');
+  assert.deepEqual(t.buyer.resolutions, [], 'nothing reached 1C');
+});
+
+test('dispute on a contradiction sends a proof and the case shows found_buyer', async () => {
+  const t = await pausedCase('contradiction', { found: { id: 'd-1', state: 'found_buyer', how: 'proof' } });
+  const out = await t.ap.resolvePause('c-1', 'dispute');
+  assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute']]);
+  assert.deepEqual(out.result.dispute, { id: 'd-1', state: 'found_buyer', how: 'proof' });
+  const e = pauseCase(t);
+  assert.ok(e, 'the case stays open: the contract is still paused');
+  assert.deepEqual(e.dispute, { id: 'd-1', state: 'found_buyer', how: 'proof' });
+  assert.deepEqual(e.choices, ['resume', 'resume_checkpoint', 'end']);
+});
+
+test('after a finding the case offers resume and end, not dispute', async () => {
+  const t = await pausedCase('divergence');
+  await t.ap.resolvePause('c-1', 'dispute');
+  assert.deepEqual(pauseCase(t).choices, ['end'], 'while it is open: only end (which withdraws it)');
+  await assert.rejects(t.ap.resolvePause('c-1', 'resume'), (x) => x.status === 409 && x.code === 'dispute_open');
+  await t.ap.onEvent('contract.dispute_resolved', { localId: LOCAL, contractId: 'c-1', state: 'paused', reason: 'accepted', dispute: { id: 'd-1', state: 'found_buyer', how: 'accepted' } });
+  assert.deepEqual(pauseCase(t).choices, ['resume', 'resume_checkpoint', 'end']);
+  assert.deepEqual(pauseCase(t).dispute, { id: 'd-1', state: 'found_buyer', how: 'accepted' });
+  t.ap = t.make(); // a restart reads the case back from disk
+  assert.deepEqual(pauseCase(t).dispute, { id: 'd-1', state: 'found_buyer', how: 'accepted' }, 'kept across a restart');
+  await assert.rejects(t.ap.resolvePause('c-1', 'dispute'), (x) => x.status === 409 && x.code === 'not_disputable', 'one dispute per pause');
+  await t.ap.resolvePause('c-1', 'resume');
+  assert.equal(pauseCase(t), undefined);
+});
+
+test('end with an open dispute needs --withdraw', async () => {
+  const t = await pausedCase('divergence');
+  await t.ap.resolvePause('c-1', 'dispute');
+  await assert.rejects(t.ap.resolvePause('c-1', 'end'), (x) => x.status === 409 && x.code === 'withdraw_needed' && /withdraw/.test(x.message));
+  assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute']], 'the end did not reach 1C');
+  // The owner route and the CLI carry --withdraw.
+  const api = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap), harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  try {
+    const out = [];
+    await assert.rejects(runApprovalsCommand('resolve', ['c-1', 'end'], {}, { log: (l) => out.push(l) }, { port, token: api.token }), /withdraw/);
+    await runApprovalsCommand('resolve', ['c-1', 'end'], { withdraw: true }, { log: (l) => out.push(l) }, { port, token: api.token });
+    assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute'], [LOCAL, 'end']]);
+    assert.equal(pauseCase(t), undefined);
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
 });

@@ -101,6 +101,8 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
       try { await fleet.switchDue(); } catch (e) { log(`[harness] renewal switch: ${e && e.message}`); }
       // Review I6: the same minute's housekeeping files the not-served reports of finished hours.
       if (typeof fleet.fileNotServedDue === 'function') await fleet.fileNotServedDue(log);
+      // 1F: and reads open disputes again every 10 minutes.
+      if (typeof fleet.checkDisputesDue === 'function') await fleet.checkDisputesDue(log);
       const t = Math.floor(now() / 1000);
       for (const c of fleet.live()) {
         const r = approvals.forContract(c.nonce);
