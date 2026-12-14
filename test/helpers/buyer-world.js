@@ -254,6 +254,7 @@ async function buyerWorld({
       if (last && last.state === 'open') throw err(409, 'CONTRACT_DISPUTE_OPEN');
       if (last && last.pausedAt === r.pausedAt) throw err(409, 'CONTRACT_DISPUTE_DONE');
       const proof = m[2] === 'proof';
+      if (proof && t.proofRefuse) throw err(400, t.proofRefuse); // Junction41's stricter check refuses the proof
       const d = { id: `d-${t.disputes.length}`, contractId: id, state: proof ? 'found_buyer' : 'open', how: proof ? 'proof' : null, basis: m[2],
         buyerUnits: Number(m[3]), sellerUnits: Number(m[4]), pausedAt: r.pausedAt, addedSeconds: proof ? 600 : null };
       t.disputeOf.set(id, d);

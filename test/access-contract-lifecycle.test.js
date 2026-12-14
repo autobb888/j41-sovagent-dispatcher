@@ -667,3 +667,24 @@ test('1F review I1: the renewal switch waits while the predecessor\'s dispute is
   assert.equal(rec(t, s).switchPending, false);
   assert.equal(rec(t).dispute.state, 'rejected', 'the finding stands');
 });
+
+// ── 1F final review I2: a proof Junction41 refuses does not leave the pause undisputable ──
+test('1F review I2: a refused proof falls back to a count dispute when the counts disagree', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, t.localId, 'one')).status, 200);
+  t.tamperMsg = (msg) => { const o = overCount(21)(msg); return o ? skipCall(o) : null; };
+  await call(t, t.localId, 'two');
+  assert.equal(rec(t).paused.reason, 'contradiction');
+  t.proofRefuse = 'CONTRACT_PROOF_SIG';
+  const out = await t.engine.pauseResolution(t.localId, 'dispute');
+  assert.deepEqual(t.disputes.map((d) => disputeText.exec(d.text)[2]), ['proof', 'count'], 'the proof first, then the count');
+  assert.equal(out.dispute.state, 'open', 'the seller now answers the count');
+  assert.equal(t.disputes[1].evidence.length, 1);
+});
+
+test('1F review I2: a refused proof with no count to dispute is refused with Junction41\'s code, once', async () => {
+  const t = await contradicted();
+  t.proofRefuse = 'CONTRACT_PROOF_SIG';
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'dispute'), (e) => e.code === 'CONTRACT_PROOF_SIG');
+  assert.equal(t.disputes.length, 1, 'no count was sent: the seller counted no more than the buyer');
+});

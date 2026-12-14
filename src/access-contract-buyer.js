@@ -1338,13 +1338,20 @@ function createBuyerEngine({
     if (r.dispute && r.dispute.state === 'open') throw codeErr('dispute_open', 'A dispute is open on this contract');
     const proof = contradiction(nonce);
     const c = countsOf(nonce);
-    let basis = 'proof';
-    let packs = proof ? proof.packs : null;
-    if (!proof) {
-      if (!c.top || c.buyerUnits >= c.sellerUnits) throw codeErr('no_evidence', 'No receipt counts more than the buyer did');
-      basis = 'count';
-      packs = [c.top.pack];
+    if (proof) {
+      try {
+        return await sendDispute(nonce, 'proof', proof.packs, c);
+      } catch (e) {
+        // Review I2: Junction41's check is the stricter one. A proof it refuses still leaves the count to dispute.
+        if (!(e && /^CONTRACT_PROOF_/.test(String(e.code))) || !c.top || c.buyerUnits >= c.sellerUnits) throw e;
+        log(`[contract] ${nonce.slice(0, 12)}… proof refused (${e.code}); disputing the count instead`);
+      }
     }
+    if (!c.top || c.buyerUnits >= c.sellerUnits) throw codeErr('no_evidence', 'No receipt counts more than the buyer did');
+    return sendDispute(nonce, 'count', [c.top.pack], c);
+  }
+  async function sendDispute(nonce, basis, packs, c) {
+    const r = store.get(nonce);
     const text = buildContractDisputeText({ nonce, basis, buyerUnits: c.buyerUnits, sellerUnits: c.sellerUnits, evidence: contractEvidenceHash(packs), ts: now() });
     const d = await client.openContractDispute(r.id, { text, signature: await signer.signMessage(text), evidence: packs });
     const kept = noteDispute(nonce, d);

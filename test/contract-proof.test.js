@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const VECTORS = require('./fixtures/contract-proof-vectors.json');
-const { findContradiction } = require('../src/contract-proof');
+const { findContradiction, readReceipt } = require('../src/contract-proof');
 
 for (const v of VECTORS) {
   test(`proof vector "${v.name}" gives ${v.expect}`, () => {
@@ -52,4 +52,29 @@ test('price: a receipt charged at another rate is a contradiction on its own', (
 });
 test('chain: a successor that is not linked proves nothing, whatever its numbers', () => {
   assert.equal(findContradiction([A, next({ prev: 'ab'.repeat(32), cumUnits: 50, cumPrice: '0.000050', calls: 9, price: '0.000003' })], { unitPriceSats: P }), null);
+});
+
+// ── 1F final review I2/M8: the dispatcher reads a receipt exactly as Junction41 does ──
+test('1F review I2: readReceipt accepts only the shape Junction41 accepts', () => {
+  const base = { reqId: 'r1', reqCommit: 'a'.repeat(64), receipt: { unitsIn: 1, unitsOut: 2, price: '0.0003', cumUnits: 3, cumPrice: '0.0003', balance: '0.9997', calls: 1, prev: '0'.repeat(64) } };
+  const pack = (o) => ({ frame: 'f', kf: 'k', plaintext: Buffer.from(JSON.stringify(o)).toString('base64') });
+  const withR = (patch) => ({ ...base, receipt: { ...base.receipt, ...patch } });
+  const drop = (k) => { const r = { ...base.receipt }; delete r[k]; return { ...base, receipt: r }; };
+  assert.ok(readReceipt(pack(base)), 'a well-formed receipt');
+  assert.ok(readReceipt(pack({ ...base, kc: 'ab'.repeat(32) })), 'the first frame\'s key confirmation is allowed');
+  const refused = {
+    'calls 0': withR({ calls: 0 }), 'no balance': drop('balance'), 'no reqId': (() => { const o = { ...base }; delete o.reqId; return o; })(),
+    'no reqCommit': (() => { const o = { ...base }; delete o.reqCommit; return o; })(), 'nine decimals': withR({ price: '0.000300001' }),
+    'leading zero': withR({ cumPrice: '00.0003' }), 'a number price': withR({ price: 0.0003 }), 'unsafe integer': withR({ cumUnits: 2 ** 53 }),
+    'extra receipt key': withR({ note: 'x' }), 'extra top-level key (content)': { ...base, answer: 'the model said hello' },
+    'balance not a string': withR({ balance: 1 }), 'kc not hex': { ...base, kc: 'zz' },
+    'over 2048 bytes': { ...base, reqId: 'r'.repeat(2100) },
+  };
+  for (const [name, o] of Object.entries(refused)) assert.equal(readReceipt(pack(o)), null, name);
+});
+
+test('1F review I2: a receipt Junction41 would refuse never makes a contradiction', () => {
+  const r = { reqId: 'r1', reqCommit: 'a'.repeat(64), receipt: { unitsIn: 1, unitsOut: 2, price: '0.9', cumUnits: 3, cumPrice: '0.9', calls: 1, prev: '0'.repeat(64) } }; // no balance, mispriced
+  const p = { frame: 'f', kf: 'k', plaintext: Buffer.from(JSON.stringify(r)).toString('base64') };
+  assert.equal(findContradiction([p], { unitPriceSats: 10000n }), null);
 });
