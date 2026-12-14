@@ -489,7 +489,20 @@ test('review I4: a seller past the bound at the end: nothing signed, the ended c
 // ── 1F Task 7: the buyer disputes from the pause queue ──────────────────────────────────────────────────────────────
 const { contractEvidenceHash } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { readReceipt } = require('../src/contract-proof');
-const { RESOLUTIONS, effectiveEnd } = require('../src/access-contract-buyer');
+const { RESOLUTIONS, effectiveEnd, switchAt } = require('../src/access-contract-buyer');
+
+test('owner round: switchAt — time given back after the renewal started never holds the switch; an extension does', () => {
+  const termEnd = '2026-12-20T00:00:00.000Z';
+  const E = Date.parse(termEnd) / 1000;
+  const at = (s) => new Date(s * 1000).toISOString();
+  const pred = (ext, ds) => ({ termEnd, extensionSeconds: ext, disputeSeconds: ds });
+  assert.equal(switchAt({ termStart: at(E) }, pred(0, 0)), E, 'no dispute: the predecessor\'s end');
+  assert.equal(switchAt({ termStart: at(E + 600) }, pred(0, 600)), E + 600, 'found before the renewal: its start includes it');
+  assert.equal(switchAt({ termStart: at(E) }, pred(0, 600)), E, 'found after the renewal started: no time back');
+  assert.equal(switchAt({ termStart: at(E) }, pred(3600, 600)), E + 3600, 'a later extension still holds it; the time given back does not');
+  assert.equal(switchAt({}, pred(0, 600)), E + 600, 'a renewal with no start known waits for the whole end');
+  assert.equal(switchAt({ termStart: at(E) }, { termEnd: null }), null);
+});
 /** A seller whose next receipt skips a call number: the chain of its own receipts contradicts it. */
 const skipCall = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, calls: msg.receipt.calls + 1 } } : null);
 /** A seller that over-counts the first receipt by k units, every field consistent (no contradiction, a divergence). */
@@ -510,8 +523,8 @@ async function contradicted() {
   return t;
 }
 
-test('RESOLUTIONS offers a dispute', () => {
-  assert.deepEqual(RESOLUTIONS, ['resume', 'resume_checkpoint', 'end', 'dispute']);
+test('RESOLUTIONS offers a dispute, and (owner round) its withdrawal', () => {
+  assert.deepEqual(RESOLUTIONS, ['resume', 'resume_checkpoint', 'end', 'dispute', 'withdraw']);
 });
 
 test('a contradiction pauses the contract with both counts', async () => {
@@ -614,21 +627,26 @@ test('dispute is not offered for a canary pause', async () => {
   assert.equal(t.disputes.length, 0);
 });
 
-test('ending with an open dispute withdraws it', async () => {
+test('owner round: ending with an open dispute keeps it; its finding still comes, with no time back', async () => {
   const t = await activeWorld();
   t.upstream = async () => chatAnswer('x'.repeat(3992));
   t.tamperMsg = overCount(21);
   await call(t);
   await t.engine.pauseResolution(t.localId, 'dispute');
   t.tamperMsg = null;
-  // Review I1: the engine itself refuses without the owner's withdraw, whichever path asks.
-  await assert.rejects(t.engine.pauseResolution(t.localId, 'end'), (e) => e.code === 'withdraw_needed');
-  await t.engine.pauseResolution(t.localId, 'end', { withdraw: true });
+  await t.engine.pauseResolution(t.localId, 'end');
   assert.equal(t.w.records.get(t.id).state, 'ended');
-  assert.equal(rec(t).dispute.state, 'withdrawn');
+  assert.equal(t.withdrawals.length, 0, 'nothing withdrawn');
+  assert.equal(rec(t).dispute.state, 'open', 'the dispute goes on');
+  assert.equal(events(t, 'contract.dispute_resolved').length, 0);
+  t.resolveDispute(t.id, 'found_buyer', 'accepted');
+  await t.engine.onContractEvent('contract.dispute_resolved', t.id);
+  assert.equal(rec(t).dispute.state, 'found_buyer', 'the finding reaches the ended contract');
+  assert.equal(events(t, 'contract.dispute_resolved').at(-1).data.reason, 'accepted');
+  assert.equal(rec(t).disputeSeconds || 0, 0, 'an ended contract gets its credit back at settlement, not time');
 });
 
-// ── 1F final review I1: only the owner's explicit withdraw ends a contract with an open dispute ──
+// ── Owner round (after 1F review I1): ending keeps a dispute; withdrawing is its own signed action ──
 async function disputedWorld(before) {
   const t = await activeWorld();
   const extra = before ? await before(t) : null;
@@ -641,32 +659,76 @@ async function disputedWorld(before) {
   return { t, extra };
 }
 
-test('1F review I1: ending a contract with an open dispute needs withdraw; with it, the dispute is marked withdrawn', async () => {
+test('owner round: withdrawDispute posts the buyer\'s signed withdrawal; the contract can then resume', async () => {
   const { t } = await disputedWorld();
-  const ends = () => t.w.records.get(t.id).state;
-  await assert.rejects(t.engine.endContract(t.localId, 'buyer'), (e) => e.code === 'withdraw_needed');
-  assert.equal(ends(), 'paused', 'nothing was posted');
-  assert.equal(rec(t).dispute.state, 'open');
-  await t.engine.endContract(t.localId, 'buyer', { withdraw: true });
-  assert.equal(ends(), 'ended');
-  assert.equal(rec(t).dispute.state, 'withdrawn', 'the end itself marks it, on every path');
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'CONTRACT_DISPUTE_OPEN');
+  const out = await t.engine.pauseResolution(t.localId, 'withdraw');
+  assert.equal(t.withdrawals.length, 1);
+  assert.match(t.withdrawals[0].text, new RegExp(`^J41-CONTRACT-DISPUTE-WITHDRAW\\|v:1\\|Nonce:${t.localId}\\|Ts:[0-9]+$`));
+  assert.match(t.withdrawals[0].signature, /\S/);
+  assert.deepEqual(out.dispute, { id: rec(t).dispute.id, state: 'withdrawn', how: 'withdrawn' });
   assert.equal(events(t, 'contract.dispute_resolved').at(-1).data.reason, 'withdrawn');
+  await t.engine.pauseResolution(t.localId, 'resume');
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  await assert.rejects(t.engine.withdrawDispute(t.localId), (e) => e.code === 'no_dispute', 'nothing open: nothing posted');
+  assert.equal(t.withdrawals.length, 1);
 });
 
-test('1F review I1: the renewal switch waits while the predecessor\'s dispute is open, then ends it after the finding', async () => {
+test('owner round: a withdrawal that crosses a finding is refused, and the finding is read at once', async () => {
+  const { t } = await disputedWorld();
+  t.resolveDispute(t.id, 'found_buyer', 'accepted'); // Junction41 found it; the webhook has not arrived
+  await assert.rejects(t.engine.withdrawDispute(t.localId), (e) => e.code === 'CONTRACT_DISPUTE_NONE');
+  assert.equal(rec(t).dispute.state, 'found_buyer', 'the owner sees the finding, not a dispute still open');
+  assert.equal(events(t, 'contract.dispute_resolved').at(-1).data.reason, 'accepted');
+});
+
+test('owner round: a dispute left open by the end can still be withdrawn', async () => {
+  const { t } = await disputedWorld();
+  await t.engine.endContract(t.localId, 'buyer');
+  assert.equal(rec(t).dispute.state, 'open');
+  await t.engine.withdrawDispute(t.localId);
+  assert.equal(rec(t).dispute.state, 'withdrawn');
+});
+
+test('owner round: the renewal switch ends a disputed predecessor at its end; the dispute goes on to its finding', async () => {
   const { t, extra: s } = await disputedWorld((w) => renewed(w, { carryCredit: false }));
-  t.clock = t.termEnd(t.id) + 3600;
+  t.clock = t.termEnd(t.id);
   await t.engine.switchDue();
-  assert.equal(t.w.records.get(t.id).state, 'paused', 'the switch did not end the disputed predecessor');
-  assert.equal(rec(t).dispute.state, 'open', 'and did not withdraw its dispute');
-  assert.equal(rec(t, s).switchPending, true, 'it is tried again');
-  assert.equal(t.logs.filter((l) => /switch from/.test(l)).length, 0, 'a held predecessor is waited on, not an error every minute');
-  t.resolveDispute(t.id, 'rejected', 'rejected');
-  await t.engine.onContractEvent('contract.dispute_resolved', t.id);
-  await t.engine.switchDue();
-  assert.equal(t.w.records.get(t.id).state, 'ended', 'once found, the switch ends it');
+  assert.equal(t.w.records.get(t.id).state, 'ended', 'an open dispute no longer holds the switch');
   assert.equal(rec(t, s).switchPending, false);
-  assert.equal(rec(t).dispute.state, 'rejected', 'the finding stands');
+  assert.equal(rec(t).dispute.state, 'open', 'and the dispute was not withdrawn');
+  t.resolveDispute(t.id, 'found_buyer', 'accepted');
+  await t.engine.checkDisputesDue();
+  t.clock += 3600;
+  await t.engine.checkDisputesDue();
+  assert.equal(rec(t).dispute.state, 'found_buyer', 'the finding still comes');
+  assert.equal(t.w.records.get(t.id).state, 'ended', 'no time back after the renewal started');
+});
+
+test('owner round: a finding after the renewal started does not hold the switch; time back before it does', async () => {
+  // After: the renewal's start was fixed at activation; the paused time given back later does not move the switch.
+  const { t, extra: s } = await disputedWorld((w) => renewed(w, { carryCredit: false }));
+  const start = Date.parse(rec(t, s).termStart) / 1000;
+  t.resolveDispute(t.id, 'found_buyer', 'accepted');
+  await t.engine.onContractEvent('contract.dispute_resolved', t.id);
+  assert.equal(rec(t).disputeSeconds, 600, 'the paused predecessor was given its time back');
+  t.clock = start;
+  await t.engine.switchDue();
+  assert.equal(t.w.records.get(t.id).state, 'ended', 'switched at the renewal\'s own start');
+  assert.equal(rec(t, s).switchPending, false);
+  // Before: a renewal bought after the finding starts after the time given back, and the switch waits for it.
+  const { t: u } = await disputedWorld();
+  u.resolveDispute(u.id, 'found_buyer', 'accepted');
+  await u.engine.onContractEvent('contract.dispute_resolved', u.id);
+  await u.engine.pauseResolution(u.localId, 'resume');
+  const s2 = await renewed(u, { carryCredit: false });
+  assert.equal(Date.parse(rec(u, s2).termStart) / 1000, u.termEnd(u.id) + 600);
+  u.clock = u.termEnd(u.id);
+  await u.engine.switchDue();
+  assert.equal(u.w.records.get(u.id).state, 'active', 'not before the time given back');
+  u.clock = u.termEnd(u.id) + 600;
+  await u.engine.switchDue();
+  assert.equal(u.w.records.get(u.id).state, 'ended');
 });
 
 // ── 1F final review I2: a proof Junction41 refuses does not leave the pause undisputable ──

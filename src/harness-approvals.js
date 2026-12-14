@@ -532,12 +532,13 @@ function createApprovals({
   }
 
   /**
-   * 1F: what an open case offers. A divergence or contradiction offers a dispute once; while it is open only end
-   * (which withdraws it); after a finding, resume, resume_checkpoint and end.
+   * 1F: what an open case offers. A divergence or contradiction offers a dispute once; while it is open, end (the
+   * dispute goes on to its finding: owner round) or withdraw; after a finding or a withdrawal, resume,
+   * resume_checkpoint and end.
    */
   function choicesOf(p) {
-    if (p.dispute && p.dispute.state === 'open') return ['end'];
-    return RESOLUTIONS.filter((c) => c !== 'dispute' || (DISPUTABLE.includes(p.reason) && !p.dispute));
+    if (p.dispute && p.dispute.state === 'open') return ['end', 'withdraw'];
+    return RESOLUTIONS.filter((c) => c !== 'withdraw' && (c !== 'dispute' || (DISPUTABLE.includes(p.reason) && !p.dispute)));
   }
   function writeCase(p) {
     pauses.set(p.id, p);
@@ -553,9 +554,9 @@ function createApprovals({
     return pauses.get(pc.id);
   }
 
-  /** The owner resolves a pause: resume, resume_checkpoint, end, or (1F) dispute. */
-  async function resolvePause(contractId, choice, { by = 'owner', withdraw = false } = {}) {
-    if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_checkpoint, end or dispute');
+  /** The owner resolves a pause: resume, resume_checkpoint, end, or (1F) dispute, and (owner round) withdraw it. */
+  async function resolvePause(contractId, choice, { by = 'owner' } = {}) {
+    if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_checkpoint, end, dispute or withdraw');
     const key = String(contractId);
     const pc = [...pauses.values()].find((p) => p.state === 'open' && (p.localId === key || p.contractId === key));
     const target = pc ? pc.localId : key;
@@ -563,19 +564,19 @@ function createApprovals({
       throw httpErr(409, 'not_disputable', 'Only an open divergence or contradiction pause is disputed, once');
     }
     const open = Boolean(pc && pc.dispute && pc.dispute.state === 'open');
-    if (open && choice !== 'end') throw httpErr(409, 'dispute_open', 'A dispute is open: wait for its finding, or end the contract');
-    if (open && choice === 'end' && withdraw !== true) {
-      throw httpErr(409, 'withdraw_needed', 'Ending the contract withdraws its open dispute: run it again with --withdraw');
+    if (open && !['end', 'withdraw'].includes(choice)) {
+      throw httpErr(409, 'dispute_open', 'A dispute is open: wait for its finding, end the contract (the dispute goes on), or withdraw it');
     }
+    if (choice === 'withdraw' && !open) throw httpErr(409, 'no_dispute', 'No dispute is open on this contract');
     let out;
     try {
-      out = await buyer.pauseResolution(target, choice, { withdraw: withdraw === true });
+      out = await buyer.pauseResolution(target, choice);
     } catch (e) {
       if (e && e.code === 'unknown_contract') throw httpErr(404, e.code, e.message);
       if (e && e.code) throw httpErr(409, e.code, e.message);
       throw e;
     }
-    if (pc && choice === 'dispute') {
+    if (pc && (choice === 'dispute' || choice === 'withdraw')) {
       // The case stays open: the contract is still paused until the owner resumes or ends it.
       const d = out && out.dispute ? out.dispute : null;
       writeCase({ ...pc, dispute: d ? { id: String(d.id), state: String(d.state), how: d.how == null ? null : String(d.how) } : { id: null, state: 'open', how: null } });
@@ -678,7 +679,7 @@ function approvalRoutes(ap) {
     },
     {
       method: 'POST', path: '/v1/owner/contracts/:id/pause-resolution',
-      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.resolvePause(params.id, body.choice, { withdraw: body.withdraw === true }) } }),
+      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.resolvePause(params.id, body.choice) } }),
     },
   ];
 }
@@ -704,7 +705,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           if (e.buyerUnits !== undefined) io.log(`    units: yours ${u(e.buyerUnits)}, the seller's ${u(e.sellerUnits)}`);
           if (e.dispute) io.log(`    dispute ${u(e.dispute.id)}: ${u(e.dispute.state)}${e.dispute.how ? ` (${u(e.dispute.how)})` : ''}`);
           const open = e.dispute && e.dispute.state === 'open';
-          io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${e.choices.map((c) => u(c)).join('|')}${open ? ' --withdraw (ending withdraws the open dispute)' : ''}`);
+          io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${e.choices.map((c) => u(c)).join('|')}${open ? '  (ending keeps the dispute; withdraw closes it)' : ''}`);
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
@@ -726,8 +727,8 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       return r;
     }
     case 'resolve': {
-      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_checkpoint|end|dispute [--withdraw]');
-      const body = { choice: args[1], ...(o.withdraw === true ? { withdraw: true } : {}) };
+      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_checkpoint|end|dispute|withdraw');
+      const body = { choice: args[1] };
       const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, body, opts);
       io.log(`Contract ${id}: ${args[1]}.`);
       return r;

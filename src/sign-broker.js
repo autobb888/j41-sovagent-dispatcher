@@ -242,12 +242,14 @@ function createBuyerContractSigner({ wif, network = 'verustest', buyer }) {
   const topup = /^J41-CONTRACT-TOPUP\|v:1\|Nonce:[0-9a-f]{64}\|Txid:[0-9a-f]{64}\|Amt:[0-9]{1,12}(?:\.[0-9]{1,8})?\|Ts:[0-9]{1,12}$/;
   // 1F: the buyer's dispute of a paused contract (Junction41 checks the contract, the evidence and the signer).
   const dispute = /^J41-CONTRACT-DISPUTE\|v:1\|Nonce:[0-9a-f]{64}\|Basis:(?:proof|count)\|BuyerUnits:[0-9]{1,15}\|SellerUnits:[0-9]{1,15}\|Evidence:[0-9a-f]{64}\|Ts:[0-9]{1,12}$/;
+  // Owner round: the buyer's withdrawal of its own open dispute (Junction41 checks the contract and the signer).
+  const withdraw = /^J41-CONTRACT-DISPUTE-WITHDRAW\|v:1\|Nonce:[0-9a-f]{64}\|Ts:[0-9]{1,12}$/;
   // 1F: the buyer's measured end-of-contract review (Junction41 checks the contract has ended and the signer).
   const review = /^J41-CONTRACT-REVIEW\|v:1\|Nonce:[0-9a-f]{64}\|Calls:[0-9]{1,9}\|P50ms:[0-9]{1,9}\|P95ms:[0-9]{1,9}\|Errors:[0-9]{1,9}\|Timeouts:[0-9]{1,9}\|Rating:[0-5]\|Ts:[0-9]{1,12}$/;
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !(contract.test(text) || pause.test(text) || end.test(text) || topup.test(text) || dispute.test(text) || review.test(text))) {
-        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model contract request, pause, end, top-up, dispute or review is signed here');
+      if (typeof text !== 'string' || !(contract.test(text) || pause.test(text) || end.test(text) || topup.test(text) || dispute.test(text) || withdraw.test(text) || review.test(text))) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model contract request, pause, end, top-up, dispute, withdrawal or review is signed here');
       }
       return signMessage(wif, text, network);
     },

@@ -18,7 +18,7 @@
  * contract 409, out of credit 402, the seller's 429 with its Retry-After, request_too_large 413.
  */
 const { harnessOf } = require('./harness-api');
-const { effectiveEnd } = require('./access-contract-buyer');
+const { switchAt } = require('./access-contract-buyer');
 
 const MIN_CANARY_LEN = 6;
 const MAX_CANARY_LEN = 128;
@@ -129,7 +129,9 @@ function modelRoutes({ approvals, fleet, now = Date.now, log = () => {} }) {
     const serves = (c) => {
       const pred = c.pred ? recs.get(c.pred) : null;
       if (!pred || !isLive(pred)) return true;
-      const end = effectiveEnd(pred);
+      // Owner round: the same moment the switch ends the predecessor (time given back after the renewal started
+      // does not take the alias back).
+      const end = switchAt(c, pred);
       return end !== null && t >= end;
     };
     const live = approvals.list({ harnessId })

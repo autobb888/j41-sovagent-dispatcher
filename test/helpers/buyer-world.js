@@ -65,7 +65,7 @@ async function buyerWorld({
   const dir = storeDir || tmpDir();
   const t = {
     w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [], statements: [],
-    posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], checkpoints: [], upstreamCalls: [],
+    posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], withdrawals: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
     tamperMsg: null, tamperOutcome: null, tamperHeader: null,
     walletError: null, walletReturns: undefined, sellerLate: false, sellerLearns: null,
@@ -103,7 +103,7 @@ async function buyerWorld({
     if (r.termStart) return;
     let start = t.clock * 1000;
     const p = r.predecessorId ? w.records.get(r.predecessorId) : null;
-    const end = p && p.termEnd ? Date.parse(p.termEnd) + (p.extensionSeconds || 0) * 1000 : null;
+    const end = p && p.termEnd ? Date.parse(p.termEnd) + ((p.extensionSeconds || 0) + (p.disputeSeconds || 0)) * 1000 : null;
     if (end && end > start) start = end;
     w.records.set(id, { ...r, termStart: new Date(start).toISOString(),
       termEnd: r.termDays ? new Date(start + r.termDays * 86_400_000).toISOString() : null, extensionSeconds: 0 });
@@ -273,6 +273,14 @@ async function buyerWorld({
       t.reviews.push({ id, body, calls: Number(m[2]), p50: Number(m[3]), p95: Number(m[4]), errors: Number(m[5]), timeouts: Number(m[6]), rating: Number(m[7]) });
       return { contractId: id };
     },
+    withdrawContractDispute: async (id, body) => {
+      t.withdrawals.push(body);
+      const open = t.disputeOf.get(id);
+      if (!open || open.state !== 'open') throw err(409, 'CONTRACT_DISPUTE_NONE');
+      const d = { ...open, state: 'withdrawn', how: 'withdrawn' };
+      t.disputeOf.set(id, d);
+      return d;
+    },
     getContractDispute: async (id) => {
       t.disputeReads += 1;
       const d = t.disputeOf.get(id);
@@ -289,8 +297,7 @@ async function buyerWorld({
     },
     endContract: async (id, body) => {
       t.ends.push(body);
-      const open = t.disputeOf.get(id);
-      if (open && open.state === 'open') t.disputeOf.set(id, { ...open, state: 'withdrawn', how: 'withdrawn' });
+      // Owner round: Junction41 keeps an open dispute through the buyer's end; only the withdrawal closes it.
       if (!t.sellerLate) {
         await move(id, 'ended');
         return view(id);
@@ -351,8 +358,10 @@ async function buyerWorld({
   /** 1F Task 7: Junction41 finds the latest dispute (the seller answered, or the deadline passed). */
   t.resolveDispute = (id, state, how) => {
     const d = t.disputeOf.get(id);
-    t.disputeOf.set(id, { ...d, state, how, addedSeconds: state === 'found_buyer' ? 600 : 0 });
-    if (state === 'found_buyer') w.records.set(id, { ...w.records.get(id), disputeSeconds: (w.records.get(id).disputeSeconds || 0) + 600 });
+    // Owner round: a contract that has ended gets its credit back at settlement, not time back (as disputes.ts).
+    const added = state === 'found_buyer' && w.records.get(id).state !== 'ended' ? 600 : 0;
+    t.disputeOf.set(id, { ...d, state, how, addedSeconds: added });
+    if (added) w.records.set(id, { ...w.records.get(id), disputeSeconds: (w.records.get(id).disputeSeconds || 0) + added });
   };
   t.engine = t.make();
   /** A restart: a new store read from disk, and a new engine over it. */

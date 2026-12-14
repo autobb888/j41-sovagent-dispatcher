@@ -325,3 +325,23 @@ test('1F: an unrated review goes out from the minute\'s housekeeping once the ho
     await m.close();
   }
 });
+
+test('owner round: paused time given back after the renewal started does not take the alias back', async () => {
+  const m = await renewDoor();
+  try {
+    const a = await buy(m);
+    const end = m.t.termEnd(a.id);
+    m.t.clock = end - 3600;
+    await m.fd.autoRenew.tick();
+    const rn = renewalOf(m, a);
+    assert.equal(await m.t.engine.whenDone(rn.localId), 'active');
+    assert.equal(Date.parse(m.t.store.get(rn.localId).termStart) / 1000, end, 'Junction41 fixed its start at activation');
+    // A finding for the buyer after the renewal was bought: Junction41 adds the paused time to the old contract.
+    m.t.store.update(a.localId, (r) => { r.disputeSeconds = 600; });
+    m.t.clock = end + 60;
+    assert.equal((await callAlias(m, a)).status, 200);
+    assert.deepEqual([callsOn(m, a.localId), callsOn(m, rn.localId)], [0, 1], 'the renewal serves from its own start');
+  } finally {
+    await m.close();
+  }
+});

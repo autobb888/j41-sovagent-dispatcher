@@ -131,6 +131,7 @@ test('every owner route answers the owner and refuses a harness token', async ()
       'GET /v1/owner/approvals', 'POST /v1/owner/approvals/:id/approve', 'POST /v1/owner/approvals/:id/deny', 'POST /v1/owner/contracts/:id/pause-resolution',
       'POST /v1/owner/contracts/:id/payment',
       'GET /v1/owner/seller/disputes', 'POST /v1/owner/seller/contracts/:id/answer', // 1F Task 8
+      'POST /v1/owner/contracts/:id/dispute/withdraw', // owner round
     ];
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
     for (const r of routes) {
@@ -361,15 +362,22 @@ test('wiring with the real 1C engine and gate: a top-up over budget is refused w
     assert.equal(toSats(live.budgetLeft), toSats('10') - gateSats);
     assert.equal(live.sendsLeft, 100 - records.length);
 
-    // 1F review I1: with a dispute open, the owner's end needs { withdraw: true }.
+    // Owner round: with a dispute open the owner's end goes through and keeps it; withdrawing is its own route.
+    const cid = t.engine.listContracts().find((c) => c.nonce === localId).id;
     t.store.update(localId, (r) => { r.dispute = { id: 'd-9', state: 'open', how: null }; });
-    const held = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {});
-    assert.equal(held.status, 409);
-    assert.equal(held.body.code, 'withdraw_needed');
-    assert.equal(t.w.records.get(t.engine.listContracts().find((c) => c.nonce === localId).id).state, 'active', 'nothing posted');
-    const end = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, { withdraw: true });
+    t.disputeOf.set(cid, { id: 'd-9', state: 'open', how: null });
+    const end = await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {});
     assert.equal(end.status, 200);
-    assert.equal(t.engine.listContracts().find((c) => c.nonce === localId).dispute.state, 'withdrawn');
+    assert.equal(t.w.records.get(cid).state, 'ended');
+    const disputeOf = () => t.engine.listContracts().find((c) => c.nonce === localId).dispute.state;
+    assert.equal(disputeOf(), 'open', 'ending keeps the dispute');
+    const wd = await s.call('POST', `/v1/owner/contracts/${id}/dispute/withdraw`, owner, {});
+    assert.equal(wd.status, 200);
+    assert.equal(wd.body.data.dispute.state, 'withdrawn');
+    assert.equal(disputeOf(), 'withdrawn');
+    const again = await s.call('POST', `/v1/owner/contracts/${id}/dispute/withdraw`, owner, {});
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, 'no_dispute');
   } finally {
     await s.close();
     d.fd.stop();

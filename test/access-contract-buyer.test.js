@@ -421,6 +421,12 @@ test('1F: the buyer signer signs a dispute text, and nothing shaped like one tha
   assert.match(await signer.signMessage(buildContractReviewText(rv)), /\S/);
   await assert.rejects(signer.signMessage(buildContractReviewText(rv).replace('Rating:0', 'Rating:6')), /CONTRACT_SIGN_REFUSED|Only this buyer/);
   await assert.rejects(signer.signMessage(`${buildContractReviewText(rv)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  // Owner round: the buyer's withdrawal of its dispute, of the exact shape.
+  const { buildContractDisputeWithdrawText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+  const wd = buildContractDisputeWithdrawText({ nonce: d.nonce, ts: NOW });
+  assert.match(await signer.signMessage(wd), /\S/);
+  await assert.rejects(signer.signMessage(`${wd}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  await assert.rejects(signer.signMessage(wd.replace('v:1', 'v:2')), /CONTRACT_SIGN_REFUSED|Only this buyer/);
   // The seller answers a dispute; the buyer's key never signs an answer.
   await assert.rejects(signer.signMessage(buildContractDisputeAnswerText({ nonce: d.nonce, answer: 'accept', ts: NOW })), /CONTRACT_SIGN_REFUSED|Only this buyer/);
 });

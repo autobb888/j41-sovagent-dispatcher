@@ -31,6 +31,7 @@ const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/k
 const {
   buildContractText, contractRef, buildContractPauseText, buildContractEndText, buildContractCheckpointText,
   buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash, buildContractReviewText,
+  buildContractDisputeWithdrawText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { findContradiction, readReceipt } = require('./contract-proof');
 const {
@@ -82,7 +83,8 @@ const DIVERGENCE_PCT = 2;
 const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
 const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch']);
 /** How the owner resolves a pause (1F: dispute). The approvals queue imports this list. */
-const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute'];
+// Owner round: 'withdraw' closes an open dispute (ending a contract no longer does); offered only while one is open.
+const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute', 'withdraw'];
 /** 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. */
 const DISPUTABLE = ['divergence', 'contradiction'];
 /** 1F: an open dispute is read again this often, in case its webhook was lost. */
@@ -132,6 +134,20 @@ function effectiveEnd(r) {
   const add = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
   // 1F: paused time a dispute gave back moves the end as an extension does.
   return Number.isFinite(t) ? Math.floor(t / 1000) + add(r.extensionSeconds) + add(r.disputeSeconds) : null;
+}
+/**
+ * Owner round: when a renewal takes over from its predecessor. Junction41 fixed the renewal's start when it activated
+ * (R10, extensions and paused time given back included). Paused time given back to the predecessor after that does not
+ * hold the switch (no time back once the renewal has started); an extension still does.
+ */
+function switchAt(succ, pred) {
+  const end = effectiveEnd(pred);
+  if (end === null) return null;
+  const add = Number.isInteger(pred.disputeSeconds) && pred.disputeSeconds > 0 ? pred.disputeSeconds : 0;
+  const start = succ && typeof succ.termStart === 'string' ? Date.parse(succ.termStart) : NaN;
+  if (!Number.isFinite(start)) return end;
+  const base = end - add;
+  return Math.max(base, Math.min(end, Math.floor(start / 1000)));
 }
 /** Pauses another part of the dispatcher may ask for: the buyer canary check (1D Task 8, M5). */
 const OUTSIDE_PAUSES = ['canary'];
@@ -1217,19 +1233,16 @@ function createBuyerEngine({
     return refused ? { status, headers, body, refused } : { status, headers, body };
   }
 
-  async function endContract(contractId, reason = 'buyer', { withdraw = false } = {}) {
+  async function endContract(contractId, reason = 'buyer') {
     if (!END_REASONS.includes(reason)) throw new Error('A buyer ends a contract for term or buyer');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
-    // 1F review I1: Junction41 withdraws an open dispute with the buyer's end; only the owner's explicit choice does that.
-    const open = Boolean(r.dispute && r.dispute.state === 'open');
-    if (open && withdraw !== true) throw codeErr('withdraw_needed', 'Ending the contract withdraws its open dispute: end it with withdraw');
+    // Owner round: an open dispute stays open through the end (it still gets its finding); withdrawDispute closes it.
     const text = buildContractEndText({ nonce, by: 'buyer', reason, ts: now() });
     const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'ended' });
-    if (open) noteDispute(nonce, { ...store.get(nonce).dispute, state: 'withdrawn', how: 'withdrawn' });
     // C4: the closing checkpoint at the totals both sides hold. Review I4: the first try is awaited; a seller that has
     // not yet learned of the end is tried again in the background.
     await closeOut(nonce).first;
@@ -1376,13 +1389,32 @@ function createBuyerEngine({
     return { dispute: { id: kept.id, state: kept.state, how: kept.how } };
   }
 
-  async function pauseResolution(contractId, choice, { withdraw = false } = {}) {
-    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint, end or dispute');
+  /** Owner round: the buyer withdraws its open dispute with its own signed text (paused, or after the end). */
+  async function withdrawDispute(contractId) {
+    const nonce = resolveId(contractId);
+    const r = store.get(nonce);
+    if (!r.id || !r.dispute || r.dispute.state !== 'open') throw codeErr('no_dispute', 'No dispute is open on this contract');
+    const text = buildContractDisputeWithdrawText({ nonce, ts: now() });
+    let d;
+    try {
+      d = await client.withdrawContractDispute(r.id, { text, signature: await signer.signMessage(text) });
+    } catch (e) {
+      // Found (or withdrawn) meanwhile: read what Junction41 holds, so the owner sees the finding.
+      if (e && e.code === 'CONTRACT_DISPUTE_NONE') await refreshDispute(nonce);
+      throw e;
+    }
+    const kept = noteDispute(nonce, d);
+    return { dispute: { id: kept.id, state: kept.state, how: kept.how } };
+  }
+
+  async function pauseResolution(contractId, choice) {
+    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint, end, dispute or withdraw');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
     if (choice === 'dispute') return dispute(nonce);
-    if (choice === 'end') return endContract(nonce, 'buyer', { withdraw });
+    if (choice === 'withdraw') return withdrawDispute(nonce);
+    if (choice === 'end') return endContract(nonce, 'buyer');
     if (choice === 'resume_checkpoint') {
       // The owner takes the seller's numbers: they are signed by both before calls resume.
       if (!(await checkpoint(nonce, { adopt: 'always' }))) throw codeErr('checkpoint_failed', 'The checkpoint did not complete');
@@ -1600,11 +1632,9 @@ function createBuyerEngine({
     const pred = rec.pred && store.has(rec.pred) ? store.get(rec.pred) : null;
     try {
       if (pred && mine(pred) && pred.outcome === 'active' && LIVE.includes(pred.state)) {
-        const end = effectiveEnd(pred);
+        // Owner round: an open dispute no longer holds the switch: ending keeps it, and it goes on to its finding.
+        const end = switchAt(rec, pred);
         if (end === null || now() < end) return false;
-        // 1F review I1: a disputed predecessor is held (Junction41 holds its term too) until the finding; the
-        // successor already serves from this end (R10), so nothing waits on it.
-        if (pred.dispute && pred.dispute.state === 'open') return false;
         for (const until = now() + SWITCH_DRAIN_S; (inflight.get(pred.nonce) || 0) > 0 && now() < until && !stopped;) await sleep(250);
         await endContract(pred.nonce, 'buyer');
       }
@@ -1674,6 +1704,7 @@ function createBuyerEngine({
     switchDue,
     pauseResolution,
     endContract,
+    withdrawDispute,
     topUp,
     settlePayment,
     renewContract,
@@ -1735,6 +1766,6 @@ function unknownPayments(rec) {
 }
 
 module.exports = {
-  createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE,
+  createBuyerEngine, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE,
   freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
 };
