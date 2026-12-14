@@ -57,6 +57,7 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
     pauseResolution: async (id, choice) => must(id).pauseResolution(id, choice),
     endContract: async (id, reason) => must(id).endContract(id, reason),
     topUp: async (id, amount) => must(id).topUp(id, amount),
+    settlePayment: async (id, choice) => must(id).settlePayment(id, choice),
     renewContract: (id, opts) => must(id).renewContract(id, opts),
     contractCall: async (id, req, opts) => must(id).contractCall(id, req, opts),
     pauseContract: async (id, reason) => must(id).pauseContract(id, reason),

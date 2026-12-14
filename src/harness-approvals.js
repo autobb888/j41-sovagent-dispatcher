@@ -29,7 +29,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
-const { feeOf } = require('./access-contract-buyer');
+const { feeOf, unknownPayments } = require('./access-contract-buyer');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = 24 * 60 * 60 * 1000;
@@ -535,11 +535,26 @@ function createApprovals({
       seller: { id: p.seller, ...p.seller_ }, openedAt: p.openedAt, choices: [...RESOLUTIONS],
     };
   }
-  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases. */
+  /** Payments the engine could not name, from the contracts themselves (so a restart loses none). */
+  function paymentEntries() {
+    const out = [];
+    for (const c of buyer.listContracts() || []) {
+      for (const p of unknownPayments(c)) {
+        const reqId = byLocal.get(c.nonce);
+        const harnessId = reqId && reqs.get(reqId) ? reqs.get(reqId).harnessId : null;
+        out.push({
+          id: `payment_${c.nonce.slice(0, 16)}${p.kind === 'topup' ? `_t${p.topup}` : ''}`, type: 'payment', localId: c.nonce, contractId: c.id || null,
+          ...p, harness: harnessId ? { id: harnessId, name: harnessName(harnessId) } : null, choices: ['txid', 'not_sent'],
+        });
+      }
+    }
+    return out;
+  }
+  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases, then unknown payments. */
   function queue() {
     sweep();
     const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open').map(pauseEntry)];
+    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open').map(pauseEntry), ...paymentEntries()];
   }
 
   return {
@@ -594,7 +609,11 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       const q = await controlCall('GET', '/v1/owner/approvals', null, opts);
       if (!q.length) io.log('Nothing waits for approval.');
       for (const e of q) {
-        if (e.type === 'pause') {
+        if (e.type === 'payment') {
+          const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
+          io.log(`${u(e.id)}  PAYMENT UNKNOWN contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${e.refused ? `  (Junction41 refused the txid named: ${u(e.refused)})` : ''}`);
+          io.log(`    check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>|not-sent${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}`);
+        } else if (e.type === 'pause') {
           io.log(`${u(e.id)}  PAUSED contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller.id)}  ended early: ${e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller.record ? u(e.seller.record.notServedReports) : '?'}`);
           io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} resume|resume_checkpoint|end`);
         } else {
@@ -623,8 +642,20 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       io.log(`Contract ${id}: ${args[1]}.`);
       return r;
     }
+    case 'payment': {
+      const how = args[1];
+      if (!id || !how) throw new Error('approvals payment <contract-id> <txid>|not-sent [--topup <n>]');
+      const body = how === 'not-sent' ? { sent: false } : { txid: how };
+      if (o.topup !== undefined) {
+        if (!/^[0-9]+$/.test(String(o.topup))) throw new Error('--topup is the top-up\'s number, from 0');
+        body.topup = Number(o.topup);
+      }
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/payment`, body, opts);
+      io.log(`Contract ${id}: ${body.topup !== undefined ? `top-up #${body.topup}` : 'first payment'} settled as ${how === 'not-sent' ? 'not sent' : `sent (${how})`}.`);
+      return r;
+    }
     default:
-      throw new Error(`Unknown approvals action ${action}: list | approve | deny | resolve`);
+      throw new Error(`Unknown approvals action ${action}: list | approve | deny | resolve | payment`);
   }
 }
 

@@ -371,11 +371,23 @@ function createBuyerEngine({
   }
 
   // ── pay ────────────────────────────────────────────────────────────────────────────────────────────────────────
+  /**
+   * A first payment that may have gone out and that nothing names: the contract keeps its keys and waits in
+   * pay_unknown for the owner, who checks the wallet and settles it (settlePayment): its txid, or not sent.
+   * `recorded`: whether the possible send is already counted against the budget.
+   */
+  function holdUnknown(nonce, outlay, { recorded, why, refused = null }) {
+    const rec = store.get(nonce);
+    const payUnknown = { at: now(), amount: fromSats(outlay), to: rec.pay, recorded, why, refused };
+    save(nonce, { step: 'pay_unknown', txid: null, payUnknown });
+    log(`[contract] ${nonce.slice(0, 12)}… a payment of ${payUnknown.amount} to ${rec.pay} may be live with no transaction id${refused ? ` (Junction41 refused the one named: ${refused})` : ''}: check the wallet, then settle it (approvals list)`);
+    emit('contract.payment_unknown', { localId: nonce, contractId: rec.id || null, kind: 'initial', amount: payUnknown.amount, to: rec.pay });
+  }
+
   async function stepPay(nonce, rec) {
     if (rec.payIntent) {
-      // The send may have gone out before a restart: it is never sent twice (C3). The owner settles it by hand.
-      log(`[contract] ${nonce.slice(0, 12)}… a payment to ${rec.pay} may have been broadcast before a restart and is not sent again: check the wallet`);
-      return finish(nonce, 'expired_unpaid', 'payment_unknown');
+      // The send may have gone out before a restart: it is never sent twice (C3). The owner settles it.
+      return holdUnknown(nonce, toSats(rec.price) + toSats(rec.fee), { recorded: false, why: 'restart' });
     }
     const pending = typeof wallet.pending === 'function' ? wallet.pending() : null;
     const plan = planHirePayment({ pending, now: Date.now() });
@@ -401,10 +413,9 @@ function createBuyerEngine({
       log(`[contract] ${nonce.slice(0, 12)}… the payment of ${fromSats(outlay)} to ${rec.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }
     if (!sent.txid) {
-      // It may be live and nothing names it: counted against the budget, never sent again; the owner checks the wallet.
+      // It may be live and nothing names it: counted against the budget, never sent again; the owner settles it.
       try { recordSendOutcome({ kind: 'contract_initial', jobId: nonce, toAddress: rec.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: null }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
-      log(`[contract] ${nonce.slice(0, 12)}… a payment of ${fromSats(outlay)} to ${rec.pay} may be live with no transaction id: check the wallet`);
-      return finish(nonce, 'expired_unpaid', 'payment_unknown');
+      return holdUnknown(nonce, outlay, { recorded: true, why: 'no_txid' });
     }
     const txid = sent.txid;
     save(nonce, { step: 'paid', txid, paidAt: now() });
@@ -423,6 +434,11 @@ function createBuyerEngine({
         return;
       } catch (e) {
         if (e && e.code === 'TXID_ALREADY_USED') return save(nonce, { step: 'reported', reportedAt: now() });
+        if (rec.txidBy === 'owner' && refusedForGood(e)) {
+          const code = String(e.code || e.message).slice(0, 80);
+          const p = rec.payUnknown || {};
+          return holdUnknown(nonce, toSats(p.amount || fromSats(toSats(rec.price) + toSats(rec.fee))), { recorded: p.recorded !== false, why: p.why || 'owner', refused: code });
+        }
         save(nonce, { reportError: String((e && (e.code || e.message)) || 'error').slice(0, 80), reportAttempts: (store.get(nonce).reportAttempts || 0) + 1 });
         log(`[contract] ${nonce.slice(0, 12)}… payment report: ${e && e.message}`);
       }
@@ -549,6 +565,8 @@ function createBuyerEngine({
   const chans = new Map();
   const inflight = new Map();
   const codeErr = (code, message, extra = {}) => Object.assign(new Error(message || code), { code }, extra);
+  /** A report Junction41 will refuse again as it stands (a 4xx that is not a rate limit, a state to wait for, or a stale Ts). */
+  const refusedForGood = (e) => Boolean(e && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429 && !['CONTRACT_STATE', 'CONTRACT_TS_STALE'].includes(e.code));
 
   function resolveId(contractId) {
     const s = String(contractId || '');
@@ -1138,8 +1156,10 @@ function createBuyerEngine({
     if (r.mode === 'pass') throw codeErr('not_metered', 'A pass takes no top-up');
     if (!isAmount(amount)) throw codeErr('bad_amount', 'A top-up is a positive amount');
     // Review I2: a top-up is in progress from its entry (written before the send, with no await between this check and
-    // that write) until it is reported, failed or unknown; one still being sent counts too.
-    if ((r.topups || []).some((tu) => !tu.reported && !tu.failed && !tu.unknown)) throw codeErr('topup_in_progress', 'A top-up is still being sent or reported');
+    // that write) until it is reported or failed; one still being sent counts too, and so does one whose payment is
+    // unknown until the owner settles it (settlePayment), so nothing is paid twice.
+    if ((r.topups || []).some((tu) => tu.unknown && !tu.reported && !tu.failed)) throw codeErr('topup_in_progress', 'A top-up\'s payment is unknown: the owner settles it first (approvals list)');
+    if ((r.topups || []).some((tu) => !tu.reported && !tu.failed)) throw codeErr('topup_in_progress', 'A top-up is still being sent or reported');
     const value = fromSats(toSats(String(amount)));
     const fee = feeOf(value);
     const outlay = toSats(value) + toSats(fee);
@@ -1163,8 +1183,9 @@ function createBuyerEngine({
       log(`[contract] ${nonce.slice(0, 12)}… the top-up of ${fromSats(outlay)} to ${r.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }
     if (!sent.txid) {
-      markTopup(nonce, i, { unknown: true });
+      markTopup(nonce, i, { unknown: true, recorded: true });
       try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: null }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+      emit('contract.payment_unknown', { localId: nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: value, to: r.pay });
       throw codeErr('payment_unknown', 'The top-up may have been broadcast and no transaction id names it: check the wallet before topping up again');
     }
     const { txid } = sent;
@@ -1199,8 +1220,11 @@ function createBuyerEngine({
           return store.get(nonce).topups[i];
         }
         const code = String((e && (e.code || e.message)) || 'error').slice(0, 80);
-        const final = e && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429 && !['CONTRACT_STATE', 'CONTRACT_TS_STALE'].includes(e.code);
-        markTopup(nonce, i, { reportError: code, reportAttempts: (tu.reportAttempts || 0) + 1, ...(final ? { failed: `report: ${code}` } : {}) });
+        const final = refusedForGood(e);
+        // A txid the owner named that Junction41 refuses: back to the owner, never failed (the money may still be out).
+        const back = final && tu.txidBy === 'owner';
+        markTopup(nonce, i, { reportError: code, reportAttempts: (tu.reportAttempts || 0) + 1, ...(back ? { unknown: true, txid: null, ownerRefused: code } : final ? { failed: `report: ${code}` } : {}) });
+        if (back) emit('contract.payment_unknown', { localId: nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
         log(`[contract] ${nonce.slice(0, 12)}… top-up report: ${e && e.message}`);
         if (final) return store.get(nonce).topups[i];
       }
@@ -1232,11 +1256,56 @@ function createBuyerEngine({
     const topups = r.topups || [];
     topups.forEach((tu, i) => {
       if (!tu.txid && !tu.failed && !tu.unknown) {
-        markTopup(r.nonce, i, { unknown: true });
-        log(`[contract] ${r.nonce.slice(0, 12)}… a top-up to ${r.pay} may have been broadcast before a restart and is not sent again: check the wallet`);
+        markTopup(r.nonce, i, { unknown: true, recorded: false });
+        log(`[contract] ${r.nonce.slice(0, 12)}… a top-up to ${r.pay} may have been broadcast before a restart and is not sent again: check the wallet, then settle it (approvals list)`);
+        emit('contract.payment_unknown', { localId: r.nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
       }
     });
     if (topups.some((tu) => tu.txid && !tu.reported && !tu.failed)) retryTopups(r.nonce);
+  }
+
+  /**
+   * The owner settles a payment the engine could not name (pay_unknown, or an unknown top-up) after checking the
+   * wallet: `{ txid }` — it went out as that transaction, reported now (and counted, if it never was); or
+   * `{ sent: false }` — it never went out: a first payment ends the contract, a top-up is failed. `topup` picks the
+   * top-up by its index. A txid Junction41 refuses comes back to the owner, never sent again.
+   */
+  async function settlePayment(contractId, o = {}) {
+    const nonce = resolveId(contractId);
+    const hasTxid = o.txid !== undefined;
+    if (hasTxid === (o.sent === false) || (!hasTxid && o.sent !== false)) throw codeErr('bad_choice', 'Settle a payment with its txid, or with sent: false');
+    if (hasTxid && !HEX64.test(String(o.txid))) throw codeErr('bad_txid', 'A txid is 64 lowercase hex');
+    const r = store.get(nonce);
+    if (o.topup !== undefined) {
+      if (!Number.isInteger(o.topup) || o.topup < 0) throw codeErr('bad_topup', 'A top-up is named by its index, from 0');
+      const i = o.topup;
+      const tu = (r.topups || [])[i];
+      if (!tu || !tu.unknown || tu.reported || tu.failed) throw codeErr('not_unknown', 'That top-up is not waiting for the owner');
+      if (!hasTxid) {
+        markTopup(nonce, i, { unknown: false, failed: 'owner: not sent' });
+        return { settled: 'not_sent' };
+      }
+      const outlay = toSats(tu.amount) + toSats(tu.fee || '0');
+      markTopup(nonce, i, { unknown: false, txid: o.txid, txidBy: 'owner', ownerRefused: null });
+      if (tu.recorded === false) {
+        try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: o.txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+      }
+      const done = await reportTopup(nonce, i, TOPUP_FIRST_TRIES);
+      if (!done.reported && !done.failed && done.txid) retryTopups(nonce);
+      return { settled: 'sent', txid: o.txid, reported: Boolean(done.reported) };
+    }
+    if (r.step !== 'pay_unknown') throw codeErr('not_unknown', 'No first payment of this contract waits for the owner');
+    if (!hasTxid) {
+      finish(nonce, 'expired_unpaid', 'payment_not_sent');
+      return { settled: 'not_sent' };
+    }
+    const p = r.payUnknown || {};
+    if (p.recorded === false) {
+      try { recordSendOutcome({ kind: 'contract_initial', jobId: nonce, toAddress: r.pay, amount: p.amount, amountSats: Number(toSats(p.amount)), txid: o.txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
+    }
+    save(nonce, { step: 'paid', txid: o.txid, txidBy: 'owner', paidAt: now(), payUnknown: { ...p, recorded: true, refused: null, settledAt: now() } });
+    launch(nonce);
+    return { settled: 'sent', txid: o.txid };
   }
 
   /**
@@ -1337,6 +1406,7 @@ function createBuyerEngine({
     pauseResolution,
     endContract,
     topUp,
+    settlePayment,
     renewContract,
     fileNotServed,
     /** Resume every unfinished process (I11), top-up report and renewal switch. */
@@ -1374,4 +1444,22 @@ function createBuyerEngine({
   };
 }
 
-module.exports = { createBuyerEngine, feeOf, effectiveEnd, KIND_OF_SERVICE, SWITCH_DRAIN_S };
+/**
+ * The payments of a buyer contract record that wait for the owner to settle them: a first payment in pay_unknown,
+ * and each top-up whose payment is unknown. `topup` is the index the owner settles it by.
+ */
+function unknownPayments(rec) {
+  const out = [];
+  if (rec && rec.step === 'pay_unknown') {
+    const p = rec.payUnknown || {};
+    out.push({ kind: 'initial', amount: p.amount || null, to: p.to || rec.pay || null, at: p.at ?? null, refused: p.refused || null });
+  }
+  ((rec && rec.topups) || []).forEach((tu, i) => {
+    if (tu.unknown && !tu.reported && !tu.failed) {
+      out.push({ kind: 'topup', topup: i, amount: tu.amount, fee: tu.fee || null, to: rec.pay || null, at: tu.at ?? null, refused: tu.ownerRefused || null });
+    }
+  });
+  return out;
+}
+
+module.exports = { createBuyerEngine, feeOf, effectiveEnd, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S };

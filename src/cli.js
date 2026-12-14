@@ -19268,9 +19268,11 @@ program
 // Stage 1D Task 4: the approval queue (src/harness-approvals.js), through the running dispatcher's owner routes.
 program
   .command('approvals [action] [args...]')
-  .description('Purchases waiting for you, and paused contracts — actions: list (default) | approve <id> | deny <id> | '
-    + 'resolve <contract-id> resume|resume_checkpoint|end. Talks to the running dispatcher on loopback.')
+  .description('Purchases waiting for you, paused contracts and unknown payments — actions: list (default) | approve <id> | deny <id> | '
+    + 'resolve <contract-id> resume|resume_checkpoint|end | payment <contract-id> <txid>|not-sent [--topup <n>]. '
+    + 'Talks to the running dispatcher on loopback.')
   .option('--add-rule', 'approve: also allow this purchase from now on; deny: also deny it from now on')
+  .option('--topup <n>', 'payment: the top-up to settle, by its number from 0 (as approvals list shows it)')
   .action(async (action, args = [], options) => {
     try {
       await require('./harness-approvals').runApprovalsCommand(action, args, options, console, { port: cfg.runtime.control_api_port });

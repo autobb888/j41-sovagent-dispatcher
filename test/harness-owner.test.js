@@ -129,6 +129,7 @@ test('every owner route answers the owner and refuses a harness token', async ()
       'GET /v1/owner/harnesses/:id/buylist', 'PUT /v1/owner/harnesses/:id/buylist', 'GET /v1/owner/contracts', 'POST /v1/owner/contracts/:id/end',
       'POST /v1/owner/contracts/:id/topup', 'GET /v1/owner/spend', 'GET /v1/owner/seller/contracts', 'GET /v1/owner/seller/capacity',
       'GET /v1/owner/approvals', 'POST /v1/owner/approvals/:id/approve', 'POST /v1/owner/approvals/:id/deny', 'POST /v1/owner/contracts/:id/pause-resolution',
+      'POST /v1/owner/contracts/:id/payment',
     ];
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
     for (const r of routes) {
@@ -487,4 +488,74 @@ test('review I7: revoking a harness stops every spend on its behalf', async () =
   await assert.rejects(d.fd.approvals.approve(queued.requestId), (err) => err.code === 'harness_revoked');
   assert.equal(e.calls.length, 1, 'nothing more bought');
   d.fd.stop();
+});
+
+test('owner settle: a payment with no txid shows on the owner\'s contracts, queue and CLI, and settles through the route', async () => {
+  _resetDispatcherRateLimit();
+  const t = await buyerWorld();
+  t.walletReturns = null;
+  const engines = { 'agent-b': t.engine };
+  const d = door({ engines, svc: await t.client.getService('svc-model-1'), clock: { t: Date.now() } });
+  d.fd.fleet.engine('agent-b');
+  const { localId } = await bought(d);
+  assert.equal(await t.engine.whenDone(localId), null);
+  await flush();
+  const s = await serve(d.fd);
+  try {
+    const owner = s.api.token;
+    const id = t.store.get(localId).id;
+    const c = (await s.call('GET', '/v1/owner/contracts', owner)).body.data.find((x) => x.localId === localId);
+    assert.equal(c.paymentUnknown.length, 1);
+    assert.equal(c.paymentUnknown[0].kind, 'initial');
+    assert.equal(c.paymentUnknown[0].amount, t.store.get(localId).payUnknown.amount);
+    const q = (await s.call('GET', '/v1/owner/approvals', owner)).body.data.filter((e) => e.type === 'payment');
+    assert.equal(q.length, 1);
+    assert.equal(q[0].localId, localId);
+    assert.equal(q[0].kind, 'initial');
+    const { runApprovalsCommand } = require('../src/harness-approvals');
+    const out = [];
+    const io = { log: (l) => out.push(String(l)) };
+    const opts = { port: s.api.server.address().port, token: owner };
+    await runApprovalsCommand('list', [], {}, io, opts);
+    assert.match(out.join('\n'), /PAYMENT UNKNOWN/);
+    assert.match(out.join('\n'), new RegExp(`approvals payment ${id} <txid>\\|not-sent`));
+    assert.equal((await s.call('POST', `/v1/owner/contracts/${id}/payment`, owner, {})).status, 400);
+    assert.equal((await s.call('POST', `/v1/owner/contracts/${id}/payment`, owner, { txid: 'nothex' })).status, 400);
+    assert.equal((await s.call('POST', '/v1/owner/contracts/nope/payment', owner, { sent: false })).status, 404);
+    const t0 = await s.call('POST', `/v1/owner/contracts/${id}/payment`, owner, { topup: 0, sent: false });
+    assert.equal(t0.status, 409, 'the route passes the top-up through: no top-up 0 waits');
+    assert.equal(t0.body.code, 'not_unknown');
+    const txid = require('node:crypto').randomBytes(32).toString('hex');
+    await runApprovalsCommand('payment', [id, txid], {}, io, opts);
+    assert.equal(await t.engine.whenDone(localId), 'active');
+    assert.equal(t.sends.length, 1, 'never sent again');
+    const again = await s.call('POST', `/v1/owner/contracts/${id}/payment`, owner, { sent: false });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, 'not_unknown');
+    assert.equal((await s.call('GET', '/v1/owner/approvals', owner)).body.data.filter((e) => e.type === 'payment').length, 0, 'settled: off the queue');
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('owner settle: the CLI settles an unknown top-up by its index, and not-sent', async () => {
+  const calls = [];
+  const control = require('../src/control-client');
+  const real = control.controlCall;
+  control.controlCall = async (method, p, body) => { calls.push({ method, p, body }); return { settled: 'not_sent' }; };
+  try {
+    const { runApprovalsCommand } = require('../src/harness-approvals');
+    const io = { log: () => {} };
+    await runApprovalsCommand('payment', ['c-1', 'not-sent'], { topup: '2' }, io, {});
+    await runApprovalsCommand('payment', ['c-1', 'ab'.repeat(32)], {}, io, {});
+    assert.deepEqual(calls, [
+      { method: 'POST', p: '/v1/owner/contracts/c-1/payment', body: { sent: false, topup: 2 } },
+      { method: 'POST', p: '/v1/owner/contracts/c-1/payment', body: { txid: 'ab'.repeat(32) } },
+    ]);
+    await assert.rejects(runApprovalsCommand('payment', ['c-1'], {}, io, {}), /approvals payment <contract-id> <txid>\|not-sent/);
+    await assert.rejects(runApprovalsCommand('payment', ['c-1', 'not-sent'], { topup: 'x' }, io, {}), /--topup/);
+  } finally {
+    control.controlCall = real;
+  }
 });

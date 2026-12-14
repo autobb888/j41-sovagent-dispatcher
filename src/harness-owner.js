@@ -21,7 +21,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay } = require('./harness-buylist');
-const { feeOf } = require('./access-contract-buyer');
+const { feeOf, unknownPayments } = require('./access-contract-buyer');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const RETRY_MS = 5 * 60 * 1000;
@@ -231,6 +231,7 @@ function buyerView(c, { approvals, autoTopUp }) {
     paused: c.paused ? { reason: c.paused.reason || null } : null, balance: L.balance ?? null, deposits: L.deposits ?? null, low: L.low === true,
     harnessId: req ? req.harnessId : null, requestId: req ? req.id : null, pred: c.pred || null,
     autoTopUp: autoTopUp.status(c.nonce),
+    paymentUnknown: unknownPayments(c),
   };
 }
 function sellerView(agentId, c) {
@@ -280,6 +281,16 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
         const req = c && approvals.forContract(c.nonce);
         if (req && r && r.amount) ruleSpend.add(req.harnessId, '_owner', amount(sats(String(r.amount)) + sats(String(r.fee || feeOf(r.amount)))), now());
         return { status: 200, body: { data: r } };
+      }),
+    },
+    {
+      // A payment the engine could not name: the owner checked the wallet. { txid } or { sent: false }; `topup` picks a top-up.
+      method: 'POST', path: '/v1/owner/contracts/:id/payment', handler: guard(async ({ params, body }) => {
+        const choice = {};
+        if (body.txid !== undefined) choice.txid = body.txid;
+        if (body.sent !== undefined) choice.sent = body.sent;
+        if (body.topup !== undefined) choice.topup = body.topup;
+        return { status: 200, body: { data: await fleet.settlePayment(params.id, choice) } };
       }),
     },
     { method: 'GET', path: '/v1/owner/spend', handler: () => ({ status: 200, body: { data: spend() } }) },

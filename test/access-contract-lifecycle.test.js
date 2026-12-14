@@ -315,7 +315,90 @@ test('review I1: a top-up that may have gone out with no txid is unknown, counte
   assert.ok(!rec(t).topups[0].failed, 'not marked failed');
   assert.equal(SP.loadSendHistory().perJob[`contract:${t.localId}`].length, before + 1, 'the possible send counts');
   t.walletError = null;
-  assert.ok((await topUp(t, '1')).txid, 'an unknown top-up does not hold the next one forever');
+  await assert.rejects(topUp(t, '1'), (e) => e.code === 'topup_in_progress' && /owner settles it/.test(e.message), 'nothing is sent again until the owner settles it');
+  assert.equal(t.sends.length, 2, 'the contract had its first payment and the one unknown top-up');
+});
+
+/** An active contract whose first top-up went out with no txid: unknown, waiting for the owner. */
+async function unknownTopup() {
+  const t = await activeWorld();
+  t.walletError = (outputs) => { t.sends.push(outputs); return Object.assign(new Error('broadcast timed out'), { broadcastAmbiguous: true }); };
+  await assert.rejects(topUp(t, '2'), { code: 'payment_unknown' });
+  t.walletError = null;
+  return t;
+}
+
+test('owner settle: an unknown top-up tells the owner which one, with its amount', async () => {
+  const t = await unknownTopup();
+  const ev = t.bus.filter((e) => e.type === 'contract.payment_unknown');
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].data.kind, 'topup');
+  assert.equal(ev[0].data.topup, 0);
+  assert.equal(ev[0].data.localId, t.localId);
+});
+
+test('owner settle: the owner names an unknown top-up\'s txid: reported and credited, and the next top-up is free', async () => {
+  const t = await unknownTopup();
+  const txid = require('node:crypto').randomBytes(32).toString('hex');
+  const out = await t.engine.settlePayment(t.localId, { topup: 0, txid });
+  assert.equal(out.settled, 'sent');
+  assert.equal(out.reported, true);
+  assert.ok(topupReports(t).some((x) => x.body.txid === txid));
+  const tu = rec(t).topups[0];
+  assert.equal(tu.reported, true);
+  assert.equal(tu.unknown, false);
+  assert.equal(tu.txid, txid);
+  const sends = t.sends.length;
+  assert.ok((await topUp(t, '1')).txid, 'the next top-up goes');
+  assert.equal(t.sends.length, sends + 1);
+  await assert.rejects(t.engine.settlePayment(t.localId, { topup: 0, sent: false }), { code: 'not_unknown' });
+});
+
+test('owner settle: an unknown top-up the owner says was not sent is failed, and frees the next', async () => {
+  const t = await unknownTopup();
+  assert.deepEqual(await t.engine.settlePayment(t.localId, { topup: 0, sent: false }), { settled: 'not_sent' });
+  assert.match(rec(t).topups[0].failed, /owner: not sent/);
+  assert.equal(rec(t).topups[0].unknown, false);
+  assert.ok((await topUp(t, '1')).txid);
+});
+
+test('owner settle: a top-up txid Junction41 refuses goes back to the owner as unknown, not failed', async () => {
+  const t = await unknownTopup();
+  const wrong = require('node:crypto').randomBytes(32).toString('hex');
+  t.refuseReport = (b) => (b.txid === wrong ? Object.assign(new Error('not a payment of this contract'), { statusCode: 400, code: 'CONTRACT_PAYMENT_MISMATCH' }) : null);
+  const out = await t.engine.settlePayment(t.localId, { topup: 0, txid: wrong });
+  assert.equal(out.reported, false);
+  const tu = rec(t).topups[0];
+  assert.equal(tu.unknown, true);
+  assert.ok(!tu.failed, 'not failed: the money may still be out');
+  assert.equal(tu.txid, null);
+  assert.equal(tu.ownerRefused, 'CONTRACT_PAYMENT_MISMATCH');
+  await assert.rejects(topUp(t, '1'), { code: 'topup_in_progress' });
+});
+
+test('owner settle: a top-up lost to a restart is unknown, uncounted; the owner\'s txid counts it once and reports it', async () => {
+  const t = await activeWorld();
+  // A crash inside the send leaves the entry with no txid.
+  t.store.update(t.localId, (r) => { r.topups = [...(r.topups || []), { amount: '2', fee: '0.1', at: 1, txid: null }]; });
+  t.store.flush();
+  const before = (SP.loadSendHistory().perJob[`contract:${t.localId}`] || []).length;
+  const b = t.restart();
+  b.start();
+  const tu = b.listContracts()[0].topups[0];
+  assert.equal(tu.unknown, true);
+  assert.equal(tu.recorded, false);
+  assert.ok(t.bus.some((e) => e.type === 'contract.payment_unknown' && e.data.kind === 'topup' && e.data.topup === 0));
+  const txid = require('node:crypto').randomBytes(32).toString('hex');
+  const out = await b.settlePayment(t.localId, { topup: 0, txid });
+  assert.equal(out.reported, true);
+  assert.equal(SP.loadSendHistory().perJob[`contract:${t.localId}`].length, before + 1, 'counted now, once');
+});
+
+test('owner settle: a top-up index that is not unknown, or missing, is refused', async () => {
+  const t = await unknownTopup();
+  await assert.rejects(t.engine.settlePayment(t.localId, { topup: 5, sent: false }), { code: 'not_unknown' });
+  await assert.rejects(t.engine.settlePayment(t.localId, { topup: -1, sent: false }), { code: 'bad_topup' });
+  await assert.rejects(t.engine.settlePayment(t.localId, { sent: false }), { code: 'not_unknown' }, 'no first payment waits');
 });
 
 test('review I1: a top-up the wallet refused before broadcasting is failed and not counted', async () => {

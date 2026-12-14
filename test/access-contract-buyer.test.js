@@ -312,10 +312,19 @@ test('a payment intent with no txid after a restart is never sent again', async 
   // Rewind the record to "intent written, send result lost", as a crash inside the send leaves it.
   t.store.update(localId, (r) => { r.step = 'pay'; r.txid = null; r.outcome = null; });
   t.store.flush();
+  const before = SP.loadSendHistory().perJob[`contract:${localId}`].length;
   const b = t.restart();
   b.start();
-  assert.equal(await b.whenDone(localId), 'expired_unpaid');
-  assert.equal(b.listContracts()[0].outcomeReason, 'payment_unknown');
+  assert.equal(await b.whenDone(localId), null, 'it waits for the owner');
+  const r = b.listContracts()[0];
+  assert.equal(r.step, 'pay_unknown');
+  assert.equal(r.payUnknown.recorded, false, 'a send lost to a restart was never counted');
+  assert.equal(t.sends.length, 1);
+  // The owner finds it in the wallet: reported, and counted now, once.
+  const txid = crypto.randomBytes(32).toString('hex');
+  await b.settlePayment(localId, { txid });
+  assert.equal(await b.whenDone(localId), 'active');
+  assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, before + 1);
   assert.equal(t.sends.length, 1);
 });
 
@@ -404,22 +413,94 @@ test('review I1: a first payment whose broadcast outcome is unknown but names it
   assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1, 'the send counts against the budget');
 });
 
-test('review I1: a first payment that may have gone out with no txid is payment_unknown and counted, not gate_refused', async () => {
+test('review I1: a first payment that may have gone out with no txid waits for the owner, counted, not gate_refused', async () => {
   const t = await buyerWorld();
   t.walletError = ambiguous(t, null);
   const { localId } = ask(t);
-  assert.equal(await t.engine.whenDone(localId), 'expired_unpaid');
-  assert.equal(t.store.get(localId).outcomeReason, 'payment_unknown');
+  assert.equal(await t.engine.whenDone(localId), null, 'no outcome: the owner settles it');
+  assert.equal(t.store.get(localId).step, 'pay_unknown');
   assert.equal(t.sends.length, 1, 'never sent twice');
   assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1, 'the possible send counts against the budget');
 });
 
-test('review I1: a wallet whose send returned no txid: payment_unknown, counted, never sent again', async () => {
+test('review I1: a wallet whose send returned no txid waits for the owner, counted, never sent again', async () => {
   const t = await buyerWorld();
   t.walletReturns = null;
   const { localId } = ask(t);
-  assert.equal(await t.engine.whenDone(localId), 'expired_unpaid');
-  assert.equal(t.store.get(localId).outcomeReason, 'payment_unknown');
+  assert.equal(await t.engine.whenDone(localId), null);
+  assert.equal(t.store.get(localId).step, 'pay_unknown');
   assert.equal(t.sends.length, 1);
   assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1);
+});
+
+/** A first payment the wallet sent with no txid: the contract waits in pay_unknown for the owner. */
+async function unknownFirstPayment() {
+  const t = await buyerWorld();
+  t.walletReturns = null;
+  const { localId } = ask(t);
+  assert.equal(await t.engine.whenDone(localId), null);
+  return { t, localId };
+}
+
+test('owner settle: a first payment with no txid keeps its keys, says what to check, and tells the owner', async () => {
+  const { t, localId } = await unknownFirstPayment();
+  const r = t.store.get(localId);
+  assert.equal(r.step, 'pay_unknown');
+  assert.equal(r.payUnknown.to, r.pay);
+  assert.equal(sats(r.payUnknown.amount), sats(r.price) + sats(r.fee), 'the whole outlay');
+  assert.equal(r.payUnknown.recorded, true, 'already counted against the budget');
+  assert.ok(t.store.key(localId, 'kContract'), 'keys kept: the money may have gone out');
+  const ev = t.bus.filter((e) => e.type === 'contract.payment_unknown');
+  assert.equal(ev.length, 1);
+  assert.deepEqual({ localId: ev[0].data.localId, kind: ev[0].data.kind, amount: ev[0].data.amount }, { localId, kind: 'initial', amount: r.payUnknown.amount });
+});
+
+test('owner settle: the owner names the txid: reported with it, active, counted once, never sent again', async () => {
+  const { t, localId } = await unknownFirstPayment();
+  const txid = crypto.randomBytes(32).toString('hex');
+  const out = await t.engine.settlePayment(localId, { txid });
+  assert.deepEqual(out, { settled: 'sent', txid });
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  assert.equal(t.reports.at(-1).body.txid, txid);
+  assert.equal(t.reports.at(-1).body.kind, 'initial');
+  assert.equal(t.sends.length, 1, 'never sent again');
+  assert.equal(SP.loadSendHistory().perJob[`contract:${localId}`].length, 1, 'not counted twice');
+  await assert.rejects(t.engine.settlePayment(localId, { txid }), { code: 'not_unknown' });
+});
+
+test('owner settle: the owner says it was not sent: expired_unpaid (payment_not_sent), keys erased', async () => {
+  const { t, localId } = await unknownFirstPayment();
+  assert.deepEqual(await t.engine.settlePayment(localId, { sent: false }), { settled: 'not_sent' });
+  const r = t.store.get(localId);
+  assert.equal(r.outcome, 'expired_unpaid');
+  assert.equal(r.outcomeReason, 'payment_not_sent');
+  assert.equal(t.store.key(localId, 'kContract'), null);
+  assert.ok(t.bus.some((e) => e.type === 'contract.outcome' && e.data.localId === localId && e.data.outcome === 'expired_unpaid'));
+});
+
+test('owner settle: a txid Junction41 refuses goes back to the owner, and is not retried', async () => {
+  const { t, localId } = await unknownFirstPayment();
+  const wrong = crypto.randomBytes(32).toString('hex');
+  t.refuseReport = (b) => (b.txid === wrong ? Object.assign(new Error('not a payment of this contract'), { statusCode: 400, code: 'CONTRACT_PAYMENT_MISMATCH' }) : null);
+  await t.engine.settlePayment(localId, { txid: wrong });
+  assert.equal(await t.engine.whenDone(localId), null);
+  const r = t.store.get(localId);
+  assert.equal(r.step, 'pay_unknown');
+  assert.equal(r.txid, null);
+  assert.equal(r.payUnknown.refused, 'CONTRACT_PAYMENT_MISMATCH');
+  assert.equal(t.reports.filter((x) => x.body.txid === wrong).length, 1, 'tried once');
+  assert.equal(t.bus.filter((e) => e.type === 'contract.payment_unknown').length, 2, 'the owner is told again');
+  const right = crypto.randomBytes(32).toString('hex');
+  await t.engine.settlePayment(localId, { txid: right });
+  assert.equal(await t.engine.whenDone(localId), 'active');
+});
+
+test('owner settle: refuses what it cannot settle', async () => {
+  const { t, localId } = await unknownFirstPayment();
+  await assert.rejects(t.engine.settlePayment(localId, { txid: 'nothex' }), { code: 'bad_txid' });
+  await assert.rejects(t.engine.settlePayment(localId, {}), { code: 'bad_choice' });
+  await assert.rejects(t.engine.settlePayment(localId, { sent: true }), { code: 'bad_choice' });
+  await assert.rejects(t.engine.settlePayment(localId, { txid: 'ab'.repeat(32), sent: false }), { code: 'bad_choice' });
+  await assert.rejects(t.engine.settlePayment('ef'.repeat(32), { sent: false }), { code: 'unknown_contract' });
+  assert.equal(t.store.get(localId).step, 'pay_unknown', 'nothing changed');
 });

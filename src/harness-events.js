@@ -47,7 +47,7 @@ const REASONS = new Set([
   // a contract paused by 1C (a receipt it could not accept)
   'divergence', 'checkpoint_price', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
   // auto top-up
-  'daily_cap', 'error', 'wallet', 'payment_unknown',
+  'daily_cap', 'error', 'wallet', 'payment_unknown', 'payment_not_sent',
   // auto-renew (Task 9): why a contract is expiring without a renewal
   'auto_renew_off', 'no_rule', 'request_expired',
   'other',

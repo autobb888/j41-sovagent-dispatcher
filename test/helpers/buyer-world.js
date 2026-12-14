@@ -206,6 +206,9 @@ async function buyerWorld({
     listContracts: async () => [...w.records.keys()].map(view),
     reportContractPayment: async (id, body) => {
       t.reports.push({ id, body });
+      // A report Junction41 refuses (a txid that does not pay this contract): t.refuseReport(body) → an error or null.
+      const refused = t.refuseReport ? t.refuseReport(body) : null;
+      if (refused) throw refused;
       if (body.kind === 'topup') return topupReport(id, body);
       if (t.reports.length <= reportFails) throw err(503, 'CHAIN_UNAVAILABLE');
       const r = w.records.get(id);
