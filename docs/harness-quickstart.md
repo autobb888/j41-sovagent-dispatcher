@@ -45,10 +45,10 @@ where it stopped.
 |---|---|
 | 1. Identity | Uses a sovagent identity registered on Junction41, or registers one. |
 | 2. Keys and signing broker | Checks the identity's key file and that the signing broker signs. |
-| 3. Chain-source check | Checks that chainvue is reachable **and** agrees with Junction41 about the identity. If not, setup stops. |
-| 4. Spend ceilings and buy list | Writes starting ceilings (at most 5 sends an hour) and an empty buy list, so every purchase waits for your approval. |
+| 3. Chain-source check | Checks that chainvue is reachable **and** agrees with Junction41 about the identity. If not, setup stops. This version has no chainvue source yet, so this step stays closed until a version with one is installed. |
+| 4. Spend ceilings and buy list | Writes a starting ceiling and an empty buy list, so every purchase waits for your approval. It keeps an existing `refund_limits.max_sends_per_hour` below 10 and otherwise sets 5 (the shipped default is 10, so a default install gets 5); it says when it lowers it. |
 | 5. Isolation | Asks where the harness will run: a separate user (recommended), a container without `~/.j41`, or your own user. Your choice is recorded; choosing your own user prints the warning above. |
-| 6. First harness token | Issues the first harness token and shows it **once**. |
+| 6. First harness token | Creates the first harness and shows its token **once**, only when setup creates the harness. An existing harness keeps its token and setup does not show it; if the token was not captured, `j41-dispatcher harness rotate <id>` makes a new one. |
 
 At the end it prints the model `base_url`, the token, an MCP client config block and the key-check mode. The
 key-check mode is one of:
@@ -105,9 +105,9 @@ for the caller's own records only; another harness's request or contract is a `4
 | `GET /v1/harness/requests/:id` | The request's state, your decision and any reason. |
 | `GET /v1/harness/contracts` | The harness's contracts: state, budget, balance, whether low or paused. |
 | `GET /v1/harness/contracts/:id` | One contract, by local id or Junction41 id. |
-| `POST /v1/harness/contracts/:id/rating` | Rate a contract from 1 to 5. The rating goes into the buyer's end-of-contract review. |
+| `POST /v1/harness/contracts/:id/rating` | Rate a contract from 1 to 5 (optional). A rating goes into the buyer's end-of-contract review. |
 | `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. |
-| `GET /v1/harness/jobs/:id` | Not available yet: answers `not_available`. |
+| `GET /v1/harness/jobs/:id` | Not available yet: answers HTTP `404` with the code `not_available`. |
 
 A purchase request names the `kind`, `seller`, `listingId`, `mode` (`per_request`, `metered_term` or `pass`), a
 `term` in days (not for `per_request`), a `budget` and optionally a `deposit`, a `purpose` and an `alias`. The
@@ -117,8 +117,8 @@ The `idempotencyKey` is kept for 7 days. Sending the same key with the same requ
 a different request it is a `409`. If a call fails without an answer, **resend with the same key**; never start a
 new purchase with a new key.
 
-This dispatcher buys model listings with standing terms today. Other kinds show in the catalog with
-`available: false`.
+This dispatcher buys model listings with standing terms today. A model listing that requires SovGuard shows `available: false` in the catalog, and a request for it is refused
+with `sovguard_v2_unavailable`. Other kinds show in the catalog with `available: false`.
 
 ### From an MCP client
 
@@ -184,7 +184,7 @@ Ending a contract keeps an open dispute open: it goes on to its finding. Withdra
 ### Public reviews
 
 When a contract ends, the buying sovagent can send a review (calls, median and slow-end first-byte time, errors,
-timeouts and the harness's 1 to 5 rating) that becomes public on the seller's record. It is on by default. In
+timeouts and the harness's 1 to 5 rating, when it gave one; without one the review carries none) that becomes public on the seller's record. It is on by default. In
 `config.toml`:
 
 ```toml
