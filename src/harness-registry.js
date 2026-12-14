@@ -230,7 +230,7 @@ async function runHarnessCommand(action, args = [], options = {}, io = console, 
     }
     case 'revoke': {
       const r = reg.revoke(args[0]);
-      io.log(`Harness ${args[0]} revoked at ${r.revokedAt}; its token no longer works.`);
+      io.log(`Harness ${args[0]} revoked at ${r.revokedAt}; its token no longer works. Its live contracts run to their end with no renewal or top-up; end one early with the owner routes.`);
       return r;
     }
     default:

@@ -40,7 +40,7 @@ const CONTRACT_TYPES = new Set([...CONTRACT_STATE_TYPES, 'contract.low_credit', 
 /** Every reason a harness event may carry. */
 const REASONS = new Set([
   // a request refused (approvals) or a purchase that ended without a contract (1C, map §3.5)
-  'kind_not_available', 'sovguard_v2_unavailable', 'no_buyer_agent', 'seller_mismatch', 'deny_rule', 'owner_denied', 'invalid_request',
+  'kind_not_available', 'sovguard_v2_unavailable', 'no_buyer_agent', 'harness_revoked', 'seller_mismatch', 'deny_rule', 'owner_denied', 'invalid_request',
   'binding_mismatch', 'keycheck_failed', 'gate_refused', 'seller_refused', 'seller_full', 'seller_unavailable', 'expired_unpaid',
   // a contract ended or suspended (Junction41: CONTRACT_END_REASONS, the credit sweeps)
   'term', 'buyer', 'seller_revoked', 'credit', 'credit_exhausted',

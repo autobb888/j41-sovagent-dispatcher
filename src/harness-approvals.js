@@ -117,6 +117,8 @@ function createApprovals({
   buyerAgentOf = () => undefined,
   // Whether a contract (its localId) is still live: an `active` request holds its alias only while it is.
   contractLive = () => true,
+  // Review I7: whether a harness is revoked: it buys, renews and is approved nothing more.
+  harnessRevoked = () => false,
 } = {}) {
   if (!buyer || !client || !buylists || !ruleSpend) throw new Error('createApprovals needs buyer, client, buylists and ruleSpend');
   const REQ_DIR = path.join(dir, 'requests');
@@ -263,6 +265,7 @@ function createApprovals({
       moved(r);
       return { requestId: id, state: r.state, reason };
     };
+    if (harnessRevoked(harnessId)) return refuse('harness_revoked');
     // Map §5 ruling 3: only model contracts can be bought in this stage.
     if (q.kind !== 'model') return refuse('kind_not_available');
     const agent = buyerAgentOf(harnessId);
@@ -396,6 +399,7 @@ function createApprovals({
   /** The owner approves. `addRule` (true, or rule fields to override) puts an allow rule for this purchase first. */
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
     let r = pendingOrConflict(id);
+    if (harnessRevoked(r.harnessId)) throw httpErr(409, 'harness_revoked', 'The harness that asked is revoked: deny the request');
     aliasFree(r);
     let ruleId = '_owner';
     let added = null;

@@ -72,6 +72,7 @@ const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_
 
 function createAutoTopUp({
   dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,
+  harnessRevoked = () => false,
 }) {
   const FILE = path.join(dir, 'autotopup.json');
   let st = {};
@@ -84,7 +85,7 @@ function createAutoTopUp({
   async function one(c) {
     const localId = c.nonce;
     const req = approvals.forContract(localId);
-    if (!req || !req.ruleId || c.mode === 'pass') return;
+    if (!req || !req.ruleId || c.mode === 'pass' || harnessRevoked(req.harnessId)) return;
     const rule = (buylists.get(req.harnessId) || []).find((r) => r.id === req.ruleId && r.effect === 'allow');
     if (!rule || !rule.autoTopUp) return;
     const L = c.ledger || {};

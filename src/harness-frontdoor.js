@@ -42,6 +42,8 @@ function createFrontDoor({
     return ids.length === 1 ? ids[0] : null;
   }
   const contractLive = (localId) => fleet.live().some((c) => c.nonce === localId);
+  /** Review I7: a revoked (or unknown) harness spends nothing more: no purchase, renewal, approval or top-up. */
+  const harnessRevoked = (id) => { try { return Boolean(registry.get(id).revokedAt); } catch { return true; } };
   let approvals = null;
   // Task 7: every event about a harness's request or contract goes to its stream and callback.
   const events = createHarnessEvents({
@@ -54,9 +56,9 @@ function createFrontDoor({
     try { emit(type, data); } catch { /* the bus is best effort */ }
     events.record(type, data);
   };
-  approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive });
+  approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive, harnessRevoked });
   const idempotency = createIdempotency({ ...opts, now });
-  const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit: internal, now, log });
+  const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit: internal, now, log, harnessRevoked });
   const autoRenew = createAutoRenew({ ...opts, approvals, buylists, fleet, emit: internal, now, log });
   const spend = () => {
     const sp = require('./spend-policy');

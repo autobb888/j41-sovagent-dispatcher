@@ -470,3 +470,21 @@ test('review I3: a top-up whose send may have gone out keeps its spend and is no
     d.fd.stop();
   }
 });
+
+test('review I7: revoking a harness stops every spend on its behalf', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { harness, localId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' }, autoRenew: true });
+  const queued = await d.fd.approvals.submit(harness.id, ask({ budget: '15', alias: 'other' }));
+  assert.equal(queued.state, 'pending_approval');
+  d.fd.registry.revoke(harness.id);
+  await e.activate(localId, '0.5', '10');
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 0, 'no auto top-up for a revoked harness');
+  const r = await d.fd.approvals.submit(harness.id, ask({ alias: 'third' }), { renewal: true, pred: localId });
+  assert.equal(r.state, 'refused');
+  assert.equal(r.reason, 'harness_revoked', 'no renewal (auto-renew asks through submit)');
+  await assert.rejects(d.fd.approvals.approve(queued.requestId), (err) => err.code === 'harness_revoked');
+  assert.equal(e.calls.length, 1, 'nothing more bought');
+  d.fd.stop();
+});
