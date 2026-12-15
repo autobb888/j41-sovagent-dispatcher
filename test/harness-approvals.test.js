@@ -81,6 +81,52 @@ test('a queued request expires at 24 h and emits request.expired', async () => {
   assert.equal(t.buyer.calls.length, 0);
 });
 
+test('fix batch W3: a purchase from a seller whose node has not confirmed a payment of this buyer\'s: said before it is approved, and for a day after it ended seller_unavailable', async () => {
+  const tui = require('../src/tui/owner-screens');
+  const web = require('../src/web/app');
+  const textOf = (n) => (n == null ? '' : typeof n === 'string' ? n : n.tag === '#text' ? n.text : (n.children || []).map(textOf).join(' '));
+  const TX = 'a'.repeat(64);
+  const t = setup();
+  const shown = async () => {
+    const { server, token } = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap) });
+    await new Promise((r) => server.once('listening', r));
+    const out = [];
+    try { await runApprovalsCommand('list', [], {}, { log: (l) => out.push(String(l)) }, { port: server.address().port, token }); } finally { server.closeAllConnections?.(); await new Promise((r) => server.close(r)); }
+    const q = t.ap.queue();
+    return { cli: out.join('\n'), tui: tui.renderApprovals({ approvals: q, rows: 60 }).replace(/\x1b\[[0-9;]*m/g, ''), web: textOf(web.renderApprovals(q)) };
+  };
+  const all = async (re) => { for (const [where, text] of Object.entries(await shown())) assert.match(text, re, where); };
+  const r = await t.ap.submit('h1', ask());
+  assert.equal(t.ap.queue()[0].warning, null);
+  t.buyer.contracts = [{ nonce: 'b'.repeat(64), id: 'c-2', seller: SELLER, state: 'ended', outcome: 'active', txid: TX, topups: [], refusing: { unconfirmedSince: T0 / 1000 - 4000, told: true } }];
+  assert.match(t.ap.queue()[0].warning, /has not confirmed your payment .*a{64}.*c-2.*do not pay again/i);
+  await all(/do not pay again/i);
+  await t.ap.approve(r.requestId);
+  assert.deepEqual(t.ap.queue(), []);
+  await t.buyer.finish(t.buyer.calls[0].localId, 'seller_unavailable');
+  const [n, ...more] = t.ap.queue();
+  assert.deepEqual([n.type, n.id, n.harness, n.seller, more.length], ['notice', r.requestId, { id: 'h1', name: 'name-h1' }, SELLER, 0]);
+  assert.match(n.text, /has not confirmed your payment .*a{64}.*c-2.*do not pay again/i);
+  await all(/seller_unavailable[^]*do not pay again/i);
+  const s = await shown();
+  assert.match(s.tui, /\n {2}0 waiting/);
+  assert.doesNotMatch(JSON.stringify(Object.values(s)), /approvals (approve|deny)|Approve/);
+  // Without such a payment there is nothing to say, and after a day it is old news.
+  const { contracts } = t.buyer;
+  t.buyer.contracts = [];
+  assert.deepEqual(t.ap.queue(), []);
+  t.buyer.contracts = contracts;
+  t.clock += EXPIRE_MS - 1;
+  assert.equal(t.ap.queue().length, 1);
+  t.clock += 1;
+  assert.deepEqual(t.ap.queue(), []);
+  // Any other reason is not about a payment.
+  const r2 = await t.ap.submit('h1', ask());
+  await t.ap.approve(r2.requestId);
+  await t.buyer.finish(t.buyer.calls[1].localId, 'seller_refused');
+  assert.deepEqual(t.ap.queue(), []);
+});
+
 test('a 21st pending request from one harness is refused with 429; another harness is not affected', async () => {
   const t = setup();
   assert.equal(PENDING_MAX, 20);

@@ -38,6 +38,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
 const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap, KIND_OF_SERVICE } = require('./access-contract-buyer');
+const { CLOSE_AFTER_S } = require('./access-contract-seller');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
@@ -153,6 +154,26 @@ function verifyAuditLog(dir = DEFAULT_DIR()) {
   const beforeLast = lines.length >= 2 ? sha256(lines[lines.length - 2]) : ZERO;
   if (lines.length >= 1 && (head ? head.hash : ZERO) === beforeLast) return { ok: true, lines: lines.length, headLag: 1 };
   return { ok: false, line: lines.length, reason: 'the head does not name the last line' };
+}
+
+/**
+ * Fix round 2 (W3): a seller whose own Verus node does not show a payment of this buyer's leaves every new request of that
+ * buyer unanswered (access-contract-seller.js), also once the contract the payment was for is over. `records`: one buyer's
+ * contracts. What the owner is told of it: {txids, since, text}, or null when no payment to this seller stood unconfirmed
+ * at its last answer, or it has taken a request since that it would have left unanswered.
+ */
+function unconfirmedWith(records, seller) {
+  const its = records.filter((c) => c && c.seller === seller);
+  const c = its.find((x) => x.refusing && Number.isInteger(x.refusing.unconfirmedSince));
+  if (!c) return null;
+  const since = c.refusing.unconfirmedSince;
+  if (its.some((x) => x.outcome === 'active' && x.postedAt > since + CLOSE_AFTER_S)) return null;
+  const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
+  return {
+    txids, since,
+    text: `The seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for contract ${c.id}. Until it does, that seller leaves your new requests unanswered, and they end seller_unavailable. `
+      + 'Junction41 has that payment: do not pay again.',
+  };
 }
 
 function createApprovals({
@@ -723,6 +744,18 @@ function createApprovals({
   function spendToday(harnessId) {
     return Object.values(ruleSpend.today(harnessId, now())).reduce((a, v) => a + BigInt(v), 0n);
   }
+  /** What the owner is told before paying `seller` (again): unconfirmedWith's words, or null. */
+  function notPaidAgain(r) {
+    const known = (buyer.listContracts() || []).filter((c) => !r.buyerAgent || !c.agentId || c.agentId === r.buyerAgent);
+    const u = unconfirmedWith(known, r.seller);
+    return u && u.text;
+  }
+  /** Purchases that ended seller_unavailable in the last day for a payment of this buyer's: nothing to decide, only to say. */
+  function notices() {
+    return [...reqs.values()].filter((r) => r.state === 'refused' && r.reason === 'seller_unavailable' && now() - Date.parse(r.updatedAt) < EXPIRE_MS)
+      .map((r) => ({ id: r.id, type: 'notice', harness: { id: r.harnessId, name: harnessName(r.harnessId) }, localId: r.localId, seller: r.seller, reason: r.reason, text: notPaidAgain(r) }))
+      .filter((n) => n.text);
+  }
   function entry(r) {
     const today = spendToday(r.harnessId);
     const mine = sats(r.price.firstPayment);
@@ -734,7 +767,7 @@ function createApprovals({
       },
       purpose: escapeText(r.purpose), price: { ...r.price }, seller: r.seller_, sovguard: r.sovguard,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
-      queueReason: r.queueReason, termsChanged: r.termsChanged, createdAt: r.createdAt, expiresAt: r.expiresAt,
+      warning: notPaidAgain(r), queueReason: r.queueReason, termsChanged: r.termsChanged, createdAt: r.createdAt, expiresAt: r.expiresAt,
     };
   }
   function pauseEntry(p) {
@@ -773,12 +806,12 @@ function createApprovals({
     }
     return out;
   }
-  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases, then unknown payments. */
+  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases, unknown payments and notices. */
   function queue() {
     sweep();
     const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     // Fable fix A3: a pause case whose contract is not live is never listed (its end closes it; this holds if that was missed).
-    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries()];
+    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries(), ...notices()];
   }
 
   return {
@@ -854,6 +887,9 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           const said = e.txid ? `  sent as ${u(e.txid)}; Junction41 ${e.reporting ? 'has not taken it yet, it is reported again' : 'refused it'}: ${u(e.refused)}` : e.refused ? `  (Junction41 refused the txid named: ${u(e.refused)})` : '';
           io.log(`${u(e.id)}  PAYMENT ${e.txid ? 'NOT CREDITED' : 'UNKNOWN'} contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${said}`);
           io.log(`    check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>${(e.choices || ['not_sent']).includes('not_sent') ? '|not-sent' : ''}${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}`);
+        } else if (e.type === 'notice') {
+          io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  NOT BOUGHT (${u(e.reason)})  seller ${u(e.seller)}`);
+          io.log(`    ${u(e.text, 4000)}`);
         } else if (e.type === 'pause') {
           io.log(`${u(e.id)}  PAUSED contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller.id)}  ended early: ${e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller.record ? u(e.seller.record.notServedReports) : '?'}`);
           if (e.buyerUnits !== undefined) io.log(`    units: yours ${u(e.buyerUnits)}, the seller's ${u(e.sellerUnits)}`);
@@ -866,6 +902,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           }
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
+          if (e.warning) io.log(`    BEFORE YOU APPROVE: ${u(e.warning, 4000)}`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
@@ -911,5 +948,5 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
 
 module.exports = {
   defaultAlias, listingRefusal, datasetTerms,
-  createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
+  createApprovals, unconfirmedWith, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

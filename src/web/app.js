@@ -169,6 +169,9 @@
               'data-amount': fmt(e.amount, 40), 'data-seller': fmt(e.seller, 80),
             }))));
       }
+      if (e.type === 'notice') {
+        return h('tr', null, cell('not bought'), cell(e.id), h('td', null, lines(`${fmt(obj(e.harness).name || obj(e.harness).id)}: ${fmt(e.reason)}; seller ${fmt(e.seller)}`, fmt(e.text, 4000))), cell('nothing to decide'));
+      }
       if (e.type === 'pause') {
         const sl = obj(e.seller);
         const d = e.dispute ? obj(e.dispute) : null;
@@ -185,6 +188,7 @@
       const sp = obj(e.spend);
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
         `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`,
+        e.warning ? `before you approve: ${fmt(e.warning, 4000)}` : null,
         `budget ${fmt(a.budget)} ${fmt(p.currency, 20)}; first payment ${fmt(p.firstPayment)} ${fmt(p.currency, 20)}`,
         `spend today ${fmt(sp.today)}; this request ${fmt(sp.thisRequest)}; after ${fmt(sp.after)}`,
         `queued: ${fmt(e.queueReason)}${e.termsChanged ? '; terms changed since you last approved this' : ''}; SovGuard ${e.sovguard === true ? 'required' : e.sovguard === false ? 'not required' : 'not reported'}`,

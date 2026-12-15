@@ -42,7 +42,7 @@ function errorScreen(title, data) {
 function renderApprovals(data) {
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
-  const head = ['  ═══ Approvals ═══', `  ${q.length} waiting`, ''];
+  const head = ['  ═══ Approvals ═══', `  ${q.filter((e) => e.type !== 'notice').length} waiting`, ''];
   const blocks = [];
   if (!q.length) blocks.push([`  ${DIM}Nothing waits for approval.${RESET}`]);
   for (const e of q) {
@@ -51,6 +51,9 @@ function renderApprovals(data) {
       const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
       lines.push(`  ${RED}PAYMENT ${e.txid ? 'NOT CREDITED' : 'UNKNOWN'}${RESET}  contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${e.txid ? `  sent as ${u(e.txid, 64)}: ${u(e.refused)}` : ''}`);
       lines.push(`    ${DIM}check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>${(e.choices || ['not_sent']).includes('not_sent') ? '|not-sent' : ''}${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}${RESET}`);
+    } else if (e.type === 'notice') {
+      lines.push(`  ${RED}NOT BOUGHT${RESET}  ${u(e.harness && (e.harness.name || e.harness.id), 20)}  ${u(e.reason)}  seller ${u(e.seller)}`);
+      lines.push(`    ${u(e.text, 4000)}`);
     } else if (e.type === 'pause') {
       lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
@@ -59,6 +62,7 @@ function renderApprovals(data) {
       const a = e.asked || {};
       const p = e.price || {};
       lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  seller ${u(a.seller)}`);
+      if (e.warning) lines.push(`    ${RED}BEFORE YOU APPROVE${RESET}: ${u(e.warning, 4000)}`);
       lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     }

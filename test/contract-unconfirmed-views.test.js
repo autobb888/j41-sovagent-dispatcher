@@ -75,6 +75,12 @@ test('three buyers\' payments: the owner\'s route says that no new contract is a
   assert.deepEqual(three.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', 'buyer'], 'the other sovagent\'s is its own');
   assert.match(three[0].unconfirmed.text, /payments of 3 buyers.*no new contract is accepted from anyone.*contracts end --sold c-1/i);
   assert.match(plain(tui.renderContracts({ contracts: [], sold: three })), /NO NEW CONTRACTS/);
+  // The node has confirmed another payment since the first of them: the node is not the cause, and only their buyers wait.
+  const paid = of(8, 'iG');
+  Object.assign(paid, { unconfirmed: undefined, unconfirmedAt: undefined, nodeShowedAt: NOW - 800 });
+  records.push(paid);
+  assert.deepEqual(route.handler({}).body.data.map((c) => (c.unconfirmed ? c.unconfirmed.closed : null)), ['buyer', 'buyer', 'buyer', 'buyer', null, 'buyer']);
+  records.pop();
   // One that the owner has answered for, or that is not over 10 minutes yet, holds up nothing.
   records.push(of(6, 'iE', { ack: true }), of(7, 'iF', { since: NOW - 300 }));
   assert.deepEqual(route.handler({}).body.data.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', null, null, 'buyer']);
@@ -89,6 +95,34 @@ test('the buyer\'s view: the seller\'s node, not a second payment; only while th
   for (const over of [{ refusing: null }, { refusing: undefined }, { refusing: { since: NOW - 9, unconfirmedSince: NOW - 9, told: false } }, { refusing: { since: NOW - 900, unconfirmedSince: null, told: true } }, { state: 'ended' }]) {
     assert.equal(B(bought(over)).unconfirmed, null);
   }
+});
+
+test('a purchase that ended seller_unavailable says why, while a payment of this buyer\'s is not confirmed by that seller', () => {
+  const failed = (over = {}) => ({ nonce: 'f'.repeat(64), id: 'c-9', role: 'buyer', agentId: 'a1', state: 'requested', step: 'failed', outcome: 'seller_unavailable', outcomeReason: 'no_answer', seller: 'iSeller',
+    listing: 'svc-2', mode: 'pass', budget: '5', postedAt: NOW - 100, topups: [], ...over });
+  const V = (c, ...others) => buyerView(c, { ...OFF, at: NOW, records: [c, ...others] }).unconfirmed;
+  for (const state of ['active', 'ended']) {
+    const v = V(failed(), bought({ state }));
+    assert.deepEqual([v.txids, v.since], [[TX], NOW - 300]);
+    assert.match(v.text, /has not confirmed your payment .*c-2.*do not pay again/i);
+    assert.match(v.text, /nothing was paid for this one/i);
+  }
+  const none = [
+    [failed(), bought({ seller: 'iOther' })], [failed(), bought({ agentId: 'a2' })], [failed(), bought({ refusing: null })], [failed()],
+    [failed(), bought({ refusing: { unconfirmedSince: null, stoppingSince: NOW - 5 } })], [failed({ outcome: 'seller_refused' }), bought()], [failed({ outcome: null }), bought()],
+    // It took a request after that payment would have held it up: it was confirmed.
+    [failed(), bought({ refusing: { unconfirmedSince: NOW - 5000 } }), bought({ nonce: 'g'.repeat(64), refusing: null, postedAt: NOW - 4000 })],
+  ];
+  for (const [c, ...others] of none) assert.equal(V(c, ...others), null);
+  // One taken in the first 10 minutes says nothing of that.
+  assert.ok(V(failed(), bought({ refusing: { unconfirmedSince: NOW - 5000 } }), bought({ nonce: 'g'.repeat(64), refusing: null, postedAt: NOW - 4500 })));
+  // The route gives each contract the others, and the three owner views print it.
+  const records = [failed(), bought({ state: 'ended' })];
+  const route = ownerRoutes({ registry: {}, buylists: {}, ...OFF, fleet: { listContracts: () => records }, sellerRuntimes: () => new Map() }).find((r) => r.method === 'GET' && r.path === '/v1/owner/contracts');
+  const data = route.handler({}).body.data;
+  assert.match(data[0].unconfirmed.text, /do not pay again/i);
+  assert.match(plain(tui.renderContracts({ contracts: data, sold: [] })), /PAYMENT NOT SEEN BY THE SELLER'S NODE/);
+  assert.ok(textOf(web.renderContracts(data, [], [])).includes(data[0].unconfirmed.text));
 });
 
 test('the seller\'s view counts the payments credited', () => {

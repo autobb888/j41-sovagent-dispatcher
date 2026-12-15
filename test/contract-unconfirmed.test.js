@@ -153,6 +153,35 @@ test('(b) one buyer\'s stuck payments, or two buyers\', hold up nobody else on a
   assert.equal(await c.ask({ by: BUYERS[2] }), 'payment_unconfirmed');
 });
 
+test('(b) three buyers\' stuck payments hold up nobody else while the node confirms other payments: only those that came after the last one it confirmed count', async () => {
+  const c = await paid({ maxContracts: 100 });
+  // Three buyers that name payments nobody made, each from its first minute on; a fourth buyer's is real.
+  await c.buy(BUYERS[1]); await c.buy(BUYERS[2]);
+  c.later(5 * MIN);
+  const real = await c.request({ by: BUYERS[3] });
+  assert.equal((await c.w.engine.onContractRequested(real.record.id)).action, 'accepted');
+  c.set({ state: 'active', credited: [{ txid: TX2, kind: 'initial', amount: '5' }] }, real.record.id);
+  c.node.only = [TX2];
+  await c.w.engine.onContractEvent('contract.active', real.record.id);
+  assert.equal(c.w.store.get(real.nonce).ledger.creditedTxids.length, 1);
+  c.later(11 * MIN);
+  const open = async (why) => { for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[3], data }), 'accepted', why); };
+  await open('the node confirmed a payment since theirs');
+  assert.equal(await c.ask({ by: BUYERS[2] }), 'payment_unconfirmed', 'each of the three still waits for its own');
+  await c.restart();
+  await open('also after a restart');
+  // From here on the node confirms nothing: two buyers' new payments are not enough, whatever is stuck from before.
+  c.later(12 * MIN);
+  const FRESH = ['iSnpbvt1EX7PTrz9CPBfq9fdqK4EXgUZdp', 'iCEMXWgTJ3zdjt4qUD5YgzUZoF69gNtXGP', 'iDJaidCodMAsaB9jH4xT8fB14VZRt4ZpPx'];
+  await c.buy(FRESH[0]); await c.buy(FRESH[1]);
+  c.later(23 * MIN);
+  await open('two since then');
+  await c.buy(FRESH[2]);
+  c.later(34 * MIN);
+  assert.equal(await c.ask({ by: BUYERS[3] }), 'full', 'three since then: the node is behind');
+  assert.ok(c.w.logs.some((l) => /full: payments of 3 buyers.*not confirmed/.test(l)), 'those three');
+});
+
 test('(b) the payment of a contract that is over still holds up its buyer, and is still looked up, until the node shows it or the owner has answered for it', async () => {
   const c = await paid();
   await c.w.engine.reconcile();
