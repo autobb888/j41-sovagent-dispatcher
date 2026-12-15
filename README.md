@@ -562,13 +562,19 @@ rpc_password = ""
 - **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused and
   no contract opens.
 - **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
-  (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback (`127.0.0.1`, `::1`,
-  `localhost`); any other host must be `https`. Credentials go in `rpc_user` / `rpc_password`, never in the URL.
+  (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback by address (`127.0.0.1`
+  or `[::1]`, not the name `localhost`); any other host must be `https`. Credentials go in `rpc_user` /
+  `rpc_password`, never in the URL, and only with an `rpc_url`: set without one they are refused, never sent to the
+  default node.
+- **A dispatcher in a container** cannot use a sibling verusd over plain http on the compose network
+  (`http://verusd:18843` is refused: only loopback may use http). Until the local-daemon option settles this, put
+  that node behind https (a TLS proxy) or run the dispatcher with host networking and use `http://127.0.0.1:<rpcport>`.
 - Before the node's answers are used, its `getinfo` must name the dispatcher's chain (`VRSCTEST` with `testnet: true`,
   or `VRSC` with `testnet: false`, and that chain's id). `https://api.verus.services/testnet` answers **mainnet** data,
   so on a testnet dispatcher it is refused (`wrong_chain`).
 - Each request is bounded (10 s, a 1 MB answer, no redirects). Only `getinfo`, `getblockcount` and `getidentity` are
-  called. The user, password and any userinfo or query in the URL are never logged or printed.
+  called. The user and password are never logged or printed, and neither is the URL in full: output shows its scheme,
+  host and port only, with a path shown as `/…` and a query as `?…` (hosted endpoints put API keys in either).
 - `j41-dispatcher setup` (step 3) and `j41-dispatcher doctor` print which node they checked and what it answered. A
   changed `[chain]` takes effect when the dispatcher restarts.
 

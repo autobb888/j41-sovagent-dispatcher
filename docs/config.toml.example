@@ -10,9 +10,10 @@ network = "verustest"  # or "verus" for mainnet
 [chain]
 # The Verus node contract key checks compare with Junction41 (a key is used only where both agree).
 # Empty on testnet = https://api.verustest.net. Mainnet has NO default: set it, or every contract is refused.
-# https only, except a node on loopback: a local verusd is "http://127.0.0.1:<rpcport>" with its rpc user/password.
+# https only, except loopback by address (127.0.0.1 or [::1], not "localhost"): a local verusd is
+# "http://127.0.0.1:<rpcport>" with its rpc user/password. A sibling container (http://verusd:18843) is refused.
 rpc_url = ""
-rpc_user = ""                # HTTP basic auth; never logged. Not in the URL.
+rpc_user = ""                # HTTP basic auth; never logged. Not in the URL. Refused without an rpc_url.
 rpc_password = ""
 
 [runtime]
