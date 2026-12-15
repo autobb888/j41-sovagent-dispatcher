@@ -49,19 +49,25 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
       return list;
     }
     case 'end': {
-      if (!id) throw new Error('contracts end <contract-id>');
-      let r;
-      try {
-        r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/end`, null, opts);
-      } catch (e) {
-        if (!(e && e.status === 404 && e.code === 'unknown_contract')) throw e;
-        // 2B final fix wave (I2): no contract bought with that id — a contract this dispatcher sold is ended by the seller.
+      if (!id) throw new Error(o.sold === true ? 'contracts end --sold <contract-id>' : 'contracts end <contract-id>');
+      // 2B final fix wave (I2): a contract this dispatcher sold is ended by the seller.
+      const endSold = async () => {
         const s = await controlCall('POST', `/v1/owner/seller/contracts/${encodeURIComponent(id)}/end`, null, opts);
         if (!show(s)) {
           io.log(`Contract ${u(id)}: ended by the seller (seller_revoked), ${u(s && s.state)}. Junction41 refunds the buyer at settlement: `
             + 'a pass its unused time, pro rata; a metered contract its unspent balance.');
         }
         return s;
+      };
+      // 2B fix wave 2, minor (c): --sold names the side. A dispatcher that holds both (its own buyer and seller) ends the
+      // side it bought without it.
+      if (o.sold === true) return endSold();
+      let r;
+      try {
+        r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/end`, null, opts);
+      } catch (e) {
+        if (!(e && e.status === 404 && e.code === 'unknown_contract')) throw e;
+        return endSold(); // no contract bought with that id
       }
       if (!show(r)) io.log(`Contract ${u(id)}: ended. An open dispute stays open until it is found; withdraw it with: contracts withdraw ${u(id)}`);
       return r;

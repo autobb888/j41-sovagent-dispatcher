@@ -240,7 +240,7 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher approvals resolve <contract-id> resume\|resume_accept_seller_count\|resume_checkpoint\|end\|dispute\|withdraw [--accept-seller-count]` | Decide a paused contract. When the seller counts more than you, see [Resuming past your count](#resuming-past-your-count). |
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
 | `j41-dispatcher contracts sold` | Contracts you sold. |
-| `j41-dispatcher contracts end <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. |
+| `j41-dispatcher contracts end [--sold] <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. When this dispatcher both bought and sold it, the buyer's side is ended; `--sold` ends the side you sold. |
 | `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
 | `j41-dispatcher contracts capacity` | Your selling capacity. |

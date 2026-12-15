@@ -9,6 +9,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 
 const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-seller-end-'));
 process.env.HOME = TEST_HOME;
@@ -177,6 +179,49 @@ test('the owner ends a sold contract: POST /v1/owner/seller/contracts/:id/end, a
     // Ended: a second end is refused, and nothing is sent.
     await assert.rejects(runContractsCommand('end', [id], {}, io, opts), /409|not_live|ended/i);
     assert.equal(w.ends.length, 1);
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
+});
+
+// 2B fix wave 2, minor (c): one dispatcher may hold both sides of a contract (its own buyer and seller). `contracts end`
+// then ends what it bought; --sold ends what it sold.
+test('minor (c): `contracts end --sold <id>` ends the sold side, also when this dispatcher bought the same contract', async () => {
+  const { w, id, nonce } = await sold();
+  const rt = { store: w.store, endSold: (cid) => w.engine.endSoldById(cid) };
+  const bought = [];
+  const fleet = { endContract: async (cid) => { bought.push(cid); return { contractId: cid, state: 'ended' }; } };
+  const routes = ownerRoutes({ sellerRuntimes: () => new Map([['agent-s', rt]]), registry: {}, buylists: {}, approvals: {}, fleet, autoTopUp: {}, ruleSpend: {}, spend: {}, agentIds: () => [] });
+  const api = startControlApi({}, {}, { port: 0, routes, harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  try {
+    const out = [];
+    const io = { log: (l) => out.push(String(l)) };
+    const opts = { port, token: api.token };
+    await runContractsCommand('end', [id], {}, io, opts);
+    assert.deepEqual([bought, w.ends.length], [[id], 0], 'without --sold: the side it bought');
+    await assert.rejects(runContractsCommand('end', [], { sold: true }, io, opts), /contracts end --sold <contract-id>/);
+    // As the owner types it: the command, its flag, and the running dispatcher's port and token.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-end-sold-'));
+    const dir = path.join(home, '.j41', 'dispatcher');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'config.toml'), `[runtime]\ncontrol_api_port = ${port}\n`, { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, 'control.token'), api.token, { mode: 0o600 });
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'contracts', 'end', '--sold', id],
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: home, NODE_ENV: 'production' } });
+    let said = '';
+    child.stdout.on('data', (d) => { said += d; });
+    child.stderr.on('data', (d) => { said += d; });
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 0, said);
+    assert.match(said, /ended by the seller \(seller_revoked\)/);
+    assert.deepEqual(bought, [id], 'the side it bought is not asked');
+    assert.equal(w.ends.length, 1);
+    assert.deepEqual([w.ends[0].body.text, w.store.get(nonce).sellerEnd.why], [endText(nonce), 'owner']);
+    // A contract it never sold: said, and the side it bought is left alone.
+    await assert.rejects(runContractsCommand('end', ['c-unknown'], { sold: true }, io, opts), /404|unknown/i);
+    assert.deepEqual(bought, [id]);
   } finally {
     await new Promise((res) => api.server.close(res));
   }
