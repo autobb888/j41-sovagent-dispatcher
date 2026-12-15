@@ -472,5 +472,49 @@ function stallNextRelay(t) {
   };
   return { stalled, release: () => release() };
 }
+/**
+ * 2B Task 4 fix round 4: the next relayed call reaches the seller, which answers it (a refusal, or an answer and its
+ * receipt); the whole answer is held on the way back (`reached`, once the seller has answered) until release().
+ */
+function holdNextAnswer(t) {
+  const orig = t.client.relayFrames;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let reachedDone;
+  const reached = new Promise((r) => { reachedDone = r; });
+  let armed = true;
+  t.client.relayFrames = async function* relayFrames(id, token, wires) {
+    if (!armed) { yield* orig.call(this, id, token, wires); return; }
+    armed = false;
+    const items = [];
+    for await (const item of orig.call(this, id, token, wires)) items.push(item);
+    reachedDone();
+    await gate;
+    yield* items;
+  };
+  return { reached, release: () => release() };
+}
+/**
+ * 2B Task 4 fix round 4: the next relayed call goes out under a seq the seller has already seen (a buyer whose seq went
+ * back): its frames are re-sealed one seq lower, and the seller refuses it replay, with a floor to resync to.
+ */
+function replayNextRelay(t, nonce) {
+  const held = t.client.relayFrames;
+  t.client.relayFrames = function replayed(id, token, wires) {
+    t.client.relayFrames = held;
+    const keys = deriveDirectionKeys(new Uint8Array(t.store.key(nonce, 'kContract')));
+    const sk = new Uint8Array(t.store.key(nonce, 'buyerSigSk'));
+    const pub = Buffer.from(t.w.store.get(nonce).buyerSigPk, 'hex');
+    const again = wires.map((wire) => {
+      const f = decodeFrame(wire);
+      const o = openFrame(f, { key: keys.b2s, senderPub: pub, window: new ReplayWindow(4096), expect: { channel: nonce, dir: 'b2s' } });
+      return encodeFrame(sealFrame({ key: keys.b2s, signSecret: sk, header: { ...o.header, seq: o.header.seq - 1 }, plaintext: o.plaintext }));
+    });
+    return held.call(this, id, token, again);
+  };
+}
 
-module.exports = { buyerWorld, activeWorld, ask, holdNextReceipt, stallNextRelay, streamRes, chatAnswer, TERMS, BINDING, UNIT_PRICE, UPSTREAM_TEXT, feeOf, sats, amt, err, hex };
+module.exports = {
+  buyerWorld, activeWorld, ask, holdNextReceipt, stallNextRelay, holdNextAnswer, replayNextRelay, streamRes, chatAnswer, TERMS, BINDING, UNIT_PRICE,
+  UPSTREAM_TEXT, feeOf, sats, amt, err, hex,
+};

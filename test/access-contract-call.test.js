@@ -13,7 +13,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const SP = require('../src/spend-policy');
-const { activeWorld, chatAnswer, UPSTREAM_TEXT, UNIT_PRICE, sats, amt, holdNextReceipt } = require('./helpers/buyer-world');
+const { activeWorld, chatAnswer, UPSTREAM_TEXT, UNIT_PRICE, sats, amt, holdNextReceipt, stallNextRelay, holdNextAnswer, replayNextRelay } = require('./helpers/buyer-world');
 const { decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 
 const CHAT = '/v1/chat/completions';
@@ -994,5 +994,128 @@ test('fix round 2: a pool of six workers, 300 calls with jitter at the relay (mo
   const L = rec(t).ledger;
   assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerCum(t), acc: sellerCum(t), pending: 0 });
   assert.ok(t.checkpoints.length >= 2, 'checkpoints were taken along the way');
+  t.engine.stop();
+});
+
+// ── 2B Task 4 fix round 4: the bound is per call; a checkpoint_required joins only a barrier that takes a checkpoint ──
+/** The barrier's timer is unref'd (it never holds the process open): a test waiting on it keeps the loop alive itself. */
+async function looping(fn) {
+  const keep = setInterval(() => {}, 1000);
+  try { return await fn(); } finally { clearInterval(keep); }
+}
+const outcomeOf = (o) => o.refused || o.status;
+
+for (const scenario of ['required', 'end']) {
+  test(`fix round 4 (model): a call a checkpoint waited out is not waited for again, but a later checkpoint (${scenario === 'end' ? 'the closing one' : 'checkpoint_required'}) still waits for the call then in flight: no pause, ${scenario === 'end' ? 'Final:1' : 'signed'} at the served total`, { timeout: 30_000 }, () => looping(async () => {
+    const scout = await activeWorld();
+    await call(scout);
+    const per = rec(scout).ledger.acc.units;
+    scout.engine.stop();
+    // The seller's 10% rule refuses a call once three are not checkpointed.
+    const t = await activeWorld({ quietWaitMs: 300 }, { deposit: amt(BigInt(per) * 30n * sats(UNIT_PRICE)) });
+    for (let i = 0; i < 3; i += 1) assert.equal((await call(t)).status, 200);
+    // X stalls before the seller sees it. B, refused checkpoint_required, waits the bound out on X, then signs 3 calls.
+    const s = stallNextRelay(t);
+    const x = call(t).then(outcomeOf, (e) => e.code);
+    await s.stalled;
+    assert.equal((await call(t)).status, 200, scenario);
+    assert.deepEqual(t.checkpoints.map(unitsOfCp), [3 * per], scenario);
+    // A is served, its receipt held; X is released and served while A is still in flight.
+    const h = holdNextReceipt(t);
+    const a = call(t).then(outcomeOf, (e) => e.code);
+    await h.served;
+    s.release();
+    assert.equal(await x, 200, scenario);
+    assert.equal(sellerCum(t), 6 * per);
+    // C, refused checkpoint_required, or the end: its checkpoint waits for A, though X's bound was spent before.
+    const before = t.checkpoints.length;
+    const c = scenario === 'end' ? t.engine.endContract(t.localId, 'buyer').then(() => 'ended', (e) => e.code) : call(t).then(outcomeOf, (e) => e.code);
+    await napMs(100);
+    assert.equal(t.checkpoints.length, before, `${scenario}: nothing is signed while A's receipt is on its way`);
+    assert.equal(sellerCum(t), 6 * per, `${scenario}: and no call goes out`);
+    h.release();
+    assert.equal(await a, 200, scenario);
+    assert.equal(await c, scenario === 'end' ? 'ended' : 200, scenario);
+    assert.ok(!rec(t).paused, `${scenario}: no pause (${rec(t).paused && rec(t).paused.reason})`);
+    assert.equal(paused(t), 0, scenario);
+    const signed = t.checkpoints.slice(before);
+    assert.deepEqual(signed.map(unitsOfCp), [6 * per], `${scenario}: one checkpoint, signing every call served (${t.logs.filter((l) => /checkpoint/.test(l)).join('; ')})`);
+    if (scenario === 'end') assert.match(signed[0].text, /\|Final:1\|/);
+    const L = rec(t).ledger;
+    assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerCum(t), acc: sellerCum(t), pending: 0 }, scenario);
+    assert.equal(t.logs.filter((l) => /still in flight/.test(l)).length, 1, `${scenario}: one wait ran out (B's, on X)`);
+    t.engine.stop();
+  }));
+}
+
+test('fix round 4 (model): a checkpoint_required while a resync runs takes its own checkpoint after it, and the call is served, not refused', { timeout: 30_000 }, () => looping(async () => {
+  // max_tokens 1: a call's reserve at the seller is about its units, so two at once fit the deposit.
+  const small = (u) => call(u, 'hi there', { max_tokens: 1 });
+  const scout = await activeWorld();
+  await small(scout);
+  const per = rec(scout).ledger.acc.units;
+  scout.engine.stop();
+  const t = await activeWorld({}, { deposit: amt(BigInt(per) * 30n * sats(UNIT_PRICE)) }); // refused once three are not checkpointed
+  for (let i = 0; i < 2; i += 1) assert.equal((await small(t)).status, 200);
+  const nonce = rec(t).nonce;
+  // A is served (three not checkpointed), its receipt held.
+  const h = holdNextReceipt(t);
+  const a = small(t).then(outcomeOf, (e) => e.code);
+  await h.served;
+  // C reaches the seller and is refused checkpoint_required; the refusal is held on the way back.
+  const hc = holdNextAnswer(t);
+  const c = small(t).then(outcomeOf, (e) => e.code);
+  await hc.reached;
+  // B is refused replay: its resync waits for A and C.
+  replayNextRelay(t, nonce);
+  const b = small(t).then(outcomeOf, (e) => e.code);
+  await napMs(100);
+  const before = t.checkpoints.length;
+  hc.release(); // C's refusal arrives while B's resync barrier is set: a barrier that takes no checkpoint
+  await napMs(50);
+  h.release();
+  assert.deepEqual([await a, await b, await c], [200, 200, 200], 'A, B and C are all served');
+  assert.equal(rec(t).ledger.resyncs, 1);
+  assert.deepEqual(t.checkpoints.slice(before).map(unitsOfCp), [3 * per], 'C\'s own checkpoint, after the resync');
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units }, { own: sellerCum(t), acc: sellerCum(t) });
+  assert.equal(sellerCum(t), 5 * per);
+  t.engine.stop();
+}));
+
+test('fix round 4: a checkpoint_required whose own checkpoint is not taken is not sent again: the caller is told checkpoint_required', async () => {
+  const t = await activeWorld({}, { deposit: '0.003' });
+  assert.equal((await call(t, 'hi there', { max_tokens: 1 })).status, 200);
+  // The seller's countersignature does not verify: a fault, and no checkpoint is taken.
+  t.tamperMsg = (m) => {
+    if (typeof m.chunk !== 'string' || !m.chunk.includes('sellerSig')) return null;
+    const a = JSON.parse(m.chunk);
+    return { ...m, chunk: JSON.stringify({ ...a, sellerSig: 'cd'.repeat(64) }) };
+  };
+  const sent = t.relays.length;
+  const r = await call(t, 'hi there', { max_tokens: 1 });
+  assert.deepEqual({ status: r.status, refused: r.refused }, { status: 409, refused: 'checkpoint_required' });
+  assert.equal(t.relays.length - sent, 2, 'the call and its checkpoint; the call is not sent again');
+  assert.equal(t.upstreamCalls.length, 1, 'the refused call never reached the model');
+  assert.equal(rec(t).ledger.cp.seq, 0);
+  assert.equal(rec(t).ledger.faults, 1);
+});
+
+test('fix round 4: a seller that refuses checkpoint_required again after the checkpoint: one checkpoint, then the caller is told (never a loop)', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t)).status, 200);
+  const nonce = rec(t).nonce;
+  // Before every relayed request the seller's count since its checkpoint is at its bound: every call is refused.
+  const orig = t.client.relayFrames;
+  t.client.relayFrames = function refusing(...args) {
+    t.w.store.update(nonce, (s) => { s.ledger.uncheckpointed = { calls: 200, priceSats: '0', since: null }; });
+    return orig.apply(this, args);
+  };
+  const before = t.checkpoints.length;
+  const r = await Promise.race([call(t), napMs(5000).then(() => 'looped')]);
+  assert.notEqual(r, 'looped');
+  assert.deepEqual({ status: r.status, refused: r.refused }, { status: 409, refused: 'checkpoint_required' });
+  assert.equal(t.checkpoints.length - before, 1, 'one checkpoint was taken for it');
   t.engine.stop();
 });
