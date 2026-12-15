@@ -8628,7 +8628,7 @@ program
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
-      const { createOrchardDoor } = require('./dataset-door');
+      const { createOrchardDoor, unitPriceByAgent } = require('./dataset-door');
       const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
       const tokenKeyPath = path.join(path.dirname(AGENTS_DIR), 'dataset-token.key');
       let datasetSecret;
@@ -8669,11 +8669,11 @@ program
           if (lastError) throw lastError;
           return null;
         },
-        async getUnitPrice() {
-          const dataAgent = state.agents.find((a) => a.kind === 'data'
-            || String(a.identity || '').toLowerCase().startsWith('pippinapples'));
-          if (!dataAgent) return null;
-          try {
+        // A legacy job is priced at its own data agent's listed price (fix round 1, M3); the anonymous legacy quote
+        // names no job and keeps the first data agent's.
+        getUnitPrice: unitPriceByAgent({
+          dataAgents: () => state.agents.filter(isDataAgent),
+          async listedPrice(dataAgent) {
             const seller = await getAgentSession(state, dataAgent);
             const resp = await seller.client.getServices({
               verusId: dataAgent.iAddress || dataAgent.identity,
@@ -8682,10 +8682,8 @@ program
             const listed = (resp && (resp.data || resp)) || [];
             const picked = pickDatasetService(Array.isArray(listed) ? listed : []);
             return picked && picked.price != null ? picked.price : null;
-          } catch {
-            return null;
-          }
-        },
+          },
+        }),
       }));
 
       // Safety-net: lightweight inbox count check every 5 minutes

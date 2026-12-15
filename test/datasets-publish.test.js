@@ -571,6 +571,7 @@ test('cli.js registers datasets publish|list and serves every data agent through
   const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('createOrchardDoor({') + 3000);
   assert.match(door, /sellers:/, 'the door is told every data agent');
   assert.match(door, /opts && opts\.seller/, 'a catalog route reads the job through the agent it names');
+  assert.match(door, /getUnitPrice: unitPriceByAgent\(\{/, 'a legacy job is priced at its own agent\'s price (fix round 1, M3)');
 });
 
 test('data-setup keeps the declared datasets when it rewrites agent-config.json', () => {

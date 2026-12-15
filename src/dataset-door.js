@@ -434,6 +434,26 @@ function decodeTermsParam(raw) {
   }
 }
 
+/**
+ * getUnitPrice for a door over many data agents (fix round 1, M3): a job is priced at ITS seller's listed per-row
+ * price (the data agent whose i-address is the job's seller; none, no price); the anonymous legacy quote names no
+ * job, so it keeps the first data agent's price, as before.
+ */
+function unitPriceByAgent({ dataAgents, listedPrice }) {
+  return async function getUnitPrice({ job } = {}) {
+    const list = dataAgents() || [];
+    const agent = job
+      ? list.find((a) => a && typeof a.iAddress === 'string' && a.iAddress === job.sellerVerusId)
+      : list[0];
+    if (!agent) return null;
+    try {
+      return await listedPrice(agent);
+    } catch {
+      return null;
+    }
+  };
+}
+
 function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, now = Date.now } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -482,16 +502,17 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     return { count: filtered.length };
   }
 
-  async function unitPriceNow() {
+  // A paid job is priced at its own seller's price (getUnitPrice({ job })); the anonymous quote names no job.
+  async function unitPriceNow(job) {
     if (unitPrice != null && unitPrice !== '') return unitPrice;
-    if (typeof getUnitPrice === 'function') return getUnitPrice();
+    if (typeof getUnitPrice === 'function') return getUnitPrice(job ? { job } : {});
     return null;
   }
 
-  async function priceFor(terms) {
+  async function priceFor(terms, job) {
     const counted = await matchCount(terms);
     if (counted && counted.error) return counted;
-    const price = await unitPriceNow();
+    const price = await unitPriceNow(job);
     const quote = quoteDataset({ matchCount: counted.count, unitPrice: price });
     if (!quote.ok) return { error: quote.code, message: quote.message };
     return quote;
@@ -637,7 +658,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
           if (!same) return null;
         }
       }
-      const priced = await priceFor(paid.terms.normalized);
+      const priced = await priceFor(paid.terms.normalized, paid.job);
       if (priced && priced.error) return priced;
       const cover = paymentCoversQuote({ paid: paid.job.amount, quote: priced });
       if (!cover.ok) {
@@ -802,6 +823,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
 
 module.exports = {
   createOrchardDoor,
+  unitPriceByAgent,
   createScanGate,
   scanMatches,
   SCAN_MAX_IN_FLIGHT,

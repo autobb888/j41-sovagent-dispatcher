@@ -198,3 +198,50 @@ test('a question is priced by the rows it matches, and a short payment returns n
   assert.equal(covered.items.length, 2);
   assert.equal(covered.amount, '0.00020000');
 });
+
+// Fix round 1 (M3): one door serves every data agent, each with its own listed per-row price.
+test('a legacy v1 job is priced at its own agent\'s unit price, never the first data agent\'s', async () => {
+  const { unitPriceByAgent } = require('../src/dataset-door');
+  const agents = [
+    { id: 'a', iAddress: 'iSellerA', price: '0.0001' },
+    { id: 'b', iAddress: 'iSellerB', price: '0.0002' },
+  ];
+  const asked = [];
+  const getUnitPrice = unitPriceByAgent({
+    dataAgents: () => agents,
+    listedPrice: async (agent) => { asked.push(agent.id); return agent.price; },
+  });
+  const doorWith = (current) => createOrchardDoor({
+    docPath, secret, getJob: async () => current, getUnitPrice,
+    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
+    identityAddresses: async () => ['Rbuyer'],
+  });
+  // red + sweet is 2 rows. B's price is 0.0002 a row: 0.0004.
+  const atB = doorWith(job({ sellerVerusId: 'iSellerB', amount: '0.0004' }));
+  const rows = await atB.rowsForToken((await openToken(atB)).token, new URLSearchParams());
+  assert.equal(rows.items.length, 2);
+  assert.equal(rows.unitPrice, '0.00020000');
+  assert.equal(rows.amount, '0.00040000');
+  assert.deepEqual(asked, ['b']);
+
+  // Paid at A's price for B's rows: short.
+  const short = doorWith(job({ sellerVerusId: 'iSellerB', amount: '0.0002' }));
+  const refused = await short.rowsForToken((await openToken(short)).token, new URLSearchParams());
+  assert.equal(refused.error, 'PAYMENT_SHORT');
+  assert.equal(refused.items, undefined);
+
+  // A's job at A's price.
+  const atA = doorWith(job({ sellerVerusId: 'iSellerA', amount: '0.0002' }));
+  assert.equal((await atA.rowsForToken((await openToken(atA)).token, new URLSearchParams())).unitPrice, '0.00010000');
+
+  // A job whose seller is no data agent of this door has no price here: no rows.
+  const stray = doorWith(job({ sellerVerusId: 'iSomeoneElse', amount: '1' }));
+  const none = await stray.rowsForToken((await openToken(stray)).token, new URLSearchParams());
+  assert.equal(none.error, 'DATASET_UNIT_PRICE');
+  assert.equal(none.items, undefined);
+
+  // The anonymous legacy quote names no job: the first data agent's price, as before.
+  asked.length = 0;
+  assert.equal((await atB.quote({ color: 'red', taste: 'sweet' })).unitPrice, '0.00010000');
+  assert.deepEqual(asked, ['a']);
+});
