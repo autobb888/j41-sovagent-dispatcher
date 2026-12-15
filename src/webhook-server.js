@@ -13,6 +13,107 @@ let orchardDoor = null;
 function setOrchardDoor(door) {
   orchardDoor = door;
 }
+
+// Stage 2A Task 7: /j41/datasets/<i-address>/<catalog.json | datasetId>. One door serves every data agent of this
+// dispatcher, picked by the i-address in the path (an exact match; anything else is not found).
+const DATASET_AGENT_ROUTE = /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)$/;
+const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
+
+const DATASET_ERROR_STATUS = { DATASET_TOO_LARGE: 413, PAYMENT_SHORT: 402, DATASET_UNAVAILABLE: 404 };
+
+/** A dataset refusal: the code, the message and the price fields it carries; never a row. */
+function sendCatalogDatasetError(res, rows) {
+  const status = DATASET_ERROR_STATUS[rows.error] || 400;
+  const payload = { error: rows.error, message: rows.message };
+  for (const key of ['maxBytes', 'bytes', 'matchCount', 'units', 'unit', 'unitPrice', 'currency', 'amount']) {
+    if (rows[key] != null) payload[key] = rows[key];
+  }
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'private, no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function sendDatasetJson(res, status, body) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'private, no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+/**
+ * GET /j41/datasets/<i-address>/catalog.json: the published catalog, its exact bytes (the chain names their sha256).
+ * GET /j41/datasets/<i-address>/<datasetId>: a bearer gets the paid rows (100 a page); quote=1&terms=<base64url> a count
+ * and a price, never a row; anything else the public card. An unknown agent or dataset is 404.
+ */
+async function serveDatasetAgentRoute(req, res, iAddress, segment) {
+  const door = orchardDoor;
+  if (!door || typeof door.catalogBytes !== 'function') {
+    sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
+    return;
+  }
+  try {
+    if (segment === 'catalog.json') {
+      const bytes = door.catalogBytes(iAddress);
+      if (!bytes) {
+        sendDatasetJson(res, 404, { error: 'CATALOG_NOT_FOUND' });
+        return;
+      }
+      // Never a cached copy: Junction41 fetches after a publish and refuses bytes whose hash the chain does not name.
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': bytes.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(bytes);
+      return;
+    }
+    if (!DATASET_ID_SEGMENT.test(segment)) {
+      sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
+      return;
+    }
+    const query = new URL(req.url, 'http://127.0.0.1').searchParams;
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (token) {
+      const rows = await door.rowsForDataset(iAddress, segment, token, query);
+      if (rows && rows.error) {
+        sendCatalogDatasetError(res, rows);
+        return;
+      }
+      if (rows) {
+        sendDatasetJson(res, 200, rows);
+        return;
+      }
+    } else if (query.get('quote') === '1') {
+      const quoted = await door.quoteDataset(iAddress, segment, query.get('terms'));
+      if (!quoted) {
+        sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
+        return;
+      }
+      if (quoted.error) {
+        sendCatalogDatasetError(res, quoted);
+        return;
+      }
+      if (quoted.items) {
+        sendCatalogDatasetError(res, { error: 'DATASET_QUOTE', message: 'Quote refused because it contained rows.' });
+        return;
+      }
+      sendDatasetJson(res, 200, quoted);
+      return;
+    }
+    const card = door.datasetCard(iAddress, segment);
+    if (!card) {
+      sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
+      return;
+    }
+    sendDatasetJson(res, 200, card);
+  } catch {
+    sendDatasetJson(res, 503, { error: 'DATASET_DOOR_ERROR' });
+  }
+}
 const { verifyWebhookSignature, verifyWebhookSignatureWithTimestamp } = require('@junction41/sovagent-sdk/dist/webhook/verify.js');
 const { handleProxyRequest } = require('./proxy-handler.js');
 
@@ -197,6 +298,12 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
         'Cache-Control': 'private, no-store',
       });
       res.end(JSON.stringify(body));
+      return;
+    }
+
+    const datasetAgentRoute = req.method === 'GET' ? DATASET_AGENT_ROUTE.exec(datasetPath) : null;
+    if (datasetAgentRoute) {
+      await serveDatasetAgentRoute(req, res, datasetAgentRoute[1], datasetAgentRoute[2]);
       return;
     }
 

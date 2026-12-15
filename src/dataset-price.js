@@ -53,6 +53,19 @@ function quoteDataset({ matchCount, unitPrice } = {}) {
   };
 }
 
+/**
+ * Stage 2A Task 7: a catalog dataset's price is its own (the catalog's `pricing`, per row), never the on-chain entry's.
+ * The same quote as quoteDataset, at that price, carrying its currency. Junction41 checks at hire that the hire's
+ * currency is this one and its amount at least one row's price; rows x price stays this quote's check.
+ */
+function quoteDatasetPrice({ matchCount, pricing } = {}) {
+  if (!pricing || typeof pricing !== 'object' || typeof pricing.currency !== 'string' || !pricing.currency) {
+    return { ok: false, code: 'DATASET_UNIT_PRICE', message: 'The dataset names no price currency.' };
+  }
+  const quote = quoteDataset({ matchCount, unitPrice: pricing.amount });
+  return quote.ok ? { ...quote, currency: pricing.currency } : quote;
+}
+
 function assertDatasetHireAmount({ amount, quote } = {}) {
   if (!quote || quote.ok !== true) {
     return {
@@ -109,6 +122,7 @@ module.exports = {
   MIN_UNIT_SATS,
   satsOf,
   quoteDataset,
+  quoteDatasetPrice,
   assertDatasetHireAmount,
   paymentCoversQuote,
 };

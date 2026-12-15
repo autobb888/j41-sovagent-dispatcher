@@ -1,11 +1,30 @@
 'use strict';
+/**
+ * The seller's dataset door. One door per dispatcher serves every data agent (stage 2A Task 7, design 2026-12-15
+ * §3.5 and §3.7):
+ *  - the legacy `default` dataset at /j41/datasets/orchard-apples.json (docPath, the entry's price), unchanged;
+ *  - per data agent, picked by i-address: the published catalog's exact bytes, and per catalog dataset the public
+ *    card, the quote (a count and a price, never a row) and the paid rows (100 a page), at
+ *    /j41/datasets/<i-address>/catalog.json and /j41/datasets/<i-address>/<datasetId>.
+ * The routes are in webhook-server.js. POST /j41/datasets/open mints the bearer for any paid job (v1 or v2 terms).
+ *
+ * A catalog dataset is served from what the PUBLISHED catalog says of it (fields, per-row price): the bytes whose hash
+ * the chain names and Junction41 verified, not the local agent-config.json (which may hold edits not yet published).
+ * The rows come from the file agent-config.json names for that id. The door's caps hold per dataset: 100 rows a page,
+ * a JSON document over 32 MB is not parsed, a file of one JSON object per line is streamed.
+ */
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
-const { quoteDataset, paymentCoversQuote } = require('./dataset-price');
+const { quoteDataset, quoteDatasetPrice, paymentCoversQuote } = require('./dataset-price');
+const { compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
+const { validateCatalog } = require('./dataset-catalog');
+const { catalogPathFor, datasetFileMap } = require('./data-setup');
+const { publicDatasetCard } = require('./orchard-dataset');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -15,9 +34,37 @@ function windowExpiresMs(job) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const sha256Hex = (text) => crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+
+/**
+ * v2 terms on a job (Junction41's formatJob: {v:2, termsVersion:2, datasetId, where, q?, canonical, hash}). The rows
+ * follow the canonical text the buyer signed, and only when its sha256 is the hash (fail closed).
+ */
+function v2TermsFromJob(terms) {
+  if (typeof terms.canonical !== 'string' || typeof terms.hash !== 'string') return null;
+  if (sha256Hex(terms.canonical) !== terms.hash) return null;
+  let parsed;
+  try { parsed = JSON.parse(terms.canonical); } catch { return null; }
+  const n = normalizeV2Terms(parsed);
+  if (!n) return null;
+  if (terms.datasetId != null && terms.datasetId !== n.dataset) return null;
+  return {
+    version: 2,
+    dataset: n.dataset,
+    where: n.where,
+    q: n.q,
+    canonical: terms.canonical,
+    hash: terms.hash,
+    // The legacy `default` dataset declares no fields, so a v2 hire of it is a question only: the legacy filter.
+    normalized: normalizeDatasetTerms({ q: n.q }),
+  };
+}
+
+/** The job's dataset terms: v1 (the legacy `default` dataset, as before stage 2A) or v2 (a named dataset). */
 function termsFromJob(job) {
   const terms = job && job.datasetTerms;
   if (!terms || typeof terms !== 'object') return null;
+  if (terms.v === 2 || terms.termsVersion === 2) return v2TermsFromJob(terms);
   const source = { ...terms };
   if (typeof terms.canonical === 'string' && terms.canonical) {
     try {
@@ -31,7 +78,7 @@ function termsFromJob(job) {
   }
   const normalized = normalizeDatasetTerms(source);
   const hash = terms.hash || datasetTermsHash(normalized);
-  return { normalized, hash: String(hash) };
+  return { version: 1, dataset: DEFAULT_DATASET_ID, normalized, hash: String(hash) };
 }
 
 function idKey(value) {
@@ -49,6 +96,13 @@ const MAX_DATASET_ROWS = 100;
 
 // A JSON document above this is not parsed. A line-oriented file still pages.
 const MAX_DATASET_BYTES = 32 * 1024 * 1024;
+
+// Parsed catalog-dataset documents kept in memory across requests, at most this many bytes of files (least recently
+// used first out), so a door with many datasets does not hold every document.
+const DOC_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+
+// The v2 terms in a quote URL: base64url of canonical JSON that is at most 8 KiB (Junction41's CANONICAL_MAX_BYTES).
+const MAX_TERMS_PARAM_CHARS = 11000;
 
 function pageOffset(query) {
   if (!query || typeof query.get !== 'function') return 0;
@@ -105,7 +159,173 @@ function lineIsObject(line) {
   }
 }
 
-function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice } = {}) {
+/** A file of one JSON object per line: by its name (.jsonl, .ndjson), or two object lines at its start. */
+function isLineFile(file, size) {
+  if (/\.(jsonl|ndjson)$/i.test(file)) return true;
+  const lines = sampleLines(file, size);
+  return lines.length >= 2 && lineIsObject(lines[0]) && lineIsObject(lines[1]);
+}
+
+function tooLarge(size, byteCap) {
+  return {
+    error: 'DATASET_TOO_LARGE',
+    maxBytes: byteCap,
+    bytes: size,
+    message: `This dataset file is ${size} bytes. A single JSON document must stay under ${byteCap} bytes. A file of one JSON object per line can be larger, and each open returns ${MAX_DATASET_ROWS} rows.`,
+  };
+}
+
+/** Stream a line-per-object file: the matching rows from `offset`, at most MAX_DATASET_ROWS, and the match count. */
+async function pageJsonl(file, match, offset) {
+  const stream = fs.createReadStream(file, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const items = [];
+  let matched = 0;
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let row;
+      try { row = JSON.parse(trimmed); } catch { continue; }
+      if (!match(row)) continue;
+      if (matched >= offset && items.length < MAX_DATASET_ROWS) items.push(row);
+      matched += 1;
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  const next = offset + items.length;
+  return {
+    count: matched,
+    items,
+    offset,
+    nextOffset: next < matched ? next : null,
+    truncated: next < matched,
+  };
+}
+
+async function countJsonl(file, match) {
+  const stream = fs.createReadStream(file, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let matched = 0;
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let row;
+      try { row = JSON.parse(trimmed); } catch { continue; }
+      if (match(row)) matched += 1;
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  return { count: matched };
+}
+
+// ── catalog dataset files ───────────────────────────────────────────────────
+
+const unavailable = (message) => ({ error: 'DATASET_UNAVAILABLE', message });
+
+/** The rows of a catalog dataset's JSON document: {"items": [...]} or a list. */
+function itemsOf(doc) {
+  if (Array.isArray(doc)) return doc;
+  return doc && Array.isArray(doc.items) ? doc.items : [];
+}
+
+function createDocCache(maxBytes = DOC_CACHE_MAX_BYTES) {
+  const map = new Map();
+  let total = 0;
+  return {
+    get(key) {
+      const hit = map.get(key);
+      if (!hit) return undefined;
+      map.delete(key);
+      map.set(key, hit);
+      return hit.value;
+    },
+    set(key, value, size) {
+      if (map.has(key)) {
+        total -= map.get(key).size;
+        map.delete(key);
+      }
+      if (size > maxBytes) return;
+      map.set(key, { value, size });
+      total += size;
+      while (total > maxBytes && map.size > 0) {
+        const [oldest, entry] = map.entries().next().value;
+        map.delete(oldest);
+        total -= entry.size;
+      }
+    },
+  };
+}
+
+/**
+ * How a catalog dataset's file is read right now: { mode: 'jsonl' }, { mode: 'json', items }, or an error. Re-read when
+ * the file changes (size, mtime or inode), so a seller who updates a file does not restart the door.
+ */
+function datasetSource(file, byteCap, docCache) {
+  let st;
+  try { st = fs.statSync(file); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
+  if (!st.isFile()) return unavailable('This dataset\'s file is missing on the seller\'s side.');
+  const key = `${file}|${st.size}|${st.mtimeMs}|${st.ino}`;
+  const cache = docCache || createDocCache(0);
+  const hit = cache.get(key);
+  if (hit) return hit;
+  let out;
+  if (isLineFile(file, st.size)) out = { mode: 'jsonl' };
+  else if (st.size > byteCap) out = tooLarge(st.size, byteCap);
+  else {
+    try {
+      out = { mode: 'json', items: itemsOf(JSON.parse(fs.readFileSync(file, 'utf8'))) };
+    } catch {
+      out = unavailable('This dataset\'s file could not be read as JSON on the seller\'s side.');
+    }
+  }
+  cache.set(key, out, out.items ? st.size : 64);
+  return out;
+}
+
+async function countSource(file, match, byteCap, docCache) {
+  const src = datasetSource(file, byteCap, docCache);
+  if (src.error) return src;
+  if (src.mode === 'jsonl') return countJsonl(file, match);
+  return { count: src.items.filter(match).length };
+}
+
+async function pageSource(file, match, offset, byteCap, docCache) {
+  const src = datasetSource(file, byteCap, docCache);
+  if (src.error) return src;
+  if (src.mode === 'jsonl') return pageJsonl(file, match, offset);
+  return pageOf(src.items.filter(match), offset);
+}
+
+/** The rows of a dataset file, counted as the door counts them (for the catalog's `rows`). */
+async function countDatasetRows(file, { byteCap = MAX_DATASET_BYTES } = {}) {
+  return countSource(file, (row) => !!row && typeof row === 'object' && !Array.isArray(row), byteCap, null);
+}
+
+function decodeTermsParam(raw) {
+  if (typeof raw !== 'string' || raw === '') {
+    return { ok: false, message: 'quote=1 needs terms=<base64url of the canonical terms {"v":2,"dataset":…,"where":[…]}>.' };
+  }
+  if (raw.length > MAX_TERMS_PARAM_CHARS || !/^[A-Za-z0-9_-]+$/.test(raw)) return { ok: false, message: 'terms is not base64url.' };
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(raw, 'base64url'));
+  } catch {
+    return { ok: false, message: 'terms is not UTF-8.' };
+  }
+  try {
+    return { ok: true, text, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, message: 'terms is not JSON.' };
+  }
+}
+
+function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
   let cached;
@@ -121,12 +341,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     }
     if (size > byteCap) {
       mode = 'too-big';
-      cached = {
-        error: 'DATASET_TOO_LARGE',
-        maxBytes: byteCap,
-        bytes: size,
-        message: `This dataset file is ${size} bytes. A single JSON document must stay under ${byteCap} bytes. A file of one JSON object per line can be larger, and each open returns ${MAX_DATASET_ROWS} rows.`,
-      };
+      cached = tooLarge(size, byteCap);
       return mode;
     }
     mode = 'json';
@@ -148,58 +363,10 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     return pageOf(filtered, offset);
   }
 
-  async function pageJsonl(terms, offset) {
-    const stream = fs.createReadStream(file, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    const items = [];
-    let matched = 0;
-    try {
-      for await (const line of rl) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let row;
-        try { row = JSON.parse(trimmed); } catch { continue; }
-        if (!rowMatches(row, terms)) continue;
-        if (matched >= offset && items.length < MAX_DATASET_ROWS) items.push(row);
-        matched += 1;
-      }
-    } finally {
-      rl.close();
-      stream.destroy();
-    }
-    const next = offset + items.length;
-    return {
-      count: matched,
-      items,
-      offset,
-      nextOffset: next < matched ? next : null,
-      truncated: next < matched,
-    };
-  }
-
-  async function countJsonl(terms) {
-    const stream = fs.createReadStream(file, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    let matched = 0;
-    try {
-      for await (const line of rl) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let row;
-        try { row = JSON.parse(trimmed); } catch { continue; }
-        if (rowMatches(row, terms)) matched += 1;
-      }
-    } finally {
-      rl.close();
-      stream.destroy();
-    }
-    return { count: matched };
-  }
-
   async function matchCount(terms) {
     const kind = classify();
     if (kind === 'too-big') return readDoc();
-    if (kind === 'jsonl') return countJsonl(terms);
+    if (kind === 'jsonl') return countJsonl(file, (row) => rowMatches(row, terms));
     const doc = readDoc();
     if (doc && doc.error) return doc;
     const filtered = (Array.isArray(doc.items) ? doc.items : []).filter((row) => rowMatches(row, terms));
@@ -231,14 +398,75 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     };
   }
 
-  async function paidJob(jobId) {
-    const job = await getJob(jobId);
+  // The legacy calls read the job as before (getJob(jobId)); a catalog route names its seller, so the dispatcher
+  // reads the job through that data agent.
+  async function paidJob(jobId, seller) {
+    const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
     if (!job || !job.payment || job.payment.verified !== true) return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;
     const terms = termsFromJob(job);
     if (!terms) return null;
     return { job, exp, terms };
+  }
+
+  // ── many data agents, many datasets ──────────────────────────────────────
+
+  const docCache = createDocCache();
+  const fileCache = new Map();
+
+  /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable. */
+  function cachedFile(p, parse) {
+    let st;
+    try { st = fs.statSync(p); } catch { fileCache.delete(p); return null; }
+    if (!st.isFile()) return null;
+    const key = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    const hit = fileCache.get(p);
+    if (hit && hit.key === key) return hit.value;
+    let value;
+    try { value = parse(fs.readFileSync(p)); } catch { value = null; }
+    fileCache.set(p, { key, value });
+    return value;
+  }
+
+  /** The data agent this door serves at that i-address (exact match), or null. */
+  function sellerOf(iAddress) {
+    let list;
+    try { list = typeof sellers === 'function' ? sellers() : sellers; } catch { list = null; }
+    if (!Array.isArray(list)) return null;
+    return list.find((s) => s && typeof s.iAddress === 'string' && s.iAddress === iAddress && typeof s.agentDir === 'string') || null;
+  }
+
+  /** The published catalog: its exact bytes, and its records by id when it validates. */
+  function catalogOf(seller) {
+    return cachedFile(catalogPathFor(seller.agentDir), (bytes) => {
+      const v = validateCatalog(bytes);
+      return { bytes, records: v.ok ? new Map(v.datasets.map((d) => [d.datasetId, d])) : null };
+    });
+  }
+
+  function recordOf(seller, datasetId) {
+    const cat = catalogOf(seller);
+    return cat && cat.records ? cat.records.get(datasetId) || null : null;
+  }
+
+  function datasetFileOf(seller, datasetId) {
+    const files = cachedFile(path.join(seller.agentDir, 'agent-config.json'),
+      (bytes) => datasetFileMap(JSON.parse(bytes.toString('utf8')), seller.agentDir));
+    return files ? files.get(datasetId) || null : null;
+  }
+
+  function matcherFor(where, q, rec) {
+    try {
+      return { match: compileFilter({ where, q }, rec.fields) };
+    } catch (e) {
+      if (e instanceof FilterRefusal) return { error: 'DATASET_TERMS', message: e.message };
+      throw e;
+    }
+  }
+
+  function priceView(quote) {
+    return { unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, units: quote.units, amount: quote.amount };
   }
 
   return {
@@ -259,11 +487,13 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
       });
       return { token };
     },
+    /** The legacy route: the `default` dataset only (v1 terms, or v2 terms naming `default` with a question). */
     async rowsForToken(token, query) {
       const body = readDatasetToken(token, secret);
       if (!body || Date.now() > Number(body.exp)) return null;
       const paid = await paidJob(body.jobId);
       if (!paid) return null;
+      if (paid.terms.version === 2 && (paid.terms.dataset !== DEFAULT_DATASET_ID || paid.terms.where.length > 0)) return null;
       if (paid.terms.hash !== body.hash) return null;
       if (!buyerMatches(paid.job, body.buyer)) return null;
       if (query && typeof query.get === 'function') {
@@ -292,7 +522,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
       }
       const offset = pageOffset(query);
       if (classify() === 'jsonl') {
-        const rows = await pageJsonl(paid.terms.normalized, offset);
+        const rows = await pageJsonl(file, (row) => rowMatches(row, paid.terms.normalized), offset);
         return { dataset: 'orchardapples', ...pricedPage(rows, priced) };
       }
       const rows = rowsForTerms(paid.terms.normalized, offset);
@@ -308,6 +538,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
         }, priced),
       };
     },
+    /** The legacy route's quote (v1 params). */
     async quote(terms) {
       const normalized = normalizeDatasetTerms(terms || {});
       const priced = await priceFor(normalized);
@@ -321,7 +552,92 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
         amount: priced.amount,
       };
     },
+
+    /** The exact published catalog bytes of the data agent at that i-address, or null. Never re-serialized. */
+    catalogBytes(iAddress) {
+      const seller = sellerOf(iAddress);
+      if (!seller) return null;
+      const cat = catalogOf(seller);
+      return cat ? cat.bytes : null;
+    },
+    /** The public card of one published dataset, or null when the agent or the dataset is unknown. */
+    datasetCard(iAddress, datasetId) {
+      const seller = sellerOf(iAddress);
+      if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
+      const rec = recordOf(seller, datasetId);
+      return rec ? publicDatasetCard({ seller: iAddress, record: rec }) : null;
+    },
+    /**
+     * A count and a price for v2 terms (base64url of their canonical JSON), never a row. null when the agent or the
+     * dataset is unknown; { error } when the terms are refused or the file cannot be read.
+     */
+    async quoteDataset(iAddress, datasetId, termsParam) {
+      const seller = sellerOf(iAddress);
+      if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
+      const rec = recordOf(seller, datasetId);
+      if (!rec) return null;
+      const decoded = decodeTermsParam(termsParam);
+      if (!decoded.ok) return { error: 'DATASET_TERMS', message: decoded.message };
+      const checked = checkV2Terms(decoded.value, { datasetId, fields: rec.fields });
+      if (!checked.ok) return { error: 'DATASET_TERMS', message: checked.message };
+      const dataFile = datasetFileOf(seller, datasetId);
+      if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
+      const m = matcherFor(checked.terms.where, checked.terms.q, rec);
+      if (m.error) return m;
+      const counted = await countSource(dataFile, m.match, byteCap, docCache);
+      if (counted.error) return counted;
+      const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
+      if (!quote.ok) return { error: quote.code, message: quote.message };
+      return { quote: true, dataset: datasetId, unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, matchCount: quote.matchCount, units: quote.units, amount: quote.amount };
+    },
+    /**
+     * The paid rows of a v2 job for this dataset of this seller: the bearer's job must be paid, in its review window,
+     * sold by the agent at that i-address, for this dataset, with the hash the bearer carries. null otherwise (the
+     * route answers with the public card).
+     */
+    async rowsForDataset(iAddress, datasetId, token, query) {
+      const seller = sellerOf(iAddress);
+      if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
+      const body = readDatasetToken(token, secret);
+      if (!body || Date.now() > Number(body.exp)) return null;
+      const paid = await paidJob(body.jobId, iAddress);
+      if (!paid) return null;
+      if (paid.job.sellerVerusId !== iAddress) return null;
+      const terms = paid.terms;
+      if (terms.version !== 2 || terms.dataset !== datasetId) return null;
+      if (terms.hash !== body.hash) return null;
+      if (!buyerMatches(paid.job, body.buyer)) return null;
+      if (query && typeof query.get === 'function') {
+        const asked = query.get('terms');
+        if (asked != null && asked !== '') {
+          const decoded = decodeTermsParam(asked);
+          if (!decoded.ok || decoded.text !== terms.canonical) return null;
+        }
+      }
+      const rec = recordOf(seller, datasetId);
+      if (!rec) return unavailable('This dataset is not in the seller\'s published catalog.');
+      const dataFile = datasetFileOf(seller, datasetId);
+      if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
+      const m = matcherFor(terms.where, terms.q, rec);
+      if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
+      const counted = await countSource(dataFile, m.match, byteCap, docCache);
+      if (counted.error) return counted;
+      const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
+      if (!quote.ok) return { error: quote.code, message: quote.message };
+      const cover = paymentCoversQuote({ paid: paid.job.amount, quote });
+      if (!cover.ok) return { error: cover.code, message: cover.message, matchCount: quote.matchCount, ...priceView(quote) };
+      const page = await pageSource(dataFile, m.match, pageOffset(query), byteCap, docCache);
+      if (page.error) return page;
+      return { dataset: datasetId, ...page, ...priceView(quote) };
+    },
   };
 }
 
-module.exports = { createOrchardDoor, windowExpiresMs, MAX_DATASET_ROWS, MAX_DATASET_BYTES };
+module.exports = {
+  createOrchardDoor,
+  termsFromJob,
+  countDatasetRows,
+  windowExpiresMs,
+  MAX_DATASET_ROWS,
+  MAX_DATASET_BYTES,
+};

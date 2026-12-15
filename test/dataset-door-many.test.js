@@ -1,0 +1,459 @@
+'use strict';
+/**
+ * Stage 2A Task 7: one door serves every data agent's datasets (design 2026-12-15 §3.5, §3.7).
+ *   GET /j41/datasets/<i-address>/catalog.json   the exact published catalog bytes (never re-serialized)
+ *   GET /j41/datasets/<i-address>/<datasetId>    the public card; ?quote=1&terms=<base64url canonical v2> a count and a
+ *                                                price; Authorization: Bearer the paid rows, 100 a page
+ *   GET /j41/datasets/orchard-apples.json        the legacy `default` dataset, answering as before stage 2A
+ * Real HTTP on an ephemeral port; the job read is stubbed; nothing touches a network.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { canonicalize } = require('json-canonicalize');
+const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
+const { createOrchardDoor } = require('../src/dataset-door');
+const { catalogPathFor } = require('../src/data-setup');
+const { buildCatalog } = require('../src/dataset-catalog');
+
+const TEMPLATE = path.join(__dirname, '../templates/orchard-apples.json');
+const SECRET = 'door-many-secret';
+const IA = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
+const IB = 'iBramSe11erBBBBBBBBBBBBBBBBBBBBBB';
+const BUYER = 'russethire.agentplatform@';
+const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
+
+const FIELDS = [
+  { name: 'color', type: 'enum', values: ['red', 'green', 'yellow'] },
+  { name: 'variety', type: 'string' },
+  { name: 'weight_g', type: 'number' },
+  { name: 'organic', type: 'boolean' },
+];
+
+function apples(n) {
+  const colors = ['red', 'green', 'yellow'];
+  return Array.from({ length: n }, (_, i) => ({
+    id: i, color: colors[i % 3], variety: i % 2 ? `Crisp ${i}` : `Sweet ${i}`, weight_g: 100 + i, organic: i % 4 === 0,
+  }));
+}
+
+function record(id, { title = `Dataset ${id}`, amount = '0.0001', currency = 'VRSCTEST', rows = 0, fields = FIELDS, status = 'active' } = {}) {
+  return { datasetId: id, title, description: `About ${id}.`, rows, bytes: 0, fields, pricing: { currency, amount }, status };
+}
+
+/**
+ * An agent directory as `datasets publish` leaves it: agent-config.json with its `datasets`, the data files, and the
+ * published catalog at catalogPathFor(agentDir).
+ */
+function makeAgent(root, name, datasets, { catalogBytes, records } = {}) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  const config = { datasets: [] };
+  for (const d of datasets) {
+    const file = path.join('data', d.fileName || `${d.id}.json`);
+    if (d.rows) fs.writeFileSync(path.join(dir, file), d.jsonl ? `${d.rows.map((r) => JSON.stringify(r)).join('\n')}\n` : JSON.stringify({ items: d.rows }));
+    config.datasets.push({ id: d.id, file, title: `Dataset ${d.id}`, description: `About ${d.id}.`, fields: FIELDS, price: { currency: 'VRSCTEST', amount: d.amount || '0.0001' } });
+  }
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify(config));
+  const bytes = catalogBytes || buildCatalog(records || datasets.map((d) => record(d.id, { amount: d.amount || '0.0001', rows: d.rows ? d.rows.length : 0 }))).bytes;
+  fs.mkdirSync(path.dirname(catalogPathFor(dir)), { recursive: true });
+  fs.writeFileSync(catalogPathFor(dir), bytes);
+  return { dir, bytes };
+}
+
+function v2Job(id, { seller, dataset, where = [], q, amount, verified = true, buyer = BUYER }) {
+  const terms = { v: 2, dataset, where };
+  if (q) terms.q = q;
+  const canonical = canonicalize(terms);
+  return {
+    id, sellerVerusId: seller, buyerVerusId: buyer, amount, currency: 'VRSCTEST', payment: { verified },
+    reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+    datasetTerms: { v: 2, termsVersion: 2, datasetId: dataset, where, ...(q ? { q } : {}), canonical, hash: sha256(Buffer.from(canonical, 'utf8')) },
+  };
+}
+
+function serve(door) {
+  setOrchardDoor(door);
+  const server = startWebhookServer(0, new Map(), () => {});
+  return new Promise((resolve) => {
+    const done = () => resolve({ port: server.address().port, close: () => new Promise((r) => server.close(r)) });
+    if (server.listening) done(); else server.once('listening', done);
+  });
+}
+
+function request(port, p, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({
+      host: '127.0.0.1', port, path: p, method,
+      headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...headers },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        let json = null;
+        try { json = JSON.parse(raw.toString('utf8')); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, headers: res.headers, raw, text: raw.toString('utf8'), json });
+      });
+    });
+    req.on('error', reject);
+    if (data) req.end(data); else req.end();
+  });
+}
+
+const OPEN_SIG = (jobId) => `ok:J41-DATA-OPEN|Job:${jobId}|Ts:1|Buyer:${BUYER}:Rbuyer`;
+async function open(port, jobId) {
+  const r = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId, timestamp: 1, signature: OPEN_SIG(jobId), address: 'Rbuyer', buyer: BUYER } });
+  assert.equal(r.status, 200, `open ${jobId}: ${r.text}`);
+  return r.json.token;
+}
+
+const b64 = (text) => Buffer.from(text, 'utf8').toString('base64url');
+const quotePath = (seller, id, terms) => `/j41/datasets/${seller}/${id}?quote=1&terms=${b64(canonicalize(terms))}`;
+
+/** A door over two data agents, A (two datasets: a JSON document and a line-per-object file) and B (one). */
+function fixture(jobs, opts = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'door-many-'));
+  const a = makeAgent(root, 'agent-a', [
+    { id: 'orchard-2026', rows: apples(12), amount: '0.0001' },
+    { id: 'pears', rows: apples(250), jsonl: true, fileName: 'pears.jsonl', amount: '0.0002' },
+    ...(opts.extraA || []),
+  ], opts.catalogA);
+  const b = makeAgent(root, 'agent-b', [{ id: 'orchard-2026', rows: apples(3), amount: '0.0005' }]);
+  const getJobCalls = [];
+  const door = createOrchardDoor({
+    docPath: TEMPLATE,
+    unitPrice: '0.0001',
+    maxBytes: opts.maxBytes,
+    secret: SECRET,
+    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
+    getJob: async (jobId, o) => { getJobCalls.push([jobId, o && o.seller]); return jobs[jobId] || null; },
+    sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
+  });
+  return { root, a, b, door, getJobCalls, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+test('catalog.json serves the exact published bytes', async () => {
+  // A catalog written by another tool: pretty-printed, escaped and unescaped non-ASCII, a trailing newline. Valid, so
+  // Junction41 accepts it, and the hash on chain is over THESE bytes: the door must never re-serialize them.
+  const text = `{\n  "v": 1,\n  "datasets": [ {"datasetId":"orchard-2026","title":"Pomme \\u00e9t\u00e9 \u{1F34E}","description":"",
+    "rows": 12, "bytes": 0, "fields": [], "pricing": {"currency":"VRSCTEST","amount":"0.0001"}, "status":"active"} ]\n}\n`;
+  const catalogBytes = Buffer.from(text, 'utf8');
+  assert.equal(require('../src/dataset-catalog').validateCatalog(catalogBytes).ok, true, 'the fixture is a valid catalog');
+  const f = fixture({}, { catalogA: { catalogBytes } });
+  const { port, close } = await serve(f.door);
+  try {
+    const r = await request(port, `/j41/datasets/${IA}/catalog.json`);
+    assert.equal(r.status, 200);
+    assert.equal(Buffer.compare(r.raw, catalogBytes), 0, 'byte for byte');
+    assert.equal(sha256(r.raw), sha256(catalogBytes));
+    assert.match(r.headers['content-type'], /^application\/json/);
+    assert.equal(r.headers['cache-control'], 'no-store', 'never a stale catalog from a cache after a publish');
+    assert.equal(Number(r.headers['content-length']), catalogBytes.length);
+
+    // A publish replaces the file: the next request serves the new bytes (no stale copy in the door).
+    const next = buildCatalog([record('orchard-2026', { title: 'Renamed' })]).bytes;
+    fs.writeFileSync(catalogPathFor(f.a.dir), next);
+    const r2 = await request(port, `/j41/datasets/${IA}/catalog.json`);
+    assert.equal(Buffer.compare(r2.raw, next), 0);
+
+    // B's catalog is B's.
+    const rb = await request(port, `/j41/datasets/${IB}/catalog.json`);
+    assert.equal(Buffer.compare(rb.raw, f.b.bytes), 0);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('quote and paid rows per dataset', async () => {
+  const jobs = {
+    'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '0.0004' }),
+    'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    // Quotes: each dataset at its own per-row price, never a row.
+    const qo = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }] }));
+    assert.equal(qo.status, 200, qo.text);
+    assert.deepEqual(qo.json, { quote: true, dataset: 'orchard-2026', unit: 'row', unitPrice: '0.00010000', currency: 'VRSCTEST', matchCount: 4, units: 4, amount: '0.00040000' });
+    const qp = await request(port, quotePath(IA, 'pears', { v: 2, dataset: 'pears', where: [] }));
+    assert.equal(qp.json.matchCount, 250);
+    assert.equal(qp.json.unitPrice, '0.00020000');
+    assert.equal(qp.json.amount, '0.05000000');
+    assert.equal(qp.json.items, undefined);
+    assert.ok(qp.raw.length <= 4096, "Junction41's dataset-result route reads at most 4096 bytes");
+
+    // Paid rows: the bearer from the unchanged open route, rows at the dataset's own path.
+    const tokenO = await open(port, 'job-o');
+    const ro = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${tokenO}` } });
+    assert.equal(ro.status, 200, ro.text);
+    assert.equal(ro.json.dataset, 'orchard-2026');
+    assert.equal(ro.json.count, 4);
+    assert.deepEqual(ro.json.items.map((r) => r.id), [0, 3, 6, 9]);
+    assert.equal(ro.json.amount, '0.00040000');
+    assert.equal(ro.json.currency, 'VRSCTEST');
+
+    // The line-per-object dataset streams, 100 a page.
+    const tokenP = await open(port, 'job-p');
+    const p1 = await request(port, `/j41/datasets/${IA}/pears`, { headers: { Authorization: `Bearer ${tokenP}` } });
+    assert.equal(p1.json.count, 250);
+    assert.equal(p1.json.items.length, 100);
+    assert.equal(p1.json.nextOffset, 100);
+    const p3 = await request(port, `/j41/datasets/${IA}/pears?offset=200`, { headers: { Authorization: `Bearer ${tokenP}` } });
+    assert.equal(p3.json.items.length, 50);
+    assert.equal(p3.json.items[0].id, 200);
+    assert.equal(p3.json.nextOffset, null);
+
+    // A bearer is good for its own dataset only.
+    const cross = await request(port, `/j41/datasets/${IA}/pears`, { headers: { Authorization: `Bearer ${tokenO}` } });
+    assert.equal(cross.json.items, undefined);
+    assert.equal(cross.text.includes('"Sweet 0"'), false);
+
+    // The public card names the dataset and the --dataset flag, and holds no row.
+    const card = await request(port, `/j41/datasets/${IA}/orchard-2026`);
+    assert.equal(card.status, 200);
+    assert.equal(card.json.dataset, 'orchard-2026');
+    assert.equal(card.json.seller, IA);
+    assert.match(card.json.hire, /--dataset orchard-2026/);
+    assert.equal(card.json.items, undefined);
+    assert.equal(card.text.includes('Sweet 0'), false);
+    assert.equal((await request(port, `/j41/datasets/${IA}/no-such-set`)).status, 404);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test("a v2 job's terms filter the paid rows", async () => {
+  const where = [{ field: 'color', op: 'in', value: ['red', 'yellow'] }, { field: 'weight_g', op: 'gte', value: 105 }];
+  const jobs = {
+    'job-f': v2Job('job-f', { seller: IA, dataset: 'orchard-2026', where, q: 'crisp', amount: '0.01' }),
+    // The goldens' canonical text and hash, exactly as Junction41 stores them (terms_canonical, terms_hash).
+    'job-g': {
+      ...v2Job('job-g', { seller: IA, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '0.01' }),
+    },
+  };
+  const golden = jobs['job-g'].datasetTerms;
+  assert.equal(golden.canonical, '{"dataset":"orchard-2026","v":2,"where":[{"field":"color","op":"eq","value":"red"}]}');
+  assert.equal(golden.hash, 'b8d99c07c000ec67ccfcfb1956c2ded2d5150ea026afac3f6fe9b9230c507d28');
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const token = await open(port, 'job-f');
+    const r = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(r.status, 200, r.text);
+    // apples(12): ids with color red|yellow (i%3 != 1), weight >= 105 (i >= 5), variety "Crisp" (odd i).
+    assert.deepEqual(r.json.items.map((x) => x.id), [5, 9, 11]);
+    for (const row of r.json.items) {
+      assert.ok(['red', 'yellow'].includes(row.color) && row.weight_g >= 105 && /crisp/i.test(row.variety));
+    }
+    // terms= on the rows request must be the job's own terms: another question gets the card, never rows.
+    const other = await request(port, `/j41/datasets/${IA}/orchard-2026?terms=${b64(canonicalize({ v: 2, dataset: 'orchard-2026', where: [] }))}`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(other.json.items, undefined);
+    const same = await request(port, `/j41/datasets/${IA}/orchard-2026?terms=${b64(jobs['job-f'].datasetTerms.canonical)}`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(same.json.count, 3);
+
+    const tokenG = await open(port, 'job-g');
+    const g = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${tokenG}` } });
+    assert.deepEqual(g.json.items.map((x) => x.id), [0, 3, 6, 9]);
+
+    // Terms whose hash is not the sha256 of their canonical text are not served (fail closed).
+    jobs['job-f'] = { ...jobs['job-f'], datasetTerms: { ...jobs['job-f'].datasetTerms, hash: 'f'.repeat(64) } };
+    const tampered = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(tampered.json.items, undefined);
+
+    // A quote whose terms Junction41 would refuse is refused, with no count.
+    const bad = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [{ field: 'variety', op: 'gte', value: 'a' }] }));
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.error, 'DATASET_TERMS');
+    assert.equal(bad.json.matchCount, undefined);
+    const none = await request(port, `/j41/datasets/${IA}/orchard-2026?quote=1`);
+    assert.equal(none.status, 400);
+    const garbage = await request(port, `/j41/datasets/${IA}/orchard-2026?quote=1&terms=%%%`);
+    assert.equal(garbage.status, 400);
+    const otherSet = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'pears', where: [] }));
+    assert.equal(otherSet.status, 400, 'terms naming another dataset');
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('legacy door: the default dataset answers at orchard-apples.json exactly as before stage 2A', async () => {
+  // Captured from the door at 911b448 (before this task) with the same template, price and job.
+  const BEFORE = {
+    card: '{"hire":"j41-dispatcher hire <buyer> pippinapples.agentplatform@ --amount <quoted price> --color <color> --kind <kind> --taste <taste> --q <text> --pay --yes","note":"A GET without quote=1 returns this card and no rows. quote=1 counts the rows that match --color, --kind, --taste, and --q, and returns that count times the per-row price. It still returns no rows. A question with no rows is not a hire. hire --amount must be that price. The seller accepts, the buyer pays, and data-open returns the rows after the review window is set. Later pages are rows already paid for. complete ends the bearer."}',
+    quoteRedSweet: '{"quote":true,"unit":"row","unitPrice":"0.00010000","matchCount":2,"units":2,"amount":"0.00020000"}',
+    quoteAll: '{"quote":true,"unit":"row","unitPrice":"0.00010000","matchCount":10,"units":10,"amount":"0.00100000"}',
+    quoteQ: '{"quote":true,"unit":"row","unitPrice":"0.00010000","matchCount":1,"units":1,"amount":"0.00010000"}',
+    rows: '{"dataset":"orchardapples","count":2,"items":[{"kind":"Red Delicious","color":"red","taste":"sweet"},{"kind":"Fuji","color":"red","taste":"sweet"}],"offset":0,"nextOffset":null,"truncated":false,"unit":"row","unitPrice":"0.00010000","units":2,"amount":"0.00020000"}',
+  };
+  const jobs = {
+    'job-1': {
+      id: 'job-1', buyerVerusId: BUYER, amount: '0.0002', payment: { verified: true },
+      reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+      datasetTerms: { v: 1, color: 'red', taste: 'sweet', canonical: '{"color":"red","taste":"sweet","v":1}', hash: '6c1c0f1cf3f0a8f2c1d3a1f2e0d4c5b6a7980f1e2d3c4b5a69788796a5b4c3d2' },
+    },
+    // A v2 hire may name `default` with a question only (its declared fields are none): the legacy route serves it.
+    'job-d': v2Job('job-d', { seller: IA, dataset: 'default', where: [], q: 'crisp', amount: '0.0001' }),
+    // A catalog dataset's job is never served at the legacy path.
+    'job-c': v2Job('job-c', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.01' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const LEGACY = '/j41/datasets/orchard-apples.json';
+    const card = await request(port, LEGACY);
+    assert.equal(card.text, BEFORE.card);
+    assert.equal(card.headers['cache-control'], 'private, no-store');
+    assert.equal((await request(port, `${LEGACY}?quote=1&color=red&taste=sweet`)).text, BEFORE.quoteRedSweet);
+    assert.equal((await request(port, `${LEGACY}?quote=1`)).text, BEFORE.quoteAll);
+    assert.equal((await request(port, `${LEGACY}?quote=1&q=crisp`)).text, BEFORE.quoteQ);
+    const token = await open(port, 'job-1');
+    assert.equal((await request(port, LEGACY, { headers: { Authorization: `Bearer ${token}` } })).text, BEFORE.rows);
+    assert.equal((await request(port, LEGACY, { headers: { Authorization: 'Bearer nope' } })).text, BEFORE.card);
+
+    const tokenD = await open(port, 'job-d');
+    const d = await request(port, LEGACY, { headers: { Authorization: `Bearer ${tokenD}` } });
+    assert.deepEqual(d.json.items.map((r) => r.kind), ['Honeycrisp']);
+
+    const tokenC = await open(port, 'job-c');
+    const c = await request(port, LEGACY, { headers: { Authorization: `Bearer ${tokenC}` } });
+    assert.equal(c.text, BEFORE.card, 'a catalog job at the legacy path gets the card, no rows');
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('two data agents on one door are told apart by i-address', async () => {
+  const jobs = {
+    'job-a': v2Job('job-a', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
+    'job-b': v2Job('job-b', { seller: IB, dataset: 'orchard-2026', where: [], amount: '0.0015' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const terms = { v: 2, dataset: 'orchard-2026', where: [] };
+    const qa = await request(port, quotePath(IA, 'orchard-2026', terms));
+    const qb = await request(port, quotePath(IB, 'orchard-2026', terms));
+    assert.deepEqual([qa.json.matchCount, qa.json.unitPrice], [12, '0.00010000'], "A's rows at A's price");
+    assert.deepEqual([qb.json.matchCount, qb.json.unitPrice], [3, '0.00050000'], "B's rows at B's price");
+
+    const ta = await open(port, 'job-a');
+    const tb = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId: 'job-b', timestamp: 1, signature: OPEN_SIG('job-b'), address: 'Rbuyer', buyer: BUYER } });
+    const ra = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${ta}` } });
+    const rb = await request(port, `/j41/datasets/${IB}/orchard-2026`, { headers: { Authorization: `Bearer ${tb.json.token}` } });
+    assert.equal(ra.json.count, 12);
+    assert.equal(rb.json.count, 3);
+    // The rows request asks the job read for the seller named in the path.
+    assert.deepEqual(f.getJobCalls.filter(([, s]) => s).map(([j, s]) => `${j}@${s}`), [`job-a@${IA}`, `job-b@${IB}`]);
+
+    // A's job at B's path (same dataset id) is not served: the job's seller is A.
+    const crossed = await request(port, `/j41/datasets/${IB}/orchard-2026`, { headers: { Authorization: `Bearer ${ta}` } });
+    assert.equal(crossed.json.items, undefined);
+    assert.equal(crossed.json.seller, IB, 'the card of B');
+
+    // An i-address no data agent holds, or another spelling of one, is not found.
+    const unknown = 'iUnknownSe11erCCCCCCCCCCCCCCCCCCC';
+    assert.equal((await request(port, `/j41/datasets/${unknown}/catalog.json`)).status, 404);
+    assert.equal((await request(port, `/j41/datasets/${unknown}/orchard-2026`)).status, 404);
+    assert.equal((await request(port, `/j41/datasets/${IA.toLowerCase()}/catalog.json`)).status, 404);
+    assert.equal((await request(port, `/j41/datasets/${IA}/..%2Fkeys.json`)).status, 404);
+    assert.equal((await request(port, `/j41/datasets/${IA}/agent-config.json`)).status, 404);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, line-per-object streaming, the price', async () => {
+  const big = apples(101);
+  const jobs = {
+    'job-100': v2Job('job-100', { seller: IA, dataset: 'many', where: [], amount: '0.0101' }),
+    'job-big': v2Job('job-big', { seller: IA, dataset: 'big', where: [], amount: '1' }),
+    'job-short': v2Job('job-short', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0011' }),
+    'job-lines': v2Job('job-lines', { seller: IA, dataset: 'pears', where: [{ field: 'color', op: 'eq', value: 'green' }], amount: '0.0168' }),
+  };
+  const f = fixture(jobs, {
+    maxBytes: 10000,
+    extraA: [{ id: 'many', rows: big }, { id: 'big', rows: apples(200) }],
+  });
+  // The catalog lists every dataset of A (makeAgent built it from the three plus these two).
+  const { port, close } = await serve(f.door);
+  try {
+    const t100 = await open(port, 'job-100');
+    const p1 = await request(port, `/j41/datasets/${IA}/many`, { headers: { Authorization: `Bearer ${t100}` } });
+    assert.equal(p1.json.items.length, 100);
+    assert.equal(p1.json.truncated, true);
+    assert.equal(p1.json.count, 101);
+    const p2 = await request(port, `/j41/datasets/${IA}/many?offset=100`, { headers: { Authorization: `Bearer ${t100}` } });
+    assert.deepEqual(p2.json.items.map((r) => r.id), [100]);
+    assert.equal(p2.json.nextOffset, null);
+
+    // A JSON document over the cap is refused, not parsed (the line-per-object file of the same agent still pages).
+    const tBig = await open(port, 'job-big');
+    const rBig = await request(port, `/j41/datasets/${IA}/big`, { headers: { Authorization: `Bearer ${tBig}` } });
+    assert.equal(rBig.status, 413);
+    assert.equal(rBig.json.error, 'DATASET_TOO_LARGE');
+    assert.equal(rBig.json.maxBytes, 10000);
+    const qBig = await request(port, quotePath(IA, 'big', { v: 2, dataset: 'big', where: [] }));
+    assert.equal(qBig.status, 413);
+
+    const tLines = await open(port, 'job-lines');
+    const rLines = await request(port, `/j41/datasets/${IA}/pears?offset=50`, { headers: { Authorization: `Bearer ${tLines}` } });
+    assert.equal(rLines.status, 200, rLines.text);
+    assert.equal(rLines.json.count, 83, 'green rows of 250 (i % 3 == 1)');
+    assert.equal(rLines.json.items.length, 33);
+    assert.ok(rLines.json.items.every((r) => r.color === 'green'));
+
+    // Paid less than rows x the dataset's price: 402, no rows.
+    const tShort = await open(port, 'job-short');
+    const rShort = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${tShort}` } });
+    assert.equal(rShort.status, 402);
+    assert.equal(rShort.json.error, 'PAYMENT_SHORT');
+    assert.equal(rShort.json.amount, '0.00120000');
+    assert.equal(rShort.json.items, undefined);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('a dataset the published catalog does not list, or whose file is gone, serves nothing', async () => {
+  const jobs = { 'job-x': v2Job('job-x', { seller: IA, dataset: 'pears', where: [], amount: '1' }) };
+  const f = fixture(jobs, { catalogA: { records: [record('orchard-2026', { rows: 12 })] } });
+  const { port, close } = await serve(f.door);
+  try {
+    // pears is in agent-config.json but not in the published catalog: not quoted, not served.
+    assert.equal((await request(port, quotePath(IA, 'pears', { v: 2, dataset: 'pears', where: [] }))).status, 404);
+    assert.equal((await request(port, `/j41/datasets/${IA}/pears`)).status, 404);
+    const t = await open(port, 'job-x');
+    const r = await request(port, `/j41/datasets/${IA}/pears`, { headers: { Authorization: `Bearer ${t}` } });
+    assert.equal(r.json && r.json.items, undefined);
+
+    // orchard-2026 is published but its file was removed: unavailable, never a guess.
+    fs.rmSync(path.join(f.a.dir, 'data', 'orchard-2026.json'));
+    const q = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [] }));
+    assert.equal(q.status, 404);
+    assert.equal(q.json.error, 'DATASET_UNAVAILABLE');
+
+    // No catalog published: catalog.json is not found.
+    fs.rmSync(catalogPathFor(f.a.dir));
+    assert.equal((await request(port, `/j41/datasets/${IA}/catalog.json`)).status, 404);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});

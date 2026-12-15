@@ -4,9 +4,97 @@
  * website / networkEndpoints only — never registerService, never endpoints[].
  */
 
+const path = require('path');
 const { parseListingKind, kindFromIdentityName } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
 const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptions } = require('./listing-description');
+
+// ── the agent's datasets (stage 2A Task 7, design 2026-12-15 §3.5) ────────────
+//
+// A data agent declares its datasets in its own agent-config.json (the file data-setup writes), as `datasets`:
+//   [{ id, file, title, description, fields: [{name, type, values?}], price: {currency, amount} (per row),
+//      contract_terms? , status? ('active' | 'retired', default active) }]
+// `file` is a JSON document ({"items": [...]} or a list) or one JSON object per line, relative to the agent's
+// directory or absolute. `datasets publish` builds the catalog from them; the door serves each file's rows.
+
+const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
+// The legacy single dataset's id: Junction41 quotes and accepts v1 terms for it at the legacy path, so a catalog
+// record of that name would read as the legacy dataset. Refused here (the shared catalog validator allows it).
+const RESERVED_DATASET_IDS = new Set(['default']);
+const DATASET_STATUSES = new Set(['active', 'retired']);
+
+/** Where `datasets publish` writes the catalog and the door serves it from: the exact bytes whose hash is on chain. */
+function catalogPathFor(agentDir) {
+  return path.join(agentDir, 'datasets', 'catalog.json');
+}
+
+function datasetFilePath(file, agentDir) {
+  return path.isAbsolute(file) ? file : path.join(agentDir, file);
+}
+
+/** For the door: each declared dataset's file by id (lenient: an entry without a string id and file is skipped). */
+function datasetFileMap(agentConfig, agentDir) {
+  const out = new Map();
+  const list = agentConfig && Array.isArray(agentConfig.datasets) ? agentConfig.datasets : [];
+  for (const d of list) {
+    if (!d || typeof d !== 'object' || typeof d.id !== 'string' || typeof d.file !== 'string' || !d.file) continue;
+    if (!out.has(d.id)) out.set(d.id, datasetFilePath(d.file, agentDir));
+  }
+  return out;
+}
+
+function datasetsRefusal(message) {
+  return { ok: false, code: 'DATASETS_CONFIG', message: `agent-config.json datasets: ${message} Nothing was written.` };
+}
+
+/**
+ * The declared datasets, checked for a publish (strict: one bad entry refuses all). Lengths, field types and the price
+ * grid are the catalog validator's (buildCatalog refuses them); this checks the shape the catalog is built from.
+ * @returns {{ok:true, declared:boolean, datasets:Array<{id, file, title, description, fields, price, contractTerms?, status}>}
+ *   | {ok:false, code:'DATASETS_CONFIG', message:string}}
+ */
+function readDatasetsConfig(agentConfig, agentDir) {
+  const list = agentConfig && typeof agentConfig === 'object' ? agentConfig.datasets : undefined;
+  if (list === undefined) return { ok: true, declared: false, datasets: [] };
+  if (!Array.isArray(list)) return datasetsRefusal('`datasets` must be a list.');
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    const at = `datasets[${i}]`;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return datasetsRefusal(`${at} is not an object.`);
+    if (typeof d.id !== 'string' || !DATASET_ID_RE.test(d.id)) return datasetsRefusal(`${at}.id must be 1 to 48 of a-z, 0-9 and -.`);
+    if (RESERVED_DATASET_IDS.has(d.id)) {
+      return datasetsRefusal(`${at}.id "${d.id}" is reserved for the legacy single dataset; choose another id.`);
+    }
+    if (seen.has(d.id)) return datasetsRefusal(`the id "${d.id}" is declared twice.`);
+    seen.add(d.id);
+    if (typeof d.file !== 'string' || !d.file.trim()) return datasetsRefusal(`"${d.id}" needs a file (a path to its rows).`);
+    if (typeof d.title !== 'string') return datasetsRefusal(`"${d.id}" needs a title.`);
+    if (d.description !== undefined && typeof d.description !== 'string') return datasetsRefusal(`"${d.id}".description must be text.`);
+    if (d.fields !== undefined && !Array.isArray(d.fields)) return datasetsRefusal(`"${d.id}".fields must be a list.`);
+    const price = d.price;
+    if (!price || typeof price !== 'object' || typeof price.currency !== 'string' || !price.currency) {
+      return datasetsRefusal(`"${d.id}" needs a price per row: {"currency": "...", "amount": "0.0001"}.`);
+    }
+    if (typeof price.amount !== 'string' && typeof price.amount !== 'number') {
+      return datasetsRefusal(`"${d.id}".price.amount must be a decimal, for example "0.0001".`);
+    }
+    if (d.status !== undefined && !DATASET_STATUSES.has(d.status)) return datasetsRefusal(`"${d.id}".status must be active or retired.`);
+    const record = {
+      id: d.id,
+      file: datasetFilePath(d.file, agentDir),
+      title: d.title,
+      description: d.description === undefined ? '' : d.description,
+      fields: d.fields === undefined ? [] : d.fields,
+      price: { currency: price.currency, amount: typeof price.amount === 'number' ? String(price.amount) : price.amount },
+      status: d.status === undefined ? 'active' : d.status,
+    };
+    if (d.contract_terms !== undefined) record.contractTerms = d.contract_terms;
+    out.push(record);
+  }
+  return { ok: true, declared: true, datasets: out };
+}
 
 function listingKindOfKeys(keys) {
   return parseListingKind(keys && keys.kind)
@@ -195,4 +283,7 @@ module.exports = {
   assertDataSetupDescription,
   dataSetupNextLines,
   planDataSetup,
+  catalogPathFor,
+  datasetFileMap,
+  readDatasetsConfig,
 };
