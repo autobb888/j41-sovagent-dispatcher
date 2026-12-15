@@ -431,7 +431,8 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
         for (const [agentId, rt] of sellerRuntimes() || new Map()) {
           for (const c of (rt.store && rt.store.list()) || []) {
             if (c.role !== 'seller' || !SLOT_STATES.has(c.state)) continue;
-            const k = `${agentId}\u0000${c.listing}`;
+            // 2B final fix wave (I4): a data contract's slot is its dataset's (its pool); a model contract's the listing's.
+            const k = `${agentId}\u0000${c.listing}\u0000${c.datasetId || ''}`;
             held.set(k, (held.get(k) || 0) + 1);
           }
         }
@@ -440,7 +441,10 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
           body: {
             data: {
               pools, queueDepth: pools.reduce((a, p) => a + (p.queued || 0), 0),
-              slotsHeld: [...held].map(([k, n]) => { const [agentId, listing] = k.split('\u0000'); return { agentId, listing, held: n }; }),
+              slotsHeld: [...held].map(([k, n]) => {
+                const [agentId, listing, dataset] = k.split('\u0000');
+                return { agentId, listing, ...(dataset ? { dataset } : {}), held: n };
+              }),
             },
           },
         };

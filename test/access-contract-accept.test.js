@@ -391,6 +391,24 @@ test('2B: a data contract on a dataset this agent declares, at the published rec
   assert.equal(w.answers.length, 1);
 });
 
+test('2B final fix wave (I4): a data contract\'s pool is its dataset\'s; the datasets of one listing do not share slots, and a model pool is the listing\'s', async () => {
+  const w = await world({ maxContracts: 1, dataTerms: { capacity: { maxContracts: 1, maxConcurrent: 1 } } });
+  w.datasets.records.set(`${SELLER}/pears`, { ...w.datasets.records.get(`${SELLER}/${DATASET}`), datasetId: 'pears' });
+  w.datasets.local.set('pears', { id: 'pears', file: 'pears.json', status: 'active' });
+  const a = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(a.record.id)).action, 'accepted');
+  // `pears` is on the same listing, with its own pool of one: `apples` holding its slot does not fill it.
+  const p = await w.dataRequest({ dataset: 'pears' });
+  assert.equal((await w.engine.onContractRequested(p.record.id)).action, 'accepted');
+  // A second on `apples` finds its dataset full.
+  const a2 = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(a2.record.id)).action, 'full');
+  // A model contract on a listing is pooled on the listing (no dataset): the data contracts hold none of it.
+  const m = await w.request();
+  assert.equal((await w.engine.onContractRequested(m.record.id)).action, 'accepted');
+  assert.equal((await w.engine.onContractRequested((await w.request()).record.id)).action, 'full');
+});
+
 test('2B: a data contract on a dataset this agent does not declare (or has retired) is refused, and Junction41 is not asked', async () => {
   const w = await world();
   w.datasets.records.set(`${SELLER}/pears`, { ...w.datasets.records.get(`${SELLER}/${DATASET}`), datasetId: 'pears' });

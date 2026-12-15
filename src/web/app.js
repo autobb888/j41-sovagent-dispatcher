@@ -338,10 +338,10 @@
     const c = obj(cap);
     const lim = o.limits || {};
     const prows = list(c.pools).map((p) => h('tr', null, cell(p.upstream), cell(p.active), cell(p.queued), cell(p.max)));
-    const hrows = list(c.slotsHeld).map((p) => h('tr', null, cell(p.agentId), cell(p.listing), cell(p.held)));
+    const hrows = list(c.slotsHeld).map((p) => h('tr', null, cell(p.agentId), cell(p.listing), cell(p.dataset || '-'), cell(p.held)));
     return h('section', null, h('h2', null, 'Capacity'), h('p', null, `Queue depth: ${fmt(c.queueDepth)}`),
       table('pools', ['Pool', 'Active', 'Queued', 'Max'], prows, lim.pools, 'No pools open.'),
-      table('slots', ['Sovagent', 'Listing', 'Slots held'], hrows, lim.slots, 'No slots held.'));
+      table('slots', ['Sovagent', 'Listing', 'Dataset', 'Slots held'], hrows, lim.slots, 'No slots held.'));
   }
 
   function renderEvents(events, o = {}) {

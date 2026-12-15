@@ -229,8 +229,12 @@ function createSellerEngine({
     // 7.
     const max = l.terms && l.terms.capacity && l.terms.capacity.maxContracts;
     if (!Number.isInteger(max) || max < 1) return refuse(c, 'no_capacity_terms');
-    // A renewal takes over its predecessor's slot and skips the pool (R10), as Junction41 does.
-    const held = store.list().filter((r) => r.role === 'seller' && r.listing === c.listingId && LIVE.includes(r.state)).length;
+    // A renewal takes over its predecessor's slot and skips the pool (R10), as Junction41 does. 2B final fix wave (I4): a
+    // data contract's pool is its dataset's (the dataset's terms carry maxContracts), as Junction41 counts it (mig 138);
+    // a model contract names no dataset, so its pool is the listing's.
+    const dataset = c.datasetId ?? null;
+    const held = store.list().filter((r) => r.role === 'seller' && r.listing === c.listingId && (r.datasetId ?? null) === dataset
+      && LIVE.includes(r.state)).length;
     if (!pred && held >= max) {
       const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
       const answer = { fullText, signature: await signer.signMessage(fullText) };

@@ -191,6 +191,30 @@ test('every owner route answers the owner and refuses a harness token', async ()
   }
 });
 
+test('2B final fix wave (I4): the seller capacity view counts a data contract\'s slots on its dataset, a model one\'s on the listing', async () => {
+  const row = (n, state, datasetId) => ({ nonce: n.repeat(32), role: 'seller', id: `c-${n}`, state, listing: 'svc-data-1', buyer: 'iBuyer',
+    ...(datasetId ? { kind: 'data', datasetId } : {}) });
+  const runtimes = new Map([['agent-s', { store: { list: () => [
+    row('a1', 'active', 'apples'), row('a2', 'accepted', 'apples'), row('b1', 'active', 'pears'), row('c1', 'ended', 'pears'), row('d1', 'active', null),
+  ] } }]]);
+  _resetPools();
+  const d = door({ runtimes });
+  const s = await serve(d.fd);
+  try {
+    const cap = await s.call('GET', '/v1/owner/seller/capacity', s.api.token);
+    assert.equal(cap.status, 200);
+    assert.deepEqual(cap.body.data.slotsHeld, [
+      { agentId: 'agent-s', listing: 'svc-data-1', dataset: 'apples', held: 2 },
+      { agentId: 'agent-s', listing: 'svc-data-1', dataset: 'pears', held: 1 },
+      { agentId: 'agent-s', listing: 'svc-data-1', held: 1 },
+    ]);
+  } finally {
+    await s.close();
+    d.fd.stop();
+    _resetPools();
+  }
+});
+
 test('a buy-list PUT with one bad rule is refused whole', async () => {
   const d = door();
   const { harness } = await d.fd.registry.addHarness({ name: 'coder', buyerAgent: 'agent-b' });
