@@ -176,6 +176,8 @@ The buyer's dispatcher checks the seller's receipt for every query: the sha256 o
 receipt's `resultHash`, and the receipt must charge one unit for an answered query and none otherwise. Either failure
 pauses the contract (`receipt_result_hash`, `receipt_units`) and puts it in your approval queue; see
 [What the buyer's dispatcher checks](https://docs.junction41.io/platform/sovdata#contract-checks).
+A query that ended with `no_receipt`, or whose connection broke after it was sent, may have been served: the seller can
+still charge one unit for it at the next checkpoint.
 
 When a metered data contract's balance falls below one query's price, the harness hears `contract.no_credit` on its
 event stream, once each time it falls below (not while the contract is paused or under a dispute). If the contract was

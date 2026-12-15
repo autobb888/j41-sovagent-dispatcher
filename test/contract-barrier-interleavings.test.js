@@ -6,7 +6,9 @@
 // contract (one unit an answered query, no band), with the engine's paths into the barrier:
 //   - three content calls, each:  start (bar.enter, with the engine's paused/live check) → seller-settle (the seller
 //     serves it: its count + 1) → receipt-arrive (bar.leave, then the buyer settles the receipt, no await between, as
-//     callAttempts does); a call the seller never served fails once the closing checkpoint is signed;
+//     callAttempts does). Or it ends without a receipt (2B final fix wave, I3): its receipt is lost after the seller
+//     served it (lose), or the seller never served it (fail). The buyer cannot tell the two apart, so each adds one to
+//     its unreceipted allowance (then bar.leave, no await between, as callAttempts does);
 //   - two barriers, each one of checkpoint_required (bar.required), 402 (bar.joinAny 'cosign', the seller's proposal at
 //     its totals when it refused), close (the contract ends, its pause is cleared, then bar.exclusive 'checkpoint',
 //     Final:1), due (bar.due) or resync (bar.exclusive 'resync'); each barrier's answer from the seller is an event;
@@ -22,12 +24,16 @@
 //   - a barrier goes ahead with a call in flight that it waits for only after its own bound passed (no stale bound);
 //     every bound is armed whole (quietWaitMs);
 //   - a due checkpoint never waits: taken at once, or left to the next call when anything is in flight or a barrier set;
-//   - nothing is signed above the units the seller served or the buyer's own count;
-//   - an honest seller is never paused, and the closing checkpoint is always made, unless a call a barrier waited out had
-//     been served with its receipt still on its way when the comparison was made (the bound's accepted risk); with no
-//     expiry in an ordering, nothing pauses and the closing checkpoint signs Final:1 at the served total;
+//   - nothing is signed above the units the seller served, or above the buyer's own count + its unreceipted allowance
+//     (the engine's own dataCeiling and spendUnreceipted); the two together are always the calls that have ended;
+//   - an honest seller is never refused at a checkpoint or a 402, and the closing checkpoint is always made, unless a call
+//     a barrier waited out had been served with its receipt still on its way when the comparison was made (the bound's
+//     accepted risk). With no expiry in an ordering, whatever was lost, the closing checkpoint signs Final:1 at the served
+//     total; and nothing pauses, but for a lost receipt found by the receipt after it (receipt_skipped) or by a resync,
+//     which signs nothing and keeps to the buyer's own count;
 //   - a checkpoint_required has a checkpoint taken for it (after its refusal), unless the contract was paused or ended;
-//   - no receipt goes backwards or is skipped; the barrier's count in flight is the model's;
+//   - no receipt goes backwards, unless it was waited out and its unit already paid for out of the allowance; none is
+//     skipped, unless one before it was lost; the barrier's count in flight is the model's;
 //   - every ordering ends: every call and barrier done, no barrier set, no timer armed (no deadlock).
 //
 // How many calls (2B final fix wave, M14): `npm test` runs TWO content calls with the two barriers (every ordering, a few
@@ -40,7 +46,7 @@ const { Worker, isMainThread, parentPort } = require('node:worker_threads');
 // The orderings run in worker threads (this file, loaded again): only the main thread declares the test.
 const test = isMainThread ? require('node:test') : null;
 
-const { createCheckpointBarrier, signsUnlessStopped } = require('../src/access-contract-buyer');
+const { createCheckpointBarrier, signsUnlessStopped, dataCeiling, spendUnreceipted } = require('../src/access-contract-buyer');
 
 const N = 'ab'.repeat(32); // the contract's nonce
 const Q = 60_000; // the bound (QUIET_WAIT_MS)
@@ -57,7 +63,8 @@ function world(kinds) {
   const m = {
     step: 0, tick: 0, clock: 0,
     seller: { served: 0, seq: 0 }, // the seller's count and its last checkpoint
-    own: 0, acc: 0, pending: [], cpSeq: 0, // the buyer's ledger: its own count, the seller's settled totals, its checkpoint
+    // The buyer's ledger: its own count and allowance (as the engine keeps them), the seller's settled totals, its checkpoint.
+    L: { own: { units: 0 }, unreceipted: 0, unreceiptedPaid: 0 }, acc: 0, pending: [], cpSeq: 0,
     paused: null, ended: false, final: null, finalFailed: false, signed: [],
     running: 0, lastFireTick: -1, lastFinishTick: -1, expiries: 0,
     timers: [], answers: [],
@@ -84,17 +91,34 @@ function world(kinds) {
 
   // ── the seller's answers and the buyer's checks (the engine's checkpointNow, cosignNow, resyncNow, totalsFault) ──
   const answer = () => new Promise((resolve) => { m.answers.push(resolve); });
-  /** A data total above the buyer's own count: a divergence. Only allowed when a waited-out call's receipt is on its way. */
-  function divergence(what) {
+  const lost = () => m.calls.filter((c) => c.state === 'lost');
+  /** pause() leaves an ended contract as it is, and one already paused. */
+  const pause = (why) => { if (!m.ended && !m.paused) m.paused = why; };
+  /**
+   * A data total above what the buyer stands behind: a divergence. At a checkpoint or a 402 only allowed when a
+   * waited-out call's receipt is on its way; at a resync, which keeps to the buyer's own count, also after a loss.
+   */
+  function divergence(what, { final = false, atResync = false } = {}) {
     const late = flying().filter((c) => c.waitedOut && c.served);
-    if (!late.length) fail(`an honest seller refused: ${what} (seller ${m.seller.served}, own ${m.own})`);
-    if (m.ended) m.finalFailed = true; // pause() leaves an ended contract as it is; the closing checkpoint is not made
-    else if (!m.paused) m.paused = 'divergence';
+    if (!late.length && !(atResync && lost().length)) {
+      fail(`an honest seller refused: ${what} (seller ${m.seller.served}, own ${m.L.own.units}, unreceipted ${m.L.unreceipted})`);
+    }
+    if (final) m.finalFailed = true; // the closing checkpoint is not made
+    pause('divergence');
     return false;
+  }
+  /** What the buyer signs, it stands behind; above its own count, it spends the allowance. Returns what it spent. */
+  function buyerSigned(units) {
+    const most = m.L.own.units + m.L.unreceipted;
+    if (units > most) fail(`signed ${units}, above the buyer's own count and allowance ${most}`);
+    const paid = spendUnreceipted(m.L, units);
+    if (m.L.own.units < units) fail(`signed ${units}, and the buyer's own count stayed at ${m.L.own.units}`);
+    if (m.L.own.units + m.L.unreceipted !== most) fail('spending the allowance changed what the buyer stands behind');
+    return paid;
   }
   function sign(units, final) {
     if (units > m.seller.served) fail(`signed ${units}, above the ${m.seller.served} units served`);
-    if (units > m.own) fail(`signed ${units}, above the buyer's own count ${m.own}`);
+    buyerSigned(units);
     m.cpSeq = Math.max(m.cpSeq, m.seller.seq) + 1;
     m.seller.seq = m.cpSeq;
     m.acc = units;
@@ -108,19 +132,20 @@ function world(kinds) {
     // 2B final fix wave (M2): once the contract has ended, only its closing checkpoint begins (no Final:0 on an ended
     // contract). One begun before the end may finish after it: it signs a count the buyer agrees with.
     if (m.ended && !final) fail('a Final:0 checkpoint begun after the end');
-    if (m.acc > m.own) fail('the settled totals passed the buyer\'s own count');
+    if (m.acc > m.L.own.units) fail('the settled totals passed the buyer\'s own count');
     const proposed = m.acc;
     await answer();
     const s = m.seller.served;
-    if (s !== proposed && s > m.own) return divergence(final ? 'the closing checkpoint' : 'a checkpoint');
+    if (s !== proposed && s > dataCeiling(m.L)) return divergence(final ? 'the closing checkpoint' : 'a checkpoint', { final });
     return sign(s, final);
   };
   const cosign = (proposal) => async () => {
     if (m.ended) fail('a 402 co-signature begun after the end');
     if (proposal.seq <= m.cpSeq) return false; // a checkpoint was taken since the seller refused: not co-signed
-    if (proposal.units > m.own) return divergence('a 402 proposal');
+    if (proposal.units > dataCeiling(m.L)) return divergence('a 402 proposal');
     if (proposal.units > m.seller.served) fail('a proposal above the units served');
     m.cpSeq = proposal.seq;
+    if (buyerSigned(proposal.units) > 0) { m.acc = proposal.units; m.pending = []; }
     await answer(); // the countersignature reaches the seller
     m.seller.seq = Math.max(m.seller.seq, proposal.seq);
     m.signed.push({ units: proposal.units, final: false, tick: m.tick, cosign: true });
@@ -129,7 +154,7 @@ function world(kinds) {
   const resync = () => async () => {
     await answer();
     const s = m.seller.served;
-    if (s > m.own) return divergence('a resync');
+    if (s > m.L.own.units) return divergence('a resync', { atResync: true });
     m.acc = s;
     m.pending = [];
     return undefined;
@@ -159,12 +184,29 @@ function world(kinds) {
 
   // ── the buyer settles a receipt (the engine's settleCounts, for data) ──
   function settle(c) {
-    m.own += 1;
-    if (c.cum - 1 < m.acc) fail(`call ${c.i}'s receipt goes backwards (${c.cum} after ${m.acc})`);
-    m.pending.push(c.cum);
-    for (let i; (i = m.pending.indexOf(m.acc + 1)) >= 0;) { m.acc += 1; m.pending.splice(i, 1); }
-    // The engine: a receipt still waiting for its predecessor once nothing is in flight.
-    if (!bar.inFlight(N) && m.pending.length && !m.paused) fail('receipt_skipped');
+    m.L.own = { units: m.L.own.units + 1 };
+    if (c.cum - 1 < m.acc) {
+      // Waited out by a barrier, and a query never served was taken for it: its unit is signed already.
+      if (!(c.waitedOut && m.L.unreceiptedPaid > 0)) fail(`call ${c.i}'s receipt goes backwards (${c.cum} after ${m.acc})`);
+      pause('receipt_backwards');
+    } else {
+      m.pending.push(c.cum);
+      for (let i; (i = m.pending.indexOf(m.acc + 1)) >= 0;) { m.acc += 1; m.pending.splice(i, 1); }
+    }
+    skipped();
+  }
+  /** The engine: a receipt still waiting for its predecessor once nothing is in flight. Only after a lost receipt. */
+  function skipped() {
+    if (bar.inFlight(N) || !m.pending.length || m.paused) return;
+    if (!lost().length) fail('receipt_skipped');
+    pause('receipt_skipped');
+  }
+  /** The call ended without its receipt: counted before it leaves the barrier, no await between (callAttempts). */
+  function unreceipted(c, state) {
+    m.L.unreceipted += 1;
+    c.state = state;
+    bar.leave(N, c.token);
+    skipped();
   }
 
   // ── the events ──
@@ -192,10 +234,9 @@ function world(kinds) {
       }
       if (c.state === 'flying' && c.served) {
         ev.push({ name: `recv${c.i}`, run: () => { c.state = 'done'; bar.leave(N, c.token); settle(c); } });
+        ev.push({ name: `lose${c.i}`, run: () => unreceipted(c, 'lost') });
       }
-      if (c.state === 'flying' && !c.served && m.final !== null && first) {
-        ev.push({ name: `fail${c.i}`, run: () => { c.state = 'failed'; bar.leave(N, c.token); } });
-      }
+      if (c.state === 'flying' && !c.served && first) ev.push({ name: `fail${c.i}`, run: () => unreceipted(c, 'failed') });
     }
     for (const b of m.barriers) {
       const earlier = m.barriers.slice(0, b.j).filter((x) => x.kind === b.kind);
@@ -251,6 +292,8 @@ function world(kinds) {
   /** After every event, once every promise has run. */
   function check() {
     if (m.violation) throw m.violation;
+    const ended = m.calls.filter((c) => ['done', 'lost', 'failed'].includes(c.state)).length;
+    if (m.L.own.units + m.L.unreceipted !== ended) fail(`the buyer stands behind ${m.L.own.units} + ${m.L.unreceipted}, and ${ended} call(s) have ended`);
     if (bar.inFlight(N) !== flying().length) fail(`the barrier counts ${bar.inFlight(N)} in flight, the model ${flying().length}`);
     const waiting = bar.isSet(N) && !m.running;
     if (waiting && !owed().length) fail('a barrier waits with no call in flight that it waits for (only waited-out ones, or none)');
@@ -265,18 +308,19 @@ function world(kinds) {
   /** The end of an ordering: nothing left to happen. */
   function end() {
     check();
-    const stuck = m.calls.filter((c) => !['done', 'failed', 'stopped'].includes(c.state)).map((c) => `call ${c.i} ${c.state}`)
+    const stuck = m.calls.filter((c) => !['done', 'lost', 'failed', 'stopped'].includes(c.state)).map((c) => `call ${c.i} ${c.state}`)
       .concat(m.barriers.filter((b) => b.state !== 'done').map((b) => `barrier ${b.j} ${b.kind} ${b.state}`));
     if (stuck.length || bar.isSet(N) || bar.inFlight(N) || armed().length || m.answers.length) fail(`deadlock: ${stuck.join(', ') || 'a barrier set'}`);
     const close = m.barriers.find((b) => b.kind === 'close');
     if (close && m.final === null && !m.finalFailed) fail('the closing checkpoint neither made nor refused');
     if (m.final !== null && m.final !== m.seller.served) fail(`Final:1 at ${m.final}, the seller served ${m.seller.served}`);
     if (!m.expiries) {
-      if (m.paused) fail(`paused ${m.paused} with every receipt within the bound`);
+      if (m.paused && !lost().length) fail(`paused ${m.paused} with every receipt within the bound`);
+      // I3: whatever was lost, the seller is paid for what it served.
       if (close && m.final !== m.seller.served) fail(`the closing checkpoint at ${m.final}, not the ${m.seller.served} served`);
-      if (close && m.own !== m.seller.served) fail('the buyer\'s own count is not the served total');
+      if (close && m.L.own.units !== m.seller.served) fail('the buyer\'s own count is not the served total');
     }
-    return { expiries: m.expiries, paused: m.paused, final: m.final, finalFailed: m.finalFailed };
+    return { expiries: m.expiries, paused: m.paused, final: m.final, finalFailed: m.finalFailed, spent: m.L.unreceiptedPaid };
   }
 
   return { m, enabled, check, end, step() { m.step += 1; } };
@@ -315,12 +359,12 @@ async function play(kinds, stack, cut = Infinity) {
 
 /**
  * Every ordering under a prefix of the tree (none: the whole tree) for one pair of barrier kinds, depth first:
- * { orderings, withExpiry, paused, finalFailed }. With `cut`, the prefixes at that depth are handed to `onCut` instead
+ * { orderings, withExpiry, paused, finalFailed, spent }. With `cut`, the prefixes at that depth are handed to `onCut` instead
  * (orderings that end before it are counted here).
  */
 async function explore(kinds, prefix = [], { cut = Infinity, onCut = null } = {}) {
   const stack = prefix.map((p) => ({ ...p }));
-  const tally = { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 };
+  const tally = { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0, spent: 0 };
   for (;;) {
     const r = await play(kinds, stack, cut);
     if (r.cut) {
@@ -330,6 +374,7 @@ async function explore(kinds, prefix = [], { cut = Infinity, onCut = null } = {}
       if (r.expiries) tally.withExpiry += 1;
       if (r.paused) tally.paused += 1;
       if (r.finalFailed) tally.finalFailed += 1;
+      if (r.spent) tally.spent += 1;
     }
     while (stack.length > prefix.length && stack[stack.length - 1].i + 1 >= stack[stack.length - 1].n) stack.pop();
     if (stack.length === prefix.length) return tally;
@@ -398,7 +443,7 @@ if (!isMainThread) {
   });
 
   test(`fix round 4: every ordering of ${THREE_CALLS ? 'three' : 'two'} calls and two barriers (checkpoint_required, 402, close, due, resync) with the bound's expiry keeps the barrier's rules`, { timeout: 3_600_000 }, async (t) => {
-    const per = new Map(PAIRS.map((kinds) => [kinds.join('+'), { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 }]));
+    const per = new Map(PAIRS.map((kinds) => [kinds.join('+'), { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0, spent: 0 }]));
     const add = (key, r) => { const x = per.get(key); for (const k of Object.keys(x)) x[k] += r[k]; };
     const jobs = [];
     for (const kinds of PAIRS) {
@@ -425,14 +470,15 @@ if (!isMainThread) {
       await Promise.all(pool.map((w) => w.terminate()));
     }
     if (failure) assert.fail(failure);
-    const totals = { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 };
+    const totals = { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0, spent: 0 };
     for (const [key, r] of per) {
       for (const k of Object.keys(totals)) totals[k] += r[k];
-      t.diagnostic(`${key.padEnd(16)} ${String(r.orderings).padStart(8)} orderings, ${r.withExpiry} with an expiry, ${r.paused} paused, ${r.finalFailed} closing not made`);
+      t.diagnostic(`${key.padEnd(16)} ${String(r.orderings).padStart(8)} orderings, ${r.withExpiry} with an expiry, ${r.paused} paused, ${r.finalFailed} closing not made, ${r.spent} paid for a lost receipt`);
     }
-    t.diagnostic(`all: ${totals.orderings} orderings (${totals.withExpiry} with an expiry; ${totals.paused} paused and ${totals.finalFailed} closing not made, each only past an expired bound), ${WORKERS} worker(s)`);
-    // The model pauses, or loses the closing checkpoint, only past an expired bound with a waited-out call's receipt on its
-    // way (checked at each one): that both happen shows the enumeration reaches the bound's accepted risk.
+    t.diagnostic(`all: ${totals.orderings} orderings (${totals.withExpiry} with an expiry; ${totals.paused} paused, after a lost receipt or past an expired bound; ${totals.finalFailed} closing not made, only past one; ${totals.spent} signed above the own count, out of the allowance), ${WORKERS} worker(s)`);
+    // The closing checkpoint is lost only past an expired bound with a waited-out call's receipt on its way (checked at each
+    // one): that it happens, and that the allowance is spent, shows the enumeration reaches both.
     assert.ok(totals.paused > 0 && totals.finalFailed > 0, 'the accepted risk past the bound is reached');
+    assert.ok(totals.spent > 0, 'a checkpoint signs for a lost receipt');
   });
 }

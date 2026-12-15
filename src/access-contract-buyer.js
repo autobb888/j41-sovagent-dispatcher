@@ -81,6 +81,41 @@ const BUYABLE_KINDS = ['model', 'data'];
 /** A record's kind; one written before 2B is a model contract. */
 const kindOf = (r) => (r && r.kind) || 'model';
 /** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
+/**
+ * 2B final fix wave (I3): the errors of a relayed call that do not say the seller never got it. Junction41's own coded
+ * refusal comes before it forwards (relay.ts); these three come after it took the request, or may (a TIMEOUT with no
+ * answer yet), and so may a 5xx with no code of Junction41's (HTTP_ERROR: a proxy in front of it answered). And the
+ * connection errors that mean nothing was sent at all.
+ */
+const MAY_HAVE_SENT = new Set(['TIMEOUT', 'RELAY_TRUNCATED', 'RESPONSE_TOO_LARGE']);
+const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+/**
+ * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
+ * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
+ */
+function dataCeiling(L) {
+  return L.own.units + L.unreceipted;
+}
+/**
+ * The buyer has signed `units`. Above its own count, the difference is queries it sent whose receipts were lost: taken
+ * into its own count, spent from the allowance, and kept for the owner (unreceiptedPaid). Returns how many.
+ */
+function spendUnreceipted(L, units) {
+  const paid = Math.min(Math.max(0, units - L.own.units), L.unreceipted);
+  if (paid > 0) {
+    L.own = { units: L.own.units + paid };
+    L.unreceipted -= paid;
+    L.unreceiptedPaid += paid;
+  }
+  return paid;
+}
+/** True when a relayed call that threw before any answer line never reached the seller. */
+function refusedBeforeSend(e) {
+  if (!e) return false;
+  if (Number.isInteger(e.statusCode)) return !MAY_HAVE_SENT.has(e.code) && !(e.code === 'HTTP_ERROR' && e.statusCode >= 500);
+  return NEVER_CONNECTED.has((e.cause && e.cause.code) || e.code);
+}
+
 const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'dataset_too_large', 'row_too_large', 'query_timeout']);
 /** The coins the wallet path pays (sendMultiPayment sends the chain's own coin only). */
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
@@ -395,6 +430,7 @@ function createBuyerEngine({
   const switching = new Set();
   const wakers = new Map();
   let stopped = false;
+  let started = false; // start() has run once in this process
 
   const mine = (r) => Boolean(r && r.role === 'buyer');
   function save(nonce, patch) {
@@ -917,7 +953,10 @@ function createBuyerEngine({
 
   function freshLedger() {
     return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
-      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure(), stopped: null };
+      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure(), stopped: null,
+      // 2B final fix wave (I3), data contracts: queries sent now (`out`), those that ended without a receipt and are not
+      // paid for (`unreceipted`), and those paid for at a checkpoint (`unreceiptedPaid`).
+      out: 0, unreceipted: 0, unreceiptedPaid: 0 };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -989,7 +1028,7 @@ function createBuyerEngine({
   }
 
   /** One sealed exchange with the seller: yields refusal | head | chunk | receipt | outcome events. */
-  async function* attempt(nonce, request) {
+  async function* attempt(nonce, request, progress = {}) {
     const r = store.get(nonce);
     const ch = chanOf(nonce);
     const reqId = hex(random(8));
@@ -1016,7 +1055,10 @@ function createBuyerEngine({
     let sawLast = false;
     let refusal = null;
     try {
-      for await (const item of client.relayFrames(r.id, ch.token, frames.map(encodeFrame))) {
+      const wires = frames.map(encodeFrame);
+      if (progress.onSend) progress.onSend();
+      for await (const item of client.relayFrames(r.id, ch.token, wires)) {
+        progress.reached = true; // the relay answers 200 only to a request it forwards
         if (item.outcome !== undefined) {
           const expected = refusal ? (refusal.reason === 'checkpoint_required' ? 'checkpoint_required' : OUTCOME_OF(refusal.status)) : OUTCOME_OF(status);
           if (item.outcome !== expected) fault(nonce, `outcome ${item.outcome} over a sealed ${refusal ? refusal.status : status}`);
@@ -1049,6 +1091,7 @@ function createBuyerEngine({
         if (msg.part === undefined && Number.isInteger(msg.status) && typeof msg.reason === 'string') {
           if (part !== 0) throw codeErr('bad_response', 'A refusal after content');
           refusal = msg;
+          progress.refused = true;
           continue;
         }
         // I6: every content frame names this request's commitment, in order.
@@ -1286,8 +1329,14 @@ function createBuyerEngine({
         if (cur.paused) throw codeErr('contract_paused', `The contract is paused (${cur.paused.reason})`, { stopped: true });
         if (!LIVE.includes(cur.state)) throw codeErr('not_active', 'The contract is not active', { stopped: true });
       }) : null;
+      // 2B final fix wave (I3): a query is marked sent as it goes out, and when it ends without its receipt and without
+      // the seller's refusal it stays counted (unreceipted).
+      const progress = { sent: false, reached: false, refused: false };
+      if (data) progress.onSend = () => { progress.sent = true; edit(nonce, (L) => { L.out += 1; }); };
+      let complete = false;
+      let thrown = null;
       try {
-        for await (const ev of attempt(nonce, request)) {
+        for await (const ev of attempt(nonce, request, progress)) {
           if (ev.type === 'refusal') refusal = ev.msg;
           else if (ev.type === 'head') {
             if (probe && probe.firstByte === null) probe.firstByte = nowMs() - probe.t0;
@@ -1299,11 +1348,20 @@ function createBuyerEngine({
           // Review focus 5: a dataset retired under a live contract (410) is the seller not serving it.
           else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 || (data && head.status === 410) : refusal && (refusal.status >= 500 || refusal.status === 429));
         }
+        complete = true;
       } catch (e) {
+        thrown = e;
         if (e && e.code === 'bad_response') fault(nonce, e.message);
         if (content) countHour(nonce, true);
         throw e;
       } finally {
+        if (progress.sent) {
+          // Not unreceipted: its receipt is settled below, the seller refused it, it never went out (the relay's own
+          // refusal, or no connection), or its answer was 400 or more, which the seller does not bill.
+          const known = (complete && receipt) || progress.refused || (head && head.status >= 400)
+            || (!progress.reached && refusedBeforeSend(thrown));
+          edit(nonce, (L) => { L.out -= 1; if (!known) L.unreceipted += 1; });
+        }
         // No await from here to the settlement below: a concurrent call cannot see this one counted out but unsettled.
         // Fix round 2: nor can a barrier woken here, which runs only at this generator's next await or yield.
         if (flight) bar.leave(nonce, flight);
@@ -1419,17 +1477,27 @@ function createBuyerEngine({
    * owner chose to take the seller's units (resume_checkpoint). Junction41 settles from what both signed.
    * Returns null, or the reason to pause.
    */
-  function totalsFault(nonce, units, priceSats, { anyUnits = false } = {}) {
+  function totalsFault(nonce, units, priceSats, { anyUnits = false, signing = false } = {}) {
     if (!Number.isInteger(units) || units < 0) return 'checkpoint_price';
     if (priceSats !== BigInt(units) * termsOf(store.get(nonce)).unitPriceSats) return 'checkpoint_price';
     if (anyUnits) return null;
-    const own = ledgerOf(nonce).own.units;
+    const L = ledgerOf(nonce);
+    const own = L.own.units;
     // 2B Task 4 fix round 1: a data count is exact (one unit an answered query), so it has no tokenizer band: a seller
     // total above the buyer's own count is a divergence, never signed. Fix round 2: it is compared with nothing in flight
     // (the barrier), so every receipt the seller signed for a query sent is in the buyer's own count by then.
-    if (kindOf(store.get(nonce)) === 'data') return units > own ? 'divergence' : null;
+    // 2B final fix wave (I3): at a checkpoint (`signing`) it also stands behind the queries it sent that ended without a
+    // receipt (dataCeiling). A resync signs nothing, so it keeps to the buyer's own count.
+    if (kindOf(store.get(nonce)) === 'data') return units > (signing ? dataCeiling(L) : own) ? 'divergence' : null;
     if (units * 100 > own * (100 + DIVERGENCE_PCT)) return 'divergence';
     return null;
+  }
+
+  /** 2B final fix wave (I3): the owner is told what a checkpoint paid for without a receipt. */
+  function tellUnreceipted(nonce, paid, total, final) {
+    if (!(paid > 0)) return;
+    log(`[contract] ${nonce.slice(0, 12)}… ${paid} query(s) sent with no receipt back are paid for: signed the seller's total ${total}`);
+    emit('contract.unreceipted_paid', { localId: nonce, contractId: store.get(nonce).id, units: paid, total, final });
   }
 
   /** Fix round 2: a checkpoint takes the contract's barrier (its retries and the closing one included). */
@@ -1455,12 +1523,15 @@ function createBuyerEngine({
         let good = false;
         try { good = a.text === text && verifyEd25519(Buffer.from(String(a.sellerSig), 'hex'), Buffer.from(text, 'utf8'), ch.sellerPub); } catch { good = false; }
         if (!good) { fault(nonce, 'a checkpoint countersignature that does not verify'); refusals.set(nonce, 'fault'); return false; }
+        let paid = 0;
         edit(nonce, (l) => {
+          paid = spendUnreceipted(l, totals.units);
           l.cp = { seq, at: now(), calls: 0, units: totals.units, price: fromSats(totals.priceSats), final };
           l.acc = { units: totals.units, priceSats: totals.priceSats.toString() };
           l.pending = [];
           if (adopt === 'always') l.own = { units: totals.units };
         });
+        tellUnreceipted(nonce, paid, totals.units, final);
         await postCheckpoint(nonce, { text, buyerSig, sellerSig: a.sellerSig });
         return true;
       }
@@ -1472,7 +1543,7 @@ function createBuyerEngine({
       }
       let sPrice;
       try { sPrice = toSats(String(s.price)); } catch { refusals.set(nonce, 'mismatch'); return false; }
-      const bad = totalsFault(nonce, s.units, sPrice, { anyUnits: adopt === 'always' });
+      const bad = totalsFault(nonce, s.units, sPrice, { anyUnits: adopt === 'always', signing: true });
       if (bad) { await pause(nonce, bad); refusals.set(nonce, bad); return false; }
       totals = { units: s.units, priceSats: sPrice };
       seq = Math.max(seq, s.seq + 1);
@@ -1546,10 +1617,17 @@ function createBuyerEngine({
     } catch { ok = false; }
     if (!ok) return false;
     // Signed by the seller: a total the buyer cannot stand behind pauses the contract.
-    const bad = totalsFault(nonce, units, toSats(m[4]));
+    const bad = totalsFault(nonce, units, toSats(m[4]), { signing: true });
     if (bad) { await pause(nonce, bad); return false; }
     const buyerSig = hex(ed25519.sign(Buffer.from(proposal.text, 'utf8'), ch.sigSk));
-    edit(nonce, (l) => { l.cp = { seq: Number(m[2]), at: now(), calls: 0, units, price: m[4], final: false }; });
+    let paid = 0;
+    edit(nonce, (l) => {
+      paid = spendUnreceipted(l, units);
+      // The lost receipts are signed for: the next receipt follows this total.
+      if (paid > 0) { l.acc = { units, priceSats: toSats(m[4]).toString() }; l.pending = []; }
+      l.cp = { seq: Number(m[2]), at: now(), calls: 0, units, price: m[4], final: false };
+    });
+    tellUnreceipted(nonce, paid, units, false);
     // Review M3: the countersignature goes back to the seller, which records the checkpoint, posts it and then its
     // zero-balance statement. Only when the seller does not take it does the buyer post it to Junction41 itself.
     let taken = false;
@@ -2239,10 +2317,13 @@ function createBuyerEngine({
       stopped = false;
       for (const r of store.list()) {
         if (!mine(r)) continue;
+        // 2B final fix wave (I3): queries that were out when the last run ended were sent, and their receipts are lost.
+        if (!started && r.ledger && r.ledger.out > 0) edit(r.nonce, (L) => { L.unreceipted += L.out; L.out = 0; });
         if (STEPS[r.step]) launch(r.nonce);
         resumeTopups(r);
         if (r.state === 'ended' && r.step === 'done' && r.outcome === 'active') closeOut(r.nonce);
       }
+      started = true;
       switchDue();
     },
     /** Settles once every top-up report this engine is retrying has ended. */
@@ -2288,6 +2369,6 @@ function unknownPayments(rec) {
 }
 
 module.exports = {
-  createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
+  createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, dataCeiling, spendUnreceipted, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
   freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
 };

@@ -320,6 +320,9 @@ function buyerView(c, { approvals, autoTopUp }) {
     settlement: settlementOf(c),
     refundOwed: refundOwedOf(c, { buyer: true }),
     uptime: uptimeOf(L),
+    // 2B final fix wave (I3), a data contract: queries sent whose receipts never came: `open` is what the next checkpoint
+    // may still pay for, `paid` what checkpoints have.
+    unreceipted: c.kind === 'data' ? { open: L.unreceipted || 0, paid: L.unreceiptedPaid || 0 } : null,
     // The dispute the engine keeps for this contract (open or found), so "withdraw" is offered only while one is open.
     dispute: c.dispute ? { id: c.dispute.id ?? null, state: c.dispute.state ?? null, how: c.dispute.how ?? null } : null,
   };
@@ -464,4 +467,4 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
   ];
 }
 
-module.exports = { ownerRoutes, createAutoTopUp, spendSummary, asHttp, RETRY_MS };
+module.exports = { ownerRoutes, buyerView, createAutoTopUp, spendSummary, asHttp, RETRY_MS };
