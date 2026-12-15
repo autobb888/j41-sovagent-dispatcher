@@ -294,10 +294,15 @@ async function runDatasetsPublish({
           `The identity update was sent but did not report success: ${e.message}. It may still land. The new catalog `
           + `stays served; rerun datasets publish (it writes nothing once the chain names ${local.hash}).${extra ? ` ${extra}` : ''}`);
       }
-      if (wrote) restore(catalogPath, previous);
+      const restoreError = wrote ? restore(catalogPath, previous) : null;
       wrote = false;
       const extra = writeFailureLines(e).join(' ');
-      return fail(e.code || 'ONCHAIN_WRITE_FAILED', `The catalog was not published: ${e.message}${extra ? ` ${extra}` : ''}`);
+      // Fix round 1 (M2): a restore that failed is said; the door serves the new bytes until the next publish.
+      const unrestored = restoreError
+        ? ` The previous catalog could not be put back (${restoreError}): the door serves ${catalogPath}, whose hash the chain does not name, until the next datasets publish.`
+        : '';
+      const refused = fail(e.code || 'ONCHAIN_WRITE_FAILED', `The catalog was not published: ${e.message}${extra ? ` ${extra}` : ''}${unrestored}`);
+      return restoreError ? { ...refused, restoreError } : refused;
     }
     const record = { hash: local.hash, entryName: chosen.entryName, txid: written.txid, at: now().toISOString() };
     if (written.written) writeFileAtomic(publishedRecordPath(agentDir), JSON.stringify(record, null, 2));
@@ -315,6 +320,8 @@ async function runDatasetsPublish({
       created: !!chosen.created,
       // What a created entry was priced from (said to the operator); null for an entry that already existed.
       entryPricing: chosen.created ? entryPricing : null,
+      // --entry-price given for an entry that exists: publish never reprices it (fix round 1, M4; the CLI says so).
+      entryPriceIgnored: !!entryPrice && !chosen.created,
       snapshotPath,
       catalogPath,
       datasets: local.datasets,
@@ -325,12 +332,14 @@ async function runDatasetsPublish({
   }
 }
 
+/** Put the served catalog back as it was. null when done; the reason when not (the caller says it). */
 function restore(catalogPath, previous) {
   try {
     if (previous) writeFileAtomic(catalogPath, previous);
     else fs.rmSync(catalogPath, { force: true });
-  } catch {
-    // Said by the caller's refusal; the door then serves bytes the chain does not name until the next publish.
+    return null;
+  } catch (e) {
+    return (e && e.message) || String(e);
   }
 }
 

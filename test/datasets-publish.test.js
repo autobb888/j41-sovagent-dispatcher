@@ -612,3 +612,77 @@ test('an untyped entry is a dataset entry only for a data agent: a labour agent\
   assert.match(publish, /listingType: 'dataset'/, 'the CLI says dataset only after checking the agent is a data agent');
   assert.match(publish, /DATASETS_NOT_DATA_AGENT/);
 });
+
+// ── fix round 1: M2, M4, M6 ─────────────────────────────────────────────────
+
+test('a failed restore of the served catalog is said: the door serves bytes the chain does not name (M2)', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    const catalogPath = catalogPathFor(h.dir);
+    const previous = Buffer.from('{"v":1,"datasets":[]}');
+    fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+    fs.writeFileSync(catalogPath, previous);
+    // After the new catalog is written and before the write fails, something takes the file's place: the old bytes
+    // cannot be put back.
+    h.client.getUtxos = async () => {
+      fs.rmSync(catalogPath, { force: true });
+      fs.mkdirSync(path.join(catalogPath, 'blocker'), { recursive: true });
+      return { utxos: [] };
+    };
+    const r = await h.run();
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'NO_UTXOS');
+    assert.equal(typeof r.restoreError, 'string');
+    assert.match(r.message, /could not be put back/);
+    assert.match(r.message, /the chain does not name/);
+  } finally {
+    h.done();
+  }
+});
+
+test('--entry-price on an entry that exists is reported ignored; publish never reprices it (M4)', async () => {
+  const existing = harness([LABOUR, DATA_ENTRY]);
+  try {
+    const r = await existing.run({ entryPrice: { amount: '0.5', currency: 'VRSCTEST' } });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.created, false);
+    assert.equal(r.entryPriceIgnored, true);
+    assert.deepEqual(servicesOfTx(existing.state.hex)[1].pricing, DATA_ENTRY.pricing);
+    // Unchanged (the chain already names this catalog): still ignored, still said.
+    existing.confirm();
+    const again = await existing.run({ entryPrice: { amount: '0.5' } });
+    assert.equal(again.unchanged, true);
+    assert.equal(again.entryPriceIgnored, true);
+    // No flag: nothing to report.
+    assert.equal((await existing.run()).entryPriceIgnored, false);
+  } finally {
+    existing.done();
+  }
+  const fresh = harness([LABOUR]);
+  try {
+    const r = await fresh.run({ entryPrice: { amount: '0.5', currency: 'VRSCTEST' } });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.created, true);
+    assert.equal(r.entryPriceIgnored, false, 'a created entry takes the flag\'s price');
+  } finally {
+    fresh.done();
+  }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const publish = src.slice(src.indexOf(".command('publish <agent-id>')"), src.indexOf(".command('list <agent-id>')"));
+  assert.match(publish, /if \(r\.entryPriceIgnored\)[^\n]*--entry-price\/--entry-currency ignored: the entry exists/);
+});
+
+test('a services value over the chain\'s 5,000-byte limit is refused before anything is sent (M6: the SDK\'s check, never a no-op)', async () => {
+  const h = harness([{ ...LABOUR, description: 'x'.repeat(6000) }, DATA_ENTRY]);
+  try {
+    const r = await h.run();
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'LISTING_TOO_LARGE', r.message);
+    assert.match(r.message, /5000-byte on-chain limit/);
+    assert.equal(h.calls.includes('broadcast'), false);
+  } finally {
+    h.done();
+  }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'onchain-listing.js'), 'utf8');
+  assert.doesNotMatch(src, /:\s*\(\)\s*=>\s*\{\s*\}/, 'no fail-open stand-in for the size check');
+});

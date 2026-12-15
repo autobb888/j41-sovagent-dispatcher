@@ -6899,6 +6899,7 @@ datasetsCmd
           else console.log(`   entry price set from dataset ${p.from}: ${p.amount} ${p.currency} per row — Junction41 prices each dataset from the catalog; this price shows on listing pages`);
           if (p.pricing.length > 1) console.log(`   accepted currencies: ${p.pricing.map((x) => x.currency).join(', ')}`);
         }
+        if (r.entryPriceIgnored) console.log(`   --entry-price/--entry-currency ignored: the entry exists ("${r.entryName}"); publish never changes its price`);
         console.log(`   catalog sha256 ${r.hash}`);
         console.log(`   served at /j41/datasets/${keys.iAddress}/catalog.json from ${r.catalogPath}`);
         if (r.snapshotPath) console.log(`   identity before the write: ${r.snapshotPath}`);

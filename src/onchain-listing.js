@@ -19,13 +19,10 @@
 
 const { nameClashGroups } = require('./listing-names');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = sdkVdxf;
+// assertContentmultimapValueSizes: the chain truncates a value past 5,000 bytes; the SDK's check refuses it (fix round 1,
+// M6: never a no-op stand-in; the vendored SDK exports it).
+const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes } = sdkVdxf;
 const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, verifyIdentityWrite } = require('./identity-update');
-
-// The chain truncates a value past this (the SDK's check); an older vendored SDK may not export it.
-const assertContentmultimapValueSizes = typeof sdkVdxf.assertContentmultimapValueSizes === 'function'
-  ? sdkVdxf.assertContentmultimapValueSizes
-  : () => {};
 
 const SERVICES_KEY = VDXF_KEYS.agent.services;
 const STATUS_KEY = VDXF_KEYS.agent.status;
