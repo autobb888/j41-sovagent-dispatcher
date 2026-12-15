@@ -47,7 +47,9 @@ function raceRound({ racers, lockContent, gateContent }) {
   return new Promise((resolve) => {
     const results = new Array(kids.length).fill(null);
     let reported = 0;
+    let backstop;
     const finish = () => {
+      clearTimeout(backstop);
       for (const c of kids) { try { c.kill('SIGKILL'); } catch { /* already gone */ } }
       fs.rmSync(home, { recursive: true, force: true });
       resolve(results.filter((r) => r && r.includes('ACQUIRED')).length);
@@ -63,7 +65,7 @@ function raceRound({ racers, lockContent, gateContent }) {
       c.on('close', () => { if (results[i] === null) { results[i] = buf || 'refused'; reported++; maybeFinish(); } });
     });
     // Backstop: never hang the suite if a child dies without reporting.
-    setTimeout(() => { if (!done) { done = true; finish(); } }, 20000);
+    backstop = setTimeout(() => { if (!done) { done = true; finish(); } }, 20000);
   });
 }
 

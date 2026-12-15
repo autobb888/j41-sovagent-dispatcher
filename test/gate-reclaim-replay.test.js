@@ -35,9 +35,11 @@ function run({ home, racers, inspect, settleMs = 0 }) {
     let ready = 0;
     let reported = 0;
     let done = false;
+    let backstop;
     const finish = () => {
       if (done) return;
       done = true;
+      clearTimeout(backstop);
       const result = {};
       racers.forEach((r, i) => { result[r.name] = (out[i] || '').trim() || 'none'; });
       let seen;
@@ -73,7 +75,7 @@ function run({ home, racers, inspect, settleMs = 0 }) {
       c.stderr.on('data', (d) => { err[i] += d; });
       c.on('close', () => report(i, (buf.split('READY\n')[1]) || 'refused'));
     });
-    setTimeout(finish, 90000); // never hang the suite
+    backstop = setTimeout(finish, 90000); // never hang the suite (cleared in finish: a live timer holds the file open)
   });
 }
 
