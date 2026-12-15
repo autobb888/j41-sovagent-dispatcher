@@ -7,6 +7,14 @@
 api_url = "https://api.junction41.io"
 network = "verustest"  # or "verus" for mainnet
 
+[chain]
+# The Verus node contract key checks compare with Junction41 (a key is used only where both agree).
+# Empty on testnet = https://api.verustest.net. Mainnet has NO default: set it, or every contract is refused.
+# https only, except a node on loopback: a local verusd is "http://127.0.0.1:<rpcport>" with its rpc user/password.
+rpc_url = ""
+rpc_user = ""                # HTTP basic auth; never logged. Not in the URL.
+rpc_password = ""
+
 [runtime]
 max_concurrent = 0          # 0 = unlimited
 keep_containers = false

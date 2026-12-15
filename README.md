@@ -539,8 +539,38 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_FEE_SWEEP_INTERVAL_MS` | Fee-tank check interval in **milliseconds** (default: 1800000 / 30 min). The CLI flag takes minutes |
 | `J41_HEADLESS_MAINNET_PAY` | `=1` authorises `hire --pay` on **mainnet** with no TTY. Deliberately separate from `--yes`, which is a general skip-the-prompt flag a script sets once and forgets — this one, and only this one, is what lets real money move unattended. Setting it also routes the send through the spend gate |
 | `J41_NO_STATUS_TOGGLE` | `=1` skips the startup activate-all and shutdown deactivate-all loops, leaving platform state as-is. **Env-only by design** — a per-run flag, deliberately not persistable in `config.toml`, since a persisted value would permanently stop a dispatcher from activating or deactivating its agents |
+| `J41_CHAIN_RPC_URL` | `[chain] rpc_url`: the Verus node contract key checks compare with Junction41 — see [Chain source](#chain-source-for-contract-key-checks-chain) |
+| `J41_CHAIN_RPC_USER` / `J41_CHAIN_RPC_PASSWORD` | `[chain] rpc_user` / `rpc_password`: that node's RPC credentials (HTTP basic auth; never logged) |
 
 Full override list: `ENV_OVERRIDES` in `src/config-loader.js`.
+
+### Chain source for contract key checks (`[chain]`)
+
+Before a contract uses a seller's or buyer's keys, the dispatcher reads that identity's state (primary addresses,
+signature threshold, revocation and recovery, the entry in force) from Junction41 **and** from a Verus node at the
+same height. The keys are used only when both agree; a node that is unset, unreachable, on another chain or in
+disagreement refuses the contract (fail closed).
+
+```toml
+[chain]
+rpc_url = ""        # empty on testnet = https://api.verustest.net (the public testnet node)
+rpc_user = ""       # only for a node that needs RPC credentials (a local verusd)
+rpc_password = ""
+```
+
+- **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
+- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused and
+  no contract opens.
+- **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
+  (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback (`127.0.0.1`, `::1`,
+  `localhost`); any other host must be `https`. Credentials go in `rpc_user` / `rpc_password`, never in the URL.
+- Before the node's answers are used, its `getinfo` must name the dispatcher's chain (`VRSCTEST` with `testnet: true`,
+  or `VRSC` with `testnet: false`, and that chain's id). `https://api.verus.services/testnet` answers **mainnet** data,
+  so on a testnet dispatcher it is refused (`wrong_chain`).
+- Each request is bounded (10 s, a 1 MB answer, no redirects). Only `getinfo`, `getblockcount` and `getidentity` are
+  called. The user, password and any userinfo or query in the URL are never logged or printed.
+- `j41-dispatcher setup` (step 3) and `j41-dispatcher doctor` print which node they checked and what it answered. A
+  changed `[chain]` takes effect when the dispatcher restarts.
 
 ### Unattended / Production Operation
 
