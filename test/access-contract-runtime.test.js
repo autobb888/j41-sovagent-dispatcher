@@ -303,7 +303,7 @@ test('an agent\'s contract wallet pays through its session and holds new sends w
   status = new Error('Junction41 is down');
   assert.equal((await w.pending()).txid, 'f'.repeat(64), 'no answer: held');
   const login = state._testAgentSession;
-  state._testAgentSession = {};
+  state._testAgentSession = null; // a real login, and it fails
   assert.equal((await w.pending()).txid, 'f'.repeat(64), 'no session to ask through: held');
   state._testAgentSession = login;
   status = { confirmations: 1, status: 'confirmed' };

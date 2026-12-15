@@ -211,6 +211,13 @@ test('wiring 10: the first start after the upgrade takes the harness events out 
   assert.deepEqual(resumed(again, 3), [[901, 'contract.ended']]);
   again.record('contract.settled', { localId: L1, state: 'settled' });
   assert.deepEqual(resumed(again, 901), [[902, 'contract.settled']]);
+  // Restarted before anything was recorded: the number reached in the shared file still counts.
+  const quiet = fs.mkdtempSync(path.join(TEST_HOME, 'ev-old-quiet-'));
+  fs.writeFileSync(path.join(quiet, 'events.jsonl'), `${old(3, 'contract.active')}\n${busLine(900)}\n`);
+  logOver(quiet);
+  const later = logOver(quiet);
+  later.record('contract.ended', { localId: L1, state: 'ended' });
+  assert.deepEqual(resumed(later, 3), [[901, 'contract.ended']]);
 });
 
 test('wiring 10: an id the log cannot go on from is answered with a reset, never with silence', () => {
