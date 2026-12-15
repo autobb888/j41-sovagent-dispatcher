@@ -844,4 +844,4 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
 }
 
 module.exports = {
-  pieces, responseText, requestMessages, CHUNK_JSON_MAX, createServeEngine, handleContractPost, lookupAcrossRuntimes, contractUpstream, CONTRACT_BODY_LIMIT, OUTCOME_OF, fromSats, CHECKPOINT_CALLS, CHECKPOINT_MS };
+  pieces, responseText, requestMessages, declaredOutUnits, CHUNK_JSON_MAX, createServeEngine, handleContractPost, lookupAcrossRuntimes, contractUpstream, CONTRACT_BODY_LIMIT, OUTCOME_OF, fromSats, CHECKPOINT_CALLS, CHECKPOINT_MS };

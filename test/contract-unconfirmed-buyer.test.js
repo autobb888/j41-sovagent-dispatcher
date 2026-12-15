@@ -268,6 +268,235 @@ nodeTest('M4: a seller that is stopping 14 minutes of every 15 uses up its two h
   assert.ok(at.every((i) => i < 12 * 15));
 });
 
+// ── Fix round 2: every other refusal of the seller's counts as failed, unless it can be the buyer's own doing ──
+
+const sellerRec = (w, fn) => w.w.store.update(w.localId, fn);
+const inState = (state) => (w) => { sellerRec(w, (r) => { r.state = state; }); return () => sellerRec(w, (r) => { r.state = 'active'; }); };
+/** The seller says the credit is gone, whatever was paid (on a pass it has to take it for a metered one to say so). */
+function noCredit(w) {
+  const was = { mode: w.w.store.get(w.localId).mode, creditedSats: sellerL(w).creditedSats };
+  sellerRec(w, (r) => { r.mode = 'metered_term'; r.ledger.creditedSats = '0'; });
+  return () => sellerRec(w, (r) => { r.mode = was.mode; r.ledger.creditedSats = was.creditedSats; });
+}
+
+// The review's probe: 120 calls, one a minute, 118 of them refused with one word.
+for (const [mode, reason, refuse] of [
+  ['per_request', 'contract_suspended', inState('suspended')], ['per_request', 'contract_paused', inState('paused')], ['per_request', 'contract_ended', inState('ended')],
+  ['per_request', 'no_credit', noCredit], ['pass', 'contract_suspended', inState('suspended')], ['pass', 'no_credit', noCredit],
+]) {
+  nodeTest(`fix 2: ${mode}: a seller that refuses 118 of 120 calls with ${reason} has 118 errors`, { timeout: 60_000 }, async (t) => {
+    const w = await stoppable(t, mode === 'pass' ? { mode, budget: '10' } : {});
+    await w.call();
+    const undo = refuse(w);
+    for (let i = 0; i < 118; i += 1) { w.clock += 60; await refused(w, reason); }
+    undo();
+    await w.call();
+    assert.deepEqual([w.L().measure.calls, w.L().measure.errors], [120, 118]);
+    assert.deepEqual([w.L().prevHour.failed, w.L().hour.failed], [59, 59]);
+  });
+}
+
+/** A buyer whose first answer cost more than it deposited: `units` is what the model said. */
+const spent = (t, units = 12_000) => wiredActive(t, { world: { upstream: async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+  body: Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'abcd'.repeat(units) } }] })) }) } });
+
+test('fix 2: a buyer out of credit by its own count too does not blame the seller; once its top-up is counted, it does', async (t) => {
+  const w = await spent(t);
+  assert.equal((await w.call()).status, 200);
+  assert.match(w.L().balance, /^-/);
+  for (let i = 0; i < 5; i += 1) { w.clock += 60; await refused(w, 'no_credit'); }
+  assert.deepEqual([counted(w)[2], w.L().hour.failed], [0, 0]);
+  await topUp(w);
+  assert.equal((await w.call()).status, 200);
+  assert.equal(w.L().deposits, '2', 'the receipt counts the top-up');
+  sellerRec(w, (r) => { r.ledger.cumUnits = 20_000; r.ledger.cumPriceSats = r.ledger.creditedSats; });
+  // 24,000 units at 0.0001 are more than the 2 paid in.
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 0);
+  // The seller's signed count is a little above the buyer's own, as two counts of a text may be: that one is what is billed.
+  const counts = (own, acc) => w.store.update(w.localId, (r) => { r.ledger.own = { units: own }; r.ledger.acc = { ...r.ledger.acc, units: acc }; });
+  counts(19_800, 20_000);
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 0);
+  counts(19_800, 19_900);
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 1);
+});
+
+test('fix 2: a purchase the seller leaves unanswered for an unconfirmed payment: the owner is told why, also when that contract is over', async (t) => {
+  const { buyerView } = require('../src/harness-owner');
+  const OFF = { approvals: { forContract: () => null }, autoTopUp: { status: () => null } };
+  const w = await wiredActive(t);
+  unshown(w);
+  await refused(w, 'payment_unconfirmed');
+  const since = w.clock;
+  const first = w.rec();
+  await w.engine.endContract(w.localId, 'buyer');
+  sellerRec(w, (r) => { r.unconfirmed = [first.txid]; r.unconfirmedAt = { [first.txid]: { since: 1 } }; });
+  w.clock += 700;
+  const { localId } = w.buy();
+  for (let i = 0; i < 40 && !w.store.get(localId).outcome; i += 1) { await tick(); w.clock += 60; }
+  assert.equal(await w.engine.whenDone(localId), 'seller_unavailable');
+  const views = () => w.engine.listContracts().map((r) => ({ ...r, agentId: 'agent-b' }));
+  const said = (id) => { const records = views(); return buyerView(records.find((r) => r.nonce === id), { ...OFF, at: w.clock, records }).unconfirmed; };
+  const v = said(localId);
+  assert.deepEqual([v.txids, v.since], [[first.txid], since]);
+  assert.match(v.text, new RegExp(`has not confirmed your payment .*${first.txid}.*${first.id}`));
+  assert.match(v.text, /new requests? .*unanswered.*do not pay again/i);
+  assert.equal(w.sends.length, 1);
+});
+
+test('fix 2: a top-up the seller does not count yet is waited for out of the two hours; then its no_credit is a failed call', async (t) => {
+  const w = await spent(t);
+  await w.call();
+  // What a renewal carried in is waited for the same way.
+  w.store.update(w.localId, (r) => { r.carriedSats = '50000000'; });
+  await refused(w, 'no_credit');
+  assert.deepEqual(counted(w), [1, 1, 0]);
+  w.store.update(w.localId, (r) => { delete r.carriedSats; });
+  await topUp(w);
+  const at = measured(w)[0];
+  sellerRec(w, (r) => { r.ledger.creditedSats = '100000000'; }); // Junction41's news of it has not reached the seller
+  await refused(w, 'no_credit');
+  w.clock += 7197;
+  await refused(w, 'no_credit');
+  assert.deepEqual([measured(w)[0], counted(w)[2]], [at, 0]);
+  assert.deepEqual(w.events('contract.payment_unconfirmed'), [], 'it does not say that its node shows no payment');
+  w.clock += 60;
+  await refused(w, 'no_credit');
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 2);
+  // A top-up that would not pay for a call either changes nothing: the buyer is out of credit.
+  w.store.update(w.localId, (r) => { r.topups[0].amount = '0.1'; });
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 2);
+});
+
+test('fix 2: a call refused no_credit for what the buyer\'s own other call holds is not the seller failing; alone, it is', async (t) => {
+  const w = await wiredActive(t, { world: { quietWaitMs: 50, serveOpts: { upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }) } } });
+  await w.call();
+  const errors = () => counted(w)[2];
+  let answer;
+  const real = w.upstream;
+  w.upstream = async (c) => { await new Promise((r) => { answer = r; }); return real(c); };
+  const held = w.call(); // it declares no max_tokens: the seller holds the model's whole output, more than the deposit
+  await until(() => answer, 'the first call is at the model');
+  await refused(w, 'no_credit');
+  assert.equal(errors(), 0);
+  answer();
+  assert.equal((await held).status, 200);
+  const undo = noCredit(w);
+  await refused(w, 'no_credit');
+  assert.equal(errors(), 1);
+  undo();
+  // One that declares a small output holds little: the credit is not gone for it.
+  answer = null;
+  const small = w.engine.contractCall(w.localId, { path: '/v1/chat/completions', body: JSON.stringify({ model: 'm', max_tokens: 5, messages: [{ role: 'user', content: 'hi' }] }) });
+  await until(() => answer, 'the small call is at the model');
+  const again = noCredit(w);
+  await refused(w, 'no_credit');
+  assert.equal(errors(), 2);
+  // Nor are two that are out together, whichever of them went first.
+  const answers = [];
+  w.server.rules.beforeAnswer = () => new Promise((r) => answers.push(r));
+  const both = [refused(w, 'no_credit')];
+  await until(() => answers.length === 1, 'the first is refused, its answer on the way');
+  both.push(refused(w, 'no_credit'));
+  await until(() => answers.length === 2, 'the second too');
+  w.server.rules.beforeAnswer = null;
+  for (const go of answers) go();
+  await Promise.all(both);
+  assert.equal(errors(), 2);
+  again();
+  answer();
+  await small;
+});
+
+test('fix 2: a data query is out of credit below one unit price: the seller is not blamed there, and is above it', async (t) => {
+  const w = await wiredActive(t, { data: true });
+  await w.call();
+  const no = (e) => e.code === 'no_credit';
+  const undo = noCredit(w);
+  await assert.rejects(w.call(), no);
+  assert.equal(counted(w)[2], 1);
+  undo();
+  // 10,000 queries at 0.0001 are what was paid in.
+  w.store.update(w.localId, (r) => { r.ledger.own = { units: 9999 }; });
+  noCredit(w);
+  await assert.rejects(w.call(), no);
+  assert.equal(counted(w)[2], 2, 'one is left');
+  // One whose receipt was lost may have been billed.
+  w.store.update(w.localId, (r) => { r.ledger.unreceipted = 1; });
+  await assert.rejects(w.call(), no);
+  assert.equal(counted(w)[2], 2);
+  // Half the price of a query is left: it pays for none.
+  w.store.update(w.localId, (r) => { r.ledger.deposits = '1.00005'; });
+  await assert.rejects(w.call(), no);
+  assert.equal(counted(w)[2], 2);
+});
+
+test('fix 2: a pass has no credit to run out of, also one that cost nothing', async (t) => {
+  const w = await wiredActive(t, {}, { mode: 'pass', budget: '10' });
+  w.store.update(w.localId, (r) => { r.price = '0'; });
+  noCredit(w);
+  await refused(w, 'no_credit');
+  assert.equal(counted(w)[2], 1);
+});
+
+test('fix 2: contract_suspended is not the seller failing once the buyer\'s record says so too, read again from Junction41 when the two differ', async (t) => {
+  const w = await wiredActive(t);
+  await w.call();
+  // Junction41 suspended it while the call was on its way: the buyer had not heard.
+  inState('suspended')(w);
+  w.w.records.set(w.id, { ...w.w.records.get(w.id), state: 'suspended' });
+  await refused(w, 'contract_suspended');
+  assert.deepEqual([w.rec().state, counted(w)[2], w.L().hour.failed], ['suspended', 0, 0]);
+  await refused(w, 'contract_suspended');
+  assert.equal(counted(w)[2], 0);
+});
+
+test('fix 2: while Junction41 says active it is the seller failing; Junction41 is asked once a minute, and one that does not answer excuses nothing', async (t) => {
+  const w = await wiredActive(t);
+  await w.call();
+  inState('suspended')(w);
+  const asked = () => w.server.hits.filter((h) => h === `GET /v1/contracts/${w.id}`).length;
+  const before = asked();
+  for (let i = 0; i < 5; i += 1) await refused(w, 'contract_suspended');
+  assert.deepEqual([asked() - before, counted(w)[2]], [1, 5]);
+  w.clock += 60;
+  const real = w.client.getContract;
+  w.client.getContract = async () => { throw E(503, 'DOWN'); };
+  await refused(w, 'contract_suspended');
+  w.client.getContract = real;
+  assert.equal(counted(w)[2], 6);
+});
+
+test('fix 2: contract_paused for a call that was out when this buyer paused is its own doing', async (t) => {
+  const w = await wiredActive(t);
+  await w.call();
+  inState('paused')(w);
+  w.server.rules.relay = () => { w.store.update(w.localId, (r) => { r.paused = { reason: 'owner', at: w.clock }; }); return null; };
+  await refused(w, 'contract_paused');
+  assert.equal(counted(w)[2], 0);
+});
+
+test('fix 2: what the buyer caused is not counted, whatever it says; any other word is the seller\'s, whatever its status', async (t) => {
+  const w = await wiredActive(t);
+  await w.call();
+  inState('suspended')(w);
+  const says = async (status, reason) => {
+    w.tamperMsg = (m) => (m.reason ? { reqId: m.reqId, status, reason } : null);
+    w.tamperOutcome = (o) => (reason === 'checkpoint_required' ? reason : o);
+    await refused(w, reason);
+    return counted(w)[2];
+  };
+  for (const [status, reason] of [[409, 'replay'], [400, 'key_confirm'], [409, 'checkpoint_required'], [400, 'bad_frame'], [400, 'incomplete_request']]) {
+    assert.equal(await says(status, reason), 0, reason);
+  }
+  assert.equal(await says(404, 'unknown_path'), 1);
+  assert.equal(await says(409, 'not_today'), 2);
+});
+
 // ── M5 ──
 
 test('M5: the pause after a kill shows the count the seller gave, not the buyer\'s own twice', async (t) => {
