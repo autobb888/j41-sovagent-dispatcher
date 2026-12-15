@@ -36,11 +36,15 @@ class Refusal extends Error {
 const refuse = (code, detail) => { throw new Refusal(code, detail); };
 
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-// Control characters: NUL cannot be stored in Postgres text or jsonb, so it is refused in every string; the other C0
-// controls are refused in title, field names and enum values (a description may keep tab, newline and carriage return).
-const C0 = /[\u0000-\u001f]/;
-const C0_DESCRIPTION = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/;
+// Unsafe text (final fix wave M-1, ruling 2026-12-15; one rule in both validators, pinned by the shared vectors): C0,
+// DEL, C1, U+2028/U+2029, the bidi controls U+202A-U+202E and U+2066-U+2069, and lone surrogates are refused in title,
+// field names and enum values. A description is held to the same rule but may keep tab, newline and carriage return.
+// NUL, which Postgres cannot store in text or jsonb, is refused in every string (the currency included).
+const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const UNSAFE_DESCRIPTION = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 const NUL = /\u0000/;
+/** M-2 ruling: `default` names a legacy seller's listing (built from the services row); a catalog never lists it. */
+const RESERVED_ID = 'default';
 const chars = (s) => Array.from(s).length;
 const onlyKeys = (o, allowed, where) => {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) refuse('BAD_RECORD', `${where} has an unknown key "${k}"`);
@@ -61,7 +65,7 @@ function checkField(f, where) {
   if (typeof f.name !== 'string' || f.name.length === 0 || chars(f.name) > MAX_FIELD_NAME_CHARS) {
     refuse('BAD_RECORD', `${where} name must be 1 to ${MAX_FIELD_NAME_CHARS} characters`);
   }
-  if (C0.test(f.name)) refuse('BAD_RECORD', `${where} name has a control character`);
+  if (UNSAFE_TEXT.test(f.name)) refuse('BAD_RECORD', `${where} name has an unsafe character`);
   if (!FIELD_TYPES.includes(f.type)) refuse('BAD_RECORD', `${where} type must be one of ${FIELD_TYPES.join(', ')}`);
   if (f.type === 'enum') {
     if (!Array.isArray(f.values) || f.values.length > MAX_ENUM_VALUES) {
@@ -71,7 +75,7 @@ function checkField(f, where) {
       if (typeof v !== 'string' || chars(v) > MAX_ENUM_VALUE_CHARS) {
         refuse('BAD_RECORD', `${where} enum values must be strings of at most ${MAX_ENUM_VALUE_CHARS} characters`);
       }
-      if (C0.test(v)) refuse('BAD_RECORD', `${where} an enum value has a control character`);
+      if (UNSAFE_TEXT.test(v)) refuse('BAD_RECORD', `${where} an enum value has an unsafe character`);
     }
   } else if (f.values !== undefined) {
     refuse('BAD_RECORD', `${where} only an enum has values`);
@@ -83,14 +87,15 @@ function checkRecord(d, i) {
   if (!isObj(d)) refuse('BAD_RECORD', `${where} is not an object`);
   onlyKeys(d, ['datasetId', 'title', 'description', 'rows', 'bytes', 'fields', 'pricing', 'contractTerms', 'status'], where);
   if (typeof d.datasetId !== 'string' || !ID_RE.test(d.datasetId)) refuse('BAD_RECORD', `${where} datasetId must match ${ID_RE}`);
+  if (d.datasetId === RESERVED_ID) refuse('BAD_RECORD', `${where} datasetId "${RESERVED_ID}" is reserved for a listing without a catalog`);
   if (typeof d.title !== 'string' || d.title.length === 0 || chars(d.title) > MAX_TITLE) {
     refuse('BAD_RECORD', `${where} title must be 1 to ${MAX_TITLE} characters`);
   }
-  if (C0.test(d.title)) refuse('BAD_RECORD', `${where} title has a control character`);
+  if (UNSAFE_TEXT.test(d.title)) refuse('BAD_RECORD', `${where} title has an unsafe character`);
   if (typeof d.description !== 'string' || chars(d.description) > MAX_DESCRIPTION) {
     refuse('BAD_RECORD', `${where} description must be at most ${MAX_DESCRIPTION} characters`);
   }
-  if (C0_DESCRIPTION.test(d.description)) refuse('BAD_RECORD', `${where} description has a control character`);
+  if (UNSAFE_DESCRIPTION.test(d.description)) refuse('BAD_RECORD', `${where} description has an unsafe character`);
   for (const k of ['rows', 'bytes']) {
     if (!Number.isSafeInteger(d[k]) || d[k] < 0) refuse('BAD_RECORD', `${where} ${k} must be an integer of 0 or more`);
   }

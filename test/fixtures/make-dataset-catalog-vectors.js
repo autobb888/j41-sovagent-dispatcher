@@ -100,7 +100,8 @@ add('unknown_top_level_key', cat([ds('alpha')]).replace('{"v":1,', '{"v":1,"extr
 add('unknown_field_key', one({ fields: [{ name: 'c', type: 'string', extra: 1 }] }), bad('BAD_RECORD'));
 add('unknown_pricing_key', one({ pricing: { currency: 'VRSC', amount: '0.0005', extra: 1 } }), bad('BAD_RECORD'));
 add('contract_terms_null', one({ contractTerms: null }), bad('BAD_RECORD'));
-add('title_lone_surrogate', one().replace('"title":"Dataset alpha"', '"title":"a\\ud800b"'), good(1));
+// Final fix wave (M-1): a lone surrogate is unsafe text (it was accepted before the catalog format became public).
+add('title_lone_surrogate', one().replace('"title":"Dataset alpha"', '"title":"a\\ud800b"'), bad('BAD_RECORD'));
 add('empty_catalog_ok', cat([]), good(0));
 // Control characters (fix round 1): NUL in any string; other C0 in title, field names and enum values; a description keeps \t \n \r.
 add('title_nul', one({ title: 'a\u0000b' }), bad('BAD_RECORD'));
@@ -114,6 +115,43 @@ add('field_name_newline', one({ fields: [{ name: 'a\nb', type: 'string' }] }), b
 add('enum_value_nul', one({ fields: [{ name: 'c', type: 'enum', values: ['ok', 'a\u0000b'] }] }), bad('BAD_RECORD'));
 add('enum_value_escape_char', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u001bb'] }] }), bad('BAD_RECORD'));
 add('currency_nul', one({ pricing: { currency: 'VR\u0000SC', amount: '0.0005' } }), bad('BAD_RECORD'));
-add('title_del_and_nbsp_ok', one({ title: 'a\u007f\u00a0b' }), good(1));
+// Final fix wave (M-1, ruling 2026-12-15): one unsafe-text rule for title, description, field names and enum values in
+// both validators: C0 (a description keeps tab, newline and carriage return), DEL, C1, U+2028/U+2029, the bidi controls
+// U+202A-U+202E and U+2066-U+2069, and lone surrogates. NBSP and other printable text stay allowed. The dataset id
+// `default` is reserved for a legacy seller's listing and refused in a catalog.
+add('title_del', one({ title: 'a\u007fb' }), bad('BAD_RECORD'));
+add('title_nbsp_ok', one({ title: 'a\u00a0b' }), good(1));
+add('title_c1_nel', one({ title: 'a\u0085b' }), bad('BAD_RECORD'));
+add('title_c1_csi', one({ title: 'a\u009bb' }), bad('BAD_RECORD'));
+add('title_c1_first', one({ title: 'a\u0080b' }), bad('BAD_RECORD'));
+add('title_line_separator', one({ title: 'a\u2028b' }), bad('BAD_RECORD'));
+add('title_paragraph_separator', one({ title: 'a\u2029b' }), bad('BAD_RECORD'));
+add('title_bidi_lre', one({ title: 'a\u202ab' }), bad('BAD_RECORD'));
+add('title_bidi_rlo', one({ title: 'a\u202eb' }), bad('BAD_RECORD'));
+add('title_bidi_lri', one({ title: 'a\u2066b' }), bad('BAD_RECORD'));
+add('title_bidi_pdi', one({ title: 'a\u2069b' }), bad('BAD_RECORD'));
+add('title_neighbours_ok', one({ title: 'a\u2027\u202f\u2065\u206ab' }), good(1));
+add('title_lone_low_surrogate', one().replace('"title":"Dataset alpha"', '"title":"a\\udc00b"'), bad('BAD_RECORD'));
+add('title_reversed_pair', one().replace('"title":"Dataset alpha"', '"title":"a\\udc00\\ud800b"'), bad('BAD_RECORD'));
+add('title_escaped_pair_ok', one().replace('"title":"Dataset alpha"', '"title":"a\\ud83d\\ude00b"'), good(1));
+add('description_del', one({ description: 'a\u007fb' }), bad('BAD_RECORD'));
+add('description_c1', one({ description: 'a\u0085b' }), bad('BAD_RECORD'));
+add('description_line_separator', one({ description: 'a\u2028b' }), bad('BAD_RECORD'));
+add('description_bidi_rlo', one({ description: 'a\u202eb' }), bad('BAD_RECORD'));
+add('description_bidi_fsi', one({ description: 'a\u2068b' }), bad('BAD_RECORD'));
+add('description_lone_surrogate', one().replace('"description":"Rows of things."', '"description":"a\\ud800"'), bad('BAD_RECORD'));
+add('field_name_del', one({ fields: [{ name: 'a\u007fb', type: 'string' }] }), bad('BAD_RECORD'));
+add('field_name_c1', one({ fields: [{ name: 'a\u009fb', type: 'string' }] }), bad('BAD_RECORD'));
+add('field_name_bidi', one({ fields: [{ name: 'a\u202db', type: 'string' }] }), bad('BAD_RECORD'));
+add('field_name_paragraph_separator', one({ fields: [{ name: 'a\u2029b', type: 'string' }] }), bad('BAD_RECORD'));
+add('field_name_lone_surrogate', one().replace('"name":"weight"', '"name":"w\\ud800"'), bad('BAD_RECORD'));
+add('enum_value_del', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u007f'] }] }), bad('BAD_RECORD'));
+add('enum_value_c1', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u0090'] }] }), bad('BAD_RECORD'));
+add('enum_value_bidi', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u2067'] }] }), bad('BAD_RECORD'));
+add('enum_value_line_separator', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u2028'] }] }), bad('BAD_RECORD'));
+add('enum_value_lone_surrogate', one().replace('"values":["red","green","blue"]', '"values":["red","\\udfff","blue"]'), bad('BAD_RECORD'));
+add('id_default', one({ datasetId: 'default' }), bad('BAD_RECORD'));
+add('id_default_retired', cat([ds('alpha'), ds('default', { status: 'retired' })]), bad('BAD_RECORD'));
+add('id_default_prefix_ok', one({ datasetId: 'default-2' }), good(1));
 
 process.stdout.write(`${JSON.stringify(vectors, null, 1)}\n`);
