@@ -646,8 +646,9 @@ function planCatalogWrite(identityData, { entryName, catalogHash, listingType = 
     if (!pricing || pricing.length === 0) {
       return fail('CATALOG_ENTRY_PRICE_REQUIRED',
         `Your identity has no service named "${entryName}", so a dataset entry is created, and J41 lists no entry `
-        + 'without a price. Give it one: --entry-price <amount> --entry-currency <currency> (0 is allowed for a '
-        + 'dataset; J41 prices each dataset from the catalog, not from this entry). Nothing was written.');
+        + 'without a price. The catalog has no dataset to take one from: give it one with --entry-price <amount> '
+        + '--entry-currency <currency> (0 is allowed for a dataset; J41 prices each dataset from the catalog, not '
+        + 'from this entry). Nothing was written.');
     }
     next = { name: entryName, serviceType: 'dataset', catalog: catalogHash, status: 'active', pricing: pricing.map((e) => ({ ...e })) };
     const priceErr = firstPriceRuleError(next) || everyPriceError(next);

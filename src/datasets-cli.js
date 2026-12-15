@@ -115,7 +115,7 @@ async function buildLocalCatalog({ agentDir, agentConfig = null } = {}) {
     };
     if (d.contractTerms !== undefined) record.contractTerms = d.contractTerms;
     records.push(record);
-    summary.push({ id: d.id, file: d.file, rows: counted.count, bytes: st.size, status: d.status });
+    summary.push({ id: d.id, file: d.file, rows: counted.count, bytes: st.size, status: d.status, price: d.price });
   }
   try {
     const built = buildCatalog(records);
@@ -176,9 +176,44 @@ function snapshotIdentity(agentDir, identityData, now) {
   }
 }
 
+// The name of a dataset entry publish creates when the identity has none and --entry names none.
+const DEFAULT_ENTRY_NAME = 'Datasets';
+
+/**
+ * The price of a dataset entry publish creates (coordinator ruling 2026-12-15). J41's indexer drops an entry with no
+ * valid price, and listing pages show the entry's price; J41 prices each named catalog dataset from the catalog and
+ * ignores this one. So: the FIRST catalog dataset's per-row price and currency, then each other currency the catalog's
+ * datasets use (once, in catalog order, at the first such dataset's price) as accepted currencies. `override`
+ * ({amount, currency?}, from --entry-price/--entry-currency) replaces the primary price; its currency defaults to the
+ * first dataset's. null when there is nothing to take a price from (an empty catalog and no override).
+ * @returns {{from:string, amount:string, currency:string, pricing:Array<{currency, amount}>} | null}
+ */
+function entryPricingFor(datasets, override = null) {
+  const list = Array.isArray(datasets) ? datasets.filter((d) => d && d.price && typeof d.price.currency === 'string') : [];
+  const byCurrency = [];
+  for (const d of list) {
+    if (!byCurrency.some((c) => c.currency === d.price.currency)) byCurrency.push({ currency: d.price.currency, amount: String(d.price.amount) });
+  }
+  let primary;
+  let from;
+  if (override && override.amount != null) {
+    const currency = override.currency || (list[0] && list[0].price.currency);
+    if (!currency) return null;
+    primary = { currency: String(currency), amount: String(override.amount) };
+    from = 'flags';
+  } else {
+    if (list.length === 0) return null;
+    primary = { currency: list[0].price.currency, amount: String(list[0].price.amount) };
+    from = list[0].id;
+  }
+  const pricing = [primary, ...byCurrency.filter((c) => c.currency !== primary.currency)];
+  return { from, amount: primary.amount, currency: primary.currency, pricing };
+}
+
 /**
  * Publish the agent's dataset catalog (see the file comment). `entryName` names the dataset entry (default: the
- * identity's one dataset entry); `entryPrice` ({currency, amount}) is needed only to create an absent entry.
+ * identity's one dataset entry, else a new one named DEFAULT_ENTRY_NAME). A new entry is priced by entryPricingFor;
+ * `entryPrice` ({amount, currency?}) overrides that price. An existing entry's price is never changed.
  * `listingType` is 'dataset' only for an agent known to be a data agent: J41 reads an entry that states no type as the
  * listing's type, and the old SDK serializer wrote no type, so on any other agent an untyped entry is a labour (or
  * other) service and is never taken for the dataset entry.
@@ -191,6 +226,7 @@ async function runDatasetsPublish({
 }) {
   const local = await buildLocalCatalog({ agentDir, agentConfig });
   if (!local.ok) return local;
+  const entryPricing = entryPricingFor(local.datasets, entryPrice);
 
   const lockPath = path.join(agentDir, 'datasets', '.publish.lock');
   const lock = await acquireFileLock(lockPath, { timeoutMs: lockTimeoutMs, staleMs: Math.min(DEFAULT_STALE_MS, Math.floor(lockTimeoutMs / 2)) });
@@ -228,14 +264,10 @@ async function runDatasetsPublish({
       if (!name) {
         const found = datasetEntryOf(identityData, { listingType });
         if (!found.ok) return found;
-        name = found.name;
+        name = found.name || DEFAULT_ENTRY_NAME;
       }
-      if (!name) {
-        return fail('CATALOG_ENTRY_REQUIRED',
-          'Your identity has no dataset entry to carry the catalog. Create one: --entry "<name>" --entry-price <amount> '
-          + '--entry-currency <currency> (0 is allowed for a dataset; J41 prices each dataset from the catalog). Nothing was written.');
-      }
-      const newEntry = entryPrice ? { pricing: [{ currency: entryPrice.currency, amount: entryPrice.amount }] } : null;
+      // Used only when no entry has that name (planCatalogWrite never reprices an existing entry).
+      const newEntry = entryPricing ? { pricing: entryPricing.pricing } : null;
       chosen = planCatalogWrite(identityData, { entryName: name, catalogHash: local.hash, listingType, newEntry });
       return chosen;
     };
@@ -281,6 +313,8 @@ async function runDatasetsPublish({
       unchanged: !written.written,
       entryName: chosen.entryName,
       created: !!chosen.created,
+      // What a created entry was priced from (said to the operator); null for an entry that already existed.
+      entryPricing: chosen.created ? entryPricing : null,
       snapshotPath,
       catalogPath,
       datasets: local.datasets,
@@ -378,4 +412,7 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
   return lines;
 }
 
-module.exports = { buildLocalCatalog, runDatasetsPublish, runDatasetsList, datasetsListLines, entryInTx, publishedRecordPath };
+module.exports = {
+  buildLocalCatalog, runDatasetsPublish, runDatasetsList, datasetsListLines, entryInTx, publishedRecordPath, entryPricingFor,
+  DEFAULT_ENTRY_NAME,
+};

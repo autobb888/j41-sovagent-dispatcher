@@ -215,24 +215,103 @@ test('creates the entry when absent', async () => {
   }
 });
 
-test('an absent entry is never invented: its name and its price come from the operator, or nothing is written', async () => {
-  const h = harness([LABOUR]);
+// Coordinator ruling (2026-12-15): an absent dataset entry is created without flags. Its price and currency are the
+// FIRST catalog dataset's per-row price; its accepted currencies are the distinct currencies the catalog's datasets use
+// (each at the first such dataset's price). --entry-price / --entry-currency override the price; --entry names it.
+const PLUMS = { id: 'plums', file: 'data/plums.json', title: 'Plums', description: 'Plums, sold in VRSC.', fields: FIELDS, price: { currency: 'VRSC', amount: '0.0003' } };
+const THREE_FILES = { 'orchard.json': apples(12), 'pears.jsonl': apples(30), 'plums.json': apples(4) };
+const THREE = { datasets: [ORCHARD, PEARS, PLUMS], files: THREE_FILES };
+const newEntry = (name, hash, pricing) => ({ name, serviceType: 'dataset', catalog: hash, status: 'active', pricing });
+
+test('with no dataset entry and no flags, publish creates one priced from the first dataset, accepting every currency the catalog uses', async () => {
+  const h = harness([LABOUR], THREE);
   try {
-    const noName = await h.run();
-    assert.equal(noName.ok, false);
-    assert.equal(noName.code, 'CATALOG_ENTRY_REQUIRED');
-    assert.match(noName.message, /--entry/);
-    const noPrice = await h.run({ entryName: 'Orchard data' });
-    assert.equal(noPrice.ok, false);
-    assert.equal(noPrice.code, 'CATALOG_ENTRY_PRICE_REQUIRED');
-    assert.match(noPrice.message, /--entry-price/);
-    assert.ok(!h.calls.includes('getUtxos') && !h.calls.includes('broadcast'), 'refused before any UTXO is read');
-    assert.equal(fs.existsSync(catalogPathFor(h.dir)), false, 'the catalog written for the attempt is taken back');
-    const badPrice = await h.run({ entryName: 'Orchard data', entryPrice: { currency: 'VRSCTEST', amount: '1e3' } });
-    assert.equal(badPrice.code, 'SERVICE_PRICE_INVALID');
+    const r = await h.run();
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.created, true);
+    assert.equal(r.entryName, 'Datasets', 'the default name when --entry is not given');
+    const pricing = [{ currency: 'VRSCTEST', amount: '0.0001' }, { currency: 'VRSC', amount: '0.0003' }];
+    assert.deepEqual(servicesOfTx(h.state.hex), [LABOUR, newEntry('Datasets', r.hash, pricing)]);
+    assert.deepEqual(r.entryPricing, { from: 'orchard-2026', amount: '0.0001', currency: 'VRSCTEST', pricing });
+    const after = identityOfTx(h.state.hex);
+    for (const k of [K.displayName, K.status, REVIEW_KEY]) assert.deepEqual(after.contentmultimap[k], h.original.contentmultimap[k], k);
   } finally {
     h.done();
   }
+  // The first dataset decides the primary currency; the others follow in catalog order, once each.
+  const first = harness(undefined, { datasets: [PLUMS, ORCHARD, PEARS], files: THREE_FILES });
+  try {
+    const r = await first.run();
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(servicesOfTx(first.state.hex), [newEntry('Datasets', r.hash, [{ currency: 'VRSC', amount: '0.0003' }, { currency: 'VRSCTEST', amount: '0.0001' }])]);
+    assert.equal(r.entryPricing.from, 'plums');
+  } finally {
+    first.done();
+  }
+  // --entry names the new entry.
+  const named = harness([LABOUR]);
+  try {
+    const r = await named.run({ entryName: 'Orchard data' });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(servicesOfTx(named.state.hex)[1], newEntry('Orchard data', r.hash, [{ currency: 'VRSCTEST', amount: '0.0001' }]));
+  } finally {
+    named.done();
+  }
+  // An empty catalog has no first dataset: the price must be given, and nothing is written without it.
+  const empty = harness([LABOUR], { datasets: [], files: {} });
+  try {
+    const r = await empty.run();
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'CATALOG_ENTRY_PRICE_REQUIRED');
+    assert.match(r.message, /--entry-price/);
+    assert.ok(!empty.calls.includes('getUtxos') && !empty.calls.includes('broadcast'), 'refused before any UTXO is read');
+    assert.equal(fs.existsSync(catalogPathFor(empty.dir)), false, 'the catalog written for the attempt is taken back');
+  } finally {
+    empty.done();
+  }
+});
+
+test('--entry-price and --entry-currency override the derived entry price', async () => {
+  const cases = [
+    [{ currency: 'VRSCTEST', amount: '0' }, [{ currency: 'VRSCTEST', amount: '0' }, { currency: 'VRSC', amount: '0.0003' }]],
+    [{ amount: '0.5' }, [{ currency: 'VRSCTEST', amount: '0.5' }, { currency: 'VRSC', amount: '0.0003' }]],
+    [{ currency: 'VRSC', amount: '0' }, [{ currency: 'VRSC', amount: '0' }, { currency: 'VRSCTEST', amount: '0.0001' }]],
+  ];
+  for (const [entryPrice, pricing] of cases) {
+    const h = harness([LABOUR], THREE);
+    try {
+      const r = await h.run({ entryPrice });
+      assert.equal(r.ok, true, r.message);
+      assert.deepEqual(servicesOfTx(h.state.hex)[1], newEntry('Datasets', r.hash, pricing), JSON.stringify(entryPrice));
+      assert.equal(r.entryPricing.from, 'flags');
+    } finally {
+      h.done();
+    }
+  }
+  const bad = harness([LABOUR], THREE);
+  try {
+    assert.equal((await bad.run({ entryPrice: { currency: 'VRSCTEST', amount: '1e3' } })).code, 'SERVICE_PRICE_INVALID');
+    assert.ok(!bad.calls.includes('broadcast'));
+  } finally {
+    bad.done();
+  }
+});
+
+test('an existing entry\'s price is never changed by publish, flags or not', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], THREE);
+  try {
+    const r = await h.run({ entryPrice: { currency: 'VRSC', amount: '5' } });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.created, false);
+    assert.equal(r.entryPricing, null, 'no price is chosen for an entry that exists');
+    assert.deepEqual(servicesOfTx(h.state.hex), [LABOUR, { ...DATA_ENTRY, catalog: r.hash }]);
+  } finally {
+    h.done();
+  }
+  const plan = planCatalogWrite(identityWith([DATA_ENTRY]), {
+    entryName: 'Orchard data', catalogHash: HASH_A, newEntry: { pricing: [{ currency: 'VRSC', amount: '5' }] },
+  });
+  assert.deepEqual(writtenServices(plan.vdxfAdditions)[0].pricing, DATA_ENTRY.pricing);
 });
 
 test('refuses a dataset whose file is missing', async () => {
@@ -485,6 +564,10 @@ test('cli.js registers datasets publish|list and serves every data agent through
   assert.match(src, /runDatasetsPublish\(/);
   assert.match(src, /runDatasetsList\(/);
   assert.match(src, /--entry-price <amount>/);
+  const publish = src.slice(src.indexOf(".command('publish <agent-id>')"), src.indexOf(".command('list <agent-id>')"));
+  assert.match(publish, /entry price set from dataset \$\{[^}]+\}: \$\{[^}]+\} \$\{[^}]+\} per row/, 'the chosen price is said');
+  assert.match(publish, /Junction41 prices each dataset from the catalog; this price shows on listing pages/);
+  assert.doesNotMatch(publish, /go together/, 'no flag is required to create the entry');
   const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('createOrchardDoor({') + 3000);
   assert.match(door, /sellers:/, 'the door is told every data agent');
   assert.match(door, /opts && opts\.seller/, 'a catalog route reads the job through the agent it names');
@@ -507,10 +590,12 @@ test('an untyped entry is a dataset entry only for a data agent: a labour agent\
   const { serviceType, ...untypedLabour } = LABOUR;
   const h = harness([untypedLabour]);
   try {
-    // No listing type given (not known to be a data agent): the untyped service is not taken for the dataset entry.
+    // No listing type given (not known to be a data agent): the untyped service is not taken for the dataset entry;
+    // a new one is created beside it and the service is carried as it is.
     const r = await h.run();
-    assert.equal(r.code, 'CATALOG_ENTRY_REQUIRED');
-    assert.ok(!h.calls.includes('broadcast'));
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.entryName, 'Datasets');
+    assert.deepEqual(servicesOfTx(h.state.hex), [untypedLabour, newEntry('Datasets', r.hash, [{ currency: 'VRSCTEST', amount: '0.0001' }])]);
     const named = await h.run({ entryName: 'Code review' });
     assert.equal(named.code, 'SERVICE_NOT_DATASET');
     // A data agent's untyped entry is its dataset entry (J41 reads it as the listing's type).

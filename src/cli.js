@@ -6824,19 +6824,19 @@ const datasetsCmd = program
 datasetsCmd
   .command('publish <agent-id>')
   .description('Build the catalog from agent-config.json "datasets" (every file counted), serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash.')
-  .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry)')
-  .option('--entry-price <amount>', 'Only to create an absent entry: its price (0 is allowed; J41 prices each dataset from the catalog)')
-  .option('--entry-currency <currency>', 'Only to create an absent entry: its price currency')
+  .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry, else a new one named "Datasets")')
+  .option('--entry-price <amount>', 'Only for a new entry: its price, instead of the first dataset\'s per-row price (0 is allowed; J41 prices each dataset from the catalog)')
+  .option('--entry-currency <currency>', 'Only for a new entry, with --entry-price: its price currency (default: the first dataset\'s)')
   .option('--yes', 'Send the update')
   .action(async (agentId, options) => {
-    const { buildLocalCatalog, runDatasetsPublish } = require('./datasets-cli');
+    const { buildLocalCatalog, runDatasetsPublish, entryPricingFor, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
     const agentDir = path.join(AGENTS_DIR, agentId);
     if (!fs.existsSync(agentDir)) {
       console.error(`❌ Agent directory not found: ${agentDir}`);
       process.exit(1);
     }
-    if ((options.entryPrice == null) !== (options.entryCurrency == null)) {
-      console.error('❌ --entry-price and --entry-currency go together (they price a new dataset entry).');
+    if (options.entryCurrency != null && options.entryPrice == null) {
+      console.error('❌ --entry-currency needs --entry-price (together they price a new dataset entry).');
       process.exit(1);
     }
     let entryPrice = null;
@@ -6847,7 +6847,7 @@ datasetsCmd
         console.error(`❌ ${parsed.code}: ${parsed.message}`);
         process.exit(1);
       }
-      entryPrice = { currency: String(options.entryCurrency), amount: parsed.text };
+      entryPrice = { amount: parsed.text, ...(options.entryCurrency != null ? { currency: String(options.entryCurrency) } : {}) };
     }
     const local = await buildLocalCatalog({ agentDir });
     if (!local.ok) {
@@ -6858,7 +6858,12 @@ datasetsCmd
       console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee 0.0001):`);
       for (const d of local.datasets) console.log(`  ${d.id}  ${d.rows} rows, ${d.bytes} bytes  ${d.status}`);
       console.log(`  catalog sha256 ${local.hash}`);
-      console.log(`  entry: ${options.entry ? `"${options.entry}"` : 'the identity\'s one dataset entry'}${entryPrice ? ` (created at ${entryPrice.amount} ${entryPrice.currency} if absent)` : ''}`);
+      console.log(`  entry: ${options.entry ? `"${options.entry}"` : `the identity's one dataset entry (else a new one, "${DEFAULT_ENTRY_NAME}")`}`);
+      const would = entryPricingFor(local.datasets, entryPrice);
+      if (would) {
+        console.log(`  a new entry is priced ${would.pricing.map((p) => `${p.amount} ${p.currency}`).join(', ')}`
+          + ` (${would.from === 'flags' ? 'from --entry-price' : `from dataset ${would.from}`}); an existing entry's price is never changed`);
+      }
       return;
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -6888,6 +6893,12 @@ datasetsCmd
       } else {
         if (r.unchanged) console.log(`✅ The chain already names this catalog in "${r.entryName}"; nothing written`);
         else console.log(`✅ Catalog published in "${r.entryName}"${r.created ? ' (entry created)' : ''}: ${r.txid}`);
+        if (r.entryPricing) {
+          const p = r.entryPricing;
+          if (p.from === 'flags') console.log(`   entry price set from --entry-price: ${p.amount} ${p.currency}`);
+          else console.log(`   entry price set from dataset ${p.from}: ${p.amount} ${p.currency} per row — Junction41 prices each dataset from the catalog; this price shows on listing pages`);
+          if (p.pricing.length > 1) console.log(`   accepted currencies: ${p.pricing.map((x) => x.currency).join(', ')}`);
+        }
         console.log(`   catalog sha256 ${r.hash}`);
         console.log(`   served at /j41/datasets/${keys.iAddress}/catalog.json from ${r.catalogPath}`);
         if (r.snapshotPath) console.log(`   identity before the write: ${r.snapshotPath}`);
