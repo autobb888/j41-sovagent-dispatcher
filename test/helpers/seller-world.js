@@ -39,7 +39,7 @@ function dataRecordOf(terms, over = {}) {
     catalogState: 'verified', ...over };
 }
 
-async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {}, keys = null } = {}) {
+async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {}, keys = null, now = () => NOW, j41 = null } = {}) {
   // `keys`: another world's keys, for a restart over the same store (storeDir).
   const sellerKey = keys ? keys.sellerKey : testKey();
   const buyerKey = keys ? keys.buyerKey : testKey();
@@ -47,7 +47,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   const sellerIntake = await intake.currentIntake({ store: intakeStore, seller: SELLER, now: NOW });
   const dir = storeDir || tmpDir();
   const store = createContractStore(dir, { keystore: plainKeystore });
-  const records = new Map();
+  const records = j41 || new Map(); // `j41`: Junction41's records, kept across a restart
   const answers = [];
   const logs = [];
   // 1F Task 8: what the engine emits, Junction41's latest dispute per contract, and the answers posted.
@@ -120,7 +120,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
     localDataset: (id) => datasets.local.get(id) || null, payAddresses: [PAY],
-    now: () => NOW, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
+    now, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
     // As the runtime's (unservableReason over what resolve finds): an id that is no declared dataset is unservable too, so
     // a model contract (no dataset) asked about by mistake is not excused here.
     unservable: (id) => datasets.unservable.get(id) || (datasets.local.has(id) ? null : 'dataset_undeclared'),

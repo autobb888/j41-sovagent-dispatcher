@@ -28,9 +28,9 @@ test('a payment is confirmed when the node holds it and it gives the address at 
 });
 
 test('anything else is not: too little, another address, a shared or unknown script, an orphaned block, another transaction, not seen, another currency', async () => {
-  const no = async (answer, why, w) => {
+  const no = async (answer, why, w, is = false) => {
     const c = checker(answer);
-    assert.equal(await c.check(w), false, why);
+    assert.equal(await c.check(w), is, why);
     assert.equal(c.lines.length, 1, `${why}: the log says why`);
   };
   await no(tx([out(49_999_999)]), 'one satoshi short');
@@ -42,7 +42,7 @@ test('anything else is not: too little, another address, a shared or unknown scr
   await no({ ...tx([out(50_000_000)]), txid: 'cd'.repeat(32) }, 'another transaction');
   await no({ txid: TX }, 'no outputs');
   await no(null, 'not seen');
-  await no(() => { throw Object.assign(new Error('no answer'), { code: 'CHAIN_RPC_UNREACHABLE' }); }, 'unreachable');
+  await no(() => { throw Object.assign(new Error('no answer'), { code: 'CHAIN_RPC_UNREACHABLE' }); }, 'unreachable: no answer either way', want, null);
   await no(tx([out(50_000_000)]), 'another currency', { ...want, currency: 'iToken' });
 });
 
@@ -54,7 +54,7 @@ test('a node that does not look up transactions leaves Junction41\'s word, said 
   assert.match(c.lines[0], /Junction41's word/);
   assert.equal(createTxCheck({ source: chainSourceFromConfig({ platform: { network: 'verus' }, chain: {} }, { mainnet: true }) }), null, 'mainnet with no rpc_url');
   const refused = createTxCheck({ source: chainSourceFromConfig({ platform: { network: 'verustest' }, chain: { rpc_url: 'http://example.com' } }) });
-  assert.equal(await refused(TX, want), false, 'a refused chain source checks nothing, so nothing is credited');
+  assert.equal(await refused(TX, want), null, 'a refused chain source checks nothing, so nothing is credited');
 });
 
 test('the chain source reads a transaction with getrawtransaction, and null for one it has not got', async () => {

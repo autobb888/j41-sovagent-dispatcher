@@ -13,7 +13,7 @@ const { createIntakeStore, currentIntake, publishIntake, retireEpochs, startInta
 const { createContractStore } = require('./access-contract-store');
 const { createKeyCheckState, createKeyChecker, j41Source, chainvueSource } = require('./access-contract-keycheck');
 const { createContractSigner, createIntakeSigner } = require('./sign-broker');
-const { createSellerEngine } = require('./access-contract-seller');
+const { createSellerEngine, LIVE } = require('./access-contract-seller');
 const { readOnChainServices, findOne, serviceTypeOf } = require('./onchain-listing');
 const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
@@ -23,6 +23,8 @@ const RETIRE_AFTER_SECONDS = 2 * 3600;
 const RECONCILE_MS = 5 * 60_000;
 /** A payment this dispatcher's node has not seen yet is looked up again after these waits; then at each reconcile. */
 const RECHECK_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
+/** W3 (M3): a call on a contract that is not active here reads it from Junction41 again, at most this often (seconds). */
+const CALL_READ_S = 5;
 /** A sold contract that is over: refused, never paid, or the request was answered "full". */
 const OVER = new Set(['refused', 'expired_unpaid', 'full']);
 
@@ -99,7 +101,7 @@ function createContractRuntime({
     random: crypto.randomBytes, emit,
     // 2B final fix wave (I1, I2): a dataset retired, dropped or over the cap is refused at accept and ends its contracts.
     unservable: (id) => unservableReason(datasets.resolve(id)),
-    onUncredited: recheckLater,
+    onUncredited: recheckLater, tellAfterS: RECHECK_MS.reduce((a, b) => a + b, 0) / 1000,
   });
   // A stop: no more accepts and no more timers; what the stores hold is written by stop(), later.
   let quiet = false;
@@ -114,6 +116,15 @@ function createContractRuntime({
     }, RECHECK_MS[w.n]);
     if (w.timer && typeof w.timer.unref === 'function') w.timer.unref();
     w.n += 1;
+  }
+  const readAt = new Map(); // contract id → when a call last had it read again
+  /** M3: the buyer's call came in before Junction41's news of the contract (or the news was missed): read it now. */
+  function readAgain(rec) {
+    if (quiet || !LIVE.includes(rec.state) || now() - (readAt.get(rec.id) ?? -Infinity) < CALL_READ_S) return; // one that is over stays so
+    readAt.set(rec.id, now());
+    engine.onContractEvent('contract.recheck', rec.id)
+      .then(() => { const r = store.get(rec.nonce); if (r && r.state === 'active') readAt.delete(rec.id); })
+      .catch((e) => log(`contracts: reading contract ${rec.id} again failed: ${String((e && e.message) || e).slice(0, 200)}`));
   }
   const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
 
@@ -152,7 +163,7 @@ function createContractRuntime({
     engine.endSold(rec.nonce, why).catch((e) => log(`contracts: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`));
   };
   const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache, onUnservable }) : null;
-  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate, crediting: (n) => engine.crediting(n) });
+  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate, crediting: (n) => engine.crediting(n), onNotActive: readAgain });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
   const every = setIntervalFn(reconcile, RECONCILE_MS);

@@ -7,8 +7,9 @@
  * the chain it follows) and the transaction gives `pay` at least `amount` in outputs that `pay` alone can spend. How
  * many confirmations an amount needs is Junction41's rule, applied before it reports the payment as credited.
  *
- * - not found, unreachable, orphaned, too little, another destination, another currency: false (not credited; the
- *   seller runtime asks again);
+ * - not found, orphaned, too little, another destination, another currency: false (not credited; the seller runtime asks
+ *   again);
+ * - no answer (unreachable, refused, still starting): null (W3). Not credited either, but it says nothing of the payment;
  * - the node does not offer getrawtransaction (a shared public node may not): there is no chain source for payments, so
  *   Junction41's word stands, as with no chain source at all. Said once in the log.
  */
@@ -50,7 +51,7 @@ function satsTo(tx, pay) {
 /**
  * @param {object} o
  * @param {{getTransaction?: (txid: string) => Promise<object|null>}} o.source - the chain source (chainSourceFromConfig)
- * @returns {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} null when
+ * @returns {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean|null>)} null when
  *   the dispatcher has no chain source
  */
 function createTxCheck({ source, log = () => {} }) {
@@ -68,7 +69,8 @@ function createTxCheck({ source, log = () => {} }) {
         told = true;
         return true;
       }
-      return no(`not checked: ${String((e && e.message) || e).slice(0, 200)}`);
+      no(`not checked: ${String((e && e.message) || e).slice(0, 200)}`);
+      return null;
     }
     if (!tx) return no('the chain source has not seen it');
     if (tx.txid !== txid) return no('the chain source answered another transaction');

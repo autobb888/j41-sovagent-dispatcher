@@ -32,7 +32,7 @@ const { verifyEd25519 } = require('./contract-ed25519.js');
 const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
-const { toSats } = require('./access-contract-seller');
+const { toSats, creditOf } = require('./access-contract-seller');
 const { RETRY_AFTER_S } = require('./contract-gate');
 const admission = require('./access-contract-admission');
 const { DATA_QUERY_PATH } = require('./contract-data-handler');
@@ -267,7 +267,7 @@ async function handleContractPost({ nonce, body, headers, res, lookup, verify })
  *   engine's), which a call that finds nothing paid waits for
  */
 function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, data = null, now = () => Date.now(), log = () => {},
-  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS, gate = null, crediting = () => null }) {
+  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS, gate = null, crediting = () => null, onNotActive = () => {} }) {
   const callUpstream = upstream || contractUpstream({ config: upstreamConfig });
   /** The model's output limit as the operator set it (maxOutputTokens), else the whole-output allowance (review M2). */
   const modelOutUnits = () => {
@@ -413,7 +413,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       if (!CONTROL_STATES.includes(rec.state)) return out.refuse(reqId, 409, `contract_${rec.state}`);
       return control({ nonce, rec, ch, out, reqId, reqCommit, path: head.path, bodyText: parts.map((p) => p.msg.chunk).join('') });
     }
-    if (rec.state !== 'active') return out.refuse(reqId, 409, `contract_${rec.state}`);
+    if (rec.state !== 'active') {
+      // W3 (M3): Junction41 may have told the buyer of the payment before this seller: the contract is read again now.
+      onNotActive(rec);
+      return out.refuse(reqId, 409, `contract_${rec.state}`);
+    }
     // Wiring fix wave (3): sealed like any refusal, so the buyer knows it from the seller and counts no lost answer.
     if (gate && gate.closed()) return out.refuse(reqId, 503, 'seller_stopping', { retryAfter: RETRY_AFTER_S });
     // 2B Task 3: a data contract is answered by the data handler, on its one content path; a model one as before.
@@ -432,15 +436,8 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const unitPriceSats = toSats(String(terms.unitPrice));
     const balance = () => {
       const r = store.get(nonce);
-      const L = r.ledger || {};
-      const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
       const held = inflight.get(nonce) || 0n;
-      const free = deposits - BigInt(L.cumPriceSats || '0') - held;
-      const waiting = Array.isArray(r.unconfirmed) && r.unconfirmed.length > 0; // a payment the seller's node has not confirmed
-      // Fix round 1 (M3): a query's price is known before it runs, so one the balance cannot pay is refused like an empty
-      // balance; nothing is overdrawn. A pass is paid once, so only the payment for it is waited for.
-      const unpaid = metered ? free <= 0n || (isData && free < unitPriceSats) : waiting && deposits === 0n;
-      return { L, deposits, held, unpaid, waiting };
+      return { L: r.ledger || {}, held, ...creditOf(r, { held, unitPriceSats }) };
     };
     // Wiring fix wave (R3): the contract is active before its payment has been checked, so the first call after a purchase
     // can come in meanwhile. It waits for that check (a bounded request); one between two checks is told to call again.

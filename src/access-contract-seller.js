@@ -50,10 +50,21 @@ const NOT_YET_ENDABLE = ['requested', 'accepted'];
 // What ends a data contract for its dataset (unservableReason's answers). 'dataset_unavailable' is not one: a config, a
 // catalog or a data file that could not be read says nothing about the dataset (2B fix wave 2, N2).
 const UNSERVABLE = ['dataset_undeclared', 'dataset_retired', 'dataset_too_large'];
+/** W3 (I1 c): the seller's own end of a contract whose payment its node never showed. */
+const UNPAID = 'payment_unconfirmed';
 /** States with no further use for a contract's keys. */
 const DEAD = ['refused', 'expired_unpaid'];
 /** States whose record's confirmed payments reconcile credits. */
 const CREDITABLE = ['active', 'paused', 'suspended', 'ended'];
+// W3 (I1): a payment Junction41 reports and the seller's own node has not confirmed, in seconds from the first report.
+/** The owner is told: the runtime's short looks (RECHECK_MS) have run out. */
+const TELL_AFTER_S = 230;
+/** No new contract is accepted: a payment for it would most likely not be confirmed either. */
+const CLOSE_AFTER_S = 600;
+/** The contract is ended when nothing else pays for its calls: the buyer is not held to a term it cannot use. */
+const END_AFTER_S = 3600;
+/** A node that gives no answer gets this long from the first look after a start before its silence ends a contract. */
+const SILENT_S = 600;
 const HEX64 = /^[0-9a-f]{64}$/;
 const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
 
@@ -62,6 +73,27 @@ function toSats(v) {
   const m = /^([0-9]{1,12})(?:\.([0-9]{1,8}))?$/.exec(String(v));
   if (!m) throw new Error(`Not an amount: ${String(v).slice(0, 24)}`);
   return BigInt(m[1]) * 100000000n + BigInt((m[2] || '').padEnd(8, '0'));
+}
+
+/**
+ * A sold contract's credit (the seller's own count): its confirmed payments and what was carried in, less its calls and
+ * `held` (what calls in flight reserve). `waiting`: a payment Junction41 reports is not confirmed by the seller's node.
+ * `unpaid`: nothing is left to pay for a call. A query's price is known before it runs, so a balance under one unit pays
+ * for none; a pass is paid once, so only the payment for it is waited for.
+ */
+function creditOf(rec, { held = 0n, unitPriceSats = null } = {}) {
+  const L = rec.ledger || {};
+  const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
+  const free = deposits - BigInt(L.cumPriceSats || '0') - held;
+  const waiting = Array.isArray(rec.unconfirmed) && rec.unconfirmed.length > 0;
+  const unit = rec.kind !== 'data' ? 0n : unitPriceSats !== null ? unitPriceSats : toSats(String((rec.terms && rec.terms.unitPrice) || '0'));
+  return { deposits, waiting, unpaid: rec.mode === 'pass' ? waiting && deposits === 0n : free <= 0n || free < unit };
+}
+
+/** Since when (seconds) a payment of this contract has not been confirmed by the seller's node, or null: none waits. */
+function unconfirmedSince(rec, { acked = true } = {}) {
+  const at = (rec.unconfirmed || []).map((t) => (rec.unconfirmedAt || {})[t]).filter((x) => x && (acked || !x.ack)).map((x) => x.since);
+  return at.length ? Math.min(...at) : null;
 }
 
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -96,8 +128,10 @@ function rebuildBuyerText(c) {
  * @param {{checkIdentity(iaddr): Promise<{ok: boolean, state?: object, reason?: string}>}} o.keyChecker
  * @param {{signMessage(text): Promise<string>}} o.signer - createContractSigner
  * @param {(listingId: string) => Promise<{termsHash: string, terms: object, payAddresses: string[], sovguard: boolean, sgEpoch?: number}|null>} o.listing
- * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} o.txCheck -
- *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`
+ * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean|null>)} o.txCheck -
+ *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`; null is no
+ *   answer (contract-tx-check.js)
+ * @param {number} [o.tellAfterS] - how long the runtime's short looks at an unconfirmed payment last
  * @param {(contractId: string) => void} [o.onUncredited] - a payment Junction41 reports was not credited (txCheck): the
  *   runtime reads the contract again soon
  * @param {null|((datasetId: string) => ({id: string, status: string}|null))} [o.localDataset] - 2B Task 3: the dataset as
@@ -109,7 +143,7 @@ function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
-  unservable = null, onUncredited = () => {},
+  unservable = null, onUncredited = () => {}, tellAfterS = TELL_AFTER_S,
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -254,9 +288,13 @@ function createSellerEngine({
     // data contract's pool is its dataset's (the dataset's terms carry maxContracts), as Junction41 counts it (mig 138);
     // a model contract names no dataset, so its pool is the listing's.
     const dataset = c.datasetId ?? null;
-    const held = store.list().filter((r) => r.role === 'seller' && r.listing === c.listingId && (r.datasetId ?? null) === dataset
-      && LIVE.includes(r.state)).length;
-    if (!pred && held >= max) {
+    const sold = store.list().filter((r) => r.role === 'seller');
+    const held = sold.filter((r) => r.listing === c.listingId && (r.datasetId ?? null) === dataset && LIVE.includes(r.state)).length;
+    // W3 (I1 b): while this seller's node does not show a payment it was told of (the node is behind, or the report is
+    // wrong), another buyer's payment would wait the same way: answered full, which a buyer may ask again; a renewal too.
+    const waits = sold.find((r) => now() - (unconfirmedSince(r, { acked: false }) ?? Infinity) > CLOSE_AFTER_S);
+    if (waits) log(`${tag(c.nonce)} answered full: a payment for contract ${waits.id} is not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
+    if (waits || (!pred && held >= max)) {
       const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
       const answer = { fullText, signature: await signer.signMessage(fullText) };
       store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'full_pending', answer });
@@ -311,39 +349,96 @@ function createSellerEngine({
    */
   async function creditPayments(c) {
     const rec = store.get(c.nonce);
-    const done = new Set((rec.ledger && rec.ledger.creditedTxids) || []);
+    const done = new Set(creditedOf(rec));
     const due = [];
     for (const p of Array.isArray(c.credited) ? c.credited : []) {
       if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || done.has(p.txid)) continue;
       done.add(p.txid);
       due.push(p);
     }
-    const noteUnconfirmed = () => {
-      const r = store.get(c.nonce);
-      const have = new Set((r.ledger && r.ledger.creditedTxids) || []);
-      const left = due.map((p) => p.txid).filter((x) => !have.has(x));
-      if (JSON.stringify(left) === JSON.stringify(r.unconfirmed || [])) return;
-      store.update(c.nonce, (x) => { if (left.length) x.unconfirmed = left; else delete x.unconfirmed; });
-      store.flush();
-    };
-    if (txCheck || !due.length) noteUnconfirmed();
+    const txids = due.map((p) => p.txid);
+    if (txCheck || !due.length) noteUnconfirmed(c.nonce, txids);
+    if (!due.length) return;
     // Together: the wait is one check's, however many payments there are.
-    const ok = await Promise.all(due.map(async (p) => !txCheck || (await txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency })) === true));
-    const fresh = due.filter((p, i) => ok[i]);
-    for (const [i, p] of due.entries()) if (!ok[i]) log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… not confirmed by this node; not credited`);
-    if (fresh.length < due.length) onUncredited(c.id);
-    if (!fresh.length) return;
-    store.update(c.nonce, (r) => {
-      // Review 10: another event may have credited these while txCheck ran: filter again where the ledger changes.
-      const have = new Set(r.ledger.creditedTxids || []);
-      const add = fresh.filter((p) => !have.has(p.txid));
-      let sats = BigInt(r.ledger.creditedSats || '0');
-      for (const p of add) sats += toSats(p.amount);
-      r.ledger.creditedSats = sats.toString();
-      r.ledger.creditedTxids = [...(r.ledger.creditedTxids || []), ...add.map((p) => p.txid)];
+    const said = await Promise.all(due.map((p) => (txCheck ? txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency }) : true)));
+    // Read now, after the wait, with nothing awaited until the ledger has changed: a payment is credited once, to one
+    // contract (M6: whatever Junction41 says of it), and review 10: another event may have credited it here meanwhile.
+    const have = new Set(creditedOf(store.get(c.nonce)));
+    const elsewhere = new Map(store.list().filter((r) => r.role === 'seller' && r.nonce !== c.nonce).flatMap((r) => creditedOf(r).map((t) => [t, r.id])));
+    // M1: the contract's first payment is counted before any top-up, as the buyer counts them. Told of a top-up alone, the
+    // buyer would find a balance in the first receipt that is not its own count.
+    const initial = due.findIndex((p) => p.kind === 'initial' && !have.has(p.txid));
+    const waits = initial >= 0 && (said[initial] !== true || elsewhere.has(due[initial].txid));
+    const fresh = [];
+    for (const [i, p] of due.entries()) {
+      if (have.has(p.txid)) continue;
+      const why = elsewhere.has(p.txid) ? `is already credited to contract ${elsewhere.get(p.txid)}`
+        : said[i] !== true ? 'not confirmed by this node'
+          : waits ? 'waits for the contract\'s first payment' : null;
+      if (why) log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… ${why}; not credited`);
+      else fresh.push(p);
+    }
+    if (fresh.length) {
+      store.update(c.nonce, (r) => {
+        r.ledger.creditedSats = fresh.reduce((sum, p) => sum + toSats(p.amount), BigInt(r.ledger.creditedSats || '0')).toString();
+        r.ledger.creditedTxids = [...creditedOf(r), ...fresh.map((p) => p.txid)];
+      });
+      store.flush();
+    }
+    if (noteUnconfirmed(c.nonce, txids)) {
+      const look = looks.get(c.nonce);
+      looks.set(c.nonce, { first: look ? look.first : now(), silent: said.includes(null) });
+      tellUnconfirmed(c);
+      onUncredited(c.id);
+    }
+  }
+  const creditedOf = (r) => (r.ledger && r.ledger.creditedTxids) || [];
+
+  // ── W3 (I1): a payment Junction41 reports and the seller's own node does not confirm ──
+  /** Per contract, this process's looks at its unconfirmed payments: when the first was, and whether the last had no answer. */
+  const looks = new Map();
+  /**
+   * Keep which of `txids` are still not credited (none: forget them all), each with the time it was first reported: on
+   * disk, so a restart resets no clock. Returns how many there are.
+   */
+  function noteUnconfirmed(nonce, txids) {
+    const r = store.get(nonce);
+    const have = new Set(creditedOf(r));
+    const left = txids.filter((t) => !have.has(t));
+    const was = r.unconfirmedAt || {};
+    if (!left.length) looks.delete(nonce);
+    if (JSON.stringify(left) === JSON.stringify(r.unconfirmed || []) && left.every((t) => was[t])) return left.length;
+    store.update(nonce, (x) => {
+      delete x.unconfirmed;
+      delete x.unconfirmedAt;
+      if (!left.length) return;
+      x.unconfirmed = left;
+      x.unconfirmedAt = Object.fromEntries(left.map((t) => [t, was[t] || { since: now() }]));
     });
     store.flush();
-    noteUnconfirmed();
+    return left.length;
+  }
+  /** (a) One event per payment, once the short looks have run out. */
+  function tellUnconfirmed(c) {
+    const at = store.get(c.nonce).unconfirmedAt;
+    const late = Object.keys(at).filter((t) => !at[t].told && !at[t].ack && now() - at[t].since >= tellAfterS);
+    if (!late.length) return;
+    store.update(c.nonce, (r) => { for (const t of late) r.unconfirmedAt[t].told = true; });
+    store.flush();
+    emit('contract.payment_unconfirmed', { localId: c.nonce, contractId: c.id, side: 'seller', txids: late, since: Math.min(...late.map((t) => at[t].since)) });
+  }
+  /** (b) The owner has been asked about these payments and has answered: they hold up nothing else. */
+  function ackUnconfirmed(nonce) {
+    if (unconfirmedSince(store.get(nonce), { acked: false }) === null) return false;
+    store.update(nonce, (r) => { for (const x of Object.values(r.unconfirmedAt)) x.ack = true; });
+    store.flush();
+    return true;
+  }
+  /** (c) An hour on, the node still does not show the contract's money, and what it has shown pays for no call. */
+  function neverPaid(rec) {
+    const since = unconfirmedSince(rec);
+    const look = looks.get(rec.nonce);
+    return since !== null && now() - since >= END_AFTER_S && creditOf(rec).unpaid && Boolean(look) && (!look.silent || now() - look.first >= SILENT_S);
   }
 
   /** C2: on a predecessor's settlement, each renewal that carries all is credited its carried amount, once. */
@@ -464,7 +559,18 @@ function createSellerEngine({
     // 2B fix wave 2, minor (a): an end that waited (a failed send, an open dispute, a restart) is asked about again: the
     // owner may have put the dataset back since. Served again: the end is dropped. Not known (its files cannot be read):
     // it waits. One the owner asked for is sent whatever the dataset.
-    if (pending && store.get(nonce).sellerEnd.why !== 'owner' && typeof unservable === 'function') {
+    // W3 (I1 c): so is an end for money the node did not show: the node may show it now.
+    if (store.get(nonce).sellerEnd.why === UNPAID) {
+      const r = store.get(nonce);
+      if (!neverPaid(r)) {
+        const credit = creditOf(r);
+        if (credit.waiting && credit.unpaid) return { ok: false, reason: UNPAID };
+        store.update(nonce, (x) => { delete x.sellerEnd; });
+        store.flush();
+        log(`${tag(nonce)} the pending end is dropped: its payment is confirmed`);
+        return { ok: false, reason: 'served_again' };
+      }
+    } else if (pending && store.get(nonce).sellerEnd.why !== 'owner' && typeof unservable === 'function') {
       const still = unservable(rec.datasetId);
       if (still === null) {
         store.update(nonce, (r) => { delete r.sellerEnd; });
@@ -495,14 +601,14 @@ function createSellerEngine({
   }
   /**
    * End a contract this seller sold and can no longer serve (`why`: dataset_retired, dataset_undeclared,
-   * dataset_too_large) or that its owner ends (`owner`): J41-CONTRACT-END By:seller, Reason:seller_revoked, signed by
+   * dataset_too_large, or payment_unconfirmed for an hour) or that its owner ends (`owner`): J41-CONTRACT-END By:seller, Reason:seller_revoked, signed by
    * the seller identity. Junction41 refunds a pass its unused time, pro rata, and a metered contract its unspent balance,
    * at settlement. Once per contract: the intent is written before anything is sent, a try after another asks
    * Junction41 first, and concurrent calls share one. An open dispute holds it (DISPUTE_OPEN), and a failed send is
    * tried again, at each reconcile. Before a later try the dataset is asked about again, unless the owner asked for the
    * end: served_again (dropped) or dataset_unavailable (it waits).
    * @returns {Promise<{ok:true, state:string, already?:true}
-   *   | {ok:false, reason:'unknown'|'dispute_open'|'send_failed'|'served_again'|'dataset_unavailable'}>}
+   *   | {ok:false, reason:'unknown'|'dispute_open'|'send_failed'|'served_again'|'dataset_unavailable'|'payment_unconfirmed'}>}
    */
   function endSold(nonce, why) {
     const running = ending.get(nonce);
@@ -516,11 +622,17 @@ function createSellerEngine({
     ending.set(nonce, p);
     return p;
   }
-  /** The owner's `contracts end <id>` on a contract it sold. */
+  /**
+   * The owner's `contracts end <id>` on a contract it sold. With a payment the seller's node has not confirmed it is also
+   * the owner's answer for that payment (`acknowledged`): it closes new contracts no longer, also when the contract is
+   * over already.
+   */
   async function endSoldById(contractId) {
     const rec = store.list().find((r) => r.role === 'seller' && r.id === contractId);
     if (!rec) throw codeErr('unknown_contract', `No seller contract ${String(contractId).slice(0, 64)}`);
+    const acknowledged = ackUnconfirmed(rec.nonce);
     const pending = rec.sellerEnd && !rec.sellerEnd.done;
+    if (!pending && acknowledged && !ENDABLE.includes(rec.state)) return { contractId, state: rec.state, acknowledged };
     if (!pending && !ENDABLE.includes(rec.state)) throw codeErr('not_live', `Contract ${contractId} is ${rec.state}: only an active, paused or suspended contract is ended`);
     const r = await endSold(rec.nonce, 'owner');
     if (!r.ok) {
@@ -528,7 +640,7 @@ function createSellerEngine({
         ? 'An open dispute holds the end: the dispatcher sends it once the dispute is found'
         : 'The end was not made; the dispatcher tries again at its next reconcile');
     }
-    return { contractId, state: r.state };
+    return { contractId, state: r.state, ...(acknowledged ? { acknowledged } : {}) };
   }
 
   /**
@@ -541,6 +653,7 @@ function createSellerEngine({
       store.flush();
     }
     if (CREDITABLE.includes(c.state)) await credit(c);
+    else if (DEAD.includes(c.state)) noteUnconfirmed(c.nonce, []);
     if (c.settledAt && !rec.settled) {
       await creditCarried(c);
       store.update(c.nonce, (r) => { r.settled = true; r.settledAt = c.settledAt; r.refundOwed = typeof c.refundOwed === 'string' ? c.refundOwed : null; });
@@ -556,7 +669,9 @@ function createSellerEngine({
   async function reconcile() {
     const out = { synced: 0, answered: 0, failed: 0 };
     for (const rec of store.list()) {
-      if (rec.role !== 'seller' || rec.settled || DEAD.includes(rec.state) || rec.state === 'full') continue;
+      // W3 (I1 b): a settled contract with a payment the node has not confirmed is looked at until it is, or the owner answers.
+      const over = rec.settled && unconfirmedSince(rec, { acked: false }) === null;
+      if (rec.role !== 'seller' || over || DEAD.includes(rec.state) || rec.state === 'full') continue;
       try {
         const c = await client.getContract(rec.id);
         if (!c || c.seller !== seller || c.nonce !== rec.nonce) continue;
@@ -597,15 +712,17 @@ function createSellerEngine({
     }
     // 2B final fix wave (I2): every live data contract on a dataset this seller can no longer serve — retired, dropped
     // from its catalog or agent-config.json (a publish or a config load), or over the cap — is ended; an end not yet
-    // made is tried again. At start and every reconcile; a query on such a dataset ends its contract at once.
+    // made is tried again. At start and every reconcile; a query on such a dataset ends its contract at once. W3 (I1 c): so
+    // is a contract whose payment this seller's node has not shown for an hour.
     out.ended = 0;
     for (const rec of store.list()) {
       if (rec.role !== 'seller' || rec.settled) continue;
       const pending = rec.sellerEnd && !rec.sellerEnd.done;
-      const why = pending ? rec.sellerEnd.why
-        : rec.kind === 'data' && ENDABLE.includes(rec.state) && typeof unservable === 'function' ? unservable(rec.datasetId) : null;
+      const live = ENDABLE.includes(rec.state);
+      const gone = live && rec.kind === 'data' && typeof unservable === 'function' ? unservable(rec.datasetId) : null;
       // Only what is known to be gone ends a contract: not a dataset whose files could not be read (2B fix wave 2, N2).
-      if (!pending && !UNSERVABLE.includes(why)) continue;
+      const why = pending ? rec.sellerEnd.why : UNSERVABLE.includes(gone) ? gone : live && neverPaid(rec) ? UNPAID : null;
+      if (!why) continue;
       try {
         if ((await endSold(rec.nonce, why)).ok) out.ended += 1;
       } catch (e) {
@@ -651,4 +768,4 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
   }
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE, runContractsCommand, ACCEPT_NOTE };
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, creditOf, unconfirmedSince, CLOSE_AFTER_S, LIVE, runContractsCommand, ACCEPT_NOTE };
