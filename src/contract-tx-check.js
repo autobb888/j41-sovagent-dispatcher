@@ -16,6 +16,8 @@
 const { toSats } = require('./access-contract-seller');
 
 const RPC_METHOD_NOT_FOUND = -32601;
+/** True for the failure of a node that does not offer getrawtransaction: it can confirm no payment. */
+const looksUpNothing = (e) => Boolean(e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_METHOD_NOT_FOUND);
 /** The coin of the dispatcher's chain: the amounts read here are its amounts, and contracts are paid in nothing else. */
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
 
@@ -61,7 +63,7 @@ function createTxCheck({ source, log = () => {} }) {
     try {
       tx = await source.getTransaction(txid);
     } catch (e) {
-      if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_METHOD_NOT_FOUND) {
+      if (looksUpNothing(e)) {
         if (!told) log('the chain source does not look up transactions (getrawtransaction): contract payments are credited on Junction41\'s word. To check them yourself, set [chain] rpc_url to a node of your own.');
         told = true;
         return true;
@@ -78,4 +80,4 @@ function createTxCheck({ source, log = () => {} }) {
   };
 }
 
-module.exports = { createTxCheck };
+module.exports = { createTxCheck, satsTo, looksUpNothing };

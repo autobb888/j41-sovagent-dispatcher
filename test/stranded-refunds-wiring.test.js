@@ -94,6 +94,7 @@ function makeState(j41, sends, sendImpl) {
   const events = [];
   return {
     events,
+    chainSource: {}, // no node to ask: a contract refund is held by one in test/contract-refund-hold.test.js
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: SELF_I, address: 'RSELFAGENTADDRESSXXXXXXXXXXXXXXXXXX', wif: 'wif-test' }],
     agentSessions: new Map(),
     emitEvent: (t, d) => events.push({ t, d }),

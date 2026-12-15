@@ -1,0 +1,375 @@
+'use strict';
+// Fix batch W3 (I1 d): a refund for an access contract is Junction41's word that a buyer paid this seller. Before money
+// leaves, the seller's own Verus node must show that the contract received it. Every way the report can be false or
+// mistaken is tried here on every path that sends (approve, approve --all --yes, the drain of an approved entry), through
+// the real cli.js functions: nothing is sent unless the node shows the money, or the owner says so for that one refund.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-refund-hold-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+process.env.NODE_ENV = 'test';
+const dispDir = path.join(TEST_HOME, '.j41', 'dispatcher');
+fs.mkdirSync(dispDir, { recursive: true });
+
+const {
+  sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, drainPendingRefunds,
+  _resetDispatcherRateLimit, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, NATIVE_COIN,
+} = require('../src/cli.js');
+
+const BUYER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
+const OTHER = 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km';
+const SELLER = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D';
+const PAY = 'RSELFAGENTADDRESSXXXXXXXXXXXXXXXXXX';
+const BUYER_R = 'RBUYERPRIMARYADDRESSXXXXXXXXXXXXXXX';
+const OTHER_R = 'ROTHERPRIMARYADDRESSXXXXXXXXXXXXXXX';
+const CID = '0b9d3c1e-1111-4222-8333-444455556666';
+const CID2 = '0b9d3c1e-2222-4222-8333-444455556666';
+const NONCE = 'a1'.repeat(32);
+const NONCE2 = 'a2'.repeat(32);
+const T = (c) => c.repeat(64).slice(0, 64);
+const PAID = T('1'); const TOPUP = T('2'); const LATE = T('3');
+const SATS = (v) => Math.round(v * 1e8);
+const AT = 1_790_000_000; // the accept's Ts
+const LEDGER = path.join(dispDir, 'pending-refunds.json');
+const CONTRACTS = path.join(dispDir, 'agents', 'agent-1', 'contracts');
+
+/** A transaction as the seller's node holds it. */
+const tx = (txid, amount, { to = PAY, confirmations = 20, from = [BUYER_R], blocktime = AT + 300, ...over } = {}) => ({
+  txid, confirmations, ...(confirmations > 0 ? { blockhash: T('b'), blocktime } : {}), vin: from.map((a) => ({ txid: T('e'), vout: 0, address: a })),
+  vout: [{ n: 0, value: amount, valueSat: SATS(amount), scriptPubKey: { hex: `76a914${'1'.repeat(40)}88ac`, addresses: [to] } }], ...over,
+});
+/** The seller's own node. */
+function fakeNode(txs = []) {
+  const n = {
+    txs: new Map(txs.map((x) => [x.txid, x])), asked: [], error: null,
+    getTransaction: async (id) => { n.asked.push(id); if (n.error) throw n.error; return n.txs.get(id) || null; },
+    getHeight: async () => 5000,
+    getIdentityAt: async (i) => ({ [BUYER]: { primaryaddresses: [BUYER_R] }, [OTHER]: { primaryaddresses: [OTHER_R] } })[i] || null,
+  };
+  return n;
+}
+const leg = (over = {}) => ({ legId: `contract:${CID}`, kind: 'contract', jobId: null, contractId: CID, buyerVerusId: BUYER, payAddress: BUYER, amount: 1, currency: NATIVE_COIN,
+  txid: PAID, createdAt: '2026-12-15T00:00:00.000Z', claimId: null, status: 'owed', ...over });
+const lateLeg = (txid = LATE, over = {}) => leg({ legId: `contract:${CID}:late:${txid}`, txid, ...over });
+/** A seller's contract record as the dispatcher keeps it. */
+const sold = (over = {}) => ({
+  role: 'seller', id: CID, nonce: NONCE, buyer: BUYER, listing: 'svc', kind: 'model', mode: 'metered_term', price: '1', currency: NATIVE_COIN, pay: PAY, pred: null, carry: '0',
+  state: 'ended', settled: true, answer: { text: `J41-CONTRACT-ACCEPT|x|Ts:${AT}` }, keys: {}, windows: {}, ceilings: {}, counters: {},
+  ...over, ledger: { creditedSats: '100000000', creditedTxids: [PAID], ...(over.ledger || {}) },
+});
+const used = (price) => ({ checkpoint: { seq: 1, units: 1, price, final: true } });
+
+function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)] } = {}) {
+  for (const f of [LEDGER, path.join(dispDir, 'refunded-jobs.json'), STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH]) fs.rmSync(f, { force: true });
+  fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
+  fs.rmSync(CONTRACTS, { recursive: true, force: true });
+  fs.mkdirSync(CONTRACTS, { recursive: true });
+  _resetDispatcherRateLimit(false);
+  for (const r of records) fs.writeFileSync(path.join(CONTRACTS, `${r.nonce}.json`), JSON.stringify(r));
+  const j = new Map(legs.map((l) => [l.legId, l]));
+  const w = { node: fakeNode(txs), sends: [], events: [], said: '', reported: [] };
+  const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
+  const client = { request: async (method, p, body) => {
+    if (method === 'GET') return { data: [...j.values()].filter((l) => l.status === 'owed'), meta: { nextCursor: null } };
+    const l = j.get(body.legId);
+    if (!l) throw err(404, 'NOT_FOUND');
+    if (p.endsWith('/claim')) { if (l.status === 'refunded') throw err(409, 'ALREADY_REFUNDED'); l.claimId = body.claimId; return { data: l }; }
+    l.status = 'refunded'; w.reported.push(body.txid);
+    return { data: {} };
+  } };
+  w.state = () => ({
+    agents: [{ id: 'agent-1', identity: 's@', iAddress: SELLER, address: PAY, wif: 'x' }], agentSessions: new Map(), chainSource: w.node,
+    emitEvent: (t, d) => w.events.push({ t, d }),
+    _testAgentSession: { client, sendCurrency: async (to, amount) => { w.sends.push([to, amount]); return T(String.fromCharCode(96 + w.sends.length)); } },
+  });
+  const saying = async (fn) => {
+    const { log, error } = console;
+    console.log = console.error = (...a) => { w.said += `${a.join(' ')}\n`; };
+    try { return await fn(); } finally { Object.assign(console, { log, error }); }
+  };
+  w.sweep = () => saying(() => sweepStrandedRefunds(w.state()));
+  w.approve = (key, o = {}) => saying(() => refundsApprove(w.state(), key, { yes: true, ...o }));
+  w.approveAll = (o = {}) => saying(() => refundsApproveAll(w.state(), { yes: true, ...o }));
+  w.drain = () => saying(() => drainPendingRefunds(w.state()));
+  w.list = async () => { w.said = ''; await saying(() => refundsList(w.state())); return w.said; };
+  w.ledger = () => (fs.existsSync(LEDGER) ? JSON.parse(fs.readFileSync(LEDGER, 'utf8')) : {});
+  w.edit = (fn) => { const l = w.ledger(); fn(l); fs.writeFileSync(LEDGER, JSON.stringify(l)); };
+  return w;
+}
+const key = (l) => `stranded:${l.legId}`;
+
+/** On every path that sends: nothing leaves, `refunds list` says why, and only the owner's word for this refund sends it. */
+async function neverSent(setup, why) {
+  const w = world(setup);
+  const k = key((setup.legs || [leg()])[0]);
+  await w.sweep();
+  assert.match(await w.list(), why, 'the list gives the reason');
+  assert.match(w.said, /HELD/);
+  w.said = '';
+  await w.approve(k);
+  assert.match(w.said, /is held\. No funds sent[^]*refunds approve \S+ --pay-unconfirmed/, 'and how to send it anyway');
+  await w.approveAll();
+  assert.deepEqual(w.sends, [], 'approve and approve --all --yes');
+  // Approved earlier (by an older version, or before the report turned out false): the drain is the last door.
+  w.edit((l) => { l[k].status = 'approved'; delete l[k].held; });
+  await w.drain(); await w.drain();
+  assert.deepEqual(w.sends, [], 'the drain');
+  assert.equal(w.ledger()[k].status, 'approved', 'it stays, and flows once the node shows the payment');
+  const e = w.ledger()[k];
+  await w.approveAll({ payUnconfirmed: true });
+  assert.deepEqual(w.sends, [], 'the owner\'s word is for one refund, never for all');
+  await w.approve(k, { payUnconfirmed: true });
+  assert.deepEqual(w.sends, [[e.buyerAddress, e.refundAmount]], 'the owner\'s explicit word sends it, once');
+  assert.ok(w.ledger()[k].payUnconfirmed.at, 'and it is kept with the refund');
+  return w;
+}
+
+test('honest refunds are not held: metered with a checkpoint, a pass\'s unused part, top-ups, late money, a renewal that carried', async () => {
+  const cases = [
+    [{ legs: [leg({ amount: 0.75 })], records: [sold({ ledger: used('0.25') })] }, 0.75],
+    [{ legs: [leg({ amount: 0.6 })], records: [sold({ mode: 'pass' })] }, 0.6],
+    [{ legs: [leg({ amount: 2.5 })], records: [sold({ ledger: { ...used('0.5'), creditedTxids: [PAID, TOPUP] } })], txs: [tx(PAID, 1), tx(TOPUP, 2)] }, 2.5],
+    [{ legs: [lateLeg(LATE, { amount: 2 })], txs: [tx(PAID, 1), tx(LATE, 2)] }, 2],
+    [{ legs: [lateLeg(LATE, { amount: 2 })], records: [{ role: 'seller', id: CID, nonce: NONCE, buyer: BUYER, state: 'refused', ledger: {} }], txs: [tx(LATE, 2, { to: SELLER })] }, 2],
+    [{ legs: [leg({ amount: 1.6, txid: TOPUP })], records: [
+      sold({ pred: NONCE2, carry: 'all', ledger: { creditedTxids: [TOPUP], carriedSats: '70000000', ...used('0.1') } }),
+      sold({ id: CID2, nonce: NONCE2, ledger: used('0.3') })], txs: [tx(PAID, 1), tx(TOPUP, 1)] }, 1.6],
+    // A payment seen before it was mined, dropped by Junction41, and mined after the contract was over.
+    [{ legs: [lateLeg(PAID)] }, 1],
+    [{ txs: [tx(PAID, 1, { from: [] })] }, 1], // a node that does not say who paid
+  ];
+  for (const [setup, amount] of cases) {
+    const w = world(setup);
+    const k = key(setup.legs ? setup.legs[0] : leg());
+    await w.sweep();
+    assert.equal(w.ledger()[k].held, undefined, w.said);
+    assert.deepEqual(w.events.map((e) => e.t), ['refund.pending_approval']);
+    assert.deepEqual(w.sends, []);
+    await w.approve(k);
+    assert.deepEqual(w.sends, [[BUYER, amount]], w.said);
+    assert.equal(w.ledger()[k].status, 'refunded');
+  }
+});
+
+test('a first payment the seller\'s node never shows', () => neverSent({ txs: [] }, /your own Verus node does not show the payment 1{64}/));
+
+test('a payment only in the node\'s mempool, or not yet as deep as a refund needs', async () => {
+  await neverSent({ txs: [tx(PAID, 1, { confirmations: 0 })] }, /1{64}.* 0 confirmations/);
+  await neverSent({ txs: [tx(PAID, 1, { confirmations: 2 })] }, /2 confirmations/);
+  await neverSent({ txs: [tx(PAID, 1, { confirmations: -1 })] }, /not on the chain|confirmations/);
+});
+
+test('a top-up that was never paid, on a contract whose first payment is real: listed by Junction41, or left out of what it lists', async () => {
+  await neverSent({ legs: [leg({ amount: 3 })], records: [sold({ unconfirmed: [TOPUP] })] }, /does not show the payment 2{64}/);
+  await neverSent({ legs: [leg({ amount: 3 })] }, /received 1 .*asks for 3/i);
+});
+
+test('a false top-up on a contract whose real money is used up: no more than what is left, though the amount was once received', () =>
+  neverSent({ legs: [leg({ amount: 0.95 })], records: [sold({ ledger: used('0.9') })] }, /at most 0\.1/));
+
+test('an amount carried in that the earlier contract never received, or had used, or was refunded for', async () => {
+  const renewal = (ledger = {}) => sold({ pred: NONCE2, carry: 'all', ledger: { creditedTxids: [TOPUP], carriedSats: '500000000', ...ledger } });
+  const two = [tx(PAID, 1), tx(TOPUP, 1)];
+  await neverSent({ legs: [leg({ amount: 6, txid: TOPUP })], records: [renewal(), sold({ id: CID2, nonce: NONCE2, ledger: { creditedTxids: [LATE] } })], txs: two }, /does not show the payment 3{64}/);
+  await neverSent({ legs: [leg({ amount: 6, txid: TOPUP })], records: [renewal(), sold({ id: CID2, nonce: NONCE2, ledger: used('0.4') })], txs: two }, /at most 1\.6/);
+  await neverSent({ legs: [leg({ amount: 6, txid: TOPUP })], records: [renewal()], txs: two }, /no record of the contract it carried/);
+  // The earlier contract's balance went back on its own refund: it is not carried as well.
+  const w = world({ legs: [leg({ amount: 2, txid: TOPUP }), leg({ legId: `contract:${CID2}`, contractId: CID2, amount: 1 })],
+    records: [renewal({ carriedSats: '100000000' }), sold({ id: CID2, nonce: NONCE2 })], txs: two });
+  await w.sweep();
+  await w.approveAll();
+  assert.deepEqual(w.sends, [], 'neither: Junction41 says the one balance is both carried and owed');
+});
+
+test('late money that never arrived, or arrived smaller, or was credited as well', async () => {
+  await neverSent({ legs: [lateLeg()] }, /does not show the payment 3{64}/);
+  await neverSent({ legs: [lateLeg(LATE, { amount: 5 })], txs: [tx(PAID, 1), tx(LATE, 0.5)] }, /pays 0\.5 .*asks for 5/i);
+  const w = world({ legs: [lateLeg(PAID), leg()] });
+  await w.sweep(); await w.approveAll(); await w.approve(key(leg())); await w.approve(key(lateLeg(PAID)));
+  assert.deepEqual(w.sends, [], 'one payment is not returned twice: as the balance and as late money');
+});
+
+test('the payment is another contract\'s, or another refund names it', async () => {
+  await neverSent({ records: [sold(), sold({ id: CID2, nonce: NONCE2 })] }, new RegExp(`the payment 1{64} .*${CID2}`));
+  await neverSent({ legs: [lateLeg()], records: [sold(), sold({ id: CID2, nonce: NONCE2, ledger: { creditedTxids: [LATE] } })], txs: [tx(PAID, 1), tx(LATE, 1)] }, new RegExp(CID2));
+  const hire = { legId: 'hire:job-9', kind: 'hire', jobId: 'job-9', contractId: null, buyerVerusId: OTHER, payAddress: OTHER_R, amount: 1, currency: NATIVE_COIN, txid: LATE, createdAt: null, claimId: null, status: 'owed' };
+  const w = world({ legs: [lateLeg(), hire], txs: [tx(PAID, 1), tx(LATE, 1)] });
+  await w.sweep(); await w.approve(key(lateLeg()));
+  assert.deepEqual(w.sends, []);
+  assert.match(w.said, /hire:job-9/);
+});
+
+test('a payment somebody else made, one made before the contract, and one to another address', async () => {
+  await neverSent({ txs: [tx(PAID, 1, { from: [OTHER_R] })] }, /not sent by the contract's buyer/);
+  await neverSent({ txs: [tx(PAID, 1, { blocktime: AT - 3600 })] }, /made before the contract/);
+  await neverSent({ txs: [tx(PAID, 1, { to: OTHER_R })] }, /pays nothing to/);
+});
+
+test('a refund to somebody who is not the contract\'s buyer, and one for a contract this dispatcher never sold', async () => {
+  await neverSent({ legs: [leg({ payAddress: OTHER, buyerVerusId: OTHER })] }, /the contract's buyer is/);
+  await neverSent({ records: [] }, /no record of this contract/);
+  await neverSent({ records: [sold({ role: 'buyer' })] }, /no record of this contract/);
+});
+
+test('a node that does not answer holds the refund, and it is released once the node shows the payment', async () => {
+  const w = world();
+  w.node.error = Object.assign(new Error('the chain source could not be reached (ECONNREFUSED)'), { code: 'CHAIN_RPC_UNREACHABLE' });
+  const k = key(leg());
+  await w.sweep();
+  assert.match(w.ledger()[k].held.reason, /did not answer/);
+  assert.deepEqual(w.events.map((e) => [e.t, e.d.jobId]), [['refund.held', k]]);
+  await w.sweep();
+  assert.equal(w.events.length, 1, 'said once');
+  await w.approve(k);
+  assert.deepEqual(w.sends, []);
+  assert.equal(w.ledger()[k].status, 'pending_approval');
+  w.node.error = null;
+  w.edit((l) => { l[k].held.checkedAt = 0; });
+  await w.sweep();
+  assert.equal(w.ledger()[k].held, undefined);
+  assert.deepEqual(w.events.map((e) => e.t), ['refund.held', 'refund.pending_approval'], 'back in the owner\'s queue, and said');
+  assert.deepEqual(w.sends, [], 'the sweep never sends');
+  await w.approve(k);
+  assert.deepEqual(w.sends, [[BUYER, 1]]);
+});
+
+test('an approved refund that is held goes out by itself once the node shows the payment', async () => {
+  const w = world({ txs: [] });
+  const k = key(leg());
+  await w.sweep();
+  w.edit((l) => { l[k].status = 'approved'; });
+  await w.drain();
+  assert.deepEqual(w.sends, []);
+  w.node.txs.set(PAID, tx(PAID, 1));
+  w.edit((l) => { l[k].held.checkedAt = 0; });
+  await w.drain();
+  assert.deepEqual(w.sends, [[BUYER, 1]]);
+});
+
+test('a held refund is looked at less and less often, the owner\'s approve always asks', async () => {
+  const w = world({ txs: [] });
+  const k = key(leg());
+  await w.sweep();
+  const day = 24 * 3600e3;
+  w.edit((l) => { l[k].held.since = Date.now() - 10 * day; l[k].held.checkedAt = Date.now() - 3600e3; });
+  w.node.asked.length = 0;
+  await w.sweep();
+  w.edit((l) => { l[k].status = 'approved'; });
+  await w.drain();
+  assert.deepEqual(w.node.asked, []);
+  await w.approve(k);
+  assert.deepEqual(w.node.asked, [PAID]);
+  w.edit((l) => { l[k].held.since = Date.now() - 10 * day; l[k].held.checkedAt = Date.now() - 7 * 3600e3; });
+  w.node.asked.length = 0;
+  await w.sweep();
+  assert.deepEqual(w.node.asked, [PAID]);
+});
+
+test('one that was not held when it was filed is asked about again before it is sent', async () => {
+  const w = world();
+  const k = key(leg());
+  await w.sweep();
+  assert.equal(w.ledger()[k].held, undefined);
+  w.node.txs.clear(); // a reorganisation
+  await w.approve(k);
+  assert.deepEqual(w.sends, []);
+  assert.match(w.ledger()[k].held.reason, /does not show/);
+});
+
+test('the owner\'s word given while the rate limit holds the send is kept: the drain sends it, and nothing else that is held', async () => {
+  const w = world({ legs: [leg(), leg({ legId: `contract:${CID2}`, contractId: CID2 })], records: [sold(), sold({ id: CID2, nonce: NONCE2, ledger: { creditedTxids: [TOPUP] } })], txs: [] });
+  const k = key(leg()); const k2 = `stranded:contract:${CID2}`;
+  await w.sweep();
+  w.edit((l) => { l[k2].status = 'approved'; });
+  _resetDispatcherRateLimit(true); // suspended: an outage
+  require('../src/cli.js').setFinancialSuspended(true);
+  await w.approve(k, { payUnconfirmed: true });
+  assert.deepEqual(w.sends, []);
+  assert.equal(w.ledger()[k].status, 'approved', w.said);
+  require('../src/cli.js').setFinancialSuspended(false);
+  _resetDispatcherRateLimit(false);
+  await w.drain();
+  assert.deepEqual(w.sends, [[BUYER, 1]]);
+  assert.equal(w.ledger()[k2].status, 'approved');
+});
+
+test('the owner is asked with the reason before the word is taken, and a no leaves it held', async () => {
+  const w = world({ txs: [] });
+  const k = key(leg());
+  await w.sweep();
+  let asked = null;
+  await w.approve(k, { yes: false, payUnconfirmed: true, confirmFn: async (e) => { asked = e.held.reason; return false; } });
+  assert.match(asked, /does not show/);
+  assert.deepEqual(w.sends, []);
+  assert.equal(w.ledger()[k].payUnconfirmed, undefined);
+  await w.drain(); await w.approve(k);
+  assert.deepEqual(w.sends, []);
+});
+
+test('no chain source, or a node that does not look up transactions: Junction41\'s word, as before', async () => {
+  for (const node of [{ describe: () => ({}) }, { getTransaction: async () => { throw Object.assign(new Error('x'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }]) {
+    const w = world({ records: [] });
+    w.node = node;
+    await w.sweep();
+    await w.approve(key(leg()));
+    assert.deepEqual(w.sends, [[BUYER, 1]]);
+  }
+});
+
+test('records that cannot be read hold the refund', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(CONTRACTS, `${NONCE2}.json`), '{"role":');
+  await w.sweep();
+  await w.approve(key(leg()));
+  assert.deepEqual(w.sends, []);
+  assert.match(w.ledger()[key(leg())].held.reason, /could not be read/);
+});
+
+test('an entry filed before this rule is looked at by the next sweep, and shown held', async () => {
+  const w = world({ txs: [] });
+  const k = key(leg());
+  await w.sweep();
+  w.edit((l) => { delete l[k].held; delete l[k].nodeChecked; });
+  w.events.length = 0;
+  await w.sweep();
+  assert.match(w.ledger()[k].held.reason, /does not show/);
+  assert.deepEqual(w.events.map((e) => e.t), ['refund.held']);
+});
+
+test('the records a running dispatcher holds are read from its open store, not from files that may be behind', async () => {
+  const w = world({ records: [sold({ ledger: used('0') })], legs: [leg({ amount: 0.9 })] });
+  const live = [sold({ ledger: used('0.5') })];
+  const base = w.state;
+  w.state = () => ({ ...base(), contractContexts: { peek: (id) => (id === 'agent-1' ? { store: { list: () => live } } : null) } });
+  await w.sweep();
+  await w.approve(key(leg()));
+  assert.deepEqual(w.sends, []);
+  assert.match(w.said, /at most 0\.5/);
+});
+
+test('a refund another dispatcher of this seller already paid still counts against the contract', async () => {
+  const w = world({ legs: [lateLeg(PAID)] });
+  await w.sweep();
+  w.edit((l) => { l[key(leg())] = { ...l[key(lateLeg(PAID))], legId: leg().legId, status: 'rejected', rejectedReason: 'J41 already records this stranded payment as refunded' }; });
+  await w.approve(key(lateLeg(PAID)));
+  assert.deepEqual(w.sends, []);
+  w.edit((l) => { l[key(leg())].rejectedReason = 'owner-rejected'; });
+  await w.approve(key(lateLeg(PAID)));
+  assert.deepEqual(w.sends, [[BUYER, 1]], 'one the owner turned down took nothing');
+});
+
+test('the command: --pay-unconfirmed names one refund, never --all', async () => {
+  const { program } = require('../src/cli.js');
+  const { log, error } = console; const { exit } = process;
+  let said = ''; let code = null;
+  console.log = console.error = (...a) => { said += a.join(' '); };
+  process.exit = (c) => { code = c; throw new Error('exit'); };
+  try { await assert.rejects(program.parseAsync(['node', 'x', 'refunds', 'approve', '--all', '--yes', '--pay-unconfirmed']), /exit/); } finally { Object.assign(console, { log, error }); process.exit = exit; }
+  assert.equal(code, 1);
+  assert.match(said, /for one refund/);
+});

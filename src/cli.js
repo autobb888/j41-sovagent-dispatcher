@@ -12104,7 +12104,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     // dispatcher, at the stored amount and address. This runs on every send path
     // (approve, and the drain of an approved entry the rate limiter deferred).
     if (isStrandedEntry(entry)) {
-      const still = await verifyStrandedEntry(agent, entry);
+      const still = await verifyStrandedEntry(agent, entry, { state, ledgerPath });
       if (!still.ok) {
         console.error(`  [refund] ⛔ ${jobId}: NOT sending — ${still.message}`);
         if (still.definite) {
@@ -12115,7 +12115,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
           if (_sl[jobId]) {
             if (still.settled) {
               _sl[jobId].status = 'rejected';
-              _sl[jobId].rejectedReason = 'J41 already records this stranded payment as refunded';
+              _sl[jobId].rejectedReason = SETTLED_ON_J41;
               _sl[jobId].rejectedAt = new Date().toISOString();
             } else {
               _sl[jobId].status = 'needs_review';
@@ -12299,7 +12299,11 @@ async function drainPendingRefunds(state, opts = {}) {
     for (const line of refundInflightGuidance(id, '           ')) console.error(line);
   }
 
-  const approvedIds = jobIds.filter(id => pending[id].status === 'approved' && !readRefundInflight(id));
+  // W3 (I1 d): a contract refund that is held (the seller's own node does not show its money) is asked about again when
+  // it is due, and sent by the drain once the node shows it.
+  const waits = (e) => e.held && !e.payUnconfirmed && !contractRefundRecheckDue(e.held);
+  const approvedIds = jobIds.filter(id => pending[id].status === 'approved' && !readRefundInflight(id) && !waits(pending[id]));
+  const heldCount = jobIds.filter(id => pending[id].status === 'approved' && waits(pending[id])).length;
   // Count only what a human can still ACT on. This used to be
   // `jobIds.length - approvedIds.length`, which swept in every terminal entry —
   // already-sent `refunded` rows and `rejected` ones — so the "awaiting owner
@@ -12310,7 +12314,8 @@ async function drainPendingRefunds(state, opts = {}) {
   const awaitingCount = jobIds.filter(id => AWAITING.has(pending[id].status)).length;
 
   console.log(`\n⚠️  ${isStartup ? 'Startup' : 'Periodic'} refund drain: ${approvedIds.length} approved refund(s) to send` +
-    (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : ''));
+    (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : '') +
+    (heldCount > 0 ? ` (${heldCount} held until your own node shows the payment — \`refunds list\` says why)` : ''));
 
   for (const jobId of approvedIds) {
     // The ledger is shared with `refunds approve|reject|report` and the sweeps, in
@@ -12486,6 +12491,7 @@ const {
   strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, strandedRefundChatText,
+  contractOfLegId, SETTLED_ON_J41,
 } = require('./stranded-refunds.js');
 const {
   loadDisputeReports, queueDisputeReport, settleDisputeReport, submitDisputeRefund,
@@ -12578,13 +12584,87 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
   return null;
 }
 
+// ── W3 (I1 d): a contract refund is sent only while the seller's own Verus node shows the money ──
+
+const { createRefundCheck, refundBooks, recheckDue: contractRefundRecheckDue } = require('./contract-refund-check');
+/** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
+const HOLD_CHECKS_PER_SWEEP = 200;
+
+/** A sovagent's contract records: the open store's when it runs in this process, else its files, read only. */
+function contractRecordsOf(state, agentId) {
+  const open = state.contractContexts && state.contractContexts.peek(agentId);
+  if (open) return open.store.list();
+  return require('./access-contract-store').readContractRecords(path.join(AGENTS_DIR, agentId));
+}
+
+/**
+ * For each of one sovagent's contract refunds: null (the node shows the money, or there is no node to ask), or why it
+ * is held. `run` carries what was read from one batch to the next.
+ */
+async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}) {
+  const source = chainSourceOf(state);
+  if (typeof source.getTransaction !== 'function') return entries.map(() => null);
+  let books;
+  try {
+    run.records = run.records || contractRecordsOf(state, agentId);
+    const a = state.agents.find(x => x.id === agentId) || {};
+    const asked = Object.fromEntries(entries.map(e => [strandedKey(e.legId), e]));
+    books = refundBooks({ records: run.records, entries: { ...loadPendingRefunds(ledgerPath), ...asked }, paid: loadRefundedJobs(), own: [a.address, a.iAddress].filter(Boolean), run });
+  } catch (e) {
+    return entries.map(() => `this dispatcher's contract records could not be read (${e.message})`);
+  }
+  const check = createRefundCheck({ source });
+  const out = [];
+  for (const e of entries) out.push(await check(e, books));
+  return out;
+}
+
+/** Write one answer into an entry. Returns the event it makes: held (once), or back in the owner's queue. */
+function setRefundHold(entry, reason) {
+  const was = entry.held;
+  if (reason) {
+    const at = Date.now();
+    entry.held = { reason, since: was ? was.since : at, checkedAt: at };
+    delete entry.nodeChecked;
+    return was ? null : 'refund.held';
+  }
+  delete entry.held;
+  entry.nodeChecked = true;
+  return was && entry.status === 'pending_approval' ? 'refund.pending_approval' : null;
+}
+
+/** Store the answers of one batch ([[key, reason]]) in one write, and tell the owner what changed. */
+function recordRefundHolds(state, answers, ledgerPath) {
+  const ledger = loadPendingRefunds(ledgerPath);
+  const said = [];
+  let changed = false;
+  for (const [key, reason] of answers) {
+    const e = ledger[key];
+    if (!e || (!reason && !e.held && e.nodeChecked)) continue;
+    changed = true;
+    const type = setRefundHold(e, reason);
+    if (type) said.push([type, key, e]);
+  }
+  if (changed) savePendingRefunds(ledger, ledgerPath);
+  for (const [type, key, e] of said) tellRefundHold(state, type, key, e);
+}
+
+function tellRefundHold(state, type, key, e) {
+  const held = type === 'refund.held';
+  state.emitEvent?.(type, { jobId: key, agentId: e.agentInfoId, amount: e.refundAmount, buyerAddress: e.buyerAddress, reason: held ? e.held.reason : e.reason });
+  const what = `${key} → ${untrusted(e.buyerAddress, 60)} (${e.refundAmount} ${e.orphan?.currency || NATIVE_COIN})`;
+  if (held) console.error(`[refund] ⏸  HELD, not sent: ${what}: ${untrusted(e.held.reason, 400)}. It is asked about again by itself.`);
+  else console.log(`[refund] Your own node shows the payment now; waiting for your approval: ${what}`);
+}
+
 /**
  * Is this stored stranded entry still exactly what J41 says this dispatcher owes?
  * Re-claims the leg (the same claim id is accepted again) and compares the answer.
  * { ok: true } only then. `settled`: J41 already records the leg refunded.
  * `definite`: J41 answered and the answer will not change by waiting.
+ * `held`: a contract refund whose money the seller's own node does not show (W3), unless the owner said to send it.
  */
-async function verifyStrandedEntry(agent, entry) {
+async function verifyStrandedEntry(agent, entry, { state, ledgerPath }) {
   const waiting = strandedSendBlock(strandedKey(entry.legId));
   if (waiting) return { ok: false, definite: false, message: waiting };
   let claimId;
@@ -12605,6 +12685,12 @@ async function verifyStrandedEntry(agent, entry) {
   }
   const mismatch = strandedLegMismatch(entry, claim.leg);
   if (mismatch) return { ok: false, definite: true, message: `the stored entry no longer matches J41: ${mismatch}` };
+  if (contractOfLegId(entry.legId) && !entry.payUnconfirmed) {
+    const [reason] = await contractRefundHolds(state, entry.agentInfoId, [entry], ledgerPath);
+    recordRefundHolds(state, [[strandedKey(entry.legId), reason]], ledgerPath);
+    setRefundHold(entry, reason);
+    if (reason) return { ok: false, definite: false, held: reason, message: `held: ${reason}` };
+  }
   return { ok: true, leg: claim.leg };
 }
 
@@ -12829,6 +12915,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
       let ledger = loadPendingRefunds(ledgerPath);
       let paid = loadRefundedJobs();
       reports = loadStrandedReports(STRANDED_REPORTS_PATH);
+      const run = {}; // W3: what the node and the contract records said, once per walk
 
       try {
         const ended = await walkStrandedLegs(agent.client, {
@@ -12853,6 +12940,11 @@ async function sweepStrandedRefunds(state, opts = {}) {
               }
               filed.push(buildStrandedRefundEntry(claim.leg, agentInfo.id, { nativeCoin: NATIVE_COIN, selfAddresses }, new Date().toISOString()));
             }
+            const ofContracts = filed.filter(e => contractOfLegId(e.legId));
+            if (ofContracts.length) {
+              const why = await contractRefundHolds(state, agentInfo.id, ofContracts, ledgerPath, run);
+              ofContracts.forEach((e, i) => setRefundHold(e, why[i]));
+            }
 
             if (filed.length || paidKeys.length) {
               ledger = loadPendingRefunds(ledgerPath);
@@ -12876,6 +12968,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
               }
               if (added.length || changed) savePendingRefunds(ledger, ledgerPath);
               for (const [key, entry] of added) {
+                if (entry.held && entry.status !== 'needs_review') { tellRefundHold(state, 'refund.held', key, entry); continue; }
                 const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
                 state.emitEvent?.(eventType, {
                   jobId: key,
@@ -12904,7 +12997,19 @@ async function sweepStrandedRefunds(state, opts = {}) {
       } catch (e) {
         if (typeof e.after === 'string') resume[agentInfo.id] = e.after;
         console.error(`[StrandedSweep] ${agentInfo.id}: could not read stranded payments — ${e.message} (the next sweep goes on from there)`);
-        continue;
+      }
+
+      // W3: the contract refunds filed and not sent: one the node has not been asked about (filed by an older version),
+      // and the held ones that are due. One it shows now goes back to the owner's queue, or out with the next drain.
+      const due = Object.entries(loadPendingRefunds(ledgerPath))
+        .filter(([key, e]) => e.agentInfoId === agentInfo.id && isStrandedEntry(e) && contractOfLegId(e.legId) && !e.payUnconfirmed
+          && (e.status === 'pending_approval' || e.status === 'approved') && !readRefundInflight(key)
+          && (e.held ? contractRefundRecheckDue(e.held) : !e.nodeChecked))
+        .sort(([, a], [, b]) => ((a.held && a.held.checkedAt) || 0) - ((b.held && b.held.checkedAt) || 0))
+        .slice(0, HOLD_CHECKS_PER_SWEEP);
+      if (due.length) {
+        const why = await contractRefundHolds(state, agentInfo.id, due.map(([, e]) => e), ledgerPath, run);
+        recordRefundHolds(state, due.map(([key], i) => [key, why[i]]), ledgerPath);
       }
     } catch (e) {
       console.error(`[StrandedSweep] Agent ${agentInfo.id} sweep failed: ${e.message}`);
@@ -13141,13 +13246,14 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${(e.jobId || '').substring(0, 10).padEnd(W.job)} ` +
       `${(e.agentInfoId || '').substring(0, 8).padEnd(W.agent)} ` +
       `${amount.padEnd(W.amt)} ` +
-      `${(isBlocked ? 'BLOCKED-inflight' : (e.status || '')).padEnd(W.status)} ` +
+      `${(isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
       `${age.padEnd(W.age)} ${buyer}`
     );
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
     if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
+    if (e.held) printRefundHold(e.jobId, e.held.reason, '  ');
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
         console.log(`  ${result ? '✓' : '✗'} ${check}`);
@@ -13158,6 +13264,13 @@ function refundsList(state, opts = {}, ledgerPath) {
   printStrandedReportBacklog(state);
   printDisputeReportBacklog(state);
   return visible;
+}
+
+/** Why a contract refund is held, and what the owner can do. */
+function printRefundHold(key, reason, indent) {
+  console.log(`${indent}HELD: ${untrusted(reason, 400)}.`);
+  console.log(`${indent}It is asked about again by itself, and released once your node shows the money. If you know that the payment reached you:`);
+  console.log(`${indent}  j41-dispatcher refunds approve ${key} --pay-unconfirmed`);
 }
 
 /** Stranded refunds that were SENT and that J41 has not recorded: never hidden behind an empty list. */
@@ -13247,6 +13360,8 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
  *
  * opts.yes = true → proceed without interactive confirm (handler is non-interactive;
  * the Commander wrapper is responsible for the confirmation prompt when yes=false).
+ * opts.payUnconfirmed = true → the owner's word that this ONE contract refund is sent although the seller's own node does
+ * not show its money (W3). Kept in the entry once confirmed, so a send the rate limit defers still goes out.
  */
 async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
@@ -13325,6 +13440,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   }
 
   let verifiedTarget = null;
+  let heldReason = null;
 
   if (entry.disputeId) {
     // ── Dispute entry: re-fetch job + dispute, re-run resolveRefundTarget ──────
@@ -13388,12 +13504,19 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       savePendingRefundEntry(jobId, entry, ledgerPath);
       return entry;
     }
-    const still = await verifyStrandedEntry(agent, entry);
-    if (!still.ok) {
+    const still = await verifyStrandedEntry(agent, entry, { state, ledgerPath });
+    if (still.held && opts.payUnconfirmed) {
+      heldReason = still.held;
+      console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(still.held, 400)}. Going on at your word (--pay-unconfirmed).`);
+    } else if (still.held) {
+      console.error(`[refunds] ⏸  ${jobId} is held. No funds sent.`);
+      printRefundHold(jobId, still.held, '  ');
+      return entry;
+    } else if (!still.ok) {
       console.error(`[refunds] ❌ ABORT: ${jobId} — ${still.message}. No funds sent.`);
       if (still.settled) {
         entry.status = 'rejected';
-        entry.rejectedReason = 'J41 already records this stranded payment as refunded';
+        entry.rejectedReason = SETTLED_ON_J41;
         entry.rejectedAt = new Date().toISOString();
         savePendingRefundEntry(jobId, entry, ledgerPath);
       } else if (still.definite) {
@@ -13434,6 +13557,11 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.log(`[refunds] Approval cancelled for ${jobId.substring(0, 8)} — no funds sent`);
       return entry; // status stays pending_approval
     }
+  }
+
+  if (heldReason) {
+    entry.payUnconfirmed = { at: new Date().toISOString(), reason: heldReason };
+    delete entry.held;
   }
 
   // Add verified address to the financial allowlist with an audit line
@@ -13528,13 +13656,16 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
 
   const results = [];
   for (const jobId of pendingIds) {
-    const entry = await refundsApprove(state, jobId, opts, ledgerPath);
+    // W3: the word to pay a held refund is given for one refund at a time, never for all.
+    const entry = await refundsApprove(state, jobId, { ...opts, payUnconfirmed: false }, ledgerPath);
     results.push({ jobId, entry });
   }
   const _sent = results.filter(r => r.entry && r.entry.status === 'refunded').length;
-  const _unsent = results.filter(r => r.entry && r.entry.status === 'approved').length;
-  const _held = results.length - _sent - _unsent;
-  console.log(`[refunds] approve-all: ${_sent} sent, ${_unsent} approved but NOT yet sent, ${_held} held for review`);
+  const _noMoney = results.filter(r => r.entry && r.entry.held).length;
+  const _unsent = results.filter(r => r.entry && r.entry.status === 'approved' && !r.entry.held).length;
+  const _held = results.length - _sent - _unsent - _noMoney;
+  console.log(`[refunds] approve-all: ${_sent} sent, ${_unsent} approved but NOT yet sent, ${_held} held for review`
+    + (_noMoney ? `, ${_noMoney} held because your own node does not show the payment (\`refunds list\` says why)` : ''));
   if (_unsent > 0) {
     // "processed N entries" counted a deferral as a success. It is not one — the
     // buyer has not been paid.
@@ -19978,6 +20109,7 @@ program
   .description('Refund approval queue — actions: list (default) | approve <job-id>|--all | reject <job-id> | report <id> <txid> (a refund that was paid) | unblock <job-id> (a blocked send that did NOT arrive)')
   .option('--all', 'list: include refunded/rejected; approve: approve every pending_approval entry')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
+  .option('--pay-unconfirmed', 'approve <id>: send this one held refund although your own Verus node does not show the buyer\'s payment')
   .option('--reason <text>', 'reject: rejection reason', 'owner-rejected')
   .action(async (action, jobId, reportTxid, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
@@ -20110,6 +20242,10 @@ program
         for (const [check, result] of Object.entries(checks)) {
           console.log(`  ${result ? '✓' : '✗'} ${check}`);
         }
+        if (entry.held) {
+          console.log(`  ✗ HELD:  ${untrusted(entry.held.reason, 400)}`);
+          console.log('           Sending it pays the buyer from your wallet whether or not you ever received this money.');
+        }
       }
 
       async function confirmSingle(entry, target) {
@@ -20123,6 +20259,10 @@ program
       }
 
       if (options.all) {
+        if (options.payUnconfirmed) {
+          console.error('❌ --pay-unconfirmed is for one refund: name its <job-id>. Nothing sent.');
+          process.exit(1);
+        }
         if (!yes) {
           const pending = loadPendingRefunds();
           const ids = Object.keys(pending).filter(id => pending[id].status === 'pending_approval');
@@ -20150,7 +20290,7 @@ program
         await refundsApproveAll(state, { yes: true });
       } else if (jobId) {
         const confirmFn = yes ? undefined : confirmSingle;
-        await refundsApprove(state, jobId, { yes, confirmFn });
+        await refundsApprove(state, jobId, { yes, confirmFn, payUnconfirmed: options.payUnconfirmed === true });
       } else {
         console.error('❌ Provide a <job-id> or --all');
         process.exit(1);

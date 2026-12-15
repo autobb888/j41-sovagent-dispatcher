@@ -203,4 +203,12 @@ function createContractStore(dir, {
   };
 }
 
-module.exports = { createContractStore };
+/** The records on disk, read only (fix batch W3: `refunds` in its own process). Throws when one cannot be read. */
+function readContractRecords(dir) {
+  const folder = path.join(dir, 'contracts');
+  if (!fs.existsSync(folder)) return [];
+  return fs.readdirSync(folder).filter((name) => /^[0-9a-f]{64}\.json$/.test(name))
+    .map((name) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+}
+
+module.exports = { createContractStore, readContractRecords };

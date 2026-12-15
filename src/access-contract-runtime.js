@@ -213,6 +213,10 @@ function createContractContexts({ agentDir, keystore, network, client, chainvue 
       made.set(agentId, cx);
       return cx;
     },
+    /** The agent's context if it is open here, or null: never opens one. */
+    peek(agentId) {
+      return made.get(agentId) || null;
+    },
     /** Who holds a contract here: [{agentId, role}], at most its buyer and its seller. */
     holders(nonce) {
       const out = [];

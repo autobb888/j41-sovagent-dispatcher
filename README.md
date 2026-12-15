@@ -812,6 +812,7 @@ j41-dispatcher refunds                    # list pending (default action)
 j41-dispatcher refunds list --all         # include refunded/rejected entries too
 j41-dispatcher refunds approve <job-id>   # re-verify the buyer address, then send
 j41-dispatcher refunds approve --all      # approve every pending_approval entry
+j41-dispatcher refunds approve <id> --pay-unconfirmed  # send one HELD contract refund anyway
 j41-dispatcher refunds reject <job-id> --reason "text"
 j41-dispatcher refunds report <id> <txid> # record a refund that was PAID (by hand, or by a
                                           # send the dispatcher could not confirm); sends NO money
@@ -876,6 +877,17 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
 - **Scale.** The list is read 100 legs a page and each page is filed before the next
   is read. A failed page, or J41 rate-limiting claims, stops the sweep where it is;
   the next sweep goes on from that page.
+- **Access contracts: your own node has to show the money.** J41 says what a contract
+  refund is from the payments it has recorded. Before one is sent, the dispatcher asks
+  your own Verus node (`[chain] rpc_url`): every payment J41 credits to that contract must
+  be on chain, 6 confirmations deep, paid to you by that buyer and named by nothing else,
+  and the refund may not ask for more than you received less what is used. Until then the
+  entry reads `HELD` in `refunds list`, with the reason; nothing sends it, `approve --all
+  --yes` included. It emits `refund.held` once, is asked about again by itself, and goes
+  back to your queue (or out, if you had approved it) once the node shows the money.
+  If you know that the payment reached you: `refunds approve <id> --pay-unconfirmed`, one
+  refund at a time. It pays the buyer whether or not you ever received the money. With no
+  chain source, or a node that does not offer `getrawtransaction`, J41's word stands.
 - **Needs a J41 backend with the stranded-refund routes.** Against an older backend
   the list read fails with 404 and the sweep files nothing (logged, retried).
 - **`deactivate`, `activate` and `availability` need the same J41 backend release**
@@ -1111,6 +1123,7 @@ Event types emitted in **both modes** (poll and webhook):
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
+- `refund.held` — a refund for an access contract your own Verus node shows no money for
 - `inbox.dead_lettered|pending_write_expired|batch_escalated`
 - `fee_tank_empty`, `fee_sweep`
 

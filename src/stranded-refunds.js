@@ -60,6 +60,10 @@ function legKind(raw) {
 }
 const TXID_RE = /^[0-9a-f]{64}$/i;
 
+/** The stored reason of an entry closed because J41 already records its leg as refunded: that money has left. */
+const SETTLED_ON_J41 = 'J41 already records this stranded payment as refunded';
+const isSettledOnJ41 = (entry) => entry.rejectedReason === SETTLED_ON_J41;
+
 function strandedKey(legId) { return STRANDED_PREFIX + legId; }
 function isStrandedEntry(entry) { return !!entry && entry.kind === 'stranded'; }
 
@@ -343,8 +347,8 @@ function settleStrandedReport(file, key, patch) {
 }
 
 module.exports = {
-  STRANDED_PREFIX, STRANDED_REASON, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
-  strandedKey, isStrandedEntry, amountSats, parseLeg, hireLegId, isHireLegId, strandedRefundChatText,
+  STRANDED_PREFIX, STRANDED_REASON, SETTLED_ON_J41, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
+  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, amountSats, parseLeg, hireLegId, isHireLegId, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
   loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, reportAgeMs,
