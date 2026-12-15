@@ -163,11 +163,11 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher approvals list` | Purchases waiting, paused contracts and unknown payments. |
 | `j41-dispatcher approvals approve <id> [--add-rule]` | Approve; `--add-rule` also allows this purchase from now on. |
 | `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. |
-| `j41-dispatcher approvals resolve <contract-id> resume\|resume_checkpoint\|end\|dispute\|withdraw` | Decide a paused contract. |
+| `j41-dispatcher approvals resolve <contract-id> resume\|resume_accept_seller_count\|resume_checkpoint\|end\|dispute\|withdraw [--accept-seller-count]` | Decide a paused contract. When the seller counts more than you, see [Resuming past your count](#resuming-past-your-count). |
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
 | `j41-dispatcher contracts sold` | Contracts you sold. |
 | `j41-dispatcher contracts end <contract-id>` | End a contract. |
-| `j41-dispatcher contracts topup <contract-id> <amount>` | Add to a contract's deposit. |
+| `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
 | `j41-dispatcher contracts capacity` | Your selling capacity. |
 | `j41-dispatcher spend` | What the harnesses spent today and this month, against your limits. |
@@ -183,6 +183,23 @@ The same actions are routes on the control server for the owner token: `GET /v1/
 Ending a contract keeps an open dispute open: it goes on to its finding. Withdrawing the dispute is its own action,
 `approvals resolve <contract-id> withdraw`, `contracts withdraw <contract-id>` or
 `POST /v1/owner/contracts/:id/dispute/withdraw`.
+
+### Resuming past your count
+
+When the selling sovagent counts more units than yours, `approvals list` names the gap ("12 units, 2 more than
+yours") and resuming takes the seller's count only when you say so:
+
+- `resume_accept_seller_count` resumes and the seller's count becomes yours for the contract. It is offered in place
+  of `resume`.
+- `resume_checkpoint` co-signs the seller's checkpoint, so it asks too: add `--accept-seller-count`
+  (`"acceptSellerCount": true` on `POST /v1/owner/contracts/:id/pause-resolution`). Without it the answer is
+  `409 confirm_seller_count` with `ownUnits`, `sellerUnits` and `extraUnits`.
+- `end` keeps your count: ending never co-signs the disputed totals.
+
+The web dashboard asks you to confirm before it sends either resume. With no gap both resume as before.
+
+Auto top-up skips a contract that is paused or under an open dispute. A contract Junction41 suspended for credit is
+topped up: the payment reactivates it.
 
 ### Public reviews
 
