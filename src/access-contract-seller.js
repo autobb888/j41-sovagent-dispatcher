@@ -98,6 +98,8 @@ function rebuildBuyerText(c) {
  * @param {(listingId: string) => Promise<{termsHash: string, terms: object, payAddresses: string[], sovguard: boolean, sgEpoch?: number}|null>} o.listing
  * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} o.txCheck -
  *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`
+ * @param {(contractId: string) => void} [o.onUncredited] - a payment Junction41 reports was not credited (txCheck): the
+ *   runtime reads the contract again soon
  * @param {null|((datasetId: string) => ({id: string, status: string}|null))} [o.localDataset] - 2B Task 3: the dataset as
  *   this agent declares it (its agent-config.json `datasets`); none, no data contract is accepted
  * @param {string[]} [o.payAddresses] - 2B Task 3: this seller's pay addresses, for a data contract (a model one's come
@@ -107,7 +109,7 @@ function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
-  unservable = null,
+  unservable = null, onUncredited = () => {},
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -294,15 +296,18 @@ function createSellerEngine({
     const rec = store.get(c.nonce);
     const done = new Set((rec.ledger && rec.ledger.creditedTxids) || []);
     const fresh = [];
+    let unseen = false;
     for (const p of Array.isArray(c.credited) ? c.credited : []) {
       if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || done.has(p.txid)) continue;
       if (txCheck && (await txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency })) !== true) {
         log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… not confirmed by this node; not credited`);
+        unseen = true;
         continue;
       }
       fresh.push(p);
       done.add(p.txid);
     }
+    if (unseen) onUncredited(c.id);
     if (!fresh.length) return;
     store.update(c.nonce, (r) => {
       // Review 10: another event may have credited these while txCheck ran: filter again where the ledger changes.

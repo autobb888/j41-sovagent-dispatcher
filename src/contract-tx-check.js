@@ -1,0 +1,81 @@
+'use strict';
+/**
+ * Wiring fix wave (R3): the seller's own look at a contract payment, through the dispatcher's chain source (the Verus
+ * node its key checks use), so a payment is credited on more than Junction41's word.
+ *
+ * check(txid, {pay, amount, currency}) is true only when the node holds the transaction (in its mempool or a block of
+ * the chain it follows) and the transaction gives `pay` at least `amount` in outputs that `pay` alone can spend. How
+ * many confirmations an amount needs is Junction41's rule, applied before it reports the payment as credited.
+ *
+ * - not found, unreachable, orphaned, too little, another destination, another currency: false (not credited; the
+ *   seller runtime asks again);
+ * - the node does not offer getrawtransaction (a shared public node may not): there is no chain source for payments, so
+ *   Junction41's word stands, as with no chain source at all. Said once in the log.
+ */
+
+const { toSats } = require('./access-contract-seller');
+
+const RPC_METHOD_NOT_FOUND = -32601;
+/** The coin of the dispatcher's chain: the amounts read here are its amounts, and contracts are paid in nothing else. */
+const NATIVE = new Set(['VRSC', 'VRSCTEST']);
+
+/**
+ * Outputs one destination alone can spend, as Junction41 counts them (its src/utils/seller-addresses.ts): an address
+ * listed on any other script may not be able to spend it, or not alone.
+ */
+const SINGLE_KEY_SCRIPTS = [
+  /^76a914[0-9a-f]{40}88ac$/, // P2PKH (R-address)
+  /^21[0-9a-f]{66}ac$/, // P2PK, compressed key
+  /^41[0-9a-f]{130}ac$/, // P2PK, uncompressed key
+  /^050403000000cc1a040300010114[0-9a-f]{40}75$/, // one key id, no master
+  /^050403000000cc1b04030001011504[0-9a-f]{40}75$/, // one i-address, no master
+];
+
+/** The satoshis `tx` gives `pay`, in outputs only `pay` can spend. */
+function satsTo(tx, pay) {
+  let sats = 0n;
+  for (const out of Array.isArray(tx.vout) ? tx.vout : []) {
+    const s = (out && out.scriptPubKey) || {};
+    if (!Array.isArray(s.addresses) || s.addresses.length !== 1 || s.addresses[0] !== pay) continue;
+    const hex = String(s.hex || '').toLowerCase();
+    if (!SINGLE_KEY_SCRIPTS.some((re) => re.test(hex))) continue;
+    const v = Number.isInteger(out.valueSat) ? out.valueSat : Math.round(Number(out.value) * 1e8);
+    if (Number.isSafeInteger(v) && v > 0) sats += BigInt(v);
+  }
+  return sats;
+}
+
+/**
+ * @param {object} o
+ * @param {{getTransaction?: (txid: string) => Promise<object|null>}} o.source - the chain source (chainSourceFromConfig)
+ * @returns {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} null when
+ *   the dispatcher has no chain source
+ */
+function createTxCheck({ source, log = () => {} }) {
+  if (!source || typeof source.getTransaction !== 'function') return null;
+  let told = false;
+  return async (txid, { pay, amount, currency }) => {
+    const no = (why) => { log(`payment ${txid.slice(0, 12)}…: ${why}`); return false; };
+    if (!NATIVE.has(String(currency))) return no(`this node's amounts are not in ${String(currency).slice(0, 40)}`);
+    let tx;
+    try {
+      tx = await source.getTransaction(txid);
+    } catch (e) {
+      if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_METHOD_NOT_FOUND) {
+        if (!told) log('the chain source does not look up transactions (getrawtransaction): contract payments are credited on Junction41\'s word. To check them yourself, set [chain] rpc_url to a node of your own.');
+        told = true;
+        return true;
+      }
+      return no(`not checked: ${String((e && e.message) || e).slice(0, 200)}`);
+    }
+    if (!tx) return no('the chain source has not seen it');
+    if (tx.txid !== txid) return no('the chain source answered another transaction');
+    // In a block, but none of the chain the node follows.
+    if (tx.blockhash && !(Number(tx.confirmations) > 0)) return no('its block is not on the chain');
+    const got = satsTo(tx, pay);
+    if (got < toSats(String(amount))) return no(`it gives ${pay} ${got} satoshis, not ${amount}`);
+    return true;
+  };
+}
+
+module.exports = { createTxCheck };

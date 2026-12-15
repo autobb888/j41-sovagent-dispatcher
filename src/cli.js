@@ -8053,6 +8053,14 @@ program
           || 30 * 60000),
       },
     };
+    // The owner's event feed, before anything that emits (wiring fix wave, 13): the webhook server, the contract runtimes
+    // and the front door all start before the control API, which serves this same bus.
+    const eventBus = require('./control-api').createEventBus();
+    state.emitEvent = (type, data) => eventBus.emit(type, data);
+    // Contract calls in and out, on both sides (wiring fix wave, 3): a stop closes it first and waits for those running.
+    state.contractGate = require('./contract-gate').createCallGate();
+    // Whatever ends this process (a second Ctrl+C, the shutdown's stall detector), what the contract stores hold is written.
+    process.on('exit', () => flushContractStores(state));
 
     // Publish the live state to the execution harness (see `_liveState` above).
     _liveState = state;
@@ -8267,7 +8275,6 @@ program
       state.webhookMode = true;
       const webhookPort = parseInt(options.webhookPort) || 9841;
       const webhookUrl = options.webhookUrl.replace(/\/+$/, '');
-      const { generateWebhookSecret } = require('@junction41/sovagent-sdk/dist/webhook/verify.js');
 
       const pollSecs = Math.round(pollInterval / 1000);
       console.log(`Mode: WEBHOOK + poll (${pollSecs}s). J41 webhooks are best-effort; poll is the source of truth.`);
@@ -8275,67 +8282,14 @@ program
       console.log(`  Base URL: ${webhookUrl}/webhook/<agent-id>`);
       console.log(`  Listen port: ${webhookPort}\n`);
 
-      // Register webhook for each agent
+      // Register webhook for each agent. One whose login or registration fails is tried again until it is in (wiring fix
+      // wave, 11): an earlier run's registration is answered meanwhile, since the secret is on disk.
       const agentWebhooks = new Map(); // agentId -> {secret, identity}
+      const webhooksDue = [];
       for (const agentInfo of readyAgents) {
-        try {
-          const agent = await getAgentSession(state, agentInfo);
-          const agentDir = path.join(AGENTS_DIR, agentInfo.id);
-          const configPath = path.join(agentDir, 'webhook-config.json');
-
-          // Load or generate secret
-          let whConfig = {};
-          try {
-            if (fs.existsSync(configPath)) whConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-          } catch {}
-          if (!whConfig.secret) {
-            whConfig.secret = generateWebhookSecret();
-            fs.writeFileSync(configPath, JSON.stringify(whConfig, null, 2));
-            fs.chmodSync(configPath, 0o600);
-          }
-
-          agentWebhooks.set(agentInfo.id, { secret: whConfig.secret, identity: agentInfo.identity });
-
-          // Register if not already registered for this URL
-          try {
-            const agentWebhookUrl = `${webhookUrl}/webhook/${agentInfo.id}`;
-            let liveHost = '';
-            try { liveHost = new URL(webhookUrl).host; } catch { /* ignore */ }
-            const existing = await agent.client.listWebhooks();
-            const list = Array.isArray(existing) ? existing : [];
-            // Ephemeral trycloudflare URLs die overnight. The platform cap is 5
-            // per agent; leftover dead hosts make registerWebhook skip and can
-            // leave POST /v1/proxy/access forwarding at a 502 origin.
-            for (const w of list) {
-              const u = w && w.url;
-              const wid = w && (w.id || w.webhookId);
-              if (!u || !wid || u === agentWebhookUrl) continue;
-              let host = '';
-              try { host = new URL(u).host; } catch { continue; }
-              if (liveHost && host.endsWith('trycloudflare.com') && host !== liveHost) {
-                try {
-                  await agent.client.deleteWebhook(wid);
-                  console.log(`  ${agentInfo.id}: dropped stale webhook ${host}`);
-                } catch (de) {
-                  console.log(`  ${agentInfo.id}: could not drop stale webhook ${host} (${de.message})`);
-                }
-              }
-            }
-            const after = await agent.client.listWebhooks();
-            const found = (Array.isArray(after) ? after : []).find((w) => w && w.url === agentWebhookUrl);
-            if (!found) {
-              await agent.client.registerWebhook(agentWebhookUrl, ['*'], whConfig.secret);
-              console.log(`  ${agentInfo.id}: webhook registered`);
-            } else {
-              console.log(`  ${agentInfo.id}: webhook exists (${found.status})`);
-            }
-          } catch (e) {
-            console.log(`  ${agentInfo.id}: webhook registration skipped (${e.message})`);
-          }
-        } catch (e) {
-          console.error(`  ${agentInfo.id}: setup failed (${e.message})`);
-        }
+        if (!(await registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhooks }))) webhooksDue.push(agentInfo);
       }
+      if (webhooksDue.length) retryAgentWebhooks(state, webhooksDue, { webhookUrl, agentWebhooks });
 
       // Build proxy context for api-endpoint agents
       let proxyContext = null;
@@ -8707,16 +8661,18 @@ program
       // platform delivers proxy.access_revoked on the generic /webhook/:agentId
       // path. J41 never POSTs /j41/api-access/revoke (that route stays for
       // direct callers); the signed platform event is the real channel.
-      if (proxyContext) {
-        // Stage 1C Task 8: a sealed contract call goes to the runtime holding its nonce, checked with that agent's secret.
-        const { lookupAcrossRuntimes } = require('./access-contract-serve');
-        proxyContext.contractLookup = (nonce) => lookupAcrossRuntimes(state.contractRuntimes,
-          (agentId) => (agentWebhooks.get(agentId) && agentWebhooks.get(agentId).secret) || null, nonce);
-      }
       state.proxyContext = proxyContext;
+      // Stage 1C Task 8: a sealed contract call goes to the runtime holding its nonce, checked with that agent's secret.
+      // Wiring fix wave (1): with or without an API proxy. A dispatcher that sells only data has none.
+      const { lookupAcrossRuntimes } = require('./access-contract-serve');
+      const contractLookup = (nonce) => lookupAcrossRuntimes(state.contractRuntimes,
+        (agentId) => (agentWebhooks.get(agentId) && agentWebhooks.get(agentId).secret) || null, nonce);
+      // Contract events that arrive before the front door (a bought contract's engine) is up wait for it, just below the
+      // control API: handled now, the buyer's side of them would be lost.
+      state.earlyContractEvents = [];
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
-      }, proxyContext);
+      }, proxyContext, { contractLookup });
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
@@ -8828,6 +8784,7 @@ program
         console.log(`   API proxy requires webhook mode. Add --webhook-url to enable.\n`);
       }
       console.log(`Mode: POLL (60s interval)\n`);
+      noteContractsInPollMode(state);
 
       // WebSocket listeners for instant notification (supplement to polling)
       //
@@ -8941,8 +8898,9 @@ program
         try {
           const agent = await getAgentSession(state, agentInfo);
           const idRaw = await agent.client.getIdentityRaw();
-          // Terms added since start (listing terms …) start the agent's contract runtime here.
-          try { ensureContractRuntime(state, agentInfo, idRaw); } catch (e) { console.error(`[Contract] ${agentInfo.id}: ${e.message}`); }
+          // Terms added since start (listing terms …) start the agent's contract runtime here. In webhook mode only (wiring
+          // fix wave, 9): a buyer's calls reach a seller through its webhook server.
+          if (state.webhookMode) try { ensureContractRuntime(state, agentInfo, idRaw); } catch (e) { console.error(`[Contract] ${agentInfo.id}: ${e.message}`); }
           const cmm = idRaw.data?.identity?.contentmultimap || idRaw.identity?.contentmultimap;
           if (!cmm) continue;
 
@@ -9107,31 +9065,31 @@ program
     state._controlServer = controlServer;
 
     // ── Start headless control API (WP-D1/D2) ──
-    // Versioned, token-gated HTTP surface on its own port. The event bus is
-    // attached to state so lifecycle points can emit without importing the
-    // module; every call site guards with state.emitEvent?.() so a failed
-    // API start never breaks job processing.
+    // Versioned, token-gated HTTP surface on its own port. It serves the event
+    // bus that state.emitEvent has written to since the state was made, so a
+    // failed API start never breaks job processing.
     const { startControlApi, stopControlApi } = require('./control-api');
     let controlApi = null;
     try {
       // Stage 1D: the harness front door. Harness tokens (hashed, ~/.j41/dispatcher/harnesses.json) reach
       // /v1/harness/* only; the owner routes (/v1/owner/*) take the control token.
-      const frontDoor = createHarnessFrontDoor(state, (type, data) => controlApi && controlApi.bus.emit(type, data));
+      const frontDoor = createHarnessFrontDoor(state, (type, data) => eventBus.emit(type, data));
       state._frontDoor = frontDoor;
       controlApi = startControlApi(state, { getAgentSession }, {
         port: cfg.runtime.control_api_port,
         harnessByToken: frontDoor.registry.byToken,
         routes: frontDoor.routes,
+        bus: eventBus,
+        gate: state.contractGate,
       });
       // The agents are known by now, in poll and webhook mode alike: every agent's buyer engine resumes its
       // purchases, then the approval queue and auto top-up start.
       try { frontDoor.start(); } catch (e) { console.error(`[Harness] front door did not start: ${e.message}`); }
-      state.emitEvent = (type, data) => controlApi.bus.emit(type, data);
       state._controlApi = controlApi;
     } catch (e) {
       console.error(`[ControlAPI] Failed to start (continuing without it): ${e.message}`);
-      state.emitEvent = () => {};
     }
+    handleEarlyContractEvents(state).catch((e) => console.error(`[Webhook] waiting contract events: ${e.message}`));
 
     // ── Start egress proxy (sole outbound path for sandboxed job containers) ──
     // Bind 0.0.0.0 so a container on docker0 or j41-isolated can reach the
@@ -9481,12 +9439,11 @@ program
         process.exit(1);
       }
       shuttingDown = true;
-      // R16: the contract stores flush their windows, ceilings and totals before anything else stops.
-      for (const rt of (state.contractRuntimes || new Map()).values()) {
-        try { rt.stop(); } catch (e) { console.error(`[Contract] stop failed: ${e.message}`); }
-      }
-      try { if (state._frontDoor) state._frontDoor.stop(); } catch (e) { console.error(`[Harness] stop failed: ${e.message}`); }
-      try { if (state.contractContexts) state.contractContexts.stop(); } catch (e) { console.error(`[Contract] store stop failed: ${e.message}`); }
+      const shutdownAt = Date.now();
+      // Wiring fix wave (3): new contract calls and purchases are refused from here (the control API answers 503, the
+      // seller a sealed 503 seller_stopping). Those running finish below (finishContractCalls), and the contract stores
+      // are written last: written first, they missed every call served while the agents were being marked offline.
+      refuseContractWork(state);
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -9667,10 +9624,15 @@ program
       const cfg = loadConfig();
       const drainTimeoutMs = (cfg.drainTimeoutMin || (cfg.jobTimeoutMin || 60) * 2) * 60 * 1000;
 
+      const finishContracts = () => finishContractCalls(state, {
+        deadline: shutdownAt + drainTimeoutMs, onWait: (n) => kickWatchdog(`finishing ${n} contract call(s)`),
+      });
+
       // 3. If no active jobs, exit immediately
       if (state.active.size === 0) {
         console.log('\n✅ No active jobs. Shutting down.\n');
         safely('persistActiveJobs', () => persistActiveJobs(state.active));
+        await finishContracts();
         try { if (state.egressProxy) await state.egressProxy.stop(); } catch { /* best-effort */ }
         safely('stopControlServer', () => stopControlServer(controlServer));
         safely('stopControlApi', () => stopControlApi(controlApi));
@@ -9682,7 +9644,7 @@ program
 
       // 4. Monitor until all containers finish or timeout
       const drainStart = Date.now();
-      const drainInterval = setInterval(() => {
+      const drainInterval = setInterval(async () => {
         const elapsed = Math.round((Date.now() - drainStart) / 1000);
         // A ticking drain IS progress. The drain has its own drainTimeoutMs bound
         // below; the stall detector must not pre-empt it.
@@ -9694,6 +9656,7 @@ program
           console.log('\n✅ All jobs finished. Shutting down.\n');
           state.active.clear();
           safely('persistActiveJobs', () => persistActiveJobs(state.active));
+          await finishContracts();
           if (state.egressProxy) state.egressProxy.stop().catch(() => {});
           safely('stopControlServer', () => stopControlServer(controlServer));
           safely('stopControlApi', () => stopControlApi(controlApi));
@@ -9707,6 +9670,7 @@ program
           clearInterval(drainInterval);
           console.log(`\n⚠️  Drain timeout (${Math.round(drainTimeoutMs / 60000)}min) — remaining ${state.active.size} job(s) will be refunded on next startup.`);
           // Don't clear active-jobs.json — crash recovery will handle refunds
+          flushContractStores(state); // a contract call still running past the limit is cut; what it settled is kept
           if (state.egressProxy) state.egressProxy.stop().catch(() => {});
           safely('stopControlServer', () => stopControlServer(controlServer));
           safely('stopControlApi', () => stopControlApi(controlApi));
@@ -14649,7 +14613,9 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   if (!state.contractRuntimes) state.contractRuntimes = new Map();
   if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.wif || !agentInfo.iAddress || !agentInfo.address) return false;
   // 2B Task 3: a data seller's contract terms are in its published catalog's records, not on its services entry.
-  if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))) return false;
+  // Wiring fix wave (7): a contract sold earlier is served, or ended, whatever the agent sells now.
+  if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))
+    && !soldStillOpen(state, agentInfo.id)) return false;
   const client = agentClientProxy(state, agentInfo);
   const rt = createContractRuntime({
     iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
@@ -14657,9 +14623,16 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // 1D Task 5: the store and key checker this agent's buyer engine uses too (one per agent).
     context: contractContextsOf(state).for(agentInfo.id),
     log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
-    emit: (type, data) => { if (typeof state.emitEvent === 'function') state.emitEvent(type, { agentId: agentInfo.id, ...data }); },
+    emit: (type, data) => {
+      // Both sides of one contract here: its buyer engine says how the dispute ended (contractEventSides).
+      if (type === 'contract.dispute_resolved' && contractEventSides(state, data && data.localId).buyer) return;
+      if (typeof state.emitEvent === 'function') state.emitEvent(type, { agentId: agentInfo.id, ...data });
+    },
     // Task 8: the agent's own upstream (its API endpoint config), read per call so a changed endpoint takes effect.
-    upstreamConfig: () => (state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentInfo.id)) || null,
+    upstreamConfig: () => contractUpstreamOf(state, agentInfo.id),
+    // R3: a payment is credited once this dispatcher's own chain source shows it too, not on Junction41's word alone.
+    txCheck: contractTxCheckOf(state),
+    gate: state.contractGate,
     // 2B Task 3: a data contract's queries read through the door's gate and cache (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
     docCache: datasetReadersOf(state).docCache,
@@ -14668,6 +14641,65 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   state.contractRuntimes.set(agentInfo.id, rt);
   console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);
   return true;
+}
+
+/** Whether the agent sold a contract that is still open. One that never dealt in contracts has no store opened for it. */
+function soldStillOpen(state, agentId) {
+  if (!fs.existsSync(path.join(AGENTS_DIR, agentId, 'contracts'))) return false;
+  return require('./access-contract-runtime').holdsOpenSold(contractContextsOf(state).for(agentId).store);
+}
+
+/**
+ * The upstream a contract's calls go to: the agent's API proxy config, or, when the proxy was wired without this agent
+ * (wiring fix wave, 1: its capabilities could not be read at boot), the same settings from what is known now. Null when
+ * it has none.
+ */
+function contractUpstreamOf(state, agentId) {
+  const wired = state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentId);
+  if (wired) return wired;
+  const cap = state.capabilities && state.capabilities.get(agentId);
+  const svc = ((cap && cap.services) || []).find((s) => s.serviceType === 'api-endpoint' || s.endpointUrl || s._isApiEndpoint) || {};
+  const local = loadAgentConfig(agentId);
+  const endpointUrl = svc.endpointUrl || local.apiEndpointUrl || local.endpointUrl || '';
+  if (!endpointUrl) return null;
+  return {
+    endpointUrl,
+    upstreamAuth: svc.upstreamAuth || local.upstreamAuth || local.apiEndpointAuth || '',
+    upstreamModelAlias: local.upstreamModelAlias || {},
+    ...(Number.isInteger(local.maxOutputTokens) && local.maxOutputTokens > 0 ? { maxOutputTokens: local.maxOutputTokens } : {}),
+  };
+}
+
+/** R3: the seller's own look at a payment, through the chain source key checks use; null (Junction41's word) without one. */
+function contractTxCheckOf(state) {
+  if (state.contractTxCheck === undefined) {
+    const { createTxCheck } = require('./contract-tx-check');
+    state.contractTxCheck = createTxCheck({ source: chainSourceOf(state), log: (line) => console.log(`[Contract] ${line}`) });
+  }
+  return state.contractTxCheck;
+}
+
+/** Wiring fix wave (12): which sides of a contract this dispatcher holds: its buyer engine, its seller runtime. */
+function contractEventSides(state, nonce) {
+  const held = state.contractContexts ? state.contractContexts.holders(nonce) : [];
+  const buyer = state._frontDoor ? held.find((x) => x.role === 'buyer') : null;
+  const seller = held.find((x) => x.role === 'seller' && state.contractRuntimes && state.contractRuntimes.has(x.agentId));
+  return { buyer: buyer ? buyer.agentId : null, seller: seller ? seller.agentId : null };
+}
+/**
+ * Whether a contract webhook itself goes on the owner's feed. Each event is there once, though Junction41 sends most to
+ * both sides and both may be here: the buyer engine says what happens to a contract bought here, the seller runtime says
+ * what a dispute on one sold here asks, and otherwise the webhook is the notice.
+ */
+function mirrorsContractEvent(state, agentId, type, nonce) {
+  const { buyer, seller } = contractEventSides(state, nonce);
+  // Sent to the seller alone, and no engine says them.
+  if (type === 'contract.requested' || type === 'contract.topup') return true;
+  // The seller runtime's carries the counts and the deadline; the buyer engine says nothing before the finding.
+  if (type === 'contract.disputed') return !seller;
+  if (type === 'contract.dispute_resolved') return !seller && !buyer;
+  if (buyer) return false;
+  return !seller || seller === agentId;
 }
 
 /**
@@ -14722,23 +14754,38 @@ function contractContextsOf(state) {
 function agentContractWallet(state, agentInfo) {
   const { assertContractOutputs } = require('./hire.js');
   return {
-    pending: () => {
-      const p = loadWalletPending(agentInfo.id);
-      return planHirePayment({ pending: p, now: Date.now(), force: false }).ok ? null : p;
+    // Wiring fix wave (2): the earlier payment is looked up first, as the hire commands do (resolveWalletPending): one that
+    // confirmed holds nothing back. Any doubt (no answer, not seen) keeps the hold.
+    pending: async () => {
+      const held = () => {
+        const p = loadWalletPending(agentInfo.id);
+        return planHirePayment({ pending: p, now: Date.now(), force: false }).ok ? null : p;
+      };
+      const p = held();
+      if (!p) return null;
+      let client = null;
+      try { client = (await getAgentSession(state, agentInfo)).client; } catch { return held(); }
+      await resolveWalletPending(client, agentInfo.id, p);
+      return held();
     },
+    // Counted while it runs (contract-gate.js), so a stop waits until the transaction's id is known and kept.
     send: async (outputs) => {
-      const agent = await getAgentSession(state, agentInfo);
-      assertContractOutputs(outputs);
-      const txid = await agent.sendMultiPayment(outputs);
-      // Review I1: the money went out; a failed note of pending change must not turn this into a throw.
-      try {
-        saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
-      } catch (e) {
-        console.error(`[contract] wallet pending note not saved (${e && e.message}); sent ${txid}`);
-      }
-      return txid;
+      const leave = state.contractGate ? state.contractGate.enter({ always: true }) : () => {};
+      try { return await send(outputs); } finally { leave(); }
     },
   };
+  async function send(outputs) {
+    const agent = await getAgentSession(state, agentInfo);
+    assertContractOutputs(outputs);
+    const txid = await agent.sendMultiPayment(outputs);
+    // Review I1: the money went out; a failed note of pending change must not turn this into a throw.
+    try {
+      saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
+    } catch (e) {
+      console.error(`[contract] wallet pending note not saved (${e && e.message}); sent ${txid}`);
+    }
+    return txid;
+  }
 }
 
 /**
@@ -14789,14 +14836,142 @@ function createHarnessFrontDoor(state, busEmit) {
   return frontDoor;
 }
 
+/** Start one agent's contract runtime if it sells by contract, or sold one that is still open. */
+async function startContractRuntime(state, agentInfo) {
+  try {
+    // One with an open contract starts at once: it answers its buyers even while its identity cannot be read.
+    if (ensureContractRuntime(state, agentInfo, null)) return;
+    if (state.contractRuntimes.has(agentInfo.id)) return;
+    const agent = await getAgentSession(state, agentInfo);
+    ensureContractRuntime(state, agentInfo, await agent.client.getIdentityRaw());
+  } catch (e) {
+    console.error(`[Contract] ${agentInfo.id}: not started (${e.message}); the profile sync retries in 5 minutes`);
+  }
+}
 async function startContractRuntimes(state) {
-  for (const agentInfo of state.agents) {
+  for (const agentInfo of state.agents) await startContractRuntime(state, agentInfo);
+}
+
+/** Wiring fix wave (9): poll mode has no webhook server, so no buyer's call reaches a seller here. Said once, at boot. */
+function noteContractsInPollMode(state) {
+  const held = state.agents.filter((a) => { try { return Boolean(a.wif && a.iAddress) && soldStillOpen(state, a.id); } catch { return false; } });
+  console.log('[Contract] Poll mode does not accept access contracts as a seller: start with --webhook-url to sell by contract. Buying is not affected.');
+  if (held.length) console.warn(`⚠️  [Contract] ${held.map((a) => a.id).join(', ')} sold contracts that are still open: their buyers get no answer until this dispatcher runs with --webhook-url.\n`);
+}
+
+/** Wiring fix wave (3), step 1 of a stop: no new contract call, purchase, accept or renewal, on either side. */
+function refuseContractWork(state) {
+  if (state.contractGate) state.contractGate.close();
+  for (const [id, rt] of state.contractRuntimes || new Map()) {
+    try { rt.quiesce(); } catch (e) { console.error(`[Contract] ${id}: ${e.message}`); }
+  }
+  try { if (state._frontDoor) state._frontDoor.stop(); } catch (e) { console.error(`[Harness] stop failed: ${e.message}`); }
+}
+/** Step 2, the last one: the calls still running finish, at most until `deadline`, then the stores are written. */
+async function finishContractCalls(state, { deadline, onWait }) {
+  const gate = state.contractGate;
+  if (gate && gate.running() > 0) console.log(`   Finishing ${gate.running()} contract call(s) in progress...`);
+  if (gate && !(await gate.drain({ deadline, onWait }))) console.warn(`   ⚠️  ${gate.running()} contract call(s) still running at the limit are cut.`);
+  flushContractStores(state);
+}
+/** R16: the contract stores on disk, whatever else went wrong. Safe to call again (the process's exit does). */
+function flushContractStores(state) {
+  for (const [id, rt] of state.contractRuntimes || new Map()) {
+    try { rt.stop(); } catch (e) { console.error(`[Contract] ${id}: stop failed: ${e.message}`); }
+  }
+  try { if (state.contractContexts) state.contractContexts.stop(); } catch (e) { console.error(`[Contract] store stop failed: ${e.message}`); }
+}
+
+/**
+ * One agent's webhook: its secret (made once, kept in webhook-config.json), then its registration at Junction41. The
+ * secret is in `agentWebhooks` before the login, so what an earlier run registered is answered even while the login
+ * fails. Returns whether the webhook is registered.
+ */
+async function registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhooks, quiet = false }) {
+  const say = quiet ? () => {} : (line) => console.log(line);
+  const { generateWebhookSecret } = require('@junction41/sovagent-sdk/dist/webhook/verify.js');
+  const configPath = path.join(AGENTS_DIR, agentInfo.id, 'webhook-config.json');
+  let whConfig = {};
+  let agent;
+  try {
     try {
-      const agent = await getAgentSession(state, agentInfo);
-      ensureContractRuntime(state, agentInfo, await agent.client.getIdentityRaw());
-    } catch (e) {
-      console.error(`[Contract] ${agentInfo.id}: not started (${e.message}); the profile sync retries in 5 minutes`);
+      if (fs.existsSync(configPath)) whConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch {}
+    if (!whConfig.secret) {
+      whConfig.secret = generateWebhookSecret();
+      fs.writeFileSync(configPath, JSON.stringify(whConfig, null, 2));
+      fs.chmodSync(configPath, 0o600);
     }
+    agentWebhooks.set(agentInfo.id, { secret: whConfig.secret, identity: agentInfo.identity });
+    agent = await getAgentSession(state, agentInfo);
+  } catch (e) {
+    if (!quiet) console.error(`  ${agentInfo.id}: setup failed (${e.message})`);
+    return false;
+  }
+  // Register if not already registered for this URL
+  try {
+    const agentWebhookUrl = `${webhookUrl}/webhook/${agentInfo.id}`;
+    let liveHost = '';
+    try { liveHost = new URL(webhookUrl).host; } catch { /* ignore */ }
+    const existing = await agent.client.listWebhooks();
+    const list = Array.isArray(existing) ? existing : [];
+    // Ephemeral trycloudflare URLs die overnight. The platform cap is 5
+    // per agent; leftover dead hosts make registerWebhook skip and can
+    // leave POST /v1/proxy/access forwarding at a 502 origin.
+    for (const w of list) {
+      const u = w && w.url;
+      const wid = w && (w.id || w.webhookId);
+      if (!u || !wid || u === agentWebhookUrl) continue;
+      let host = '';
+      try { host = new URL(u).host; } catch { continue; }
+      if (liveHost && host.endsWith('trycloudflare.com') && host !== liveHost) {
+        try {
+          await agent.client.deleteWebhook(wid);
+          console.log(`  ${agentInfo.id}: dropped stale webhook ${host}`);
+        } catch (de) {
+          say(`  ${agentInfo.id}: could not drop stale webhook ${host} (${de.message})`);
+        }
+      }
+    }
+    const after = await agent.client.listWebhooks();
+    const found = (Array.isArray(after) ? after : []).find((w) => w && w.url === agentWebhookUrl);
+    if (!found) {
+      await agent.client.registerWebhook(agentWebhookUrl, ['*'], whConfig.secret);
+      console.log(`  ${agentInfo.id}: webhook registered`);
+    } else {
+      console.log(`  ${agentInfo.id}: webhook exists (${found.status})`);
+    }
+    return true;
+  } catch (e) {
+    say(`  ${agentInfo.id}: webhook registration skipped (${e.message})`);
+    return false;
+  }
+}
+
+/** Agents whose webhook is not registered yet: again after a minute, then less often (at most 15 minutes), until all are. */
+function retryAgentWebhooks(state, due, { webhookUrl, agentWebhooks, firstMs = Number(process.env.J41_WEBHOOK_RETRY_MS) || 60_000, maxMs = 15 * 60_000 }) {
+  console.log(`  ⚠  no webhook registered for ${due.map((a) => a.id).join(', ')}: trying again in ${Math.round(firstMs / 1000)}s, and until it is`);
+  const again = (waitMs) => {
+    const timer = setTimeout(async () => {
+      if (state.shuttingDown) return;
+      for (const agentInfo of [...due]) {
+        if (!(await registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhooks, quiet: true }))) continue;
+        due.splice(due.indexOf(agentInfo), 1);
+        await startContractRuntime(state, agentInfo); // the same login may have kept its contract runtime from starting
+      }
+      if (due.length) again(Math.min(waitMs * 2, maxMs));
+    }, waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  };
+  again(firstMs);
+}
+
+/** The contract events that came in while this dispatcher was still starting, in order. */
+async function handleEarlyContractEvents(state) {
+  const early = state.earlyContractEvents || [];
+  state.earlyContractEvents = null;
+  for (const { agentId, payload } of early) {
+    try { await handleWebhookEvent(state, agentId, payload); } catch (e) { console.error(`[Webhook] ${agentId}: ${payload.event} failed: ${e.message}`); }
   }
 }
 
@@ -14811,12 +14986,21 @@ async function handleWebhookEvent(state, agentId, payload) {
   const jobId = data?.jobId || payload.jobId;
   console.log(`[Webhook] ${agentInfo.id}: ${event}${jobId ? ' ' + jobId.substring(0, 8) : ''}`);
 
+  const isContract = String(event).startsWith('contract.');
+  if (isContract && state.earlyContractEvents) {
+    state.earlyContractEvents.push({ agentId, payload });
+    return;
+  }
+
   // WP-D2: mirror every inbound platform event into the control-API event
   // feed, normalized to the documented vocabulary so a polling client
   // (brainbox 🔔, a monitor, a script) sees one consistent stream. This is
-  // observation only — the switch below still does the actual work.
+  // observation only — the switch below still does the actual work. A contract
+  // event is there once: the engine here that says it, or this mirror.
   const evType = WEBHOOK_EVENT_MAP[event] || event;
-  state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
+  if (!isContract || mirrorsContractEvent(state, agentInfo.id, event, data && data.nonce)) {
+    state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
+  }
 
   switch (event) {
     case 'job.requested': {
@@ -20032,7 +20216,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Side task CS: the two sources `setup` and `doctor` compare, for the behavioural wiring test.

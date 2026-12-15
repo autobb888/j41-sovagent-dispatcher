@@ -276,29 +276,56 @@ test('an agent\'s contract wallet pays through its session and holds new sends w
   const cli = require('../src/cli.js');
   const agentInfo = { id: `wallet-test-${process.pid}` };
   const sent = [];
-  const state = { agents: [agentInfo], _testAgentSession: { sendMultiPayment: async (outputs) => { sent.push(outputs); return 'f'.repeat(64); } } };
+  let status = { status: 'not_found' };
+  const asked = [];
+  const session = {
+    sendMultiPayment: async (outputs) => { sent.push(outputs); return 'f'.repeat(64); },
+    client: { getTxStatus: async (txid) => { asked.push(txid); if (status instanceof Error) throw status; return status; } },
+  };
+  const state = { agents: [agentInfo], _testAgentSession: session, contractGate: require('../src/contract-gate').createCallGate() };
   const w = cli.agentContractWallet(state, agentInfo);
-  assert.equal(w.pending(), null, 'nothing pending: free to send');
+  assert.equal(await w.pending(), null, 'nothing pending: free to send');
+  assert.deepEqual(asked, [], 'and nothing to look up');
   await assert.rejects(w.send([{ address: 'not-an-address', amount: 1 }]), /PAY_OUTPUTS_MALFORMED/);
   assert.equal(sent.length, 0, 'malformed outputs: nothing sent');
   const outputs = [{ address: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ', amount: 1 }, { address: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ', amount: 0.05 }];
+  const real = session.sendMultiPayment;
+  session.sendMultiPayment = async (o) => { assert.equal(state.contractGate.running(), 1, 'a stop waits for a payment going out'); return real(o); };
   assert.equal(await w.send(outputs), 'f'.repeat(64));
+  assert.equal(state.contractGate.running(), 0);
   assert.deepEqual(sent, [outputs]);
   const p = cli.loadWalletPending(agentInfo.id);
   assert.equal(p.txid, 'f'.repeat(64));
   assert.equal(p.amount, 1.05);
-  assert.equal(w.pending().txid, 'f'.repeat(64), 'a fresh send holds the next one');
+  assert.equal((await w.pending()).txid, 'f'.repeat(64), 'a fresh send holds the next one');
+  // Wiring fix wave (2): the transaction is looked up, as the hire commands do; only an answer that it confirmed frees the wallet.
+  assert.deepEqual(asked, ['f'.repeat(64)]);
+  status = new Error('Junction41 is down');
+  assert.equal((await w.pending()).txid, 'f'.repeat(64), 'no answer: held');
+  const login = state._testAgentSession;
+  state._testAgentSession = {};
+  assert.equal((await w.pending()).txid, 'f'.repeat(64), 'no session to ask through: held');
+  state._testAgentSession = login;
+  status = { confirmations: 1, status: 'confirmed' };
+  assert.equal(await w.pending(), null, 'confirmed: free to send again');
+  assert.equal(cli.loadWalletPending(agentInfo.id), null);
 });
 
 test('the start command mounts the front door\'s routes and starts it; shutdown stops it and the shared stores', () => {
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const start = cli.slice(cli.indexOf('const frontDoor = createHarnessFrontDoor('), cli.indexOf('state.emitEvent = (type, data) => controlApi.bus.emit(type, data);'));
+  const start = cli.slice(cli.indexOf('const frontDoor = createHarnessFrontDoor('), cli.indexOf('state._controlApi = controlApi;'));
   assert.match(start, /harnessByToken: frontDoor\.registry\.byToken/);
   assert.match(start, /routes: frontDoor\.routes/);
   assert.match(start, /frontDoor\.start\(\)/);
+  assert.match(start, /bus: eventBus,/, 'the one bus state.emitEvent writes to');
+  assert.match(start, /gate: state\.contractGate,/);
+  // Wiring fix wave (13): what emits starts after the feed is there.
+  const feed = cli.indexOf('state.emitEvent = (type, data) => eventBus.emit(type, data);');
+  assert.ok(feed > 0);
+  assert.equal(cli.split('state.emitEvent = ').length, 2, 'set once');
+  for (const later of ['state._webhookServer = startWebhookServer(', 'startContractRuntimes(state)', 'const frontDoor = createHarnessFrontDoor(']) assert.ok(cli.indexOf(later) > feed, later);
   const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal) {'), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
-  assert.match(shutdown, /state\._frontDoor\.stop\(\)/);
-  assert.match(shutdown, /state\.contractContexts\.stop\(\)/);
+  assert.match(shutdown, /refuseContractWork\(state\);/); // what it does: contract-gate.test.js
 });
 
 test('the start command starts the runtimes, the profile sync starts new ones, and shutdown flushes them', () => {
@@ -307,8 +334,228 @@ test('the start command starts the runtimes, the profile sync starts new ones, a
   assert.match(afterServer, /startContractRuntimes\(state\)/);
   const sync = cli.slice(cli.indexOf('// ── Profile sync'), cli.indexOf("'ProfileSync'"));
   assert.match(sync, /ensureContractRuntime\(state, agentInfo, idRaw\)/);
-  const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal) {'), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
-  assert.match(shutdown, /for \(const rt of \(state\.contractRuntimes \|\| new Map\(\)\)\.values\(\)\)[\s\S]*rt\.stop\(\)/);
+  // Wiring fix wave (1): the contract route needs no API proxy; (9) poll mode starts no runtime.
+  assert.match(afterServer, /\}, proxyContext, \{ contractLookup \}\);/);
+  assert.match(sync, /if \(state\.webhookMode\) try \{ ensureContractRuntime\(state, agentInfo, idRaw\); \}/);
+  assert.equal(cli.split('startContractRuntimes(state)').length, 3, 'defined, and called in the webhook branch only');
+});
+
+/** A runtime whose timers are kept, not run: {rt, timers: [{fn, ms, cleared}]}. */
+function timed(client, over = {}) {
+  const sellerKey = testKey();
+  const timers = [];
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
+    keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
+    setIntervalFn: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; }, clearIntervalFn: (t) => { if (t) t.cleared = true; },
+    setTimeoutFn: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; }, clearTimeoutFn: (t) => { if (t) t.cleared = true; },
+    ...over,
+  });
+  return { rt, timers, sellerKey };
+}
+async function soldContract(rt, client, buyerKey, pay) {
+  const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
+  const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-1',
+    termsHash: termsHash(TERMS), pay, feePay: FEE, ts: NOW });
+  client.records.set(req.record.id, { ...req.record, seller: SELLER });
+  return req;
+}
+
+test('wiring R3: a payment the seller\'s node has not seen yet is looked up again after 5 s, 15 s, 30 s, 1 and 2 minutes, and no more once it is credited', async () => {
+  const buyerKey = testKey();
+  const client = fakeClient({ sellerKey: testKey(), buyerKey });
+  let seen = false;
+  const { rt, timers, sellerKey } = timed(client, { txCheck: async () => seen });
+  client.getIdentityHistory = async ({ identity }) => ({ data: { history: [{ height: 1000, identity: { primaryaddresses: [identity === BUYER ? buyerKey.address : sellerKey.address], minimumsignatures: 1, revocationauthority: identity, recoveryauthority: identity } }] } });
+  await rt.first;
+  const req = await soldContract(rt, client, buyerKey, sellerKey.address);
+  assert.equal((await rt.onContractEvent('contract.requested', req.record.id)).action, 'accepted');
+  client.records.set(req.record.id, { ...client.records.get(req.record.id), state: 'active', credited: [{ txid: 'a'.repeat(64), kind: 'initial', amount: '1' }] });
+  const waits = () => timers.filter((t) => [5_000, 15_000, 30_000, 60_000, 120_000].includes(t.ms));
+  await rt.onContractEvent('contract.active', req.record.id);
+  assert.deepEqual(waits().map((t) => t.ms), [5_000]);
+  for (let i = 0; i < 4; i += 1) { waits().at(-1).fn(); await new Promise((r) => setTimeout(r, 20)); }
+  assert.deepEqual(waits().map((t) => t.ms), [5_000, 15_000, 30_000, 60_000, 120_000]);
+  seen = true;
+  waits().at(-1).fn(); await new Promise((r) => setTimeout(r, 20));
+  assert.equal(rt.store.get(req.nonce).ledger.creditedSats, '100000000');
+  assert.equal(waits().length, 5, 'nothing left to look up');
+  // A top-up later starts at the short wait again.
+  seen = false;
+  client.records.get(req.record.id).credited.push({ txid: 'b'.repeat(64), kind: 'topup', amount: '1' });
+  await rt.onContractEvent('contract.topup', req.record.id);
+  assert.equal(waits().at(-1).ms, 5_000);
+  rt.quiesce();
+  assert.equal(waits().at(-1).cleared, true);
+  rt.stop();
+});
+
+test('wiring 3: quiesce stops the timers and leaves new requests for the next start; news of a live contract is still taken', async () => {
+  const buyerKey = testKey();
+  const client = fakeClient({ sellerKey: testKey(), buyerKey });
+  const { rt, timers, sellerKey } = timed(client);
+  client.getIdentityHistory = async ({ identity }) => ({ data: { history: [{ height: 1000, identity: { primaryaddresses: [identity === BUYER ? buyerKey.address : sellerKey.address], minimumsignatures: 1, revocationauthority: identity, recoveryauthority: identity } }] } });
+  await rt.first;
+  const one = await soldContract(rt, client, buyerKey, sellerKey.address);
+  assert.equal((await rt.onContractEvent('contract.requested', one.record.id)).action, 'accepted');
+  rt.quiesce();
+  assert.deepEqual(timers.filter((t) => !t.cleared && t.ms >= 60_000).map((t) => t.ms), [], 'no refresh and no reconcile any more');
+  assert.ok(timers.some((t) => !t.cleared && t.ms === 10_000), 'the store goes on writing until stop()');
+  const two = await soldContract(rt, client, buyerKey, sellerKey.address);
+  assert.deepEqual(await rt.onContractEvent('contract.requested', two.record.id), { ok: false, reason: 'stopping' });
+  assert.equal(rt.store.has(two.nonce), false);
+  client.records.set(one.record.id, { ...client.records.get(one.record.id), state: 'active', credited: [{ txid: 'a'.repeat(64), kind: 'initial', amount: '1' }] });
+  assert.equal((await rt.onContractEvent('contract.active', one.record.id)).ok, true);
+  assert.equal(rt.store.get(one.nonce).state, 'active');
+  rt.stop();
+});
+
+test('wiring 7: an open sold contract keeps the seller\'s runtime, whatever it sells now; one that is over, or one it bought, does not', () => {
+  const { holdsOpenSold } = require('../src/access-contract-runtime');
+  const holds = (...recs) => holdsOpenSold({ list: () => recs });
+  for (const state of ['accepting', 'full_pending', 'accepted', 'active', 'paused', 'suspended', 'ended']) assert.equal(holds({ role: 'seller', state }), true, state);
+  for (const state of ['refused', 'expired_unpaid', 'full']) assert.equal(holds({ role: 'seller', state }), false, state);
+  assert.equal(holds({ role: 'seller', state: 'ended', settled: true }), false, 'settled');
+  assert.equal(holds({ role: 'buyer', state: 'active' }), false);
+  assert.equal(holds(), false);
+  // The command: no terms on chain and no catalog, but the store has one.
+  const cli = require('../src/cli.js');
+  const key = testKey();
+  const state = { agents: [], _testAgentSession: { client: fakeClient({ sellerKey: key, buyerKey: testKey() }) }, emitEvent: () => {} };
+  const info = { id: `sold-test-${process.pid}`, wif: key.wif, iAddress: SELLER, address: key.address };
+  const dir = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', info.id);
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(cli.ensureContractRuntime(state, info, null), false);
+  assert.equal(state.contractContexts, undefined, 'an agent that never dealt in contracts has no store opened');
+  const { createContractStore } = require('../src/access-contract-store');
+  createContractStore(dir, { keystore: { isUnlocked: () => false } }).create('ab'.repeat(32), { role: 'seller', id: 'c-1', state: 'active' });
+  assert.equal(cli.ensureContractRuntime(state, info, null), true);
+  state.contractRuntimes.get(info.id).stop();
+  state.contractContexts.stop();
+});
+
+test('wiring 12: which contract webhooks go on the owner\'s feed, for each side this dispatcher holds', () => {
+  const { mirrorsContractEvent } = require('../src/cli.js');
+  const N = 'n';
+  const world = ({ buyer = false, seller = false, runtime = seller, frontDoor = true }) => ({
+    ...(frontDoor ? { _frontDoor: {} } : {}),
+    contractRuntimes: new Map(runtime ? [['s', {}]] : []),
+    contractContexts: { holders: (n) => (n !== N ? [] : [...(buyer ? [{ agentId: 'b', role: 'buyer' }] : []), ...(seller ? [{ agentId: 's', role: 'seller' }] : [])]) },
+  });
+  const at = (w, agent, types) => types.filter((t) => mirrorsContractEvent(world(w), agent, `contract.${t}`, N));
+  const STATE = ['accepted', 'active', 'paused', 'suspended', 'extended', 'ended', 'settled'];
+  const ALL = ['requested', 'topup', ...STATE, 'disputed', 'dispute_resolved'];
+  assert.deepEqual(at({ seller: true }, 's', ALL), ['requested', 'topup', ...STATE], 'sold: its runtime says the dispute');
+  assert.deepEqual(at({ buyer: true }, 'b', ALL).filter((t) => t !== 'requested' && t !== 'topup'), ['disputed'], 'bought: its engine says the rest');
+  assert.deepEqual(at({ buyer: true, seller: true }, 's', ALL), ['requested', 'topup'], 'both: what goes to the seller alone');
+  assert.deepEqual(at({ buyer: true, seller: true }, 'b', [...STATE, 'disputed', 'dispute_resolved']), []);
+  assert.deepEqual(at({ buyer: true, seller: true, frontDoor: false }, 's', STATE), STATE, 'no front door: once, from the seller\'s webhook');
+  assert.deepEqual(at({ buyer: true, seller: true, frontDoor: false }, 'b', STATE), []);
+  assert.deepEqual(at({ seller: true, runtime: false }, 's', ALL), ALL, 'no engine here: the webhook is the notice');
+  assert.equal(mirrorsContractEvent({}, 's', 'contract.active', N), true, 'a contract nobody here holds');
+});
+
+test('wiring 12: a resolved dispute on a contract both sold and bought here is on the feed once, from the buyer\'s engine', async () => {
+  const cli = require('../src/cli.js');
+  const key = testKey();
+  const nonce = 'ac'.repeat(32);
+  const dispute = { id: 'd-1', state: 'found_buyer', how: 'unanswered', buyerUnits: 1, sellerUnits: 2, deadlineAt: null };
+  const client = { ...fakeClient({ sellerKey: key, buyerKey: testKey() }), getContractDispute: async () => dispute,
+    getContract: async () => ({ id: 'c-1', nonce, seller: SELLER, state: 'paused', credited: [] }) };
+  const feed = [];
+  const info = { id: `both-s-${process.pid}`, wif: key.wif, iAddress: SELLER, address: key.address };
+  const buyer = { id: `both-b-${process.pid}` };
+  const dirOf = (a) => path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', a.id);
+  for (const a of [info, buyer]) fs.mkdirSync(dirOf(a), { recursive: true });
+  const state = { agents: [info, buyer], _testAgentSession: { client }, emitEvent: (type) => feed.push(type), _frontDoor: { onContractEvent: async () => {} } };
+  assert.equal(cli.ensureContractRuntime(state, info, identityWith([ENTRY])), true);
+  const rt = state.contractRuntimes.get(info.id);
+  rt.store.create(nonce, { role: 'seller', id: 'c-1', state: 'paused', answer: { text: 'x' } });
+  const contexts = state.contractContexts;
+  contexts.for(buyer.id).store.create(nonce, { role: 'buyer', id: 'c-1', state: 'paused' });
+  assert.deepEqual(contexts.holders(nonce), [{ agentId: info.id, role: 'seller' }, { agentId: buyer.id, role: 'buyer' }]);
+  assert.deepEqual(contexts.holders('ff'.repeat(32)), []);
+  const event = { event: 'contract.dispute_resolved', data: { contractId: 'c-1', nonce } };
+  await cli.handleWebhookEvent(state, info.id, event);
+  await cli.handleWebhookEvent(state, buyer.id, event);
+  assert.deepEqual(feed, [], 'neither the webhooks nor the seller\'s runtime: the buyer\'s engine says it');
+  contexts.for(buyer.id).store.update(nonce, (r) => { r.role = 'x'; });
+  rt.store.update(nonce, (r) => { delete r.dispute; });
+  await cli.handleWebhookEvent(state, info.id, event);
+  assert.deepEqual(feed, ['contract.dispute_resolved'], 'sold only: its runtime does');
+  rt.stop();
+  contexts.stop();
+});
+
+test('wiring 12: a contract event that comes in before the front door is up is handled once it is, in order', async () => {
+  const cli = require('../src/cli.js');
+  const info = { id: 'early', identity: 'e@' };
+  const feed = [];
+  const seen = [];
+  const state = { agents: [info], earlyContractEvents: [], emitEvent: (type) => feed.push(type), contractRuntimes: new Map([[info.id, { onContractEvent: async (ev) => { seen.push(ev); return { ok: true }; } }]]) };
+  for (const event of ['contract.accepted', 'contract.active']) await cli.handleWebhookEvent(state, info.id, { event, data: { contractId: 'c', nonce: 'n' } });
+  await cli.handleWebhookEvent(state, info.id, { event: 'review.received', data: {} });
+  assert.deepEqual([seen, feed.length], [[], 1], 'only contract events wait');
+  await cli.handleEarlyContractEvents(state);
+  assert.deepEqual(seen, ['contract.accepted', 'contract.active']);
+  assert.deepEqual(feed.slice(1), ['contract.accepted', 'contract.active']);
+  await cli.handleWebhookEvent(state, info.id, { event: 'contract.ended', data: { contractId: 'c', nonce: 'n' } });
+  assert.equal(seen.at(-1), 'contract.ended');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  assert.match(src, /\[ControlAPI\] Failed to start \(continuing without it\)[^\n]*\n\s*\}\n\s*handleEarlyContractEvents\(state\)/, 'the front door up or not');
+});
+
+test('wiring 1: a contract call\'s upstream is the proxy\'s; without one, what the agent\'s services and its own config name', () => {
+  const { contractUpstreamOf } = require('../src/cli.js');
+  const id = `up-${process.pid}`;
+  const dir = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const state = { capabilities: new Map([[id, { services: [], _fetchFailed: true }]]), proxyContext: null };
+  assert.equal(contractUpstreamOf(state, id), null);
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ apiEndpointUrl: 'http://up/v1', apiEndpointAuth: 'Bearer k', upstreamModelAlias: { a: 'b' }, maxOutputTokens: 64 }));
+  assert.deepEqual(contractUpstreamOf(state, id), { endpointUrl: 'http://up/v1', upstreamAuth: 'Bearer k', upstreamModelAlias: { a: 'b' }, maxOutputTokens: 64 });
+  state.capabilities.set(id, { services: [{ serviceType: 'api-endpoint', endpointUrl: 'http://svc/v1' }] });
+  assert.equal(contractUpstreamOf(state, id).endpointUrl, 'http://svc/v1', 'as the proxy chooses');
+  const wired = { endpointUrl: 'http://proxy/v1' };
+  state.proxyContext = { agentConfigs: new Map([[id, wired]]) };
+  assert.equal(contractUpstreamOf(state, id), wired);
+});
+
+test('wiring 11: a webhook whose registration failed is tried again until it is in; its secret is known at once', async (t) => {
+  const cli = require('../src/cli.js');
+  const key = testKey();
+  const info = { id: `hook-${process.pid}`, identity: 'h@', iAddress: SELLER, wif: key.wif, address: key.address };
+  fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', info.id), { recursive: true });
+  const hooks = [];
+  let down = true;
+  const client = {
+    ...fakeClient({ sellerKey: key, buyerKey: testKey() }),
+    listWebhooks: async () => { if (down) throw new Error('Junction41 is down'); return [...hooks]; },
+    getIdentityRaw: async () => identityWith([ENTRY]),
+    registerWebhook: async (url, events, secret) => { hooks.push({ id: 'w', url, events, secret, status: 'active' }); },
+  };
+  const state = { agents: [info], _testAgentSession: { client } };
+  const agentWebhooks = new Map();
+  const o = { webhookUrl: 'https://d.example', agentWebhooks };
+  assert.equal(await cli.registerAgentWebhook(state, info, o), false);
+  const { secret } = agentWebhooks.get(info.id);
+  assert.match(secret, /^[0-9a-f]{32,}$/i, 'deliveries an earlier run registered are answered meanwhile');
+  const due = [info];
+  t.after(() => { state.shuttingDown = true; });
+  cli.retryAgentWebhooks(state, due, { ...o, firstMs: 20, maxMs: 40 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(hooks.length, 0);
+  down = false;
+  const end = Date.now() + 5000;
+  while (due.length && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(hooks.map((h) => [h.url, h.secret]), [[`https://d.example/webhook/${info.id}`, secret]]);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(hooks.length, 1, 'registered once');
+  assert.ok(state.contractRuntimes.has(info.id), 'its contract runtime, which needs the same login, is started with it');
+  state.contractRuntimes.get(info.id).stop();
+  state.contractContexts.stop();
+  assert.equal(await cli.registerAgentWebhook(state, info, o), true);
+  assert.equal(hooks.length, 1, 'a second start finds it');
 });
 
 test('task 8: the runtime serves sealed calls through its store; an unknown nonce is 404', async () => {

@@ -30,6 +30,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const sessionLib = require('./dashboard-session');
+const { isContractWork, stoppingAnswer } = require('./contract-gate');
 
 const DISPATCHER_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const TOKEN_PATH = () => path.join(DISPATCHER_DIR(), 'control.token');
@@ -97,7 +98,8 @@ function createEventBus() {
       try {
         const ev = JSON.parse(line);
         if (typeof ev.seq === 'number') {
-          ring.push(ev);
+          // A line with no type is a harness event an older version wrote here (harness-events.js): counted, not served.
+          if (ev.type) ring.push(ev);
           if (ev.seq > seq) seq = ev.seq;
         }
       } catch { /* skip corrupt line */ }
@@ -247,7 +249,7 @@ function sendJson(res, status, body, headers = {}) {
  * Start the control API.
  * @param {object} state — dispatcher state (shared with the ctl socket)
  * @param {object} handlers — { getAgentSession }
- * @param {object} opts — { port, startedAt, bus, harnessByToken, routes }
+ * @param {object} opts — { port, startedAt, bus, harnessByToken, routes, gate (the contract gate, contract-gate.js) }
  *   routes: [{method, path ('/v1/…', ':name' segments), handler(ctx) → {status, body, headers?} | undefined}]
  *   A handler that returns undefined has written the response itself (a stream).
  * @returns {{ server, bus, token, routes, mount }}
@@ -439,9 +441,20 @@ function startControlApi(state, handlers, opts = {}) {
         return sendJson(res, 400, { error: 'bad path' });
       }
       const body = req.method === 'GET' ? (req.resume(), {}) : await readJsonBody(req);
-      const out = await hit.r.handler({ req, res, url, route, params, auth, body, state, handlers, bus });
-      if (out === undefined) return undefined;
-      return sendJson(res, out.status || 200, out.body === undefined ? {} : out.body, out.headers || {});
+      // Wiring fix wave (3): contract work (a call, a purchase, an owner's contract command) is counted while it runs, and
+      // refused once the dispatcher is stopping, with no await between this check and the handler.
+      const leave = opts.gate && isContractWork(req.method, route) ? opts.gate.enter() : () => {};
+      if (!leave) {
+        const stopping = stoppingAnswer(route);
+        return sendJson(res, stopping.status, stopping.body, stopping.headers);
+      }
+      try {
+        const out = await hit.r.handler({ req, res, url, route, params, auth, body, state, handlers, bus });
+        if (out === undefined) return undefined;
+        return sendJson(res, out.status || 200, out.body === undefined ? {} : out.body, out.headers || {});
+      } finally {
+        leave();
+      }
     } catch (e) {
       if (res.headersSent) { try { res.end(); } catch {} return undefined; }
       if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) {

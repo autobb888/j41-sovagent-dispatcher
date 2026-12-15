@@ -26,6 +26,8 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
 
 const DAY = 86400;
+/** verusd's "No information available about transaction" (the same number as its "Identity not found"). */
+const RPC_NOT_FOUND = -5;
 const CACHE_SECONDS = 3600;
 const FRESH_MAX_AGE_SECONDS = 7 * DAY;
 const CLOCK_SKEW_SECONDS = 300;
@@ -136,6 +138,18 @@ function rpcChainSource(opts) {
       if (r.status === 'revoked') s.revoked = true;
       return s;
     },
+    /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
+    async getTransaction(txid) {
+      let tx;
+      try {
+        tx = await rpc.call('getrawtransaction', [txid, 1]);
+      } catch (e) {
+        if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_NOT_FOUND) return null;
+        throw e;
+      }
+      if (!tx || typeof tx !== 'object' || Array.isArray(tx)) throw bad('a malformed transaction');
+      return tx;
+    },
   };
 }
 
@@ -157,7 +171,7 @@ function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log
   log(`key checks: ${r.state === 'refused' ? 'chain source refused' : 'no chain source'}: ${r.reason}; every key check is refused`);
   if (r.state === 'not_configured') return { describe: () => ({ ...described }) };
   const refused = async () => { throw chainRpcError('CHAIN_RPC_CONFIG', r.reason); };
-  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused };
+  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused, getTransaction: refused };
 }
 
 /** A failure of the chain source, as checkIdentity names it: another chain, or not reachable/usable. */

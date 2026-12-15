@@ -33,6 +33,7 @@ const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/cryp
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
 const { toSats } = require('./access-contract-seller');
+const { RETRY_AFTER_S } = require('./contract-gate');
 const admission = require('./access-contract-admission');
 const { DATA_QUERY_PATH } = require('./contract-data-handler');
 
@@ -258,9 +259,11 @@ async function handleContractPost({ nonce, body, headers, res, lookup, verify })
  *   headers:object, body:Buffer|AsyncIterable<Buffer>}>} [o.upstream] - defaults to contractUpstream over upstreamConfig
  * @param {{terms(rec):object|null, answer(rec, body:string):Promise<{status:number, bytes:Buffer, rows:number}|{busy:true,
  *   retryAfter:number}>}|null} [o.data] - 2B Task 3: the agent's data handler (createDataHandler); none, no data contract is served
+ * @param {{enter(o?: object): (() => void)|null, closed(): boolean}|null} [o.gate] - the dispatcher's contract gate: every
+ *   call is counted in and out; once it is closed, content is refused 503 seller_stopping and control paths still answer
  */
 function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, data = null, now = () => Date.now(), log = () => {},
-  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS }) {
+  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS, gate = null }) {
   const callUpstream = upstream || contractUpstream({ config: upstreamConfig });
   /** The model's output limit as the operator set it (maxOutputTokens), else the whole-output allowance (review M2). */
   const modelOutUnits = () => {
@@ -407,6 +410,8 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       return control({ nonce, rec, ch, out, reqId, reqCommit, path: head.path, bodyText: parts.map((p) => p.msg.chunk).join('') });
     }
     if (rec.state !== 'active') return out.refuse(reqId, 409, `contract_${rec.state}`);
+    // Wiring fix wave (3): sealed like any refusal, so the buyer knows it from the seller and counts no lost answer.
+    if (gate && gate.closed()) return out.refuse(reqId, 503, 'seller_stopping', { retryAfter: RETRY_AFTER_S });
     // 2B Task 3: a data contract is answered by the data handler, on its one content path; a model one as before.
     const isData = rec.kind === 'data';
     if (isData && (String(head.method || 'POST').toUpperCase() !== 'POST' || head.path !== DATA_QUERY_PATH)) {
@@ -449,6 +454,22 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     } finally {
       const left = (inflight.get(nonce) || 0n) - reserve;
       if (left > 0n) inflight.set(nonce, left); else inflight.delete(nonce);
+    }
+  }
+
+  /**
+   * Wiring fix wave (3): a change of the ledger that the buyer is about to hold signed: on disk before it is sent, so a
+   * seller killed at any point comes back level with the buyer or ahead of it, never behind (receipt_backwards). A write
+   * that fails undoes the change and throws: nothing is signed and nothing is charged.
+   */
+  function commitLedger(nonce, fn) {
+    let before;
+    store.update(nonce, (r) => { before = structuredClone(r.ledger); fn(r); });
+    try {
+      store.save(nonce);
+    } catch (e) {
+      store.update(nonce, (r) => { r.ledger = before; });
+      throw e;
     }
   }
 
@@ -552,7 +573,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       if (!verifyBuyer(rec, payload.text, payload.buyerSig)) return out.refuse(reqId, 400, 'bad_signature');
       if (final && rec.state !== 'ended') return out.refuse(reqId, 409, 'not_ended');
       const sellerSig = signText(ch, payload.text);
-      store.update(nonce, (r) => {
+      commitLedger(nonce, (r) => {
         r.ledger.checkpoint = { seq, units: mine.units, price: mine.price, final, text: payload.text, buyerSig: payload.buyerSig, sellerSig };
         r.ledger.uncheckpointed = { calls: 0, priceSats: '0', since: null };
       });
@@ -578,7 +599,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
         return out.refuse(reqId, 400, 'bad_receipt');
       }
       // I5: the seller's own signed receipt restores what a crash lost; it never lowers the totals (an old receipt).
-      store.update(nonce, (r) => {
+      commitLedger(nonce, (r) => {
         const l = r.ledger;
         const units = l.cumUnits || 0;
         const price = BigInt(l.cumPriceSats || '0');
@@ -706,7 +727,7 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const units = unitsIn + unitsOut;
     const day = Math.floor(now() / DAY_MS);
     let receiptBytes;
-    store.update(nonce, (r) => {
+    commitLedger(nonce, (r) => {
       const l = r.ledger;
       l.cumUnits = (l.cumUnits || 0) + units;
       l.cumPriceSats = (BigInt(l.cumPriceSats || '0') + price).toString();
@@ -790,11 +811,14 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       return;
     }
     const out = writer(nonce, ch, res);
+    const leave = gate ? gate.enter({ always: true }) : () => {};
     try {
       await serveInner(nonce, bodyText, res, out);
     } catch (e) {
       log(`contract ${nonce.slice(0, 12)}… serve failed: ${String((e && e.message) || e).slice(0, 200)}`);
       out.finish('error');
+    } finally {
+      leave();
     }
   }
 

@@ -220,9 +220,12 @@ async function readBody(req, res, maxBytes = MAX_BODY_SIZE) {
  * @param {object} [proxyContext] - API proxy context (if api-endpoint agents exist)
  * @param {Map<string, object>} [proxyContext.agentConfigs] - agentId -> { endpointUrl, modelPricing, ... }
  * @param {Function} [proxyContext.onAccessRequest] - Handler for /j41/discovery/request-access
+ * @param {object} [opts]
+ * @param {(nonce: string) => ({secret: string, serve: Function}|null)} [opts.contractLookup] - who answers a sealed
+ *   contract call; it needs no API proxy
  * @returns {http.Server} The running server
  */
-function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
+function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contractLookup = proxyContext?.contractLookup } = {}) {
   // Audit 2026-06-02 L-DISPATCHER-ddos-1: slow-loris hardening. Defaults bound
   // every connection so a low-rate stream of bytes can't pin server resources.
   //   - headersTimeout: how long the server waits for request headers
@@ -443,12 +446,12 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
     // POST /j41/contract/:nonce — a sealed contract call relayed by Junction41 (Stage 1C Task 8, map §3.3). The nonce is
     // looked up, then the relay's timestamped HMAC checked, before anything is decoded; the body limit is the relay's.
     const contractPath = req.method === 'POST' && req.url ? /^\/j41\/contract\/([^/?#]+)(?:\?.*)?$/.exec(req.url) : null;
-    if (contractPath && proxyContext?.contractLookup) {
+    if (contractPath && contractLookup) {
       const { handleContractPost, CONTRACT_BODY_LIMIT } = require('./access-contract-serve');
       const body = await readBody(req, res, CONTRACT_BODY_LIMIT);
       if (body === null) return;
       try {
-        await handleContractPost({ nonce: contractPath[1], body, headers: req.headers, res, lookup: proxyContext.contractLookup,
+        await handleContractPost({ nonce: contractPath[1], body, headers: req.headers, res, lookup: contractLookup,
           verify: (b, h, secret) => verifyInboundWebhook(b, h, secret, { requireTimestamped: true }) });
       } catch (e) {
         console.error(`[Contract] Serve failed: ${e.message}`);

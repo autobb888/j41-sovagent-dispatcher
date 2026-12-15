@@ -551,6 +551,11 @@ signature threshold, revocation and recovery, the entry in force) from Junction4
 same height. The keys are used only when both agree; a node that is unset, unreachable, on another chain or in
 disagreement refuses the contract (fail closed).
 
+The same node confirms payments to a seller: a contract payment Junction41 reports is credited once the node has the
+transaction too and it pays the seller the amount. Until then the payment is not credited, and it is looked up again
+after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
+dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
+
 ```toml
 [chain]
 rpc_url = ""        # empty on testnet = https://api.verustest.net (the public testnet node)
@@ -572,8 +577,8 @@ rpc_password = ""
 - Before the node's answers are used, its `getinfo` must name the dispatcher's chain (`VRSCTEST` with `testnet: true`,
   or `VRSC` with `testnet: false`, and that chain's id). `https://api.verus.services/testnet` answers **mainnet** data,
   so on a testnet dispatcher it is refused (`wrong_chain`).
-- Each request is bounded (10 s, a 1 MB answer, no redirects). Only `getinfo`, `getblockcount` and `getidentity` are
-  called. The user and password are never logged or printed, and neither is the URL in full: output shows its scheme,
+- Each request is bounded (10 s, a 1 MB answer, no redirects). Only `getinfo`, `getblockcount`, `getidentity` and
+  `getrawtransaction` are called. The user and password are never logged or printed, and neither is the URL in full: output shows its scheme,
   host and port only, with a path shown as `/…` and a query as `?…` (hosted endpoints put API keys in either).
 - `j41-dispatcher setup` (step 3) and `j41-dispatcher doctor` print which node they checked and what it answered. A
   changed `[chain]` takes effect when the dispatcher restarts.
@@ -929,7 +934,7 @@ Sell raw OpenAI-compatible inference time on your LLM server (local GPU, OpenRou
 
 **Or scripted:** `j41-dispatcher api-setup <agent-id> --upstream-url <url> --model 'kimi-k2:1:4' --public-url <url>` — see `j41-dispatcher api-setup --help`. HTTP `publicUrl` is `tunnel-setup --http-host <dns>` (or `--public-url` / `--webhook-url`), not a GPU SSH tunnel.
 
-The proxy is **webhook-mode-only**. After `api-setup`, Next is `j41-dispatcher start --webhook-url <url>`. Bare `start` (poll mode) does not advertise the proxy.
+The proxy is **webhook-mode-only**. After `api-setup`, Next is `j41-dispatcher start --webhook-url <url>`. Bare `start` (poll mode) does not advertise the proxy. Selling by access contract is webhook-mode-only too: a buyer's calls reach the seller through its webhook server. Buying works in both modes.
 
 **Routes the dispatcher exposes** (when at least one api-endpoint agent is registered):
 

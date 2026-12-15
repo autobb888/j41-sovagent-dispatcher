@@ -21,6 +21,10 @@ const { createDataHandler, agentDatasets, sellsDataByContract, unservableReason 
 
 const RETIRE_AFTER_SECONDS = 2 * 3600;
 const RECONCILE_MS = 5 * 60_000;
+/** A payment this dispatcher's node has not seen yet is looked up again after these waits; then at each reconcile. */
+const RECHECK_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
+/** A sold contract that is over: refused, never paid, or the request was answered "full". */
+const OVER = new Set(['refused', 'expired_unpaid', 'full']);
 
 const identityOf = (raw) => (raw && raw.data) || raw;
 
@@ -28,6 +32,11 @@ const identityOf = (raw) => (raw && raw.data) || raw;
 function sellsByContract(identityData) {
   const read = readOnChainServices(identityData);
   return Boolean(read.ok && read.present && read.all.some((e) => e && typeof e === 'object' && e.contractTerms !== undefined));
+}
+
+/** Wiring fix wave (7): true when the store holds a contract this agent sold that is not over or not settled yet. */
+function holdsOpenSold(store) {
+  return store.list().some((r) => r.role === 'seller' && !r.settled && !OVER.has(r.state));
 }
 
 /**
@@ -59,6 +68,8 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {object} [o.scanGate] - 2B Task 3: the dispatcher's one dataset scan gate (the door's); none, no data contract
  *   is served (its queries are refused 503, never read through a second gate)
  * @param {object} [o.docCache] - 2B Task 3: the door's parsed-document cache, shared
+ * @param {object} [o.gate] - the dispatcher's contract gate (contract-gate.js): calls are counted in and out of it, and
+ *   content is refused once it is closed
  * @param {object} [o.countCache] - 2B Task 3 fix round 1 (M1): the dispatcher's count cache, shared with the door
  */
 function createContractRuntime({
@@ -70,7 +81,7 @@ function createContractRuntime({
   context = null,
   // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
   emit = () => {},
-  scanGate = null, docCache = null, countCache = null,
+  scanGate = null, docCache = null, countCache = null, gate = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -88,7 +99,22 @@ function createContractRuntime({
     random: crypto.randomBytes, emit,
     // 2B final fix wave (I1, I2): a dataset retired, dropped or over the cap is refused at accept and ends its contracts.
     unservable: (id) => unservableReason(datasets.resolve(id)),
+    onUncredited: recheckLater,
   });
+  // A stop: no more accepts and no more timers; what the stores hold is written by stop(), later.
+  let quiet = false;
+  const rechecks = new Map(); // contract id → {n, timer}
+  function recheckLater(id) {
+    const w = rechecks.get(id) || { n: 0, timer: null };
+    if (quiet || w.timer || w.n >= RECHECK_MS.length) return;
+    rechecks.set(id, w);
+    w.timer = setTimeoutFn(() => {
+      w.timer = null;
+      engine.onContractEvent('contract.recheck', id).catch((e) => log(`contracts: payment recheck failed: ${String((e && e.message) || e).slice(0, 200)}`));
+    }, RECHECK_MS[w.n]);
+    if (w.timer && typeof w.timer.unref === 'function') w.timer.unref();
+    w.n += 1;
+  }
   const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
 
   async function tick() {
@@ -126,17 +152,31 @@ function createContractRuntime({
     engine.endSold(rec.nonce, why).catch((e) => log(`contracts: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`));
   };
   const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache, onUnservable }) : null;
-  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log });
+  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
   const every = setIntervalFn(reconcile, RECONCILE_MS);
   if (every && typeof every.unref === 'function') every.unref();
+  function quiesce() {
+    quiet = true;
+    timer.stop();
+    clearIntervalFn(every);
+    for (const w of rechecks.values()) if (w.timer) clearTimeoutFn(w.timer);
+  }
   return {
     intakeStore,
     store,
     first,
-    onContractEvent: (type, id) => engine.onContractEvent(type, id),
+    async onContractEvent(type, id) {
+      // Answered by the next start's reconcile, which lists the requests still waiting.
+      if (quiet && type === 'contract.requested') return { ok: false, reason: 'stopping' };
+      const w = rechecks.get(id);
+      if (w && !w.timer) rechecks.delete(id); // news of the contract: its payments are looked up at the short waits again
+      return engine.onContractEvent(type, id);
+    },
     reconcile,
+    /** Wiring fix wave (3): the first half of a stop. Calls in progress go on; the contract gate refuses new ones. */
+    quiesce,
     /** 1F: the open disputes, and the owner's answer to one. */
     disputes: () => engine.disputes(),
     answerDispute: (id, answer) => engine.answerDispute(id, answer),
@@ -145,8 +185,7 @@ function createContractRuntime({
     /** Task 8: a sealed call, after the route has checked the relay's HMAC. The engine keeps its own clock (ms). */
     serve: (nonce, body, res) => serving.serve(nonce, body, res),
     stop() {
-      timer.stop();
-      clearIntervalFn(every);
+      quiesce();
       // A shared store is stopped by its context's owner; a flush is always safe.
       if (context) store.flush(); else store.stop();
     },
@@ -174,10 +213,16 @@ function createContractContexts({ agentDir, keystore, network, client, chainvue 
       made.set(agentId, cx);
       return cx;
     },
+    /** Who holds a contract here: [{agentId, role}], at most its buyer and its seller. */
+    holders(nonce) {
+      const out = [];
+      for (const cx of made.values()) if (cx.store.has(nonce)) out.push({ agentId: cx.agentId, role: cx.store.get(nonce).role });
+      return out;
+    },
     stop() {
       for (const cx of made.values()) cx.store.stop();
     },
   };
 }
 
-module.exports = { createContractRuntime, createContractContexts, sellsByContract, sellsDataByContract, sellerListing, RETIRE_AFTER_SECONDS };
+module.exports = { createContractRuntime, createContractContexts, holdsOpenSold, sellsByContract, sellsDataByContract, sellerListing, RETIRE_AFTER_SECONDS };

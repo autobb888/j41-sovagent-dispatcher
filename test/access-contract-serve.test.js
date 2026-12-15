@@ -460,6 +460,70 @@ test('contractLookup: the runtime whose store holds the nonce as seller serves i
   assert.equal(look('44'.repeat(32)), null);
 });
 
+test('wiring 1: the webhook server answers contract calls with no API proxy', async () => {
+  const { startWebhookServer } = require('../src/webhook-server.js');
+  const nonce = 'ab'.repeat(32);
+  const server = startWebhookServer(0, new Map(), async () => {}, null, { contractLookup: (n) => (n === nonce ? { secret: 's', serve: async () => {} } : null) });
+  await new Promise((r) => server.on('listening', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const at = async (n) => { const r = await fetch(`${url}/j41/contract/${n}`, { method: 'POST', body: 'x' }); return [r.status, await r.text()]; };
+    assert.equal((await at(nonce))[0], 401, 'the route is there');
+    assert.match((await at('cd'.repeat(32)))[1], /No such contract/);
+    assert.equal((await (await fetch(`${url}/health`)).json()).proxy, false, 'health still says there is no proxy');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+const recordOnDisk = (b) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(b.w.store.dir, 'contracts', `${b.nonce}.json`), 'utf8'));
+
+test('wiring 3: a receipt\'s totals and chain head are on disk before the receipt is sent', async () => {
+  const b = await served();
+  const frames = b.frames(b.chat('hi there'));
+  const res = fakeRes();
+  const atWrite = [];
+  res.write = (c) => { res.text += String(c); if (String(c) !== '{}\n') atWrite.push(recordOnDisk(b).ledger); return true; };
+  await b.engine.serve(b.nonce, `${frames.map(encodeFrame).join('\n')}\n`, res);
+  assert.equal(JSON.parse(res.text.trim().split('\n').at(-1)).o, 'ok');
+  assert.equal(atWrite.at(-1).calls, 1, 'when the receipt frame went out');
+  assert.equal(atWrite.at(-1).cumUnits, 5);
+  assert.equal(atWrite.at(-1).lastReceiptHash, b.w.store.get(b.nonce).ledger.lastReceiptHash);
+});
+
+test('wiring 3: a ledger that cannot be written signs no receipt and charges nothing; the next call goes on from the last one', async () => {
+  const b = await served();
+  await b.call('abcd');
+  const before = b.w.store.get(b.nonce).ledger;
+  const save = b.w.store.save;
+  b.w.store.save = () => { throw new Error('ENOSPC'); };
+  const r = await b.call('abcd');
+  assert.equal(r.outcome, 'error');
+  assert.ok(r.msgs.every((m) => !m.receipt));
+  assert.deepEqual(b.w.store.get(b.nonce).ledger, before);
+  b.w.store.save = save;
+  const next = (await b.call('abcd')).msgs.at(-1).receipt;
+  assert.deepEqual([next.calls, next.prev], [2, before.lastReceiptHash]);
+});
+
+test('wiring 3: while the dispatcher stops, content is refused sealed and uncharged, control paths answer, and every call is counted', async () => {
+  const gate = require('../src/contract-gate').createCallGate();
+  let running = 0;
+  const b = await controlled({ opts: { gate }, upstream: async () => { running = gate.running(); return okUpstream([])({}); } });
+  await b.call('abcd');
+  assert.equal(running, 1, 'counted while it runs');
+  assert.equal(gate.running(), 0, 'and out');
+  gate.close();
+  const before = b.w.store.get(b.nonce).ledger;
+  const r = await b.call('abcd');
+  assert.deepEqual([r.msgs[0].status, r.msgs[0].reason, r.msgs[0].retryAfter, r.msgs.length], [503, 'seller_stopping', 30, 1]);
+  assert.deepEqual(b.w.store.get(b.nonce).ledger, before);
+  const st = await b.control('/j41/statement', {});
+  assert.equal(st.outcome, 'ok', 'a buyer can still close its books');
+  assert.equal(gate.running(), 0);
+});
+
 // ---- 8c: control frames: /j41/checkpoint, /j41/statement, /j41/resync, and the zero-balance flow ----
 
 const { ed25519 } = require('@noble/curves/ed25519');
@@ -531,6 +595,31 @@ test('/j41/checkpoint: Final:1 is taken only on an ended contract, and posted be
   const r = await b.control('/j41/checkpoint', b.cp({ final: true }));
   assert.equal(r.head.status, 200);
   assert.equal(posted, true, 'awaited, not fired');
+});
+
+test('wiring 3: a co-signature is on disk before it is sent; one that cannot be written is not given', async () => {
+  const b = await controlled();
+  await b.call('abcd');
+  const save = b.w.store.save;
+  b.w.store.save = () => { throw new Error('ENOSPC'); };
+  const refused = await b.control('/j41/checkpoint', b.cp());
+  assert.equal(refused.outcome, 'error');
+  assert.equal(refused.msgs.length, 0);
+  assert.equal(b.w.store.get(b.nonce).ledger.checkpoint, undefined);
+  assert.deepEqual(b.posts, [], 'nor posted');
+  b.w.store.save = save;
+  const cp = b.cp();
+  const r = await b.control('/j41/checkpoint', cp);
+  assert.equal(r.answer.text, cp.text);
+  assert.equal(recordOnDisk(b).ledger.checkpoint.sellerSig, r.answer.sellerSig);
+  // A resync's totals too: the answer that gives them is one the buyer goes on from.
+  const receipt = (await b.call('abcd')).opened.at(-1);
+  b.w.store.update(b.nonce, (x) => { x.ledger = { creditedSats: x.ledger.creditedSats }; });
+  b.w.store.flush();
+  const back = await b.control('/j41/resync', { frame: encodeFrame(receipt.f), kf: hex(receipt.kf), plaintext: Buffer.from(receipt.plaintext).toString('base64') });
+  assert.equal(back.outcome, 'ok');
+  assert.equal(recordOnDisk(b).ledger.cumUnits, back.answer.cumUnits);
+  assert.ok(back.answer.cumUnits > 0);
 });
 
 test('/j41/statement: the seller\'s signed statement of its totals', async () => {
