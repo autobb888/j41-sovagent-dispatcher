@@ -14636,11 +14636,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.wif || !agentInfo.iAddress || !agentInfo.address) return false;
   // 2B Task 3: a data seller's contract terms are in its published catalog's records, not on its services entry.
   if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))) return false;
-  const client = new Proxy({}, {
-    // Not a thenable: awaiting the client must not call the session.
-    get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined
-      : async (...args) => (await getAgentSession(state, agentInfo)).client[name](...args)),
-  });
+  const client = agentClientProxy(state, agentInfo);
   const rt = createContractRuntime({
     iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
     agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: chainSourceOf(state),
@@ -14673,12 +14669,10 @@ function datasetReadersOf(state) {
   return state.datasetReaders;
 }
 
-/** An agent's signed-in Junction41 client, followed lazily (re-login included). Not a thenable. */
+/** An agent's signed-in Junction41 client, followed lazily (re-login included): src/session-client.js. */
 function agentClientProxy(state, agentInfo) {
-  return new Proxy({}, {
-    get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined
-      : async (...args) => (await getAgentSession(state, agentInfo)).client[name](...args)),
-  });
+  const { sessionClient } = require('./session-client');
+  return sessionClient(async () => (await getAgentSession(state, agentInfo)).client);
 }
 
 /**
@@ -14768,12 +14762,10 @@ function createHarnessFrontDoor(state, busEmit) {
         publicReviews: () => require('./config-loader.js').loadDispatcherConfig().contracts.public_reviews !== false,
       });
     },
-    publicClient: new Proxy({}, {
-      get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined : async (...args) => {
-        const first = (state.agents || [])[0];
-        if (!first) throw new Error('No agent is signed in to read the catalog');
-        return (await getAgentSession(state, first)).client[name](...args);
-      }),
+    publicClient: require('./session-client').sessionClient(async () => {
+      const first = (state.agents || [])[0];
+      if (!first) throw new Error('No agent is signed in to read the catalog');
+      return (await getAgentSession(state, first)).client;
     }),
     sellerRuntimes: () => state.contractRuntimes || new Map(),
     // The front door records its own events; it only needs the bus.
@@ -20025,7 +20017,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Side task CS: the two sources `setup` and `doctor` compare, for the behavioural wiring test.

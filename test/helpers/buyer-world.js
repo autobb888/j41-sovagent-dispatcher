@@ -63,6 +63,8 @@ const KIND_OF = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compu
 async function buyerWorld({
   server = {}, svc = {}, autoAccept = true, tamper = null, intake = null, sleep = null, storeDir = null, reportFails = 0,
   walletFails = false, onPoll = null, upstream = null, serveOpts = {}, dataTerms = {}, dataSvc = {}, quietWaitMs = null,
+  // 2B fix wave 2 (C1): the client the engine is given instead of the mock itself (the dispatcher's own, over HTTP).
+  engineClient = null,
 } = {}) {
   const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } }, dataTerms });
   const dir = storeDir || tmpDir();
@@ -366,7 +368,7 @@ async function buyerWorld({
     checkSellerIntake: async () => intake || { ok: true, epoch: w.sellerIntake.epoch, exp: NOW + 86400, pub: w.sellerIntake.keypair.pub },
   };
   t.make = () => createBuyerEngine({
-    agentId: 'agent-b', buyer: BUYER, network: 'verustest', client: t.client, store: t.store, keyChecker: t.keyChecker,
+    agentId: 'agent-b', buyer: BUYER, network: 'verustest', client: engineClient || t.client, store: t.store, keyChecker: t.keyChecker,
     signer: { signMessage: async (text) => { t.signed.push(text); return signer.signMessage(text); } },
     wallet: {
       pending: () => null,
