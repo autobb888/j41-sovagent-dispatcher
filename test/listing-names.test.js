@@ -78,3 +78,11 @@ test('the dashboard add, API-add and edit screens check the name before they sen
   }
   assert.match(DASH, /const holder = listingHoldingName\(list, name, exceptId\);\s+if \(!holder\) return false;/);
 });
+
+// Final fix wave (I-4): a catalog seller's dataset listing is sold by dataset (J41 hireBlockedReason SOLD_BY_DATASET).
+test('the listings table says where a SOLD_BY_DATASET listing is bought', () => {
+  const { listingRowFromService, listingTableLine } = require('../src/hire');
+  const row = listingRowFromService({ id: 'svc-data', kind: 'data', serviceType: 'dataset', price: 0.0001, currency: 'VRSCTEST', verusId: 'iSeller', hireable: false, hireBlockedReason: 'SOLD_BY_DATASET' });
+  assert.equal(row.refuseCode, 'SOLD_BY_DATASET');
+  assert.match(listingTableLine(row), /\[refused: SOLD_BY_DATASET, sold by dataset: use listings --kind data and hire --dataset <id>\]$/);
+});

@@ -62,6 +62,8 @@ function nameClashGroups(services) {
 /** The `listings` table's words for a refuse code that needs more than the code. */
 const REFUSE_CODE_TEXT = {
   DUPLICATE_LISTING_NAME: 'name already in use: this listing is not shown',
+  // Final fix wave (I-4): J41 "Sold by dataset — use the dataset list" (a seller with a verified catalog).
+  SOLD_BY_DATASET: 'sold by dataset: use listings --kind data and hire --dataset <id>',
 };
 
 module.exports = { listingNameKey, listingHoldingName, nameInUseLines, nameClashGroups, REFUSE_CODE_TEXT };
