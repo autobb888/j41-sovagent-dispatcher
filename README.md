@@ -560,15 +560,18 @@ When your node still does not show a payment, because it is behind or because th
 
 - **after 4 minutes** the event `contract.payment_unconfirmed` goes out once, and `contracts sold` says what is wrong and
   since when;
-- **after 10 minutes** your sovagent accepts no new contract, also on its other listings, until the node shows the
-  payment. A buyer's request is answered "full", and Junction41 shows a model listing as full for 15 minutes after each
-  such answer;
+- **after 10 minutes** your sovagent accepts nothing more from that buyer, no new contract and no renewal, until the node
+  shows the payment. The request is left unanswered and looked at again every 5 minutes; after 15 minutes it expires.
+  Other buyers are not held up. Only when payments of **3 different buyers** are stuck at the same time, which points at
+  your node, is nothing accepted from anyone: every request on every listing is answered "full", and Junction41 shows a
+  model listing as full for 15 minutes after each such answer;
 - **after an hour** a contract with nothing else to pay for its calls is ended by you, the seller (`seller_revoked`). The
-  hour is counted from the first report, also across restarts;
+  hour is counted from the first report, also across restarts; after a restart the node still gets 10 minutes to catch up;
 - **a refund** of that payment is held until the node shows it, or until you approve it yourself: see [Refund Approval Queue](#refund-approval-queue).
 
 Check first that the node is running and in sync: everything goes on by itself once it shows the payment. If it never
-will, `contracts end --sold <contract-id>` is your answer: it ends the contract, and new contracts are accepted again.
+will, `contracts end --sold <contract-id>` is your answer: it ends the contract, and its payment holds up no new
+contract any more.
 
 ```toml
 [chain]
@@ -894,8 +897,12 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
 - **Access contracts: your own node has to show the money.** J41 says what a contract
   refund is from the payments it has recorded. Before one is sent, the dispatcher asks
   your own Verus node (`[chain] rpc_url`): every payment J41 credits to that contract must
-  be on chain, 6 confirmations deep, paid to you by that buyer and named by nothing else,
-  and the refund may not ask for more than you received less what is used. Until then the
+  be on chain, 6 confirmations deep and paid to you by that buyer. It may not be named by
+  another of your contracts, by another refund, or by a job: the dispatcher notes the
+  payments, fees and extension payments of every job it reads from J41
+  (`~/.j41/dispatcher/job-payments/`; J41 does not tell it every payment that woke a paused
+  job). The refund may not ask for more than you received less what is used, and one for a
+  pass needs your own end of it on record: J41 owes one only then. Until all that holds the
   entry reads `HELD` in `refunds list`, with the reason; nothing sends it, `approve --all
   --yes` included. It emits `refund.held` once, is asked about again by itself, and goes
   back to your queue (or out, if you had approved it) once the node shows the money.
