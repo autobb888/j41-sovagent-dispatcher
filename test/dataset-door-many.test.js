@@ -108,9 +108,12 @@ function request(port, p, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
-const OPEN_SIG = (jobId) => `ok:J41-DATA-OPEN|Job:${jobId}|Ts:1|Buyer:${BUYER}:Rbuyer`;
+// The open's Ts must be within five minutes of the door's clock (final fix wave, I-2).
+const nowTs = () => Math.floor(Date.now() / 1000);
+const OPEN_SIG = (jobId, ts = nowTs()) => `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${BUYER}:Rbuyer`;
 async function open(port, jobId) {
-  const r = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId, timestamp: 1, signature: OPEN_SIG(jobId), address: 'Rbuyer', buyer: BUYER } });
+  const ts = nowTs();
+  const r = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId, timestamp: ts, signature: OPEN_SIG(jobId, ts), address: 'Rbuyer', buyer: BUYER } });
   assert.equal(r.status, 200, `open ${jobId}: ${r.text}`);
   return r.json.token;
 }
@@ -136,7 +139,13 @@ function fixture(jobs, opts = {}) {
     maxBytes: opts.maxBytes,
     secret: SECRET,
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
-    getJob: async (jobId, o) => { getJobCalls.push([jobId, o && o.seller]); return jobs[jobId] || null; },
+    getJob: async (jobId, o) => {
+      getJobCalls.push([jobId, o && o.seller]);
+      const job = jobs[jobId] || null;
+      // sellerAware: as the dispatcher reads it, a job is not found through another seller's data agent.
+      if (opts.sellerAware && job && o && o.seller && job.sellerVerusId !== o.seller) return null;
+      return job;
+    },
     sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
     identityAddresses: async (id) => (id === BUYER ? ['Rbuyer'] : []),
     ...(opts.now ? { now: opts.now } : {}),
@@ -411,7 +420,8 @@ test('two data agents on one door are told apart by i-address', async () => {
     assert.deepEqual([qb.json.matchCount, qb.json.unitPrice], [3, '0.00050000'], "B's rows at B's price");
 
     const ta = await open(port, 'job-a');
-    const tb = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId: 'job-b', timestamp: 1, signature: OPEN_SIG('job-b'), address: 'Rbuyer', buyer: BUYER } });
+    const tsB = nowTs();
+    const tb = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId: 'job-b', timestamp: tsB, signature: OPEN_SIG('job-b', tsB), address: 'Rbuyer', buyer: BUYER } });
     // The opens' views are kept 30 s (final fix wave I-1 a); past that, the rows request reads the job again.
     clock += 30_000;
     const ra = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${ta}` } });
@@ -802,9 +812,10 @@ test('POST /j41/datasets/open: a signature from a key that is not the buyer\'s i
   const f = fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
+    const ts = nowTs();
     const forged = await request(port, '/j41/datasets/open', {
       method: 'POST',
-      body: { jobId: 'job-o', timestamp: 1, signature: `ok:J41-DATA-OPEN|Job:job-o|Ts:1|Buyer:${BUYER}:Rattacker`, address: 'Rattacker', buyer: BUYER },
+      body: { jobId: 'job-o', timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:job-o|Ts:${ts}|Buyer:${BUYER}:Rattacker`, address: 'Rattacker', buyer: BUYER },
     });
     assert.equal(forged.status, 403);
     assert.equal(forged.json.error, 'DATA_OPEN_SIGNER');
@@ -1072,6 +1083,120 @@ test('I-1(d): the door quotes at most 20,000 rows; more is DATASET_QUOTE_TOO_LAR
     assert.deepEqual([at.json.matchCount, at.json.amount], [20000, '2.00000000']);
   } finally {
     await close();
+    f.cleanup();
+  }
+});
+
+// ── final fix wave (I-2): the open route costs an attacker more than it costs the door ──
+
+const { JOB_MISS_TTL_MS, OPEN_PER_MINUTE, OPEN_TS_SKEW_S, DATA_OPEN_BODY_LIMIT } = require('../src/dataset-door');
+
+/** A signed open body for jobId at ts (seconds), by Rbuyer unless another address is named. */
+const openBody = (jobId, ts = nowTs(), address = 'Rbuyer') => ({
+  jobId, timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${BUYER}:${address}`, address, buyer: BUYER,
+});
+
+test('I-2: an open whose Ts is more than five minutes from the door\'s clock is refused before the signature or the job', async () => {
+  assert.equal(OPEN_TS_SKEW_S, 300);
+  let clock = Date.now();
+  const jobs = { 'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
+  const f = fixture(jobs, { now: () => clock });
+  const t = Math.floor(clock / 1000);
+  try {
+    for (const ts of [t - 301, t + 301, 1, 'soon', '', null, t + 0.5]) {
+      const r = await f.door.openGrant(openBody('job-o', ts));
+      assert.equal(r.error, 'DATA_OPEN_STALE', `Ts ${ts}`);
+      assert.equal(r.token, undefined);
+    }
+    assert.deepEqual(f.getJobCalls, [], 'no job read for a stale open');
+    for (const ts of [t - 300, t + 300, t]) assert.equal(typeof (await f.door.openGrant(openBody('job-o', ts))).token, 'string', `Ts ${ts}`);
+    // The door's clock moves on: the same signed body is stale five minutes later (a captured body does not replay).
+    const body = openBody('job-o', t);
+    clock += 301_000;
+    assert.equal((await f.door.openGrant(body)).error, 'DATA_OPEN_STALE');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('I-2: a job not found or not paid is kept 60 s per route, so repeated opens for it cost Junction41 nothing', async () => {
+  assert.equal(JOB_MISS_TTL_MS, 60_000);
+  let clock = Date.now();
+  const jobs = { 'job-u': { ...v2Job('job-u', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }), payment: { verified: false } } };
+  const f = fixture(jobs, { now: () => clock });
+  try {
+    for (let i = 0; i < 5; i += 1) assert.equal((await f.door.openGrant(openBody('job-none'))).error, 'DATA_NOT_PAID');
+    for (let i = 0; i < 5; i += 1) assert.equal((await f.door.openGrant(openBody('job-u'))).error, 'DATA_NOT_PAID');
+    assert.deepEqual(f.getJobCalls.map(([j]) => j), ['job-none', 'job-u'], 'one read each');
+    // Paid now, but inside the 60 s the miss stands; after it the job is read again and opens.
+    jobs['job-u'].payment = { verified: true };
+    clock += JOB_MISS_TTL_MS - 1;
+    assert.equal((await f.door.openGrant(openBody('job-u'))).error, 'DATA_NOT_PAID');
+    assert.equal(f.getJobCalls.length, 2);
+    clock += 1;
+    assert.equal(typeof (await f.door.openGrant(openBody('job-u'))).token, 'string');
+    assert.equal(f.getJobCalls.length, 3);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (429, Retry-After), a capped body (413), the refusal named', async () => {
+  assert.equal(OPEN_PER_MINUTE, 30);
+  assert.equal(DATA_OPEN_BODY_LIMIT, 4096);
+  let clock = Date.now();
+  const f = fixture({}, { now: () => clock });
+  const calls = [];
+  const door = { ...f.door, openGrant: async (b) => { calls.push(b && b.jobId); return f.door.openGrant(b); } };
+  const { port, close } = await serve(door);
+  try {
+    for (let i = 0; i < 30; i += 1) {
+      const r = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody(`job-${i}`) });
+      assert.equal(r.status, 403, `open ${i}: ${r.text}`);
+      assert.equal(r.json.error, 'DATA_NOT_PAID');
+    }
+    const limited = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody('job-x') });
+    assert.equal(limited.status, 429, limited.text);
+    assert.equal(limited.json.error, 'DATA_OPEN_RATE_LIMITED');
+    assert.ok(Number(limited.headers['retry-after']) >= 1 && Number(limited.headers['retry-after']) <= 60);
+    assert.equal(calls.length, 30, 'the 31st open did no work');
+    assert.equal(f.getJobCalls.length, 30);
+    clock += 60_000;
+    // A body over the cap is refused unread; a stale Ts is named.
+    // readBody answers 413 and drops the connection, so a client may see either.
+    const big = await request(port, '/j41/datasets/open', { method: 'POST', body: { ...openBody('job-y'), pad: 'x'.repeat(5000) } })
+      .catch((e) => ({ status: e.code }));
+    assert.ok([413, 'ECONNRESET', 'EPIPE'].includes(big.status), String(big.status));
+    assert.equal(calls.length, 30, 'an oversized body is not opened');
+    assert.equal(f.getJobCalls.length, 30);
+    // Just under the cap is read.
+    const fits = await request(port, '/j41/datasets/open', { method: 'POST', body: { ...openBody('job-w'), pad: 'x'.repeat(3600) } });
+    assert.equal(fits.status, 403, fits.text);
+    assert.equal(calls.length, 31);
+    const stale = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody('job-z', nowTs() - 3600) });
+    assert.equal(stale.status, 403);
+    assert.equal(stale.json.error, 'DATA_OPEN_STALE');
+    assert.match(stale.json.message, /five minutes|clock/);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('I-2: a miss is kept per route — a job asked for at another seller\'s path is still served at its own', async () => {
+  let clock = Date.now();
+  const jobs = { 'job-a': v2Job('job-a', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
+  const f = fixture(jobs, { now: () => clock, sellerAware: true });
+  try {
+    const { token } = await f.door.openGrant(openBody('job-a'));
+    assert.equal(typeof token, 'string');
+    clock += JOB_VIEW_TTL_MS; // the open's view is old: the routes read again
+    assert.equal(await f.door.rowsForDataset(IB, 'orchard-2026', token, new URLSearchParams()), null);
+    assert.deepEqual(f.getJobCalls.at(-1), ['job-a', IB]);
+    const own = await f.door.rowsForDataset(IA, 'orchard-2026', token, new URLSearchParams());
+    assert.equal(own && own.count, 12, JSON.stringify(own));
+    assert.deepEqual(f.getJobCalls.at(-1), ['job-a', IA]);
+  } finally {
     f.cleanup();
   }
 });

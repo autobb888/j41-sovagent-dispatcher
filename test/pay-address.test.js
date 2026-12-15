@@ -113,3 +113,16 @@ test('an i-address payment script matches buildP2IDScript and is not P2PKH', () 
   assert.equal(raw.includes(p2pkh), false);
   assert.equal(p2id[p2id.length - 1], 0x75);
 });
+
+// Final fix wave (M-7 (1), hire.js:185): a keys answer about another identity widens nothing.
+test('a seller keys answer that names another identity is not used; one naming the seller (by name) is', async () => {
+  const other = 'RAttackerPrimary11111111111111111';
+  const answer = (over) => ({ getIdentityKeys: async () => ({ iaddress: I_ADDRESS, name: 'seller.agentplatform.VRSCTEST@', primaryAddresses: [other], ...over }) });
+  assert.deepEqual(await loadSellerRecipientSet(answer({ iaddress: 'iOtherOtherOtherOtherOtherOther123' }), I_ADDRESS, [PRIMARY_R]), [PRIMARY_R]);
+  assert.deepEqual(await loadSellerRecipientSet(answer({ name: 'mallory.agentplatform.VRSCTEST@' }), 'seller.agentplatform@', [PRIMARY_R]), [PRIMARY_R]);
+  assert.deepEqual(await loadSellerRecipientSet(answer({}), 'seller.agentplatform@', [PRIMARY_R]), [I_ADDRESS, other, PRIMARY_R]);
+  const { keysAnswerNames } = require('../src/hire');
+  assert.equal(keysAnswerNames({ iaddress: I_ADDRESS }, I_ADDRESS), true);
+  assert.equal(keysAnswerNames(null, I_ADDRESS), false);
+  assert.equal(keysAnswerNames({ iaddress: I_ADDRESS, name: 'x@' }, ''), false);
+});

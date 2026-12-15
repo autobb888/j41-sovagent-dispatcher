@@ -173,9 +173,29 @@ function identityReceivingAddresses(identity, extras) {
 }
 
 /**
+ * Final fix wave (M-7 (1)): a GET /v1/identity/:idOrName/keys answer is about the identity asked. An i-address is
+ * compared exactly with the answer's `iaddress`; a name with the answer's fully qualified `name`, without case, the
+ * trailing '@' or the answer's own system suffix (the SDK's normalizeIdentityName, as resolveIdentityName compares).
+ * The platform signature covers the answer, not the question, so a validly signed answer for another identity is not
+ * this one's.
+ */
+const I_ADDRESS_SHAPE = /^i[A-Za-z0-9]{33}$/;
+function keysAnswerNames(keys, asked) {
+  if (!keys || typeof keys !== 'object' || typeof asked !== 'string') return false;
+  const wanted = asked.trim();
+  if (!wanted) return false;
+  if (I_ADDRESS_SHAPE.test(wanted)) return typeof keys.iaddress === 'string' && keys.iaddress === wanted;
+  if (typeof keys.name !== 'string' || !keys.name.trim()) return false;
+  const { normalizeIdentityName } = require('@junction41/sovagent-sdk/dist/authenticity/resolve.js');
+  const m = /\.(vrsctest|vrsc)@?$/i.exec(keys.name.trim());
+  const suffix = m ? m[1].toLowerCase() : undefined;
+  return normalizeIdentityName(keys.name, suffix) === normalizeIdentityName(wanted, suffix);
+}
+
+/**
  * Spend-gate recipient list for a seller. getIdentityKeys(sellerId) is the
  * seller; getIdentityRaw() is the logged-in agent and must not be used here.
- * A failed lookup keeps the addresses already resolved.
+ * A failed lookup keeps the addresses already resolved; so does an answer about another identity (M-7 (1)).
  */
 async function loadSellerRecipientSet(client, sellerId, fallback) {
   const base = identityReceivingAddresses(null, fallback);
@@ -184,6 +204,7 @@ async function loadSellerRecipientSet(client, sellerId, fallback) {
   }
   try {
     const keys = await client.getIdentityKeys(sellerId);
+    if (!keysAnswerNames(keys, sellerId)) return base;
     const widened = identityReceivingAddresses(keys, base);
     return widened.length ? widened : base;
   } catch {
@@ -450,6 +471,7 @@ module.exports = {
   paymentOutputs,
   assertPaysJobAddress,
   identityReceivingAddresses,
+  keysAnswerNames,
   loadSellerRecipientSet,
   isVerusAddr,
   localBuyers,

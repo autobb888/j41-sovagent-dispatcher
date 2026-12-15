@@ -28,6 +28,7 @@ const { compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal, DATASET_ID
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, datasetFileMap } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
+const { keysAnswerNames } = require('./hire');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -470,7 +471,8 @@ function primaryAddressesVia({ dataAgents, clientOf }) {
     const client = await clientOf(agent);
     if (!client || typeof client.getIdentityKeys !== 'function') return null;
     const keys = await client.getIdentityKeys(idOrName);
-    if (!keys || !Array.isArray(keys.primaryAddresses)) return null;
+    // Final fix wave (M-7 (1)): the answer must be about the identity asked (by i-address, or by name).
+    if (!keys || !Array.isArray(keys.primaryAddresses) || !keysAnswerNames(keys, idOrName)) return null;
     return keys.primaryAddresses.filter((a) => typeof a === 'string' && a);
   };
 }
@@ -483,6 +485,15 @@ const BUYER_KEYS_MAX = 1024;
 // Junction41 read per job per 30 s (GET /v1/jobs/:id allows the data agent 30 a minute in all).
 const JOB_VIEW_TTL_MS = 30_000;
 const JOB_CACHE_MAX = 1024;
+
+// Final fix wave (I-2): POST /j41/datasets/open. A job not found or not paid is kept this long per route, so repeated
+// opens for it do not read Junction41 again; each client may open this many times a minute, checked before any work;
+// the signed Ts must be within this many seconds of the door's clock (a captured open body is stale after it); the
+// body is at most this many bytes.
+const JOB_MISS_TTL_MS = 60_000;
+const OPEN_PER_MINUTE = 30;
+const OPEN_TS_SKEW_S = 300;
+const DATA_OPEN_BODY_LIMIT = 4096;
 
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
@@ -574,14 +585,21 @@ function createOrchardDoor({
   // reads the job through that data agent. A paid job's view is kept JOB_VIEW_TTL_MS (final fix wave, I-1 a): it is the
   // same job whichever agent read it (each route still checks its seller), and it is checked again on every use (the
   // review window closes while it is kept).
+  // A job not found or not paid is kept JOB_MISS_TTL_MS per route (I-2): the seller a route names is part of the key,
+  // so a miss through one data agent never hides the job from its own seller's route. A failed read is not kept.
   const jobViews = createLru(JOB_CACHE_MAX);
+  const jobMisses = createLru(JOB_CACHE_MAX);
   async function paidJob(jobId, seller) {
     const id = String(jobId);
     const kept = jobViews.get(id);
     if (kept && now() - kept.at < JOB_VIEW_TTL_MS) return paidView(kept.job);
+    const missKey = `${seller || ''}|${id}`;
+    const missed = jobMisses.get(missKey);
+    if (missed !== undefined && now() - missed < JOB_MISS_TTL_MS) return null;
     const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
     const view = paidView(job);
     if (view) jobViews.set(id, { at: now(), job });
+    else jobMisses.set(missKey, now());
     return view;
   }
 
@@ -605,6 +623,7 @@ function createOrchardDoor({
   }
   const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
   const quoteMisses = createMissLimit({ now });
+  const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
   // A paid job's served-row count, min(matching, bought), per file version, fields, terms and rows bought (I-1 c).
   const paidCounts = createLru(QUOTE_COUNT_CACHE_MAX);
 
@@ -702,8 +721,17 @@ function createOrchardDoor({
   }
 
   return {
+    /** I-2: may this client open now? Checked by the route before the body is read. { ok } or { ok: false, retryAfter }. */
+    admitOpen(clientIp) {
+      return openLimit.take(clientIp);
+    },
     async openGrant({ jobId, timestamp, signature, address, buyer, iAddress } = {}) {
       if (!jobId || !signature || !address || !buyer) return { error: 'DATA_OPEN_FIELDS' };
+      // I-2: the signed Ts is within five minutes of this door's clock, before the signature or the job is looked at.
+      const ts = typeof timestamp === 'number' ? timestamp : (typeof timestamp === 'string' && /^\d{1,12}$/.test(timestamp) ? Number(timestamp) : NaN);
+      if (!Number.isSafeInteger(ts) || Math.abs(Math.floor(now() / 1000) - ts) > OPEN_TS_SKEW_S) {
+        return { error: 'DATA_OPEN_STALE', message: 'The open\'s Ts is more than five minutes from the seller\'s clock. Check the clock and open again.' };
+      }
       const message = `J41-DATA-OPEN|Job:${jobId}|Ts:${timestamp}|Buyer:${buyer}`;
       if (typeof verifyMessage !== 'function' || !verifyMessage(message, address, signature)) {
         return { error: 'DATA_OPEN_SIGNATURE' };
@@ -969,6 +997,10 @@ module.exports = {
   QUOTE_COUNT_CACHE_MAX,
   QUOTE_MISSES_PER_MINUTE,
   JOB_VIEW_TTL_MS,
+  JOB_MISS_TTL_MS,
+  OPEN_PER_MINUTE,
+  OPEN_TS_SKEW_S,
+  DATA_OPEN_BODY_LIMIT,
   termsFromJob,
   countDatasetRows,
   windowExpiresMs,

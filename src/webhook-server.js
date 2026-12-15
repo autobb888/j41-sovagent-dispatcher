@@ -311,14 +311,29 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
         res.end(JSON.stringify({ error: 'dataset door unavailable' }));
         return;
       }
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      // Final fix wave (I-2): a per-client limit before any work, then a capped body; the door then checks the Ts,
+      // the signature and the job (a job not found or not paid is kept a minute).
+      if (typeof orchardDoor.admitOpen === 'function') {
+        const admitted = orchardDoor.admitOpen(req.socket && req.socket.remoteAddress);
+        if (!admitted || !admitted.ok) {
+          const retryAfter = admitted && Number.isInteger(admitted.retryAfter) && admitted.retryAfter > 0 ? admitted.retryAfter : 60;
+          res.writeHead(429, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store', 'Retry-After': String(retryAfter) });
+          res.end(JSON.stringify({ error: 'DATA_OPEN_RATE_LIMITED', message: `Too many opens from this address. Try again in ${retryAfter} s.` }));
+          return;
+        }
+      }
+      const { DATA_OPEN_BODY_LIMIT } = require('./dataset-door');
+      const raw = await readBody(req, res, DATA_OPEN_BODY_LIMIT);
+      if (raw === null) return; // readBody answered 413
       let parsed = {};
-      try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { parsed = {}; }
+      try { parsed = JSON.parse(raw || '{}'); } catch { parsed = {}; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) parsed = {};
       try {
         const opened = await orchardDoor.openGrant(parsed);
         res.writeHead(opened && opened.token ? 200 : 403, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' });
-        res.end(JSON.stringify(opened && opened.token ? { token: opened.token } : { error: (opened && opened.error) || 'denied' }));
+        res.end(JSON.stringify(opened && opened.token
+          ? { token: opened.token }
+          : { error: (opened && opened.error) || 'denied', ...(opened && typeof opened.message === 'string' ? { message: opened.message } : {}) }));
       } catch (e) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: e.message || 'denied' }));
