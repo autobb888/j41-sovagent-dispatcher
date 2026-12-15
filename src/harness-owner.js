@@ -74,6 +74,17 @@ const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_
  * topped up on its own. A suspended one is: Junction41 suspends only for credit, and a payment reactivates it.
  */
 const held = (c) => Boolean(c.paused) || c.state === 'paused' || Boolean(c.dispute && c.dispute.state === 'open');
+/**
+ * 2B Task 5: one query's price, for a data contract metered by the query (null for any other: a model contract, a pass).
+ * The seller answers such a contract 402 no_credit while less than this is free, and Junction41 suspends it for credit
+ * only at 0, so it can stop at 0 < balance < one query's price with nothing else to say so: 1C's contract.low_credit
+ * fires at its 10% line, which a large deposit keeps far below one query.
+ */
+function unitOf(c) {
+  if (c.kind !== 'data' || c.mode === 'pass') return null;
+  const u = signedSats(c.terms && c.terms.unitPrice);
+  return u !== null && u > 0n ? u : null;
+}
 
 function createAutoTopUp({
   dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,
@@ -87,9 +98,26 @@ function createAutoTopUp({
   let ticking = null;
   const save = () => writeAtomic(FILE, { v: 1, contracts: st });
 
+  const fresh = () => ({ low: false, crossing: 0, fired: 0, skipped: null, lastError: null, retryAt: null, short: false });
+
+  /** 2B Task 5: a data contract crossing below one query's price is told once (contract.no_credit), rule or no rule. */
+  function creditWatch(c, unit) {
+    const balance = signedSats((c.ledger || {}).balance);
+    if (unit === null || balance === null) return;
+    const s = st[c.nonce] || fresh();
+    st[c.nonce] = s;
+    const short = balance < unit;
+    if (short === Boolean(s.short)) return;
+    s.short = short;
+    save();
+    if (short) emit('contract.no_credit', { localId: c.nonce, contractId: c.id || null, balance: String(c.ledger.balance), unitPrice: String(c.terms.unitPrice) });
+  }
+
   async function one(c) {
     const localId = c.nonce;
     if (held(c)) return;
+    const unit = unitOf(c);
+    creditWatch(c, unit);
     const req = approvals.forContract(localId);
     if (!req || !req.ruleId || c.mode === 'pass' || harnessRevoked(req.harnessId)) return;
     const rule = (buylists.get(req.harnessId) || []).find((r) => r.id === req.ruleId && r.effect === 'allow');
@@ -98,9 +126,10 @@ function createAutoTopUp({
     const balance = signedSats(L.balance);
     const deposits = signedSats(L.deposits);
     if (balance === null || deposits === null || deposits <= 0n) return;
-    const s = st[localId] || { low: false, crossing: 0, fired: 0, skipped: null, lastError: null, retryAt: null };
+    const s = st[localId] || fresh();
     st[localId] = s;
-    const low = balance * 100n < deposits * BigInt(rule.autoTopUp.belowPct);
+    // Below the rule's line, or (2B Task 5) a data contract with less than one query's price free: either is low.
+    const low = balance * 100n < deposits * BigInt(rule.autoTopUp.belowPct) || (unit !== null && balance < unit);
     if (!low) {
       if (s.low) { s.low = false; save(); }
       return;
@@ -278,7 +307,8 @@ function buyerView(c, { approvals, autoTopUp }) {
   const req = approvals.forContract(c.nonce);
   return {
     agentId: c.agentId, localId: c.nonce, id: c.id || null, state: c.state, step: c.step, outcome: c.outcome, outcomeReason: c.outcomeReason || null,
-    seller: c.seller, listing: c.listing, mode: c.mode, term: c.term ?? null, budget: c.budget, price: c.price || null, currency: c.currency || null,
+    seller: c.seller, listing: c.listing, kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null,
+    mode: c.mode, term: c.term ?? null, budget: c.budget, price: c.price || null, currency: c.currency || null,
     paused: c.paused ? { reason: c.paused.reason || null } : null, balance: L.balance ?? null, deposits: L.deposits ?? null, low: L.low === true,
     harnessId: req ? req.harnessId : null, requestId: req ? req.id : null, pred: c.pred || null,
     autoTopUp: autoTopUp.status(c.nonce),
@@ -296,7 +326,8 @@ function buyerView(c, { approvals, autoTopUp }) {
 }
 function sellerView(agentId, c) {
   return {
-    agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
+    agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null,
+    mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
     price: c.price || null, currency: c.currency || null, credited: c.credited ? Object.keys(c.credited).length : 0,
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),

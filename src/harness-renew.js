@@ -78,8 +78,10 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
     if (!rule.autoRenew) return tell(c, r, 'auto_renew_off');
     let out;
     try {
+      // 2B Task 5: a data contract is renewed on its dataset (Junction41 refuses another: CONTRACT_PRED_MISMATCH).
       out = await approvals.submit(r.harnessId, {
-        kind: r.kind, seller: r.seller, listingId: r.listingId, mode: r.mode, ...(r.term !== null && r.term !== undefined ? { term: r.term } : {}),
+        kind: r.kind, ...(r.kind === 'data' ? { datasetId: r.datasetId } : {}), seller: r.seller, listingId: r.listingId, mode: r.mode,
+        ...(r.term !== null && r.term !== undefined ? { term: r.term } : {}),
         budget: r.budget, ...(r.deposit ? { deposit: r.deposit } : {}), ...(r.alias ? { alias: r.alias } : {}),
       }, { renewal: true, pred: c.nonce, carry: rule.carryCredit === true && r.mode === 'metered_term' ? 'all' : '0', priorPrice: r.price });
     } catch (e) {

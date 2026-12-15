@@ -36,13 +36,24 @@ function fakeEngine(agentId) {
     // As 1C's: idempotent on the localId (a restart asks again).
     if (e.records.some((r) => r.nonce === o.localId)) return { localId: o.localId };
     e.calls.push(o);
-    e.records.push({ nonce: o.localId, role: 'buyer', step: 'check', state: null, outcome: null, seller: o.seller, listing: o.listingId, mode: o.mode, budget: o.budget, ledger: {} });
+    e.records.push({
+      nonce: o.localId, role: 'buyer', step: 'check', state: null, outcome: null, seller: o.seller, listing: o.listingId, kind: o.kind || 'model',
+      datasetId: o.kind === 'data' ? o.datasetId : null, mode: o.mode, budget: o.budget, ledger: {},
+    });
     return { localId: o.localId };
   };
   e.whenDone = (id) => new Promise((res) => e.waiters.set(id, res));
   e.listContracts = () => e.records;
   e.ratings = [];
   e.rateContract = async (id, rating) => { e.ratings.push([id, rating]); return { rating }; };
+  // 2B Task 5: 1C's queryContract, as the fleet passes it on (by localId); `queryImpl` answers instead.
+  e.queries = [];
+  e.queryImpl = null;
+  e.queryContract = async (id, q) => {
+    e.queries.push([id, q]);
+    if (e.queryImpl) return e.queryImpl(id, q);
+    return { rows: [{ id: 1, color: 'red' }], total: 1, nextOffset: null, receipt: { resultHash: 'ab'.repeat(32) } };
+  };
   e.start = () => {};
   e.stop = () => {};
   e.activate = async (localId) => {
@@ -54,10 +65,17 @@ function fakeEngine(agentId) {
   return e;
 }
 
-function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), services = null, datasets = [], client = null, dir = null, slowMs = 0 } = {}) {
+function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), services = null, datasets = [], records = [], client = null, dir = null, slowMs = 0 } = {}) {
   const d = { dir: dir || fs.mkdtempSync(path.join(TEST_HOME, 'fd-')), engines, searches: [], datasetSearches: [] };
+  // 2B Task 5: the dataset listing and Junction41's records of its datasets (GET /v1/datasets/:seller/:datasetId).
+  const dataSvc = listing({ id: 'svc-data', name: 'Orchard data', serviceType: 'dataset', termsHash: null, contractTerms: null, models: [] });
   const publicClient = client || {
-    getService: async (id) => { if (slowMs) await new Promise((r) => setTimeout(r, slowMs)); return id === svc.id ? svc : null; },
+    getService: async (id) => { if (slowMs) await new Promise((r) => setTimeout(r, slowMs)); return id === svc.id ? svc : id === dataSvc.id ? dataSvc : null; },
+    getDataset: async (seller, id) => {
+      const r = records.find((x) => x.seller === seller && x.datasetId === id);
+      if (!r) throw Object.assign(new Error('No such dataset for sale'), { statusCode: 404, code: 'DATASET_NOT_FOUND' });
+      return r;
+    },
     getServices: async (p) => { d.searches.push(p); return { data: services || [svc] }; },
     getDatasets: async (p) => { d.datasetSearches.push(p); return { data: datasets, nextCursor: null }; },
     getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }),
@@ -107,16 +125,17 @@ test('every harness route answers only its own harness: the owner gets 403, anot
     const routes = d.fd.routes.filter((r) => r.path.startsWith('/v1/harness/'));
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), [
       'GET /v1/harness/catalog', 'GET /v1/harness/contracts', 'GET /v1/harness/contracts/:id', 'GET /v1/harness/events', 'GET /v1/harness/jobs/:id',
-      'GET /v1/harness/models/:alias/v1/models', 'GET /v1/harness/requests/:id', 'POST /v1/harness/contracts/:id/rating',
+      'GET /v1/harness/models/:alias/v1/models', 'GET /v1/harness/requests/:id', 'POST /v1/harness/contracts/:id/query', 'POST /v1/harness/contracts/:id/rating',
       'POST /v1/harness/models/:alias/v1/chat/completions', 'POST /v1/harness/requests',
     ]);
     const sample = (p) => p.replace(':id', p.includes('requests') ? reqId : localId);
+    const bodyOf = (p) => (p.endsWith('/rating') ? { rating: 4 } : p.endsWith('/query') ? { where: [], q: '', offset: 0 } : undefined);
     for (const r of routes) {
-      const body = r.method === 'GET' ? undefined : r.path.endsWith('/rating') ? { rating: 4 } : { ...ask(), idempotencyKey: 'owner' };
+      const body = r.method === 'GET' ? undefined : bodyOf(r.path) || { ...ask(), idempotencyKey: 'owner' };
       assert.equal((await s.call(r.method, sample(r.path), s.api.token, body)).status, 403, `${r.method} ${r.path} with the owner token`);
     }
     for (const r of routes.filter((x) => x.path.includes(':id'))) {
-      const body = r.path.endsWith('/rating') ? { rating: 4 } : undefined;
+      const body = bodyOf(r.path);
       assert.equal((await s.call(r.method, sample(r.path), b.token, body)).status, 404, `${r.method} ${r.path} with another harness's token`);
     }
     assert.deepEqual((await s.call('GET', '/v1/harness/contracts', b.token)).body.data, []);
@@ -183,10 +202,10 @@ test('a different body with the same key is a 409, and buys nothing', async () =
     assert.equal(r.status, 409);
     assert.equal(r.body.code, 'idempotency_conflict');
     assert.equal(d.engines['agent-b'].calls.length, 1);
-    // A refused request is still a request: its key answers it again.
-    const ref = await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ kind: 'data' }), idempotencyKey: 'k2' });
+    // A refused request is still a request: its key answers it again (2B Task 5: data is bought now; compute is not).
+    const ref = await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ kind: 'compute' }), idempotencyKey: 'k2' });
     assert.deepEqual([ref.body.data.state, ref.body.data.reason], ['refused', 'kind_not_available']);
-    assert.equal((await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ kind: 'data' }), idempotencyKey: 'k2' })).body.data.requestId, ref.body.data.requestId);
+    assert.equal((await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ kind: 'compute' }), idempotencyKey: 'k2' })).body.data.requestId, ref.body.data.requestId);
     // A bad request is not one: the key stays free.
     assert.equal((await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ mode: 'nope' }), idempotencyKey: 'k3' })).status, 400);
     assert.equal((await s.call('POST', '/v1/harness/requests', a.token, { ...ask({ alias: 'third' }), idempotencyKey: 'k3' })).status, 200);
@@ -253,7 +272,7 @@ test('the catalog wraps the search: kind filter, the query passed on, each listi
   }
 });
 
-test('the catalog lists each dataset for sale as its own item (seller + datasetId), not yet available for contracts', async () => {
+test('the catalog lists each dataset for sale as its own item (seller + datasetId); 2B Task 5: one with standing terms is available', async () => {
   const CONTRACT_TERMS = { modes: ['per_request'], per_request: { price: '0.01', currency: 'VRSCTEST' } };
   const ds = (over = {}) => ({
     seller: SELLER, sellerName: 'orchard.sovdata@', datasetId: 'orchard-2026', title: 'Orchard 2026', description: 'Apples',
@@ -269,10 +288,11 @@ test('the catalog lists each dataset for sale as its own item (seller + datasetI
     assert.equal(r.status, 200);
     assert.deepEqual(d.datasetSearches, [{ q: 'orchard', limit: 100 }]);
     assert.deepEqual(r.body.data.map((x) => [x.kind, x.seller, x.datasetId, x.available]), [
-      ['data', SELLER, 'orchard-2026', false], ['data', SELLER, 'pears', false],
+      ['data', SELLER, 'orchard-2026', true], ['data', SELLER, 'pears', false],
     ]);
     const item = r.body.data[0];
-    assert.equal(item.reason, 'data contracts arrive in stage 2B');
+    assert.equal(item.reason, undefined, 'an available item carries no reason');
+    assert.equal(r.body.data[1].reason, 'no_contract_terms');
     assert.equal(item.listingId, 'svc-data');
     assert.equal(item.name, 'Orchard 2026');
     assert.equal(item.sellerName, 'orchard.sovdata@');
@@ -533,6 +553,190 @@ test('the review is sent once at the end with the harness rating', async () => {
     assert.equal(r.body.code, 'rating_closed');
     const owner = await s.call('GET', '/v1/owner/contracts', s.api.token);
     assert.deepEqual(owner.body.data.find((c) => c.localId === localId).review, { rating: 5, sent: true, optedOut: false });
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+// ── 2B Task 5: a data contract, requested and queried through the harness API ──────────────────────────────────────
+const { parseContractTerms, termsHash: termsHashOf } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const DATA_RAW = { modes: ['metered_term', 'pass'], unit: 'query', unitPrice: '0.001', minDeposit: '1', termOptions: [{ days: 30, passPrice: '2' }], fairUse: { dailyUnits: 100 }, capacity: { maxContracts: 10, maxConcurrent: 2 } };
+const DATA_HASH = termsHashOf(parseContractTerms(DATA_RAW, 'data'));
+const dsRecord = (id, over = {}) => ({
+  seller: SELLER, sellerName: 'orchard', datasetId: id, title: id, description: '', rows: 3, bytes: 10, fields: [{ name: 'color', type: 'string' }],
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: DATA_RAW, contractTermsHash: DATA_HASH, serviceId: 'svc-data', catalogState: 'verified', ...over,
+});
+const dataAsk = (over = {}) => ({ kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data', mode: 'metered_term', term: 30, budget: '10', ...over });
+const RED = { where: [{ field: 'color', op: 'eq', value: 'red' }], q: 'apple', offset: 0 };
+const codeErr = (code, message, extra = {}) => Object.assign(new Error(message || code), { code }, extra);
+
+/** A harness with one active data contract (on `orchard`) and one active model contract, both bought through the API. */
+async function twoContracts(d, s, name = 'alpha') {
+  const a = await harness(d, name, [allowRule({ kind: 'data' }), allowRule()]);
+  const e = d.engines['agent-b'];
+  const dr = await s.call('POST', '/v1/harness/requests', a.token, { ...dataAsk(), idempotencyKey: `${name}-d` });
+  assert.equal(dr.body.data.state, 'in_progress', JSON.stringify(dr.body));
+  const mr = await s.call('POST', '/v1/harness/requests', a.token, { ...ask(), idempotencyKey: `${name}-m` });
+  assert.equal(mr.body.data.state, 'in_progress', JSON.stringify(mr.body));
+  const dataLocal = d.fd.approvals.get(dr.body.data.requestId).localId;
+  const modelLocal = d.fd.approvals.get(mr.body.data.requestId).localId;
+  await e.activate(dataLocal);
+  await e.activate(modelLocal);
+  return { a, e, dataLocal, modelLocal, dataId: e.records.find((r) => r.nonce === dataLocal).id };
+}
+
+test('2B Task 5: a harness requests a data contract on one dataset: the request names it, the contract shows it', async () => {
+  const d = door({ records: [dsRecord('orchard'), dsRecord('pears')] });
+  const s = await serve(d.fd);
+  try {
+    const { a, e, dataLocal } = await twoContracts(d, s);
+    assert.deepEqual([e.calls[0].kind, e.calls[0].datasetId, e.calls[0].listingId], ['data', 'orchard', 'svc-data']);
+    assert.deepEqual(e.calls[0].binding, { termsHash: DATA_HASH, payAddress: null });
+    // Without its dataset a data request is a 400, and its key stays free.
+    const bad = await s.call('POST', '/v1/harness/requests', a.token, { ...dataAsk({ datasetId: undefined, alias: 'x' }), idempotencyKey: 'nod' });
+    assert.deepEqual([bad.status, bad.body.code], [400, 'bad_request']);
+    assert.equal((await s.call('POST', '/v1/harness/requests', a.token, { ...dataAsk({ datasetId: 'pears' }), idempotencyKey: 'nod' })).status, 200);
+    // The same key with another dataset is another request: 409.
+    const other = await s.call('POST', '/v1/harness/requests', a.token, { ...dataAsk({ datasetId: 'orchard', alias: 'y' }), idempotencyKey: 'nod' });
+    assert.deepEqual([other.status, other.body.code], [409, 'idempotency_conflict']);
+    const list = (await s.call('GET', '/v1/harness/contracts', a.token)).body.data;
+    assert.deepEqual(list.filter((c) => c.localId === dataLocal).map((c) => [c.kind, c.datasetId, c.alias]), [['data', 'orchard', 'orchard']]);
+    assert.deepEqual(list.filter((c) => c.localId !== dataLocal && c.state === 'active').map((c) => [c.kind, c.datasetId]), [['model', null]]);
+    const one = (await s.call('GET', `/v1/harness/contracts/${dataLocal}`, a.token)).body.data;
+    assert.deepEqual([one.kind, one.datasetId], ['data', 'orchard']);
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('2B Task 5: POST /v1/harness/contracts/:id/query answers rows; another harness 404; a model contract or one not active 409; the body names no dataset', async () => {
+  const d = door({ records: [dsRecord('orchard')] });
+  const s = await serve(d.fd);
+  try {
+    const { a, e, dataLocal, modelLocal, dataId } = await twoContracts(d, s);
+    const b = await harness(d, 'beta');
+    const q = await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, RED);
+    assert.equal(q.status, 200, JSON.stringify(q.body));
+    assert.deepEqual(q.body.data, { rows: [{ id: 1, color: 'red' }], total: 1, nextOffset: null }, 'rows, total and nextOffset; nothing else');
+    assert.deepEqual(e.queries, [[dataLocal, RED]], '1C is asked once, by localId, with the query as given');
+    // By Junction41 id too; an empty body is the first page of every row (1C fills in where [], q '', offset 0).
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${dataId}/query`, a.token, {})).status, 200);
+    assert.deepEqual(e.queries[1], [dataLocal, {}]);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, { offset: 100 })).status, 200);
+    assert.deepEqual(e.queries[2], [dataLocal, { offset: 100 }]);
+    e.queries.length = 0;
+    // Another harness: 404 (by localId and by Junction41 id); the owner's token: 403. 1C is never asked.
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, b.token, RED)).status, 404);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${dataId}/query`, b.token, RED)).status, 404);
+    assert.equal((await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, s.api.token, RED)).status, 403);
+    assert.equal((await s.call('POST', '/v1/harness/contracts/nope/query', a.token, RED)).status, 404);
+    // The body names no dataset, nor anything but where, q and offset: 400 bad_query.
+    for (const body of [{ ...RED, dataset: 'pears' }, { ...RED, datasetId: 'orchard' }, { where: [], limit: 5 }]) {
+      const r = await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, body);
+      assert.deepEqual([r.status, r.body.code], [400, 'bad_query'], JSON.stringify(body));
+    }
+    const named = await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, { ...RED, dataset: 'orchard' });
+    assert.match(named.body.error, /names no dataset/);
+    // A body past 16 KB (the seller's limit) is refused here.
+    const big = await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, { where: [], q: 'x'.repeat(17 * 1024), offset: 0 });
+    assert.deepEqual([big.status, big.body.code], [400, 'bad_query']);
+    // A model contract is not queried: 409.
+    const model = await s.call('POST', `/v1/harness/contracts/${modelLocal}/query`, a.token, RED);
+    assert.deepEqual([model.status, model.body.code], [409, 'not_data']);
+    // Not active: 409 (suspended, ended, or not yet bought); paused: 409 contract_paused with its reason.
+    const rec = e.records.find((r) => r.nonce === dataLocal);
+    for (const [patch, code] of [[{ state: 'suspended' }, 'not_active'], [{ state: 'ended' }, 'not_active'], [{ step: 'pay' }, 'not_active'],
+      [{ paused: { reason: 'receipt_units' } }, 'contract_paused'], [{ state: 'paused' }, 'contract_paused']]) {
+      const keep = { state: rec.state, step: rec.step, paused: rec.paused };
+      Object.assign(rec, patch);
+      const r = await s.call('POST', `/v1/harness/contracts/${dataLocal}/query`, a.token, RED);
+      assert.deepEqual([r.status, r.body.code], [409, code], JSON.stringify(patch));
+      if (patch.paused) assert.equal(r.body.reason, 'receipt_units');
+      Object.assign(rec, keep);
+    }
+    assert.deepEqual(e.queries, [], 'none of these reached 1C');
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('2B Task 5: each 1C error has its own answer on the query route, with the seller\'s Retry-After', async () => {
+  const d = door({ records: [dsRecord('orchard')] });
+  const s = await serve(d.fd);
+  try {
+    const { a, e, dataLocal } = await twoContracts(d, s);
+    // [1C's error, status, code, extra fields expected in the body, Retry-After]
+    const cases = [
+      [codeErr('bad_query', 'weight is not a field of this dataset', { status: 400 }), 400, 'bad_query', { error: 'weight is not a field of this dataset' }],
+      [codeErr('bad_query', 'where is a list of conditions'), 400, 'bad_query'],
+      [codeErr('no_credit', 'The contract has no credit for another query: top it up or end it', { status: 402, reason: 'no_credit' }), 402, 'no_credit'],
+      [codeErr('contract_paused', 'The contract is paused (canary)'), 409, 'contract_paused'],
+      [codeErr('not_active', 'The contract is not active'), 409, 'not_active'],
+      [codeErr('receipt_result_hash', 'paused', { status: 200, reason: 'receipt_result_hash' }), 409, 'contract_paused', { reason: 'receipt_result_hash' }],
+      [codeErr('receipt_units', 'paused', { status: 200, reason: 'receipt_units' }), 409, 'contract_paused', { reason: 'receipt_units' }],
+      [codeErr('divergence', 'paused', { status: 200, reason: 'divergence' }), 409, 'contract_paused', { reason: 'divergence' }],
+      [codeErr('contradiction', 'paused', { status: 200, reason: 'contradiction' }), 409, 'contract_paused', { reason: 'contradiction' }],
+      [codeErr('refused', 'The seller refused the query: dataset_busy', { status: 503, reason: 'dataset_busy', retryAfter: 5 }), 503, 'dataset_busy', { retryAfter: 5 }, '5'],
+      [codeErr('refused', 'The seller refused the query: dataset_unavailable', { status: 503, reason: 'dataset_unavailable', retryAfter: null }), 503, 'dataset_unavailable'],
+      [codeErr('refused', 'The seller refused the query: busy', { status: 429, reason: 'busy', retryAfter: 2 }), 429, 'busy', { retryAfter: 2 }, '2'],
+      [codeErr('refused', 'The seller refused the query: contract_suspended', { status: 409, reason: 'contract_suspended' }), 409, 'contract_suspended'],
+      [codeErr('refused', 'The seller refused the query: checkpoint_required', { status: 409, reason: 'checkpoint_required' }), 409, 'checkpoint_required'],
+      [codeErr('refused', 'The seller refused the query: bad_frame', { status: 400, reason: 'bad_frame' }), 502, 'bad_frame'],
+      [codeErr('dataset_retired', 'This dataset is retired: it answers no more queries.', { status: 410 }), 410, 'dataset_retired'],
+      [codeErr('query_timeout', 'The filter ran past 20 s. Narrow it.', { status: 504 }), 504, 'query_timeout'],
+      [codeErr('row_too_large', 'Row 3 of this query is larger than 1 MB', { status: 500 }), 502, 'row_too_large'],
+      [codeErr('query_failed', 'query_failed', { status: 500 }), 502, 'query_failed'],
+      [codeErr('no_receipt', 'The seller answered without a receipt: no rows are returned', { status: 200 }), 502, 'no_receipt'],
+      [codeErr('bad_answer', 'The seller\'s answer is not {rows, total, nextOffset}', { status: 200 }), 502, 'bad_answer'],
+      [codeErr('no_answer', 'The seller sent no answer', { status: null }), 502, 'no_answer'],
+      [codeErr('request_too_large', 'A request is at most 64 frames'), 413, 'request_too_large'],
+      [codeErr('unknown_contract', 'No buyer contract'), 404, 'not_found'],
+      [new Error('socket hang up at /home/owner/.j41/secret'), 502, 'no_answer'],
+    ];
+    for (const [err, status, code, extra = {}, retryAfter = null] of cases) {
+      e.queryImpl = async () => { throw err; };
+      const r = await new Promise((res, rej) => {
+        const data = JSON.stringify(RED);
+        const rq = http.request({ host: '127.0.0.1', port: s.api.server.address().port, method: 'POST', path: `/v1/harness/contracts/${dataLocal}/query`,
+          headers: { Authorization: `Bearer ${a.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (rs) => {
+          let t = ''; rs.on('data', (c) => { t += c; }); rs.on('end', () => res({ status: rs.statusCode, headers: rs.headers, body: JSON.parse(t) }));
+        });
+        rq.on('error', rej); rq.end(data);
+      });
+      const what = `${err.code || err.message} → ${status} ${code}`;
+      assert.deepEqual([r.status, r.body.code], [status, code], `${what}: ${JSON.stringify(r.body)}`);
+      assert.equal(typeof r.body.error, 'string', what);
+      for (const [k, v] of Object.entries(extra)) assert.deepEqual(r.body[k], v, `${what}: ${k}`);
+      assert.equal(r.headers['retry-after'] || null, retryAfter, `${what}: Retry-After`);
+      assert.ok(!JSON.stringify(r.body).includes('/home/owner'), `${what}: no detail of this machine`);
+    }
+    assert.equal(e.queries.length, cases.length, 'one query each, never repeated');
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('2B Task 5: a dataset item is available with a verified catalog record and standing terms; otherwise it says why', async () => {
+  const datasets = [
+    dsRecord('orchard'),
+    dsRecord('no-terms', { contractTerms: null, contractTermsHash: null }),
+    dsRecord('bad-hash', { contractTermsHash: 'not-a-hash' }),
+    dsRecord('legacy', { catalogState: 'legacy' }),
+    dsRecord('no-listing', { serviceId: null }),
+  ];
+  const d = door({ datasets });
+  const a = await harness(d, 'alpha');
+  const s = await serve(d.fd);
+  try {
+    const r = await s.call('GET', '/v1/harness/catalog?kind=data', a.token);
+    assert.deepEqual(r.body.data.map((x) => [x.datasetId, x.available, x.reason ?? null]), [
+      ['orchard', true, null], ['no-terms', false, 'no_contract_terms'], ['bad-hash', false, 'no_contract_terms'],
+      ['legacy', false, 'catalog_not_verified'], ['no-listing', false, 'no_contract_terms'],
+    ]);
   } finally {
     await s.close();
     d.fd.stop();

@@ -99,3 +99,27 @@ test('events: the dispatcher going away is a lost connection (rejects, so the CL
   await assert.rejects(p, (e) => e.code === 'stream_lost' && /connection to the dispatcher was lost/.test(e.message));
   assert.equal(JSON.parse(i.out[0]).type, 'contract.test');
 });
+
+test('2B Task 5: contracts list and sold name a data contract\'s dataset (and a model contract none)', async () => {
+  const routes = [
+    rec('GET', '/v1/owner/contracts', [
+      { localId: 'L1', state: 'active', listing: 'svc-data', kind: 'data', datasetId: 'orchard', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST' },
+      { localId: 'L2', state: 'active', listing: 'svc-1', kind: 'model', datasetId: null, seller: 'iSeller', mode: 'pass', balance: '2', deposits: '5', currency: 'VRSCTEST' }]),
+    rec('GET', '/v1/owner/seller/contracts', [
+      { localId: 'S1', state: 'active', listing: 'svc-data', kind: 'data', datasetId: 'pears', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1', refundOwed: { atSettlement: null, lateTopUps: null } },
+      { localId: 'S2', state: 'active', listing: 'svc-2', kind: 'model', datasetId: null, buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', agentId: 'a1', refundOwed: { atSettlement: null, lateTopUps: null } }]),
+  ];
+  const api = startControlApi({}, {}, { port: 0, routes });
+  await new Promise((res) => api.server.once('listening', res));
+  const opts = { port: api.server.address().port, token: api.token };
+  try {
+    let i = io();
+    await runContractsCommand('list', [], {}, i, opts);
+    assert.match(i.out[0], /^L1  active  svc-data dataset orchard  seller iSeller/);
+    assert.doesNotMatch(i.out[1], /dataset/);
+    i = io();
+    await runContractsCommand('sold', [], {}, i, opts);
+    assert.match(i.out[0], /^S1  active  svc-data dataset pears  buyer iBuyer/);
+    assert.doesNotMatch(i.out[1], /dataset/);
+  } finally { api.server.closeAllConnections?.(); await new Promise((r) => api.server.close(r)); }
+});

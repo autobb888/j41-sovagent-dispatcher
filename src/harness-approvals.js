@@ -17,6 +17,14 @@
  * Paused contracts are queued as pause cases, with the seller's public record (R4, I15), for the owner to resume,
  * resume from a checkpoint, or end.
  *
+ * Stage 2B Task 5: a request is for a model or a data contract. A data request names one dataset of the seller's catalog
+ * (datasetId, required; a request of another kind naming one is a 400) and is priced and bound by that dataset's record
+ * at Junction41 (GET /v1/datasets/:seller/:datasetId), never the listing's services row. Data contract terms do not carry
+ * the dataset id, so two datasets of one seller with the same terms share a termsHash: the binding also names the dataset
+ * it was read from (binding.datasetId), 1C is asked for exactly that dataset with the kind named (never its default), and a
+ * request whose dataset is not the approved one, or whose localId 1C holds on another dataset or kind, is refused
+ * binding_mismatch before 1C is asked.
+ *
  * Every decision goes on audit.jsonl, a hash chain (each line names the sha256 of the line before), with audit.head
  * naming the last line so a cut tail is seen too. `purpose` never leaves the dispatcher (R13): it is not in the log,
  * never sent to 1C or Junction41, and shown to the owner only escaped as text (M9).
@@ -29,7 +37,9 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
-const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap } = require('./access-contract-buyer');
+const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap, KIND_OF_SERVICE } = require('./access-contract-buyer');
+const { DATASET_ID_RE } = require('./dataset-filter');
+const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +48,11 @@ const PURPOSE_MAX = 1000;
 const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 60 * 1000;
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+/** 2B Task 5: the kinds this dispatcher buys (compute and agent wait). */
+const BUYABLE = ['model', 'data'];
+/** A dataset a data request may name: the catalog's id rule, and never "-" (the contract text's "no dataset"). */
+const datasetIdOk = (v) => typeof v === 'string' && DATASET_ID_RE.test(v) && v !== '-';
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /**
  * Request states that hold their alias (M9): being bought; an `active` one holds it while its contract is live. A
@@ -208,9 +223,12 @@ function createApprovals({
     return r;
   }
 
-  /** The listing's price for a request, as 1C will compute it (deposit or minDeposit, or the pass price; plus the fee). */
-  function priceOf(listing, mode, term, deposit) {
-    const terms = listing.contractTerms || {};
+  /**
+   * The price of a request, as 1C will compute it (deposit or minDeposit, or the pass price; plus the fee), from the
+   * terms and currency it is bought at (offerOf: the listing's, or a data request's dataset record's).
+   */
+  function priceOf({ terms: t, currency }, mode, term, deposit) {
+    const terms = t || {};
     let price = deposit ?? null;
     if (mode === 'pass') {
       const o = (terms.termOptions || []).find((x) => x && x.days === term);
@@ -220,7 +238,45 @@ function createApprovals({
     }
     if (!isAmount(String(price ?? ''))) return null;
     const fee = feeOf(String(price));
-    return { unitPrice: isAmount(String(terms.unitPrice ?? '')) ? String(terms.unitPrice) : null, firstPayment: amount(sats(String(price)) + sats(fee)), currency: listing.currency || null };
+    return { unitPrice: isAmount(String(terms.unitPrice ?? '')) ? String(terms.unitPrice) : null, firstPayment: amount(sats(String(price)) + sats(fee)), currency: currency || null };
+  }
+
+  /**
+   * What a request is bought at. A model request: its listing's services row (bindingFor: the catalog's termsHash and pay
+   * address). 2B Task 5, a data request: its dataset's record at Junction41, on a dataset listing of the same seller, sold
+   * on that listing, with standing terms; the binding names the dataset. {offer: {listing, binding, terms, currency}} or
+   * {refuse: reason}; a lookup that fails is thrown (nothing is recorded: the harness asks again). `sovguard`: a listing
+   * that needs SovGuard is refused before its terms are read (submit's order; settle re-reads terms only).
+   */
+  async function offerOf(q, { sovguard = false } = {}) {
+    const listing = await client.getService(q.listingId);
+    if (!listing) return { refuse: 'kind_not_available' };
+    // Junction41 takes the seller from the listing: a request naming another seller is refused before any rule sees it.
+    if (listing.verusId !== q.seller) return { refuse: 'seller_mismatch' };
+    if (sovguard && listing.sovguard === true) return { refuse: 'sovguard_v2_unavailable' };
+    if (q.kind !== 'data') {
+      try { return { offer: { listing, binding: bindingFor(listing), terms: listing.contractTerms || {}, currency: listing.currency || null } }; } catch { return { refuse: 'kind_not_available' }; }
+    }
+    if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] || 'agent') !== 'data') return { refuse: 'kind_not_available' };
+    let d;
+    try {
+      d = await client.getDataset(q.seller, q.datasetId);
+    } catch (e) {
+      if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) return { refuse: 'kind_not_available' };
+      throw e;
+    }
+    if (!d || d.seller !== q.seller || d.datasetId !== q.datasetId) return { refuse: 'kind_not_available' };
+    if (d.serviceId !== q.listingId) return { refuse: 'invalid_request' };
+    const terms = d.contractTerms == null ? null : parseContractTerms(d.contractTerms, 'data');
+    if (!terms || !HEX64.test(String(d.contractTermsHash || ''))) return { refuse: 'kind_not_available' };
+    const pay = listing.payAddress;
+    return {
+      offer: {
+        listing, terms, currency: (d.pricing && d.pricing.currency) || null,
+        // The record's own terms hash (1C checks it against the terms), and the dataset it belongs to.
+        binding: { termsHash: d.contractTermsHash, payAddress: typeof pay === 'string' && pay ? pay : null, datasetId: q.datasetId },
+      },
+    };
   }
 
   /** Whether a renewal's price is above the price of the contract it renews: the unit price, and a pass's price. */
@@ -257,8 +313,11 @@ function createApprovals({
     if (b.purpose !== undefined && typeof b.purpose !== 'string') bad('purpose is text');
     if ((b.purpose || '').length > PURPOSE_MAX) bad(`purpose is at most ${PURPOSE_MAX} characters`);
     if (b.alias !== undefined && b.alias !== null && !ALIAS_RE.test(String(b.alias))) bad('alias is 1–64 lowercase letters, digits, dot, dash or underscore');
+    // 2B Task 5: a data request names its one dataset; no other kind names one.
+    if (b.kind === 'data' && !datasetIdOk(b.datasetId)) bad('A data request names its dataset: datasetId is 1–48 lowercase letters, digits or dashes');
+    if (b.kind !== 'data' && b.datasetId !== undefined && b.datasetId !== null) bad('Only a data request names a dataset (datasetId)');
     return {
-      kind: b.kind, seller: b.seller, listingId: b.listingId, mode: b.mode, term, budget: amount(sats(String(b.budget))),
+      kind: b.kind, ...(b.kind === 'data' ? { datasetId: b.datasetId } : {}), seller: b.seller, listingId: b.listingId, mode: b.mode, term, budget: amount(sats(String(b.budget))),
       deposit: b.deposit === undefined ? null : String(b.deposit), purpose: b.purpose || '', alias: b.alias || null,
     };
   }
@@ -294,24 +353,20 @@ function createApprovals({
       return { requestId: id, state: r.state, reason };
     };
     if (harnessRevoked(harnessId)) return refuse('harness_revoked');
-    // Map §5 ruling 3: only model contracts can be bought in this stage.
-    if (q.kind !== 'model') return refuse('kind_not_available');
+    // Map §5 ruling 3, 2B Task 5: model and data contracts can be bought in this stage.
+    if (!BUYABLE.includes(q.kind)) return refuse('kind_not_available');
     const agent = buyerAgentOf(harnessId);
     if (agent === null) return refuse('no_buyer_agent');
     if (agent !== undefined) r.buyerAgent = agent;
-    const listing = await client.getService(q.listingId);
-    if (!listing) return refuse('kind_not_available');
-    // Junction41 takes the seller from the listing: a request naming another seller is refused before any rule sees it.
-    if (listing.verusId !== q.seller) return refuse('seller_mismatch');
-    if (listing.sovguard === true) return refuse('sovguard_v2_unavailable');
-    let binding;
-    try { binding = bindingFor(listing); } catch { return refuse('kind_not_available'); }
-    const price = priceOf(listing, q.mode, q.term, q.deposit);
+    const found = await offerOf(q, { sovguard: true });
+    if (found.refuse) return refuse(found.refuse);
+    const { listing, binding } = found.offer;
+    const price = priceOf(found.offer, q.mode, q.term, q.deposit);
     if (!price) return refuse('kind_not_available');
     const info = await sellerInfo(listing, q.seller);
     // From here to the decision nothing waits: two requests cannot both pass the same daily cap or pending limit, or
-    // take the same alias.
-    const alias = q.alias || defaultAlias(listing);
+    // take the same alias. A data chain is named for its dataset unless the harness names it.
+    const alias = q.alias || (q.kind === 'data' && ALIAS_RE.test(q.datasetId) ? q.datasetId : defaultAlias(listing));
     aliasFree({ ...r, alias });
     let m = matchRule(buylists.get(harnessId), {
       kind: q.kind, seller: q.seller, listingId: q.listingId, mode: q.mode, term: q.term, budget: q.budget,
@@ -322,7 +377,7 @@ function createApprovals({
     if (m.decision === 'queue' && pendingOf(harnessId) >= PENDING_MAX) {
       throw httpErr(429, 'too_many_pending', `A harness holds at most ${PENDING_MAX} requests waiting for approval`);
     }
-    r = { ...r, alias, binding, price, listingName: listing.name || null, models: modelsOf(listing), sovguard: listing.sovguard === true, seller_: info };
+    r = { ...r, alias, binding, price, listingName: listing.name || null, models: q.kind === 'data' ? [] : modelsOf(listing), sovguard: listing.sovguard === true, seller_: info };
     const by = m.rule ? `rule:${m.rule.id}` : 'rule:none';
     if (m.decision === 'deny') {
       r = save(r, { state: 'refused', reason: 'deny_rule', decidedBy: by, ruleId: m.rule.id });
@@ -343,9 +398,24 @@ function createApprovals({
     return { requestId: id, state: r.state, ...(r.reason ? { reason: r.reason } : {}) };
   }
 
-  /** Approved: write the localId first, then ask 1C (idempotent on it), then follow the outcome. */
+  /**
+   * Approved: write the localId first, then ask 1C (idempotent on it), then follow the outcome. 2B Task 5: 1C is asked for
+   * the kind and the dataset approved (the binding's); a request whose dataset is not that one, or whose localId 1C already
+   * holds on another kind or dataset, is refused binding_mismatch and 1C is not asked.
+   */
   function begin(rIn, by) {
     let r = rIn;
+    const kind = r.kind === 'data' ? 'data' : 'model';
+    const approved = kind === 'data' && r.binding && datasetIdOk(r.binding.datasetId) ? r.binding.datasetId : null;
+    const held = r.localId ? (buyer.listContracts() || []).find((c) => c && c.nonce === r.localId) : null;
+    if ((kind === 'data' && (approved === null || r.datasetId !== approved))
+      || (held && ((held.kind || 'model') !== kind || (held.datasetId ?? null) !== approved))) {
+      r = save(r, { state: 'refused', reason: 'binding_mismatch' });
+      audit({ action: 'outcome', by: 'dispatcher', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: 'binding_mismatch' });
+      log(`[approvals] ${r.id}: not begun: its dataset is not the one approved`);
+      moved(r);
+      return r;
+    }
     if (!r.localId) {
       const localId = crypto.randomBytes(32).toString('hex');
       r = save(r, { state: 'approved', decidedBy: by, localId, attempts: [...r.attempts, localId] });
@@ -353,8 +423,9 @@ function createApprovals({
     }
     try {
       buyer.requestContract({
-        ...(r.buyerAgent ? { agentId: r.buyerAgent } : {}), localId: r.localId, seller: r.seller, listingId: r.listingId, mode: r.mode, term: r.term ?? undefined, budget: r.budget,
-        ...(r.deposit ? { deposit: r.deposit } : {}), binding: { ...r.binding }, ...(r.pred ? { pred: r.pred, carry: r.carry } : {}),
+        ...(r.buyerAgent ? { agentId: r.buyerAgent } : {}), localId: r.localId, seller: r.seller, listingId: r.listingId, kind, ...(approved ? { datasetId: approved } : {}),
+        mode: r.mode, term: r.term ?? undefined, budget: r.budget, ...(r.deposit ? { deposit: r.deposit } : {}),
+        binding: { termsHash: r.binding.termsHash, payAddress: r.binding.payAddress }, ...(r.pred ? { pred: r.pred, carry: r.carry } : {}),
       });
     } catch (e) {
       const why = e && e.code === 'no_buyer_agent' ? 'no_buyer_agent' : e && /localId|requestContract:/.test(String(e.message)) ? 'invalid_request' : null;
@@ -400,19 +471,20 @@ function createApprovals({
       return;
     }
     if (outcome === 'binding_mismatch') {
-      // The seller's terms changed: back to the owner with the new terms; nothing was paid (1C checks before paying).
-      let listing = null;
-      try { listing = await client.getService(r.listingId); } catch { /* shown as refused below */ }
-      let binding = null;
-      try { binding = bindingFor(listing); } catch { /* none */ }
-      const price = listing && priceOf(listing, r.mode, r.term, r.deposit);
+      // The seller's terms changed: back to the owner with the new terms; nothing was paid (1C checks before paying). 2B
+      // Task 5: a data request's are its dataset's record's, read again (offerOf), and it stays on that dataset.
+      let found = null;
+      try { found = await offerOf(r); } catch { /* shown as refused below */ }
+      const offer = found && found.offer ? found.offer : null;
+      const price = offer && priceOf(offer, r.mode, r.term, r.deposit);
       r = reqs.get(r.id);
       if (r.localId !== localId) return;
-      if (listing && listing.verusId !== r.seller) {
+      if (found && found.refuse === 'seller_mismatch') {
         r = save(r, { state: 'refused', reason: 'seller_mismatch' });
-      } else if (!binding || !price) {
+      } else if (!offer || !price) {
         r = save(r, { state: 'refused', reason: 'binding_mismatch' });
       } else {
+        const { binding, listing } = offer;
         r = save(r, {
           state: 'pending_approval', localId: null, queueReason: 'terms_changed', binding, price, listingName: listing.name || null,
           termsChanged: { from: r.binding.termsHash, to: binding.termsHash }, expiresAt: iso(now() + EXPIRE_MS),
@@ -630,7 +702,10 @@ function createApprovals({
     const mine = sats(r.price.firstPayment);
     return {
       id: r.id, type: 'purchase', state: r.state, harness: { id: r.harnessId, name: harnessName(r.harnessId) },
-      asked: { kind: r.kind, seller: r.seller, listingId: r.listingId, listingName: escapeText(r.listingName ?? ''), mode: r.mode, term: r.term, budget: r.budget },
+      asked: {
+        kind: r.kind, ...(r.kind === 'data' ? { datasetId: r.datasetId } : {}), seller: r.seller, listingId: r.listingId, listingName: escapeText(r.listingName ?? ''),
+        mode: r.mode, term: r.term, budget: r.budget,
+      },
       purpose: escapeText(r.purpose), price: { ...r.price }, seller: r.seller_, sovguard: r.sovguard,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
       queueReason: r.queueReason, termsChanged: r.termsChanged, createdAt: r.createdAt, expiresAt: r.expiresAt,
@@ -760,7 +835,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
             io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
           }
         } else {
-          io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
+          io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }

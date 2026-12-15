@@ -362,3 +362,28 @@ test('owner round: paused time given back after the renewal started does not tak
     await m.close();
   }
 });
+
+test('2B Task 5: a data contract\'s renewal names its dataset (Junction41 refuses a renewal on another: CONTRACT_PRED_MISMATCH)', async () => {
+  const { createAutoRenew } = require('../src/harness-renew');
+  const t = Math.floor(Date.now() / 1000);
+  const submitted = [];
+  const reqs = {
+    ['a'.repeat(64)]: { id: 'req_d', harnessId: 'h1', kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data-1', mode: 'metered_term', term: 30, budget: '5', alias: 'orchard', price: { unitPrice: '0.001' } },
+    ['b'.repeat(64)]: { id: 'req_m', harnessId: 'h1', kind: 'model', datasetId: null, seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '5', alias: 'm', price: { unitPrice: '0.001' } },
+  };
+  const live = Object.keys(reqs).map((nonce) => ({ nonce, id: `c-${nonce[0]}`, state: 'active', termEnd: new Date((t + 3600) * 1000).toISOString() }));
+  const ar = createAutoRenew({
+    dir: fs.mkdtempSync(path.join(TEST_HOME, 'ar-')),
+    approvals: {
+      submit: async (h, body, internal) => { submitted.push({ h, body, internal }); return { requestId: `req_${submitted.length}`, state: 'pending_approval' }; },
+      get: () => ({ state: 'pending_approval' }),
+      forContract: (localId) => reqs[localId] || null,
+    },
+    buylists: { get: () => [rule({ kind: 'data' }), rule()] },
+    fleet: { live: () => live, switchDue: async () => {} },
+    now: () => t * 1000,
+  });
+  await ar.tick();
+  assert.deepEqual(submitted.map((s) => [s.body.kind, s.body.datasetId, s.internal.pred]), [['data', 'orchard', 'a'.repeat(64)], ['model', undefined, 'b'.repeat(64)]]);
+  assert.ok(!('datasetId' in submitted[1].body), 'a model renewal names no dataset');
+});

@@ -39,13 +39,27 @@ const listing = (over = {}) => ({
   currency: 'VRSCTEST', sellerAuthenticity: { tier: 'new', score: null }, publicRating: null, ...over,
 });
 const ask = (over = {}) => ({ kind: 'model', seller: SELLER, listingId: 'svc-model-1', mode: 'metered_term', term: 30, budget: '10', purpose: 'p', ...over });
+// 2B Task 5: a dataset listing and the record of its dataset `orchard`, sold by the query at 0.001.
+const { parseContractTerms: parseTerms, termsHash: hashTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const DATA_RAW = { modes: ['metered_term', 'pass'], unit: 'query', unitPrice: '0.001', minDeposit: '0.002', termOptions: [{ days: 30, passPrice: '2' }], fairUse: { dailyUnits: 100 }, capacity: { maxContracts: 10, maxConcurrent: 2 } };
+const DATA_TERMS = parseTerms(DATA_RAW, 'data');
+const DATA_SVC = { id: 'svc-data-1', name: 'Orchard data', verusId: SELLER, serviceType: 'dataset', sovguard: false, termsHash: null, contractTerms: null };
+const DATA_RECORD = {
+  seller: SELLER, datasetId: 'orchard', title: 'Orchard', pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: DATA_RAW,
+  contractTermsHash: hashTerms(DATA_TERMS), serviceId: 'svc-data-1', catalogState: 'verified',
+};
+const dataAsk = (over = {}) => ({ kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data-1', mode: 'metered_term', term: 30, budget: '10', purpose: 'p', ...over });
 
 /** A fake 1C engine for one agent: records calls; contracts the test shapes. */
 function fakeEngine(agentId) {
   const e = { agentId, calls: [], topups: [], ends: [], records: [], waiters: new Map(), topUpImpl: null };
   e.requestContract = (o) => {
     e.calls.push(o);
-    e.records.push({ nonce: o.localId, role: 'buyer', step: 'check', state: null, outcome: null, seller: o.seller, listing: o.listingId, mode: o.mode, budget: o.budget, ledger: {} });
+    // As 1C's record: its kind and dataset, and (once checked) its terms.
+    e.records.push({
+      nonce: o.localId, role: 'buyer', step: 'check', state: null, outcome: null, seller: o.seller, listing: o.listingId, kind: o.kind || 'model',
+      datasetId: o.kind === 'data' ? o.datasetId : null, terms: o.kind === 'data' ? DATA_TERMS : null, mode: o.mode, budget: o.budget, ledger: {},
+    });
     return { localId: o.localId };
   };
   e.whenDone = (id) => new Promise((res) => e.waiters.set(id, res));
@@ -73,7 +87,15 @@ function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(),
     dir,
     agentIds: () => Object.keys(engines),
     makeEngine: (agentId) => engines[agentId] || null,
-    publicClient: { getService: async (id) => (id === svc.id ? svc : null), getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }) },
+    publicClient: {
+      getService: async (id) => (id === svc.id ? svc : id === DATA_SVC.id ? DATA_SVC : null),
+      getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }),
+      // 2B Task 5: Junction41's record of the dataset `orchard` (GET /v1/datasets/:seller/:datasetId).
+      getDataset: async (seller, id) => {
+        if (seller !== SELLER || id !== 'orchard') throw Object.assign(new Error('No such dataset for sale'), { statusCode: 404, code: 'DATASET_NOT_FOUND' });
+        return DATA_RECORD;
+      },
+    },
     sellerRuntimes: () => runtimes,
     emit: (type, data) => events.push({ type, data }),
     now: () => clock.t,
@@ -698,4 +720,85 @@ test('fix A3: pause, then the owner\'s end or Junction41\'s term sweep: the paus
       d.fd.stop();
     }
   }
+});
+
+// ── 2B Task 5: a data contract's credit, one query at a time ───────────────────────────────────────────────────────
+// The seller answers a metered data query only while one unit price is free (2B Task 3), and Junction41 suspends for
+// credit only at 0: a data contract can stop at 0 < balance < one unit price with nothing to wait for.
+
+test('2B Task 5: a data contract below one query\'s price says so once per crossing (contract.no_credit), with or without auto top-up', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { harness } = await d.fd.registry.addHarness({ name: 'h-nc', buyerAgent: 'agent-b' });
+  d.fd.buylists.put(harness.id, [allowRule({ kind: 'data' })]);
+  const r = await d.fd.approvals.submit(harness.id, dataAsk());
+  assert.equal(r.state, 'in_progress');
+  const { localId } = d.fd.approvals.get(r.requestId);
+  // 0.0015 of 0.002: above 10% of the deposits and above one query (0.001).
+  await e.activate(localId, '0.0015', '0.002');
+  const noCredit = () => d.events.filter((x) => x.type === 'contract.no_credit');
+  await d.fd.autoTopUp.tick();
+  assert.equal(noCredit().length, 0);
+  // 0.0005: above 10% of the deposits (0.0002), so contract.low_credit's line is not crossed, but no query is paid.
+  e.records[0].ledger = { balance: '0.0005', deposits: '0.002' };
+  await d.fd.autoTopUp.tick();
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(noCredit().map((x) => x.data), [{ localId, contractId: e.records[0].id, balance: '0.0005', unitPrice: '0.001' }], 'once');
+  assert.deepEqual(d.fd.events.list(harness.id).filter((x) => x.type === 'contract.no_credit').map((x) => [x.contractId, x.state]), [[localId, 'active']], 'the harness hears it');
+  assert.deepEqual(e.topups, [], 'no auto top-up on the rule: nothing sent');
+  // Back above one query, and down again: a new crossing. Exactly one query's price is enough.
+  e.records[0].ledger = { balance: '0.001', deposits: '0.003' };
+  await d.fd.autoTopUp.tick();
+  assert.equal(noCredit().length, 1);
+  e.records[0].ledger = { balance: '0', deposits: '0.003' };
+  await d.fd.autoTopUp.tick();
+  assert.equal(noCredit().length, 2);
+  // A restart in the middle of a crossing does not say it again.
+  const again = createAutoTopUp({ dir: d.dir, approvals: d.fd.approvals, buylists: d.fd.buylists, ruleSpend: d.fd.ruleSpend, fleet: d.fd.fleet, emit: (type, data) => d.events.push({ type, data }), now: () => d.clock.t, log: () => {} });
+  await again.tick();
+  assert.equal(noCredit().length, 2);
+  // A model contract and a data pass are never told (a pass is not paid by the query).
+  const m = await bought(d, {}, {});
+  await e.activate(m.localId, '0.0005', '10');
+  e.records.find((x) => x.nonce === m.localId).terms = { unitPrice: '0.001' };
+  const p = await d.fd.approvals.submit(harness.id, dataAsk({ mode: 'pass', alias: 'orchard-pass' }));
+  const pl = d.fd.approvals.get(p.requestId).localId;
+  await e.activate(pl, '0', '2');
+  e.records.find((x) => x.nonce === pl).mode = 'pass';
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(noCredit().map((x) => x.data.localId), [localId, localId]);
+  d.fd.stop();
+});
+
+test('2B Task 5: auto top-up tops a data contract up when less than one query\'s price is left, though belowPct of its deposits is less', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { harness } = await d.fd.registry.addHarness({ name: 'h-at', buyerAgent: 'agent-b' });
+  // belowPct 10 of deposits 0.002 is 0.0002: the 10% line alone never fires above it.
+  d.fd.buylists.put(harness.id, [allowRule({ kind: 'data', autoTopUp: { belowPct: 10, amount: '0.01' } })]);
+  const r = await d.fd.approvals.submit(harness.id, dataAsk());
+  const { localId } = d.fd.approvals.get(r.requestId);
+  await e.activate(localId, '0.0015', '0.002');
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(e.topups, []);
+  e.records[0].ledger = { balance: '0.0005', deposits: '0.002' };
+  await d.fd.autoTopUp.tick();
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(e.topups, [[localId, '0.01']], 'below one query: once for the crossing');
+  assert.deepEqual(d.events.filter((x) => x.type === 'contract.autotopup').map((x) => x.data.localId), [localId]);
+  assert.equal(d.fd.autoTopUp.status(localId).low, true);
+  // Credited (above one query again), then down below one query: a new crossing, a second top-up.
+  e.records[0].ledger = { balance: '0.0105', deposits: '0.012' };
+  await d.fd.autoTopUp.tick();
+  e.records[0].ledger = { balance: '0.0009', deposits: '0.012' };
+  await d.fd.autoTopUp.tick();
+  assert.equal(e.topups.length, 2);
+  // A model contract with the same numbers is held to its belowPct line only: not topped up.
+  const d2 = door();
+  const m = await bought(d2, { autoTopUp: { belowPct: 10, amount: '0.01' } });
+  await d2.engines['agent-b'].activate(m.localId, '0.0005', '0.002');
+  d2.engines['agent-b'].records[0].terms = { unitPrice: '0.001' };
+  await d2.fd.autoTopUp.tick();
+  assert.deepEqual(d2.engines['agent-b'].topups, []);
+  d.fd.stop(); d2.fd.stop();
 });

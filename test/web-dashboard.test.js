@@ -1257,3 +1257,22 @@ test('dashboard --web mints a code, prints the address, and opens a 0600 page fi
   // the terminal dashboard stays the default
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8'), /if \(options\.web\) \{[\s\S]{0,700}\}\s*require\('\.\/dashboard\.js'\)\.main\(\)/);
 });
+
+test('2B Task 5: the contract views and tables name a data contract\'s dataset; a model contract shows none', async () => {
+  const mk = (n, kind, datasetId) => ({ nonce: n, role: 'buyer', agentId: 'a1', state: 'active', step: 'done', outcome: 'active', seller: 's', listing: 'svc-data', mode: 'pass', budget: '5', kind, datasetId });
+  const { buyer, seller } = await contractViews([mk('d1', 'data', 'orchard'), mk('m1', 'model', null), { ...mk('o1', undefined, undefined) }]);
+  assert.deepEqual(buyer.map((c) => [c.kind, c.datasetId]), [['data', 'orchard'], ['model', null], ['model', null]], 'a record from before 2B is a model contract');
+  assert.deepEqual(seller.map((c) => [c.kind, c.datasetId]), [['data', 'orchard'], ['model', null], ['model', null]]);
+  const text = allText(app.renderContracts(buyer, seller, []));
+  assert.match(text, /svc-data, dataset orchard/);
+  assert.equal(text.match(/dataset orchard/g).length, 2, 'once in each table');
+  assert.equal((text.match(/dataset/g) || []).length, 2, 'and no dataset shown for a model contract');
+});
+
+test('2B Task 5: the Approvals panel names the dataset a data request asks for', async () => {
+  const { queue } = await realQueue();
+  const purchase = queue.find((e) => e.type === 'purchase');
+  const data = { ...purchase, asked: { ...purchase.asked, kind: 'data', datasetId: 'orchard' } };
+  assert.match(allText(app.renderApprovals([data])), /asks for data on dataset orchard:/);
+  assert.doesNotMatch(allText(app.renderApprovals([purchase])), /dataset/);
+});

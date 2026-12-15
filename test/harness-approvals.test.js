@@ -308,8 +308,12 @@ test('a queue entry shows harness, price, term, reputation, SovGuard and the eff
 
 test('submit refuses what 1C cannot buy, before anything is queued', async () => {
   const t = setup();
-  assert.deepEqual(await t.ap.submit('h1', ask({ kind: 'data' })).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
+  // 2B Task 5: data is bought now (with its datasetId); compute is not.
+  assert.deepEqual(await t.ap.submit('h1', ask({ kind: 'compute' })).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
   t.svc = listing({ sovguard: true });
+  assert.deepEqual(await t.ap.submit('h1', ask()).then((r) => [r.state, r.reason]), ['refused', 'sovguard_v2_unavailable']);
+  // 2B Task 5: SovGuard is still checked before the listing's terms (a SovGuard listing without terms says SovGuard).
+  t.svc = listing({ sovguard: true, termsHash: null });
   assert.deepEqual(await t.ap.submit('h1', ask()).then((r) => [r.state, r.reason]), ['refused', 'sovguard_v2_unavailable']);
   t.svc = listing({ termsHash: null });
   assert.deepEqual(await t.ap.submit('h1', ask()).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
@@ -447,7 +451,7 @@ test('an active request is kept while its contract is live and 30 days after it 
   live.add(localId);
   await t.buyer.finish(localId, 'active');
   assert.equal(t.ap.get(r.requestId).state, 'active');
-  const bad = await t.ap.submit('h1', ask({ kind: 'data' }));
+  const bad = await t.ap.submit('h1', ask({ kind: 'compute' }));
   assert.equal(bad.state, 'refused');
   const DAYS30 = 30 * 86_400_000;
   t.clock = T0 + DAYS30 + 1000; // a 30-day term and an extension: still live
@@ -709,5 +713,217 @@ test('fix A2: resume_checkpoint past the buyer\'s count answers 409 confirm_sell
     assert.equal(pauseCase(t), undefined);
   } finally {
     await new Promise((res) => api.server.close(res));
+  }
+});
+
+// ── 2B Task 5: a data contract on one dataset, through the queue ──────────────────────────────────────────────────
+// A data request names one dataset of the seller's catalog (datasetId). It is priced and bound by that dataset's record
+// at Junction41 (GET /v1/datasets/:seller/:datasetId), never the listing's services row. Data contract terms do not carry
+// the dataset id, so two datasets of one seller with the same terms share a termsHash: the approval's binding carries the
+// dataset it was read from, and 1C is asked for exactly that dataset, or not at all.
+const { parseContractTerms, termsHash: termsHashOf } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const DATA_RAW = { modes: ['metered_term', 'pass'], unit: 'query', unitPrice: '0.001', minDeposit: '1', termOptions: [{ days: 30, passPrice: '2' }], fairUse: { dailyUnits: 100 }, capacity: { maxContracts: 10, maxConcurrent: 2 } };
+const DATA_HASH = termsHashOf(parseContractTerms(DATA_RAW, 'data'));
+const OTHER_SELLER = 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx';
+const dataListing = (over = {}) => ({
+  id: 'svc-data-1', name: 'Orchard <i>data</i>', verusId: SELLER, serviceType: 'dataset', sovguard: false, termsHash: null, contractTerms: null, currency: 'VRSCTEST', ...over,
+});
+const dsRecord = (id, over = {}) => ({
+  seller: SELLER, sellerName: 'orchard', datasetId: id, title: id, description: '', rows: 3, bytes: 10, fields: [{ name: 'color', type: 'string' }],
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: DATA_RAW, contractTermsHash: DATA_HASH, serviceId: 'svc-data-1', catalogState: 'verified', ...over,
+});
+/** setup() with a dataset listing and Junction41's records for two datasets, `orchard` and `pears`, on the same terms. */
+function setupData(o = {}) {
+  const t = setup(o);
+  t.dataSvc = dataListing();
+  t.records = new Map([['orchard', dsRecord('orchard')], ['pears', dsRecord('pears')]]);
+  t.datasetCalls = [];
+  const getService = t.client.getService;
+  t.client.getService = async (id) => (id === t.dataSvc.id ? t.dataSvc : getService(id));
+  t.client.getDataset = async (seller, id) => {
+    t.datasetCalls.push([seller, id]);
+    const r = seller === SELLER ? t.records.get(id) : null;
+    if (!r) throw Object.assign(new Error('No such dataset for sale'), { statusCode: 404, code: 'DATASET_NOT_FOUND' });
+    return r;
+  };
+  return t;
+}
+const dataAsk = (over = {}) => ({
+  kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data-1', mode: 'metered_term', term: 30, budget: '5', purpose: 'orchard stats', ...over,
+});
+const dataRule = (over = {}) => ({ effect: 'allow', kind: 'data', seller: 'any', listing: 'any', modes: ['metered_term', 'pass'], maxTotal: '10', dailyCap: '50', ...over });
+
+test('2B Task 5: a data request names its dataset; one without it, or another kind naming one, is a 400 and queues nothing', async () => {
+  const t = setupData();
+  for (const [name, body] of [
+    ['no datasetId', dataAsk({ datasetId: undefined })],
+    ['null', dataAsk({ datasetId: null })],
+    ['the text\'s "no dataset"', dataAsk({ datasetId: '-' })],
+    ['not a dataset id', dataAsk({ datasetId: 'Orchard 2026' })],
+    ['too long', dataAsk({ datasetId: 'a'.repeat(49) })],
+    ['not text', dataAsk({ datasetId: 7 })],
+    ['a model request naming a dataset', ask({ datasetId: 'orchard' })],
+    ['a compute request naming a dataset', ask({ kind: 'compute', datasetId: 'orchard' })],
+  ]) {
+    await assert.rejects(t.ap.submit('h1', body), (e) => e.status === 400 && e.code === 'bad_request' && /dataset/i.test(e.message), name);
+  }
+  assert.deepEqual(t.ap.list(), [], 'no request was made');
+  assert.deepEqual(t.datasetCalls, [], 'nothing was looked up');
+  assert.equal(t.buyer.calls.length, 0);
+});
+
+test('2B Task 5: a data request queues like a model request, priced and bound by its dataset\'s record, and begins as data on that dataset', async () => {
+  const t = setupData();
+  const r = await t.ap.submit('h1', dataAsk());
+  assert.equal(r.state, 'pending_approval');
+  assert.deepEqual(t.datasetCalls, [[SELLER, 'orchard']], 'the dataset\'s own record is read');
+  const e = t.ap.queue()[0];
+  assert.deepEqual(e.asked, {
+    kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data-1', listingName: 'Orchard &lt;i&gt;data&lt;/i&gt;', mode: 'metered_term', term: 30, budget: '5',
+  });
+  assert.deepEqual(e.price, { unitPrice: '0.001', firstPayment: '1.05', currency: 'VRSCTEST' }, 'the record\'s terms (minDeposit 1) and its pricing currency');
+  assert.equal(e.queueReason, 'no_rule');
+  const stored = t.ap.get(r.requestId);
+  assert.deepEqual(stored.binding, { termsHash: DATA_HASH, payAddress: null, datasetId: 'orchard' }, 'the binding names the dataset it was read from');
+  assert.equal(stored.alias, 'orchard', 'a data chain is named for its dataset unless the harness names it');
+  assert.deepEqual(stored.models, []);
+  const v = await t.ap.approve(r.requestId);
+  assert.equal(v.state, 'in_progress');
+  assert.equal(t.buyer.calls.length, 1);
+  const c = t.buyer.calls[0];
+  assert.deepEqual([c.kind, c.datasetId, c.listingId, c.seller, c.mode, c.term, c.budget], ['data', 'orchard', 'svc-data-1', SELLER, 'metered_term', 30, '5']);
+  assert.deepEqual(c.binding, { termsHash: DATA_HASH, payAddress: null }, '1C gets the record\'s own terms hash as its binding');
+  assert.equal(c.purpose, undefined, 'purpose never reaches 1C');
+  // A model request begins as model, naming no dataset: the kind is passed, never left to 1C's default.
+  const m = await t.ap.submit('h1', ask());
+  await t.ap.approve(m.requestId);
+  assert.equal(t.buyer.calls[1].kind, 'model');
+  assert.ok(!('datasetId' in t.buyer.calls[1]), 'a model purchase names no dataset');
+  // A pass is priced from the record's term options; a listing's pay address is bound.
+  t.dataSvc = dataListing({ payAddress: 'RPayAddressxxxxxxxxxxxxxxxxxxxxxxx' });
+  const p = await t.ap.submit('h1', dataAsk({ mode: 'pass', alias: 'orchard-pass' }));
+  assert.deepEqual(t.ap.queue().find((x) => x.id === p.requestId).price, { unitPrice: '0.001', firstPayment: '2.1', currency: 'VRSCTEST' });
+  assert.deepEqual(t.ap.get(p.requestId).binding, { termsHash: DATA_HASH, payAddress: 'RPayAddressxxxxxxxxxxxxxxxxxxxxxxx', datasetId: 'orchard' });
+  // The buy list decides a data request by kind data: an allow rule for data starts it at once.
+  t.buylists.put('h1', [dataRule()]);
+  const a = await t.ap.submit('h1', dataAsk({ datasetId: 'pears' }));
+  assert.equal(a.state, 'in_progress');
+  assert.deepEqual([t.buyer.calls[2].kind, t.buyer.calls[2].datasetId], ['data', 'pears']);
+  // A rule for model does not cover data.
+  t.buylists.put('h1', [{ ...dataRule(), kind: 'model' }]);
+  assert.equal((await t.ap.submit('h1', dataAsk({ alias: 'third' }))).state, 'pending_approval');
+});
+
+test('2B Task 5: the approval pins its dataset — two datasets on the same terms share a termsHash, and an approval for one never begins the other', async () => {
+  const t = setupData();
+  assert.equal(t.records.get('orchard').contractTermsHash, t.records.get('pears').contractTermsHash, 'the terms carry no dataset id');
+  // (1) Approved for orchard; the record read back names pears (a restart reads it from disk): refused, 1C never asked.
+  const r = await t.ap.submit('h1', dataAsk());
+  const file = path.join(t.dir, 'requests', `${r.requestId}.json`);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), datasetId: 'pears' }));
+  t.ap = t.make();
+  const v = await t.ap.approve(r.requestId);
+  assert.deepEqual([v.state, v.reason], ['refused', 'binding_mismatch']);
+  assert.equal(t.buyer.calls.length, 0, 'nothing reached 1C');
+  assert.ok(t.events.some((x) => x.type === 'request.refused' && x.data.requestId === r.requestId && x.data.reason === 'binding_mismatch'));
+  // (2) Approved for orchard and handed to 1C, which did not take it yet; 1C's record for that localId names pears: the
+  // approval is not asked again (refused), and 1C is not asked for it.
+  const t2 = setupData();
+  const real = t2.buyer.requestContract;
+  t2.buyer.requestContract = (o) => { t2.buyer.calls.push(o); throw new Error('1C is starting'); };
+  const r2 = await t2.ap.submit('h1', dataAsk());
+  const v2 = await t2.ap.approve(r2.requestId);
+  assert.equal(v2.state, 'approved');
+  assert.deepEqual([t2.buyer.calls.length, t2.buyer.calls[0].datasetId], [1, 'orchard'], 'asked for the approved dataset');
+  t2.buyer.requestContract = real;
+  t2.buyer.contracts = [{ nonce: v2.localId, role: 'buyer', kind: 'data', datasetId: 'pears', step: 'check' }];
+  t2.ap.retryApproved();
+  assert.deepEqual([t2.ap.get(r2.requestId).state, t2.ap.get(r2.requestId).reason], ['refused', 'binding_mismatch']);
+  assert.equal(t2.buyer.calls.length, 1, '1C was not asked again');
+  // The same, with 1C's record on the approved dataset: asked again with the same localId (never a second purchase).
+  const t3 = setupData();
+  t3.buyer.requestContract = (o) => { t3.buyer.calls.push(o); throw new Error('1C is starting'); };
+  const r3 = await t3.ap.submit('h1', dataAsk());
+  const v3 = await t3.ap.approve(r3.requestId);
+  t3.buyer.requestContract = (o) => { t3.buyer.calls.push(o); return { localId: o.localId }; };
+  t3.buyer.contracts = [{ nonce: v3.localId, role: 'buyer', kind: 'data', datasetId: 'orchard', step: 'check' }];
+  t3.ap.retryApproved();
+  assert.equal(t3.ap.get(r3.requestId).state, 'in_progress');
+  assert.deepEqual(t3.buyer.calls.map((c) => [c.localId, c.datasetId]), [[v3.localId, 'orchard'], [v3.localId, 'orchard']]);
+  // (3) Each request begins on its own dataset: an allow rule, one request per dataset.
+  const t4 = setupData();
+  t4.buylists.put('h1', [dataRule()]);
+  await t4.ap.submit('h1', dataAsk());
+  await t4.ap.submit('h1', dataAsk({ datasetId: 'pears' }));
+  assert.deepEqual(t4.buyer.calls.map((c) => [c.kind, c.datasetId, c.binding.termsHash]), [['data', 'orchard', DATA_HASH], ['data', 'pears', DATA_HASH]]);
+});
+
+test('2B Task 5: submit refuses a data request it cannot buy as named, before anything is queued', async () => {
+  for (const [name, change, over, reason] of [
+    ['no such dataset for sale', (t) => t.records.delete('orchard'), {}, 'kind_not_available'],
+    ['a dataset with no contract terms', (t) => t.records.set('orchard', dsRecord('orchard', { contractTerms: null, contractTermsHash: null })), {}, 'kind_not_available'],
+    ['terms that are not data terms', (t) => t.records.set('orchard', dsRecord('orchard', { contractTerms: { modes: ['per_request'], unit: 'token', unitPrice: '1' } })), {}, 'kind_not_available'],
+    ['a data request on a model listing', () => {}, { listingId: 'svc-model-1' }, 'kind_not_available'],
+    ['a dataset sold on another listing', (t) => t.records.set('orchard', dsRecord('orchard', { serviceId: 'svc-data-2' })), {}, 'invalid_request'],
+    ['a record that is not the dataset asked', (t) => t.records.set('orchard', dsRecord('pears')), {}, 'kind_not_available'],
+    ['a listing of another seller', (t) => { t.dataSvc = dataListing({ verusId: OTHER_SELLER }); }, {}, 'seller_mismatch'],
+    ['a listing that needs SovGuard', (t) => { t.dataSvc = dataListing({ sovguard: true }); }, {}, 'sovguard_v2_unavailable'],
+    ['no price for the mode', () => {}, { mode: 'pass', term: 7 }, 'kind_not_available'],
+  ]) {
+    const t = setupData();
+    change(t);
+    const r = await t.ap.submit('h1', dataAsk(over));
+    assert.deepEqual([r.state, r.reason], ['refused', reason], name);
+    assert.deepEqual(t.ap.queue(), [], name);
+    assert.equal(t.buyer.calls.length, 0, name);
+  }
+  // Compute and agent are still not bought.
+  const t = setupData();
+  assert.deepEqual(await t.ap.submit('h1', ask({ kind: 'compute' })).then((r) => [r.state, r.reason]), ['refused', 'kind_not_available']);
+});
+
+test('2B Task 5: a data contract whose terms changed goes back to the owner with its dataset\'s new terms, still on that dataset', async () => {
+  const t = setupData();
+  t.buylists.put('h1', [dataRule()]);
+  const r = await t.ap.submit('h1', dataAsk());
+  const { localId } = t.ap.get(r.requestId);
+  const raw = { ...DATA_RAW, unitPrice: '0.002' };
+  const hash = termsHashOf(parseContractTerms(raw, 'data'));
+  t.records.set('orchard', dsRecord('orchard', { contractTerms: raw, contractTermsHash: hash }));
+  t.datasetCalls.length = 0;
+  await t.buyer.finish(localId, 'binding_mismatch');
+  const back = t.ap.get(r.requestId);
+  assert.equal(back.state, 'pending_approval');
+  assert.deepEqual(back.termsChanged, { from: DATA_HASH, to: hash });
+  assert.deepEqual(back.binding, { termsHash: hash, payAddress: null, datasetId: 'orchard' });
+  assert.equal(back.price.unitPrice, '0.002');
+  assert.deepEqual(t.datasetCalls, [[SELLER, 'orchard']], 'its own dataset\'s record, not the listing\'s row');
+  await t.ap.approve(r.requestId);
+  const last = t.buyer.calls[t.buyer.calls.length - 1];
+  assert.deepEqual([last.kind, last.datasetId, last.binding.termsHash], ['data', 'orchard', hash]);
+  // A dataset withdrawn meanwhile: refused (nothing to show the owner).
+  const t2 = setupData();
+  t2.buylists.put('h1', [dataRule()]);
+  const r2 = await t2.ap.submit('h1', dataAsk());
+  t2.records.delete('orchard');
+  await t2.buyer.finish(t2.ap.get(r2.requestId).localId, 'binding_mismatch');
+  assert.deepEqual([t2.ap.get(r2.requestId).state, t2.ap.get(r2.requestId).reason], ['refused', 'binding_mismatch']);
+});
+
+test('2B Task 5: the owner\'s approvals list names the dataset a data request asks for', async () => {
+  const t = setupData();
+  await t.ap.submit('h1', dataAsk());
+  await t.ap.submit('h1', ask());
+  const api = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap), harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  try {
+    const out = [];
+    await runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port, token: api.token });
+    assert.ok(out.some((l) => / data dataset orchard metered_term/.test(l)), out.join('\n'));
+    assert.ok(out.some((l) => / model metered_term/.test(l) && !/dataset/.test(l)), out.join('\n'));
+  } finally {
+    api.server.closeAllConnections?.();
+    await new Promise((r) => api.server.close(r));
   }
 });

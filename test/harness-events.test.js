@@ -125,7 +125,8 @@ async function serve(fd) {
   return { api, port: api.server.address().port, close: () => new Promise((r) => { api.server.closeAllConnections?.(); api.server.close(r); }) };
 }
 
-const refusedAsk = (alias) => ({ kind: 'data', seller: SELLER, listingId: 'svc-model-1', mode: 'pass', term: 30, budget: '1', alias });
+// 2B Task 5: data is bought now (with a datasetId); compute is refused at once.
+const refusedAsk = (alias) => ({ kind: 'compute', seller: SELLER, listingId: 'svc-model-1', mode: 'pass', term: 30, budget: '1', alias });
 
 test('a reconnect with Last-Event-ID gets exactly the missed events; another harness\'s events are never sent', async () => {
   const d = door();
@@ -358,4 +359,13 @@ test('review M9: a revoked harness\'s open stream is closed at its next event, a
   ev.record('contract.ended', { localId: L1, state: 'ended', reason: 'term' });
   assert.equal(s.ended, true);
   assert.equal(got(s), 1, 'the event after the revoke is not sent');
+});
+
+test('2B Task 5: contract.no_credit (a data contract\'s balance below one query) is a harness event, carrying IDs and state only', () => {
+  const { ev } = eventsWith();
+  const e = ev.record('contract.no_credit', { localId: L1, contractId: 'c-1', balance: '0.00005', unitPrice: '0.0001', state: 'active' });
+  assert.ok(e, 'recorded');
+  assert.deepEqual({ type: e.type, contractId: e.contractId, requestId: e.requestId, state: e.state }, { type: 'contract.no_credit', contractId: L1, requestId: 'req_1', state: 'active' });
+  for (const k of Object.keys(e)) assert.ok(FIELDS.includes(k), `field ${k}`);
+  assert.ok(!JSON.stringify(e).includes('0.00005'), 'no amounts');
 });

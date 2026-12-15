@@ -11,15 +11,21 @@
  * body answers the same request (two at the same moment included: the second waits for the first); with a
  * different body it is a 409. `purpose` stays on this machine: it is never in any call to Junction41 (approvals
  * keeps it for the owner's queue only).
+ *
+ * Stage 2B Task 5: a harness buys a data contract on one dataset (kind 'data' with its datasetId, through the same
+ * request and approvals) and queries it: POST /v1/harness/contracts/:id/query {where, q, offset} → {rows, total,
+ * nextOffset}. The query runs on the contract's dataset; a body naming one is a 400. A query has no idempotency key: each
+ * is a new query and a new charge, and 1C sends it once (its errors are mapped one by one: queryAnswer).
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { KIND_OF_SERVICE } = require('./access-contract-buyer');
+const { KIND_OF_SERVICE, DISPUTABLE } = require('./access-contract-buyer');
 const { KINDS } = require('./harness-buylist');
 const { asHttp } = require('./harness-owner');
+const { QUERY_BODY_MAX } = require('./contract-data-handler');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const IDEM_KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -108,19 +114,23 @@ function catalogView(s) {
   };
 }
 
-// Stage 2A Task 8: data is offered per dataset; buying data through a contract arrives with plan 2B (Task 5 there).
-const DATA_NOT_YET = 'data contracts arrive in stage 2B';
-
-/** One dataset for sale (GET /v1/datasets, DatasetView) as a catalog item: the seller and its datasetId. */
+/**
+ * One dataset for sale (GET /v1/datasets, DatasetView) as a catalog item: the seller and its datasetId. 2B Task 5: it can
+ * be bought (a data request naming it) when Junction41 has verified the seller's catalog record and the record carries
+ * standing contract terms with their hash, on a listing; otherwise `reason` says why not.
+ */
 function datasetCatalogView(d) {
   const terms = d.contractTerms && typeof d.contractTerms === 'object' ? d.contractTerms : null;
   const pricing = d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
+  const verified = d.catalogState === 'verified';
+  const standing = terms !== null && /^[0-9a-f]{64}$/.test(String(d.contractTermsHash || '')) && typeof d.serviceId === 'string' && d.serviceId !== '';
   return {
     listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
     kind: 'data', modes: terms && Array.isArray(terms.modes) ? terms.modes : [], terms, termsHash: d.contractTermsHash || null,
     price: pricing.amount ?? null, currency: pricing.currency || null, unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
-    available: false, reason: DATA_NOT_YET,
+    available: verified && standing,
+    ...(verified && standing ? {} : { reason: verified ? 'no_contract_terms' : 'catalog_not_verified' }),
   };
 }
 
@@ -128,13 +138,60 @@ function contractView(c, req) {
   const L = c.ledger || {};
   return {
     localId: c.nonce, id: c.id || null, requestId: req.id, alias: req.alias || null, state: c.state || null, step: c.step || null,
-    outcome: c.outcome || null, outcomeReason: c.outcomeReason || null, seller: c.seller, listingId: c.listing, mode: c.mode,
+    outcome: c.outcome || null, outcomeReason: c.outcomeReason || null, seller: c.seller, listingId: c.listing,
+    // 2B Task 5: a contract is a model or a data contract; a data contract is on one dataset.
+    kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null, mode: c.mode,
     term: c.term ?? null, budget: c.budget, balance: L.balance ?? null, deposits: L.deposits ?? null, low: L.low === true,
     paused: c.paused ? { reason: c.paused.reason || null } : null,
   };
 }
 
-function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
+// ── 2B Task 5: a query on a data contract ─────────────────────────────────────────────────────────────────────────
+const QUERY_KEYS = ['where', 'q', 'offset'];
+/** A seller's refusal passed to the harness as it is (its status and reason); any other refusal status is the seller's fault. */
+const PASS_REFUSALS = new Set([409, 429, 503]);
+/** 1C's answers to a query that are the seller's failure, not the harness's: 502 with 1C's code. */
+const UPSTREAM = new Set(['row_too_large', 'query_failed', 'no_receipt', 'bad_answer', 'bad_response', 'no_answer']);
+/** 1C pauses for a receipt it does not accept: DISPUTABLE (receipt_result_hash, receipt_units, …) and settle's others. */
+const PAUSES = new Set([...DISPUTABLE, 'checkpoint_price', 'canary']);
+const REASON_RE = /^[a-z][a-z0-9_]{0,47}$/;
+
+/**
+ * 1C's error for one query (fleet.queryContract), as the harness's answer. Each is mapped on purpose; anything else is a
+ * 502 no_answer with no detail (the detail goes to the log).
+ *   bad_query 400; no_credit 402 (top up or end: Junction41 suspends only at 0); request_too_large 413;
+ *   contract_paused, not_active, not_data 409; a pause reason (this query's receipt) 409 contract_paused {reason};
+ *   refused 409/429/503 as the seller said (dataset_busy, dataset_unavailable, busy, contract_suspended, …) with its
+ *   Retry-After; refused with any other status 502 {its reason}; dataset_retired 410; query_timeout 504;
+ *   row_too_large, query_failed, no_receipt, bad_answer, bad_response, no_answer 502; unknown_contract 404.
+ */
+function queryAnswer(e, log) {
+  const code = e && typeof e.code === 'string' ? e.code : null;
+  const msg = (m) => String(m || '').slice(0, 300);
+  const out = (status, c, error, extra = {}, headers = {}) => ({ status, headers, body: { error, code: c, ...extra } });
+  const retry = (sec) => (Number.isInteger(sec) && sec > 0 ? { body: { retryAfter: sec }, headers: { 'Retry-After': String(sec) } } : { body: {}, headers: {} });
+  if (code === 'bad_query') return out(400, 'bad_query', msg(e.message));
+  if (code === 'no_credit') return out(402, 'no_credit', 'The contract has no credit for another query: top it up or end it');
+  if (code === 'request_too_large') return out(413, 'request_too_large', msg(e.message));
+  if (code === 'contract_paused' || code === 'not_active' || code === 'not_data') return out(409, code, msg(e.message));
+  if (code && (PAUSES.has(code) || /^receipt_/.test(code))) {
+    return out(409, 'contract_paused', `The seller's receipt for this query is not one the buyer accepts: the contract is paused (${code})`, { reason: code });
+  }
+  if (code === 'refused') {
+    const reason = typeof e.reason === 'string' && REASON_RE.test(e.reason) ? e.reason : 'refused';
+    const r = retry(e.retryAfter);
+    if (PASS_REFUSALS.has(e.status)) return out(e.status, reason, `The seller refused the query: ${reason}`, r.body, r.headers);
+    return out(502, reason, `The seller refused the query: ${reason}`);
+  }
+  if (code === 'dataset_retired') return out(410, 'dataset_retired', msg(e.message));
+  if (code === 'query_timeout') return out(504, 'query_timeout', msg(e.message));
+  if (code && UPSTREAM.has(code)) return out(502, code, msg(e.message));
+  if (code === 'unknown_contract') return out(404, 'not_found', 'No such contract');
+  log(`[harness] data query failed: ${e && e.message}`);
+  return out(502, 'no_answer', 'The query did not complete');
+}
+
+function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () => {} }) {
   const notFound = (what) => httpErr(404, 'not_found', `No such ${what}`);
   /** The caller's contract by localId or Junction41 id, with its request; 404 for anyone else's. */
   function ownContract(harnessId, id) {
@@ -228,6 +285,35 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
       }),
     },
     {
+      // 2B Task 5: one query on the harness's own data contract, on that contract's dataset. No idempotency key: each
+      // call is one query, sent once.
+      method: 'POST', path: '/v1/harness/contracts/:id/query', handler: guard(async ({ auth, params, body }) => {
+        const { c } = ownContract(harnessOf(auth), params.id);
+        if (c.kind !== 'data') throw httpErr(409, 'not_data', 'Only a data contract is queried');
+        if (c.paused || c.state === 'paused') {
+          const reason = c.paused && typeof c.paused.reason === 'string' ? c.paused.reason : null;
+          return { status: 409, body: { error: 'The contract is paused: the owner decides how it goes on', code: 'contract_paused', ...(reason ? { reason } : {}) } };
+        }
+        if (c.step !== 'done' || c.outcome !== 'active' || c.state !== 'active') {
+          throw httpErr(409, 'not_active', `The contract is not active (${String(c.state || c.step || 'unknown').slice(0, 32)})`);
+        }
+        const b = body && typeof body === 'object' ? body : {};
+        if ('dataset' in b || 'datasetId' in b) throw httpErr(400, 'bad_query', 'A query names no dataset: it runs on the contract\'s dataset.');
+        const extra = Object.keys(b).find((k) => !QUERY_KEYS.includes(k));
+        if (extra !== undefined) throw httpErr(400, 'bad_query', `A query is {where, q, offset}, not ${String(extra).slice(0, 32)}`);
+        const query = {};
+        for (const k of QUERY_KEYS) if (b[k] !== undefined) query[k] = b[k];
+        if (Buffer.byteLength(JSON.stringify(query)) > QUERY_BODY_MAX) throw httpErr(400, 'bad_query', `A query is at most ${QUERY_BODY_MAX} bytes`);
+        let a;
+        try {
+          a = await fleet.queryContract(c.nonce, query);
+        } catch (e) {
+          return queryAnswer(e, log);
+        }
+        return { status: 200, body: { data: { rows: a.rows, total: a.total, nextOffset: a.nextOffset } } };
+      }),
+    },
+    {
       // Sovagent jobs through the harness API come in stage 4.
       method: 'GET', path: '/v1/harness/jobs/:id', handler: guard(({ auth }) => {
         harnessOf(auth);
@@ -237,4 +323,4 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
   ];
 }
 
-module.exports = { harnessRoutes, createIdempotency, harnessOf, canonical, catalogView, datasetCatalogView, IDEM_KEEP_MS };
+module.exports = { harnessRoutes, createIdempotency, harnessOf, canonical, catalogView, datasetCatalogView, queryAnswer, IDEM_KEEP_MS };

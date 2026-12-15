@@ -39,8 +39,10 @@ const CONTRACT_STATE_TYPES = new Set([
   'contract.requested', 'contract.accepted', 'contract.refused', 'contract.active', 'contract.paused', 'contract.suspended',
   'contract.expired_unpaid', 'contract.extended', 'contract.ended', 'contract.settled',
 ]);
-const CONTRACT_TYPES = new Set([...CONTRACT_STATE_TYPES, 'contract.low_credit', 'contract.expiring', 'contract.autotopup', 'contract.autotopup_failed', 'contract.autotopup_skipped',
-  'contract.dispute_resolved']);
+// 2B Task 5: contract.no_credit — a data contract metered by the query has less than one query's price free: the seller
+// answers 402 until it is topped up, and Junction41 suspends for credit only at 0 (the auto top-up check, harness-owner).
+const CONTRACT_TYPES = new Set([...CONTRACT_STATE_TYPES, 'contract.low_credit', 'contract.no_credit', 'contract.expiring', 'contract.autotopup', 'contract.autotopup_failed',
+  'contract.autotopup_skipped', 'contract.dispute_resolved']);
 /** Every reason a harness event may carry. */
 const REASONS = new Set([
   // a request refused (approvals) or a purchase that ended without a contract (1C, map §3.5)

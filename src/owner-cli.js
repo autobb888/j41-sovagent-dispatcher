@@ -20,9 +20,12 @@ function refundOwedText(r) {
   return at === '0' ? 'none at settlement' : `${at} owed at settlement`;
 }
 
+/** 2B Task 5: a data contract's listing, with the one dataset it is on. */
+const listingOf = (c) => `${u(c.listing)}${c.kind === 'data' && c.datasetId ? ` dataset ${u(c.datasetId)}` : ''}`;
+
 function printContract(io, c) {
   const paused = c.paused ? `  PAUSED (${u(c.paused.reason)})` : '';
-  io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
+  io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
 }
 
 /** `j41-dispatcher contracts list|sold|end|topup|withdraw|capacity`. Seller disputes and answers live in access-contract-seller.js. */
@@ -42,7 +45,7 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
       const list = await controlCall('GET', '/v1/owner/seller/contracts', null, opts);
       if (show(list)) return list;
       if (!list.length) io.log('No contracts sold through this dispatcher.');
-      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${u(c.listing)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
+      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
       return list;
     }
     case 'end': {
