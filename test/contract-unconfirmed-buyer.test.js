@@ -96,7 +96,9 @@ const NOT_READY = {
 async function stoppable(t, over) {
   let real = createCallGate();
   const gate = { enter: (o) => real.enter(o), closed: () => real.closed(), close: () => real.close(), reopen: () => { real = createCallGate(); } };
-  return Object.assign(await wiredActive(t, { world: { serveOpts: { gate } } }, over), { gate });
+  const w = Object.assign(await wiredActive(t, { world: { serveOpts: { gate } } }, over), { gate });
+  w.clock += 3600 - (w.clock % 3600); // at the top of an hour: the hour's count does not start again within a test's minutes
+  return w;
 }
 const counted = (w) => [...measured(w), w.L().measure ? w.L().measure.errors : 0];
 
