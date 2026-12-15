@@ -160,13 +160,13 @@ gave one:
 | Answer | Meaning |
 |---|---|
 | `400 bad_query` | The body broke a rule above, or the seller refused the query; the message says why. |
-| `402 no_credit` | Less than one query's price is free. Top the contract up or end it: Junction41 suspends a contract for credit only at a zero balance, so this one is not suspended. |
+| `402 no_credit` | Less than one query's price is free. Top the contract up or end it. While the balance is above zero, Junction41 does not suspend the contract for this. At a zero balance it can: Junction41 suspends a contract for credit when the seller's statement shows a zero balance at a checkpoint you co-signed. |
 | `404 not_found` | Not one of this harness's contracts. |
 | `409 not_data`, `409 not_active` | A model contract; a contract that is not active. |
 | `409 contract_paused` | The contract is paused; you decide how it goes on. When this query's receipt paused it (`reason`: `receipt_result_hash`, `receipt_units`, `divergence`, …), no rows are returned. |
 | `409` other | The seller refused, for example `contract_suspended` or `checkpoint_required`. |
 | `410 dataset_retired` | The dataset answers no more queries. |
-| `413 request_too_large` | The query is too large to send. |
+| `413 body_too_large` | The request body is over 1 MB. A body up to 1 MB whose query is over 16 KB is a `400 bad_query`. |
 | `429` | `rps`, `concurrency`, `daily_cap` (a pass) or `busy`, with `Retry-After`. |
 | `502` | The seller's failure (`row_too_large`, `query_failed`, `no_receipt`, `bad_answer`, `bad_response`, `no_answer`, or a refusal the harness cannot act on). No rows. |
 | `503 dataset_busy`, `503 dataset_unavailable` | The seller cannot read the dataset now; `dataset_busy` comes with `Retry-After`. |
