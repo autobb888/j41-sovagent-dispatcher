@@ -7,11 +7,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { world, NOW } = require('./helpers/seller-world');
+const { world, NOW, BUYER, OTHER_BUYER } = require('./helpers/seller-world');
+const { testKey } = require('./helpers/real-identity');
 
 const TX1 = '1'.repeat(64);
 const TX2 = '2'.repeat(64);
 const MIN = 60;
+/** Four buyers of one seller. */
+const BUYERS = [BUYER, OTHER_BUYER, 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV', 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq'];
 const onDisk = (w, nonce) => JSON.parse(fs.readFileSync(path.join(w.dir, 'contracts', `${nonce}.json`), 'utf8'));
 
 /** A seller with one paid contract; `node.shows` is what its own node says: true, false (not there), null (no answer). */
@@ -29,12 +32,26 @@ async function paid({ over = {}, credited = [{ txid: TX1, kind: 'initial', amoun
   return {
     get w() { return w; }, node, req, id, nonce: req.nonce, set,
     later(s) { t.at = NOW + s; },
+    at: () => t.at - NOW,
+    /** A request of one buyer, on the model listing or on the dataset. */
+    async request({ by = BUYER, data: d = false, ...o } = {}) {
+      if (!w.buyers.has(by)) w.buyers.set(by, testKey());
+      return (d ? w.dataRequest : w.request)({ buyer: by, buyerKey: w.buyers.get(by), ...o });
+    },
+    /** A contract that a buyer pays and the node does not show. */
+    async buy(by) {
+      const r = await this.request({ by });
+      assert.equal((await w.engine.onContractRequested(r.record.id)).action, 'accepted');
+      set({ state: 'active', credited: [{ txid: r.nonce, kind: 'initial', amount: '5' }] }, r.record.id);
+      await w.engine.onContractEvent('contract.active', r.record.id);
+      return r;
+    },
     look: () => w.engine.onContractEvent('contract.recheck', id),
     rec: () => w.store.get(req.nonce),
     of: (type) => w.events.filter((e) => e.type === type),
     /** A new request: what the seller answers. */
     async ask(o = {}) {
-      const r = await w.request(o);
+      const r = await this.request(o);
       const out = await w.engine.onContractRequested(r.record.id);
       return out.ok ? out.action : out.reason;
     },
@@ -80,29 +97,71 @@ test('(a) a node that gives no answer is told the same; a payment that Junction4
   assert.deepEqual([e.of('contract.payment_unconfirmed').length, 'unconfirmed' in e.rec()], [0, false], 'a contract that was never paid waits for nothing');
 });
 
-test('(b) after 10 minutes no new contract is accepted (full, which a buyer may ask again), a renewal neither, until the node shows the payment', async () => {
+test('(b) after 10 minutes nothing more is accepted from the buyer whose payment is stuck: no new contract, no renewal, until the node shows it', async () => {
   const c = await paid();
   c.later(10 * MIN); assert.equal(await c.ask(), 'accepted', 'not over 10 minutes yet');
   c.later(10 * MIN + 1);
-  assert.equal(await c.ask(), 'full');
-  assert.match(c.w.answers.at(-1).body.fullText, /^J41-CONTRACT-FULL\|/);
-  assert.equal(await c.ask({ pred: c.nonce }), 'full');
-  assert.ok(c.w.logs.some((l) => /full.*not confirmed/.test(l)), 'the log says why');
+  const said = c.w.answers.length;
+  assert.equal(await c.ask(), 'payment_unconfirmed');
+  assert.equal(await c.ask({ pred: c.nonce }), 'payment_unconfirmed');
+  const asked = await c.w.request();
+  assert.equal((await c.w.engine.onContractRequested(asked.record.id)).reason, 'payment_unconfirmed');
+  // Never answered full: Junction41 would show a model listing as full to every buyer for 15 minutes.
+  assert.equal(c.w.answers.length, said);
+  assert.equal(c.w.store.has(asked.nonce), false, 'the request is asked again while it lives');
+  assert.ok(c.w.logs.some((l) => new RegExp(`buyer's own payment.*contract ${c.id}.*not confirmed`).test(l)), 'the log says why');
   await c.restart();
-  assert.equal(await c.ask(), 'full', 'a restart does not reset it');
+  assert.equal(await c.ask(), 'payment_unconfirmed', 'a restart does not reset it');
   c.node.shows = true;
   await c.look();
   assert.equal(await c.ask(), 'accepted');
+  const d = await paid();
+  d.later(11 * MIN);
+  const req = await d.request();
+  await d.w.engine.reconcile();
+  assert.equal(d.w.store.has(req.nonce), false);
+  d.node.shows = true;
+  await d.w.engine.reconcile();
+  assert.equal(d.w.store.get(req.nonce).state, 'accepted', 'the same request, at the reconcile after');
 });
 
-test('(b) the payment of a contract that is over still closes new ones, and is still looked up, until the node shows it or the owner has answered for it', async () => {
+test('(b) one buyer\'s stuck payments, or two buyers\', hold up nobody else on any listing; three buyers\' hold up everybody, until one is gone', async () => {
+  const c = await paid({ maxContracts: 100 });
+  const late = async (b) => { const r = await c.buy(b); c.later(c.at() + 11 * MIN); return r; };
+  await c.buy(BUYERS[0]);
+  await c.buy(BUYERS[0]);
+  c.later(11 * MIN);
+  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[1], data }), 'accepted', 'three payments, one buyer');
+  assert.ok(c.w.answers.every((a) => !a.body.fullText));
+  const two = await late(BUYERS[1]);
+  for (const data of [false, true]) {
+    assert.equal(await c.ask({ by: BUYERS[2], data }), 'accepted', 'two buyers');
+    assert.equal(await c.ask({ by: BUYERS[1], data }), 'payment_unconfirmed');
+  }
+  const three = await c.buy(BUYERS[2]);
+  c.later(c.at() + 10 * MIN);
+  assert.equal(await c.ask({ by: BUYERS[3] }), 'accepted', 'the third is not over 10 minutes yet');
+  c.later(c.at() + 1);
+  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[3], data }), 'full', 'three buyers');
+  assert.match(c.w.answers.at(-1).body.fullText, /^J41-CONTRACT-FULL\|/);
+  assert.equal(await c.ask({ by: BUYERS[2], pred: three.nonce }), 'full', 'a renewal too');
+  assert.ok(c.w.logs.some((l) => /full: payments of 3 buyers.*not confirmed/.test(l)), 'the log says why');
+  await c.restart();
+  assert.equal(await c.ask({ by: BUYERS[3] }), 'full', 'a restart does not reset it');
+  await c.w.engine.endSoldById(two.record.id); // the owner answers for one
+  assert.equal(await c.ask({ by: BUYERS[3] }), 'accepted');
+  assert.equal(await c.ask({ by: BUYERS[2] }), 'payment_unconfirmed');
+});
+
+test('(b) the payment of a contract that is over still holds up its buyer, and is still looked up, until the node shows it or the owner has answered for it', async () => {
   const c = await paid();
+  await c.w.engine.reconcile();
   c.later(61 * MIN);
   await c.w.engine.reconcile();
   c.set({ settledAt: '2026-12-15T00:00:00.000Z', refundOwed: '5' });
   await c.w.engine.reconcile();
   assert.equal(c.rec().settled, true);
-  assert.equal(await c.ask(), 'full');
+  assert.equal(await c.ask(), 'payment_unconfirmed');
   c.node.asked.length = 0;
   await c.w.engine.reconcile();
   assert.deepEqual(c.node.asked, [TX1], 'the settled contract is still looked at');
@@ -118,7 +177,7 @@ test('(b) the payment of a contract that is over still closes new ones, and is s
 test('(b) the owner who ends the contract has answered for its payment', async () => {
   const c = await paid();
   c.later(11 * MIN);
-  assert.equal(await c.ask(), 'full');
+  assert.equal(await c.ask(), 'payment_unconfirmed');
   assert.deepEqual(await c.w.engine.endSoldById(c.id), { contractId: c.id, state: 'ended', acknowledged: true });
   assert.equal(await c.ask(), 'accepted');
 });
@@ -130,7 +189,11 @@ test('(c) after an hour the seller ends the contract, once, whatever its mode; a
     await c.w.engine.reconcile();
     assert.deepEqual(c.w.ends, []);
     await c.restart();
-    c.later(60 * MIN);
+    await c.w.engine.reconcile();
+    c.later(69 * MIN - 1);
+    await c.w.engine.reconcile();
+    assert.deepEqual(c.w.ends, [], 'the hour is over; the first look since the start is not 10 minutes ago yet');
+    c.later(69 * MIN);
     await c.w.engine.reconcile();
     assert.equal(c.w.ends.length, 1, over.mode);
     assert.match(c.w.ends[0].body.text, /\|By:seller\|Reason:seller_revoked\|/);
@@ -177,18 +240,41 @@ test('(c) a contract that its confirmed money still pays for is not ended for a 
   assert.equal(d.w.ends.length, 1, 'less than one query');
 });
 
-test('(c) a node that gives no answer is given 10 minutes after a start before its silence ends a contract', async () => {
-  const c = await paid();
-  c.node.shows = null;
-  c.later(180 * MIN); // the dispatcher was off meanwhile
-  await c.restart();
-  await c.w.engine.reconcile();
-  c.later(189 * MIN);
-  await c.w.engine.reconcile();
-  assert.deepEqual(c.w.ends, []);
-  c.later(190 * MIN);
-  await c.w.engine.reconcile();
-  assert.equal(c.w.ends.length, 1);
+test('(c) after a start the node has 10 minutes before a contract is ended for it: one that gives no answer, and one that still syncs and knows no such transaction', async () => {
+  for (const says of [null, false]) {
+    const c = await paid();
+    c.node.shows = says;
+    c.later(180 * MIN); // the dispatcher was off meanwhile
+    await c.restart();
+    await c.w.engine.reconcile();
+    c.later(190 * MIN - 1);
+    await c.w.engine.reconcile();
+    assert.deepEqual(c.w.ends, [], String(says));
+    c.later(190 * MIN);
+    await c.w.engine.reconcile();
+    assert.equal(c.w.ends.length, 1, String(says));
+    // The node catches up in time: nothing is ended.
+    const d = await paid();
+    d.node.shows = says;
+    d.later(180 * MIN);
+    await d.restart();
+    await d.w.engine.reconcile();
+    d.node.shows = true;
+    d.later(185 * MIN);
+    await d.w.engine.reconcile();
+    d.later(200 * MIN);
+    await d.w.engine.reconcile();
+    assert.deepEqual([d.w.ends, d.rec().state, d.rec().ledger.creditedSats], [[], 'active', '500000000']);
+  }
+  // Junction41 does not say what was paid (the contract's record is not read): the node was not asked, nothing is ended.
+  const e = await paid();
+  e.later(180 * MIN);
+  await e.restart();
+  const read = e.w.client.getContract;
+  e.w.client.getContract = async () => { throw new Error('Junction41 is away'); };
+  await e.w.engine.reconcile();
+  e.w.client.getContract = read;
+  assert.deepEqual([e.w.ends, e.rec().sellerEnd], [[], undefined]);
 });
 
 test('(c) an end that could not be made is dropped when the node shows the payment meanwhile', async () => {

@@ -66,7 +66,7 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
           io.log(`Contract ${u(id)}: ended by the seller (seller_revoked), ${u(s && s.state)}. Junction41 refunds the buyer at settlement: `
             + 'a pass its unused time, pro rata; a metered contract its unspent balance.');
           if (s && s.acknowledged) {
-            io.log('Your node never confirmed its payment. You have answered for that: new contracts are accepted again. '
+            io.log('Your node never confirmed its payment. You have answered for that: it holds up no new contract any more. '
               + 'A refund of that payment is still held until your node shows it, or until you approve it: refunds list');
           }
         }

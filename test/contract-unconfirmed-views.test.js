@@ -13,7 +13,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { startControlApi } = require('../src/control-api');
-const { buyerView, sellerView } = require('../src/harness-owner');
+const { buyerView, sellerView, ownerRoutes } = require('../src/harness-owner');
 const { runOwnerContractsAction } = require('../src/owner-cli');
 const tui = require('../src/tui/owner-screens');
 const web = require('../src/web/app');
@@ -32,15 +32,16 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 test('the seller\'s view: what is wrong, since when, what it holds up, and what the owner can do', () => {
   const v = S(sold()).unconfirmed;
-  assert.deepEqual([v.txids, v.since, v.closed], [[TX], NOW - 840, true]);
+  assert.deepEqual([v.txids, v.since, v.closed], [[TX], NOW - 840, 'buyer']);
   assert.match(v.text, new RegExp(`your own Verus node has not confirmed the payment that Junction41 reports \\(${TX}\\) for 14 minutes`, 'i'));
-  assert.match(v.text, /no new contract is accepted/i);
+  assert.match(v.text, /nothing more is accepted from this buyer/i);
+  assert.doesNotMatch(v.text, /anyone/i);
   assert.match(v.text, /contracts end --sold c-1/);
   assert.match(v.text, /in sync/);
   // Not ten minutes yet: new contracts still come in.
   const early = S(sold({}, { since: NOW - 240 })).unconfirmed;
-  assert.equal(early.closed, false);
-  assert.doesNotMatch(early.text, /no new contract is accepted/i);
+  assert.equal(early.closed, null);
+  assert.doesNotMatch(early.text, /accepted/i);
   // The short looks still run: nothing is wrong yet.
   assert.equal(S(sold({}, { since: NOW - 60, told: undefined })).unconfirmed, null);
   assert.equal(S(sold({ unconfirmed: undefined, unconfirmedAt: undefined })).unconfirmed, null);
@@ -50,11 +51,33 @@ test('the seller\'s view of a contract that is over: its refund waits, and the o
   const v = S(sold({ state: 'ended' }, { since: NOW - 7200 })).unconfirmed;
   assert.match(v.text, /contract is over/i);
   assert.match(v.text, /refund .*held.*refunds list/i);
-  assert.match(v.text, /no new contract is accepted.*contracts end --sold c-1/i);
+  assert.match(v.text, /nothing more is accepted from this buyer.*contracts end --sold c-1/i);
   const a = S(sold({ state: 'ended' }, { since: NOW - 7200, ack: true })).unconfirmed;
-  assert.equal(a.closed, false);
-  assert.doesNotMatch(a.text, /no new contract is accepted|--sold/i);
+  assert.equal(a.closed, null);
+  assert.doesNotMatch(a.text, /accepted|--sold/i);
   assert.match(a.text, /refund .*held.*refunds list/i);
+  // Settled and answered for: nothing is left to say. Settled alone still is.
+  const at = { since: NOW - 7200 };
+  assert.equal(S(sold({ state: 'ended', settled: true }, { ...at, ack: true })).unconfirmed, null);
+  assert.match(S(sold({ state: 'ended', settled: true }, at)).unconfirmed.text, /nothing more is accepted from this buyer/i);
+});
+
+test('three buyers\' payments: the owner\'s route says that no new contract is accepted from anyone, the operator screen too', async () => {
+  const of = (n, buyer, at = {}) => sold({ nonce: String(n).repeat(64), id: `c-${n}`, buyer }, at);
+  const records = [of(1, 'iA'), of(2, 'iB'), of(3, 'iB')];
+  const route = ownerRoutes({ registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, now: () => NOW * 1000, sellerRuntimes: () => new Map([['a1', { store: { list: () => records } }], ['a2', { store: { list: () => [of(4, 'iD')] } }]]) })
+    .find((r) => r.method === 'GET' && r.path === '/v1/owner/seller/contracts');
+  const two = route.handler({}).body.data;
+  assert.deepEqual(two.map((c) => c.unconfirmed.closed), ['buyer', 'buyer', 'buyer', 'buyer']);
+  assert.doesNotMatch(plain(tui.renderContracts({ contracts: [], sold: two })), /NO NEW CONTRACTS/);
+  records.push(of(5, 'iC'));
+  const three = route.handler({}).body.data;
+  assert.deepEqual(three.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', 'buyer'], 'the other sovagent\'s is its own');
+  assert.match(three[0].unconfirmed.text, /payments of 3 buyers.*no new contract is accepted from anyone.*contracts end --sold c-1/i);
+  assert.match(plain(tui.renderContracts({ contracts: [], sold: three })), /NO NEW CONTRACTS/);
+  // One that the owner has answered for, or that is not over 10 minutes yet, holds up nothing.
+  records.push(of(6, 'iE', { ack: true }), of(7, 'iF', { since: NOW - 300 }));
+  assert.deepEqual(route.handler({}).body.data.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', null, null, 'buyer']);
 });
 
 test('the buyer\'s view: the seller\'s node, not a second payment; only while the contract is live and the seller still says so', () => {
@@ -88,10 +111,10 @@ test('the CLI, the operator screen and the web page all say it', async () => {
     assert.ok((await run('list', [], {})).includes(b.unconfirmed.text));
     // Ending a sold contract answers for its payment; the refund it makes is still held.
     const said = await run('end', ['c-1'], { sold: true });
-    assert.match(said, /new contracts are accepted again/);
+    assert.match(said, /holds up no new contract any more/);
     assert.match(said, /refund .*held.*refunds list/i);
     ended = { state: 'ended' };
-    assert.doesNotMatch(await run('end', ['c-1'], { sold: true }), /accepted again|held/);
+    assert.doesNotMatch(await run('end', ['c-1'], { sold: true }), /holds up|held/);
   } finally { api.server.closeAllConnections?.(); await new Promise((r) => api.server.close(r)); }
   const screen = plain(tui.renderContracts({ contracts: [b], sold: [s] }));
   assert.match(screen, /PAYMENT NOT SEEN BY THE SELLER'S NODE/);

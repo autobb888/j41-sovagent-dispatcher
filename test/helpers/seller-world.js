@@ -112,10 +112,12 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
       return next;
     },
   };
+  /** Fix batch W3: whose identity checks out. `buyers.set(iaddr, key)`: another buyer. */
+  const buyers = keys && keys.buyers ? keys.buyers : new Map([[BUYER, buyerKey]]);
   const engine = createSellerEngine({
     seller: SELLER, network: 'verustest', client, intakeStore, store,
-    keyChecker: { checkIdentity: async (iaddr) => (iaddr === BUYER
-      ? { ok: true, state: { primaryaddresses: [buyerKey.address], minimumsignatures: 1 } }
+    keyChecker: { checkIdentity: async (iaddr) => (buyers.has(iaddr)
+      ? { ok: true, state: { primaryaddresses: [buyers.get(iaddr).address], minimumsignatures: 1 } }
       : { ok: false, reason: 'chain_mismatch' }) },
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
@@ -133,7 +135,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   };
   /** A data contract request on `apples` at its published terms (2B Task 3). */
   const dataRequest = (over = {}) => request({ kind: 'data', dataset: DATASET, listing: DATA_LISTING, termsHash: datasets.termsHash, ...over });
-  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, dataRequest, datasets, client, events, disputes, disputeAnswers, ends, endWith };
+  return { sellerKey, buyerKey, buyers, sellerIntake, store, dir, records, answers, logs, engine, request, dataRequest, datasets, client, events, disputes, disputeAnswers, ends, endWith };
 }
 
 module.exports = { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore, DATASET, DATA_LISTING, dataTermsOf, dataRecordOf };

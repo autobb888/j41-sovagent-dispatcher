@@ -22,7 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay } = require('./harness-buylist');
 const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
-const { unconfirmedSince, CLOSE_AFTER_S } = require('./access-contract-seller');
+const { unconfirmedSince, stuckBuyers, CLOSE_AFTER_S, CLOSE_ALL_BUYERS } = require('./access-contract-seller');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const RETRY_MS = 5 * 60 * 1000;
@@ -324,13 +324,17 @@ function unconfirmedBought(c, at) {
       + `Calls work once that node shows it. An honest seller ends the contract after an hour, and Junction41 works out your refund; to end it yourself: contracts end ${c.id}`,
   };
 }
-/** The contract this dispatcher sold: its payments that this dispatcher's node has not confirmed, once the short looks ran out. */
-function unconfirmedSold(c, at) {
+/**
+ * The contract this dispatcher sold: its payments that this dispatcher's node has not confirmed, once the short looks ran
+ * out. `closed`: whose new contracts they hold up, 'buyer' (this buyer's), 'all' (`stuck` buyers' payments are stuck, of
+ * the same sovagent) or null. A settled contract that the owner has answered for has nothing left to say.
+ */
+function unconfirmedSold(c, at, stuck) {
   const held = Object.entries(c.unconfirmedAt || {}).filter(([, x]) => x.told || x.ack);
-  if (!held.length) return null;
-  const since = Math.min(...held.map(([, x]) => x.since));
   const open = unconfirmedSince(c, { acked: false });
-  const closed = open !== null && at - open > CLOSE_AFTER_S;
+  if (!held.length || (c.settled && open === null)) return null;
+  const since = Math.min(...held.map(([, x]) => x.since));
+  const closed = open === null || at - open <= CLOSE_AFTER_S ? null : stuck >= CLOSE_ALL_BUYERS ? 'all' : 'buyer';
   const live = ['active', 'paused', 'suspended'].includes(c.state);
   const txids = held.map(([t]) => t);
   return {
@@ -338,7 +342,8 @@ function unconfirmedSold(c, at) {
     text: `${live ? '' : 'This contract is over. '}Your own Verus node has not confirmed the payment that Junction41 reports (${txids.join(', ')}) for ${lasted(at - since)}. Check that it is running and in sync. `
       + (live ? 'Calls that only this payment would pay for are refused, and after an hour the contract is ended. ' : '')
       + 'A refund of money your node has not seen is held until it does, or until you approve it: refunds list'
-      + (closed ? `. No new contract is accepted until your node shows the payment, or until you ${live ? 'end this contract' : 'answer for it'}: contracts end --sold ${c.id}` : ''),
+      + (closed ? `. ${closed === 'all' ? `Payments of ${stuck} buyers are not confirmed, so no new contract is accepted from anyone` : 'Nothing more is accepted from this buyer'} `
+        + `until your node shows the payment${closed === 'all' ? 's' : ''}, or until you ${live ? 'end this contract' : 'answer for it'}: contracts end --sold ${c.id}` : ''),
   };
 }
 function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000) }) {
@@ -372,12 +377,13 @@ function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000)
     dispute: c.dispute ? { id: c.dispute.id ?? null, state: c.dispute.state ?? null, how: c.dispute.how ?? null } : null,
   };
 }
-function sellerView(agentId, c, at = Math.floor(Date.now() / 1000)) {
+/** `stuck`: how many buyers of this sovagent have a payment stuck (stuckBuyers). */
+function sellerView(agentId, c, at = Math.floor(Date.now() / 1000), stuck = 1) {
   return {
     agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null,
     mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
     price: c.price || null, currency: c.currency || null, credited: ((c.ledger && c.ledger.creditedTxids) || []).length,
-    unconfirmed: unconfirmedSold(c, at),
+    unconfirmed: unconfirmedSold(c, at, stuck),
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
     refundOwed: refundOwedOf(c, { buyer: false }), // what the seller must pay, once settled
@@ -391,7 +397,10 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
   const sellers = () => {
     const out = [];
     for (const [agentId, rt] of sellerRuntimes() || new Map()) {
-      for (const c of (rt.store && rt.store.list()) || []) if (c.role === 'seller') out.push(sellerView(agentId, c));
+      const records = (rt.store && rt.store.list()) || [];
+      const at = Math.floor(now() / 1000);
+      const stuck = stuckBuyers(records, at).size;
+      for (const c of records) if (c.role === 'seller') out.push(sellerView(agentId, c, at, stuck));
     }
     return out;
   };

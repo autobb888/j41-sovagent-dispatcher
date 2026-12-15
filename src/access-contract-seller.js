@@ -59,12 +59,21 @@ const CREDITABLE = ['active', 'paused', 'suspended', 'ended'];
 // W3 (I1): a payment Junction41 reports and the seller's own node has not confirmed, in seconds from the first report.
 /** The owner is told: the runtime's short looks (RECHECK_MS) have run out. */
 const TELL_AFTER_S = 230;
-/** No new contract is accepted: a payment for it would most likely not be confirmed either. */
+/** Nothing more is accepted from the buyer whose payment it is. */
 const CLOSE_AFTER_S = 600;
+/**
+ * Payments of this many different buyers stuck at the same time: this seller's node is the likely cause, so nothing is
+ * accepted from anyone. One buyer's are no reason to turn the others away: a payment that never confirms costs its buyer
+ * next to nothing (fix round 1).
+ */
+const CLOSE_ALL_BUYERS = 3;
 /** The contract is ended when nothing else pays for its calls: the buyer is not held to a term it cannot use. */
 const END_AFTER_S = 3600;
-/** A node that gives no answer gets this long from the first look after a start before its silence ends a contract. */
-const SILENT_S = 600;
+/**
+ * Looks at the node since this process started, before a contract is ended for a payment it does not show: a node that
+ * started with the dispatcher may still be syncing, and answers "no such transaction" for one it has not reached.
+ */
+const LOOKS_S = 600;
 const HEX64 = /^[0-9a-f]{64}$/;
 const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
 
@@ -94,6 +103,17 @@ function creditOf(rec, { held = 0n, unitPriceSats = null } = {}) {
 function unconfirmedSince(rec, { acked = true } = {}) {
   const at = (rec.unconfirmed || []).map((t) => (rec.unconfirmedAt || {})[t]).filter((x) => x && (acked || !x.ack)).map((x) => x.since);
   return at.length ? Math.min(...at) : null;
+}
+
+/** The buyers with a payment stuck for over CLOSE_AFTER_S that the owner has not answered for, each with a contract it is for. */
+function stuckBuyers(records, at) {
+  const out = new Map();
+  for (const r of records) {
+    if (r.role !== 'seller' || out.has(r.buyer)) continue;
+    const since = unconfirmedSince(r, { acked: false });
+    if (since !== null && at - since > CLOSE_AFTER_S) out.set(r.buyer, r);
+  }
+  return out;
 }
 
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -290,11 +310,18 @@ function createSellerEngine({
     const dataset = c.datasetId ?? null;
     const sold = store.list().filter((r) => r.role === 'seller');
     const held = sold.filter((r) => r.listing === c.listingId && (r.datasetId ?? null) === dataset && LIVE.includes(r.state)).length;
-    // W3 (I1 b): while this seller's node does not show a payment it was told of (the node is behind, or the report is
-    // wrong), another buyer's payment would wait the same way: answered full, which a buyer may ask again; a renewal too.
-    const waits = sold.find((r) => now() - (unconfirmedSince(r, { acked: false }) ?? Infinity) > CLOSE_AFTER_S);
-    if (waits) log(`${tag(c.nonce)} answered full: a payment for contract ${waits.id} is not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
-    if (waits || (!pred && held >= max)) {
+    // W3 (I1 b): while this seller's node does not show payments it was told of, from several buyers (the node is behind),
+    // another payment would wait the same way: answered full, which a buyer may ask again; a renewal too.
+    const stuck = stuckBuyers(sold, now());
+    const closed = stuck.size >= CLOSE_ALL_BUYERS;
+    if (closed) log(`${tag(c.nonce)} answered full: payments of ${stuck.size} buyers are not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
+    else if (stuck.has(c.buyer)) {
+      // One buyer's payment holds up that buyer only. Not answered full: Junction41 then shows a model listing as full to
+      // every buyer for 15 minutes. The request is kept nowhere: each reconcile asks it again while it lives.
+      log(`${tag(c.nonce)} the buyer's own payment for contract ${stuck.get(c.buyer).id} is not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
+      return fail(c.nonce, UNPAID);
+    }
+    if (closed || (!pred && held >= max)) {
       const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
       const answer = { fullText, signature: await signer.signMessage(fullText) };
       store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'full_pending', answer });
@@ -386,8 +413,7 @@ function createSellerEngine({
       store.flush();
     }
     if (noteUnconfirmed(c.nonce, txids)) {
-      const look = looks.get(c.nonce);
-      looks.set(c.nonce, { first: look ? look.first : now(), silent: said.includes(null) });
+      if (!looks.has(c.nonce)) looks.set(c.nonce, now());
       tellUnconfirmed(c);
       onUncredited(c.id);
     }
@@ -395,7 +421,7 @@ function createSellerEngine({
   const creditedOf = (r) => (r.ledger && r.ledger.creditedTxids) || [];
 
   // ── W3 (I1): a payment Junction41 reports and the seller's own node does not confirm ──
-  /** Per contract, this process's looks at its unconfirmed payments: when the first was, and whether the last had no answer. */
+  /** Per contract with an unconfirmed payment: when this process first asked the node about it. */
   const looks = new Map();
   /**
    * Keep which of `txids` are still not credited (none: forget them all), each with the time it was first reported: on
@@ -434,11 +460,10 @@ function createSellerEngine({
     store.flush();
     return true;
   }
-  /** (c) An hour on, the node still does not show the contract's money, and what it has shown pays for no call. */
+  /** (c) An hour on, and 10 minutes after the first look, the node does not show the contract's money: nothing pays for a call. */
   function neverPaid(rec) {
     const since = unconfirmedSince(rec);
-    const look = looks.get(rec.nonce);
-    return since !== null && now() - since >= END_AFTER_S && creditOf(rec).unpaid && Boolean(look) && (!look.silent || now() - look.first >= SILENT_S);
+    return since !== null && now() - since >= END_AFTER_S && creditOf(rec).unpaid && now() - (looks.get(rec.nonce) ?? Infinity) >= LOOKS_S;
   }
 
   /** C2: on a predecessor's settlement, each renewal that carries all is credited its carried amount, once. */
@@ -624,7 +649,7 @@ function createSellerEngine({
   }
   /**
    * The owner's `contracts end <id>` on a contract it sold. With a payment the seller's node has not confirmed it is also
-   * the owner's answer for that payment (`acknowledged`): it closes new contracts no longer, also when the contract is
+   * the owner's answer for that payment (`acknowledged`): it holds up no new contract any more, also when the contract is
    * over already.
    */
   async function endSoldById(contractId) {
@@ -768,4 +793,4 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
   }
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, toSats, creditOf, unconfirmedSince, CLOSE_AFTER_S, LIVE, runContractsCommand, ACCEPT_NOTE };
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, creditOf, unconfirmedSince, stuckBuyers, CLOSE_AFTER_S, CLOSE_ALL_BUYERS, LIVE, runContractsCommand, ACCEPT_NOTE };

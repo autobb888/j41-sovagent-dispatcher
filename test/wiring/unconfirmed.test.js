@@ -38,7 +38,7 @@ test('a seller whose node never showed the payment ends the contract and sends n
   assert.equal(j.legs[0].status, 'owed');
   assert.match(approve.out, /is held\. No funds sent/);
   assert.match(list.out, /HELD[^]*--pay-unconfirmed/);
-  assert.match(end.out, /new contracts are accepted again[^]*refund of that payment is still held/);
+  assert.match(end.out, /holds up no new contract any more[^]*refund of that payment is still held/);
   // The node catches up: the same refund goes out, once.
   j.opts.nodeTx = null;
   Object.assign(j.txs.get(contract.credited[0].txid), { confirmations: 10, blockhash: 'b'.repeat(64), blocktime: Math.floor(Date.now() / 1000) });
