@@ -51,8 +51,13 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
   try { st = JSON.parse(fs.readFileSync(FILE, 'utf8')).contracts || {}; } catch { st = {}; }
   const save = () => writeAtomic(FILE, { v: 1, contracts: st });
 
-  /** The first rule covering the contract (kind, seller, listing), whatever its limits: the one that decides. */
-  const ruleFor = (r) => (buylists.get(r.harnessId) || []).find((x) => ruleMatches(x, { kind: r.kind, seller: r.seller, listingId: r.listingId })) || null;
+  /**
+   * The first rule covering the contract (kind, seller, listing, and a data contract's dataset), whatever its limits: the
+   * one that decides. A rule pinned to a dataset covers that dataset's renewals.
+   */
+  const ruleFor = (r) => (buylists.get(r.harnessId) || []).find((x) => ruleMatches(x, {
+    kind: r.kind, seller: r.seller, listingId: r.listingId, ...(r.kind === 'data' ? { datasetId: r.datasetId } : {}),
+  })) || null;
 
   /** Once per contract: it ends at its term end, unrenewed, and why. */
   function tell(c, r, reason) {

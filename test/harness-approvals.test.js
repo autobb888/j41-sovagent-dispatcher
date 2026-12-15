@@ -927,3 +927,42 @@ test('2B Task 5: the owner\'s approvals list names the dataset a data request as
     await new Promise((r) => api.server.close(r));
   }
 });
+
+test('2B Task 5 round 1: "Approve and add rule" pins the rule to the approved dataset; an override cannot unpin it; "Deny and add rule" stays listing-wide', async () => {
+  const t = setupData();
+  const a = await t.ap.submit('h1', dataAsk());
+  assert.equal(a.state, 'pending_approval');
+  await t.ap.approve(a.requestId, { addRule: true });
+  const [added] = t.buylists.get('h1');
+  assert.deepEqual([added.effect, added.kind, added.seller, added.listing, added.dataset], ['allow', 'data', SELLER, 'svc-data-1', 'orchard']);
+  // Another dataset of the same listing asks again; the same dataset is allowed.
+  const pears = await t.ap.submit('h1', dataAsk({ datasetId: 'pears', alias: 'pears' }));
+  assert.deepEqual([pears.state, t.ap.get(pears.requestId).queueReason], ['pending_approval', 'no_rule']);
+  assert.equal((await t.ap.submit('h1', dataAsk({ alias: 'orchard-2' }))).state, 'in_progress');
+  // An override (the owner's rule fields) cannot take the dataset off or move it.
+  await t.ap.approve(pears.requestId, { addRule: { dataset: null, maxTotal: '7' } });
+  assert.deepEqual([t.buylists.get('h1')[0].dataset, t.buylists.get('h1')[0].maxTotal], ['pears', '7']);
+  const t2 = setupData();
+  const b = await t2.ap.submit('h1', dataAsk());
+  await t2.ap.approve(b.requestId, { addRule: { dataset: 'pears' } });
+  assert.equal(t2.buylists.get('h1')[0].dataset, 'orchard');
+  // A model request's rule names no dataset.
+  const m = await t2.ap.submit('h1', ask());
+  await t2.ap.approve(m.requestId, { addRule: true });
+  assert.equal(t2.buylists.get('h1')[0].dataset, null);
+  // Deny and add rule: the whole listing, every dataset on it.
+  const t3 = setupData();
+  const c = await t3.ap.submit('h1', dataAsk({ datasetId: 'pears' }));
+  await t3.ap.deny(c.requestId, { addDenyRule: true });
+  assert.deepEqual([t3.buylists.get('h1')[0].effect, t3.buylists.get('h1')[0].dataset], ['deny', null]);
+  assert.deepEqual(await t3.ap.submit('h1', dataAsk()).then((r) => [r.state, r.reason]), ['refused', 'deny_rule']);
+});
+
+test('2B Task 5 round 1: a hand-written data rule without a dataset allows every dataset of its listing', async () => {
+  const t = setupData();
+  t.buylists.put('h1', [dataRule({ seller: SELLER, listing: 'svc-data-1' })]);
+  assert.equal((await t.ap.submit('h1', dataAsk())).state, 'in_progress');
+  assert.equal((await t.ap.submit('h1', dataAsk({ datasetId: 'pears', alias: 'pears' }))).state, 'in_progress');
+  t.buylists.put('h1', [dataRule({ seller: SELLER, dataset: 'orchard' })]);
+  assert.equal((await t.ap.submit('h1', dataAsk({ datasetId: 'pears', alias: 'pears-2' }))).state, 'pending_approval', 'a pinned rule does not');
+});

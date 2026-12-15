@@ -174,7 +174,8 @@ test('wiring: the seller\'s refusals and a receipt the buyer does not accept, as
     m.t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, resultHash: 'ee'.repeat(32) } } : null);
     const lie = await queryOf(m, a, localId);
     assert.deepEqual([lie.status, lie.body.code, lie.body.reason], [409, 'contract_paused', 'receipt_result_hash']);
-    assert.equal(lie.body.rows, undefined);
+    assert.equal(lie.body.data, undefined, 'no rows on a paused answer');
+    assert.deepEqual(Object.keys(lie.body).sort(), ['code', 'error', 'reason']);
     m.t.tamperMsg = null;
     const after = await queryOf(m, a, localId);
     assert.deepEqual([after.status, after.body.code], [409, 'contract_paused']);

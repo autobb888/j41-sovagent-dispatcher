@@ -273,7 +273,8 @@ test('the catalog wraps the search: kind filter, the query passed on, each listi
 });
 
 test('the catalog lists each dataset for sale as its own item (seller + datasetId); 2B Task 5: one with standing terms is available', async () => {
-  const CONTRACT_TERMS = { modes: ['per_request'], per_request: { price: '0.01', currency: 'VRSCTEST' } };
+  // Round 1: data terms that parse (the catalog reads them as a request does).
+  const CONTRACT_TERMS = { modes: ['per_request'], unit: 'query', unitPrice: '0.01', fairUse: { dailyUnits: 100 }, capacity: { maxContracts: 10, maxConcurrent: 2 } };
   const ds = (over = {}) => ({
     seller: SELLER, sellerName: 'orchard.sovdata@', datasetId: 'orchard-2026', title: 'Orchard 2026', description: 'Apples',
     rows: 1200, bytes: 50000, fields: [{ name: 'color', type: 'string' }], pricing: { currency: 'VRSCTEST', amount: '0.0001' },
@@ -737,6 +738,64 @@ test('2B Task 5: a dataset item is available with a verified catalog record and 
       ['orchard', true, null], ['no-terms', false, 'no_contract_terms'], ['bad-hash', false, 'no_contract_terms'],
       ['legacy', false, 'catalog_not_verified'], ['no-listing', false, 'no_contract_terms'],
     ]);
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('2B Task 5 round 1: the catalog says available only for what a request can buy: data terms parsed, the listing read as a request reads it', async () => {
+  const OTHER = 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx';
+  const lst = (id, over = {}) => listing({ id, name: id, serviceType: 'dataset', termsHash: null, contractTerms: null, models: [], ...over });
+  const listings = {
+    'svc-data': lst('svc-data'),
+    'svc-sg': lst('svc-sg', { sovguard: true }),
+    'svc-model': lst('svc-model', { serviceType: 'api-endpoint' }),
+    'svc-other': lst('svc-other', { verusId: OTHER }),
+  };
+  const datasets = [
+    dsRecord('orchard'),
+    // A record whose terms are not data terms (Task 2A's per_request shape), with a well-formed hash.
+    dsRecord('model-terms', { contractTerms: { modes: ['per_request'], per_request: { price: '0.01', currency: 'VRSCTEST' } } }),
+    dsRecord('sovguard', { serviceId: 'svc-sg' }),
+    dsRecord('on-model', { serviceId: 'svc-model' }),
+    dsRecord('other-seller', { serviceId: 'svc-other' }),
+    dsRecord('gone', { serviceId: 'svc-gone' }),
+    dsRecord('unreadable', { serviceId: 'svc-err' }),
+  ];
+  const lookups = [];
+  const client = {
+    getService: async (id) => { lookups.push(id); if (id === 'svc-err') throw new Error('503'); return listings[id] || null; },
+    getDataset: async (seller, id) => {
+      const r = datasets.find((x) => x.seller === seller && x.datasetId === id);
+      if (!r) throw Object.assign(new Error('No such dataset for sale'), { statusCode: 404, code: 'DATASET_NOT_FOUND' });
+      return r;
+    },
+    getServices: async () => ({ data: [] }),
+    getDatasets: async () => ({ data: datasets, nextCursor: null }),
+    getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }),
+  };
+  const d = door({ client });
+  const a = await harness(d, 'alpha', [allowRule({ kind: 'data' })]);
+  const s = await serve(d.fd);
+  try {
+    const items = (await s.call('GET', '/v1/harness/catalog?kind=data', a.token)).body.data;
+    assert.deepEqual(items.map((x) => [x.datasetId, x.available, x.reason ?? null]), [
+      ['orchard', true, null], ['model-terms', false, 'no_contract_terms'], ['sovguard', false, 'sovguard_v2_unavailable'],
+      ['on-model', false, 'kind_not_available'], ['other-seller', false, 'seller_mismatch'], ['gone', false, 'kind_not_available'],
+      ['unreadable', false, 'listing_unreadable'],
+    ]);
+    assert.deepEqual([...new Set(lookups)].sort(), ['svc-data', 'svc-err', 'svc-gone', 'svc-model', 'svc-other', 'svc-sg'], 'each listing read once');
+    // Read again within a minute: the listings are not looked up again.
+    const n = lookups.length;
+    await s.call('GET', '/v1/harness/catalog?kind=data', a.token);
+    assert.deepEqual(lookups.slice(n), ['svc-err'], 'only the one that could not be read');
+    // Every item the catalog offers is one a request can buy; every one it refuses (here) a request refuses too.
+    for (const x of items.filter((i) => i.reason !== 'listing_unreadable')) {
+      const r = await s.call('POST', '/v1/harness/requests', a.token, { ...dataAsk({ datasetId: x.datasetId, listingId: x.listingId, alias: x.datasetId }), idempotencyKey: `k-${x.datasetId}` });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.data.state === 'refused', !x.available, `${x.datasetId}: ${JSON.stringify(r.body.data)}`);
+    }
   } finally {
     await s.close();
     d.fd.stop();

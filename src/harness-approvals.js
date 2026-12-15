@@ -81,6 +81,33 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const httpErr = (status, code, message) => Object.assign(new Error(message), { status, code });
 
 /** Text for an HTML page: the owner sees a purpose or a listing name as text, never as markup (M9). */
+/**
+ * 2B Task 5: why a request `q` {kind, seller, listingId} cannot be bought on `listing` (its services row; null if
+ * Junction41 has none), or null. `sovguard`: a listing that needs SovGuard is refused here (a request's order: before
+ * its terms are read). Shared with the catalog (harness-api.js), so the catalog never offers what a request is refused.
+ */
+function listingRefusal(q, listing, { sovguard = false } = {}) {
+  if (!listing) return 'kind_not_available';
+  // Junction41 takes the seller from the listing: a request naming another seller is refused before any rule sees it.
+  if (listing.verusId !== q.seller) return 'seller_mismatch';
+  if (sovguard && listing.sovguard === true) return 'sovguard_v2_unavailable';
+  if (q.kind === 'data' && (KIND_OF_SERVICE[listing.serviceType || 'agent'] || 'agent') !== 'data') return 'kind_not_available';
+  return null;
+}
+
+/**
+ * 2B Task 5: a data request's dataset record `d` (GET /v1/datasets/:seller/:datasetId) checked against the request:
+ * {terms} (parsed data terms) or {refuse}. Shared with the catalog, as listingRefusal.
+ */
+function datasetTerms(q, d) {
+  if (!d || d.seller !== q.seller || d.datasetId !== q.datasetId) return { refuse: 'kind_not_available' };
+  if (d.serviceId !== q.listingId) return { refuse: 'invalid_request' };
+  let terms = null;
+  try { terms = d.contractTerms == null ? null : parseContractTerms(d.contractTerms, 'data'); } catch { terms = null; }
+  if (!terms || !HEX64.test(String(d.contractTermsHash || ''))) return { refuse: 'kind_not_available' };
+  return { terms };
+}
+
 function escapeText(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -250,14 +277,11 @@ function createApprovals({
    */
   async function offerOf(q, { sovguard = false } = {}) {
     const listing = await client.getService(q.listingId);
-    if (!listing) return { refuse: 'kind_not_available' };
-    // Junction41 takes the seller from the listing: a request naming another seller is refused before any rule sees it.
-    if (listing.verusId !== q.seller) return { refuse: 'seller_mismatch' };
-    if (sovguard && listing.sovguard === true) return { refuse: 'sovguard_v2_unavailable' };
+    const no = listingRefusal(q, listing, { sovguard });
+    if (no) return { refuse: no };
     if (q.kind !== 'data') {
       try { return { offer: { listing, binding: bindingFor(listing), terms: listing.contractTerms || {}, currency: listing.currency || null } }; } catch { return { refuse: 'kind_not_available' }; }
     }
-    if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] || 'agent') !== 'data') return { refuse: 'kind_not_available' };
     let d;
     try {
       d = await client.getDataset(q.seller, q.datasetId);
@@ -265,10 +289,9 @@ function createApprovals({
       if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) return { refuse: 'kind_not_available' };
       throw e;
     }
-    if (!d || d.seller !== q.seller || d.datasetId !== q.datasetId) return { refuse: 'kind_not_available' };
-    if (d.serviceId !== q.listingId) return { refuse: 'invalid_request' };
-    const terms = d.contractTerms == null ? null : parseContractTerms(d.contractTerms, 'data');
-    if (!terms || !HEX64.test(String(d.contractTermsHash || ''))) return { refuse: 'kind_not_available' };
+    const checked = datasetTerms(q, d);
+    if (checked.refuse) return checked;
+    const { terms } = checked;
     const pay = listing.payAddress;
     return {
       offer: {
@@ -369,7 +392,7 @@ function createApprovals({
     const alias = q.alias || (q.kind === 'data' && ALIAS_RE.test(q.datasetId) ? q.datasetId : defaultAlias(listing));
     aliasFree({ ...r, alias });
     let m = matchRule(buylists.get(harnessId), {
-      kind: q.kind, seller: q.seller, listingId: q.listingId, mode: q.mode, term: q.term, budget: q.budget,
+      kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.kind === 'data' ? { datasetId: q.datasetId } : {}), mode: q.mode, term: q.term, budget: q.budget,
       unitPrice: price.unitPrice ?? undefined, firstPayment: price.firstPayment, renewal: r.renewal,
     }, ruleSpend.today(harnessId, now()));
     // R10: a renewal whose price rose since the contract it renews goes to the owner, whatever the rule allows.
@@ -508,7 +531,10 @@ function createApprovals({
     return cur;
   }
 
-  /** The owner approves. `addRule` (true, or rule fields to override) puts an allow rule for this purchase first. */
+  /**
+   * The owner approves. `addRule` (true, or rule fields to override) puts an allow rule for this purchase first. 2B Task 5
+   * (round 1): for a data request the rule is pinned to the dataset approved, after the overrides, so none can unpin it.
+   */
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
     let r = pendingOrConflict(id);
     if (harnessRevoked(r.harnessId)) throw httpErr(409, 'harness_revoked', 'The harness that asked is revoked: deny the request');
@@ -521,7 +547,7 @@ function createApprovals({
       const rule = {
         effect: 'allow', kind: r.kind, seller: r.seller, listing: r.listingId, modes: [r.mode], maxUnitPrice: r.mode === 'pass' ? null : r.price.unitPrice,
         maxTotal: r.budget, maxTermDays: r.term, autoRenew: false, dailyCap: r.budget, autoTopUp: null,
-        ...over, effect: 'allow',
+        ...over, effect: 'allow', ...(r.kind === 'data' ? { dataset: r.datasetId } : {}),
       };
       let list;
       try { list = buylists.put(r.harnessId, [rule, ...buylists.get(r.harnessId)]); } catch (e) { throw httpErr(400, 'bad_rule', e.message); }
@@ -535,7 +561,7 @@ function createApprovals({
     return view(begin(r, by));
   }
 
-  /** The owner denies. `addDenyRule` puts a deny rule for this seller and listing first. */
+  /** The owner denies. `addDenyRule` puts a deny rule for this seller and listing first (every dataset on it: round 1). */
   async function deny(id, { addDenyRule = false, by = 'owner' } = {}) {
     let r = pendingOrConflict(id);
     let added = null;
@@ -880,6 +906,6 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
 }
 
 module.exports = {
-  defaultAlias,
+  defaultAlias, listingRefusal, datasetTerms,
   createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

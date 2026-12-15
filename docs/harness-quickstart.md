@@ -164,8 +164,8 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | Command | What it does |
 |---|---|
 | `j41-dispatcher approvals list` | Purchases waiting, paused contracts and unknown payments. |
-| `j41-dispatcher approvals approve <id> [--add-rule]` | Approve; `--add-rule` also allows this purchase from now on. |
-| `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. |
+| `j41-dispatcher approvals approve <id> [--add-rule]` | Approve; `--add-rule` also allows this purchase from now on. For a dataset, the rule allows that dataset only; another dataset on the same listing still waits for you. |
+| `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. For a dataset, the rule denies every dataset on that listing. |
 | `j41-dispatcher approvals resolve <contract-id> resume\|resume_accept_seller_count\|resume_checkpoint\|end\|dispute\|withdraw [--accept-seller-count]` | Decide a paused contract. When the seller counts more than you, see [Resuming past your count](#resuming-past-your-count). |
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
 | `j41-dispatcher contracts sold` | Contracts you sold. |

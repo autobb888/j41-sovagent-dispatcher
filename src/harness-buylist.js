@@ -7,6 +7,11 @@
  * inside every one of its limits (modes, unit price, total, term, auto-renew, today's cap), and queues otherwise. No
  * match queues. The spend gate (src/spend-policy.js) always applies on top: an allow never passes it.
  *
+ * 2B Task 5 (round 1 ruling): a data rule may name one dataset (`dataset`); it then matches only a request for that
+ * dataset. Dataset ids are unique per seller, so such a rule names its seller. A data rule without one matches every
+ * dataset of its listing (and seller), within its limits. "Approve and add rule" pins the rule it adds to the dataset
+ * approved (harness-approvals.js).
+ *
  * Amounts are decimal strings with at most 8 places, compared in satoshis.
  */
 
@@ -14,6 +19,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+// A dataset id is the catalog's; never "-" (the contract text's "no dataset").
+const { DATASET_ID_RE } = require('./dataset-filter');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const KINDS = ['model', 'data', 'compute', 'agent'];
@@ -53,7 +60,14 @@ function validateRule(r, n) {
   if (typeof listing !== 'string' || !listing || listing.length > 128) bad('listing is a listing id or any');
   if (r.id !== undefined && !(typeof r.id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(r.id))) bad('id is 1–32 letters, digits, dash or underscore');
   const id = r.id || `r_${crypto.randomBytes(4).toString('hex')}`;
-  if (r.effect === 'deny') return { id, effect: 'deny', kind: r.kind, seller, listing };
+  let dataset = null;
+  if (r.dataset !== undefined && r.dataset !== null) {
+    if (r.kind !== 'data') bad('only a data rule names a dataset');
+    if (typeof r.dataset !== 'string' || !DATASET_ID_RE.test(r.dataset) || r.dataset === '-') bad('dataset is a dataset id: 1–48 lowercase letters, digits or dashes');
+    if (seller === 'any') bad('a rule naming a dataset names its seller (dataset ids are the seller\'s own)');
+    dataset = r.dataset;
+  }
+  if (r.effect === 'deny') return { id, effect: 'deny', kind: r.kind, seller, listing, dataset };
   if (!Array.isArray(r.modes) || !r.modes.length || r.modes.some((m) => !MODES.includes(m))) bad(`modes is a non-empty list of ${MODES.join(', ')}`);
   if (r.maxUnitPrice !== null && r.maxUnitPrice !== undefined && !isAmount(r.maxUnitPrice)) bad('maxUnitPrice is an amount or null');
   if (!isAmount(r.maxTotal) || sats(r.maxTotal) <= 0n) bad('maxTotal is a positive amount');
@@ -71,7 +85,7 @@ function validateRule(r, n) {
     autoTopUp = { belowPct: a.belowPct, amount: a.amount };
   }
   return {
-    id, effect: 'allow', kind: r.kind, seller, listing, modes: [...new Set(r.modes)], maxUnitPrice: r.maxUnitPrice ?? null,
+    id, effect: 'allow', kind: r.kind, seller, listing, dataset, modes: [...new Set(r.modes)], maxUnitPrice: r.maxUnitPrice ?? null,
     maxTotal: r.maxTotal, maxTermDays: r.maxTermDays ?? null, autoRenew: r.autoRenew === true, carryCredit: r.carryCredit === true,
     dailyCap: r.dailyCap, autoTopUp,
   };
@@ -89,7 +103,8 @@ function validateRules(rules) {
 
 const ruleMatches = (rule, req) => rule.kind === req.kind
   && (rule.seller === 'any' || rule.seller === req.seller)
-  && (rule.listing === 'any' || rule.listing === req.listingId);
+  && (rule.listing === 'any' || rule.listing === req.listingId)
+  && (rule.dataset == null || rule.dataset === req.datasetId);
 
 /** Why an allow rule does not cover the request, or null. */
 function overLimit(rule, req, today) {
@@ -108,7 +123,8 @@ function overLimit(rule, req, today) {
 }
 
 /**
- * The buy list's decision for a request {kind, seller, listingId, mode, term, budget, unitPrice, firstPayment, renewal?}.
+ * The buy list's decision for a request {kind, seller, listingId, datasetId?, mode, term, budget, unitPrice, firstPayment,
+ * renewal?}.
  * `today` maps rule id → satoshis already spent under it today, for this harness.
  */
 function matchRule(rules, req, today = {}) {
@@ -202,13 +218,13 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
       const rules = bl.get(harnessId);
       if (!rules.length) io.log(`No rules for ${harnessId}: every request goes to the approval queue.`);
       rules.forEach((r, i) => io.log(r.effect === 'deny'
-        ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}`
-        : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`));
+        ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
+        : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`));
       return rules;
     }
     case 'add': {
-      const rule = o.deny ? { effect: 'deny', kind: o.kind, seller: o.seller, listing: o.listing } : {
-        effect: 'allow', kind: o.kind, seller: o.seller, listing: o.listing,
+      const rule = o.deny ? { effect: 'deny', kind: o.kind, seller: o.seller, listing: o.listing, dataset: o.dataset } : {
+        effect: 'allow', kind: o.kind, seller: o.seller, listing: o.listing, dataset: o.dataset,
         modes: String(o.modes || '').split(',').map((s) => s.trim()).filter(Boolean),
         maxUnitPrice: o.maxUnitPrice ?? null, maxTotal: o.maxTotal, maxTermDays: o.maxTerm !== undefined ? Number(o.maxTerm) : null,
         autoRenew: o.autoRenew === true, carryCredit: o.carryCredit === true, dailyCap: o.dailyCap,

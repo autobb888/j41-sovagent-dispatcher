@@ -26,6 +26,7 @@ const { KIND_OF_SERVICE, DISPUTABLE } = require('./access-contract-buyer');
 const { KINDS } = require('./harness-buylist');
 const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
+const { listingRefusal, datasetTerms } = require('./harness-approvals');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const IDEM_KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -116,21 +117,27 @@ function catalogView(s) {
 
 /**
  * One dataset for sale (GET /v1/datasets, DatasetView) as a catalog item: the seller and its datasetId. 2B Task 5: it can
- * be bought (a data request naming it) when Junction41 has verified the seller's catalog record and the record carries
- * standing contract terms with their hash, on a listing; otherwise `reason` says why not.
+ * be bought (a data request naming it) when Junction41 has verified the seller's catalog record, the record carries data
+ * contract terms that parse, with their hash, and its listing (`listing`: the services row, null when there is none,
+ * undefined when it could not be read) passes the request's own checks (approvals' listingRefusal and datasetTerms, round
+ * 1: the catalog never offers what a request is refused). Otherwise `reason` says why not.
  */
-function datasetCatalogView(d) {
+function datasetCatalogView(d, listing) {
   const terms = d.contractTerms && typeof d.contractTerms === 'object' ? d.contractTerms : null;
   const pricing = d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
-  const verified = d.catalogState === 'verified';
-  const standing = terms !== null && /^[0-9a-f]{64}$/.test(String(d.contractTermsHash || '')) && typeof d.serviceId === 'string' && d.serviceId !== '';
+  const q = { kind: 'data', seller: d.seller, datasetId: d.datasetId, listingId: d.serviceId };
+  let reason = null;
+  if (d.catalogState !== 'verified') reason = 'catalog_not_verified';
+  else if (typeof d.serviceId !== 'string' || !d.serviceId || datasetTerms(q, d).refuse) reason = 'no_contract_terms';
+  else if (listing === undefined) reason = 'listing_unreadable';
+  else reason = listingRefusal(q, listing, { sovguard: true });
   return {
     listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
     kind: 'data', modes: terms && Array.isArray(terms.modes) ? terms.modes : [], terms, termsHash: d.contractTermsHash || null,
     price: pricing.amount ?? null, currency: pricing.currency || null, unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
-    available: verified && standing,
-    ...(verified && standing ? {} : { reason: verified ? 'no_contract_terms' : 'catalog_not_verified' }),
+    available: reason === null,
+    ...(reason === null ? {} : { reason }),
   };
 }
 
@@ -191,8 +198,42 @@ function queryAnswer(e, log) {
   return out(502, 'no_answer', 'The query did not complete');
 }
 
-function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () => {} }) {
+/** 2B Task 5 (round 1): a dataset's listing, read for the catalog, is kept this long; a failed read is not kept. */
+const LISTING_TTL_MS = 60_000;
+const LISTINGS_KEPT = 1000;
+const LISTING_READS = 8;
+
+function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () => {}, now = Date.now }) {
   const notFound = (what) => httpErr(404, 'not_found', `No such ${what}`);
+  /**
+   * The services rows of these listing ids (null: none; undefined: not read), at most LISTING_READS at a time, each kept a
+   * minute: the catalog checks a dataset's listing as a request does without reading it on every catalog call.
+   */
+  const listings = new Map();
+  async function listingsOf(ids) {
+    const out = new Map();
+    const todo = [];
+    for (const id of new Set(ids)) {
+      const hit = listings.get(id);
+      if (hit && now() - hit.at < LISTING_TTL_MS) out.set(id, hit.listing);
+      else todo.push(id);
+    }
+    const next = async () => {
+      for (let id = todo.shift(); id !== undefined; id = todo.shift()) {
+        try {
+          const listing = (await publicClient.getService(id)) || null;
+          if (listings.size >= LISTINGS_KEPT) listings.clear();
+          listings.set(id, { at: now(), listing });
+          out.set(id, listing);
+        } catch (e) {
+          out.set(id, undefined);
+          log(`[harness] catalog: listing ${String(id).slice(0, 40)} not read: ${e && e.message}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LISTING_READS, todo.length) }, next));
+    return out;
+  }
   /** The caller's contract by localId or Junction41 id, with its request; 404 for anyone else's. */
   function ownContract(harnessId, id) {
     const key = String(id || '');
@@ -229,8 +270,9 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () =
             if (kind === 'data') throw err;
             datasetsUnavailable = true;
           }
-          const list = res && Array.isArray(res.data) ? res.data : [];
-          data = data.concat(list.filter((d) => d && typeof d.datasetId === 'string').map(datasetCatalogView));
+          const list = (res && Array.isArray(res.data) ? res.data : []).filter((d) => d && typeof d.datasetId === 'string');
+          const rows = await listingsOf(list.map((d) => d.serviceId).filter((id) => typeof id === 'string' && id));
+          data = data.concat(list.map((d) => datasetCatalogView(d, rows.get(d.serviceId))));
         }
         return { status: 200, body: { data, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}) } };
       }),

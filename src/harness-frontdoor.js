@@ -74,7 +74,7 @@ function createFrontDoor({
   const routes = [
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
-    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log }),
+    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now }),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];

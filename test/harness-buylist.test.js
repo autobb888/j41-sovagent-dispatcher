@@ -151,3 +151,64 @@ test('review I3: giving back a spend takes the day down to zero, never below', (
   spend.add('h1', 'r1', '0.25', at);
   assert.equal(spend.today('h1', at).r1, '25000000', 'a give-back never leaves room beyond what was spent');
 });
+
+// ── 2B Task 5, fix round 1: a rule may be pinned to one dataset ────────────────────────────────────────────────────
+const { validateRule, ruleMatches } = require('../src/harness-buylist');
+
+test('2B Task 5: a data rule may name one dataset (both shapes keep it); only with kind data and a named seller, and a valid id', () => {
+  assert.equal(validateRule(allow({ kind: 'data', seller: SELLER, dataset: 'orchard' }), 1).dataset, 'orchard');
+  assert.equal(validateRule(deny({ kind: 'data', seller: SELLER, dataset: 'orchard' }), 1).dataset, 'orchard');
+  assert.equal(validateRule(allow({ kind: 'data', seller: SELLER }), 1).dataset, null, 'no dataset: every dataset of the listing');
+  assert.equal(validateRule(deny({ kind: 'data' }), 1).dataset, null);
+  assert.equal(validateRule(allow({ kind: 'data', seller: SELLER, dataset: null }), 1).dataset, null);
+  for (const [why, r, re] of [
+    ['a model rule', allow({ seller: SELLER, dataset: 'orchard' }), /dataset/],
+    ['a model deny rule', deny({ seller: SELLER, dataset: 'orchard' }), /dataset/],
+    ['not an id', allow({ kind: 'data', seller: SELLER, dataset: 'Orchard 2026' }), /dataset/],
+    ['too long', allow({ kind: 'data', seller: SELLER, dataset: 'a'.repeat(49) }), /dataset/],
+    ['"-"', allow({ kind: 'data', seller: SELLER, dataset: '-' }), /dataset/],
+    ['not text', allow({ kind: 'data', seller: SELLER, dataset: 7 }), /dataset/],
+    ['any seller', allow({ kind: 'data', seller: 'any', dataset: 'orchard' }), /seller/],
+    ['seller left out (any)', allow({ kind: 'data', seller: undefined, dataset: 'orchard' }), /seller/],
+    ['any seller, deny', deny({ kind: 'data', dataset: 'orchard' }), /seller/],
+  ]) {
+    assert.throws(() => validateRule(r, 3), (e) => /^rule 3: /.test(e.message) && re.test(e.message), why);
+  }
+});
+
+test('2B Task 5: a pinned rule matches only its dataset; a rule without one matches every dataset', () => {
+  const pinned = validateRule(allow({ kind: 'data', seller: SELLER, dataset: 'orchard' }), 1);
+  const wide = validateRule(allow({ kind: 'data', seller: SELLER }), 2);
+  const data = (datasetId) => req({ kind: 'data', datasetId });
+  assert.equal(ruleMatches(pinned, data('orchard')), true);
+  assert.equal(ruleMatches(pinned, data('pears')), false);
+  assert.equal(ruleMatches(pinned, data(undefined)), false, 'a request naming no dataset is not one dataset');
+  assert.equal(ruleMatches(wide, data('pears')), true);
+  assert.deepEqual(matchRule([pinned], data('pears')), { decision: 'queue', reason: 'no_rule' });
+  assert.equal(matchRule([pinned, wide], data('pears')).rule.id, wide.id, 'the next rule decides');
+  assert.equal(matchRule([pinned], data('orchard')).decision, 'allow');
+  const no = validateRule(deny({ kind: 'data', seller: SELLER, dataset: 'pears' }), 3);
+  assert.equal(matchRule([no, wide], data('pears')).decision, 'deny');
+  assert.equal(matchRule([no, wide], data('orchard')).decision, 'allow');
+});
+
+test('2B Task 5: buylist add takes --dataset and show prints it', async () => {
+  const dir = fresh();
+  const out = [];
+  const io = { log: (l) => out.push(String(l)) };
+  const o = { dir };
+  await runBuylistCommand('add', ['h1'], { kind: 'data', seller: SELLER, listing: 'svc-data', dataset: 'orchard', modes: 'metered_term', maxTotal: '10', dailyCap: '5' }, io, o);
+  await runBuylistCommand('add', ['h1'], { kind: 'data', seller: SELLER, dataset: 'pears', deny: true }, io, o);
+  await runBuylistCommand('add', ['h1'], { kind: 'model', modes: 'pass', maxTotal: '10', dailyCap: '5' }, io, o);
+  assert.deepEqual(createBuyLists(o).get('h1').map((r) => [r.effect, r.dataset]), [['allow', 'orchard'], ['deny', 'pears'], ['allow', null]]);
+  out.length = 0;
+  await runBuylistCommand('show', ['h1'], {}, io, o);
+  assert.match(out[0], /allow data seller:\S+ listing:svc-data dataset:orchard modes:/);
+  assert.match(out[1], /deny data seller:\S+ listing:any dataset:pears$/);
+  assert.doesNotMatch(out[2], /dataset/);
+  await assert.rejects(runBuylistCommand('add', ['h1'], { kind: 'data', dataset: 'orchard', modes: 'pass', maxTotal: '1', dailyCap: '1' }, io, o), /seller/);
+  // The command line declares the option (commander refuses an undeclared one).
+  const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const block = cli.slice(cli.indexOf(".command('buylist [action] [args...]')"), cli.indexOf('.action(', cli.indexOf(".command('buylist [action] [args...]')")));
+  assert.match(block, /\.option\('--dataset <id>'/);
+});

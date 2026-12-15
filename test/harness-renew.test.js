@@ -387,3 +387,31 @@ test('2B Task 5: a data contract\'s renewal names its dataset (Junction41 refuse
   assert.deepEqual(submitted.map((s) => [s.body.kind, s.body.datasetId, s.internal.pred]), [['data', 'orchard', 'a'.repeat(64)], ['model', undefined, 'b'.repeat(64)]]);
   assert.ok(!('datasetId' in submitted[1].body), 'a model renewal names no dataset');
 });
+
+test('2B Task 5 round 1: a renewal on a dataset matches its pinned rule (and a rule pinned to another dataset does not cover it)', async () => {
+  const { createAutoRenew } = require('../src/harness-renew');
+  const t = Math.floor(Date.now() / 1000);
+  const go = async (rules) => {
+    const submitted = [];
+    const told = [];
+    const nonce = 'c'.repeat(64);
+    const req = { id: 'req_d', harnessId: 'h1', kind: 'data', datasetId: 'orchard', seller: SELLER, listingId: 'svc-data-1', mode: 'metered_term', term: 30, budget: '5', alias: 'orchard', price: { unitPrice: '0.001' } };
+    const ar = createAutoRenew({
+      dir: fs.mkdtempSync(path.join(TEST_HOME, 'ar-')),
+      approvals: {
+        submit: async (h, body) => { submitted.push(body); return { requestId: 'req_n', state: 'pending_approval' }; },
+        get: () => ({ state: 'pending_approval' }), forContract: (l) => (l === nonce ? req : null),
+      },
+      buylists: { get: () => rules },
+      fleet: { live: () => [{ nonce, id: 'c-1', state: 'active', termEnd: new Date((t + 3600) * 1000).toISOString() }], switchDue: async () => {} },
+      emit: (type, d) => told.push([type, d.reason]),
+      now: () => t * 1000,
+    });
+    await ar.tick();
+    return { submitted, told };
+  };
+  const pinned = await go([rule({ kind: 'data', seller: SELLER, dataset: 'orchard' })]);
+  assert.deepEqual(pinned.submitted.map((b) => b.datasetId), ['orchard'], 'its own pinned rule renews it');
+  const other = await go([rule({ kind: 'data', seller: SELLER, dataset: 'pears' })]);
+  assert.deepEqual([other.submitted, other.told], [[], [['contract.expiring', 'no_rule']]]);
+});
