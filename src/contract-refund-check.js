@@ -10,10 +10,13 @@
  *
  * What the seller still holds for a contract:
  *     every payment Junction41 credits to it, read from the node again now: DEPTH deep, to the contract's pay address,
- *     made by its buyer and after it was accepted, and named by no other contract and by no refund of anything else;
+ *     made by its buyer and after it was accepted, and named by no other contract, by no refund of anything else and by
+ *     no job this dispatcher has read (job-payment-notes.js);
  *   + the balance it carried in, as far as the same sum over the earlier contract allows;
  *   - the last checkpoint both sides signed; - what it carried on to a renewal; - its other refunds, sent or not.
- * Late money the contract was never credited with (contract:<id>:late:<txid>) is a refund of that one payment.
+ * Late money the contract was never credited with (contract:<id>:late:<txid>) is a refund of that one payment, read the
+ * same way. A pass is refunded (its unused time) only when its seller ended it, so one with no end by this seller on
+ * record is held.
  *
  * With no chain source, or a node that does not look up transactions (getrawtransaction), there is nothing to check
  * against: Junction41's word stands, as it does when payments are credited (contract-tx-check.js).
@@ -60,9 +63,10 @@ function recheckDue(held, now = Date.now()) {
  * @param {object} o.entries - the pending-refunds ledger
  * @param {Set<string>} o.paid - the keys of refunds already sent (an entry may be gone by then)
  * @param {string[]} o.own - the agent's own pay addresses (the record of a contract it refused keeps none)
+ * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job a transaction paid for (job-payment-notes.js)
  * @param {object} [o.run] - kept by the caller across the books of one run: the payments read, and that the node is away
  */
-function refundBooks({ records, entries, paid, own, run = {} }) {
+function refundBooks({ records, entries, paid, own, jobPaying = () => null, run = {} }) {
   run.txs = run.txs || new Map();
   run.seen = run.seen || new Map();
   const sold = new Map(records.filter((r) => r.role === 'seller').map((r) => [r.nonce, r]));
@@ -75,7 +79,7 @@ function refundBooks({ records, entries, paid, own, run = {} }) {
     if (!open(key)) continue;
     for (const t of new Set([(LATE_RE.exec(key) || [])[1], entries[key] && entries[key].strandedTxid])) name(t, { key });
   }
-  return { sold, byId: new Map([...sold.values()].map((r) => [r.id, r])), entries, own, named, open, run };
+  return { sold, byId: new Map([...sold.values()].map((r) => [r.id, r])), entries, own, named, open, jobPaying, run };
 }
 
 /**
@@ -127,6 +131,11 @@ function createRefundCheck({ source }) {
       if (other) hold(`Junction41 names the payment ${txid} for ${other.key ? `the refund ${other.key.slice(STRANDED_PREFIX.length)}` : `contract ${books.sold.get(other.nonce).id}`} too`);
       const memo = `${rec.nonce}:${txid}`;
       if (books.run.seen.has(memo)) return books.run.seen.get(memo);
+      const accepted = /\|Ts:([0-9]{1,12})$/.exec(String((rec.answer && rec.answer.text) || ''));
+      const since = accepted ? Number(accepted[1]) - PREDATES_S : 0;
+      let job;
+      try { job = books.jobPaying(txid, since); } catch (e) { hold(`the record of this dispatcher's job payments could not be read (${e.message})`); }
+      if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
       const tx = await lookUp(txid);
       if (!tx || tx.txid !== txid) hold(`your own Verus node does not show the payment ${txid} that Junction41 reports`);
       const confirmations = Number(tx.confirmations) || 0;
@@ -134,8 +143,7 @@ function createRefundCheck({ source }) {
       const pays = rec.pay ? [rec.pay] : books.own;
       const sats = pays.reduce((sum, a) => sum + satsTo(tx, a), 0n);
       if (sats === 0n) hold(`the payment ${txid} pays nothing to ${pays.join(' or ')}`);
-      const accepted = /\|Ts:([0-9]{1,12})$/.exec(String((rec.answer && rec.answer.text) || ''));
-      if (accepted && Number.isFinite(tx.blocktime) && tx.blocktime < Number(accepted[1]) - PREDATES_S) hold(`the payment ${txid} was made before the contract`);
+      if (Number.isFinite(tx.blocktime) && tx.blocktime < since) hold(`the payment ${txid} was made before the contract`);
       if (!(await sentByBuyer(tx, rec, confirmations))) hold(`the payment ${txid} was not sent by the contract's buyer`);
       books.run.seen.set(memo, sats);
       return sats;
@@ -190,6 +198,10 @@ function createRefundCheck({ source }) {
         const got = await received(late, rec);
         if (asked > got) hold(`the payment ${late} pays ${coins(got)} to you; the refund asks for ${coins(asked)}`);
         return null;
+      }
+      // tries: an end that was sent, also when its answer was lost.
+      if (!late && rec.mode === 'pass' && !(rec.sellerEnd && rec.sellerEnd.tries > 0)) {
+        hold('this dispatcher has no end of this pass by you on record, and Junction41 owes a pass refund only when its seller ended it');
       }
       const h = await heldFor(rec);
       if (asked > h.left) {

@@ -10757,6 +10757,7 @@ async function getAgentSession(state, agentInfo) {
     throw e;
   }
   clearAuthFailure(state._authBackoff, agentInfo.id);
+  noteJobPaymentsOf(agent.client || agent._client);
   state.agentSessions.set(agentInfo.id, { agent, authedAt: Date.now() });
   return agent;
 }
@@ -12587,6 +12588,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 // ── W3 (I1 d): a contract refund is sent only while the seller's own Verus node shows the money ──
 
 const { createRefundCheck, refundBooks, recheckDue: contractRefundRecheckDue } = require('./contract-refund-check');
+const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
 /** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
 const HOLD_CHECKS_PER_SWEEP = 200;
 
@@ -12607,9 +12609,10 @@ async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}
   let books;
   try {
     run.records = run.records || contractRecordsOf(state, agentId);
+    run.jobPaying = run.jobPaying || jobPaymentReader();
     const a = state.agents.find(x => x.id === agentId) || {};
     const asked = Object.fromEntries(entries.map(e => [strandedKey(e.legId), e]));
-    books = refundBooks({ records: run.records, entries: { ...loadPendingRefunds(ledgerPath), ...asked }, paid: loadRefundedJobs(), own: [a.address, a.iAddress].filter(Boolean), run });
+    books = refundBooks({ records: run.records, entries: { ...loadPendingRefunds(ledgerPath), ...asked }, paid: loadRefundedJobs(), own: [a.address, a.iAddress].filter(Boolean), jobPaying: run.jobPaying, run });
   } catch (e) {
     return entries.map(() => `this dispatcher's contract records could not be read (${e.message})`);
   }
