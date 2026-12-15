@@ -80,15 +80,18 @@ const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental'
 const BUYABLE_KINDS = ['model', 'data'];
 /** A record's kind; one written before 2B is a model contract. */
 const kindOf = (r) => (r && r.kind) || 'model';
-/** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
 /**
  * 2B final fix wave (I3): the errors of a relayed call that do not say the seller never got it. Junction41's own coded
  * refusal comes before it forwards (relay.ts); these three come after it took the request, or may (a TIMEOUT with no
  * answer yet), and so may a 5xx with no code of Junction41's (HTTP_ERROR: a proxy in front of it answered). And the
- * connection errors that mean nothing was sent at all.
+ * connection errors that mean nothing was sent at all: no connection, or a server certificate refused in the handshake
+ * (2B fix wave 2, N3; node's X.509 codes), before the request is written.
  */
 const MAY_HAVE_SENT = new Set(['TIMEOUT', 'RELAY_TRUNCATED', 'RESPONSE_TOO_LARGE']);
-const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE', 'CERT_CHAIN_TOO_LONG',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'INVALID_CA', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID']);
 /**
  * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
  * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
@@ -116,6 +119,7 @@ function refusedBeforeSend(e) {
   return NEVER_CONNECTED.has((e.cause && e.cause.code) || e.code);
 }
 
+/** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
 const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'dataset_too_large', 'row_too_large', 'query_timeout']);
 /** The coins the wallet path pays (sendMultiPayment sends the chain's own coin only). */
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
@@ -1029,6 +1033,9 @@ function createBuyerEngine({
 
   /** One sealed exchange with the seller: yields refusal | head | chunk | receipt | outcome events. */
   async function* attempt(nonce, request, progress = {}) {
+    // 2B fix wave 2 (N3): the dispatcher's client signs in lazily (session-client.js). The session first: what fails
+    // before the frames are handed over (signing in, the keystore, sealing) was never sent.
+    const link = typeof client.signedIn === 'function' ? await client.signedIn() : client;
     const r = store.get(nonce);
     const ch = chanOf(nonce);
     const reqId = hex(random(8));
@@ -1057,7 +1064,7 @@ function createBuyerEngine({
     try {
       const wires = frames.map(encodeFrame);
       if (progress.onSend) progress.onSend();
-      for await (const item of client.relayFrames(r.id, ch.token, wires)) {
+      for await (const item of link.relayFrames(r.id, ch.token, wires)) {
         progress.reached = true; // the relay answers 200 only to a request it forwards
         if (item.outcome !== undefined) {
           const expected = refusal ? (refusal.reason === 'checkpoint_required' ? 'checkpoint_required' : OUTCOME_OF(refusal.status)) : OUTCOME_OF(status);
@@ -1330,9 +1337,22 @@ function createBuyerEngine({
         if (!LIVE.includes(cur.state)) throw codeErr('not_active', 'The contract is not active', { stopped: true });
       }) : null;
       // 2B final fix wave (I3): a query is marked sent as it goes out, and when it ends without its receipt and without
-      // the seller's refusal it stays counted (unreceipted).
+      // the seller's refusal it stays counted (unreceipted). 2B fix wave 2 (N3): the mark is on disk before the send. The
+      // record written holds every count settled until then too, so a hard kill (no 10-second flush, no stop) leaves
+      // own + unreceipted + out at no less than the queries sent. One that cannot be written stops the query, unsent.
       const progress = { sent: false, reached: false, refused: false };
-      if (data) progress.onSend = () => { progress.sent = true; edit(nonce, (L) => { L.out += 1; }); };
+      if (data) {
+        progress.onSend = () => {
+          edit(nonce, (L) => { L.out += 1; });
+          try {
+            store.save(nonce);
+          } catch (e) {
+            edit(nonce, (L) => { L.out -= 1; });
+            throw e;
+          }
+          progress.sent = true;
+        };
+      }
       let complete = false;
       let thrown = null;
       try {

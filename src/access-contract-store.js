@@ -8,7 +8,8 @@
  * - the reserved sequence ceilings, per channel and direction: a ceiling is written before any frame of the block it
  *   covers is sent or accepted, so a restart resumes above it;
  * - the ledger totals and counters.
- * Updates are kept in memory and flushed every 10 s and at stop; creation, keys and ceilings are written at once.
+ * Updates are kept in memory and flushed every 10 s and at stop; creation, keys, ceilings and a data query about to be
+ * sent (save) are written at once.
  * Owner round: a buyer's evidence (its kept receipts and any contradiction found among them) is kept beside the
  * record in `<nonce>.evidence.json` (0600): never copied into a record view, flushed with the records, dropped at end.
  */
@@ -179,6 +180,11 @@ function createContractStore(dir, {
       evidenceOf.delete(nonce);
       dirtyEvidence.delete(nonce);
       try { fs.unlinkSync(evidenceFile(nonce)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    },
+    /** 2B fix wave 2 (N3): one record written now, for a change that must be on disk before what follows it. */
+    save(nonce) {
+      must(nonce);
+      write(nonce);
     },
     flush() {
       for (const nonce of [...dirty]) write(nonce);
