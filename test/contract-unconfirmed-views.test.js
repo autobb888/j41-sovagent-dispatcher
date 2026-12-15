@@ -1,0 +1,101 @@
+'use strict';
+// Fix batch W3 (I1 a): a payment that the seller's own node does not show, in plain words on both sides: `contracts sold`
+// and `contracts list` (CLI), the operator screen (TUI) and the web page. The words are the server's, the same in each.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-unconfirmed-views-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
+
+const { startControlApi } = require('../src/control-api');
+const { buyerView, sellerView } = require('../src/harness-owner');
+const { runOwnerContractsAction } = require('../src/owner-cli');
+const tui = require('../src/tui/owner-screens');
+const web = require('../src/web/app');
+
+const TX = 'a'.repeat(64);
+const NOW = 1_800_000_000;
+const OFF = { approvals: { forContract: () => null }, autoTopUp: { status: () => null } };
+const sold = (over = {}, at = {}) => ({ nonce: 'n'.repeat(64), id: 'c-1', role: 'seller', state: 'active', listing: 'svc-1', mode: 'pass', term: 30, buyer: 'iBuyer', price: '5', currency: 'VRSCTEST',
+  ledger: { creditedSats: '0', creditedTxids: [] }, unconfirmed: [TX], unconfirmedAt: { [TX]: { since: NOW - 840, told: true, ...at } }, ...over });
+const bought = (over = {}) => ({ nonce: 'm'.repeat(64), id: 'c-2', role: 'buyer', agentId: 'a1', state: 'active', step: 'done', outcome: 'active', listing: 'svc-1', mode: 'pass', seller: 'iSeller', budget: '5',
+  txid: TX, topups: [], refusing: { since: NOW - 300, unconfirmedSince: NOW - 300, told: true }, ledger: {}, ...over });
+const S = (c) => sellerView('a1', c, NOW);
+const B = (c) => buyerView(c, { ...OFF, at: NOW });
+const textOf = (n) => (n == null ? '' : typeof n === 'string' ? n : n.tag === '#text' ? n.text : (n.children || []).map(textOf).join(' '));
+const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+test('the seller\'s view: what is wrong, since when, what it holds up, and what the owner can do', () => {
+  const v = S(sold()).unconfirmed;
+  assert.deepEqual([v.txids, v.since, v.closed], [[TX], NOW - 840, true]);
+  assert.match(v.text, new RegExp(`your own Verus node has not confirmed the payment that Junction41 reports \\(${TX}\\) for 14 minutes`, 'i'));
+  assert.match(v.text, /no new contract is accepted/i);
+  assert.match(v.text, /contracts end --sold c-1/);
+  assert.match(v.text, /in sync/);
+  // Not ten minutes yet: new contracts still come in.
+  const early = S(sold({}, { since: NOW - 240 })).unconfirmed;
+  assert.equal(early.closed, false);
+  assert.doesNotMatch(early.text, /no new contract is accepted/i);
+  // The short looks still run: nothing is wrong yet.
+  assert.equal(S(sold({}, { since: NOW - 60, told: undefined })).unconfirmed, null);
+  assert.equal(S(sold({ unconfirmed: undefined, unconfirmedAt: undefined })).unconfirmed, null);
+});
+
+test('the seller\'s view of a contract that is over: its refund waits, and the owner can answer for it', () => {
+  const v = S(sold({ state: 'ended' }, { since: NOW - 7200 })).unconfirmed;
+  assert.match(v.text, /contract is over/i);
+  assert.match(v.text, /refund .*held.*refunds list/i);
+  assert.match(v.text, /no new contract is accepted.*contracts end --sold c-1/i);
+  const a = S(sold({ state: 'ended' }, { since: NOW - 7200, ack: true })).unconfirmed;
+  assert.equal(a.closed, false);
+  assert.doesNotMatch(a.text, /no new contract is accepted|--sold/i);
+  assert.match(a.text, /refund .*held.*refunds list/i);
+});
+
+test('the buyer\'s view: the seller\'s node, not a second payment; only while the contract is live and the seller still says so', () => {
+  const v = B(bought()).unconfirmed;
+  assert.deepEqual([v.txids, v.since], [[TX], NOW - 300]);
+  assert.match(v.text, /seller's own Verus node has not confirmed your payment .* 5 minutes/);
+  assert.match(v.text, /do not pay again/i);
+  assert.match(v.text, /contracts end c-2/);
+  for (const over of [{ refusing: null }, { refusing: undefined }, { refusing: { since: NOW - 9, unconfirmedSince: NOW - 9, told: false } }, { refusing: { since: NOW - 900, unconfirmedSince: null, told: true } }, { state: 'ended' }]) {
+    assert.equal(B(bought(over)).unconfirmed, null);
+  }
+});
+
+test('the seller\'s view counts the payments credited', () => {
+  assert.equal(S(sold({ ledger: { creditedTxids: [TX, 'b'.repeat(64)] } })).credited, 2);
+  assert.equal(S(sold({ ledger: undefined })).credited, 0);
+});
+
+test('the CLI, the operator screen and the web page all say it', async () => {
+  const s = S(sold());
+  const b = B(bought());
+  const routes = [['/v1/owner/contracts', b], ['/v1/owner/seller/contracts', s]].map(([p, d]) => ({ method: 'GET', path: p, handler: () => ({ status: 200, body: { data: [d] } }) }));
+  let ended = { state: 'ended', acknowledged: true };
+  routes.push({ method: 'POST', path: '/v1/owner/seller/contracts/:id/end', handler: () => ({ status: 200, body: { data: ended } }) });
+  const api = startControlApi({}, {}, { port: 0, routes });
+  await new Promise((r) => api.server.once('listening', r));
+  const opts = { port: api.server.address().port, token: api.token };
+  const run = async (...a) => { const out = []; await runOwnerContractsAction(...a, { log: (l) => out.push(String(l)) }, opts); return out.join('\n'); };
+  try {
+    assert.ok((await run('sold', [], {})).includes(s.unconfirmed.text));
+    assert.ok((await run('list', [], {})).includes(b.unconfirmed.text));
+    // Ending a sold contract answers for its payment; the refund it makes is still held.
+    const said = await run('end', ['c-1'], { sold: true });
+    assert.match(said, /new contracts are accepted again/);
+    assert.match(said, /refund .*held.*refunds list/i);
+    ended = { state: 'ended' };
+    assert.doesNotMatch(await run('end', ['c-1'], { sold: true }), /accepted again|held/);
+  } finally { api.server.closeAllConnections?.(); await new Promise((r) => api.server.close(r)); }
+  const screen = plain(tui.renderContracts({ contracts: [b], sold: [s] }));
+  assert.match(screen, /PAYMENT NOT SEEN BY THE SELLER'S NODE/);
+  assert.match(screen, /PAYMENT NOT SEEN BY YOUR NODE/);
+  const page = textOf(web.renderContracts([b], [s], []));
+  assert.ok(page.includes(s.unconfirmed.text) && page.includes(b.unconfirmed.text));
+});

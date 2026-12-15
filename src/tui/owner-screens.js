@@ -88,7 +88,7 @@ function renderContracts(data) {
   if (!bought.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          SELLER           MODE          BALANCE / DEPOSITS${RESET}`);
   for (const c of boughtShown) {
-    const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : c.paymentUnreported && c.paymentUnreported.length ? `  ${YELLOW}PAYMENT NOT CREDITED YET${RESET}` : ''}`;
+    const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : c.paymentUnreported && c.paymentUnreported.length ? `  ${YELLOW}PAYMENT NOT CREDITED YET${RESET}` : c.unconfirmed ? `  ${YELLOW}PAYMENT NOT SEEN BY THE SELLER'S NODE${RESET}` : ''}`;
     lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${dataset(c) ? ` ${dataset(c)}` : ''}${flags}`);
   }
   if (bought.length > boughtShown.length) lines.push(`  … ${bought.length - boughtShown.length} more contracts you buy — j41-dispatcher contracts list`);
@@ -96,7 +96,7 @@ function renderContracts(data) {
   if (!sold.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          BUYER            MODE          PRICE / REFUND YOU OWE${RESET}`);
   for (const c of soldShown) {
-    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}${dataset(c) ? ` ${dataset(c)}` : ''}`);
+    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}${dataset(c) ? ` ${dataset(c)}` : ''}${c.unconfirmed ? `  ${RED}PAYMENT NOT SEEN BY YOUR NODE${c.unconfirmed.closed ? ', NO NEW CONTRACTS' : ''}${RESET}` : ''}`);
   }
   if (sold.length > soldShown.length) lines.push(`  … ${sold.length - soldShown.length} more contracts you sell — j41-dispatcher contracts sold`);
   lines.push('', `  ${DIM}j41-dispatcher contracts end|topup|withdraw <id> • auto-refresh • q back • r refresh${RESET}`);

@@ -14899,6 +14899,8 @@ function agentContractWallet(state, agentInfo) {
       await resolveWalletPending(client, agentInfo.id, p);
       return held();
     },
+    // W3 (M2): asked when a send finds no money to spend.
+    unconfirmed: async () => walletChangeUnconfirmed((await getAgentSession(state, agentInfo)).client, agentInfo.id),
     // Counted while it runs (contract-gate.js), so a stop waits until the transaction's id is known and kept.
     send: async (outputs) => {
       const leave = state.contractGate ? state.contractGate.enter({ always: true }) : () => {};
@@ -18955,6 +18957,26 @@ function loadWalletPending(agentId) {
   }
 }
 
+/** The last payment whose stamp was dropped when it was seen, before it confirmed (resolveWalletPending). */
+function walletUnconfirmedPath(agentId) {
+  return path.join(path.dirname(walletPendingPath(agentId)), 'wallet-unconfirmed.json');
+}
+
+/**
+ * W3 (M2): true while the agent's last payment is not confirmed, so its change is not spendable. False once it is (the
+ * note is dropped), when the network no longer knows it, or when there is none. No answer: true for half an hour after it.
+ */
+async function walletChangeUnconfirmed(client, agentId) {
+  let last;
+  try { last = JSON.parse(fs.readFileSync(walletUnconfirmedPath(agentId), 'utf8')); } catch { return false; }
+  if (!last || typeof last.txid !== 'string') return false;
+  let st;
+  try { st = await client.getTxStatus(last.txid); } catch { return Date.now() - Number(last.at) < SWEEP_PENDING_BACKSTOP_MS; }
+  const waits = txSeen(st) && !(txConfirmations(st) > 0);
+  if (!waits) { try { fs.unlinkSync(walletUnconfirmedPath(agentId)); } catch { /* gone */ } }
+  return waits;
+}
+
 /**
  * Drop a pending stamp whose transaction has actually confirmed.
  *
@@ -18996,7 +19018,11 @@ async function resolveWalletPending(client, agentId, stamp) {
     const amount = Number(stamp.amount);
     const zeroConfSettled = Number.isFinite(amount) && amount > 0 && amount < 2 && txSeen(st);
     if (conf > 0 || zeroConfSettled) {
-      try { fs.unlinkSync(walletPendingPath(agentId)); } catch { /* already gone — fine */ }
+      try {
+        // W3 (M2): its change cannot be spent yet: kept aside, so a wallet that looks empty meanwhile is not taken to be.
+        if (conf > 0) fs.unlinkSync(walletPendingPath(agentId));
+        else fs.renameSync(walletPendingPath(agentId), walletUnconfirmedPath(agentId));
+      } catch { /* already gone — fine */ }
       return null;
     }
   } catch {

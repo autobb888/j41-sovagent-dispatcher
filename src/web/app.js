@@ -256,6 +256,9 @@
   /** Wiring fix wave (audit 5): the payments that went out and that Junction41 has not taken yet. */
   const unreportedOf = (c) => list(c.paymentUnreported).map((p) => `; ${p.kind === 'topup' ? `top-up ${fmt(p.topup)}` : 'first payment'} of ${fmt(p.amount)} not credited yet (${fmt(p.txid, 80)}: ${fmt(p.answer || 'being reported')})`).join('');
 
+  /** W3 (I1 a): a payment the seller's own node does not show: the server's words, under the state. */
+  const unconfirmedOf = (c) => (c.unconfirmed ? note(fmt(obj(c.unconfirmed).text, 4000)) : null);
+
   function renderContracts(buyer, seller, disputes, o = {}) {
     const lim = o.limits || {};
     const now = Number.isFinite(o.now) ? o.now : Date.now();
@@ -264,7 +267,7 @@
     const brows = list(buyer).map((c) => {
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
-      return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(listingOf(c)), cell(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
+      return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(listingOf(c)), h('td', null, fmt(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
         cell(`credit ${credit}; paid in ${fmt(c.deposits)}${unreportedOf(c)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
@@ -273,7 +276,7 @@
           c.paused ? (pauses[id] || pauses[c.id] ? resolveButtons(id, pauses[id] || pauses[c.id], labels[id] || labels[c.id]) : h('span', { class: 'note' }, 'resolve this pause in Approvals')) : null,
           c.dispute && c.dispute.state === 'open' ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
     });
-    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(listingOf(c)), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
+    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(listingOf(c)), h('td', null, fmt(c.state), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
     const drows = list(disputes).map((d) => h('tr', null, cell(d.disputeId), cell(d.agentId), cell(d.contractId),
       cell(`buyer counts ${fmt(d.buyerUnits)}, you count ${fmt(d.sellerUnits)}`), cell(d.deadlineAt ? `${fmt(d.deadlineAt)}; ${timeLeft(d.deadlineAt, now)}` : timeLeft(null, now)),
       h('td', null, h('div', { class: 'actions' }, btn('Accept', 'go', { 'data-do': 'answer-accept', 'data-id': d.contractId }), btn('Reject', 'stop', { 'data-do': 'answer-reject', 'data-id': d.contractId })))));

@@ -556,6 +556,20 @@ transaction too and it pays the seller the amount. Until then the payment is not
 answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
 dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
 
+When your node still does not show a payment, because it is behind or because the report is wrong:
+
+- **after 4 minutes** the event `contract.payment_unconfirmed` goes out once, and `contracts sold` says what is wrong and
+  since when;
+- **after 10 minutes** your sovagent accepts no new contract, also on its other listings, until the node shows the
+  payment. A buyer's request is answered "full", and Junction41 shows a model listing as full for 15 minutes after each
+  such answer;
+- **after an hour** a contract with nothing else to pay for its calls is ended by you, the seller (`seller_revoked`). The
+  hour is counted from the first report, also across restarts;
+- **a refund** of that payment is held until the node shows it, or until you approve it yourself: see [Refund Approval Queue](#refund-approval-queue).
+
+Check first that the node is running and in sync: everything goes on by itself once it shows the payment. If it never
+will, `contracts end --sold <contract-id>` is your answer: it ends the contract, and new contracts are accepted again.
+
 ```toml
 [chain]
 rpc_url = ""        # empty on testnet = https://api.verustest.net (the public testnet node)
@@ -1124,6 +1138,8 @@ Event types emitted in **both modes** (poll and webhook):
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
 - `refund.held` — a refund for an access contract your own Verus node shows no money for
+- `contract.payment_unconfirmed` — a contract payment the seller's own Verus node has not confirmed after 4 minutes:
+  `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)
 - `inbox.dead_lettered|pending_write_expired|batch_escalated`
 - `fee_tank_empty`, `fee_sweep`
 

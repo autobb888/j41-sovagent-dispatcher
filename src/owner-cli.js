@@ -29,6 +29,7 @@ function printContract(io, c) {
   // Wiring fix wave (audit 5): money that went out and is not credited is always said, with what to do.
   const what = (p) => (p.kind === 'topup' ? `top-up #${u(p.topup)}` : 'first payment');
   for (const p of c.paymentUnreported || []) io.log(`    PAYMENT NOT CREDITED YET: ${what(p)} of ${u(p.amount)}, sent as ${u(p.txid)}; reported ${u(p.attempts)} time(s), Junction41's last answer: ${u(p.answer || 'none')}; it is reported again`);
+  if (c.unconfirmed) io.log(`    PAYMENT NOT SEEN BY THE SELLER'S NODE: ${u(c.unconfirmed.text, 4000)}`);
   if (c.closing && c.closing.status === 'not_signed') io.log(`    the closing checkpoint was not signed by both${c.closing.reason ? ` (${u(c.closing.reason)})` : ''}: Junction41 settles from the last one${c.closing.last ? `, ${u(c.closing.last.units)} units at ${u(c.closing.last.price)}` : ' (none was signed)'}`);
   if ((c.paymentUnknown || []).length) io.log(`    PAYMENT WAITS FOR YOU: ${c.paymentUnknown.map(what).join(', ')} — j41-dispatcher approvals list`);
 }
@@ -50,7 +51,10 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
       const list = await controlCall('GET', '/v1/owner/seller/contracts', null, opts);
       if (show(list)) return list;
       if (!list.length) io.log('No contracts sold through this dispatcher.');
-      for (const c of list) io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
+      for (const c of list) {
+        io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
+        if (c.unconfirmed) io.log(`    PAYMENT NOT SEEN BY YOUR NODE: ${u(c.unconfirmed.text, 4000)}`);
+      }
       return list;
     }
     case 'end': {
@@ -61,6 +65,10 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
         if (!show(s)) {
           io.log(`Contract ${u(id)}: ended by the seller (seller_revoked), ${u(s && s.state)}. Junction41 refunds the buyer at settlement: `
             + 'a pass its unused time, pro rata; a metered contract its unspent balance.');
+          if (s && s.acknowledged) {
+            io.log('Your node never confirmed its payment. You have answered for that: new contracts are accepted again. '
+              + 'A refund of that payment is still held until your node shows it, or until you approve it: refunds list');
+          }
         }
         return s;
       };

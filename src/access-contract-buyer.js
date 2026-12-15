@@ -60,6 +60,7 @@ const { DATASET_ID_RE } = require('./dataset-filter');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment } = require('./hire-pay');
+const { isFundingFailure } = require('./inbox-deadletter.js');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -133,6 +134,17 @@ function refusedBeforeSend(e) {
   if (Number.isInteger(e.statusCode)) return !MAY_HAVE_SENT.has(e.code) && !(e.code === 'HTTP_ERROR' && e.statusCode >= 500);
   return neverConnected(e);
 }
+
+/**
+ * W3 (M4): refusals that say the seller is not ready, not that it failed: its own node does not show the payment yet, its
+ * dispatcher is stopping, or Junction41's news of the activation has not reached it. They are in neither the hour's
+ * failure report nor the review's measure, until a seller has given nothing else for NOT_READY_MAX_S: an honest one
+ * ends a contract whose payment never shows after an hour.
+ */
+const NOT_READY = new Set(['payment_unconfirmed', 'seller_stopping', 'contract_accepted']);
+const NOT_READY_MAX_S = 2 * 3600;
+/** W3 (I1 a): the owner is told once payment_unconfirmed has been the answer this long (the seller's short looks). */
+const UNCONFIRMED_TELL_S = 230;
 
 /**
  * Wiring fix wave (audit 5, 6): Junction41's answers to a payment report that are not its last word: the chain could not be
@@ -473,7 +485,7 @@ function signsUnlessStopped(read, fn) {
  * @param {object} o.store - the agent's one contract store (shared with its seller runtime, if any)
  * @param {{checkIdentity: Function, checkSellerIntake: Function}} o.keyChecker
  * @param {{signMessage: Function}} o.signer - createBuyerContractSigner
- * @param {{send: Function, pending?: Function, markPending?: Function}} o.wallet - the hire wallet path
+ * @param {{send: Function, pending?: Function, unconfirmed?: Function, markPending?: Function}} o.wallet - the hire wallet path
  * @param {Function} o.emit - the dispatcher bus: emit(type, data)
  */
 function createBuyerEngine({
@@ -890,16 +902,34 @@ function createBuyerEngine({
     emit('contract.payment_unknown', { localId: nonce, contractId: rec.id || null, kind: 'initial', amount: payUnknown.amount, to: rec.pay });
   }
 
+  /** Wiring fix wave (audit 6): nothing is sent to a contract Junction41 has dropped, or is about to. True when it is over. */
+  function payOver(nonce) {
+    const r = store.get(nonce);
+    if (['expired_unpaid', 'refused', 'ended'].includes(r.state)) finish(nonce, 'expired_unpaid', 'not_paid_in_time');
+    else if (now() < (r.payBy ?? r.acceptedAt + PAY_WITHIN_S)) return false;
+    else if (r.payHeld) finish(nonce, 'gate_refused', 'wallet_pending');
+    else finish(nonce, 'expired_unpaid', 'not_paid_in_time');
+    return true;
+  }
+  /** The payment waits for the wallet, and is tried again until its time to pay is over. */
+  async function payLater(nonce, why) {
+    if (!store.get(nonce).payHeld) { save(nonce, { payHeld: true }); log(`[contract] ${nonce.slice(0, 12)}… not paid yet: ${why}`); }
+    await nap(nonce, POLL_MIN_MS * 5);
+  }
+  const CHANGE_UNCONFIRMED = 'the wallet\'s money is in the change of its last payment, which is unconfirmed';
+  /** M2: the purchases this run found no money for, while the last payment's change was unconfirmed. */
+  const dry = new Set();
+  /** M2: whether the wallet says that its last payment is unconfirmed. One that cannot say is taken to be short. */
+  async function changeUnconfirmed() {
+    try { return typeof wallet.unconfirmed === 'function' && (await wallet.unconfirmed()) === true; } catch { return false; }
+  }
+
   async function stepPay(nonce, rec) {
     if (rec.payIntent) {
       // The send may have gone out before a restart: it is never sent twice (C3). The owner settles it.
       return holdUnknown(nonce, toSats(rec.price) + toSats(rec.fee), { recorded: false, why: 'restart' });
     }
-    // Wiring fix wave (audit 6): nothing is sent to a contract Junction41 has dropped, or is about to.
-    if (['expired_unpaid', 'refused', 'ended'].includes(rec.state)) return finish(nonce, 'expired_unpaid', 'not_paid_in_time');
-    if (now() >= (rec.payBy ?? rec.acceptedAt + PAY_WITHIN_S)) {
-      return rec.payHeld ? finish(nonce, 'gate_refused', 'wallet_pending') : finish(nonce, 'expired_unpaid', 'not_paid_in_time');
-    }
+    if (payOver(nonce)) return undefined;
     // Wiring fix wave (audit 2): the wallet's pending spend is settled against the chain by cli.js, so it is awaited; a wallet
     // that cannot say holds the payment as one that says yes does.
     let held = null;
@@ -909,11 +939,15 @@ function createBuyerEngine({
     } catch (e) {
       held = `the wallet's pending spend is not known (${e && e.message})`;
     }
-    if (held !== null) {
-      if (!rec.payHeld) { save(nonce, { payHeld: true }); log(`[contract] ${nonce.slice(0, 12)}… not paid yet: ${held}`); }
-      await nap(nonce, POLL_MIN_MS * 5);
-      return undefined;
+    if (held === null && dry.has(nonce)) {
+      if (await changeUnconfirmed()) held = CHANGE_UNCONFIRMED;
+      else dry.delete(nonce);
     }
+    // W3 (M7): the wallet's answer can take a while: a stop, an expiry or the deadline may have come meanwhile. From here to
+    // the send nothing is awaited.
+    if (stopped) throw STOP;
+    if (payOver(nonce)) return undefined;
+    if (held !== null) return payLater(nonce, held);
     const outlay = toSats(rec.price) + toSats(rec.fee);
     const g = gateExternalSend({
       kind: 'contract_initial', jobId: nonce, toAddress: rec.pay, amount: fromSats(outlay), amountSats: Number(outlay), jobPrice: Number(rec.budget),
@@ -927,7 +961,14 @@ function createBuyerEngine({
       sent = sendOutcome(await wallet.send(outputs), null);
     } catch (e) {
       sent = sendOutcome(null, e);
-      if (!sent) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
+      if (!sent) {
+        // Nothing was sent. W3 (M2): a wallet whose money is all in the change of its last payment has it again once that
+        // confirms: the payment waits, as for a pending spend.
+        if (!isFundingFailure(e) || !(await changeUnconfirmed())) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
+        dry.add(nonce);
+        save(nonce, { payIntent: null });
+        return payLater(nonce, CHANGE_UNCONFIRMED);
+      }
       log(`[contract] ${nonce.slice(0, 12)}… the payment of ${fromSats(outlay)} to ${rec.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }
     if (!sent.txid) {
@@ -1213,6 +1254,28 @@ function createBuyerEngine({
       L.hour = { h, calls: cur.calls + 1, failed: cur.failed + (failed ? 1 : 0) };
     });
   }
+  /**
+   * The seller's answer to a content call (`reason`: its refusal's, null when it served it). True for a refusal that is not
+   * the seller failing (NOT_READY). The run of them is kept, so a restart neither forgets it nor tells the owner twice.
+   */
+  function notReady(nonce, reason) {
+    const r = store.get(nonce);
+    const was = r.refusing || null;
+    if (!NOT_READY.has(reason)) {
+      if (was) save(nonce, { refusing: null });
+      return false;
+    }
+    const run = { since: was ? was.since : now(), unconfirmedSince: reason !== 'payment_unconfirmed' ? null : (was && was.unconfirmedSince) ?? now(), told: Boolean(was && was.told) };
+    const tell = run.unconfirmedSince !== null && !run.told && now() - run.unconfirmedSince >= UNCONFIRMED_TELL_S;
+    if (tell) run.told = true;
+    if (JSON.stringify(run) !== JSON.stringify(was)) save(nonce, { refusing: run });
+    if (tell) {
+      const txids = [r.txid, ...(r.topups || []).map((tu) => tu && tu.txid)].filter(Boolean);
+      log(`[contract] ${nonce.slice(0, 12)}… the seller still answers payment_unconfirmed: its own node does not show your payment`);
+      emit('contract.payment_unconfirmed', { localId: nonce, contractId: r.id, side: 'buyer', txids, since: run.unconfirmedSince });
+    }
+    return now() - run.since < NOT_READY_MAX_S;
+  }
   function fault(nonce, why) {
     edit(nonce, (L) => { L.faults += 1; });
     log(`[contract] ${nonce.slice(0, 12)}… seller fault: ${why}`);
@@ -1438,7 +1501,10 @@ function createBuyerEngine({
     let counts = {};
     if (DISPUTABLE.includes(reason)) {
       const c = countsOf(nonce);
-      counts = { buyerUnits: c.buyerUnits, sellerUnits: c.sellerUnits };
+      // W3 (M5): the furthest count the seller gave, also in a resync's answer, which no receipt shows. (A dispute's counts
+      // stay those of its evidence: the furthest receipt.)
+      const gap = sellerCountGap(store.get(nonce));
+      counts = { buyerUnits: c.buyerUnits, sellerUnits: Math.max(c.sellerUnits, gap ? gap.sellerUnits : 0) };
     }
     save(nonce, { paused: { reason, at: now(), ...counts, posted: false }, state: 'paused' });
     emit('contract.paused', { localId: nonce, contractId: r.id, state: 'paused', reason, ...counts });
@@ -1489,7 +1555,7 @@ function createBuyerEngine({
   /** 1F: every content call is measured once, whatever happened to it (its retries inside are one call). */
   async function* callEvents(nonce, request) {
     if (String(request.path || '').startsWith('/j41/')) { yield* callAttempts(nonce, request, null); return; }
-    const probe = { t0: nowMs(), firstByte: null, outcome: 'ok' };
+    const probe = { t0: nowMs(), firstByte: null, outcome: 'ok', excused: false };
     let stopped = false;
     try {
       yield* callAttempts(nonce, request, probe);
@@ -1500,7 +1566,7 @@ function createBuyerEngine({
       probe.outcome = isTimeout(e) ? 'timeout' : 'error';
       throw e;
     } finally {
-      if (!stopped) edit(nonce, (L) => {
+      if (!stopped && !probe.excused) edit(nonce, (L) => {
         const m = L.measure ? { ...L.measure, hist: [...L.measure.hist] } : freshMeasure();
         L.measure = measureCall(m, { outcome: probe.outcome, firstByteMs: probe.firstByte });
       });
@@ -1595,8 +1661,11 @@ function createBuyerEngine({
       // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
       const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
       if (hashBad) failed = true;
-      if (content) countHour(nonce, failed);
+      // An answer that is none (cut before a line of the seller's) says nothing of the seller's readiness.
+      const excused = content && Boolean(refusal || head) && notReady(nonce, refusal && !head ? refusal.reason : null);
+      if (content && !excused) countHour(nonce, failed);
       if (probe) {
+        probe.excused = excused;
         const st = head ? head.status : refusal ? refusal.status : null;
         probe.outcome = !failed ? 'ok' : st === 504 || st === 408 ? 'timeout' : 'error';
       }
@@ -1919,7 +1988,8 @@ function createBuyerEngine({
       try { p = toSats(String(a.cumPrice)); } catch { return false; }
       if (Number.isInteger(a.floor)) ch.sendSeq = Math.max(ch.sendSeq, a.floor);
     } else {
-      const m = a && STATEMENT_RE.exec(String(a.text));
+      if (!a) return false; // refused: the seller is not ready, or the contract is over
+      const m = STATEMENT_RE.exec(String(a.text));
       let good = false;
       try { good = Boolean(m) && m[1] === nonce && verifyEd25519(Buffer.from(String(a.sig), 'hex'), Buffer.from(a.text, 'utf8'), ch.sellerPub); } catch { good = false; }
       if (!good) { fault(nonce, 'a statement that does not verify'); return false; }
@@ -1949,7 +2019,7 @@ function createBuyerEngine({
   /**
    * Wiring fix wave (audit 3): before a run's first content call on a contract, a resync when the last run did not stop
    * cleanly: what it had out when it was killed is settled (the allowance, or a pause for the owner) before more is bought.
-   * One that fails leaves the next call to make it again.
+   * One that fails, or that the seller refuses (W3, M7), leaves the next call to make it again.
    */
   async function openSession(nonce) {
     if (opened.has(nonce)) return;
@@ -1961,8 +2031,7 @@ function createBuyerEngine({
     }
     await bar.exclusive(nonce, 'resync', async () => {
       if (opened.has(nonce)) return;
-      if (!store.get(nonce).paused) await resyncNow(nonce);
-      opened.add(nonce);
+      if (!store.get(nonce).paused && (await resyncNow(nonce))) opened.add(nonce);
     });
   }
 
@@ -2460,8 +2529,19 @@ function createBuyerEngine({
         code = String((e && (e.code || e.message)) || 'error').slice(0, 80);
         refused = paymentRefused(e);
         if (e && e.code === 'TXID_ALREADY_USED' && tu.txidBy !== 'owner') {
-          markTopup(nonce, i, { reported: true, reportedAt: now() });
-          return store.get(nonce).topups[i];
+          // An earlier report landed and its answer was lost. W3 (M7): the contract says as what: credited, or filed as a
+          // refund because the contract was over. Not read: the report is made again.
+          let c = null;
+          try { c = await client.getContract(r.id); } catch { /* asked again */ }
+          if (!same()) continue;
+          if (c) {
+            const owed = !AWAITS_IN.includes(c.state) && !(c.credited || []).some((p) => p.txid === txid);
+            markTopup(nonce, i, { reported: true, reportedAt: now(), owed });
+            if (owed) emit('contract.topup_owed', { localId: nonce, contractId: r.id, txid, amount: tu.amount });
+            observe(nonce, c);
+            return store.get(nonce).topups[i];
+          }
+          refused = false;
         }
         log(`[contract] ${nonce.slice(0, 12)}… top-up report: ${e && e.message}`);
       }

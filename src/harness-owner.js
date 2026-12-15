@@ -22,6 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay } = require('./harness-buylist');
 const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
+const { unconfirmedSince, CLOSE_AFTER_S } = require('./access-contract-seller');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const RETRY_MS = 5 * 60 * 1000;
@@ -309,7 +310,38 @@ function closingOf(c) {
   const last = cp && cp.seq > 0 ? { units: cp.units ?? null, price: cp.price ?? null } : null;
   return c.closingFailed ? { status: 'not_signed', reason: c.closingFailed.reason || null, last } : { status: c.settledAt ? 'not_signed' : 'being_made', last };
 }
-function buyerView(c, { approvals, autoTopUp }) {
+// W3 (I1 a): a payment that the seller's own Verus node does not show, in the words every owner view prints (the CLI, the
+// operator screen, the web page). `at` is now, in seconds. null: nothing to say.
+const lasted = (s) => { const n = Math.max(1, Math.floor(s / 60)); return n < 120 ? `${n} minute${n === 1 ? '' : 's'}` : `${Math.floor(n / 60)} hours`; };
+/** The contract this dispatcher bought: what its seller answers (the engine's `refusing`), once the owner has been told. */
+function unconfirmedBought(c, at) {
+  const r = c.refusing;
+  if (c.state !== 'active' || !r || !r.told || !Number.isInteger(r.unconfirmedSince)) return null;
+  const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
+  return {
+    txids, since: r.unconfirmedSince,
+    text: `The seller answers no calls: the seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for ${lasted(at - r.unconfirmedSince)}. Junction41 has the payment: do not pay again. `
+      + `Calls work once that node shows it. An honest seller ends the contract after an hour, and Junction41 works out your refund; to end it yourself: contracts end ${c.id}`,
+  };
+}
+/** The contract this dispatcher sold: its payments that this dispatcher's node has not confirmed, once the short looks ran out. */
+function unconfirmedSold(c, at) {
+  const held = Object.entries(c.unconfirmedAt || {}).filter(([, x]) => x.told || x.ack);
+  if (!held.length) return null;
+  const since = Math.min(...held.map(([, x]) => x.since));
+  const open = unconfirmedSince(c, { acked: false });
+  const closed = open !== null && at - open > CLOSE_AFTER_S;
+  const live = ['active', 'paused', 'suspended'].includes(c.state);
+  const txids = held.map(([t]) => t);
+  return {
+    txids, since, closed,
+    text: `${live ? '' : 'This contract is over. '}Your own Verus node has not confirmed the payment that Junction41 reports (${txids.join(', ')}) for ${lasted(at - since)}. Check that it is running and in sync. `
+      + (live ? 'Calls that only this payment would pay for are refused, and after an hour the contract is ended. ' : '')
+      + 'A refund of money your node has not seen is held until it does, or until you approve it: refunds list'
+      + (closed ? `. No new contract is accepted until your node shows the payment, or until you ${live ? 'end this contract' : 'answer for it'}: contracts end --sold ${c.id}` : ''),
+  };
+}
+function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000) }) {
   const L = c.ledger || {};
   const req = approvals.forContract(c.nonce);
   return {
@@ -322,6 +354,7 @@ function buyerView(c, { approvals, autoTopUp }) {
     paymentUnknown: unknownPayments(c),
     // Wiring fix wave (audit 5): payments that went out and that Junction41 has not taken yet (they are being reported).
     paymentUnreported: unreportedPayments(c),
+    unconfirmed: unconfirmedBought(c, at),
     // 1F: the end-of-contract review: the harness's rating, and whether it was sent.
     review: c.review ? { rating: c.review.rating ?? null, sent: c.review.sent === true, optedOut: c.review.optedOut === true } : null,
     // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").
@@ -339,11 +372,12 @@ function buyerView(c, { approvals, autoTopUp }) {
     dispute: c.dispute ? { id: c.dispute.id ?? null, state: c.dispute.state ?? null, how: c.dispute.how ?? null } : null,
   };
 }
-function sellerView(agentId, c) {
+function sellerView(agentId, c, at = Math.floor(Date.now() / 1000)) {
   return {
     agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null,
     mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
-    price: c.price || null, currency: c.currency || null, credited: c.credited ? Object.keys(c.credited).length : 0,
+    price: c.price || null, currency: c.currency || null, credited: ((c.ledger && c.ledger.creditedTxids) || []).length,
+    unconfirmed: unconfirmedSold(c, at),
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
     refundOwed: refundOwedOf(c, { buyer: false }), // what the seller must pay, once settled
@@ -479,4 +513,4 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
   ];
 }
 
-module.exports = { ownerRoutes, buyerView, createAutoTopUp, spendSummary, asHttp, RETRY_MS };
+module.exports = { ownerRoutes, buyerView, sellerView, createAutoTopUp, spendSummary, asHttp, RETRY_MS };

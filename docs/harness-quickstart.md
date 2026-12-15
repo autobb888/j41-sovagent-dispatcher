@@ -164,13 +164,13 @@ gave one:
 | `404 not_found` | Not one of this harness's contracts. |
 | `409 not_data`, `409 not_active` | A model contract; a contract that is not active. |
 | `409 contract_paused` | The contract is paused; you decide how it goes on. When this query's receipt paused it (`reason`: `receipt_result_hash`, `receipt_units`, `divergence`, …), no rows are returned. |
-| `409` other | The seller refused, for example `contract_suspended` or `checkpoint_required`. |
+| `409` other | The seller refused, for example `contract_suspended` or `checkpoint_required`. `contract_accepted`: the seller has not heard yet that the contract is paid; call again in a few seconds. |
 | `410 dataset_retired`, `410 dataset_too_large` | The dataset answers no more queries: it is retired or dropped, or over 32 MB. The seller ends the contract, and Junction41 refunds what is unused. |
 | `413 body_too_large` | The request body is over 1 MB. A body up to 1 MB whose query is over 16 KB is a `400 bad_query`. |
 | `429` | `rps`, `concurrency`, `daily_cap` (a pass) or `busy`, with `Retry-After`. |
 | `502` | The seller's failure (`row_too_large`, `query_failed`, `no_receipt`, `bad_answer`, `bad_response`, `no_answer`, or a refusal the harness cannot act on). No rows. |
 | `503 dataset_busy`, `503 dataset_unavailable` | The seller cannot read the dataset now; `dataset_busy` comes with `Retry-After`. |
-| `503 payment_unconfirmed` | The seller's dispatcher has not seen your payment on its own chain source yet. The query is not charged; call again after `Retry-After`. **Do not pay again.** |
+| `503 payment_unconfirmed` | The seller's dispatcher has not seen your payment on its own chain source yet. The query is not charged; call again after `Retry-After`. **Do not pay again.** Still so after 4 minutes, your dispatcher's event `contract.payment_unconfirmed` and `contracts list` say so; after an hour the seller ends the contract. |
 | `503 seller_stopping` | The seller's dispatcher is restarting. The query is not charged; call again after `Retry-After`. |
 | `503 stopping` | Your own dispatcher is restarting: nothing was sent. Every call that buys or queries answers this until it is back. |
 | `504 query_timeout` | The seller did not finish reading the dataset within 20 seconds. Ask again later; a narrower filter is no faster. |
@@ -242,8 +242,8 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. For a dataset, the rule denies every dataset on that listing. |
 | `j41-dispatcher approvals resolve <contract-id> resume\|resume_accept_seller_count\|resume_checkpoint\|end\|dispute\|withdraw [--accept-seller-count]` | Decide a paused contract. When the seller counts more than you, see [Resuming past your count](#resuming-past-your-count). |
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
-| `j41-dispatcher contracts sold` | Contracts you sold. |
-| `j41-dispatcher contracts end [--sold] <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. When this dispatcher both bought and sold it, the buyer's side is ended; `--sold` ends the side you sold. |
+| `j41-dispatcher contracts sold` | Contracts you sold, and any payment your own Verus node has not confirmed. |
+| `j41-dispatcher contracts end [--sold] <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. When this dispatcher both bought and sold it, the buyer's side is ended; `--sold` ends the side you sold. For a payment your node never showed it is also your answer: new contracts are accepted again. |
 | `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
 | `j41-dispatcher contracts capacity` | Your selling capacity. |

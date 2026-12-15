@@ -309,6 +309,22 @@ test('an agent\'s contract wallet pays through its session and holds new sends w
   status = { confirmations: 1, status: 'confirmed' };
   assert.equal(await w.pending(), null, 'confirmed: free to send again');
   assert.equal(cli.loadWalletPending(agentInfo.id), null);
+  // W3 (M2): a payment under 2 is dropped from the pending record as soon as it is seen; its change is still unconfirmed.
+  assert.equal(await w.unconfirmed(), false, 'the last payment has confirmed');
+  assert.equal(await w.send(outputs), 'f'.repeat(64));
+  status = { confirmations: 0, txid: 'f'.repeat(64) };
+  assert.equal(await w.pending(), null, 'seen: the next send may go');
+  assert.equal(await w.unconfirmed(), true, 'and one that finds no money to spend knows why');
+  status = new Error('Junction41 is down');
+  assert.equal(await w.unconfirmed(), true, 'no answer: not taken to be spendable');
+  status = { confirmations: 1 };
+  assert.equal(await w.unconfirmed(), false);
+  status = { confirmations: 0, txid: 'f'.repeat(64) };
+  assert.equal(await w.unconfirmed(), false, 'confirmed once is confirmed');
+  await w.send(outputs);
+  await w.pending();
+  status = { status: 'not_found' };
+  assert.equal(await w.unconfirmed(), false, 'dropped by the network: there is no change to wait for');
 });
 
 test('the start command mounts the front door\'s routes and starts it; shutdown stops it and the shared stores', () => {
@@ -569,6 +585,66 @@ test('task 8: the runtime serves sealed calls through its store; an unknown nonc
   const res = { status: null, writeHead(s) { this.status = s; }, end() {}, write() {} };
   await rt.serve('ab'.repeat(32), 'x\n', res);
   assert.equal(res.status, 404);
+  rt.stop();
+});
+
+test('W3 M3: a call on a contract whose activation has not reached this seller has it read from Junction41 at once, at most once per 5 s, and not once it is over', async () => {
+  const buyerKey = testKey();
+  const client = fakeClient({ sellerKey: testKey(), buyerKey });
+  const t = { at: NOW };
+  const { rt, sellerKey } = timed(client, { txCheck: async () => true, now: () => t.at, upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }),
+    upstream: async () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'hi' } }] })) }) });
+  client.getIdentityHistory = async ({ identity }) => ({ data: { history: [{ height: 1000, identity: { primaryaddresses: [identity === BUYER ? buyerKey.address : sellerKey.address], minimumsignatures: 1, revocationauthority: identity, recoveryauthority: identity } }] } });
+  await rt.first;
+  const req = await soldContract(rt, client, buyerKey, sellerKey.address);
+  const { id } = req.record;
+  await rt.onContractEvent('contract.requested', id);
+  client.records.set(id, { ...client.records.get(id), state: 'accepted', credited: [] });
+  await rt.onContractEvent('contract.accepted', id);
+  let reads = 0;
+  const get = client.getContract;
+  client.getContract = async (x) => { reads += 1; return get(x); };
+  const { sealFrame, openFrame, deriveDirectionKeys, ReplayWindow } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+  const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
+  const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
+  const kContract = rt.store.key(req.nonce, 'kContract');
+  const keys = deriveDirectionKeys(kContract);
+  let seq = 0;
+  const call = async () => {
+    const reqId = String(seq).padStart(16, '0');
+    const f = sealFrame({ key: keys.b2s, signSecret: Buffer.from(req.edPriv.export({ format: 'jwk' }).d, 'base64url'), header: { channel: req.nonce, dir: 'b2s', seq: seq++, requestId: reqId },
+      plaintext: Buffer.from(JSON.stringify({ reqId, part: 0, last: true, method: 'POST', path: '/v1/chat/completions', headers: {}, kc: Buffer.from(keyConfirm(kContract, req.nonce, 'buyer')).toString('hex'),
+        chunk: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }) })) });
+    const res = { text: '', writeHead() { this.headersSent = true; return this; }, write(c) { this.text += String(c); return true; }, end(c) { if (c) this.text += String(c); this.writableEnded = true; } };
+    await rt.serve(req.nonce, `${encodeFrame(f)}\n`, res);
+    const o = openFrame(decodeFrame(res.text.split('\n')[0]), { key: keys.s2b, senderPub: Buffer.from(rt.store.get(req.nonce).sellerSigPk, 'hex'), window: new ReplayWindow(4096), expect: { channel: req.nonce, dir: 's2b' } });
+    const msg = JSON.parse(Buffer.from(o.plaintext).toString('utf8'));
+    await new Promise((r) => setTimeout(r, 20));
+    return msg.reason || msg.status;
+  };
+  // Not paid yet: one read per 5 s, however many calls come in.
+  for (let i = 0; i < 3; i += 1) assert.equal(await call(), 'contract_accepted');
+  assert.equal(reads, 1);
+  client.records.set(id, { ...client.records.get(id), state: 'active', credited: [{ txid: 'a'.repeat(64), kind: 'initial', amount: '1' }] });
+  t.at += 4;
+  assert.equal(await call(), 'contract_accepted');
+  assert.equal(reads, 1);
+  t.at += 1;
+  assert.equal(await call(), 'contract_accepted');
+  assert.equal(reads, 2);
+  assert.equal(await call(), 200, 'the next call is served');
+  // Paused, and the news of its resume missed: read again at once.
+  rt.store.update(req.nonce, (r) => { r.state = 'paused'; });
+  assert.equal(await call(), 'contract_paused');
+  assert.deepEqual([reads, rt.store.get(req.nonce).state], [3, 'active']);
+  // Over, or this dispatcher is stopping: nothing is read.
+  t.at += 60;
+  rt.store.update(req.nonce, (r) => { r.state = 'ended'; });
+  assert.equal(await call(), 'contract_ended');
+  rt.store.update(req.nonce, (r) => { r.state = 'paused'; });
+  rt.quiesce();
+  assert.equal(await call(), 'contract_paused');
+  assert.equal(reads, 3);
   rt.stop();
 });
 

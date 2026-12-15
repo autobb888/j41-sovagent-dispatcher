@@ -373,6 +373,8 @@ async function buyerWorld({
     wallet: {
       // 2B wiring fix wave: the pending spend the wallet answers (t.walletPending; it may be async, as cli.js's is).
       pending: () => (t.walletPending ? t.walletPending() : null),
+      // W3 (M2): whether the wallet's last payment is unconfirmed (t.walletUnconfirmed); without one the wallet cannot say.
+      get unconfirmed() { return t.walletUnconfirmed || undefined; },
       send: async (outputs) => {
         if (walletFails) throw new Error('No UTXOs available');
         // A wallet whose send throws as t.walletError says (it may push to t.sends: the money went out).
