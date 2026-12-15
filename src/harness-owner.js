@@ -68,7 +68,9 @@ const guard = (fn) => async (ctx) => {
 
 // ── auto top-up ──────────────────────────────────────────────────────────────────────────────────────────────────
 /** 1C's top-up refusals that come before its wallet send: nothing moved. Any other throw may follow a send. */
-const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_metered', 'bad_amount', 'topup_in_progress', 'gate_refused', 'wallet']);
+const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_metered', 'bad_amount', 'topup_in_progress', 'gate_refused', 'wallet', 'contract_paused']);
+/** Fable fix A1: a contract the engine has paused (or Junction41 holds paused or suspended), or one under an open dispute, is never topped up on its own. */
+const held = (c) => Boolean(c.paused) || c.state === 'paused' || c.state === 'suspended' || Boolean(c.dispute && c.dispute.state === 'open');
 
 function createAutoTopUp({
   dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,
@@ -84,6 +86,7 @@ function createAutoTopUp({
 
   async function one(c) {
     const localId = c.nonce;
+    if (held(c)) return;
     const req = approvals.forContract(localId);
     if (!req || !req.ruleId || c.mode === 'pass' || harnessRevoked(req.harnessId)) return;
     const rule = (buylists.get(req.harnessId) || []).find((r) => r.id === req.ruleId && r.effect === 'allow');
@@ -343,7 +346,9 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
     },
     {
       method: 'POST', path: '/v1/owner/contracts/:id/topup', handler: guard(async ({ params, body }) => {
-        const r = await fleet.topUp(params.id, body.amount);
+        // Fable fix A1: a paused or disputed contract refuses a top-up (409 contract_paused) unless the owner forces it
+        // (the CLI's --force; the web never sends it).
+        const r = await fleet.topUp(params.id, body.amount, { force: body.force === true });
         // The owner's own top-up counts on the harness's day under `_owner`, never against a rule's cap.
         const c = fleet.listContracts().find((x) => x.nonce === params.id || x.id === params.id);
         const req = c && approvals.forContract(c.nonce);

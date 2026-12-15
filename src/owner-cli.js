@@ -54,7 +54,8 @@ async function runOwnerContractsAction(action, args = [], o = {}, io = console, 
     case 'topup': {
       const amount = args[1];
       if (!id || !amount) throw new Error('contracts topup <contract-id> <amount>');
-      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/topup`, { amount: String(amount) }, opts);
+      // Fable fix A1: --force tops up a paused or disputed contract anyway.
+      const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/topup`, { amount: String(amount), ...(o.force === true ? { force: true } : {}) }, opts);
       if (!show(r)) io.log(`Contract ${u(id)}: topped up by ${u(amount)}${r && r.txid ? ` (${u(r.txid)})` : ''}.`);
       return r;
     }

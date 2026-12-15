@@ -1513,11 +1513,17 @@ function createBuyerEngine({
    * contract's Pay with its fee, and is reported with its signed J41-CONTRACT-TOPUP text. The intent is stored before
    * the send and the txid before the report, so a restart reports it again and never sends it again (C3).
    */
-  async function topUp(contractId, amount) {
+  async function topUp(contractId, amount, { force = false } = {}) {
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
     if (r.mode === 'pass') throw codeErr('not_metered', 'A pass takes no top-up');
+    // Fable fix A1: no money to a seller whose contract is paused or under an open dispute, unless the owner forces it.
+    // Before the send: an auto top-up refused here is tried again once the contract runs.
+    const disputed = Boolean(r.dispute && r.dispute.state === 'open');
+    if (!force && (r.paused || r.state === 'paused' || disputed)) {
+      throw codeErr('contract_paused', `The contract is ${disputed ? 'under an open dispute' : 'paused'}: no top-up (the owner can force one)`, { retryable: true });
+    }
     if (!isAmount(amount)) throw codeErr('bad_amount', 'A top-up is a positive amount');
     // Review I2: a top-up is in progress from its entry (written before the send, with no await between this check and
     // that write) until it is reported or failed; one still being sent counts too, and so does one whose payment is

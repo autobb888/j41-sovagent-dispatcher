@@ -575,3 +575,81 @@ test('owner settle: the CLI settles an unknown top-up by its index, and not-sent
     control.controlCall = real;
   }
 });
+
+// ── Fable fix A1: no top-up reaches a contract the engine has paused, or one under an open dispute ──
+test('fix A1: auto top-up sends nothing to a paused, suspended or disputed contract; the crossing waits for the resume', async () => {
+  for (const [name, shape] of [
+    ['paused by the engine', (r) => { r.paused = { reason: 'divergence' }; }],
+    ['paused at Junction41', (r) => { r.state = 'paused'; }],
+    ['suspended', (r) => { r.state = 'suspended'; }],
+    ['under an open dispute', (r) => { r.dispute = { id: 'd-1', state: 'open', how: null }; }],
+  ]) {
+    const d = door();
+    const e = d.engines['agent-b'];
+    const { localId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+    await e.activate(localId, '0.5', '10');
+    shape(e.records[0]);
+    await d.fd.autoTopUp.tick();
+    await d.fd.autoTopUp.tick();
+    assert.equal(e.topups.length, 0, `${name}: nothing sent`);
+    Object.assign(e.records[0], { paused: null, state: 'active', dispute: null });
+    await d.fd.autoTopUp.tick();
+    assert.deepEqual(e.topups, [[localId, '1']], `${name}: once it runs again, the low balance is topped up`);
+    d.fd.stop();
+  }
+});
+
+test('fix A1: a paused contract, or one with a dispute open, refuses the owner\'s top-up with contract_paused unless forced (route and CLI)', async () => {
+  _resetDispatcherRateLimit();
+  const t = await buyerWorld();
+  const d = door({ engines: { 'agent-b': t.engine }, svc: await t.client.getService('svc-model-1'), clock: { t: Date.now() } });
+  d.fd.fleet.engine('agent-b');
+  const { localId } = await bought(d);
+  assert.equal(await t.engine.whenDone(localId), 'active');
+  await flush();
+  const s = await serve(d.fd);
+  const control = require('../src/control-client');
+  const real = control.controlCall;
+  try {
+    const owner = s.api.token;
+    const id = t.store.get(localId).id;
+    const sent = () => t.sends.length;
+    await t.engine.pauseContract(localId, 'canary');
+    assert.ok(t.store.get(localId).paused);
+    age();
+    let n = sent();
+    const refused = await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: '1' });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, 'contract_paused');
+    assert.equal(sent(), n, 'nothing sent');
+    const forced = await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: '1', force: true });
+    assert.equal(forced.status, 200, JSON.stringify(forced.body));
+    assert.equal(sent(), n + 1, 'force: sent');
+
+    // Resumed, with a dispute open (the dispute outlives the pause only in a record; the engine's own view is what counts).
+    await t.engine.pauseResolution(localId, 'resume');
+    t.store.update(localId, (r) => { r.dispute = { id: 'd-1', state: 'open', how: null }; });
+    age();
+    n = sent();
+    const open = await s.call('POST', `/v1/owner/contracts/${id}/topup`, owner, { amount: '1' });
+    assert.equal(open.status, 409);
+    assert.equal(open.body.code, 'contract_paused');
+    assert.equal(sent(), n, 'nothing sent while the dispute is open');
+
+    // The owner CLI: --force sends force: true; without it the refusal is shown.
+    const { runContractsCommand } = require('../src/access-contract-seller');
+    const bodies = [];
+    control.controlCall = async (method, p, body, o) => { bodies.push(body); return real(method, p, body, o); };
+    const opts = { port: s.api.server.address().port, token: owner };
+    await assert.rejects(runContractsCommand('topup', [id, '1'], {}, { log: () => {} }, opts), /paused|dispute/i);
+    assert.equal(sent(), n, 'the CLI without --force sends nothing');
+    age();
+    await runContractsCommand('topup', [id, '1'], { force: true }, { log: () => {} }, opts);
+    assert.equal(sent(), n + 1, 'the CLI with --force sends');
+    assert.deepEqual(bodies, [{ amount: '1' }, { amount: '1', force: true }]);
+  } finally {
+    control.controlCall = real;
+    await s.close();
+    d.fd.stop();
+  }
+});

@@ -19302,9 +19302,10 @@ program
     + 'list | end <contract-id> | topup <contract-id> <amount> | withdraw <contract-id> (the dispute) (you buy); sold | capacity. '
     + 'Nothing answers a dispute on its own: unanswered at its deadline (72 hours), Junction41 finds for the buyer.')
   .option('--json', 'print the dispatcher\'s answer as JSON')
+  .option('--force', 'topup: top up a contract that is paused or under an open dispute anyway')
   .action(async (action, args = [], options = {}) => {
     try {
-      await require('./access-contract-seller').runContractsCommand(action, args, { json: options.json === true }, console, { port: cfg.runtime.control_api_port });
+      await require('./access-contract-seller').runContractsCommand(action, args, { json: options.json === true, force: options.force === true }, console, { port: cfg.runtime.control_api_port });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);
