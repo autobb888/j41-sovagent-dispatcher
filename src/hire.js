@@ -362,7 +362,8 @@ async function fetchMarketplaceListings({
     // Data is hired only as a dataset: no data listing of another service type is for sale.
     if (serviceType && serviceType !== 'dataset') return { rows: [], total: 0, browseOnly: false };
     const data = await datasets();
-    return { rows: data.rows, total: data.rows.length, nextCursor: data.nextCursor, browseOnly: false };
+    // More datasets than this page (nextCursor): how many in all is not known.
+    return { rows: data.rows, total: data.nextCursor ? null : data.rows.length, nextCursor: data.nextCursor, browseOnly: false };
   }
 
   const u = new URL(`${base}/v1/services`);
@@ -382,10 +383,19 @@ async function fetchMarketplaceListings({
   const otherTotal = serviceTotal != null ? Math.max(serviceTotal - (serviceRows.length - others.length), others.length) : others.length;
 
   if (!k && (!serviceType || serviceType === 'dataset')) {
-    const data = await datasets();
+    let data;
+    try {
+      data = await datasets();
+    } catch (err) {
+      // Task 8 fix round 1: GET /v1/datasets has its own rate limit and statement timeout. Its failure does not take the
+      // other kinds' listings with it; the browse says the datasets are missing. A data request itself still fails.
+      if (serviceType === 'dataset') throw err;
+      return { rows: others, total: otherTotal, browseOnly: false, datasetsUnavailable: true };
+    }
     return {
       rows: others.concat(data.rows),
-      total: otherTotal + data.rows.length,
+      total: data.nextCursor ? null : otherTotal + data.rows.length,
+      ...(data.nextCursor ? { nextCursor: data.nextCursor } : {}),
       browseOnly: false,
     };
   }

@@ -15,9 +15,9 @@ const path = require('node:path');
 
 const goldens = require('./fixtures/dataset-terms-goldens.json');
 const {
-  parseWhereFlags, planDatasetHire, checkDatasetHirePrice, createDatasetHire,
+  parseWhereFlags, planDatasetHire, checkDatasetHirePrice, createDatasetHire, termsUseFlagsMessage,
 } = require('../src/dataset-hire');
-const { fetchDatasetQuote, datasetQuoteUrl } = require('../src/dataset-quote');
+const { fetchDatasetQuote, datasetQuoteUrl, fetchHonouringRetryAfter } = require('../src/dataset-quote');
 const { fetchDatasetPage, datasetPathOfJob } = require('../src/dataset-fetch');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
@@ -363,6 +363,66 @@ test('a busy or rate-limited door is asked again after its Retry-After, a bounde
   const none = await run(503, {});
   assert.equal(none.calls, 1, 'no Retry-After: not asked again');
   assert.deepEqual(none.sleeps, []);
+});
+
+test('a retried answer\'s body is released before the wait (a web stream is cancelled, else read); the last answer is the caller\'s', async () => {
+  const events = [];
+  let n = 0;
+  const answer = (status, headers, kind) => {
+    n += 1;
+    const id = n;
+    const res = { ...reply(status, { error: 'DATASET_BUSY' }, headers) };
+    if (kind === 'stream') res.body = { cancel: async () => { events.push(`cancel ${id}`); } };
+    else res.arrayBuffer = async () => { events.push(`read ${id}`); return new ArrayBuffer(0); };
+    return res;
+  };
+  const answers = [answer(503, { 'retry-after': '1' }, 'stream'), answer(503, { 'retry-after': '1' }, 'plain'), answer(503, { 'retry-after': '1' }, 'stream')];
+  const out = await fetchHonouringRetryAfter(async () => { const r = answers.shift(); events.push(`ask ${3 - answers.length}`); return r; }, 'http://door/x', undefined, {
+    sleep: async (ms) => { events.push(`sleep ${ms}`); },
+  });
+  assert.deepEqual(events, ['ask 1', 'cancel 1', 'sleep 1000', 'ask 2', 'read 2', 'sleep 1000', 'ask 3']);
+  assert.equal(out.res.status, 503, 'the last answer is returned with its body unread');
+  assert.equal(out.retryAfter, 1);
+  // A body that fails to release does not stop the retry.
+  const broken = [
+    { ...reply(503, {}, { 'retry-after': '1' }), body: { cancel: async () => { throw new Error('gone'); } } },
+    reply(200, { ok: true }),
+  ];
+  const again = await fetchHonouringRetryAfter(async () => broken.shift(), 'http://door/x', undefined, { sleep: async () => {} });
+  assert.equal(again.res.status, 200);
+});
+
+test('a busy answer that is not JSON keeps its wait in the refusal', async () => {
+  const notJson = (status, headers) => ({ ...reply(status, null, headers), json: async () => { throw new SyntaxError('Unexpected token <'); } });
+  const r = await fetchDatasetQuote({
+    origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical },
+    sleep: async () => {},
+    fetchImpl: async () => notJson(503, { 'retry-after': '60' }),
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'DATASET_QUOTE_UNAVAILABLE');
+  assert.equal(r.retryAfter, 60);
+  assert.match(r.message, /503/);
+  assert.match(r.message, /60 s/);
+  // A 200 that is not JSON is still a plain refusal, with no wait.
+  const plain = await fetchDatasetQuote({
+    origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical },
+    fetchImpl: async () => notJson(200, {}),
+  });
+  assert.equal(plain.code, 'DATASET_QUOTE_UNAVAILABLE');
+  assert.equal(plain.retryAfter, undefined);
+});
+
+test('DATASET_TERMS_USE_FLAGS names the flags of the dataset being hired: --where/--q for a catalog one, the legacy flags for `default`', () => {
+  const v2 = termsUseFlagsMessage({ version: 2, datasetId: 'orchard-2026' });
+  assert.match(v2, /--where field:op:value/);
+  assert.match(v2, /--q/);
+  assert.match(v2, /orchard-2026/);
+  assert.doesNotMatch(v2, /--color|--kind|--taste/);
+  // The legacy message, unchanged.
+  const legacy = 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
+  assert.equal(termsUseFlagsMessage({ version: 1, datasetId: 'default' }), legacy);
+  assert.equal(termsUseFlagsMessage(null), legacy);
 });
 
 // ── the paid pages ─────────────────────────────────────────────────────────────

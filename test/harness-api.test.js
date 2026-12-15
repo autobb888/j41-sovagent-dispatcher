@@ -301,6 +301,51 @@ test('the catalog lists each dataset for sale as its own item (seller + datasetI
   }
 });
 
+test('a /v1/datasets failure leaves the whole catalog its other items (datasetsUnavailable); kind=data fails loudly', async () => {
+  const failing = {
+    getService: async () => null,
+    getServices: async () => ({ data: [listing(), listing({ id: 'svc-data', serviceType: 'dataset', termsHash: null, contractTerms: null })] }),
+    getDatasets: async () => {
+      const err = new Error('Too many requests');
+      err.code = 'RATE_LIMITED';
+      err.statusCode = 429;
+      throw err;
+    },
+    getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }),
+  };
+  const f = door({ client: failing });
+  const a = await harness(f, 'alpha');
+  const s = await serve(f.fd);
+  try {
+    const all = await s.call('GET', '/v1/harness/catalog', a.token);
+    assert.equal(all.status, 200, JSON.stringify(all.body));
+    assert.deepEqual(all.body.data.map((x) => x.listingId), ['svc-model-1'], 'the model item is still there');
+    assert.equal(all.body.datasetsUnavailable, true);
+    const data = await s.call('GET', '/v1/harness/catalog?kind=data', a.token);
+    assert.notEqual(data.status, 200);
+    assert.equal(data.body.datasetsUnavailable, undefined);
+    // A model-only catalog never asks for the datasets, so it carries no flag.
+    const model = await s.call('GET', '/v1/harness/catalog?kind=model', a.token);
+    assert.equal(model.status, 200);
+    assert.equal(model.body.datasetsUnavailable, undefined);
+  } finally {
+    await s.close();
+    f.fd.stop();
+  }
+  // A catalog whose datasets answered carries no flag.
+  const ok = door({ services: [listing()] });
+  const b = await harness(ok, 'beta');
+  const s2 = await serve(ok.fd);
+  try {
+    const r = await s2.call('GET', '/v1/harness/catalog', b.token);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.datasetsUnavailable, undefined);
+  } finally {
+    await s2.close();
+    ok.fd.stop();
+  }
+});
+
 /** POST from a worker thread (its own event loop): resolves {ms, status, body} as that client saw them. */
 function outsidePost(port, token, body) {
   const { Worker } = require('node:worker_threads');

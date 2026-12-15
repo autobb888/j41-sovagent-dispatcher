@@ -134,14 +134,23 @@ test('the dataset table: seller, dataset id, rows, price per row and title, in t
 });
 
 /** The CLI against a fake Junction41 (no network, no keys): the wiring of `listings --kind data`. */
-function fakeJ41(datasets) {
+function fakeJ41(datasets, { datasetsStatus = 200, services = [], nextCursor = null } = {}) {
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push(req.url);
     const u = new URL(req.url, 'http://127.0.0.1');
     res.setHeader('Content-Type', 'application/json');
     if (req.method === 'GET' && u.pathname === '/v1/datasets') {
-      res.end(JSON.stringify({ data: datasets, nextCursor: null }));
+      if (datasetsStatus !== 200) {
+        res.statusCode = datasetsStatus;
+        res.end(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }));
+        return;
+      }
+      res.end(JSON.stringify({ data: datasets, nextCursor }));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/v1/services') {
+      res.end(JSON.stringify({ data: services, meta: { total: services.length } }));
       return;
     }
     res.statusCode = 404;
@@ -183,6 +192,102 @@ test('cli: `listings --kind data` prints the datasets Junction41 lists (json and
     assert.match(table.stdout, /orchard-2026\s+1200\s+0\.0001 VRSCTEST/);
     assert.match(table.stdout, /--dataset <dataset-id>/);
     assert.doesNotMatch(table.stdout, /\[refused:/, 'no data row is listed as refused');
+  } finally {
+    j41.server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ── Task 8 fix round 1 ───────────────────────────────────────────────────────────────────────────────────────────
+
+const SERVICES = [
+  { id: 'svc-agent', verusId: 'iAgent', kind: 'agent', serviceType: 'agent', price: 1, currency: 'VRSCTEST' },
+  { id: 'svc-model', verusId: 'iModel', kind: 'model', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST' },
+  { id: 'svc-orchard', verusId: SELLER, kind: 'data', serviceType: 'dataset', price: 0, currency: 'VRSCTEST' },
+];
+const servicesFetch = async () => ({ ok: true, json: async () => ({ data: SERVICES, meta: { total: SERVICES.length } }) });
+const failingClient = () => {
+  const calls = [];
+  return {
+    calls,
+    async getDatasets(p) {
+      calls.push(p);
+      const err = new Error('Too many requests');
+      err.code = 'RATE_LIMITED';
+      err.statusCode = 429;
+      throw err;
+    },
+  };
+};
+
+test('a /v1/datasets failure leaves the no-kind browse its other listings (datasetsUnavailable); a data request fails loudly', async () => {
+  const client = failingClient();
+  const r = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl: servicesFetch, client });
+  assert.equal(client.calls.length, 1, 'the datasets were asked');
+  assert.deepEqual(r.rows.map((x) => x.serviceId), ['svc-agent', 'svc-model']);
+  assert.equal(r.datasetsUnavailable, true);
+  assert.equal(r.total, 2);
+  // A successful browse does not carry the flag.
+  const ok = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl: servicesFetch, client: datasetsClient([dataset()]) });
+  assert.equal(ok.datasetsUnavailable, undefined);
+  // Asking for data itself is not answered with an empty list.
+  await assert.rejects(fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', fetchImpl: servicesFetch, client: failingClient() }), /Too many requests/);
+  await assert.rejects(fetchMarketplaceListings({ apiUrl: 'https://api.example', serviceType: 'dataset', fetchImpl: servicesFetch, client: failingClient() }), /Too many requests/);
+});
+
+test('listings --kind data: the total is not known while Junction41 has more datasets (nextCursor)', async () => {
+  const more = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', client: datasetsClient([dataset()], 'c2') });
+  assert.equal(more.nextCursor, 'c2');
+  assert.equal(more.total, null);
+  const all = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', client: datasetsClient([dataset(), dataset({ datasetId: 'pears' })]) });
+  assert.equal(all.nextCursor, null);
+  assert.equal(all.total, 2);
+  // The mixed browse: more datasets than this page, so its total is not known either.
+  const mixed = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl: servicesFetch, client: datasetsClient([dataset()], 'c2') });
+  assert.equal(mixed.total, null);
+  assert.equal(mixed.nextCursor, 'c2');
+});
+
+test('cli: a /v1/datasets failure keeps `listings` (other kinds shown, said in the text and the JSON); `listings --kind data` exits 1', async () => {
+  const j41 = await fakeJ41([], { datasetsStatus: 429, services: SERVICES });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-listings-'));
+  try {
+    const { NODE_ENV: _testEnv, ...parent } = process.env;
+    const env = { ...parent, HOME: home, J41_API_URL: j41.url };
+    const json = await runCli(['listings', '--json'], env);
+    assert.equal(json.status, 0, json.stderr);
+    const out = JSON.parse(json.stdout.trim());
+    assert.equal(out.ok, true);
+    assert.equal(out.datasetsUnavailable, true);
+    assert.deepEqual(out.rows.map((r) => r.serviceId), ['svc-agent', 'svc-model']);
+
+    const table = await runCli(['listings'], env);
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /svc-model/);
+    assert.match(table.stdout, /Datasets could not be listed just now/);
+
+    const data = await runCli(['listings', '--kind', 'data', '--json'], env);
+    assert.equal(data.status, 1);
+    assert.equal(JSON.parse(data.stdout.trim()).code, 'LISTINGS_FAILED');
+  } finally {
+    j41.server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('cli: `listings --kind data` with more datasets to come says the total is not known', async () => {
+  const j41 = await fakeJ41([dataset()], { nextCursor: 'c2' });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-listings-'));
+  try {
+    const { NODE_ENV: _testEnv, ...parent } = process.env;
+    const env = { ...parent, HOME: home, J41_API_URL: j41.url };
+    const json = await runCli(['listings', '--kind', 'data', '--json'], env);
+    assert.equal(json.status, 0, json.stderr);
+    assert.equal(JSON.parse(json.stdout.trim()).total, null);
+    const table = await runCli(['listings', '--kind', 'data'], env);
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /1 shown; more match \(total not known\)/);
+    assert.doesNotMatch(table.stdout, /shown \/ 1 total/);
   } finally {
     j41.server.close();
     fs.rmSync(home, { recursive: true, force: true });

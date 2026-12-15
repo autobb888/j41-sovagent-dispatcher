@@ -74,8 +74,19 @@ async function fetchHonouringRetryAfter(doFetch, url, init, { sleep = defaultSle
     if (!res || !RETRY_STATUSES.has(res.status)) return { res, retryAfter: null };
     const wait = retryAfterSeconds(res);
     if (wait == null || attempt >= maxAttempts || wait > maxWaitS) return { res, retryAfter: wait };
+    // Task 8 fix round 1 (M4): the answer being retried is dropped, so its body is released first: an unread body
+    // holds its connection through the wait.
+    await releaseBody(res);
     await sleep(Math.max(wait, RETRY_MIN_WAIT_S) * 1000);
   }
+}
+
+/** Release a response body that will not be read: cancel a web stream, else read it to the end. Never throws. */
+async function releaseBody(res) {
+  try {
+    if (res.body && typeof res.body.cancel === 'function') await res.body.cancel();
+    else if (typeof res.arrayBuffer === 'function') await res.arrayBuffer();
+  } catch { /* already closed or failed: nothing to release */ }
 }
 
 /** A refusal's message, with the wait a busy door asked for when it was not taken. */
@@ -124,6 +135,15 @@ async function fetchDatasetQuote({
   }
   const body = await res.json().catch(() => null);
   if (!body || typeof body !== 'object') {
+    // A busy answer that is not JSON (a proxy's page, say) keeps the wait it asked for.
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: 'DATASET_QUOTE_UNAVAILABLE',
+        message: refusalMessage(null, `The seller did not price this question (${res.status}, not JSON).`, retryAfter),
+        ...(retryAfter != null ? { retryAfter } : {}),
+      };
+    }
     return { ok: false, code: 'DATASET_QUOTE_UNAVAILABLE', message: 'The seller price response was not JSON.' };
   }
   if (!res.ok || body.error) {

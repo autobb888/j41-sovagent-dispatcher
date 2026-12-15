@@ -3482,7 +3482,8 @@ program
       }
 
       if (datasetHire && descriptionCarriesFilter(options.description)) {
-        fail('DATASET_TERMS_USE_FLAGS', 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.');
+        const { termsUseFlagsMessage } = require('./dataset-hire');
+        fail('DATASET_TERMS_USE_FLAGS', termsUseFlagsMessage(datasetPlan));
       }
       if (datasetHire && amount < 0.0001) {
         fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
@@ -3807,7 +3808,11 @@ program
         for (const r of datasetRows) console.log(datasetTableLine(r));
       }
       if (result.total != null) console.log(`\n  ${result.rows.length} shown / ${result.total} total`);
+      else if (result.nextCursor) console.log(`\n  ${result.rows.length} shown; more match (total not known)`);
       if (result.nextCursor) console.log('  More datasets: narrow the search with -q <text>.');
+      if (result.datasetsUnavailable) {
+        console.log('  Datasets could not be listed just now (Junction41\'s dataset search did not answer). Try again: j41-dispatcher listings --kind data');
+      }
       const hasHire = otherRows.some((r) => r.hireable);
       const hasAccess = result.rows.some((r) => r.next === 'access');
       if (hasHire) {

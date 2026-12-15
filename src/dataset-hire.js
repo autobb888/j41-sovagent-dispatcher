@@ -241,9 +241,21 @@ async function createDatasetHire({
   }
 }
 
+/**
+ * Task 8 fix round 1 (M3): what DATASET_TERMS_USE_FLAGS says. A catalog dataset (v2) is filtered by --where and asked
+ * by --q; only the legacy `default` takes --color/--kind/--taste.
+ */
+function termsUseFlagsMessage(plan) {
+  if (plan && plan.version === 2) {
+    return `Put the filter on --where field:op:value (repeatable) and the question on --q: dataset ${plan.datasetId} takes nothing else. --description is only a label.`;
+  }
+  return 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
+}
+
 module.exports = {
   parseWhereFlags,
   planDatasetHire,
   checkDatasetHirePrice,
   createDatasetHire,
+  termsUseFlagsMessage,
 };

@@ -153,6 +153,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
         if (kind && !KINDS.includes(kind)) throw httpErr(400, 'bad_request', `kind is one of ${KINDS.join(', ')}`);
         const q = String(url.searchParams.get('q') || '').slice(0, Q_MAX);
         let data = [];
+        let datasetsUnavailable = false;
         if (kind !== 'data') {
           const res = await publicClient.getServices({ ...(q ? { q } : {}), limit: 100 });
           const list = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
@@ -162,11 +163,19 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
         if (!kind || kind === 'data') {
           // GET /v1/datasets takes a q of at most 100 characters (a longer one is a 400).
           const dq = q.slice(0, DATASETS_Q_MAX);
-          const res = await publicClient.getDatasets({ ...(dq ? { q: dq } : {}), limit: 100 });
+          let res = null;
+          try {
+            res = await publicClient.getDatasets({ ...(dq ? { q: dq } : {}), limit: 100 });
+          } catch (err) {
+            // Task 8 fix round 1: the datasets' own limit or timeout does not take the other items with it; the
+            // whole catalog says they are missing. kind=data asked for them only, so it fails.
+            if (kind === 'data') throw err;
+            datasetsUnavailable = true;
+          }
           const list = res && Array.isArray(res.data) ? res.data : [];
           data = data.concat(list.filter((d) => d && typeof d.datasetId === 'string').map(datasetCatalogView));
         }
-        return { status: 200, body: { data } };
+        return { status: 200, body: { data, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}) } };
       }),
     },
     {
