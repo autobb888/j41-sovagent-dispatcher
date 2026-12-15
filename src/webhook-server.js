@@ -19,7 +19,7 @@ function setOrchardDoor(door) {
 const DATASET_AGENT_ROUTE = /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)$/;
 const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
 
-const DATASET_ERROR_STATUS = { DATASET_TOO_LARGE: 413, PAYMENT_SHORT: 402, DATASET_UNAVAILABLE: 404 };
+const DATASET_ERROR_STATUS = { DATASET_TOO_LARGE: 413, PAYMENT_SHORT: 402, DATASET_UNAVAILABLE: 404, DATASET_CURRENCY_MISMATCH: 409 };
 
 /** A dataset refusal: the code, the message and the price fields it carries; never a row. */
 function sendCatalogDatasetError(res, rows) {

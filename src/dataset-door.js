@@ -20,7 +20,8 @@ const crypto = require('crypto');
 const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
-const { quoteDataset, quoteDatasetPrice, paymentCoversQuote } = require('./dataset-price');
+const { quoteDataset, quoteDatasetPrice, paymentCoversQuote, paidDatasetRows, sameCurrency } = require('./dataset-price');
+const { formatVrsc } = require('./wallet');
 const { compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, datasetFileMap } = require('./data-setup');
@@ -288,18 +289,40 @@ function datasetSource(file, byteCap, docCache) {
   return out;
 }
 
+/**
+ * One pass over a dataset's rows in file order: visit(row) for each row that matches, until it returns false. A line
+ * file is streamed; a JSON document's rows are read from the parsed copy.
+ */
+async function scanMatches(file, src, match, visit) {
+  if (src.mode === 'jsonl') {
+    const stream = fs.createReadStream(file, { encoding: 'utf8' });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of rl) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let row;
+        try { row = JSON.parse(trimmed); } catch { continue; }
+        if (match(row) && visit(row) === false) break;
+      }
+    } finally {
+      rl.close();
+      stream.destroy();
+    }
+    return;
+  }
+  const items = src.items;
+  for (let i = 0; i < items.length; i += 1) {
+    if (match(items[i]) && visit(items[i]) === false) return;
+  }
+}
+
 async function countSource(file, match, byteCap, docCache) {
   const src = datasetSource(file, byteCap, docCache);
   if (src.error) return src;
-  if (src.mode === 'jsonl') return countJsonl(file, match);
-  return { count: src.items.filter(match).length };
-}
-
-async function pageSource(file, match, offset, byteCap, docCache) {
-  const src = datasetSource(file, byteCap, docCache);
-  if (src.error) return src;
-  if (src.mode === 'jsonl') return pageJsonl(file, match, offset);
-  return pageOf(src.items.filter(match), offset);
+  let count = 0;
+  await scanMatches(file, src, match, () => { count += 1; });
+  return { count };
 }
 
 /** The rows of a dataset file, counted as the door counts them (for the catalog's `rows`). */
@@ -465,10 +488,6 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
     }
   }
 
-  function priceView(quote) {
-    return { unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, units: quote.units, amount: quote.amount };
-  }
-
   return {
     async openGrant({ jobId, timestamp, signature, address, buyer, iAddress } = {}) {
       if (!jobId || !signature || !address || !buyer) return { error: 'DATA_OPEN_FIELDS' };
@@ -620,15 +639,51 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
       if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
       const m = matcherFor(terms.where, terms.q, rec);
       if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
-      const counted = await countSource(dataFile, m.match, byteCap, docCache);
-      if (counted.error) return counted;
-      const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
-      if (!quote.ok) return { error: quote.code, message: quote.message };
-      const cover = paymentCoversQuote({ paid: paid.job.amount, quote });
-      if (!cover.ok) return { error: cover.code, message: cover.message, matchCount: quote.matchCount, ...priceView(quote) };
-      const page = await pageSource(dataFile, m.match, pageOffset(query), byteCap, docCache);
-      if (page.error) return page;
-      return { dataset: datasetId, ...page, ...priceView(quote) };
+      // Fix round 1 (I2): the job bought floor(amount / per-row price) rows, in the dataset's currency. It is served the
+      // first that many matching rows in file order, so rows the seller adds later never make a paid job short.
+      if (!sameCurrency(paid.job.currency, rec.pricing && rec.pricing.currency)) {
+        return {
+          error: 'DATASET_CURRENCY_MISMATCH',
+          message: `This dataset is priced in ${rec.pricing && rec.pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
+        };
+      }
+      const bought = paidDatasetRows({ paid: paid.job.amount, pricing: rec.pricing });
+      if (!bought.ok) return { error: bought.code, message: bought.message };
+      if (bought.rows === 0) {
+        return {
+          error: 'PAYMENT_SHORT',
+          message: `This dataset is ${bought.unitPrice} ${bought.currency} a row. The payment does not cover one row, so no rows are returned.`,
+          unit: bought.unit, unitPrice: bought.unitPrice, currency: bought.currency, units: 0, amount: '0.00000000',
+        };
+      }
+      const src = datasetSource(dataFile, byteCap, docCache);
+      if (src.error) return src;
+      // One pass: the rows of this page, and how many of the paid rows there are (it stops at the paid count).
+      const start = pageOffset(query);
+      const end = Math.min(start + MAX_DATASET_ROWS, bought.rows);
+      const items = [];
+      let served = 0;
+      await scanMatches(dataFile, src, m.match, (row) => {
+        if (served >= start && served < end) items.push(row);
+        served += 1;
+        return served < bought.rows;
+      });
+      const offset = Math.min(start, served);
+      const next = offset + items.length;
+      return {
+        dataset: datasetId,
+        count: served,
+        items,
+        offset,
+        nextOffset: next < served ? next : null,
+        truncated: next < served,
+        unit: bought.unit,
+        unitPrice: bought.unitPrice,
+        currency: bought.currency,
+        units: served,
+        amount: formatVrsc(served * bought.unitPriceSats),
+        paidRows: bought.rows,
+      };
     },
   };
 }

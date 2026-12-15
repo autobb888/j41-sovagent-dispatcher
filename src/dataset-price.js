@@ -66,6 +66,42 @@ function quoteDatasetPrice({ matchCount, pricing } = {}) {
   return quote.ok ? { ...quote, currency: pricing.currency } : quote;
 }
 
+/**
+ * Stage 2A Task 7 fix round 1 (I2): how many rows a catalog job's payment bought at the dataset's per-row price,
+ * floor(paid / price) in whole satoshis (never a floating-point division). 0 when the payment does not cover a row.
+ */
+function paidDatasetRows({ paid, pricing } = {}) {
+  const unit = quoteDatasetPrice({ matchCount: 0, pricing });
+  if (!unit.ok) return unit;
+  const got = satsOf(paid);
+  if (!got.ok) return { ok: false, code: 'PAYMENT_SHORT', message: 'The job names no amount this door can read, so no rows are returned.' };
+  const unitSats = unit.unitPriceSats;
+  return {
+    ok: true,
+    rows: (got.sats - (got.sats % unitSats)) / unitSats,
+    unit: unit.unit,
+    unitPrice: unit.unitPrice,
+    unitPriceSats: unitSats,
+    currency: unit.currency,
+  };
+}
+
+/** A currency as Junction41 compares it (config canonicalCurrency): VRSC and VRSCTEST are the native coin. */
+function currencyKey(currency) {
+  if (typeof currency !== 'string') return null;
+  const raw = currency.trim();
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  if (upper === 'VRSC' || upper === 'VRSCTEST') return 'native';
+  return raw.toLowerCase();
+}
+
+/** The job's currency is the dataset's (as Junction41 checks it at hire). A missing currency is never the same. */
+function sameCurrency(a, b) {
+  const ka = currencyKey(a);
+  return ka !== null && ka === currencyKey(b);
+}
+
 function assertDatasetHireAmount({ amount, quote } = {}) {
   if (!quote || quote.ok !== true) {
     return {
@@ -123,6 +159,8 @@ module.exports = {
   satsOf,
   quoteDataset,
   quoteDatasetPrice,
+  paidDatasetRows,
+  sameCurrency,
   assertDatasetHireAmount,
   paymentCoversQuote,
 };

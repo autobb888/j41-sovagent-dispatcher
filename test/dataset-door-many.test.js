@@ -67,12 +67,12 @@ function makeAgent(root, name, datasets, { catalogBytes, records } = {}) {
   return { dir, bytes };
 }
 
-function v2Job(id, { seller, dataset, where = [], q, amount, verified = true, buyer = BUYER }) {
+function v2Job(id, { seller, dataset, where = [], q, amount, verified = true, buyer = BUYER, currency = 'VRSCTEST' }) {
   const terms = { v: 2, dataset, where };
   if (q) terms.q = q;
   const canonical = canonicalize(terms);
   return {
-    id, sellerVerusId: seller, buyerVerusId: buyer, amount, currency: 'VRSCTEST', payment: { verified },
+    id, sellerVerusId: seller, buyerVerusId: buyer, amount, currency, payment: { verified },
     reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
     datasetTerms: { v: 2, termsVersion: 2, datasetId: dataset, where, ...(q ? { q } : {}), canonical, hash: sha256(Buffer.from(canonical, 'utf8')) },
   };
@@ -418,13 +418,13 @@ test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, l
     assert.equal(rLines.json.items.length, 33);
     assert.ok(rLines.json.items.every((r) => r.color === 'green'));
 
-    // Paid less than rows x the dataset's price: 402, no rows.
+    // Paid less than rows x the dataset's price (fix round 1, I2): the first rows the payment covers, in file order.
     const tShort = await open(port, 'job-short');
     const rShort = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${tShort}` } });
-    assert.equal(rShort.status, 402);
-    assert.equal(rShort.json.error, 'PAYMENT_SHORT');
-    assert.equal(rShort.json.amount, '0.00120000');
-    assert.equal(rShort.json.items, undefined);
+    assert.equal(rShort.status, 200, rShort.text);
+    assert.deepEqual(rShort.json.items.map((r) => r.id), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(rShort.json.count, 11);
+    assert.equal(rShort.json.amount, '0.00110000');
   } finally {
     await close();
     f.cleanup();
@@ -452,6 +452,117 @@ test('a dataset the published catalog does not list, or whose file is gone, serv
     // No catalog published: catalog.json is not found.
     fs.rmSync(catalogPathFor(f.a.dir));
     assert.equal((await request(port, `/j41/datasets/${IA}/catalog.json`)).status, 404);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+// ── fix round 1, I2: the rows a payment bought ──────────────────────────────
+
+const bearer = (t) => ({ headers: { Authorization: `Bearer ${t}` } });
+
+test('paid rows are the first rows the payment covers, in file order, on every page, after the seller appends rows', async () => {
+  const jobs = {
+    // pears: 250 rows (one JSON object per line) at 0.0002 a row. Paid for all 250 at hire.
+    'job-all': v2Job('job-all', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }),
+    // Paid for 150 of the 250.
+    'job-150': v2Job('job-150', { seller: IA, dataset: 'pears', where: [], amount: '0.03' }),
+    // orchard-2026 (a JSON document, 0.0001 a row): the red rows, 4 at hire (ids 0, 3, 6, 9).
+    'job-red': v2Job('job-red', { seller: IA, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '0.0004' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const tAll = await open(port, 'job-all');
+    const t150 = await open(port, 'job-150');
+    const tRed = await open(port, 'job-red');
+    // The seller appends matching rows after the hire: 30 to the line file, 6 (2 red) to the JSON document.
+    const more = apples(280).slice(250);
+    fs.appendFileSync(path.join(f.a.dir, 'data', 'pears.jsonl'), `${more.map((r) => JSON.stringify(r)).join('\n')}\n`);
+    fs.writeFileSync(path.join(f.a.dir, 'data', 'orchard-2026.json'), JSON.stringify({ items: apples(18) }));
+
+    // Every page of the 250 paid rows, and nothing past them (never 402 because the file grew).
+    const ids = [];
+    let offset = 0;
+    for (let n = 0; n < 5 && offset != null; n += 1) {
+      const r = await request(port, `/j41/datasets/${IA}/pears?offset=${offset}`, bearer(tAll));
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.count, 250);
+      assert.equal(r.json.units, 250);
+      assert.equal(r.json.amount, '0.05000000');
+      ids.push(...r.json.items.map((x) => x.id));
+      offset = r.json.nextOffset;
+    }
+    assert.deepEqual(ids, Array.from({ length: 250 }, (_, i) => i), 'exactly the 250 rows paid for, in file order');
+    const past = await request(port, `/j41/datasets/${IA}/pears?offset=250`, bearer(tAll));
+    assert.deepEqual(past.json.items, []);
+
+    // 150 paid: 100, then 50, then nothing; the rows are the first 150 that match.
+    const a = await request(port, `/j41/datasets/${IA}/pears`, bearer(t150));
+    assert.equal(a.status, 200, a.text);
+    assert.deepEqual([a.json.count, a.json.items.length, a.json.nextOffset, a.json.truncated], [150, 100, 100, true]);
+    const b = await request(port, `/j41/datasets/${IA}/pears?offset=100`, bearer(t150));
+    assert.deepEqual(b.json.items.map((x) => x.id), Array.from({ length: 50 }, (_, i) => 100 + i));
+    assert.deepEqual([b.json.nextOffset, b.json.truncated], [null, false]);
+    assert.equal(b.json.amount, '0.03000000');
+    const c = await request(port, `/j41/datasets/${IA}/pears?offset=150`, bearer(t150));
+    assert.deepEqual(c.json.items, []);
+
+    // The JSON document: still the 4 red rows paid for, not the 6 there are now.
+    const red = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(tRed));
+    assert.equal(red.status, 200, red.text);
+    assert.deepEqual(red.json.items.map((x) => x.id), [0, 3, 6, 9]);
+    assert.equal(red.json.count, 4);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('paid rows: exact satoshi math, 402 only when the payment covers no row, and the job currency must be the dataset\'s', async () => {
+  const red = [{ field: 'color', op: 'eq', value: 'red' }];
+  const jobs = {
+    // 0.0003 / 0.0001 is 2.9999999999999996 in floating point: three rows, in whole satoshis.
+    'job-3': v2Job('job-3', { seller: IA, dataset: 'orchard-2026', where: red, amount: '0.0003' }),
+    'job-3n': v2Job('job-3n', { seller: IA, dataset: 'orchard-2026', where: red, amount: 0.0003 }),
+    // B's orchard-2026 is 0.0005 a row: 0.0004 buys none.
+    'job-0': v2Job('job-0', { seller: IB, dataset: 'orchard-2026', where: [], amount: '0.0004' }),
+    'job-usd': v2Job('job-usd', { seller: IA, dataset: 'orchard-2026', where: red, amount: '1', currency: 'USD' }),
+    'job-none': v2Job('job-none', { seller: IA, dataset: 'orchard-2026', where: red, amount: '1', currency: null }),
+    // As Junction41's canonicalCurrency: VRSC and VRSCTEST are the native coin on either chain; names compare in any case.
+    'job-vrsc': v2Job('job-vrsc', { seller: IA, dataset: 'orchard-2026', where: red, amount: '0.0004', currency: 'VRSC' }),
+    'job-lower': v2Job('job-lower', { seller: IA, dataset: 'orchard-2026', where: red, amount: '0.0004', currency: 'vrsctest' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    for (const id of ['job-3', 'job-3n']) {
+      const r = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(await open(port, id)));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(r.json.items.map((x) => x.id), [0, 3, 6], id);
+      assert.equal(r.json.amount, '0.00030000');
+    }
+
+    const zero = await request(port, `/j41/datasets/${IB}/orchard-2026`, bearer(await open(port, 'job-0')));
+    assert.equal(zero.status, 402);
+    assert.equal(zero.json.error, 'PAYMENT_SHORT');
+    assert.equal(zero.json.unitPrice, '0.00050000');
+    assert.equal(zero.json.items, undefined);
+
+    for (const id of ['job-usd', 'job-none']) {
+      const r = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(await open(port, id)));
+      assert.equal(r.status, 409, `${id}: ${r.text}`);
+      assert.equal(r.json.error, 'DATASET_CURRENCY_MISMATCH');
+      assert.equal(r.json.items, undefined);
+      assert.equal(r.text.includes('Sweet 0'), false);
+    }
+
+    for (const id of ['job-vrsc', 'job-lower']) {
+      const r = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(await open(port, id)));
+      assert.equal(r.status, 200, `${id}: ${r.text}`);
+      assert.deepEqual(r.json.items.map((x) => x.id), [0, 3, 6, 9]);
+    }
   } finally {
     await close();
     f.cleanup();
