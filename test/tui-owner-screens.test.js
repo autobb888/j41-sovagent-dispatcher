@@ -123,3 +123,17 @@ test('Contracts: 500 on each side stay within the terminal and name the hidden c
   assert.match(lines[lines.length - 1], /q back/);
   assert.ok(plain(renderContracts({ contracts: [], sold: [], rows: 30 })).split('\n').length <= 30);
 });
+
+test('2B Task 5: the TUI names a data contract\'s dataset on both sides, and the dataset a data request asks for', () => {
+  const out = plain(renderContracts({
+    contracts: [{ localId: 'L1', state: 'active', listing: 'svc-data', kind: 'data', datasetId: 'orchard', seller: 'iSeller', mode: 'metered_term', balance: '2', deposits: '5', currency: 'VRSCTEST' },
+      { localId: 'L2', state: 'active', listing: 'svc-1', kind: 'model', datasetId: null, seller: 'iSeller', mode: 'pass', balance: '2', deposits: '5', currency: 'VRSCTEST' }],
+    sold: [{ localId: 'S1', state: 'active', listing: 'svc-data', kind: 'data', datasetId: 'pears', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', refundOwed: { atSettlement: null } }],
+  }));
+  assert.match(out, /L1\s+active.*VRSCTEST\s+dataset orchard/);
+  assert.doesNotMatch(out.split('\n').find((l) => /L2/.test(l)), /dataset/);
+  assert.match(out, /S1\s+active.*dataset pears/);
+  const ask = plain(renderApprovals({ approvals: [{ ...PURCHASE, asked: { ...PURCHASE.asked, kind: 'data', datasetId: 'orchard' } }] }));
+  assert.match(ask, /Harness One\s+data dataset orchard metered_term 30d/);
+  assert.doesNotMatch(plain(renderApprovals({ approvals: [PURCHASE] })), /dataset/);
+});

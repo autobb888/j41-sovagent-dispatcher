@@ -58,7 +58,7 @@ function renderApprovals(data) {
       const h = e.harness || {};
       const a = e.asked || {};
       const p = e.price || {};
-      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  seller ${u(a.seller)}`);
+      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  seller ${u(a.seller)}`);
       lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     }
@@ -68,6 +68,8 @@ function renderApprovals(data) {
   return fit(head, blocks, `  ${DIM}auto-refresh • q back • r refresh${RESET}`, rowsOf(data), 'approvals', 'j41-dispatcher approvals list');
 }
 
+/** 2B Task 5: a data contract (or request) names its one dataset; nothing for any other kind. */
+const dataset = (c) => (c.kind === 'data' && c.datasetId ? ` dataset ${u(c.datasetId, 48)}` : '');
 const stateColour = (s) => (s === 'active' ? GREEN : s === 'paused' || s === 'suspended' || s === 'requested' ? YELLOW : s === 'ended' ? DIM : '');
 
 /** @param {{contracts?: object[], sold?: object[], error?: string, rows?: number}} data  contracts = you buy; sold = you sell */
@@ -87,14 +89,14 @@ function renderContracts(data) {
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          SELLER           MODE          BALANCE / DEPOSITS${RESET}`);
   for (const c of boughtShown) {
     const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : ''}`;
-    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${flags}`);
+    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${dataset(c) ? ` ${dataset(c)}` : ''}${flags}`);
   }
   if (bought.length > boughtShown.length) lines.push(`  … ${bought.length - boughtShown.length} more contracts you buy — j41-dispatcher contracts list`);
   lines.push('', '  Contracts you sell', '');
   if (!sold.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          BUYER            MODE          PRICE / REFUND YOU OWE${RESET}`);
   for (const c of soldShown) {
-    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}`);
+    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}${dataset(c) ? ` ${dataset(c)}` : ''}`);
   }
   if (sold.length > soldShown.length) lines.push(`  … ${sold.length - soldShown.length} more contracts you sell — j41-dispatcher contracts sold`);
   lines.push('', `  ${DIM}j41-dispatcher contracts end|topup|withdraw <id> • auto-refresh • q back • r refresh${RESET}`);
