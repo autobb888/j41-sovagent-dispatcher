@@ -14,6 +14,11 @@
  *      headers), then a content-free receipt frame (I6) with units from countUnits (I12), then the unsigned outcome.
  * A refusal is one content-free frame {reqId, status, reason, retryAfter?}. The per-call path reads no database and no
  * chain: the contract, its keys and its ledger are in the store's memory; counters are flushed by the store (R16).
+ *
+ * 2B Task 3: a data contract (rec.kind 'data') has one content path, POST /data/query, answered by the data handler
+ * (contract-data-handler.js) instead of a model upstream: its admission pool is the dataset's, it reserves one unit
+ * price, an answer below 400 is one unit (unitsIn 1, unitsOut 0), anything else is not charged, and its receipt is the
+ * model receipt with resultHash, the sha256 of the exact answer bytes, written last. Model contracts are unchanged.
  */
 
 const crypto = require('crypto');
@@ -29,6 +34,7 @@ const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js'
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
 const { toSats } = require('./access-contract-seller');
 const admission = require('./access-contract-admission');
+const { DATA_QUERY_PATH } = require('./contract-data-handler');
 
 const WINDOW = 4096;
 /** The relay's own body limit (backend RELAY_BODY_LIMIT): 64 frames of up to 32 KiB, with room. */
@@ -243,8 +249,10 @@ async function handleContractPost({ nonce, body, headers, res, lookup, verify })
  * @param {()=>({endpointUrl:string, upstreamAuth?:string}|null)} o.upstreamConfig - the agent's upstream, read per call
  * @param {(call:{method:string, path:string, headers:object, body:Buffer, upstreamUrl:string})=>Promise<{status:number,
  *   headers:object, body:Buffer|AsyncIterable<Buffer>}>} [o.upstream] - defaults to contractUpstream over upstreamConfig
+ * @param {{terms(rec):object|null, answer(rec, body:string):Promise<{status:number, bytes:Buffer, rows:number}|{busy:true,
+ *   retryAfter:number}>}|null} [o.data] - 2B Task 3: the agent's data handler (createDataHandler); none, no data contract is served
  */
-function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, now = () => Date.now(), log = () => {},
+function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, data = null, now = () => Date.now(), log = () => {},
   batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS }) {
   const callUpstream = upstream || contractUpstream({ config: upstreamConfig });
   /** The model's output limit as the operator set it (maxOutputTokens), else the whole-output allowance (review M2). */
@@ -390,10 +398,15 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       return control({ nonce, rec, ch, out, reqId, reqCommit, path: head.path, bodyText: parts.map((p) => p.msg.chunk).join('') });
     }
     if (rec.state !== 'active') return out.refuse(reqId, 409, `contract_${rec.state}`);
-    const terms = contractTerms(rec);
-    if (!terms) return out.refuse(reqId, 503, 'upstream_unavailable');
+    // 2B Task 3: a data contract is answered by the data handler, on its one content path; a model one as before.
+    const isData = rec.kind === 'data';
+    if (isData && (String(head.method || 'POST').toUpperCase() !== 'POST' || head.path !== DATA_QUERY_PATH)) {
+      return out.refuse(reqId, 404, 'unknown_path');
+    }
+    const terms = isData ? (data ? data.terms(rec) : null) : contractTerms(rec);
+    if (!terms) return out.refuse(reqId, 503, isData ? 'dataset_unavailable' : 'upstream_unavailable');
     const bodyIn = parts.map((p) => p.msg.chunk).join('');
-    const messages = requestMessages(bodyIn);
+    const messages = isData ? [] : requestMessages(bodyIn);
     const metered = rec.mode !== 'pass';
 
     // 4. The ledger: the balance less what calls in flight hold, then the checkpoint bound (C4); this call's own
@@ -413,9 +426,13 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       return out.refuse(reqId, 409, 'checkpoint_required');
     }
     const unitPriceSats = toSats(String(terms.unitPrice));
-    const reserve = metered ? BigInt(countUnits(terms.tokenizer, messages, '').unitsIn + declaredOutUnits(bodyIn, modelOutUnits())) * unitPriceSats : 0n;
+    // A query is one unit, known before it runs: its reserve is one unit price.
+    const reserve = !metered ? 0n
+      : isData ? unitPriceSats
+        : BigInt(countUnits(terms.tokenizer, messages, '').unitsIn + declaredOutUnits(bodyIn, modelOutUnits())) * unitPriceSats;
     inflight.set(nonce, held + reserve);
     try {
+      if (isData) return await admitAndQuery({ nonce, rec, terms, out, reqId, reqCommit, bodyIn, metered, unitPriceSats, t });
       return await admitAndCall({ nonce, rec, terms, out, reqId, reqCommit, head, bodyIn, messages, metered, unitPriceSats, t });
     } finally {
       const left = (inflight.get(nonce) || 0n) - reserve;
@@ -663,6 +680,18 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const { unitsIn, unitsOut } = charged ? countUnits(terms.tokenizer, messages, responseText(text)) : { unitsIn: 0, unitsOut: 0 };
     const units = unitsIn + unitsOut;
     const price = metered ? BigInt(units) * unitPriceSats : 0n;
+    const receiptBytes = settle({ nonce, out, reqId, reqCommit, unitsIn, unitsOut, price, t });
+    lim.charge(units);
+    out.sealBytes(reqId, receiptBytes);
+    out.finish(OUTCOME_OF(status));
+  }
+
+  /**
+   * The ledger moves by one call, and the receipt's bytes are fixed in the same write. A data receipt is the model
+   * receipt with resultHash (the sha256 of the exact answer bytes) last; a model receipt has no resultHash.
+   */
+  function settle({ nonce, out, reqId, reqCommit, unitsIn, unitsOut, price, t, resultHash = null }) {
+    const units = unitsIn + unitsOut;
     const day = Math.floor(now() / DAY_MS);
     let receiptBytes;
     store.update(nonce, (r) => {
@@ -677,12 +706,62 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       // 1F: the receipt names the one before it and counts calls. Its bytes are fixed here, in the same write as the
       // totals and the hash, so a crash can never leave a sent receipt whose chain disagrees with the ledger.
       const totals = { cumUnits: l.cumUnits, cumPrice: fromSats(BigInt(l.cumPriceSats)), balance: fromSats(dep - BigInt(l.cumPriceSats)) };
-      receiptBytes = out.bytesOf({ reqId, reqCommit, receipt: { unitsIn, unitsOut, price: fromSats(price), ...totals, calls: l.calls, prev: l.lastReceiptHash || ZERO_HASH } });
+      const receipt = { unitsIn, unitsOut, price: fromSats(price), ...totals, calls: l.calls, prev: l.lastReceiptHash || ZERO_HASH };
+      receiptBytes = out.bytesOf({ reqId, reqCommit, receipt: resultHash === null ? receipt : { ...receipt, resultHash } });
       l.lastReceiptHash = crypto.createHash('sha256').update(receiptBytes).digest('hex');
     });
-    lim.charge(units);
+    return receiptBytes;
+  }
+
+  /**
+   * 2B Task 3: one query on a data contract. Admission is the contract's own limits (a pass holds one unit of its daily
+   * cap while the query runs, so concurrent queries never pass it), then the dataset's pool; the handler then reads the
+   * file through the dispatcher's scan gate. Its answer is sealed like a model answer (part 0 with status and headers),
+   * then the receipt: one unit when the status is below 400, else nothing charged. A busy gate, or a handler that
+   * fails, is a content-free refusal (503), not a call. No idempotency key: a repeat is a new query and a new charge.
+   */
+  async function admitAndQuery({ nonce, rec, terms, out, reqId, reqCommit, bodyIn, metered, unitPriceSats, t }) {
+    const lim = limitsFor(nonce, rec, terms);
+    const mine = lim.admit(1);
+    if (!mine.ok) return out.refuse(reqId, 429, mine.reason, { retryAfter: mine.retryAfterSec });
+    const cap = terms.capacity && Number.isInteger(terms.capacity.maxConcurrent) ? { maxConcurrent: terms.capacity.maxConcurrent } : {};
+    const admitted = admission.dataPoolFor(seller, rec.datasetId, cap).admit(`contract:${nonce}`, rec.buyer);
+    const slot = admitted instanceof Promise ? await admitted : admitted;
+    if (typeof slot !== 'function') {
+      mine.done();
+      return out.refuse(reqId, 429, 'busy', { retryAfter: slot.retryAfterSec });
+    }
+    let a = null;
+    try {
+      a = await data.answer(rec, bodyIn);
+    } catch (e) {
+      log(`contract ${nonce.slice(0, 12)}… query failed: ${String((e && e.message) || e).slice(0, 200)}`);
+    } finally {
+      slot();
+    }
+    if (a && a.busy) {
+      mine.done();
+      return out.refuse(reqId, 503, 'dataset_busy', { retryAfter: a.retryAfter });
+    }
+    if (!a || !Number.isInteger(a.status) || !Buffer.isBuffer(a.bytes)) {
+      mine.done();
+      return out.refuse(reqId, 503, 'dataset_unavailable');
+    }
+    const pcs = pieces(a.bytes.toString('utf8'));
+    pcs.forEach((chunk, i) => {
+      const msg = { reqId, reqCommit, part: i, last: i === pcs.length - 1, chunk };
+      if (i === 0) Object.assign(msg, { status: a.status, headers: { 'content-type': 'application/json' } });
+      out.seal(reqId, msg);
+    });
+    const charged = a.status < 400;
+    const unitsIn = charged ? 1 : 0;
+    const price = metered && charged ? unitPriceSats : 0n;
+    const resultHash = crypto.createHash('sha256').update(a.bytes).digest('hex');
+    const receiptBytes = settle({ nonce, out, reqId, reqCommit, unitsIn, unitsOut: 0, price, t, resultHash });
+    lim.charge(unitsIn);
+    mine.done();
     out.sealBytes(reqId, receiptBytes);
-    out.finish(OUTCOME_OF(status));
+    out.finish(OUTCOME_OF(a.status));
   }
 
   async function serve(nonce, bodyText, res) {

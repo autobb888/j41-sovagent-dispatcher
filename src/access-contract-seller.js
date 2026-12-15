@@ -7,8 +7,11 @@
  *  2. rebuild the buyer's J41-CONTRACT text from the record and refuse a 1-byte difference (Relay, Pred and Ts are
  *     the only values taken from the text: the record holds no relay hash, and names the predecessor by id);
  *  3. check the buyer's identity (D5) and verify its signature on the text;
- *  4. BuyerKey is the keyId of the record's buyerKey, Kind is model, and the listing, its terms hash and its pay
- *     address are this seller's own (Wrap is checked by the rebuild: it is computed from the record's intakeWrap);
+ *  4. BuyerKey is the keyId of the record's buyerKey, Kind is model or data, and the listing, its terms hash and its pay
+ *     address are this seller's own (Wrap is checked by the rebuild: it is computed from the record's intakeWrap). A
+ *     data contract (2B Task 3) names a dataset this agent declares (its agent-config.json `datasets`, not retired),
+ *     and its terms hash is the contractTermsHash of the record Junction41 publishes for it (getDataset), whose terms
+ *     hash to it; its currency is the dataset's. Its terms are that record's;
  *  5. SG-ToSeller and its epoch equal the seller's setting, and neither switch is on (I8);
  *  6. Pred and Carry against the local store (C2);
  *  7. the capacity pool: full → a signed J41-CONTRACT-FULL instead (a renewal skips it: it takes over a live slot);
@@ -30,6 +33,7 @@ const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/k
 const {
   buildContractText, buildContractAcceptText, buildContractFullText, contractRef, buildContractDisputeAnswerText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { intakeKeypair } = require('./access-contract-intake');
 
@@ -44,6 +48,7 @@ const DEAD = ['refused', 'expired_unpaid'];
 /** States whose record's confirmed payments reconcile credits. */
 const CREDITABLE = ['active', 'paused', 'suspended', 'ended'];
 const HEX64 = /^[0-9a-f]{64}$/;
+const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
 
 /** A decimal amount (up to 8 places) in satoshis. */
 function toSats(v) {
@@ -86,9 +91,14 @@ function rebuildBuyerText(c) {
  * @param {(listingId: string) => Promise<{termsHash: string, terms: object, payAddresses: string[], sovguard: boolean, sgEpoch?: number}|null>} o.listing
  * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean>)} o.txCheck -
  *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`
+ * @param {null|((datasetId: string) => ({id: string, status: string}|null))} [o.localDataset] - 2B Task 3: the dataset as
+ *   this agent declares it (its agent-config.json `datasets`); none, no data contract is accepted
+ * @param {string[]} [o.payAddresses] - 2B Task 3: this seller's pay addresses, for a data contract (a model one's come
+ *   with its listing)
  */
 function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
+  localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
@@ -115,6 +125,32 @@ function createSellerEngine({
     store.update(c.nonce, (r) => { r.state = okState; });
     store.flush();
     return { ok: true, action: okState === 'accepted' ? 'accepted' : 'full' };
+  }
+
+  /**
+   * 2B Task 3: a data contract's view, as a listing's: the dataset must be one this agent declares (not retired), and
+   * Junction41's record for it (this seller's, this dataset's) must carry terms whose hash is its contractTermsHash and
+   * the contract's Terms, in the contract's currency. {view} | {refuse: reason} | {fail: reason} — fail when
+   * Junction41 cannot be read: nothing is kept, and the next webhook or reconcile asks again (never accepted unread).
+   */
+  async function dataView(c) {
+    const id = c.datasetId;
+    const own = typeof id === 'string' && DATASET_ID_RE.test(id) && typeof localDataset === 'function' ? localDataset(id) : null;
+    if (!own || own.status !== 'active') return { refuse: 'dataset_unknown' };
+    let d;
+    try {
+      d = await client.getDataset(seller, id);
+    } catch (e) {
+      if (e && e.statusCode === 404) return { refuse: 'dataset_not_for_sale' };
+      log(`${tag(c.nonce)} dataset ${id} could not be read from Junction41: ${String((e && e.message) || e).slice(0, 200)}`);
+      return { fail: 'dataset_lookup_failed' };
+    }
+    if (!d || d.seller !== seller || d.datasetId !== id) return { refuse: 'dataset_not_for_sale' };
+    const terms = d.contractTerms === null || d.contractTerms === undefined ? null : parseContractTerms(d.contractTerms, 'data');
+    // The contract's own hash is compared with this one in step 4, as a listing's is.
+    if (!terms || termsHash(terms) !== d.contractTermsHash) return { refuse: 'terms_mismatch' };
+    if (!d.pricing || d.pricing.currency !== c.currency) return { refuse: 'currency_mismatch' };
+    return { view: { termsHash: d.contractTermsHash, terms, payAddresses: [...payAddresses], sovguard: false, sgEpoch: 0 } };
   }
 
   async function openIntake(c) {
@@ -156,9 +192,18 @@ function createSellerEngine({
     let buyerPub = null;
     try { buyerPub = decodeSealPublicKey(c.buyerKey); } catch { /* refused below */ }
     if (!buyerPub || hex(buyerPub.keyId) !== c.buyerKeyId) return refuse(c, 'buyer_key_mismatch');
-    if (c.kind !== 'model') return refuse(c, 'kind_not_available');
-    const l = await listing(c.listingId);
-    if (!l) return refuse(c, 'no_listing');
+    let l;
+    if (c.kind === 'data') {
+      const d = await dataView(c);
+      if (d.fail) return fail(c.nonce, d.fail);
+      if (d.refuse) return refuse(c, d.refuse);
+      l = d.view;
+    } else if (c.kind === 'model') {
+      l = await listing(c.listingId);
+      if (!l) return refuse(c, 'no_listing');
+    } else {
+      return refuse(c, 'kind_not_available');
+    }
     if (l.termsHash !== c.termsHash) return refuse(c, 'terms_mismatch');
     if (!Array.isArray(l.payAddresses) || !l.payAddresses.includes(c.payAddress)) return refuse(c, 'pay_mismatch');
     // 5.
@@ -173,6 +218,8 @@ function createSellerEngine({
       if (!p || p.role !== 'seller' || p.buyer !== c.buyer || p.listing !== c.listingId || !PRED_LIVE.includes(p.state)) {
         return refuse(c, 'bad_carry');
       }
+      // 2B: a renewal is for the same kind and dataset (Junction41's CONTRACT_PRED_MISMATCH).
+      if ((p.kind || 'model') !== c.kind || (p.datasetId ?? null) !== (c.datasetId ?? null)) return refuse(c, 'bad_carry');
       if (c.carry === 'all' && (p.mode !== 'metered_term' || c.mode !== 'metered_term' || p.currency !== c.currency)) {
         return refuse(c, 'bad_carry');
       }
@@ -209,7 +256,8 @@ function createSellerEngine({
     });
     const answer = { text: acceptText, signature: await signer.signMessage(acceptText), sellerSigPk: hex(sellerSigPk), acceptWrap };
     store.create(c.nonce, {
-      role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, kind: c.kind, mode: c.mode, termDays: c.termDays,
+      role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, kind: c.kind, ...(c.kind === 'data' ? { datasetId: c.datasetId } : {}),
+      mode: c.mode, termDays: c.termDays,
       price: c.price, currency: c.currency, pay: c.payAddress, pred, carry: c.carry, ref, buyerKeyId: c.buyerKeyId,
       buyerSigPk: c.buyerSigPk, sellerSigPk: hex(sellerSigPk), state: 'accepting', answer,
       terms: l.terms, // Task 8: calls are priced and limited by the terms agreed here, never the live listing

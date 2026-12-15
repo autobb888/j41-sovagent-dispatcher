@@ -1,0 +1,237 @@
+'use strict';
+/**
+ * Stage 2B Task 3: the seller answers a data contract's sealed queries (design 2026-12-15 §3.4; plan 2B "A query,
+ * exact"). The serve engine (access-contract-serve.js) opens the frames, checks the ledger and admission, and settles
+ * the receipt; this module only turns one query into one answer.
+ *
+ * The query is the sealed request POST /data/query, its body {"where":[…], "q": text, "offset": n}, at most 16 KB:
+ *  - `where` and `q` follow the v2 dataset terms' rules (dataset-filter.js checkFilter: ops by field type, values of the
+ *    declared type, no unsafe text, ≤ 8 conditions, ≤ 32 `in` values, q as Junction41 accepts it), checked against the
+ *    dataset's PUBLISHED fields as they are now; `offset` is an integer ≥ 0 (absent: 0). Each field is optional;
+ *  - the dataset is the contract's, never the body's: a body naming one, or any other key, is refused.
+ * The answer is the compact JSON {"rows":[…],"total":n,"nextOffset":n|null}: the matching rows from `offset` in file
+ * order, at most 100 and at most 1 MB of answer bytes (a page that would pass 1 MB ends at the last row that fits, with
+ * nextOffset there); `total` counts every matching row; nextOffset is null when the page reaches the end. No match is
+ * 200 with rows []. The bytes returned are the exact bytes the buyer receives (the engine hashes them as resultHash).
+ *
+ * Statuses: 200; 400 bad_query; 410 dataset_retired (retired, or no longer published or declared); 500 row_too_large
+ * (one row alone passes 1 MB); 503 dataset_unavailable (the file cannot be read); 504 query_timeout (the filter ran past
+ * 20 s). The dataset's file is read through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate):
+ * when it is full the answer is { busy, retryAfter } and the engine refuses the query 503 with Retry-After.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { checkFilter, compileFilter, DATASET_ID_RE } = require('./dataset-filter');
+const { datasetSource, scanMatches, MAX_DATASET_BYTES, SCAN_BUSY_RETRY_AFTER_S } = require('./dataset-door');
+const { validateCatalog } = require('./dataset-catalog');
+const { catalogPathFor, datasetFileMap } = require('./data-setup');
+
+/** The content path of a data contract (never a /j41/ path: those are control paths). */
+const DATA_QUERY_PATH = '/data/query';
+const QUERY_BODY_MAX = 16 * 1024;
+const MAX_QUERY_ROWS = 100;
+const MAX_ANSWER_BYTES = 1024 * 1024;
+const QUERY_TIMEOUT_MS = 20_000;
+const QUERY_KEYS = ['where', 'q', 'offset'];
+
+const isPlainObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+const TIMEOUT = Symbol('query_timeout');
+
+/** An error answer: its exact bytes, which the receipt hashes like any answer. */
+function reply(status, error, message) {
+  return { status, bytes: Buffer.from(JSON.stringify({ error, message }), 'utf8'), rows: 0 };
+}
+
+/** The body's shape (the filter itself is checked against the dataset's fields later). */
+function readQuery(bodyText) {
+  const text = String(bodyText);
+  if (Buffer.byteLength(text, 'utf8') > QUERY_BODY_MAX) return { ok: false, message: `The query body is larger than ${QUERY_BODY_MAX / 1024} KB.` };
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return { ok: false, message: 'The query body is not JSON.' };
+  }
+  if (!isPlainObject(v)) return { ok: false, message: 'The query body must be an object {"where":[…], "q": text, "offset": n}.' };
+  for (const key of Object.keys(v)) {
+    if (key === 'dataset' || key === 'datasetId') return { ok: false, message: 'A query names no dataset: it runs on the contract\'s dataset.' };
+    if (!QUERY_KEYS.includes(key)) return { ok: false, message: `${key.slice(0, 64)} is not a query field (where, q, offset).` };
+  }
+  const offset = v.offset === undefined ? 0 : v.offset;
+  if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, message: 'offset must be an integer of 0 or more.' };
+  return { ok: true, where: v.where, q: v.q, offset };
+}
+
+/** The exact size of {"rows":[k rows],"total":total,"nextOffset":next} from the rows' own JSON sizes. */
+function answerSize(rowBytes, k, total, next) {
+  let n = '{"rows":['.length + '],"total":'.length + String(total).length + ',"nextOffset":'.length + String(next).length + '}'.length;
+  for (let i = 0; i < k; i += 1) n += rowBytes[i] + (i > 0 ? 1 : 0);
+  return n;
+}
+
+/**
+ * @param {object} o
+ * @param {(datasetId: string) => ({file: string, fields: Array, status: string}|null)} o.datasets - the dataset as this
+ *   seller serves it now (agentDatasets(agentDir).resolve), null when it is no longer published or declared
+ * @param {{acquire(): (Promise<Function>|null)}} o.scanGate - the dispatcher's one scan gate (the door's)
+ * @param {object} [o.docCache] - the door's parsed-document cache, shared
+ */
+function createDataHandler({ datasets, scanGate, docCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS, byteCap = MAX_DATASET_BYTES } = {}) {
+  if (!scanGate || typeof scanGate.acquire !== 'function') throw new Error('A data handler reads through the dispatcher\'s scan gate; none was given');
+  if (typeof datasets !== 'function') throw new Error('A data handler needs the agent\'s datasets');
+
+  /** The terms a data contract is served at: the ones agreed at accept (never the live record), or null. */
+  function terms(rec) {
+    return rec && rec.kind === 'data' && rec.terms && typeof rec.datasetId === 'string' ? rec.terms : null;
+  }
+
+  /** One scan: the page from `offset` within the bounds, and the matching total. Throws TIMEOUT past the deadline. */
+  async function page(file, src, match, offset) {
+    const deadline = now() + timeoutMs;
+    const timed = (row) => {
+      if (now() > deadline) throw TIMEOUT;
+      return match(row);
+    };
+    const rows = [];
+    const rowBytes = [];
+    let kept = '{"rows":['.length;
+    let full = false;
+    let total = 0;
+    await scanMatches(file, src, timed, (r) => {
+      if (total >= offset && !full && rows.length < MAX_QUERY_ROWS) {
+        const b = Buffer.byteLength(JSON.stringify(r), 'utf8');
+        // Keep rows while they alone fit; the exact size, with the tail, is settled below.
+        if (kept + b + (rows.length > 0 ? 1 : 0) > MAX_ANSWER_BYTES) full = true;
+        else {
+          kept += b + (rows.length > 0 ? 1 : 0);
+          rows.push(r);
+          rowBytes.push(b);
+        }
+      }
+      total += 1;
+    });
+    // The page ends at the last row whose answer, tail included, fits in MAX_ANSWER_BYTES.
+    const nextOf = (k) => (offset + k < total ? offset + k : null);
+    let k = rows.length;
+    while (k > 0 && answerSize(rowBytes, k, total, nextOf(k)) > MAX_ANSWER_BYTES) k -= 1;
+    return { rows: rows.slice(0, k), total, nextOffset: nextOf(k) };
+  }
+
+  /**
+   * One query on the contract's dataset.
+   * @returns {Promise<{status: number, bytes: Buffer, rows: number} | {busy: true, retryAfter: number}>}
+   */
+  async function answer(rec, bodyText) {
+    const query = readQuery(bodyText);
+    if (!query.ok) return reply(400, 'bad_query', query.message);
+    const ds = DATASET_ID_RE.test(String(rec && rec.datasetId)) ? datasets(rec.datasetId) : null;
+    if (!ds || ds.status !== 'active') return reply(410, 'dataset_retired', 'This dataset is retired: it answers no more queries.');
+    const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
+    if (!checked.ok) return reply(400, 'bad_query', checked.message);
+    const match = compileFilter({ where: checked.where, q: checked.q }, ds.fields);
+    const slot = scanGate.acquire();
+    if (!slot) return { busy: true, retryAfter: SCAN_BUSY_RETRY_AFTER_S };
+    const release = await slot;
+    try {
+      const src = datasetSource(ds.file, byteCap, docCache);
+      if (src.error) return reply(503, 'dataset_unavailable', 'This dataset\'s file cannot be read on the seller\'s side.');
+      let p;
+      try {
+        p = await page(ds.file, src, match, query.offset);
+      } catch (e) {
+        if (e === TIMEOUT) return reply(504, 'query_timeout', `The filter ran past ${Math.round(timeoutMs / 1000)} s. Narrow it.`);
+        throw e;
+      }
+      if (p.rows.length === 0 && query.offset < p.total) {
+        return reply(500, 'row_too_large', `Row ${query.offset} of this query is larger than 1 MB, so it cannot be answered here. Ask from offset ${query.offset + 1} to pass it.`);
+      }
+      const bytes = Buffer.from(JSON.stringify(p), 'utf8');
+      if (bytes.length > MAX_ANSWER_BYTES) throw new Error('an answer passed 1 MB'); // never: the page is sized above
+      return { status: 200, bytes, rows: p.rows.length };
+    } finally {
+      release();
+    }
+  }
+
+  return { terms, answer };
+}
+
+// ── the agent's datasets, as the runtime serves them ───────────────────────────────────────────────────────────────
+
+/** A small file, parsed again only when it changes (size, mtime, inode); null when absent or unreadable. */
+function fileReader(parse) {
+  const kept = new Map();
+  return (p) => {
+    let st;
+    try { st = fs.statSync(p); } catch { kept.delete(p); return null; }
+    if (!st.isFile()) return null;
+    const key = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    const hit = kept.get(p);
+    if (hit && hit.key === key) return hit.value;
+    let value;
+    try { value = parse(fs.readFileSync(p)); } catch { value = null; }
+    kept.set(p, { key, value });
+    return value;
+  };
+}
+
+/** The published catalog's records by id (the exact bytes whose hash is on chain), or null when it does not validate. */
+const readCatalog = (bytes) => {
+  const v = validateCatalog(bytes);
+  return v.ok ? new Map(v.datasets.map((d) => [d.datasetId, d])) : null;
+};
+
+/** agent-config.json's datasets by id: the file (as the door reads it) and the status (default active). */
+const readLocal = (agentDir) => (bytes) => {
+  const cfg = JSON.parse(bytes.toString('utf8'));
+  const files = datasetFileMap(cfg, agentDir);
+  const out = new Map();
+  for (const d of Array.isArray(cfg && cfg.datasets) ? cfg.datasets : []) {
+    if (!d || typeof d.id !== 'string' || !files.has(d.id) || out.has(d.id)) continue;
+    out.set(d.id, { id: d.id, file: files.get(d.id), status: d.status === undefined ? 'active' : String(d.status) });
+  }
+  return out;
+};
+
+/**
+ * One data agent's datasets. local(id): its own agent-config.json entry ({id, file, status}) or null — what the seller
+ * declares (accept checks it). resolve(id): what a query is served from — the PUBLISHED record's fields and status (as
+ * the door serves a catalog dataset, design §3.5) with the file agent-config.json names; retired when either says so;
+ * null when either no longer has it.
+ */
+function agentDatasets(agentDir) {
+  const catalog = fileReader(readCatalog);
+  const config = fileReader(readLocal(agentDir));
+  const local = (id) => {
+    const m = config(path.join(agentDir, 'agent-config.json'));
+    return (m && m.get(id)) || null;
+  };
+  const published = (id) => {
+    const m = catalog(catalogPathFor(agentDir));
+    return (m && m.get(id)) || null;
+  };
+  return {
+    local,
+    published,
+    resolve(id) {
+      const rec = published(id);
+      const own = local(id);
+      if (!rec || !own) return null;
+      return { file: own.file, fields: rec.fields, status: rec.status === 'active' && own.status === 'active' ? 'active' : 'retired' };
+    },
+  };
+}
+
+/** True when the agent's published catalog has an active dataset with contract terms (it sells data by contract). */
+function sellsDataByContract(agentDir) {
+  let bytes;
+  try { bytes = fs.readFileSync(catalogPathFor(agentDir)); } catch { return false; }
+  const records = readCatalog(bytes);
+  return Boolean(records && [...records.values()].some((d) => d.status === 'active' && d.contractTerms !== undefined));
+}
+
+module.exports = {
+  createDataHandler, agentDatasets, sellsDataByContract, readQuery,
+  DATA_QUERY_PATH, QUERY_BODY_MAX, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_TIMEOUT_MS,
+};

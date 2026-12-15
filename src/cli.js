@@ -8715,6 +8715,9 @@ program
       }
       const isDataAgent = (a) => a.kind === 'data' || String(a.identity || '').toLowerCase().startsWith('pippinapples');
       setOrchardDoor(createOrchardDoor({
+        // 2B Task 3: the dispatcher's one scan gate and document cache, shared with every data contract's queries.
+        scanGate: datasetReadersOf(state).scanGate,
+        docCache: datasetReadersOf(state).docCache,
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
         // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
@@ -14624,10 +14627,11 @@ const WEBHOOK_EVENT_MAP = {
  * until then every key check fails closed (chainvue_unreachable) and no request is accepted.
  */
 function ensureContractRuntime(state, agentInfo, idRaw) {
-  const { createContractRuntime, sellsByContract } = require('./access-contract-runtime');
+  const { createContractRuntime, sellsByContract, sellsDataByContract } = require('./access-contract-runtime');
   if (!state.contractRuntimes) state.contractRuntimes = new Map();
   if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.wif || !agentInfo.iAddress || !agentInfo.address) return false;
-  if (!sellsByContract((idRaw && idRaw.data) || idRaw)) return false;
+  // 2B Task 3: a data seller's contract terms are in its published catalog's records, not on its services entry.
+  if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))) return false;
   const client = new Proxy({}, {
     // Not a thenable: awaiting the client must not call the session.
     get: (_, name) => (name === 'then' || typeof name === 'symbol' ? undefined
@@ -14642,10 +14646,25 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     emit: (type, data) => { if (typeof state.emitEvent === 'function') state.emitEvent(type, { agentId: agentInfo.id, ...data }); },
     // Task 8: the agent's own upstream (its API endpoint config), read per call so a changed endpoint takes effect.
     upstreamConfig: () => (state.proxyContext && state.proxyContext.agentConfigs && state.proxyContext.agentConfigs.get(agentInfo.id)) || null,
+    // 2B Task 3: a data contract's queries read through the door's gate and cache (one per dispatcher).
+    scanGate: datasetReadersOf(state).scanGate,
+    docCache: datasetReadersOf(state).docCache,
   });
   state.contractRuntimes.set(agentInfo.id, rt);
   console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);
   return true;
+}
+
+/**
+ * 2B Task 3: the dispatcher's ONE dataset scan gate and parsed-document cache, made once and shared by the dataset door
+ * and every data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1).
+ */
+function datasetReadersOf(state) {
+  if (!state.datasetReaders) {
+    const { createScanGate, createDocCache } = require('./dataset-door');
+    state.datasetReaders = { scanGate: createScanGate(), docCache: createDocCache() };
+  }
+  return state.datasetReaders;
 }
 
 /** An agent's signed-in Junction41 client, followed lazily (re-login included). Not a thenable. */

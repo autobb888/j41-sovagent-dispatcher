@@ -544,7 +544,9 @@ function createJobReadLimit({ perWindow = JOB_READS_PER_MINUTE, windowMs = QUOTE
 
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
-  scanGate = createScanGate(),
+  // 2B Task 3: the dispatcher makes ONE gate and one parsed-document cache and gives both to the door and to every data
+  // contract's handler (cli.js datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
+  scanGate = createScanGate(), docCache = createDocCache(),
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -671,7 +673,6 @@ function createOrchardDoor({
 
   // ── many data agents, many datasets ──────────────────────────────────────
 
-  const docCache = createDocCache();
   const fileCache = new Map();
   const buyerKeys = createLru(BUYER_KEYS_MAX);
 
@@ -1075,7 +1076,10 @@ module.exports = {
   unitPriceByAgent,
   primaryAddressesVia,
   createScanGate,
+  createDocCache,
+  datasetSource,
   scanMatches,
+  SCAN_BUSY_RETRY_AFTER_S,
   SCAN_MAX_IN_FLIGHT,
   SCAN_QUEUE_MAX,
   SCAN_YIELD_ROWS,

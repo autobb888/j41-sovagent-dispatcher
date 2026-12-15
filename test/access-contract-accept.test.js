@@ -20,7 +20,7 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const { testKey } = require('./helpers/real-identity');
 const { makeContractRequest, resign, sha256Hex, hex } = require('./helpers/contract-fixtures');
 
-const { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore } = require('./helpers/seller-world');
+const { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore, DATASET, DATA_LISTING } = require('./helpers/seller-world');
 
 test('a good request is accepted: the accept wrap opens to the buyer\'s keys and both sides derive one K_contract', async () => {
   const w = await world();
@@ -82,7 +82,8 @@ test('a buyerKey whose keyId is not BuyerKey, another kind, other terms or anoth
   const other = await generateSealKeys(new Uint8Array(crypto.randomBytes(32)), { fromIAddr: BUYER, toIAddr: SELLER, index: 0 });
   w.records.set(req.record.id, { ...req.record, buyerKey: encodeSealPublicKey(other.pub) });
   assert.equal((await w.engine.onContractRequested(req.record.id)).reason, 'buyer_key_mismatch');
-  for (const [over, reason] of [[{ kind: 'data' }, 'kind_not_available'], [{ termsHash: 'cd'.repeat(32) }, 'terms_mismatch'], [{ pay: FEE }, 'pay_mismatch'], [{ listing: 'svc-other' }, 'no_listing']]) {
+  // 2B Task 3: data contracts open (their own tests below); compute and agent are still not sold by contract.
+  for (const [over, reason] of [[{ kind: 'compute' }, 'kind_not_available'], [{ kind: 'agent' }, 'kind_not_available'], [{ termsHash: 'cd'.repeat(32) }, 'terms_mismatch'], [{ pay: FEE }, 'pay_mismatch'], [{ listing: 'svc-other' }, 'no_listing']]) {
     const r = await w.request(over);
     assert.equal((await w.engine.onContractRequested(r.record.id)).reason, reason, JSON.stringify(over));
   }
@@ -375,4 +376,89 @@ test('state: a request refused locally is never credited, whatever the record sa
   assert.equal((await w.engine.onContractEvent('contract.active', req.record.id)).reason, 'unknown');
   assert.equal(w.store.get(req.nonce).state, 'refused');
   assert.equal(w.store.get(req.nonce).ledger.creditedSats, undefined);
+});
+
+// ── 2B Task 3: data contracts. The dataset must be one this agent declares (its agent-config.json `datasets`), and the
+// contract's terms hash must be the published record's contractTermsHash, read from Junction41 (GET /v1/datasets/:seller/:id).
+test('2B: a data contract on a dataset this agent declares, at the published record\'s terms, is accepted; the record keeps its dataset and terms', async () => {
+  const w = await world();
+  const req = await w.dataRequest();
+  assert.deepEqual(await w.engine.onContractRequested(req.record.id), { ok: true, action: 'accepted' });
+  assert.deepEqual(w.datasets.asked, [[SELLER, DATASET]], 'the published record was read for this seller and dataset');
+  const rec = w.store.get(req.nonce);
+  assert.deepEqual([rec.state, rec.kind, rec.datasetId, rec.listing], ['accepted', 'data', DATASET, DATA_LISTING]);
+  assert.deepEqual(rec.terms, w.datasets.terms, 'calls are priced and limited by the record\'s terms');
+  assert.equal(w.answers.length, 1);
+});
+
+test('2B: a data contract on a dataset this agent does not declare (or has retired) is refused, and Junction41 is not asked', async () => {
+  const w = await world();
+  w.datasets.records.set(`${SELLER}/pears`, { ...w.datasets.records.get(`${SELLER}/${DATASET}`), datasetId: 'pears' });
+  const unknown = await w.dataRequest({ dataset: 'pears' });
+  assert.equal((await w.engine.onContractRequested(unknown.record.id)).reason, 'dataset_unknown');
+  assert.equal(w.store.get(unknown.nonce).state, 'refused');
+  const none = await w.dataRequest({ dataset: null });
+  assert.equal((await w.engine.onContractRequested(none.record.id)).reason, 'dataset_unknown', 'a data contract with no dataset');
+  w.datasets.local.set(DATASET, { id: DATASET, file: 'apples.json', status: 'retired' });
+  const retired = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(retired.record.id)).reason, 'dataset_unknown');
+  assert.deepEqual(w.datasets.asked, []);
+  assert.equal(w.answers.length, 0);
+});
+
+test('2B: a data contract whose terms are not the published record\'s is refused; so is one in another currency, or a record not this dataset\'s', async () => {
+  const w = await world();
+  const other = await w.dataRequest({ termsHash: 'cd'.repeat(32) });
+  assert.equal((await w.engine.onContractRequested(other.record.id)).reason, 'terms_mismatch');
+  // The record's own hash must be the hash of its terms: a record that disagrees with itself offers nothing.
+  const key = `${SELLER}/${DATASET}`;
+  const good = w.datasets.records.get(key);
+  w.datasets.records.set(key, { ...good, contractTerms: { ...good.contractTerms, unitPrice: '0.0002' } });
+  const tampered = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(tampered.record.id)).reason, 'terms_mismatch');
+  w.datasets.records.set(key, { ...good, contractTerms: null, contractTermsHash: null });
+  const noTerms = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(noTerms.record.id)).reason, 'terms_mismatch');
+  w.datasets.records.set(key, good);
+  const currency = await w.dataRequest({ currency: 'VRSC' });
+  assert.equal((await w.engine.onContractRequested(currency.record.id)).reason, 'currency_mismatch');
+  w.datasets.lookup = async () => ({ ...good, seller: OTHER_BUYER });
+  const elsewhere = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(elsewhere.record.id)).reason, 'dataset_not_for_sale');
+  w.datasets.lookup = async () => ({ ...good, datasetId: 'pears' });
+  const renamed = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(renamed.record.id)).reason, 'dataset_not_for_sale');
+  w.datasets.lookup = null;
+  w.datasets.records.delete(key);
+  const gone = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(gone.record.id)).reason, 'dataset_not_for_sale', 'Junction41 no longer sells it (404)');
+  assert.equal(w.answers.length, 0);
+});
+
+test('2B: when Junction41 cannot be read the data contract is not accepted, nothing is kept, and the next webhook tries again', async () => {
+  const w = await world();
+  w.datasets.lookup = async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { statusCode: 503 }); };
+  const req = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(req.record.id)).reason, 'dataset_lookup_failed');
+  assert.equal(w.store.has(req.nonce), false, 'fail closed, not refused for good');
+  assert.equal(w.answers.length, 0);
+  w.datasets.lookup = null;
+  assert.deepEqual(await w.engine.onContractRequested(req.record.id), { ok: true, action: 'accepted' });
+});
+
+test('2B: a data renewal is for the same dataset: a predecessor on another dataset, or a model one, is a bad carry', async () => {
+  const w = await world({ maxContracts: 5 });
+  const live = (nonce, over) => w.store.create(nonce, { role: 'seller', buyer: BUYER, listing: DATA_LISTING, kind: 'data', datasetId: DATASET, mode: 'metered_term', currency: 'VRSCTEST', state: 'active', ...over });
+  const pears = crypto.randomBytes(32).toString('hex');
+  live(pears, { datasetId: 'pears' });
+  const model = crypto.randomBytes(32).toString('hex');
+  live(model, { kind: 'model', datasetId: undefined });
+  const same = crypto.randomBytes(32).toString('hex');
+  live(same);
+  for (const pred of [pears, model]) {
+    const r = await w.dataRequest({ pred, carry: '0' });
+    assert.equal((await w.engine.onContractRequested(r.record.id)).reason, 'bad_carry', pred);
+  }
+  const ok = await w.dataRequest({ pred: same, carry: '0' });
+  assert.deepEqual(await w.engine.onContractRequested(ok.record.id), { ok: true, action: 'accepted' });
 });

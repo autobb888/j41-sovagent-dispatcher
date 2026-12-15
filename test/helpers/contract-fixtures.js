@@ -14,7 +14,7 @@ const hex = (u8) => Buffer.from(u8).toString('hex');
 async function makeContractRequest({
   buyer, buyerKey, seller, sellerIntakePub, sgEpoch = 0, listing = 'svc-model-1', kind = 'model', mode = 'metered_term', term = 30,
   termsHash, price = '0.0001', currency = 'VRSCTEST', pay, fee = '0', feePay, pred = null, carry = '0', sgToBuyer = false,
-  sgToSeller = false, ts = Math.floor(Date.now() / 1000), wrapTo = null,
+  sgToSeller = false, ts = Math.floor(Date.now() / 1000), wrapTo = null, dataset = null,
 }) {
   const nonce = crypto.randomBytes(32).toString('hex');
   const buyerSeal = await generateSealKeys(new Uint8Array(crypto.randomBytes(32)), { fromIAddr: buyer, toIAddr: seller, index: 0 });
@@ -28,13 +28,13 @@ async function makeContractRequest({
   const edPub = Buffer.from(ed.publicKey.export({ format: 'jwk' }).x, 'base64url');
   const relayToken = crypto.randomBytes(32);
   const fields = {
-    nonce, buyer, seller, listing, dataset: null, kind, mode, term, termsHash, price, currency, pay, fee, feePay,
+    nonce, buyer, seller, listing, dataset, kind, mode, term, termsHash, price, currency, pay, fee, feePay,
     buyerKey: hex(buyerSeal.pub.keyId), buyerSig: sha256Hex(edPub), relay: sha256Hex(relayToken), wrap: wrapHash(intakeWrap),
     sgToBuyer, sgToSeller, sgEpoch, pred, carry, ts,
   };
   const text = buildContractText(fields);
   const record = {
-    id: crypto.randomUUID(), nonce, buyer, seller, listingId: listing, datasetId: null, kind, mode, termDays: term, termsHash,
+    id: crypto.randomUUID(), nonce, buyer, seller, listingId: listing, datasetId: dataset, kind, mode, termDays: term, termsHash,
     price, currency, payAddress: pay, fee, feeAddress: feePay, buyerKey: encodeSealPublicKey(buyerSeal.pub), buyerKeyId: hex(buyerSeal.pub.keyId),
     buyerSigPk: hex(edPub), sellerSigPk: null, intakeWrap, intakeWrapHash: wrapHash(intakeWrap), acceptWrap: null, acceptWrapHash: null,
     ref: contractRef(text), sgBuyer: sgToBuyer, sgSeller: sgToSeller, sgEpoch, predecessorId: null, carry,

@@ -10,6 +10,7 @@ const { createContractSigner } = require('../../src/sign-broker');
 const intake = require('../../src/access-contract-intake');
 const { testKey } = require('./real-identity');
 const { makeContractRequest } = require('./contract-fixtures');
+const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const SELLER = 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH';
 const BUYER = 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km';
@@ -22,7 +23,23 @@ const NOW = Math.floor(Date.now() / 1000);
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'accept-')); }
 const plainKeystore = { isUnlocked: () => false };
 
-async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null } = {}) {
+// 2B Task 3: a data seller's dataset `apples`: its terms (as a catalog record carries them), the record Junction41 serves
+// for it (GET /v1/datasets/:seller/:datasetId), and its entry in the seller's own agent-config.json `datasets`.
+const DATASET = 'apples';
+const DATA_LISTING = 'svc-data-1';
+function dataTermsOf(over = {}) {
+  return parseContractTerms({ modes: ['per_request', 'metered_term', 'pass'], unit: 'query', unitPrice: '0.0001', minDeposit: '0',
+    termOptions: [{ days: 30, passPrice: '1' }], fairUse: { rps: 1000, concurrent: 64, dailyUnits: 10 },
+    capacity: { maxContracts: 5, maxConcurrent: 2 }, ...over }, 'data');
+}
+function dataRecordOf(terms, over = {}) {
+  return { seller: SELLER, sellerName: 'seller', datasetId: DATASET, title: 'Apples', description: 'Apples by colour', rows: 3, bytes: 100,
+    fields: [{ name: 'id', type: 'number' }, { name: 'color', type: 'string' }, { name: 'name', type: 'string' }],
+    pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: terms, contractTermsHash: termsHash(terms), serviceId: DATA_LISTING,
+    catalogState: 'verified', ...over };
+}
+
+async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {} } = {}) {
   const sellerKey = testKey();
   const buyerKey = testKey();
   const intakeStore = intake.createIntakeStore(tmpDir(), { keystore: plainKeystore });
@@ -36,7 +53,25 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   const events = [];
   const disputes = new Map();
   const disputeAnswers = [];
+  // 2B Task 3: Junction41's published dataset records by `seller/datasetId` (absent: 404), and the seller's local
+  // datasets config by id. `datasets.lookup`, when set, answers getDataset instead (a failing lookup).
+  const terms = dataTermsOf(dataTerms);
+  const datasets = {
+    terms,
+    termsHash: termsHash(terms),
+    records: new Map([[`${SELLER}/${DATASET}`, dataRecordOf(terms)]]),
+    local: new Map([[DATASET, { id: DATASET, file: 'apples.json', status: 'active' }]]),
+    lookup: null,
+    asked: [],
+  };
   const client = {
+    getDataset: async (seller, id) => {
+      datasets.asked.push([seller, id]);
+      if (datasets.lookup) return datasets.lookup(seller, id);
+      const r = datasets.records.get(`${seller}/${id}`);
+      if (!r) throw Object.assign(new Error('No such dataset for sale'), { statusCode: 404, code: 'DATASET_NOT_FOUND' });
+      return r;
+    },
     getContract: async (id) => records.get(id),
     listContracts: async (q = {}) => [...records.values()].filter((r) => r.seller === SELLER && (!q.state || r.state === q.state)),
     acceptContract: async (id, body) => {
@@ -67,6 +102,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
       : { ok: false, reason: 'chain_mismatch' }) },
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
+    localDataset: (id) => datasets.local.get(id) || null, payAddresses: [PAY],
     now: () => NOW, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
   });
   const request = async (over = {}) => {
@@ -75,7 +111,9 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     records.set(req.record.id, req.record);
     return req;
   };
-  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, client, events, disputes, disputeAnswers };
+  /** A data contract request on `apples` at its published terms (2B Task 3). */
+  const dataRequest = (over = {}) => request({ kind: 'data', dataset: DATASET, listing: DATA_LISTING, termsHash: datasets.termsHash, ...over });
+  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, dataRequest, datasets, client, events, disputes, disputeAnswers };
 }
 
-module.exports = { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore };
+module.exports = { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore, DATASET, DATA_LISTING, dataTermsOf, dataRecordOf };

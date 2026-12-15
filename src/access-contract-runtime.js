@@ -17,6 +17,7 @@ const { createSellerEngine } = require('./access-contract-seller');
 const { readOnChainServices, findOne, serviceTypeOf } = require('./onchain-listing');
 const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const { createDataHandler, agentDatasets, sellsDataByContract } = require('./contract-data-handler');
 
 const RETIRE_AFTER_SECONDS = 2 * 3600;
 const RECONCILE_MS = 5 * 60_000;
@@ -55,6 +56,9 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {string} o.wif - the agent's key; it goes only to the constrained signers
  * @param {object} o.client - the agent's signed-in Junction41 client (getContract, acceptContract, putKeyBinding, …)
  * @param {{getIdentityAt?: Function}} o.chainvue - chainvue, when configured (unconfigured: every key check fails closed)
+ * @param {object} [o.scanGate] - 2B Task 3: the dispatcher's one dataset scan gate (the door's); none, no data contract
+ *   is served (its queries are refused 503, never read through a second gate)
+ * @param {object} [o.docCache] - 2B Task 3: the door's parsed-document cache, shared
  */
 function createContractRuntime({
   iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
@@ -65,6 +69,7 @@ function createContractRuntime({
   context = null,
   // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
   emit = () => {},
+  scanGate = null, docCache = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -72,10 +77,13 @@ function createContractRuntime({
   const keyChecker = context ? context.keyChecker : createKeyChecker({
     j41, chainvue: chainvueSource(chainvue), client, state: createKeyCheckState(agentDir), network, now,
   });
+  // 2B Task 3: the agent's datasets (its published catalog and agent-config.json), for accept and for queries.
+  const datasets = agentDatasets(agentDir);
   const engine = createSellerEngine({
     seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, now, log,
     signer: createContractSigner({ wif, network, seller: iAddress }),
     listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
+    localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
     random: crypto.randomBytes, emit,
   });
   const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
@@ -109,7 +117,8 @@ function createContractRuntime({
   };
 
   store.start();
-  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, log });
+  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache }) : null;
+  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
   const every = setIntervalFn(reconcile, RECONCILE_MS);
@@ -161,4 +170,4 @@ function createContractContexts({ agentDir, keystore, network, client, chainvue 
   };
 }
 
-module.exports = { createContractRuntime, createContractContexts, sellsByContract, sellerListing, RETIRE_AFTER_SECONDS };
+module.exports = { createContractRuntime, createContractContexts, sellsByContract, sellsDataByContract, sellerListing, RETIRE_AFTER_SECONDS };

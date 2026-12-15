@@ -205,6 +205,19 @@ function upstreamIdOf(url) {
 function poolFor(url, opts = {}) {
   const id = upstreamIdOf(url);
   if (!id) throw new Error('An upstream is an http(s) URL');
+  return poolById(id, opts);
+}
+
+/**
+ * 2B Task 3: the pool of one dataset's queries, keyed data:<seller>/<datasetId> (the seller's i-address too: one
+ * dispatcher may run two data agents with a dataset of the same id). Its size is the data terms' maxConcurrent. The
+ * file scans themselves are bounded again by the dispatcher's one scan gate.
+ */
+function dataPoolFor(seller, datasetId, opts = {}) {
+  return poolById(`data:${seller}/${datasetId}`, opts);
+}
+
+function poolById(id, opts) {
   let pool = pools.get(id);
   if (!pool) {
     pool = createPool({ upstreamId: id, maxConcurrent: defaultMax(), ...opts });
@@ -244,6 +257,8 @@ const utcDay = (ms) => Math.floor(ms / 86_400_000);
 /**
  * A contract's own limits, before the pool: its fair-use rps (a bucket of rps tokens) and concurrency, and for a pass
  * its daily unit cap (UTC days). admit() → {ok, done()} or {reject: 429, retryAfterSec, reason}; charge(units) counts.
+ * admit(hold) holds `hold` units of the cap until done() (2B Task 3: a query is one unit, known before it runs, so
+ * concurrent queries cannot pass the cap); the caller charges what it used before done().
  */
 function perContractLimits(contract, { now = Date.now, usedToday = 0 } = {}) {
   const fu = contract.fairUse || {};
@@ -253,6 +268,7 @@ function perContractLimits(contract, { now = Date.now, usedToday = 0 } = {}) {
   const burst = Math.max(1, rps);
   const bucket = { tokens: burst, lastRefill: now() };
   let inFlight = 0;
+  let held = 0;
   let day = utcDay(now());
   let used = usedToday;
   const rollDay = (t) => {
@@ -262,18 +278,19 @@ function perContractLimits(contract, { now = Date.now, usedToday = 0 } = {}) {
     }
   };
   return {
-    admit() {
+    admit(hold = 0) {
       const t = now();
       rollDay(t);
-      if (cap !== null && used >= cap) {
+      if (cap !== null && used + held + Math.max(hold, 1) > cap) {
         return { reject: 429, reason: 'daily_cap', retryAfterSec: Math.max(1, Math.ceil(((day + 1) * 86_400_000 - t) / 1000)) };
       }
       if (inFlight >= concurrent) return { reject: 429, reason: 'concurrency', retryAfterSec: 1 };
       const r = takeToken(bucket, t, rps, burst);
       if (!r.allowed) return { reject: 429, reason: 'rps', retryAfterSec: r.retryAfterSec };
       inFlight += 1;
+      held += hold;
       let done = false;
-      return { ok: true, done: () => { if (!done) { done = true; inFlight -= 1; } } };
+      return { ok: true, done: () => { if (!done) { done = true; inFlight -= 1; held -= hold; } } };
     },
     charge(units) {
       rollDay(now());
@@ -297,6 +314,6 @@ function _resetPools() {
 }
 
 module.exports = {
-  createPool, poolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, poolStats, _resetPools,
+  createPool, poolFor, dataPoolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, poolStats, _resetPools,
   DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_BOUND,
 };
