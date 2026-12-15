@@ -366,10 +366,14 @@ test('fix 2: a top-up the seller does not count yet is waited for out of the two
   await refused(w, 'no_credit');
   await refused(w, 'no_credit');
   assert.equal(counted(w)[2], 2);
-  // A top-up that would not pay for a call either changes nothing: the buyer is out of credit.
-  w.store.update(w.localId, (r) => { r.topups[0].amount = '0.1'; });
-  await refused(w, 'no_credit');
-  assert.equal(counted(w)[2], 2);
+  // One that Junction41 did not take, or that would not pay for a call either, changes nothing: the buyer is out of credit.
+  for (const x of [{ failed: 'report: TX_INVALID' }, { owed: true }, { amount: '0.1' }]) {
+    const [tu] = w.rec().topups;
+    w.store.update(w.localId, (r) => { r.topups = [{ ...tu, ...x }]; });
+    await refused(w, 'no_credit');
+    assert.equal(counted(w)[2], 2, Object.keys(x)[0]);
+    w.store.update(w.localId, (r) => { r.topups = [tu]; });
+  }
 });
 
 test('fix 2: a call refused no_credit for what the buyer\'s own other call holds is not the seller failing; alone, it is', async (t) => {
@@ -469,6 +473,11 @@ test('fix 2: while Junction41 says active it is the seller failing; Junction41 i
   await refused(w, 'contract_suspended');
   w.client.getContract = real;
   assert.equal(counted(w)[2], 6);
+  // Suspended at Junction41 since: the next minute's question finds it.
+  w.w.records.set(w.id, { ...w.w.records.get(w.id), state: 'suspended' });
+  w.clock += 60;
+  await refused(w, 'contract_suspended');
+  assert.deepEqual([w.rec().state, counted(w)[2]], ['suspended', 6]);
 });
 
 test('fix 2: contract_paused for a call that was out when this buyer paused is its own doing', async (t) => {
