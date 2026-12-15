@@ -338,3 +338,21 @@ test('primaryAddressesVia uses a keys answer only when it names the identity ask
   // On testnet `.vrsc` is a sub-ID under a currency named vrsc, not the same identity.
   assert.equal(await via(keys())('russethire.agentplatform.vrsc@'), null);
 });
+
+// Final fix wave (M-3, M-8): Junction41 records the unit price a job was hired at (datasetTerms.unitPrice); the legacy
+// door serves the job at it, not at the listing's price now.
+test('a legacy job carrying its hired unit price is served at it, whatever the listing says now', async () => {
+  const hired = (over) => job({ datasetTerms: { ...job().datasetTerms, catalogHash: 'legacy', unitPrice: '0.0001', unitCurrency: 'VRSCTEST', ...over } });
+  // red + sweet is 2 rows; paid 0.0002. The listing now asks 0.0005 a row (that would be PAYMENT_SHORT).
+  const door = doorFor(hired(), docPath, { unitPrice: '0.0005' });
+  const rows = await door.rowsForToken((await openToken(door)).token, new URLSearchParams());
+  assert.equal(rows.error, undefined, JSON.stringify(rows));
+  assert.equal(rows.items.length, 2);
+  assert.deepEqual([rows.unitPrice, rows.amount], ['0.00010000', '0.00020000']);
+  // No hired price (a job from before it was recorded): the listing's price now, as before.
+  const old = doorFor(job(), docPath, { unitPrice: '0.0005' });
+  assert.equal((await old.rowsForToken((await openToken(old)).token, new URLSearchParams())).error, 'PAYMENT_SHORT');
+  // A hired price the door cannot read is no price (fail closed).
+  const bad = doorFor(hired({ unitPrice: 'cheap' }), docPath, { unitPrice: '0.0001' });
+  assert.equal((await bad.rowsForToken((await openToken(bad)).token, new URLSearchParams())).error, 'DATASET_UNIT_PRICE');
+});

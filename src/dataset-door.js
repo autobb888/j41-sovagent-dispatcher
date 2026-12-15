@@ -85,6 +85,17 @@ function termsFromJob(job) {
   return { version: 1, dataset: DEFAULT_DATASET_ID, normalized, hash: String(hash) };
 }
 
+/**
+ * Final fix wave (M-3, M-8): the per-row price and currency Junction41 recorded when the job was hired
+ * (datasetTerms.unitPrice / unitCurrency: the catalog entry's, or for `default` the listing's), or null for a job hired
+ * before they were recorded. A paid job is served at it, so a price change after the hire never makes it short.
+ */
+function hiredPricing(job) {
+  const t = job && job.datasetTerms;
+  if (!t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '') return null;
+  return { amount: String(t.unitPrice), currency: typeof t.unitCurrency === 'string' ? t.unitCurrency : null };
+}
+
 function idKey(value) {
   return String(value || '').replace(/@+$/, '').toLowerCase();
 }
@@ -779,8 +790,10 @@ function createOrchardDoor({
           if (!same) return null;
         }
       }
-      // The price is read first (it may ask Junction41); the count and the page then hold one slot of the scan gate.
-      const price = await unitPriceNow({ job: paid.job });
+      // The price is the one the job was hired at (M-8), else read now (it may ask Junction41); the count and the page
+      // then hold one slot of the scan gate.
+      const hired = hiredPricing(paid.job);
+      const price = hired ? hired.amount : await unitPriceNow({ job: paid.job });
       return gated(async () => {
         const counted = await matchCount(paid.terms.normalized);
         if (counted && counted.error) return counted;
@@ -917,14 +930,17 @@ function createOrchardDoor({
       const m = matcherFor(terms.where, terms.q, rec);
       if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
       // Fix round 1 (I2): the job bought floor(amount / per-row price) rows, in the dataset's currency. It is served the
-      // first that many matching rows in file order, so rows the seller adds later never make a paid job short.
-      if (!sameCurrency(paid.job.currency, rec.pricing && rec.pricing.currency)) {
+      // first that many matching rows in file order, so rows the seller adds later never make a paid job short. The
+      // price is the one the job was hired at (final fix wave, M-3), else the catalog's now (a job from before it was
+      // recorded).
+      const pricing = hiredPricing(paid.job) || rec.pricing;
+      if (!sameCurrency(paid.job.currency, pricing && pricing.currency)) {
         return {
           error: 'DATASET_CURRENCY_MISMATCH',
-          message: `This dataset is priced in ${rec.pricing && rec.pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
+          message: `This dataset is priced in ${pricing && pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
         };
       }
-      const bought = paidDatasetRows({ paid: paid.job.amount, pricing: rec.pricing });
+      const bought = paidDatasetRows({ paid: paid.job.amount, pricing });
       if (!bought.ok) return { error: bought.code, message: bought.message };
       if (bought.rows === 0) {
         return {

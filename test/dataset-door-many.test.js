@@ -1200,3 +1200,39 @@ test('I-2: a miss is kept per route — a job asked for at another seller\'s pat
     f.cleanup();
   }
 });
+
+// ── final fix wave (M-3): a paid catalog job is served at the unit price and currency it was hired at ──
+
+test('M-3: a paid catalog job is served at its hired unit price and currency, not the catalog\'s price now', async () => {
+  const hired = (id, over) => {
+    const j = v2Job(id, { seller: IA, dataset: 'pears', where: [], amount: '0.03' });
+    j.datasetTerms = { ...j.datasetTerms, catalogHash: 'a'.repeat(64), unitPrice: '0.0002', unitCurrency: 'VRSCTEST', ...over };
+    return j;
+  };
+  const jobs = { 'job-h': hired('job-h'), 'job-old': v2Job('job-old', { seller: IA, dataset: 'pears', where: [], amount: '0.03' }), 'job-bad': hired('job-bad', { unitPrice: 'cheap' }) };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const th = await open(port, 'job-h');
+    const told = await open(port, 'job-old');
+    const tbad = await open(port, 'job-bad');
+    // The seller republishes: pears now 0.0004 a row, priced in another currency.
+    fs.writeFileSync(catalogPathFor(f.a.dir), buildCatalog([
+      record('orchard-2026', { rows: 12 }), record('pears', { amount: '0.0004', currency: 'tBTC.vETH', rows: 250 }),
+    ]).bytes);
+    const r = await request(port, `/j41/datasets/${IA}/pears`, bearer(th));
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual([r.json.count, r.json.paidRows, r.json.unitPrice, r.json.currency, r.json.amount], [150, 150, '0.00020000', 'VRSCTEST', '0.03000000']);
+    // A job hired before the price was recorded: the catalog's price now (here a currency the job is not in).
+    const o = await request(port, `/j41/datasets/${IA}/pears`, bearer(told));
+    assert.equal(o.status, 409, o.text);
+    assert.equal(o.json.error, 'DATASET_CURRENCY_MISMATCH');
+    // An unreadable hired price serves nothing.
+    const b = await request(port, `/j41/datasets/${IA}/pears`, bearer(tbad));
+    assert.equal(b.json.items, undefined);
+    assert.equal(b.json.error, 'DATASET_UNIT_PRICE');
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
