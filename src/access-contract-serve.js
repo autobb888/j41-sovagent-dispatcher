@@ -60,6 +60,8 @@ const UNDECLARED_OUT_UNITS = 32768;
 /** A pass-only listing may name no tokenizer; its daily cap is still counted, with this one. */
 const FALLBACK_TOKENIZER = 'j41-utf8-4';
 const DAY_MS = 86_400_000;
+/** Seconds to wait before another call while a payment is unconfirmed: the runtime's first recheck is 5 s away. */
+const PAYMENT_RETRY_S = 5;
 /** Control paths take any state a contract can still be accounted in (C4); content takes only active. */
 const CONTROL_STATES = ['active', 'paused', 'suspended', 'ended'];
 const CHECKPOINT_RE = /^J41-CONTRACT-CHECKPOINT\|v:1\|Nonce:([0-9a-f]{64})\|Seq:(\d{1,15})\|Units:(\d{1,15})\|Price:(\d{1,12}(?:\.\d{1,8})?)\|Final:([01])\|Ts:(\d{1,12})$/;
@@ -261,9 +263,11 @@ async function handleContractPost({ nonce, body, headers, res, lookup, verify })
  *   retryAfter:number}>}|null} [o.data] - 2B Task 3: the agent's data handler (createDataHandler); none, no data contract is served
  * @param {{enter(o?: object): (() => void)|null, closed(): boolean}|null} [o.gate] - the dispatcher's contract gate: every
  *   call is counted in and out; once it is closed, content is refused 503 seller_stopping and control paths still answer
+ * @param {(nonce: string) => Promise<unknown>|null} [o.crediting] - the checks running on a contract's payments (the seller
+ *   engine's), which a call that finds nothing paid waits for
  */
 function createServeEngine({ seller, store, client, upstreamConfig, upstream = null, data = null, now = () => Date.now(), log = () => {},
-  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS, gate = null }) {
+  batchMs = BATCH_MS, batchBytes = BATCH_BYTES, keepAliveMs = KEEPALIVE_MS, gate = null, crediting = () => null }) {
   const callUpstream = upstream || contractUpstream({ config: upstreamConfig });
   /** The model's output limit as the operator set it (maxOutputTokens), else the whole-output allowance (review M2). */
   const modelOutUnits = () => {
@@ -425,14 +429,32 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
 
     // 4. The ledger: the balance less what calls in flight hold, then the checkpoint bound (C4); this call's own
     //    worst case is held from here, with no await before it, until it settles (reserve-then-settle).
-    const L = rec.ledger || {};
+    const unitPriceSats = toSats(String(terms.unitPrice));
+    const balance = () => {
+      const r = store.get(nonce);
+      const L = r.ledger || {};
+      const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
+      const held = inflight.get(nonce) || 0n;
+      const free = deposits - BigInt(L.cumPriceSats || '0') - held;
+      const waiting = Array.isArray(r.unconfirmed) && r.unconfirmed.length > 0; // a payment the seller's node has not confirmed
+      // Fix round 1 (M3): a query's price is known before it runs, so one the balance cannot pay is refused like an empty
+      // balance; nothing is overdrawn. A pass is paid once, so only the payment for it is waited for.
+      const unpaid = metered ? free <= 0n || (isData && free < unitPriceSats) : waiting && deposits === 0n;
+      return { L, deposits, held, unpaid, waiting };
+    };
+    // Wiring fix wave (R3): the contract is active before its payment has been checked, so the first call after a purchase
+    // can come in meanwhile. It waits for that check (a bounded request); one between two checks is told to call again.
+    let bal = balance();
+    if (bal.unpaid && crediting(nonce)) {
+      await crediting(nonce);
+      const state = store.get(nonce).state;
+      if (state !== 'active') return out.refuse(reqId, 409, `contract_${state}`);
+      bal = balance();
+    }
+    const { L, deposits, held, unpaid, waiting } = bal;
     const t = now();
-    const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
-    const held = inflight.get(nonce) || 0n;
-    const free = deposits - BigInt(L.cumPriceSats || '0') - held;
-    // Fix round 1 (M3): a query's price is known before it runs, so one the balance cannot pay is refused like an empty
-    // balance; nothing is overdrawn.
-    if (metered && (free <= 0n || (isData && free < toSats(String(terms.unitPrice))))) {
+    if (unpaid && waiting) return out.refuse(reqId, 503, 'payment_unconfirmed', { retryAfter: PAYMENT_RETRY_S });
+    if (unpaid) {
       // I4: a checkpoint proposal at the seller's totals; once the buyer countersigns, the statement goes to Junction41.
       afterCheckpoint(nonce);
       return out.refuse(reqId, 402, 'no_credit', { checkpoint: proposal(nonce, rec, ch) });
@@ -442,7 +464,6 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       || (metered && deposits > 0n && BigInt(u.priceSats || '0') * 10n >= deposits)) {
       return out.refuse(reqId, 409, 'checkpoint_required');
     }
-    const unitPriceSats = toSats(String(terms.unitPrice));
     // A query is one unit, known before it runs: its reserve is one unit price.
     const reserve = !metered ? 0n
       : isData ? unitPriceSats

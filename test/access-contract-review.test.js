@@ -69,6 +69,7 @@ test('review 10: two events crediting one payment at once credit it once', async
   release();
   await Promise.all([p1, p2]);
   const rec = w.store.get(a.nonce);
+  assert.equal('unconfirmed' in rec, false);
   assert.equal(rec.ledger.creditedSats, '500000000');
   assert.deepEqual(rec.ledger.creditedTxids, [TX1]);
 });

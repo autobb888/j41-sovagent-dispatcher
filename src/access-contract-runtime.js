@@ -152,7 +152,7 @@ function createContractRuntime({
     engine.endSold(rec.nonce, why).catch((e) => log(`contracts: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`));
   };
   const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache, onUnservable }) : null;
-  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate });
+  const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate, crediting: (n) => engine.crediting(n) });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
   const every = setIntervalFn(reconcile, RECONCILE_MS);

@@ -31,8 +31,8 @@ function fakeRes() {
 }
 
 /** An active contract on the seller, and a buyer that seals requests to it and opens the answers. */
-async function served({ mode = 'metered_term', credited = '5', unitPrice = '0.0001', upstream = null, state = 'active', now, dailyUnits = null, opts = {} } = {}) {
-  const w = await world({ maxContracts: 5, listingOver: { terms: { capacity: { maxContracts: 5, maxConcurrent: 2 }, unitPrice, tokenizer: 'j41-utf8-4',
+async function served({ mode = 'metered_term', credited = '5', unitPrice = '0.0001', upstream = null, state = 'active', now, dailyUnits = null, txCheck = null, opts = {} } = {}) {
+  const w = await world({ txCheck, maxContracts: 5, listingOver: { terms: { capacity: { maxContracts: 5, maxConcurrent: 2 }, unitPrice, tokenizer: 'j41-utf8-4',
     fairUse: { rps: 1000, concurrent: 64, dailyUnits } } } });
   const req = await w.request({ mode });
   await w.engine.onContractRequested(req.record.id);
@@ -47,7 +47,7 @@ async function served({ mode = 'metered_term', credited = '5', unitPrice = '0.00
   const engine = createServeEngine({
     seller: SELLER, store: w.store, client: w.client, log: () => {}, now,
     upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }),
-    upstream: upstream || okUpstream(calls), ...opts,
+    upstream: upstream || okUpstream(calls), crediting: (n) => w.engine.crediting(n), ...opts,
   });
   const b = { w, req, nonce, kContract, keys, sellerPub, buyerSeed, calls, engine, seq: 0, window: new ReplayWindow(4096), confirmed: false };
   /** Seal one request's parts (part 0 carries method, path and headers). */
@@ -595,6 +595,63 @@ test('/j41/checkpoint: Final:1 is taken only on an ended contract, and posted be
   const r = await b.control('/j41/checkpoint', b.cp({ final: true }));
   assert.equal(r.head.status, 200);
   assert.equal(posted, true, 'awaited, not fired');
+});
+
+test('wiring R3: a contract whose payment the seller\'s node has not seen yet is refused payment_unconfirmed, never no_credit', async () => {
+  for (const mode of ['metered_term', 'pass']) {
+    let seen = false;
+    const b = await served({ mode, txCheck: async () => seen });
+    assert.deepEqual(recordOnDisk(b).unconfirmed, [TX], 'kept, so a restarted seller answers the same');
+    const r = await b.call('abcd');
+    assert.deepEqual([r.msgs[0].status, r.msgs[0].reason, r.msgs[0].retryAfter, r.msgs.length], [503, 'payment_unconfirmed', 5, 1], mode);
+    assert.equal(b.calls.length, 0, 'the model is not asked');
+    assert.equal(b.w.store.get(b.nonce).ledger.cumUnits, undefined);
+    seen = true;
+    await b.w.engine.onContractEvent('contract.recheck', b.req.record.id);
+    assert.equal('unconfirmed' in b.w.store.get(b.nonce), false);
+    assert.equal((await b.call('abcd')).outcome, 'ok', mode);
+    // A top-up on its way holds up nothing while the balance pays, and is no reason to ask for another once it does not.
+    seen = false;
+    const rec = b.w.records.get(b.req.record.id);
+    b.w.records.set(b.req.record.id, { ...rec, credited: [...rec.credited, { txid: '2'.repeat(64), kind: 'topup', amount: '5' }] });
+    await b.w.engine.onContractEvent('contract.topup', b.req.record.id);
+    assert.equal((await b.call('abcd')).outcome, 'ok', mode);
+    if (mode === 'pass') continue;
+    b.w.store.update(b.nonce, (x) => { x.ledger.cumPriceSats = x.ledger.creditedSats; });
+    assert.equal((await b.call('abcd')).msgs[0].reason, 'payment_unconfirmed');
+    // Junction41 takes the report back: the contract is simply out of credit.
+    b.w.records.set(b.req.record.id, rec);
+    await b.w.engine.onContractEvent('contract.topup', b.req.record.id);
+    assert.equal((await b.call('abcd')).msgs[0].reason, 'no_credit');
+  }
+});
+
+test('wiring R3: the first call after a purchase waits for the payment\'s check that is running, and is answered', async () => {
+  let check = async () => false;
+  const b = await served({ txCheck: () => check() });
+  let answer;
+  check = () => new Promise((r) => { answer = r; });
+  const event = b.w.engine.onContractEvent('contract.active', b.req.record.id);
+  const turn = () => new Promise((r) => setImmediate(r));
+  await turn();
+  const call = b.call('abcd');
+  await turn();
+  assert.equal(b.calls.length, 0);
+  answer(true);
+  assert.equal((await call).outcome, 'ok');
+  await event;
+  assert.equal(b.w.engine.crediting(b.nonce), null);
+  // One that is no longer active when the check is over is not served.
+  const c = await served({ txCheck: () => check(), credited: null });
+  c.w.records.set(c.req.record.id, { ...c.w.records.get(c.req.record.id), credited: [{ txid: TX, kind: 'initial', amount: '5' }] });
+  const paid = c.w.engine.onContractEvent('contract.active', c.req.record.id);
+  await turn();
+  const late = c.call('abcd');
+  await turn();
+  c.w.store.update(c.nonce, (x) => { x.state = 'paused'; });
+  answer(true);
+  assert.deepEqual([(await late).msgs[0].reason, c.calls.length], ['contract_paused', 0]);
+  await paid;
 });
 
 test('wiring 3: a co-signature is on disk before it is sent; one that cannot be written is not given', async () => {

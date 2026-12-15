@@ -45,6 +45,7 @@ module.exports = function load(DISP) {
       }
       if (q.method === 'getrawtransaction' && j.opts.nodeTx !== 'none') {
         j.nodeTx += 1;
+        if (j.opts.nodeTx === 'slow') await new Promise((r) => setTimeout(r, 2000));
         const tx = j.opts.nodeTx === 'unseen' ? null : j.txs.get(q.params[0]);
         return tx ? send(tx) : send(null, { code: -5, message: 'No information available about transaction' }, 500);
       }

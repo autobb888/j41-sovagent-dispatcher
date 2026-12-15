@@ -291,23 +291,47 @@ function createSellerEngine({
     return send(c, store.get(c.nonce), 'accepted');
   }
 
-  /** Credit the record's confirmed payments not yet credited (R3: through the seller's own node, when it has one). */
-  async function credit(c) {
+  /** Per contract, the credit() calls running: a call that comes in meanwhile waits for them (crediting below). */
+  const creditsRunning = new Map();
+  function credit(c) {
+    const run = creditPayments(c);
+    const all = creditsRunning.get(c.nonce) || new Set();
+    creditsRunning.set(c.nonce, all.add(run));
+    const over = () => { all.delete(run); if (!all.size) creditsRunning.delete(c.nonce); };
+    run.then(over, over);
+    return run;
+  }
+  /** The payment checks running for a contract, as one promise (it never rejects), or null. */
+  const crediting = (nonce) => (creditsRunning.has(nonce) ? Promise.allSettled([...creditsRunning.get(nonce)]) : null);
+
+  /**
+   * Credit the record's confirmed payments not yet credited (R3: through the seller's own node, when it has one). Those
+   * Junction41 reports and the node has not confirmed are in `unconfirmed`, from before the node is asked: the contract is
+   * active by then, and a call that finds no credit is told to wait, not to pay again (access-contract-serve.js).
+   */
+  async function creditPayments(c) {
     const rec = store.get(c.nonce);
     const done = new Set((rec.ledger && rec.ledger.creditedTxids) || []);
-    const fresh = [];
-    let unseen = false;
+    const due = [];
     for (const p of Array.isArray(c.credited) ? c.credited : []) {
       if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || done.has(p.txid)) continue;
-      if (txCheck && (await txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency })) !== true) {
-        log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… not confirmed by this node; not credited`);
-        unseen = true;
-        continue;
-      }
-      fresh.push(p);
       done.add(p.txid);
+      due.push(p);
     }
-    if (unseen) onUncredited(c.id);
+    const noteUnconfirmed = () => {
+      const r = store.get(c.nonce);
+      const have = new Set((r.ledger && r.ledger.creditedTxids) || []);
+      const left = due.map((p) => p.txid).filter((x) => !have.has(x));
+      if (JSON.stringify(left) === JSON.stringify(r.unconfirmed || [])) return;
+      store.update(c.nonce, (x) => { if (left.length) x.unconfirmed = left; else delete x.unconfirmed; });
+      store.flush();
+    };
+    if (txCheck || !due.length) noteUnconfirmed();
+    // Together: the wait is one check's, however many payments there are.
+    const ok = await Promise.all(due.map(async (p) => !txCheck || (await txCheck(p.txid, { pay: rec.pay, amount: p.amount, currency: rec.currency })) === true));
+    const fresh = due.filter((p, i) => ok[i]);
+    for (const [i, p] of due.entries()) if (!ok[i]) log(`${tag(c.nonce)} payment ${p.txid.slice(0, 12)}… not confirmed by this node; not credited`);
+    if (fresh.length < due.length) onUncredited(c.id);
     if (!fresh.length) return;
     store.update(c.nonce, (r) => {
       // Review 10: another event may have credited these while txCheck ran: filter again where the ledger changes.
@@ -319,6 +343,7 @@ function createSellerEngine({
       r.ledger.creditedTxids = [...(r.ledger.creditedTxids || []), ...add.map((p) => p.txid)];
     });
     store.flush();
+    noteUnconfirmed();
   }
 
   /** C2: on a predecessor's settlement, each renewal that carries all is credited its carried amount, once. */
@@ -591,7 +616,7 @@ function createSellerEngine({
     return out;
   }
 
-  return { onContractRequested, onContractEvent, reconcile, disputes, answerDispute, endSold, endSoldById };
+  return { onContractRequested, onContractEvent, reconcile, crediting, disputes, answerDispute, endSold, endSoldById };
 }
 
 /** `j41-dispatcher contracts disputes | answer <contract-id> accept|reject`: a client of the running dispatcher's owner routes. */

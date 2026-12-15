@@ -108,6 +108,16 @@ test('a buyer in poll mode buys from a seller, calls it and ends: buying needs n
   await b.until(() => s.j.checkpoints.some((c) => /\|Final:1\|/.test(c.text)), 30000, 'the closing checkpoint');
 });
 
+test('the first call straight after a purchase is answered while the seller\'s chain source is still being asked about the payment', async (t) => {
+  const { s, b, j } = await two(t, 'txslow', { who: ['model'] });
+  await s.start(); await b.start();
+  await b.harness(RULES(b)); await sleep(1000);
+  j.opts.nodeTx = 'slow';
+  await b.bought('model', { alias: 'm1' });
+  const c = await b.chat();
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+});
+
 test('a payment the seller\'s own chain source has not seen is not credited on Junction41\'s word, and is once it is seen', async (t) => {
   const { s, b, j } = await two(t, 'txcheck', { who: ['model'] });
   await s.start(); await b.start();
@@ -115,7 +125,7 @@ test('a payment the seller\'s own chain source has not seen is not credited on J
   j.opts.nodeTx = 'unseen';
   await b.bought('model', { alias: 'm1' });
   const c = await b.chat();
-  assert.deepEqual([c.status, c.body.error && c.body.error.code], [402, 'no_credit'], JSON.stringify(c.body));
+  assert.deepEqual([c.status, c.body.error && c.body.error.code], [503, 'payment_unconfirmed'], `${JSON.stringify(c.body)}: never "no credit", which asks for more money`);
   j.opts.nodeTx = null;
   await s.until(() => s.disk('model', [...j.contracts.values()][0].nonce).ledger.creditedSats !== undefined, 20000, 'the credit');
   assert.equal((await b.chat()).status, 200);

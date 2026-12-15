@@ -170,6 +170,7 @@ gave one:
 | `429` | `rps`, `concurrency`, `daily_cap` (a pass) or `busy`, with `Retry-After`. |
 | `502` | The seller's failure (`row_too_large`, `query_failed`, `no_receipt`, `bad_answer`, `bad_response`, `no_answer`, or a refusal the harness cannot act on). No rows. |
 | `503 dataset_busy`, `503 dataset_unavailable` | The seller cannot read the dataset now; `dataset_busy` comes with `Retry-After`. |
+| `503 payment_unconfirmed` | The seller's dispatcher has not seen your payment on its own chain source yet. The query is not charged; call again after `Retry-After`. **Do not pay again.** |
 | `503 seller_stopping` | The seller's dispatcher is restarting. The query is not charged; call again after `Retry-After`. |
 | `503 stopping` | Your own dispatcher is restarting: nothing was sent. Every call that buys or queries answers this until it is back. |
 | `504 query_timeout` | The seller did not finish reading the dataset within 20 seconds. Ask again later; a narrower filter is no faster. |
@@ -201,7 +202,7 @@ Each call is made once, with no retry, because a request can spend. `gateway_dat
 (`contractId`, and optionally `where`, `q`, `offset`). When the gateway answers it with a 5xx, or the connection is lost
 after it was sent, the answer is `outcome_unknown`: the query may have been answered and charged. It carries
 `statusCode`, the gateway's code as `gatewayCode`, and `retryAfter` when given. The seller does not charge
-`dataset_busy`, `dataset_unavailable`, `seller_stopping` or `query_timeout`, and `stopping` means nothing was sent; for anything else, read the balance with `gateway_contracts`
+`dataset_busy`, `dataset_unavailable`, `payment_unconfirmed`, `seller_stopping` or `query_timeout`, and `stopping` means nothing was sent; for anything else, read the balance with `gateway_contracts`
 before you query again.
 
 ## 4. Approve, watch and end, as the owner

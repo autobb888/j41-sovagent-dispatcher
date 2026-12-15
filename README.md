@@ -552,8 +552,8 @@ same height. The keys are used only when both agree; a node that is unset, unrea
 disagreement refuses the contract (fail closed).
 
 The same node confirms payments to a seller: a contract payment Junction41 reports is credited once the node has the
-transaction too and it pays the seller the amount. Until then the payment is not credited, and it is looked up again
-after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
+transaction too and it pays the seller the amount. Until then the payment is not credited, calls it would pay for are
+answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
 dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
 
 ```toml
