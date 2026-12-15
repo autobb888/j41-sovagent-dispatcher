@@ -86,37 +86,184 @@ test('I1 a: a call that gets no answer of the seller\'s does not end the wait: t
 
 // ── M4 ──
 
-test('M4: payment_unconfirmed, seller_stopping and contract_accepted are not failed calls: not in the hour\'s count, not in the review\'s measure', async (t) => {
-  const gate = createCallGate();
-  const w = await wiredActive(t, { world: { serveOpts: { gate } } });
+/** What makes the seller answer each of them; returns the undo. */
+const NOT_READY = {
+  payment_unconfirmed: unshown,
+  contract_accepted: (w) => { w.w.store.update(w.localId, (r) => { r.state = 'accepted'; }); return () => w.w.store.update(w.localId, (r) => { r.state = 'active'; }); },
+  seller_stopping: (w) => { w.gate.close(); return () => w.gate.reopen(); },
+};
+/** A world whose seller can stop and start again. */
+async function stoppable(t, over) {
+  let real = createCallGate();
+  const gate = { enter: (o) => real.enter(o), closed: () => real.closed(), close: () => real.close(), reopen: () => { real = createCallGate(); } };
+  return Object.assign(await wiredActive(t, { world: { serveOpts: { gate } } }, over), { gate });
+}
+const counted = (w) => [...measured(w), w.L().measure ? w.L().measure.errors : 0];
+
+test('M4: payment_unconfirmed and contract_accepted before the first answered call, and seller_stopping, are not failed calls: not in the hour\'s count, not in the review\'s measure', async (t) => {
+  const w = await stoppable(t);
+  for (const reason of ['payment_unconfirmed', 'contract_accepted']) {
+    const undo = NOT_READY[reason](w);
+    await refused(w, reason);
+    undo();
+  }
   assert.equal((await w.call()).status, 200);
-  assert.deepEqual(measured(w), [1, 1]);
-  const shown = unshown(w);
-  await refused(w, 'payment_unconfirmed');
-  shown();
-  w.w.store.update(w.localId, (r) => { r.state = 'accepted'; });
-  await refused(w, 'contract_accepted');
-  w.w.store.update(w.localId, (r) => { r.state = 'active'; });
-  gate.close();
+  assert.deepEqual(counted(w), [1, 1, 0]);
+  NOT_READY.seller_stopping(w);
   await refused(w, 'seller_stopping');
-  assert.deepEqual(measured(w), [1, 1]);
-  assert.deepEqual([w.L().hour.failed, w.L().measure.errors], [0, 0]);
+  assert.deepEqual([counted(w), w.L().hour.failed], [[1, 1, 0], 0]);
 });
 
-test('M4: a seller that gives nothing but such answers for two hours is failing, and is counted', async (t) => {
+test('M4: a seller that has answered a call has the money: payment_unconfirmed and contract_accepted are failed calls from then on, also after a restart', async (t) => {
   const w = await wiredActive(t);
+  await w.call();
+  w.restart();
+  w.engine.start();
+  let n = 1;
+  for (const reason of ['payment_unconfirmed', 'contract_accepted']) {
+    const undo = NOT_READY[reason](w);
+    await refused(w, reason);
+    undo();
+    n += 1;
+    assert.deepEqual([counted(w), w.L().hour.failed], [[n, n, n - 1], n - 1]);
+  }
+});
+
+test('M4: payment_unconfirmed is excused again while a top-up waits that no receipt counts yet', async (t) => {
+  const w = await wiredActive(t);
+  await w.call();
+  await topUp(w);
+  const shown = unshown(w);
+  await refused(w, 'payment_unconfirmed');
+  assert.deepEqual(counted(w), [1, 1, 0]);
+  shown();
+  await w.call();
+  assert.equal(w.L().deposits, '2', 'the receipt counts the top-up');
   unshown(w);
   await refused(w, 'payment_unconfirmed');
-  w.clock += 7199;
+  assert.deepEqual(counted(w), [3, 3, 1]);
+  // A renewal's receipts count what it carried in as well.
+  w.store.update(w.localId, (r) => { r.carriedSats = '50000000'; r.ledger.deposits = '2.5'; });
   await refused(w, 'payment_unconfirmed');
-  assert.deepEqual(measured(w), [0, 0]);
+  assert.deepEqual(counted(w), [4, 4, 2]);
+});
+
+test('M4: a seller that answers no call has two hours, not one minute more, across a restart', async (t) => {
+  const w = await wiredActive(t);
+  const shown = unshown(w);
+  await refused(w, 'payment_unconfirmed');
+  w.clock += 300;
+  await refused(w, 'payment_unconfirmed'); // the owner is told: the run itself does not change after this
+  w.clock += 4700;
+  await refused(w, 'payment_unconfirmed');
+  w.kill(); // nothing is written at the end: what was used is on disk
+  w.engine.start();
+  w.clock += 2199;
+  await refused(w, 'payment_unconfirmed');
+  assert.deepEqual(counted(w), [0, 0, 0]);
   w.clock += 1;
   await refused(w, 'payment_unconfirmed');
-  assert.deepEqual([measured(w), w.L().hour.failed, w.L().measure.errors], [[1, 1], 1, 1]);
+  assert.deepEqual([counted(w), w.L().hour.failed], [[1, 1, 1], 1]);
   // Another such answer in between is the same wait.
-  w.w.store.update(w.localId, (r) => { r.state = 'accepted'; });
+  shown();
+  const undo = NOT_READY.contract_accepted(w);
   await refused(w, 'contract_accepted');
-  assert.deepEqual(measured(w), [2, 2]);
+  assert.deepEqual(counted(w), [2, 2, 2]);
+  // Answering a call gives none of it back.
+  undo();
+  await w.call();
+  await topUp(w);
+  unshown(w);
+  await refused(w, 'payment_unconfirmed');
+  assert.deepEqual(counted(w), [4, 4, 3]);
+});
+
+test('M4: a seller that stops has 10 minutes to be back; each stop uses up the two hours', async (t) => {
+  const w = await stoppable(t);
+  await w.call();
+  let undo = NOT_READY.seller_stopping(w);
+  await refused(w, 'seller_stopping');
+  w.clock += 599;
+  await refused(w, 'seller_stopping');
+  assert.deepEqual(counted(w), [1, 1, 0]);
+  w.clock += 1;
+  await refused(w, 'seller_stopping');
+  assert.deepEqual(counted(w), [2, 2, 1]);
+  undo();
+  await w.call(); // it is back
+  undo = NOT_READY.seller_stopping(w);
+  await refused(w, 'seller_stopping');
+  assert.deepEqual(counted(w), [3, 3, 1], 'a new stop');
+  assert.equal(w.L().excusedS, 601, 'and no refusal right after an answer is free');
+  // One that refuses every other call: each refusal costs the time since the last answer, at most one stop's.
+  for (let i = 0; i < 20; i += 1) {
+    undo(); await w.call();
+    w.clock += 3600;
+    undo = NOT_READY.seller_stopping(w); await refused(w, 'seller_stopping');
+  }
+  assert.equal(counted(w)[2], 1 + 10, '10 of these 20 fit in what is left of the two hours');
+});
+
+test('M4: what a stop used up is on disk at once: a kill and a seller that is back give none of it back', async (t) => {
+  const w = await stoppable(t);
+  await w.call();
+  let undo = NOT_READY.seller_stopping(w);
+  await refused(w, 'seller_stopping');
+  w.clock += 500;
+  await refused(w, 'seller_stopping');
+  w.kill();
+  w.engine.start();
+  undo();
+  await w.call();
+  undo = NOT_READY.seller_stopping(w);
+  await refused(w, 'seller_stopping');
+  assert.equal(w.L().excusedS, 502);
+});
+
+// The review's probe: one call a minute for a day on a pass, 110 refused and then one answered, each run of refusals for
+// another reason. The record showed no error.
+nodeTest('M4: a pass whose seller answers one call in 111 is counted as failing', { timeout: 180_000 }, async (t) => {
+  const w = await stoppable(t, { mode: 'pass', budget: '10' });
+  const reasons = Object.keys(NOT_READY);
+  let undo = () => {};
+  const free = [];
+  let no = 0;
+  for (let i = 0; i < 1440; i += 1) {
+    const was = counted(w)[2];
+    const reason = reasons[Math.floor(i / 111) % 3];
+    if (i % 111 === 0) {
+      undo();
+      assert.equal((await w.call()).status, 200);
+      undo = NOT_READY[reason](w);
+    } else {
+      await refused(w, reason);
+      no += 1;
+      if (counted(w)[2] === was) free.push(i);
+    }
+    if (i === 700) { w.restart(); w.engine.start(); }
+    if (i === 893) { w.kill(); w.engine.start(); } // within the 10 minutes of a stop
+    w.clock += 60;
+  }
+  // Excused: the first 10 minutes of each of the 4 times it was stopping, and nothing else.
+  assert.deepEqual(free, [2, 5, 8, 11].flatMap((k) => Array.from({ length: 10 }, (_, j) => k * 111 + 1 + j)));
+  const { calls, errors } = w.L().measure;
+  assert.deepEqual([no, errors, calls], [1427, 1427 - 40, 1440 - 40]);
+});
+
+nodeTest('M4: a seller that is stopping 14 minutes of every 15 uses up its two hours, and is then counted as failing throughout', { timeout: 60_000 }, async (t) => {
+  const w = await stoppable(t, { mode: 'pass', budget: '10' });
+  let undo = () => {};
+  const at = [];
+  for (let i = 0; i < 300; i += 1) {
+    const was = counted(w)[2];
+    if (i % 15 === 0) { undo(); await w.call(); undo = NOT_READY.seller_stopping(w); } else {
+      await refused(w, 'seller_stopping');
+      if (counted(w)[2] === was) at.push(i);
+    }
+    w.clock += 60;
+  }
+  assert.equal(at.length, 119, 'the two hours at a minute each');
+  assert.ok(at.every((i) => i < 12 * 15));
 });
 
 // ── M5 ──

@@ -137,12 +137,14 @@ function refusedBeforeSend(e) {
 
 /**
  * W3 (M4): refusals that say the seller is not ready, not that it failed: its own node does not show the payment yet, its
- * dispatcher is stopping, or Junction41's news of the activation has not reached it. They are in neither the hour's
- * failure report nor the review's measure, until a seller has given nothing else for NOT_READY_MAX_S: an honest one
- * ends a contract whose payment never shows after an hour.
+ * dispatcher is stopping, or Junction41's news of the activation has not reached it. While that can be so (mayBeSo) they
+ * are in neither the hour's failure report nor the review's measure, for EXCUSED_MAX_S of a contract's life in all: an
+ * honest seller ends a contract whose payment never shows after an hour.
  */
 const NOT_READY = new Set(['payment_unconfirmed', 'seller_stopping', 'contract_accepted']);
-const NOT_READY_MAX_S = 2 * 3600;
+const EXCUSED_MAX_S = 2 * 3600;
+/** How long one stop of the seller's dispatcher is believed. */
+const STOPPING_MAX_S = 600;
 /** W3 (I1 a): the owner is told once payment_unconfirmed has been the answer this long (the seller's short looks). */
 const UNCONFIRMED_TELL_S = 230;
 
@@ -1255,26 +1257,53 @@ function createBuyerEngine({
     });
   }
   /**
+   * May the seller still wait for a payment? Until its first receipt (it has answered a call, so it has the money), and
+   * while a top-up was sent that its last receipt does not count.
+   */
+  function paymentMayWait(r) {
+    const L = r.ledger || {};
+    if (!L.calls) return true;
+    const sent = (r.topups || []).filter((tu) => tu && tu.txid);
+    if (!sent.length) return false;
+    const all = sent.reduce((sum, tu) => sum + toSats(String(tu.amount)), toSats(String(r.price || '0')));
+    const counted = toSats(String(L.deposits || '0'));
+    return counted !== all && counted !== all + BigInt(r.carriedSats || '0');
+  }
+  /**
    * The seller's answer to a content call (`reason`: its refusal's, null when it served it). True for a refusal that is not
    * the seller failing (NOT_READY). The run of them is kept, so a restart neither forgets it nor tells the owner twice.
+   *
+   * Fix round 1: what is excused comes out of one allowance per contract (L.excusedS), which no answer gives back. A
+   * refusal costs the time since the seller last said anything; the first of a run, right after an answer, at least a
+   * second and at most one stop's time, so refusing every other call is not free.
    */
   function notReady(nonce, reason) {
     const r = store.get(nonce);
     const was = r.refusing || null;
+    const L = { excusedS: 0, heardAt: null, ...(r.ledger || {}) };
     if (!NOT_READY.has(reason)) {
-      if (was) save(nonce, { refusing: null });
+      // In memory: the write that follows the receipt holds the call's counts too, and a write here would be without them.
+      edit(nonce, (l, x) => { l.heardAt = now(); if (was) x.refusing = null; });
       return false;
     }
-    const run = { since: was ? was.since : now(), unconfirmedSince: reason !== 'payment_unconfirmed' ? null : (was && was.unconfirmedSince) ?? now(), told: Boolean(was && was.told) };
+    const run = {
+      unconfirmedSince: reason !== 'payment_unconfirmed' ? null : (was && was.unconfirmedSince) ?? now(),
+      stoppingSince: (was && was.stoppingSince) ?? (reason === 'seller_stopping' ? now() : null), told: Boolean(was && was.told),
+    };
+    const mayBeSo = reason === 'seller_stopping' ? now() - run.stoppingSince < STOPPING_MAX_S : paymentMayWait(r);
+    let cost = L.heardAt === null ? 0 : Math.max(0, now() - L.heardAt);
+    if (!was && L.heardAt !== null) cost = Math.min(STOPPING_MAX_S, Math.max(1, cost));
+    const used = mayBeSo ? Math.min(EXCUSED_MAX_S, L.excusedS + cost) : L.excusedS;
+    edit(nonce, (l) => { l.heardAt = now(); l.excusedS = used; });
     const tell = run.unconfirmedSince !== null && !run.told && now() - run.unconfirmedSince >= UNCONFIRMED_TELL_S;
     if (tell) run.told = true;
-    if (JSON.stringify(run) !== JSON.stringify(was)) save(nonce, { refusing: run });
+    if (used !== L.excusedS || JSON.stringify(run) !== JSON.stringify(was)) save(nonce, { refusing: run });
     if (tell) {
       const txids = [r.txid, ...(r.topups || []).map((tu) => tu && tu.txid)].filter(Boolean);
       log(`[contract] ${nonce.slice(0, 12)}… the seller still answers payment_unconfirmed: its own node does not show your payment`);
       emit('contract.payment_unconfirmed', { localId: nonce, contractId: r.id, side: 'buyer', txids, since: run.unconfirmedSince });
     }
-    return now() - run.since < NOT_READY_MAX_S;
+    return mayBeSo && used < EXCUSED_MAX_S;
   }
   function fault(nonce, why) {
     edit(nonce, (L) => { L.faults += 1; });
@@ -1662,7 +1691,9 @@ function createBuyerEngine({
       const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
       if (hashBad) failed = true;
       // An answer that is none (cut before a line of the seller's) says nothing of the seller's readiness.
-      const excused = content && Boolean(refusal || head) && notReady(nonce, refusal && !head ? refusal.reason : null);
+      const said = refusal && !head ? refusal.reason : null;
+      const excused = content && Boolean(refusal || head) && notReady(nonce, said);
+      if (content && !excused && NOT_READY.has(said)) failed = true; // whatever its status: it should have served the call
       if (content && !excused) countHour(nonce, failed);
       if (probe) {
         probe.excused = excused;
