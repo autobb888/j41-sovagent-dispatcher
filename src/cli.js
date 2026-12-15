@@ -3519,7 +3519,7 @@ program
       let datasetQuote = null;
       if (datasetHire) {
         const { datasetDoorOrigin, fetchDatasetQuote } = require('./dataset-quote');
-        const { assertDatasetHireAmount } = require('./dataset-price');
+        const { assertDatasetHireAmount, MAX_DATASET_ROWS_PER_HIRE } = require('./dataset-price');
         const origin = datasetDoorOrigin(listing);
         if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
         // The door's quote: the legacy path (naming its seller) for `default`, /j41/datasets/<i-address>/<id> with the
@@ -3533,7 +3533,11 @@ program
           ...(v2 ? { expect: { unitPrice: datasetPlan.record.pricing.amount, currency: datasetPlan.record.pricing.currency } } : {}),
         });
         if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
-        const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
+        // A catalog dataset: one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows (final fix wave, I-1 d), refused
+        // here before anything is signed even when the door quoted more.
+        const priced = assertDatasetHireAmount({
+          amount: String(options.amount), quote: fetched.quote, maxUnits: v2 ? MAX_DATASET_ROWS_PER_HIRE : undefined,
+        });
         if (!priced.ok) {
           fail(priced.code, priced.message, {
             units: fetched.quote.units,
@@ -5069,6 +5073,7 @@ program
   .command('data-open <buyer-agent-id> <job-id>')
   .description('After a paid dataset delivery, fetch the rows that payment covered. Asks for a review while the window is open.')
   .option('--offset <n>', 'Later page of rows already paid for')
+  .option('--all', 'Every page from --offset (default 0) to the end, with one open. Finish inside the job\'s 60-minute window.')
   .option('--rating <n>', '1-5. Submits the review after the rows. --yes and --json do not ask.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -5088,10 +5093,11 @@ program
       const job = await agent.client.getJob(jobId);
       const seller = job && (job.sellerVerusId || job.seller);
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchDatasetPage, datasetPathOfJob } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchDatasetPage, fetchAllDatasetPages, datasetPathOfJob } = require('./dataset-fetch');
       const origin = datasetDoorOrigin(listing);
       // Stage 2A Task 8: a catalog dataset's rows at /j41/datasets/<i-address>/<id>; `default` at the legacy path.
-      const page = await fetchDatasetPage({
+      // --all (final fix wave, I-1 b): every page with one open and its one bearer, honouring a busy door's wait.
+      const fetchOpts = {
         origin,
         jobId,
         keys,
@@ -5099,11 +5105,13 @@ program
         offset: options.offset,
         signMessage,
         ...datasetPathOfJob(job),
-      });
+      };
+      const page = await (options.all ? fetchAllDatasetPages(fetchOpts) : fetchDatasetPage(fetchOpts));
       if (!page.ok) {
         fail(page.code, page.message, {
           jobId,
           ...(page.amount != null ? { amount: page.amount, units: page.units, unitPrice: page.unitPrice } : {}),
+          ...(page.fetched != null ? { fetched: page.fetched, nextOffset: page.nextOffset } : {}),
         });
       }
       if (options.json) {
@@ -5123,9 +5131,10 @@ program
         });
       } else {
         // A catalog page: the payment bought paidRows rows, and count of them match and are served.
+        const here = page.pages != null ? `These ${page.pages} page(s) have ${page.items.length}.` : `This page has ${page.items.length}.`;
         console.log(page.dataset
-          ? `Dataset ${page.dataset}: the payment bought ${page.paidRows} row(s) at ${page.unitPrice} each; ${page.count} are served. This page has ${page.items.length}.`
-          : `Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. This page has ${page.items.length}.`);
+          ? `Dataset ${page.dataset}: the payment bought ${page.paidRows} row(s) at ${page.unitPrice} each; ${page.count} are served. ${here}`
+          : `Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. ${here}`);
         console.log(JSON.stringify(page.items, null, 2));
         if (page.nextOffset != null) console.log(`Next page: j41-dispatcher data-open ${buyerAgentId} ${jobId} --offset ${page.nextOffset}`);
       }
@@ -5151,7 +5160,7 @@ program
   .command('artifacts <buyer-agent-id> <job-id>')
   .description('Write the seller delivery into --out. Labour files plus the delivery notice, or dataset.json. Fetch before complete. A GPU rental has no file package.')
   .requiredOption('--out <dir>', 'Directory to write. Created if missing.')
-  .option('--offset <n>', 'Later page of dataset rows already paid for')
+  .option('--offset <n>', 'Dataset rows: start at this row of the rows already paid for (every page from it is written)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--yes', 'Required with --json')
   .action(async (buyerAgentId, jobId, options) => {
@@ -5178,9 +5187,10 @@ program
       if (!plan.ok) fail(plan.code, plan.message, { jobId: job.id, status: plan.status, artifactsVersion: plan.artifactsVersion, sealed: false });
       const seller = job.sellerVerusId || job.seller;
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchDatasetPage, datasetPathOfJob } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchAllDatasetPages, datasetPathOfJob } = require('./dataset-fetch');
       const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-      const page = await fetchDatasetPage({
+      // Final fix wave (I-1 b): every page of the paid rows, one open and its one bearer, honouring a busy door's wait.
+      const page = await fetchAllDatasetPages({
         origin: datasetDoorOrigin(listing),
         jobId: job.id,
         keys,
@@ -5189,7 +5199,11 @@ program
         signMessage,
         ...datasetPathOfJob(job),
       });
-      if (!page.ok) fail(page.code, page.message, { jobId: job.id, status: job.status });
+      if (!page.ok) {
+        fail(page.code, page.message, {
+          jobId: job.id, status: job.status, ...(page.fetched != null ? { fetched: page.fetched, nextOffset: page.nextOffset } : {}),
+        });
+      }
       try {
         result = writeDatasetArtifacts({ job: view, outDir: options.out, page });
       } catch (e) {

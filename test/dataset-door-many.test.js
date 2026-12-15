@@ -249,7 +249,8 @@ test("a v2 job's terms filter the paid rows", async () => {
   const golden = jobs['job-g'].datasetTerms;
   assert.equal(golden.canonical, '{"dataset":"orchard-2026","v":2,"where":[{"field":"color","op":"eq","value":"red"}]}');
   assert.equal(golden.hash, 'b8d99c07c000ec67ccfcfb1956c2ded2d5150ea026afac3f6fe9b9230c507d28');
-  const f = fixture(jobs);
+  let clock = Date.now();
+  const f = fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     const token = await open(port, 'job-f');
@@ -272,8 +273,10 @@ test("a v2 job's terms filter the paid rows", async () => {
     const g = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${tokenG}` } });
     assert.deepEqual(g.json.items.map((x) => x.id), [0, 3, 6, 9]);
 
-    // Terms whose hash is not the sha256 of their canonical text are not served (fail closed).
+    // Terms whose hash is not the sha256 of their canonical text are not served (fail closed). The job is read
+    // again once its kept view (30 s, final fix wave I-1 a) is old.
     jobs['job-f'] = { ...jobs['job-f'], datasetTerms: { ...jobs['job-f'].datasetTerms, hash: 'f'.repeat(64) } };
+    clock += 30_000;
     const tampered = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(tampered.json.items, undefined);
 
@@ -397,7 +400,8 @@ test('two data agents on one door are told apart by i-address', async () => {
     'job-a': v2Job('job-a', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
     'job-b': v2Job('job-b', { seller: IB, dataset: 'orchard-2026', where: [], amount: '0.0015' }),
   };
-  const f = fixture(jobs);
+  let clock = Date.now();
+  const f = fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     const terms = { v: 2, dataset: 'orchard-2026', where: [] };
@@ -408,6 +412,8 @@ test('two data agents on one door are told apart by i-address', async () => {
 
     const ta = await open(port, 'job-a');
     const tb = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId: 'job-b', timestamp: 1, signature: OPEN_SIG('job-b'), address: 'Rbuyer', buyer: BUYER } });
+    // The opens' views are kept 30 s (final fix wave I-1 a); past that, the rows request reads the job again.
+    clock += 30_000;
     const ra = await request(port, `/j41/datasets/${IA}/orchard-2026`, { headers: { Authorization: `Bearer ${ta}` } });
     const rb = await request(port, `/j41/datasets/${IB}/orchard-2026`, { headers: { Authorization: `Bearer ${tb.json.token}` } });
     assert.equal(ra.json.count, 12);
@@ -953,5 +959,119 @@ test('the legacy route passes seller and the client address to the quote, and ma
     assert.equal(seen[1][1].seller, null, 'no param: no seller');
   } finally {
     await close();
+  }
+});
+
+// ── final fix wave (I-1): one Junction41 read per job per 30 s, a page reads to its own end, 20,000 rows a hire ──
+
+const { JOB_VIEW_TTL_MS } = require('../src/dataset-door');
+const { MAX_DATASET_ROWS_PER_HIRE } = require('../src/dataset-price');
+
+test('I-1(a): a paid job is read from Junction41 once in 30 s, however many opens and pages ask for it', async () => {
+  assert.equal(JOB_VIEW_TTL_MS, 30_000);
+  let clock = Date.now();
+  const jobs = { 'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }) };
+  const f = fixture(jobs, { now: () => clock });
+  const { port, close } = await serve(f.door);
+  try {
+    const token = await open(port, 'job-p');
+    await open(port, 'job-p');
+    for (const offset of [0, 100, 200, 0]) {
+      const r = await request(port, `/j41/datasets/${IA}/pears?offset=${offset}`, bearer(token));
+      assert.equal(r.status, 200, r.text);
+    }
+    assert.equal(f.getJobCalls.length, 1, 'two opens and four pages: one read');
+    clock += JOB_VIEW_TTL_MS - 1;
+    assert.equal((await request(port, `/j41/datasets/${IA}/pears`, bearer(token))).status, 200);
+    assert.equal(f.getJobCalls.length, 1, 'still inside the 30 s');
+    clock += 1;
+    assert.equal((await request(port, `/j41/datasets/${IA}/pears`, bearer(token))).status, 200);
+    assert.equal(f.getJobCalls.length, 2, 'read again after 30 s');
+    // The kept view is still checked: a job whose review window has closed serves nothing, kept or not.
+    jobs['job-p'].reviewWindowExpiresAt = new Date(Date.now() - 1).toISOString();
+    const closed = await request(port, `/j41/datasets/${IA}/pears`, bearer(token));
+    assert.equal(closed.json && closed.json.items, undefined);
+    assert.equal(closed.text.includes('"Sweet 0"'), false);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('I-1(c): a page after the first reads the file only to its own end (the paid count is kept, or taken from the quote)', async () => {
+  const items = apples(12000);
+  // No filter, 1 VRSCTEST at 0.0001 a row: 10,000 of the 12,000 rows are bought.
+  const jobs = {
+    'job-w': v2Job('job-w', { seller: IA, dataset: 'huge', where: [], amount: '1' }),
+    'job-q': v2Job('job-q', { seller: IA, dataset: 'huge', where: [{ field: 'weight_g', op: 'gte', value: 100 }], amount: '1' }),
+  };
+  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: items }] });
+  const ticksDuring = async (fn) => {
+    let ticks = 0;
+    let on = true;
+    const t = () => { if (!on) return; ticks += 1; setImmediate(t); };
+    setImmediate(t);
+    try {
+      return { out: await fn(), ticks };
+    } finally {
+      on = false;
+    }
+  };
+  try {
+    const { port, close } = await serve(f.door);
+    let tw;
+    let tq;
+    try { tw = await open(port, 'job-w'); tq = await open(port, 'job-q'); } finally { await close(); }
+    const first = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams()));
+    assert.equal(first.out.count, 10000);
+    assert.ok(first.ticks >= 1, `the first page counts the paid rows: ${first.ticks} turns`);
+    const second = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100')));
+    assert.equal(second.ticks, 0, 'the second page stops at row 200');
+    assert.deepEqual(second.out.items.map((r) => r.id), Array.from({ length: 100 }, (_, i) => 100 + i));
+    assert.deepEqual([second.out.count, second.out.units, second.out.nextOffset, second.out.truncated, second.out.amount, second.out.paidRows],
+      [10000, 10000, 200, true, '1.00000000', 10000]);
+    const last = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=9950'));
+    assert.deepEqual([last.items.length, last.items[0].id, last.nextOffset, last.truncated], [50, 9950, null, false]);
+    const past = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=10000')));
+    assert.deepEqual([past.out.items, past.out.offset, past.out.nextOffset, past.out.count], [[], 10000, null, 10000]);
+    assert.equal(past.ticks, 0, 'past the paid rows: no read at all');
+
+    // The quote of the same terms counted them: the first page of that job reads to its own end too.
+    const quoted = await f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 0), { clientIp: 'q' });
+    assert.equal(quoted.error, undefined, JSON.stringify(quoted));
+    assert.equal(quoted.matchCount, 12000);
+    const fromQuote = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tq, new URLSearchParams()));
+    assert.equal(fromQuote.ticks, 0, 'the count comes from the quote');
+    assert.deepEqual([fromQuote.out.count, fromQuote.out.items.length, fromQuote.out.nextOffset], [10000, 100, 100]);
+
+    // A changed file is counted again (the kept count is per file version).
+    fs.writeFileSync(path.join(f.a.dir, 'data', 'huge.json'), JSON.stringify({ items: apples(150) }));
+    const changed = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100'));
+    assert.deepEqual([changed.count, changed.items.length, changed.nextOffset], [150, 50, null]);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('I-1(d): the door quotes at most 20,000 rows; more is DATASET_QUOTE_TOO_LARGE with the count (413), never a price', async () => {
+  assert.equal(MAX_DATASET_ROWS_PER_HIRE, 20000);
+  const f = fixture({}, { extraA: [{ id: 'vast', rows: apples(20001), jsonl: true, fileName: 'vast.jsonl' }] });
+  const { port, close } = await serve(f.door);
+  try {
+    const all = await request(port, quotePath(IA, 'vast', { v: 2, dataset: 'vast', where: [] }));
+    assert.equal(all.status, 413, all.text);
+    assert.equal(all.json.error, 'DATASET_QUOTE_TOO_LARGE');
+    assert.equal(all.json.matchCount, 20001);
+    assert.equal(all.json.maxRows, 20000);
+    assert.equal(all.json.amount, undefined);
+    assert.match(all.json.message, /20,000/);
+    assert.match(all.json.message, /[Nn]arrow the filter/);
+    // Exactly 20,000 is quoted.
+    const at = await request(port, quotePath(IA, 'vast', { v: 2, dataset: 'vast', where: [{ field: 'weight_g', op: 'gte', value: 101 }] }));
+    assert.equal(at.status, 200, at.text);
+    assert.deepEqual([at.json.matchCount, at.json.amount], [20000, '2.00000000']);
+  } finally {
+    await close();
+    f.cleanup();
   }
 });

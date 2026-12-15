@@ -13,7 +13,7 @@ const {
   checkV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID, V2_OPS,
 } = require('./dataset-filter');
 const { chooseDataset } = require('./hire');
-const { satsOf, sameCurrency } = require('./dataset-price');
+const { satsOf, sameCurrency, MAX_DATASET_ROWS_PER_HIRE } = require('./dataset-price');
 
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
 // A number as JSON writes one: no hex, no blanks, no Infinity or NaN. A value past a double's range is refused below.
@@ -177,6 +177,16 @@ function checkDatasetHirePrice({ plan, amount, currency, description } = {}) {
   if (!unit.ok) return { ok: false, code: 'DATASET_NOT_AVAILABLE', message: `Dataset ${plan.datasetId} has no readable price.` };
   if (!paid.ok || paid.sats < unit.sats) {
     return { ok: false, code: 'AMOUNT_BELOW_SERVICE_PRICE', message: `A hire of dataset ${plan.datasetId} is at least its price per row, ${pricing.amount} ${pricing.currency}.` };
+  }
+  // Final fix wave (I-1 d): Junction41 refuses a hire buying more than MAX_DATASET_ROWS_PER_HIRE rows; so does this,
+  // before anything is signed.
+  const rows = Math.floor(paid.sats / unit.sats);
+  if (rows > MAX_DATASET_ROWS_PER_HIRE) {
+    return {
+      ok: false,
+      code: 'DATASET_HIRE_TOO_LARGE',
+      message: `One hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')} rows of a dataset; ${amount} buys ${rows.toLocaleString('en-US')} at ${pricing.amount} ${pricing.currency} a row. Narrow the filter or split the purchase.`,
+    };
   }
   if (descriptionLeaksV2Terms(description, { terms: plan.terms, canonical: plan.built.canonical, hash: plan.built.hash })) {
     return { ok: false, code: 'TERMS_IN_DESCRIPTION', message: 'The public description must not carry the dataset filter. --description is only a label.' };

@@ -20,7 +20,9 @@ const crypto = require('crypto');
 const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
-const { quoteDataset, quoteDatasetPrice, paymentCoversQuote, paidDatasetRows, sameCurrency } = require('./dataset-price');
+const {
+  quoteDataset, quoteDatasetPrice, paymentCoversQuote, paidDatasetRows, sameCurrency, MAX_DATASET_ROWS_PER_HIRE,
+} = require('./dataset-price');
 const { formatVrsc } = require('./wallet');
 const { compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
 const { validateCatalog } = require('./dataset-catalog');
@@ -477,6 +479,11 @@ function primaryAddressesVia({ dataAgents, clientOf }) {
 const BUYER_KEYS_TTL_MS = 60_000;
 const BUYER_KEYS_MAX = 1024;
 
+// Final fix wave (I-1 a): a paid job's view is kept this long, so the open and every page of one pull cost one
+// Junction41 read per job per 30 s (GET /v1/jobs/:id allows the data agent 30 a minute in all).
+const JOB_VIEW_TTL_MS = 30_000;
+const JOB_CACHE_MAX = 1024;
+
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
   scanGate = createScanGate(),
@@ -553,16 +560,29 @@ function createOrchardDoor({
     };
   }
 
-  // The legacy calls read the job as before (getJob(jobId)); a catalog route names its seller, so the dispatcher
-  // reads the job through that data agent.
-  async function paidJob(jobId, seller) {
-    const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
+  /** A job as the door serves it: paid (verified), inside its review window, with terms. null otherwise. */
+  function paidView(job) {
     if (!job || !job.payment || job.payment.verified !== true) return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;
     const terms = termsFromJob(job);
     if (!terms) return null;
     return { job, exp, terms };
+  }
+
+  // The legacy calls read the job as before (getJob(jobId)); a catalog route names its seller, so the dispatcher
+  // reads the job through that data agent. A paid job's view is kept JOB_VIEW_TTL_MS (final fix wave, I-1 a): it is the
+  // same job whichever agent read it (each route still checks its seller), and it is checked again on every use (the
+  // review window closes while it is kept).
+  const jobViews = createLru(JOB_CACHE_MAX);
+  async function paidJob(jobId, seller) {
+    const id = String(jobId);
+    const kept = jobViews.get(id);
+    if (kept && now() - kept.at < JOB_VIEW_TTL_MS) return paidView(kept.job);
+    const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
+    const view = paidView(job);
+    if (view) jobViews.set(id, { at: now(), job });
+    return view;
   }
 
   // ── many data agents, many datasets ──────────────────────────────────────
@@ -585,6 +605,11 @@ function createOrchardDoor({
   }
   const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
   const quoteMisses = createMissLimit({ now });
+  // A paid job's served-row count, min(matching, bought), per file version, fields, terms and rows bought (I-1 c).
+  const paidCounts = createLru(QUOTE_COUNT_CACHE_MAX);
+
+  /** The key of a catalog dataset's count: the file version, the published fields, the terms. */
+  const countKeyOf = (dataFile, st, rec, termsHash) => [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
 
   /** Every scan of a dataset file (quote or paid page, catalog or legacy) holds one slot of the gate; full is busy. */
   async function gated(scan) {
@@ -616,8 +641,7 @@ function createOrchardDoor({
   async function quoteCount(dataFile, match, rec, termsHash, clientIp) {
     let st;
     try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-    const key = [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
-    return limitedCount(key, clientIp, () => countSource(dataFile, match, byteCap, docCache));
+    return limitedCount(countKeyOf(dataFile, st, rec, termsHash), clientIp, () => countSource(dataFile, match, byteCap, docCache));
   }
 
   /** The legacy quote's count (the door's one legacy file; a missing file throws, as before, and the route answers the card). */
@@ -821,6 +845,15 @@ function createOrchardDoor({
       if (m.error) return m;
       const counted = await quoteCount(dataFile, m.match, rec, checked.hash, clientIp);
       if (counted.error) return counted;
+      // Final fix wave (I-1 d): one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows, so a larger question has no price.
+      if (counted.count > MAX_DATASET_ROWS_PER_HIRE) {
+        return {
+          error: 'DATASET_QUOTE_TOO_LARGE',
+          message: `This question matches ${counted.count.toLocaleString('en-US')} rows; one hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')}. Narrow the filter.`,
+          matchCount: counted.count,
+          maxRows: MAX_DATASET_ROWS_PER_HIRE,
+        };
+      }
       const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
       if (!quote.ok) return { error: quote.code, message: quote.message };
       return { quote: true, dataset: datasetId, unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, matchCount: quote.matchCount, units: quote.units, amount: quote.amount };
@@ -872,37 +905,52 @@ function createOrchardDoor({
           unit: bought.unit, unitPrice: bought.unitPrice, currency: bought.currency, units: 0, amount: '0.00000000',
         };
       }
-      // One pass, holding one slot of the scan gate: the rows of this page, and how many of the paid rows there are
-      // (it stops at the paid count). A buyer looping pages costs what a quote costs.
+      // How many of the paid rows there are (min(matching, bought)): from the quote's count of these terms or a kept
+      // paid count, both per file version (final fix wave, I-1 c). Unknown, this page's pass counts them (it stops at the
+      // paid count) and keeps the number; known, the pass stops at this page's end, and a page past the paid rows reads
+      // nothing. Each pass holds one slot of the scan gate.
+      let st;
+      try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
+      const countKey = countKeyOf(dataFile, st, rec, terms.hash);
+      const paidKey = `${countKey}|${bought.rows}`;
+      const quoted = quoteCounts.get(countKey);
+      let total = quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey);
       const start = pageOffset(query);
-      const end = Math.min(start + MAX_DATASET_ROWS, bought.rows);
       const items = [];
-      let served = 0;
-      const scanned = await gated(async () => {
-        const src = datasetSource(dataFile, byteCap, docCache);
-        if (src.error) return src;
-        await scanMatches(dataFile, src, m.match, (row) => {
-          if (served >= start && served < end) items.push(row);
-          served += 1;
-          return served < bought.rows;
+      if (total === undefined || start < total) {
+        const stopAt = total === undefined ? bought.rows : Math.min(start + MAX_DATASET_ROWS, total);
+        const end = Math.min(start + MAX_DATASET_ROWS, stopAt);
+        let served = 0;
+        const scanned = await gated(async () => {
+          const src = datasetSource(dataFile, byteCap, docCache);
+          if (src.error) return src;
+          await scanMatches(dataFile, src, m.match, (row) => {
+            if (served >= start && served < end) items.push(row);
+            served += 1;
+            return served < stopAt;
+          });
+          return null;
         });
-        return null;
-      });
-      if (scanned) return scanned;
-      const offset = Math.min(start, served);
+        if (scanned) return scanned;
+        if (total === undefined) {
+          total = served;
+          paidCounts.set(paidKey, total);
+        }
+      }
+      const offset = Math.min(start, total);
       const next = offset + items.length;
       return {
         dataset: datasetId,
-        count: served,
+        count: total,
         items,
         offset,
-        nextOffset: next < served ? next : null,
-        truncated: next < served,
+        nextOffset: next < total ? next : null,
+        truncated: next < total,
         unit: bought.unit,
         unitPrice: bought.unitPrice,
         currency: bought.currency,
-        units: served,
-        amount: formatVrsc(served * bought.unitPriceSats),
+        units: total,
+        amount: formatVrsc(total * bought.unitPriceSats),
         paidRows: bought.rows,
       };
     },
@@ -920,6 +968,7 @@ module.exports = {
   SCAN_YIELD_ROWS,
   QUOTE_COUNT_CACHE_MAX,
   QUOTE_MISSES_PER_MINUTE,
+  JOB_VIEW_TTL_MS,
   termsFromJob,
   countDatasetRows,
   windowExpiresMs,

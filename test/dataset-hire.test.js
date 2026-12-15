@@ -550,3 +550,108 @@ test('cli data-open and artifacts open the job\'s own dataset path', () => {
     assert.match(src, /\.\.\.datasetPathOfJob\(job\)/, from);
   }
 });
+
+// ── final fix wave (I-1 b, d): every page with one bearer; at most 20,000 rows a hire, refused before signing ──
+
+const { fetchAllDatasetPages } = require('../src/dataset-fetch');
+const { MAX_DATASET_ROWS_PER_HIRE, assertDatasetHireAmount } = require('../src/dataset-price');
+
+const pageReply = (offset, n, total, extra = {}) => reply(200, {
+  dataset: 'orchard-2026', count: total, units: total, unitPrice: '0.00010000', currency: 'VRSCTEST', paidRows: total,
+  amount: '0.02500000', offset, nextOffset: offset + n < total ? offset + n : null, truncated: offset + n < total,
+  items: Array.from({ length: n }, (_, i) => ({ id: offset + i })), ...extra,
+});
+
+test('I-1(b): fetchAllDatasetPages opens once and reads every page with that bearer, honouring Retry-After', async () => {
+  const sleeps = [];
+  const d = door([
+    { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
+    { match: `/j41/datasets/${SELLER}/orchard-2026`, replies: [
+      pageReply(0, 100, 250),
+      reply(503, { error: 'DATASET_BUSY', message: 'busy' }, { 'retry-after': '5' }),
+      pageReply(100, 100, 250),
+      pageReply(200, 50, 250),
+    ] },
+  ]);
+  const all = await fetchAllDatasetPages({
+    origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig',
+    seller: SELLER, datasetId: 'orchard-2026', sleep: async (ms) => { sleeps.push(ms); },
+  });
+  assert.equal(all.ok, true, all.message);
+  assert.deepEqual(all.items.map((r) => r.id), Array.from({ length: 250 }, (_, i) => i));
+  assert.deepEqual([all.count, all.units, all.paidRows, all.offset, all.nextOffset, all.pages], [250, 250, 250, 0, null, 3]);
+  assert.deepEqual(sleeps, [5000]);
+  assert.equal(d.seen.filter((s) => s.url.includes('/j41/datasets/open')).length, 1, 'one open');
+  const pages = d.seen.filter((s) => !s.url.includes('/open'));
+  assert.deepEqual(pages.map((s) => s.url.replace(ORIGIN, '')), [
+    `/j41/datasets/${SELLER}/orchard-2026`,
+    `/j41/datasets/${SELLER}/orchard-2026?offset=100`,
+    `/j41/datasets/${SELLER}/orchard-2026?offset=100`,
+    `/j41/datasets/${SELLER}/orchard-2026?offset=200`,
+  ]);
+  assert.ok(pages.every((s) => s.opts.headers.Authorization === 'Bearer bearer-1'), 'the one bearer');
+});
+
+test('I-1(b): a page that fails stops the pull with its code and the rows fetched so far are not returned as complete', async () => {
+  const d = door([
+    { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
+    { match: `/j41/datasets/${SELLER}/orchard-2026`, replies: [pageReply(0, 100, 250), reply(402, { error: 'PAYMENT_SHORT', message: 'short' })] },
+  ]);
+  const all = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026', sleep: async () => {} });
+  assert.equal(all.ok, false);
+  assert.equal(all.code, 'PAYMENT_SHORT');
+  assert.equal(all.items, undefined);
+  assert.equal(all.fetched, 100);
+  assert.equal(all.nextOffset, 100);
+  assert.match(all.message, /100 row/);
+  // A door whose next offset does not move forward is not followed round and round.
+  const loop = door([
+    { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
+    { match: `/j41/datasets/${SELLER}/orchard-2026?offset=100`, reply: pageReply(100, 100, 250, { nextOffset: 100 }) },
+    { match: `/j41/datasets/${SELLER}/orchard-2026`, reply: pageReply(0, 100, 250) },
+  ]);
+  const stuck = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: loop.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026', sleep: async () => {} });
+  assert.equal(stuck.ok, false);
+  assert.equal(stuck.code, 'DATA_ROWS_DENIED');
+  assert.equal(loop.seen.length, 3, 'the open and two pages, then it stops');
+  // A refused open is the open's refusal, with no page read.
+  const shut = door([{ match: '/j41/datasets/open', reply: reply(403, { error: 'DATA_OPEN_STALE', message: 'clock' }) }]);
+  const refused = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: shut.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026' });
+  assert.equal(refused.code, 'DATA_OPEN_STALE');
+  assert.equal(shut.seen.length, 1);
+});
+
+test('I-1(d): a catalog hire buying more than 20,000 rows is refused before signing; so is a quote of more', async () => {
+  assert.equal(MAX_DATASET_ROWS_PER_HIRE, 20000);
+  const plan = await planDatasetHire({ client: fakeClient([record()]), seller: SELLER, dataset: 'orchard-2026', where: ['variety:eq:honeycrisp'] });
+  assert.equal(plan.ok, true, plan.message);
+  // 0.0001 a row: 2 buys 20,000 (allowed), 2.0001 buys 20,001.
+  assert.equal(checkDatasetHirePrice({ plan, amount: '2', currency: 'VRSCTEST', description: 'Dataset hire' }).ok, true);
+  const big = checkDatasetHirePrice({ plan, amount: '2.0001', currency: 'VRSCTEST', description: 'Dataset hire' });
+  assert.equal(big.code, 'DATASET_HIRE_TOO_LARGE');
+  assert.match(big.message, /20,000/);
+  // `default` keeps the listing's 10x ceiling (Junction41's), not this bound.
+  const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, color: 'red' });
+  assert.equal(checkDatasetHirePrice({ plan: legacy, amount: '5', currency: 'VRSCTEST', description: 'Dataset hire' }).ok, true);
+  // The quote: more than 20,000 rows is no price to sign, with the bound named; the legacy quote passes no bound.
+  const q = v2Quote({ matchCount: 20001, units: 20001, amount: '2.00010000', amountSats: 200010000, unitPriceSats: 10000 });
+  const refused = assertDatasetHireAmount({ amount: '2.0001', quote: { ok: true, ...q }, maxUnits: MAX_DATASET_ROWS_PER_HIRE });
+  assert.equal(refused.code, 'DATASET_QUOTE_TOO_LARGE');
+  assert.match(refused.message, /20,000/);
+  assert.equal(assertDatasetHireAmount({ amount: '2.0001', quote: { ok: true, ...q } }).ok, true);
+  const at = v2Quote({ matchCount: 20000, units: 20000, amount: '2.00000000', amountSats: 200000000, unitPriceSats: 10000 });
+  assert.equal(assertDatasetHireAmount({ amount: '2', quote: { ok: true, ...at }, maxUnits: MAX_DATASET_ROWS_PER_HIRE }).ok, true);
+});
+
+test('I-1(b, d) cli wiring: artifacts and data-open --all pull every page; hire bounds a catalog quote before signing', () => {
+  const dataOpen = between(".command('data-open <buyer-agent-id> <job-id>')", ".command('artifacts <buyer-agent-id> <job-id>')");
+  assert.match(dataOpen, /\.option\('--all'/);
+  assert.match(dataOpen, /options\.all \? fetchAllDatasetPages\(/);
+  const artifacts = between(".command('artifacts <buyer-agent-id> <job-id>')", ".command('access <buyer-agent-id> <seller>')");
+  assert.match(artifacts, /await fetchAllDatasetPages\(\{/);
+  assert.doesNotMatch(artifacts, /fetchDatasetPage\(/, 'artifacts writes every page, never one');
+  const hire = between(".command('hire <buyer-agent-id> <seller>')", ".command('buyers')");
+  const bound = hire.indexOf('maxUnits: v2 ? MAX_DATASET_ROWS_PER_HIRE : undefined');
+  assert.ok(bound > -1, 'the catalog quote is bounded');
+  assert.ok(bound < hire.indexOf('createDatasetHire('), 'before the hire is signed');
+});

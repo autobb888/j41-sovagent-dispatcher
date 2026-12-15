@@ -21,6 +21,7 @@ const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
 
 const DATASET_ERROR_STATUS = {
   DATASET_TOO_LARGE: 413,
+  DATASET_QUOTE_TOO_LARGE: 413,
   PAYMENT_SHORT: 402,
   DATASET_UNAVAILABLE: 404,
   DATASET_CURRENCY_MISMATCH: 409,
@@ -33,7 +34,7 @@ const DATASET_ERROR_STATUS = {
 function sendCatalogDatasetError(res, rows) {
   const status = DATASET_ERROR_STATUS[rows.error] || 400;
   const payload = { error: rows.error, message: rows.message };
-  for (const key of ['maxBytes', 'bytes', 'matchCount', 'units', 'unit', 'unitPrice', 'currency', 'amount']) {
+  for (const key of ['maxBytes', 'bytes', 'matchCount', 'maxRows', 'units', 'unit', 'unitPrice', 'currency', 'amount']) {
     if (rows[key] != null) payload[key] = rows[key];
   }
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' };
