@@ -82,7 +82,7 @@ module.exports = function load(DISP) {
     });
     j.emit = async (event, to, rec, reason = null) => {
       for (const iaddr of to) for (const h of j.hooks.filter((x) => x.owner === iaddr)) {
-        if (!j.opts.deliver) { j.deliveries.push({ event, to: iaddr, status: 'withheld' }); continue; }
+        if (typeof j.opts.deliver === 'function' ? !j.opts.deliver(event, iaddr) : !j.opts.deliver) { j.deliveries.push({ event, to: iaddr, status: 'withheld' }); continue; }
         const body = JSON.stringify({ id: crypto.randomUUID(), event, timestamp: new Date().toISOString(), data: { contractId: rec.id, nonce: rec.nonce, state: rec.state, reason }, jobId: null });
         const r = await post(h.url, { ...sign(body, h.secret), 'X-Webhook-Event': event }, body);
         j.deliveries.push({ event, to: iaddr, status: r.status, body: r.body });
@@ -106,6 +106,15 @@ module.exports = function load(DISP) {
       return { p, text: buildContractText(p) };
     }
     const me = (req) => { const m = /verus_session=([^;]+)/.exec(req.headers.cookie || ''); const a = m && sessions.get(m[1]); if (!a) throw E(401, 'UNAUTHORIZED', 'Authentication required'); return a; };
+
+    // The refunds a seller owes (GET /v1/me/stranded-refunds): `j.legs`, rows as Junction41 sends them, each with its `seller`.
+    j.legs = [];
+    /** Settles an ended contract that refunds `amount` of it to the buyer. */
+    j.settle = (r, amount) => {
+      Object.assign(r, { settledAt: new Date().toISOString(), refundOwed: amount });
+      j.legs.push({ seller: r.seller, legId: `contract:${r.id}`, kind: 'contract', jobId: null, contractId: r.id, buyerVerusId: r.buyer, payAddress: r.buyer, amount: Number(amount), currency: r.currency,
+        txid: r.credited[0].txid, createdAt: new Date().toISOString(), claimId: null, status: 'owed' });
+    };
 
     const routes = [];
     const on = (m, p, fn) => routes.push({ m, re: new RegExp(`^${p.replace(/:(\w+)/g, '([^/]+)')}$`), fn, p });
@@ -133,6 +142,10 @@ module.exports = function load(DISP) {
     on('POST', '/v1/me/webhooks', ({ req, body }) => { const a = me(req); const h = { id: crypto.randomUUID(), url: body.url, events: body.events, secret: body.secret, status: 'active', owner: a.iAddress }; j.hooks.push(h); return D({ id: h.id }, 201); });
     on('DELETE', '/v1/me/webhooks/:id', ({ m }) => { j.hooks = j.hooks.filter((h) => h.id !== m[1]); return D({ deleted: true }); });
     for (const p of ['/v1/me/jobs', '/v1/me/inbox', '/v1/me/unread-jobs']) on('GET', p, () => D([], 200, { meta: { total: 0, hasMore: false }, pagination: { total: 0 } }));
+    const legOf = (req, body) => { const l = j.legs.find((x) => x.seller === me(req).iAddress && x.legId === body.legId); if (!l) throw E(404, 'NOT_FOUND'); return l; };
+    on('GET', '/v1/me/stranded-refunds', ({ req, url }) => { const after = url.searchParams.get('cursor') || ''; return D(j.legs.filter((l) => l.seller === me(req).iAddress && l.status === 'owed' && l.legId > after), 200, { meta: { nextCursor: null } }); });
+    on('POST', '/v1/me/stranded-refunds/claim', ({ req, body }) => { const l = legOf(req, body); if (l.status === 'refunded') throw E(409, 'ALREADY_REFUNDED'); if (l.claimId && l.claimId !== body.claimId) throw E(409, 'CLAIMED_ELSEWHERE'); l.claimId = body.claimId; return D(l); });
+    on('POST', '/v1/me/stranded-refunds/refund-txid', ({ req, body }) => { const l = legOf(req, body); Object.assign(l, { status: 'refunded', refundTxid: body.txid }); return D({}); });
     on('GET', '/v1/me/inbox/count', () => D({ pending: 0 }));
     on('PUT', '/v1/keys/bindings', ({ req, body }) => { const a = me(req); j.bindings.set(a.iAddress, body); return D({ owner: a.iAddress }); });
     on('GET', '/v1/keys/bindings/:o', ({ m }) => { const b = j.bindings.get(m[1]); if (!b) throw E(404, 'NO_BINDING'); return D(b); });

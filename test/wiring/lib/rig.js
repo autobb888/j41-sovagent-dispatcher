@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const net = require('node:net');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const DISP = process.env.DISP || path.join(__dirname, '..', '..', '..');
 const F = require('./fj41.js')(DISP);
@@ -15,7 +16,31 @@ const { testKey } = require(path.join(DISP, 'test/helpers/real-identity.js'));
 const { buildCatalog, validateCatalog } = require(path.join(DISP, 'src/dataset-catalog.js'));
 const I = { model: 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH', buyer: 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km', data: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+// W3 (M8): a port is one rig's until it closes, in every run on this machine: a file named after it is made first (made
+// once, whoever is first). The range is below the ports the system gives to outgoing connections. A file an hour old was
+// left by a run that was killed.
+const PORTS = path.join(os.tmpdir(), 'j41-wiring-ports');
+const [PORT_LOW, PORT_HIGH] = [20000, 32000];
+const free = (port) => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(port, '127.0.0.1', () => s.close(() => r(true))); });
+async function freePort() {
+  fs.mkdirSync(PORTS, { recursive: true });
+  for (let i = 0; i < 2000; i += 1) {
+    const port = PORT_LOW + crypto.randomInt(PORT_HIGH - PORT_LOW);
+    const file = path.join(PORTS, String(port));
+    try { if (Date.now() - fs.statSync(file).mtimeMs > 3_600_000) fs.rmSync(file, { force: true }); } catch { /* not taken */ }
+    try { fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); } catch { continue; }
+    if (await free(port)) return port; // one in use by something else stays marked: nobody asks for it again
+  }
+  throw new Error('no free port for the wiring rig');
+}
+const releasePorts = (ports) => { for (const p of ports) fs.rmSync(path.join(PORTS, String(p)), { force: true }); };
+/** One connection per call: a kept one would be the old process's after a restart. */
+const httpCall = (port, method, p, token, body) => new Promise((resolve, reject) => {
+  const d = body === undefined ? null : JSON.stringify(body);
+  const rq = http.request({ host: '127.0.0.1', port, method, path: p, agent: false, headers: { Authorization: `Bearer ${token}`, ...(d ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(d) } : {}) } }, (rs) => {
+    let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => { let b = s; try { b = JSON.parse(s); } catch { /* text */ } resolve({ status: rs.statusCode, headers: rs.headers, body: b }); }); });
+  rq.on('error', reject); if (d) rq.write(d); rq.end();
+});
 const MODEL_TERMS = { modes: ['per_request', 'metered_term', 'pass'], termOptions: [{ days: 30, passPrice: '2' }], minDeposit: '0.001', capacity: { maxContracts: 5, maxConcurrent: 2 },
   unitPrice: '0.0001', tokenizer: 'j41-utf8-4', fairUse: { rps: 100, concurrent: 64, dailyUnits: 100000000 } };
 const DATA_TERMS = { modes: ['per_request', 'metered_term', 'pass'], unit: 'query', unitPrice: '0.0001', minDeposit: '0', termOptions: [{ days: 30, passPrice: '1' }],
@@ -88,12 +113,7 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   };
   r.until = async (fn, ms = 20000, what = 'condition') => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (r.exited && what === 'boot') throw new Error(`dispatcher exited ${JSON.stringify(r.exited)}\n${r.out.slice(-3000)}`); if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}\n${r.out.slice(-2500)}`); await sleep(50); } };
   r.kill = async (sig = 'SIGKILL') => { if (!r.child || r.exited) return; r.child.kill(sig); await r.until(() => r.exited, 180000, 'exit'); };
-  r.call = (method, p, token, body) => new Promise((resolve, reject) => {
-    const d = body === undefined ? null : JSON.stringify(body);
-    const rq = http.request({ host: '127.0.0.1', port: ports.api, method, path: p, headers: { Authorization: `Bearer ${token}`, ...(d ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(d) } : {}) } }, (rs) => {
-      let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => { let b = s; try { b = JSON.parse(s); } catch { /* text */ } resolve({ status: rs.statusCode, headers: rs.headers, body: b }); }); });
-    rq.on('error', reject); if (d) rq.write(d); rq.end();
-  });
+  r.call = (method, p, token, body) => httpCall(ports.api, method, p, token, body);
   r.cli = (...args) => new Promise((resolve) => {
     const c = spawn(process.execPath, ['-r', path.join(__dirname, 'preload.js'), path.join(DISP, 'src/cli.js'), ...args], { cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_ALLOW_INSECURE: '1', J41_SIGNING_BROKER: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let o = ''; c.stdout.on('data', (x) => { o += x; }); c.stderr.on('data', (x) => { o += x; });
@@ -140,8 +160,9 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   r.close = async () => {
     await r.kill();
     if (!join) j.close();
+    releasePorts(Object.values(ports));
     if (process.env.J41_WIRING_KEEP !== '1') fs.rmSync(home, { recursive: true, force: true });
   };
   return r;
 }
-module.exports = { rig, sleep, I, F, DISP };
+module.exports = { rig, sleep, I, F, DISP, freePort, releasePorts, httpCall };
