@@ -6876,24 +6876,36 @@ program
       iAddress: keys.iAddress,
     });
     try {
-      await agent.authenticate();
-      const result = await removeAndRewriteVdxfFields({
-        agent,
-        identityName: keys.identity,
-        fieldsToUpdate: plan.fieldsToUpdate,
-        chain: J41_NETWORK,
-        wif: keys.wif,
-        onProgress: (msg) => console.log(`  ${msg}`),
-      });
-      const onChainCfg = applyDataAgentConfig(plan.agentConfig, { onChain: true });
-      writeAgentConfig(agentDir, onChainCfg);
-      console.log(`✓ VDXF website/networkEndpoints written (${result.writeTxid || 'ok'})`);
+      let result;
+      try {
+        await agent.authenticate();
+        result = await removeAndRewriteVdxfFields({
+          agent,
+          identityName: keys.identity,
+          fieldsToUpdate: plan.fieldsToUpdate,
+          chain: J41_NETWORK,
+          wif: keys.wif,
+          onProgress: (msg) => console.log(`  ${msg}`),
+        });
+      } catch (e) {
+        console.error(`✗ On-chain VDXF write failed: ${e.message}`);
+        console.error('  Config was still written locally — browse will not see this URL until the on-chain VDXF write.');
+        console.error('  Fix auth and rerun data-setup (drop --no-register), or rerun with --no-register to skip the chain write.');
+        process.exit(1);
+      }
+      console.log(`✓ VDXF website/networkEndpoints written on chain (${result.writeTxid || 'ok'})`);
+      // Wiring fix wave (11): the chain write is done and paid for; a local write refused now is its own failure. The mark
+      // comes off the file as it stands, not the copy read before the chain write (the owner may have changed it since).
+      try {
+        writeAgentConfig(agentDir, applyDataAgentConfig(readAgentConfig(agentDir), { onChain: true }));
+      } catch (e) {
+        const file = path.join(agentDir, 'agent-config.json');
+        console.error(`✗ The local config was not updated: ${e.code === 'AGENT_CONFIG_UNREADABLE' ? `${file}: agent-config.json could not be read` : e.message}`);
+        console.error('  Do not run data-setup again for this: the on-chain write above is done, and another one costs another fee.');
+        console.error(`  Correct ${file} by hand and take the "dataEndpointLocalOnly" line out of it: while it is there, this dispatcher treats the website as not on chain yet.`);
+        process.exit(1);
+      }
       for (const line of plan.nextLines) console.log(line);
-    } catch (e) {
-      console.error(`✗ On-chain VDXF write failed: ${e.message}`);
-      console.error('  Config was still written locally — browse will not see this URL until the on-chain VDXF write.');
-      console.error('  Fix auth and rerun data-setup (drop --no-register), or rerun with --no-register to skip the chain write.');
-      process.exit(1);
     } finally {
       try { agent.stop?.(); } catch {}
     }
