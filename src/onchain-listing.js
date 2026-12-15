@@ -18,8 +18,14 @@
  */
 
 const { nameClashGroups } = require('./listing-names');
-const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = sdkVdxf;
 const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, verifyIdentityWrite } = require('./identity-update');
+
+// The chain truncates a value past this (the SDK's check); an older vendored SDK may not export it.
+const assertContentmultimapValueSizes = typeof sdkVdxf.assertContentmultimapValueSizes === 'function'
+  ? sdkVdxf.assertContentmultimapValueSizes
+  : () => {};
 
 const SERVICES_KEY = VDXF_KEYS.agent.services;
 const STATUS_KEY = VDXF_KEYS.agent.status;
@@ -568,6 +574,115 @@ function planRemoveService(identityData, { name }) {
   return { ok: true, vdxfAdditions: servicesAdditions(services), removed: read.all[found.index] };
 }
 
+// ── the dataset catalog (stage 2A Task 7, design 2026-12-15 §3.1) ───────────
+
+const CATALOG_HASH_RE = /^[0-9a-f]{64}$/;
+
+/** The services that J41 reads as dataset entries (the entry's type, else the listing's), not retired. */
+function datasetEntries(all, listingType) {
+  return all.filter((s) => isServiceObject(s) && serviceTypeOf(s, listingType) === 'dataset' && serviceStatusOf(s) !== 'deprecated');
+}
+
+/**
+ * The name of the identity's one dataset entry (the one `datasets publish` writes the catalog into): the only dataset
+ * entry, else the only active one. { name: null } when it has none; a refusal when it has several and none stands out.
+ */
+function datasetEntryOf(identityData, { listingType = null } = {}) {
+  const read = readOnChainServices(identityData);
+  if (!read.ok) return read;
+  const all = read.present ? read.all : [];
+  let found = datasetEntries(all, listingType);
+  if (found.length > 1) found = found.filter((s) => serviceStatusOf(s) === 'active');
+  if (found.length === 0) return { ok: true, name: null };
+  if (found.length === 1) return { ok: true, name: found[0].name };
+  return fail('DATASET_ENTRY_AMBIGUOUS',
+    `Your identity lists several dataset entries (${found.map((s) => JSON.stringify(s.name)).join(', ')}); J41 keeps one `
+    + 'active dataset entry per identity. Name the one to carry the catalog with --entry "<name>". Nothing was written.');
+}
+
+/**
+ * Plan writing a dataset catalog's sha256 into the identity's one dataset entry (design §3.1): that entry's `catalog`
+ * becomes `catalogHash` and its `serviceType` 'dataset'; every other field of it (its price included: J41 prices a
+ * catalog dataset from the catalog, never from the entry) and every other element of the services value are carried in
+ * place. When no entry has that name it is created, but only from what the operator gave (`newEntry.pricing`): J41
+ * lists no entry without a valid price, and this never invents one.
+ * Refuses (fail closed): a hash that is not 64 lowercase hex, an unreadable services value, a name listed twice, an
+ * entry that is not a dataset (an entry with no type only on a data agent), a second active dataset entry (J41 keeps
+ * one per identity), a name clash, an entry outside J41's limits, a value the chain would truncate.
+ * @returns {{ok:true, vdxfAdditions:object|null, unchanged?:true, before:object|null, after:object, created:boolean,
+ *   entryName:string} | {ok:false, code:string, message:string}}
+ */
+function planCatalogWrite(identityData, { entryName, catalogHash, listingType = null, newEntry = null } = {}) {
+  if (typeof catalogHash !== 'string' || !CATALOG_HASH_RE.test(catalogHash)) {
+    return fail('CATALOG_HASH_INVALID', 'The catalog hash must be 64 lowercase hex characters (a sha256). Nothing was written.');
+  }
+  if (typeof entryName !== 'string' || !entryName.trim()) {
+    return fail('SERVICE_NAME_MISSING', 'Give the name of the dataset entry to carry the catalog. Nothing was written.');
+  }
+  const read = readOnChainServices(identityData);
+  if (!read.ok) return read;
+  const all = read.present ? [...read.all] : [];
+  const found = findOne(all, entryName);
+  if (!found.ok) return found;
+  let before = null;
+  let next;
+  let created = false;
+  if (found.index >= 0) {
+    before = all[found.index];
+    const ownType = before.serviceType;
+    if (ownType !== undefined ? ownType !== 'dataset' : listingType !== 'dataset') {
+      return fail('SERVICE_NOT_DATASET',
+        `The service "${entryName}" on your identity is ${ownType !== undefined ? `a ${JSON.stringify(ownType)} listing` : 'a listing with no type'}, `
+        + 'not a dataset entry, so the catalog is not written into it. Name your dataset entry with --entry, or give a '
+        + 'new name to create one. Nothing was written.');
+    }
+    if (before.catalog === catalogHash && ownType === 'dataset') {
+      return { ok: true, vdxfAdditions: null, unchanged: true, before, after: before, created: false, entryName };
+    }
+    next = { ...before, serviceType: 'dataset', catalog: catalogHash };
+    all[found.index] = next;
+  } else {
+    const pricing = newEntry && Array.isArray(newEntry.pricing) ? newEntry.pricing : null;
+    if (!pricing || pricing.length === 0) {
+      return fail('CATALOG_ENTRY_PRICE_REQUIRED',
+        `Your identity has no service named "${entryName}", so a dataset entry is created, and J41 lists no entry `
+        + 'without a price. Give it one: --entry-price <amount> --entry-currency <currency> (0 is allowed for a '
+        + 'dataset; J41 prices each dataset from the catalog, not from this entry). Nothing was written.');
+    }
+    next = { name: entryName, serviceType: 'dataset', catalog: catalogHash, status: 'active', pricing: pricing.map((e) => ({ ...e })) };
+    const priceErr = firstPriceRuleError(next) || everyPriceError(next);
+    if (priceErr) return priceErr;
+    all.push(next);
+    created = true;
+  }
+  const limitErr = serviceLimitsError(next);
+  if (limitErr) return limitErr;
+  for (const group of nameClashGroups(all)) {
+    if (group.includes(entryName)) {
+      return fail('SERVICE_NAME_IN_USE',
+        `These services would share a name on your identity: ${group.map((n) => JSON.stringify(n)).join(', ')}. J41 `
+        + 'compares names without case and without leading or trailing spaces, and lists only the most recently '
+        + 'published of them. Nothing was written. Use the existing entry\'s exact name, or another name.');
+    }
+  }
+  if (serviceStatusOf(next) === 'active') {
+    const others = datasetEntries(all, listingType).filter((s) => s !== next && serviceStatusOf(s) === 'active');
+    if (others.length > 0) {
+      return fail('DATASET_ENTRY_EXISTS',
+        `Your identity already has an active dataset entry (${others.map((s) => JSON.stringify(s.name)).join(', ')}); J41 `
+        + 'keeps one active dataset entry per identity and retires the other. Write the catalog into that entry '
+        + '(--entry with its name). Nothing was written.');
+    }
+  }
+  const vdxfAdditions = servicesAdditions(all);
+  try {
+    assertContentmultimapValueSizes(vdxfAdditions);
+  } catch (e) {
+    return fail('LISTING_TOO_LARGE', `${e.message} Nothing was written.`);
+  }
+  return { ok: true, vdxfAdditions, before, after: next, created, entryName };
+}
+
 /** A service's status as J41's index pass reads it: lower-cased and trimmed; missing, null or empty is `active`. */
 function serviceStatusOf(s) {
   const text = s.status === undefined || s.status === null ? '' : String(s.status).trim().toLowerCase();
@@ -699,6 +814,8 @@ module.exports = {
   planPauseWrite,
   planPublishWrite,
   planRemoveService,
+  planCatalogWrite,
+  datasetEntryOf,
   repriceEntry,
   writeIdentityUpdate,
   refreshListing,

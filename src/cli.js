@@ -6816,6 +6816,130 @@ program
     }
   });
 
+// Stage 2A Task 7: a data agent's many datasets. Declared in its agent-config.json `datasets`; the catalog of them is
+// served by this dispatcher's door and its sha256 written into the identity's one dataset entry.
+const datasetsCmd = program
+  .command('datasets')
+  .description('A data agent\'s datasets: publish the catalog of those in its agent-config.json, or list what is published.');
+datasetsCmd
+  .command('publish <agent-id>')
+  .description('Build the catalog from agent-config.json "datasets" (every file counted), serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash.')
+  .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry)')
+  .option('--entry-price <amount>', 'Only to create an absent entry: its price (0 is allowed; J41 prices each dataset from the catalog)')
+  .option('--entry-currency <currency>', 'Only to create an absent entry: its price currency')
+  .option('--yes', 'Send the update')
+  .action(async (agentId, options) => {
+    const { buildLocalCatalog, runDatasetsPublish } = require('./datasets-cli');
+    const agentDir = path.join(AGENTS_DIR, agentId);
+    if (!fs.existsSync(agentDir)) {
+      console.error(`❌ Agent directory not found: ${agentDir}`);
+      process.exit(1);
+    }
+    if ((options.entryPrice == null) !== (options.entryCurrency == null)) {
+      console.error('❌ --entry-price and --entry-currency go together (they price a new dataset entry).');
+      process.exit(1);
+    }
+    let entryPrice = null;
+    if (options.entryPrice != null) {
+      const { parsePriceText } = require('./onchain-listing');
+      const parsed = parsePriceText(options.entryPrice);
+      if (!parsed.ok) {
+        console.error(`❌ ${parsed.code}: ${parsed.message}`);
+        process.exit(1);
+      }
+      entryPrice = { currency: String(options.entryCurrency), amount: parsed.text };
+    }
+    const local = await buildLocalCatalog({ agentDir });
+    if (!local.ok) {
+      console.error(`❌ ${local.code}: ${local.message}`);
+      process.exit(1);
+    }
+    if (!options.yes) {
+      console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee 0.0001):`);
+      for (const d of local.datasets) console.log(`  ${d.id}  ${d.rows} rows, ${d.bytes} bytes  ${d.status}`);
+      console.log(`  catalog sha256 ${local.hash}`);
+      console.log(`  entry: ${options.entry ? `"${options.entry}"` : 'the identity\'s one dataset entry'}${entryPrice ? ` (created at ${entryPrice.amount} ${entryPrice.currency} if absent)` : ''}`);
+      return;
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity || !keys.wif || !keys.iAddress) {
+      console.error(`❌ Agent ${agentId} is not registered.`);
+      process.exit(1);
+    }
+    // Only a data agent's catalog is served by the door, and only on a data agent is an untyped entry a dataset entry.
+    if (!(keys.kind === 'data' || String(keys.identity || '').toLowerCase().startsWith('pippinapples'))) {
+      console.error(`❌ DATASETS_NOT_DATA_AGENT: ${agentId} is not a data agent (kind ${keys.kind || 'not set'}); its datasets would not be served. Nothing was written.`);
+      process.exit(1);
+    }
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    let failed = false;
+    try {
+      await agent.authenticate();
+      const { buildIdentityUpdateTx } = require('./identity-update.js');
+      const r = await runDatasetsPublish({
+        client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress, agentDir,
+        entryName: options.entry || null, entryPrice, listingType: 'dataset', buildIdentityUpdateTx, expiryForIdentity,
+      });
+      if (!r.ok) {
+        console.error(`❌ ${r.code}: ${r.message}`);
+        failed = true;
+      } else {
+        if (r.unchanged) console.log(`✅ The chain already names this catalog in "${r.entryName}"; nothing written`);
+        else console.log(`✅ Catalog published in "${r.entryName}"${r.created ? ' (entry created)' : ''}: ${r.txid}`);
+        console.log(`   catalog sha256 ${r.hash}`);
+        console.log(`   served at /j41/datasets/${keys.iAddress}/catalog.json from ${r.catalogPath}`);
+        if (r.snapshotPath) console.log(`   identity before the write: ${r.snapshotPath}`);
+        if (!r.unchanged) {
+          if (r.refreshed) console.log('   J41 refreshed; it fetches and verifies the catalog once the update confirms.');
+          else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}); the catalog follows at the next index pass.`);
+        }
+        console.log(`   Check: j41-dispatcher datasets list ${agentId}`);
+      }
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      failed = true;
+    } finally {
+      try { agent.stop?.(); } catch {}
+    }
+    if (failed) process.exit(1);
+  });
+datasetsCmd
+  .command('list <agent-id>')
+  .description('The datasets in agent-config.json and their catalog hash, the catalog the door serves, the last publish, the hash on chain, and whether Junction41 has verified it.')
+  .action(async (agentId) => {
+    const { runDatasetsList, datasetsListLines } = require('./datasets-cli');
+    const agentDir = path.join(AGENTS_DIR, agentId);
+    if (!fs.existsSync(agentDir)) {
+      console.error(`❌ Agent directory not found: ${agentDir}`);
+      process.exit(1);
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity || !keys.wif) {
+      console.error(`❌ Agent ${agentId} is not registered.`);
+      process.exit(1);
+    }
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    try {
+      let client = agent.client;
+      try {
+        await agent.authenticate();
+      } catch (e) {
+        // The local and served parts still show; the chain and J41 parts say why they could not be read.
+        const why = `login failed: ${e.message}`;
+        client = { getIdentityRaw: async () => { throw new Error(why); }, getMyDatasetCatalog: async () => { throw new Error(why); } };
+      }
+      const isData = keys.kind === 'data' || String(keys.identity || '').toLowerCase().startsWith('pippinapples');
+      const r = await runDatasetsList({ client, agentDir, listingType: isData ? 'dataset' : null });
+      for (const line of datasetsListLines(r, { agentId })) console.log(line);
+    } finally {
+      try { agent.stop?.(); } catch {}
+    }
+  });
+
 // Rental setup — scriptable Cat-1 gpu-rental registration. All-or-nothing
 // billing, contained SSH (never host SSH). Separate agent slot from api-endpoint.
 program
@@ -8502,15 +8626,37 @@ program
         datasetSecret = crypto.randomBytes(32);
         fs.writeFileSync(tokenKeyPath, datasetSecret, { mode: 0o600 });
       }
+      const isDataAgent = (a) => a.kind === 'data' || String(a.identity || '').toLowerCase().startsWith('pippinapples');
       setOrchardDoor(createOrchardDoor({
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
-        async getJob(jobId) {
-          const dataAgent = state.agents.find((a) => a.kind === 'data'
-            || String(a.identity || '').toLowerCase().startsWith('pippinapples'));
-          if (!dataAgent) return null;
-          const seller = await getAgentSession(state, dataAgent);
-          return seller.client.getJob(jobId);
+        // Stage 2A Task 7: one door serves every data agent; a catalog route picks the agent by its i-address.
+        sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
+          .map((a) => ({ iAddress: a.iAddress, agentDir: path.join(AGENTS_DIR, a.id) })),
+        async getJob(jobId, opts) {
+          // A catalog route names the selling identity: the job is read through that data agent only.
+          if (opts && opts.seller) {
+            const named = state.agents.find((a) => isDataAgent(a) && a.iAddress === opts.seller);
+            if (!named) return null;
+            const seller = await getAgentSession(state, named);
+            return seller.client.getJob(jobId);
+          }
+          // The legacy route and data-open: each data agent in turn (one agent: exactly as before; its error is
+          // thrown). A job that is not an agent's is not found through it.
+          const dataAgents = state.agents.filter(isDataAgent);
+          if (dataAgents.length === 0) return null;
+          let lastError = null;
+          for (const dataAgent of dataAgents) {
+            try {
+              const seller = await getAgentSession(state, dataAgent);
+              const job = await seller.client.getJob(jobId);
+              if (job) return job;
+            } catch (e) {
+              lastError = e;
+            }
+          }
+          if (lastError) throw lastError;
+          return null;
         },
         async getUnitPrice() {
           const dataAgent = state.agents.find((a) => a.kind === 'data'
