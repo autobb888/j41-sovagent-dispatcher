@@ -705,9 +705,18 @@ function createOrchardDoor({
       if (!body || Date.now() > Number(body.exp)) return null;
       const paid = await paidJob(body.jobId);
       if (!paid) return null;
-      if (paid.terms.version === 2 && (paid.terms.dataset !== DEFAULT_DATASET_ID || paid.terms.where.length > 0)) return null;
+      if (paid.terms.version === 2 && paid.terms.dataset !== DEFAULT_DATASET_ID) return null;
       if (paid.terms.hash !== body.hash) return null;
       if (!buyerMatches(paid.job, body.buyer)) return null;
+      // Task 8 fix round 1: a v2 job naming `default` is served by its question only. The legacy dataset declares no
+      // fields here, so conditions cannot be applied, and it is never sold whole (Junction41's rule): both are refused
+      // to the job's own bearer, never answered with every row.
+      if (paid.terms.version === 2 && paid.terms.where.length > 0) {
+        return { error: 'DATASET_TERMS', message: 'This job sets conditions on the legacy dataset, which declares no fields at this door. No rows are returned.' };
+      }
+      if (paid.terms.version === 2 && !paid.terms.normalized.q) {
+        return { error: 'DATASET_TERMS_REQUIRED', message: 'The legacy dataset is sold by a question or a condition, not whole. No rows are returned.' };
+      }
       if (query && typeof query.get === 'function') {
         const asked = normalizeDatasetTerms({
           color: query.get('color'), kind: query.get('kind'), taste: query.get('taste'), q: query.get('q'),

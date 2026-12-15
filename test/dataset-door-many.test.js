@@ -341,6 +341,57 @@ test('legacy door: the default dataset answers at orchard-apples.json exactly as
   }
 });
 
+test('legacy door: a v2 job naming `default` is served by its question only, at the legacy price; conditions or no filter are refused, never all rows', async () => {
+  // Task 8 fix round 1 (investigation). Junction41 accepts v2 terms naming `default` against its entry, whose fields
+  // are none (migration 136's legacy entry; `datasets publish` reserves the id), so a question is its only filter.
+  const jobs = {
+    'job-q': v2Job('job-q', { seller: IA, dataset: 'default', where: [], q: 'tart', amount: '0.0005' }),
+    'job-short': v2Job('job-short', { seller: IA, dataset: 'default', where: [], q: 'tart', amount: '0.0001' }),
+    'job-where': v2Job('job-where', { seller: IA, dataset: 'default', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '1' }),
+    'job-whole': v2Job('job-whole', { seller: IA, dataset: 'default', where: [], amount: '1' }),
+  };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const LEGACY = '/j41/datasets/orchard-apples.json';
+    const get = async (jobId) => request(port, LEGACY, { headers: { Authorization: `Bearer ${await open(port, jobId)}` } });
+
+    // Its question filters the rows (the legacy filter: kind, color and taste), at the legacy per-row price.
+    const q = await get('job-q');
+    assert.equal(q.status, 200, q.text);
+    assert.deepEqual(q.json.items.map((r) => r.kind), ['Granny Smith', 'Honeycrisp', 'McIntosh', 'Pink Lady', 'Braeburn']);
+    assert.ok(q.json.items.every((r) => /tart/.test(r.taste)));
+    assert.deepEqual([q.json.count, q.json.unitPrice, q.json.amount], [5, '0.00010000', '0.00050000']);
+
+    // A payment short of the question's rows gets none.
+    const short = await get('job-short');
+    assert.equal(short.status, 402, short.text);
+    assert.equal(short.json.error, 'PAYMENT_SHORT');
+    assert.equal(short.json.items, undefined);
+
+    // Conditions on `default`: it declares no fields at this door, so nothing can apply them. Refused, no rows.
+    const where = await get('job-where');
+    assert.equal(where.status, 400, where.text);
+    assert.equal(where.json.error, 'DATASET_TERMS');
+    assert.equal(where.json.items, undefined);
+
+    // Neither a question nor a condition: the legacy dataset is never sold whole (Junction41's rule). Refused, no rows.
+    const whole = await get('job-whole');
+    assert.equal(whole.status, 400, whole.text);
+    assert.equal(whole.json.error, 'DATASET_TERMS_REQUIRED');
+    assert.equal(whole.json.items, undefined);
+
+    // A request without a valid bearer is still the card: the refusals answer only the job's own token.
+    const stranger = await request(port, LEGACY, { headers: { Authorization: 'Bearer nope' } });
+    assert.equal(stranger.status, 200);
+    assert.equal(stranger.json.items, undefined);
+    assert.equal(stranger.json.error, undefined);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
 test('two data agents on one door are told apart by i-address', async () => {
   const jobs = {
     'job-a': v2Job('job-a', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
