@@ -2111,24 +2111,43 @@ function saveAgentConfig(agentId, config) {
 }
 
 /**
- * The executor screens write the executor's settings in place of the whole file. The datasets the agent sells stay: a
- * dataset no longer declared ends its live contracts, and choosing an executor does not mean that (2B fix wave 2, N2).
+ * A screen's change to an agent's config, made on the file as it stands now: every key the screen does not edit stays,
+ * the owner's own changes while a question was open too. A file that cannot be read throws (readAgentConfig): nothing is
+ * written. A screen reads it once before it asks anything, so the owner is told first (wiring fix wave, 8 and 10).
+ */
+function updateAgentConfig(agentId, change) {
+  saveAgentConfig(agentId, change(readAgentConfig(path.join(AGENTS_DIR, agentId))));
+}
+
+/** The keys the executor screens own (getExecutorEnvVars in cli.js reads them); the rest of the file is others'. */
+const EXECUTOR_KEYS = ['executor', 'executorUrl', 'executorAuth', 'executorTimeout', 'executorAssistant', 'mcpCommand', 'mcpUrl',
+  'mcpMaxRounds', 'llmProvider', 'llmModel', 'llmBaseUrl', 'llmApiKey'];
+const withoutExecutor = (config) => Object.fromEntries(Object.entries(config).filter(([k]) => !EXECUTOR_KEYS.includes(k)));
+
+/**
+ * The executor screens replace the executor's settings. Everything else stays (publicUrl, the allowlist, the API
+ * endpoint, the datasets: a dataset no longer declared ends its live contracts).
  */
 function saveExecutorConfig(agentId, config) {
-  const { datasets } = readAgentConfig(path.join(AGENTS_DIR, agentId));
-  saveAgentConfig(agentId, datasets === undefined ? config : { ...config, datasets });
+  updateAgentConfig(agentId, (now) => ({ ...withoutExecutor(now), ...config }));
+}
+
+/** Back to the global defaults: the executor's settings go. A file that held nothing else goes with them. */
+function resetExecutorConfig(agentId) {
+  const dir = path.join(AGENTS_DIR, agentId);
+  if (Object.keys(withoutExecutor(readAgentConfig(dir))).length > 0) updateAgentConfig(agentId, withoutExecutor);
+  else fs.rmSync(path.join(dir, 'agent-config.json'), { force: true });
 }
 
 async function promptPreferAllowlist(inquirer, agentId) {
-  const cfg = loadAgentConfig(agentId);
+  readAgentConfig(path.join(AGENTS_DIR, agentId)); // one that cannot be read: said now, not after the answer
   const { prefer } = await promptWithEsc(inquirer, [{
     type: 'confirm',
     name: 'prefer',
     message: 'Prefer allowlist even when open?',
     default: false,
   }]);
-  cfg.preferAllowlist = prefer === true;
-  saveAgentConfig(agentId, cfg);
+  updateAgentConfig(agentId, (now) => ({ ...now, preferAllowlist: prefer === true }));
 }
 
 async function preferAllowlistScreen(inquirer, agentId) {
@@ -2148,7 +2167,7 @@ async function allowlistScreen(inquirer, agentId) {
   for (;;) {
     console.clear();
     console.log(`\n  ═══ Buyer allowlist: ${agentId} ═══\n`);
-    const cfg = loadAgentConfig(agentId);
+    const cfg = readAgentConfig(path.join(AGENTS_DIR, agentId));
     const list = loadBuyerAllowlist(cfg);
     if (list.length === 0) {
       console.log('  (empty — invite-only will accept nobody)\n');
@@ -2821,14 +2840,14 @@ async function executorConfigScreen(inquirer) {
   ]}]);
   if (agentId === '__back') return;
 
-  const config = loadAgentConfig(agentId);
+  const config = readAgentConfig(path.join(AGENTS_DIR, agentId));
 
   console.clear();
   const agentKeys = agents.find(a => a.id === agentId);
   console.log(`\n  ═══ Executor Config: ${agentKeys?.identity || agentId} ═══\n`);
 
   // Show current config
-  if (Object.keys(config).length > 0) {
+  if (EXECUTOR_KEYS.some((k) => config[k])) {
     console.log('  Current configuration:');
     if (config.executor) console.log(`    Executor:  ${config.executor}`);
     if (config.llmProvider) console.log(`    Provider:  ${config.llmProvider}`);
@@ -2850,15 +2869,14 @@ async function executorConfigScreen(inquirer) {
       value: key,
     })),
     new inquirer.Separator(),
-    { name: '  Reset to global defaults (remove per-agent config)', value: '__reset' },
+    { name: '  Reset to global defaults (remove this agent\'s executor settings)', value: '__reset' },
     { name: '  ← Back (no change)', value: '__back' },
   ]}]);
   if (executor === '__back') return;
 
   if (executor === '__reset') {
-    const configPath = path.join(AGENTS_DIR, agentId, 'agent-config.json');
-    try { fs.unlinkSync(configPath); } catch {}
-    console.log('\n  ✅ Per-agent config removed. Agent will use global config.toml defaults.\n');
+    resetExecutorConfig(agentId);
+    console.log('\n  ✅ This agent\'s executor settings are removed. It will use the global config.toml defaults.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
     return;
   }
@@ -3964,10 +3982,7 @@ async function apiEndpointSetupScreen(inquirer) {
 
   // 1. Write agent-config.json with upstream URL
   const agentDir = path.join(AGENTS_DIR, agentId);
-  const agentConfig = loadAgentConfig(agentId);
-  agentConfig.apiEndpointUrl = upstreamUrl;
-  if (upstreamAuth) agentConfig.upstreamAuth = upstreamAuth;
-  saveAgentConfig(agentId, agentConfig);
+  updateAgentConfig(agentId, (now) => ({ ...now, apiEndpointUrl: upstreamUrl, ...(upstreamAuth ? { upstreamAuth } : {}) }));
   console.log('  ✓ Agent config saved (upstream URL + auth)');
 
   // 2. Register service on platform
@@ -4438,4 +4453,6 @@ if (require.main === module) {
   main().catch(e => { console.error(e); process.exit(1); });
 }
 
-module.exports = { mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, withBack, main };
+module.exports = {
+  mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main,
+};

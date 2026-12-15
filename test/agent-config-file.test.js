@@ -110,9 +110,9 @@ test('the dashboard\'s saves: one step, never over a file it cannot parse; its e
   saveAgentConfig(a.id, { ...a.read(), preferAllowlist: true });
   assert.equal(a.read().preferAllowlist, true);
   assert.notEqual(fs.statSync(a.file).ino, ino);
-  // Those screens write the executor's settings alone, in place of the whole file.
+  // Wiring fix wave (8): those screens replace the executor's own settings; every key they do not edit stays.
   saveExecutorConfig(a.id, { executor: 'local-llm' });
-  assert.deepEqual(a.read(), { executor: 'local-llm', datasets: DATASETS });
+  assert.deepEqual(a.read(), { executor: 'local-llm', datasets: DATASETS, preferAllowlist: true });
   const b = agent(BROKEN);
   assert.throws(() => saveAgentConfig(b.id, { x: 1 }), /could not be read/);
   assert.throws(() => saveExecutorConfig(b.id, { executor: 'local-llm' }), /could not be read/);
