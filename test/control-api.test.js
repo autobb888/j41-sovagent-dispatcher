@@ -92,6 +92,19 @@ test('event bus seq survives a restart (re-seeded from disk)', () => {
   assert.equal(bus2.query(0).events.length, 3);
 });
 
+test('wiring 10: a harness event left in the bus file by an older version is counted in the numbering, not served as a bus event', () => {
+  const file = path.join(TEST_HOME, '.j41', 'dispatcher', 'events.jsonl');
+  const had = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  fs.writeFileSync(file, `${JSON.stringify({ seq: 41, ts: 1, type: 'job.started' })}\n${JSON.stringify({ seq: 57, harnessId: 'h', at: 1, event: { id: '57', type: 'contract.active' } })}\n`);
+  try {
+    const bus = createEventBus();
+    assert.deepEqual(bus.query(0).events.map((e) => e.seq), [41]);
+    assert.equal(bus.emit('job.completed').seq, 58);
+  } finally {
+    if (had === null) fs.rmSync(file); else fs.writeFileSync(file, had);
+  }
+});
+
 test('event ring is capped but seq keeps climbing', () => {
   try { fs.unlinkSync(EVENTS_PATH()); } catch {}
   const bus = createEventBus();

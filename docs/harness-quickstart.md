@@ -108,7 +108,7 @@ for the caller's own records only; another harness's request or contract is a `4
 | `GET /v1/harness/contracts/:id` | One contract, by local id or Junction41 id. |
 | `POST /v1/harness/contracts/:id/query` | One query on a data contract: see [Querying a data contract](#querying-a-data-contract). |
 | `POST /v1/harness/contracts/:id/rating` | Rate a contract from 1 to 5 (optional). A rating goes into the buyer's end-of-contract review. |
-| `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. |
+| `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. When some of those may be gone (they are kept for 7 days), or the dispatcher does not know the id, the stream first sends a `stream.reset` event, then every event it still has: read your requests and contracts again. |
 | `GET /v1/harness/jobs/:id` | Not available yet: answers HTTP `404` with the code `not_available`. |
 
 A purchase request names the `kind`, `seller`, `listingId`, `mode` (`per_request`, `metered_term` or `pass`), a
@@ -170,6 +170,8 @@ gave one:
 | `429` | `rps`, `concurrency`, `daily_cap` (a pass) or `busy`, with `Retry-After`. |
 | `502` | The seller's failure (`row_too_large`, `query_failed`, `no_receipt`, `bad_answer`, `bad_response`, `no_answer`, or a refusal the harness cannot act on). No rows. |
 | `503 dataset_busy`, `503 dataset_unavailable` | The seller cannot read the dataset now; `dataset_busy` comes with `Retry-After`. |
+| `503 seller_stopping` | The seller's dispatcher is restarting. The query is not charged; call again after `Retry-After`. |
+| `503 stopping` | Your own dispatcher is restarting: nothing was sent. Every call that buys or queries answers this until it is back. |
 | `504 query_timeout` | The seller did not finish reading the dataset within 20 seconds. Ask again later; a narrower filter is no faster. |
 
 The buyer's dispatcher checks the seller's receipt for every query: the sha256 of the answer it received must be the
@@ -199,7 +201,7 @@ Each call is made once, with no retry, because a request can spend. `gateway_dat
 (`contractId`, and optionally `where`, `q`, `offset`). When the gateway answers it with a 5xx, or the connection is lost
 after it was sent, the answer is `outcome_unknown`: the query may have been answered and charged. It carries
 `statusCode`, the gateway's code as `gatewayCode`, and `retryAfter` when given. The seller does not charge
-`dataset_busy`, `dataset_unavailable` or `query_timeout`; for anything else, read the balance with `gateway_contracts`
+`dataset_busy`, `dataset_unavailable`, `seller_stopping` or `query_timeout`, and `stopping` means nothing was sent; for anything else, read the balance with `gateway_contracts`
 before you query again.
 
 ## 4. Approve, watch and end, as the owner

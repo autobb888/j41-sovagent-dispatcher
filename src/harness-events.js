@@ -3,12 +3,17 @@
  * Stage 1D Task 7: the harness's events — a server-sent stream and signed callbacks (spec §5.2, R5).
  *
  * Bus events about a harness's requests and contracts are turned into harness events and written to an event log
- * (events.jsonl, 0600) with a sequence number and a time; the log keeps 7 days. A harness event carries IDs and
+ * (harness-events.jsonl, 0600) with a sequence number and a time; the log keeps 7 days. A harness event carries IDs and
  * states only, never content: {id, type, requestId?, contractId?, state, reason?, at}, and `reason` is one of
  * REASONS (anything else is `other`). `contractId` is the contract's localId, which the harness API answers to.
  *
  * GET /v1/harness/events streams the caller's own events; a reconnect with Last-Event-ID gets exactly the ones it
- * missed (those still in the log).
+ * missed. An id the log cannot go on from (events after it are gone from the log, or the log never reached it) is
+ * answered with a `stream.reset` event first, then every event kept: never with silence.
+ *
+ * Wiring fix wave (10): the log was in events.jsonl, the control API's own file, which that rewrites to its last 1,000
+ * events. The first start without harness-events.jsonl takes the harness events still there, with their ids, and numbers
+ * on above every id in that file, so a harness resuming with the last id it saw gets everything after it.
  *
  * A harness with a callback URL gets every event POSTed to it as well, with X-J41-Event-Id, X-J41-Timestamp and
  * X-J41-Signature (hex HMAC-SHA256 over `<timestamp>.<body>` with the harness's callback secret). Delivery is at
@@ -97,18 +102,27 @@ function createHarnessEvents({
   dir = DEFAULT_DIR(), ownerOf, stateOf = () => null, registry, now = Date.now, log = () => {}, deliver = postCallback,
   setIntervalFn = setInterval, clearIntervalFn = clearInterval,
 }) {
-  const LOG = path.join(dir, 'events.jsonl');
+  const LOG = path.join(dir, 'harness-events.jsonl');
+  const OLD_LOG = path.join(dir, 'events.jsonl');
   const QUEUE = path.join(dir, 'callbacks.json');
   const SEQ = path.join(dir, 'events.seq');
   fs.mkdirSync(dir, { recursive: true });
   /** [{seq, harnessId, at, event}] in seq order. */
   let entries = [];
-  try {
-    for (const line of fs.readFileSync(LOG, 'utf8').split('\n')) {
-      if (!line) continue;
-      try { const e = JSON.parse(line); if (Number.isInteger(e.seq) && e.event) entries.push(e); } catch { /* a torn last line */ }
-    }
-  } catch { entries = []; }
+  /** The highest number used in the old, shared file: read once, at the first start without a log of our own. */
+  let oldTop = 0;
+  const own = fs.existsSync(LOG);
+  let text = '';
+  try { text = fs.readFileSync(own ? LOG : OLD_LOG, 'utf8'); } catch (e) { if (own) log(`[harness] event log not read: ${e.message}`); }
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; /* a torn last line */ }
+    if (!e || !Number.isInteger(e.seq)) continue;
+    if (!own && e.seq > oldTop) oldTop = e.seq;
+    if (e.event && typeof e.harnessId === 'string') entries.push(e);
+  }
+  entries.sort((x, y) => x.seq - y.seq);
   /** Pending callback deliveries: {seq, harnessId, attempt, nextAt}. */
   let queue = [];
   try { queue = JSON.parse(fs.readFileSync(QUEUE, 'utf8')).pending || []; } catch { queue = []; }
@@ -116,8 +130,13 @@ function createHarnessEvents({
   // so a restart after a quiet week goes on from it, and a harness's Last-Event-ID still names the past.
   let kept = 0;
   try { kept = Number(fs.readFileSync(SEQ, 'utf8').trim()); } catch { kept = 0; }
-  let seq = Math.max(entries.length ? entries[entries.length - 1].seq : 0, Number.isInteger(kept) && kept > 0 ? kept : 0,
+  let seq = Math.max(oldTop, entries.length ? entries[entries.length - 1].seq : 0, Number.isInteger(kept) && kept > 0 ? kept : 0,
     ...queue.map((x) => (Number.isInteger(x.seq) ? x.seq : 0)));
+  if (!own) {
+    // The number first: a crash between the two writes starts this over from the old file.
+    if (seq > 0) writeAtomic(SEQ, String(seq));
+    writeAtomic(LOG, entries.map((e) => `${JSON.stringify(e)}\n`).join(''));
+  }
   const subscribers = new Map(); // harnessId → Set<(entry) => void>
   let timer = null;
   let draining = null;
@@ -237,6 +256,9 @@ function createHarnessEvents({
     saveQueue();
   }
 
+  /** The log holds every event after this number. */
+  const floor = () => (entries.length ? entries[0].seq - 1 : seq);
+  const resetFrame = (after) => `id: ${floor()}\nevent: stream.reset\ndata: ${JSON.stringify({ type: 'stream.reset', lastEventId: String(after), at: new Date(now()).toISOString() })}\n\n`;
   const frame = (e) => `id: ${e.seq}\nevent: ${e.event.type}\ndata: ${JSON.stringify(e.event)}\n\n`;
 
   /** The stream route (the handler owns the response). */
@@ -248,7 +270,9 @@ function createHarnessEvents({
         const after = raw != null && /^[0-9]{1,15}$/.test(String(raw)) ? Number(raw) : null;
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.write(': stream open\n\n');
-        if (after !== null) for (const e of entries) if (e.seq > after && e.harnessId === harnessId) res.write(frame(e));
+        const reset = after !== null && (after > seq || after < floor());
+        if (reset) res.write(resetFrame(after));
+        if (after !== null) for (const e of entries) if ((reset || e.seq > after) && e.harnessId === harnessId) res.write(frame(e));
         // Review M9: a revoked harness is sent nothing more, and a reader that stopped reading is closed rather than
         // buffered without end (it reconnects with Last-Event-ID and the log gives it what it missed).
         const revoked = () => { try { return Boolean(registry.get(harnessId).revokedAt); } catch { return true; } };

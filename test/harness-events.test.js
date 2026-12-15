@@ -176,7 +176,61 @@ test('the log keeps 7 days and survives a restart; numbering continues', () => {
   const again = createHarnessEvents({ dir, ownerOf: () => ({ id: 'req_1', harnessId: 'h1' }), registry: { get: () => ({}) }, now: () => clock.t });
   assert.deepEqual(again.list('h1').map((e) => e.id), ['2', '3']);
   assert.equal(again.record('contract.active', { localId: L1, state: 'active' }).id, '4');
-  assert.equal(fs.statSync(path.join(dir, 'events.jsonl')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(dir, 'harness-events.jsonl')).mode & 0o777, 0o600);
+  assert.equal(fs.existsSync(path.join(dir, 'events.jsonl')), false, 'the control API\'s file is not touched');
+});
+
+/** A log over `dir`, with one harness h1 owning every contract. */
+const logOver = (dir) => createHarnessEvents({ dir, ownerOf: () => ({ id: 'req_1', harnessId: 'h1' }), stateOf: () => 'active', now: () => T0, log: () => {}, registry: { get: () => ({ callbackUrl: null }) } });
+/** What a reconnect after `last` is sent, before anything live: [[sse id, type], …]. */
+function resumed(ev, last) {
+  let text = '';
+  const res = { writeHead() {}, write: (s) => { text += s; }, on() {}, destroy() {}, writableLength: 0 };
+  const h = ev.streamRoute({ harnessOf: () => 'h1' }).handler;
+  h({ auth: {}, req: { headers: last === null ? {} : { 'last-event-id': String(last) } }, res, url: new URL('http://x/') });
+  return [...text.matchAll(/^id: (\d+)\nevent: (\S+)\ndata: (.*)$/gm)].map((m) => { JSON.parse(m[3]); return [Number(m[1]), m[2]]; });
+}
+const old = (seq, type) => JSON.stringify({ seq, harnessId: 'h1', at: T0 - 1000, event: { id: String(seq), type, state: 'x', at: 'x' } });
+const busLine = (seq) => JSON.stringify({ seq, ts: 1, type: 'job.started', jobId: 'j' });
+
+test('wiring 10: the first start after the upgrade takes the harness events out of the shared file and numbers on above every id in it', () => {
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ev-old-'));
+  const shared = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(shared, `${[busLine(1), old(1, 'contract.active'), busLine(2), old(2, 'contract.paused'), busLine(900), old(3, 'contract.active')].join('\n')}\n{"seq":`);
+  const before = fs.readFileSync(shared, 'utf8');
+  const ev = logOver(dir);
+  assert.deepEqual(resumed(ev, 2), [[3, 'contract.active']], 'a harness resuming with its last id gets what it missed');
+  assert.deepEqual(resumed(ev, 3), []);
+  ev.record('contract.ended', { localId: L1, state: 'ended' });
+  assert.deepEqual(resumed(ev, 3), [[901, 'contract.ended']], 'and what comes after, whichever of the two numberings its id came from');
+  assert.deepEqual(resumed(ev, 2), [[3, 'contract.active'], [901, 'contract.ended']]);
+  assert.equal(fs.readFileSync(shared, 'utf8'), before, 'the control API\'s file is left to it');
+  // The control API goes on writing its own file: nothing of it comes in again.
+  fs.appendFileSync(shared, `\n${busLine(5000)}\n${old(4000, 'contract.paused')}\n`);
+  const again = logOver(dir);
+  assert.deepEqual(resumed(again, 3), [[901, 'contract.ended']]);
+  again.record('contract.settled', { localId: L1, state: 'settled' });
+  assert.deepEqual(resumed(again, 901), [[902, 'contract.settled']]);
+});
+
+test('wiring 10: an id the log cannot go on from is answered with a reset, never with silence', () => {
+  // The old shared file was cut to the bus's last events: the harness's 1 to 7 are gone.
+  const dir = fs.mkdtempSync(path.join(TEST_HOME, 'ev-cut-'));
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), `${[busLine(1200), old(8, 'contract.ended')].join('\n')}\n`);
+  const ev = logOver(dir);
+  assert.deepEqual(resumed(ev, 5), [[7, 'stream.reset'], [8, 'contract.ended']], '6 and 7 may have been its own');
+  assert.deepEqual(resumed(ev, 7), [[8, 'contract.ended']]);
+  assert.deepEqual(resumed(ev, 1201), [[7, 'stream.reset'], [8, 'contract.ended']], 'an id this log never gave');
+  assert.deepEqual(resumed(ev, 1200), [], 'the number reached: nothing is later');
+  assert.deepEqual(resumed(ev, null), [], 'no id: live events only');
+  // Every harness event gone, and a new install.
+  const gone = fs.mkdtempSync(path.join(TEST_HOME, 'ev-gone-'));
+  fs.writeFileSync(path.join(gone, 'events.jsonl'), `${busLine(1200)}\n`);
+  const g = logOver(gone);
+  assert.deepEqual(resumed(g, 7), [[1200, 'stream.reset']]);
+  assert.deepEqual(resumed(g, 1200), [], 'the reset\'s own id is not reset again');
+  const fresh = logOver(fs.mkdtempSync(path.join(TEST_HOME, 'ev-new-')));
+  assert.deepEqual(resumed(fresh, 0), []);
 });
 
 test('review M5: after a quiet week prunes every event, a restart goes on numbering, never from 1 again', () => {
