@@ -1,0 +1,190 @@
+'use strict';
+/**
+ * Stage 2A Task 8: `listings` lists data by dataset (design 2026-12-15 §3.4). `listings --kind data` prints one row per
+ * dataset for sale (seller, datasetId, title, rows, price) from GET /v1/datasets through the SDK's getDatasets; that
+ * list is already only what can be hired, so no data identity is listed as "not hireable" any more.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const {
+  fetchMarketplaceListings, datasetTableLine, DATASET_TABLE_HEADER,
+} = require('../src/hire');
+
+const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
+const dataset = (over = {}) => ({
+  seller: SELLER,
+  sellerName: 'orchard.sovdata@',
+  datasetId: 'orchard-2026',
+  title: 'Orchard 2026',
+  description: 'Apples weighed at picking',
+  rows: 1200,
+  bytes: 50000,
+  fields: [{ name: 'color', type: 'enum', values: ['red', 'green'] }, { name: 'weight_g', type: 'number' }],
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' },
+  contractTerms: null,
+  contractTermsHash: null,
+  serviceId: 'svc-orchard',
+  catalogState: 'verified',
+  ...over,
+});
+
+function datasetsClient(data, nextCursor = null) {
+  const calls = [];
+  return {
+    calls,
+    async getDatasets(p) { calls.push(p); return { data, nextCursor }; },
+  };
+}
+
+test('listings --kind data: one row per dataset from GET /v1/datasets (SDK getDatasets), each hireable', async () => {
+  const client = datasetsClient([dataset(), dataset({ datasetId: 'pears', title: 'Pears', rows: 40, pricing: { currency: 'VRSCTEST', amount: '0.0002' } })], 'next-page');
+  const r = await fetchMarketplaceListings({
+    apiUrl: 'https://api.example', kind: 'data', q: 'orchard', limit: 50, client,
+    fetchImpl: async (u) => { throw new Error(`no /v1/services or /v1/agents read for data: ${u}`); },
+  });
+  assert.deepEqual(client.calls, [{ q: 'orchard', limit: 50 }]);
+  assert.equal(r.rows.length, 2);
+  assert.equal(r.nextCursor, 'next-page');
+  const [a, b] = r.rows;
+  assert.equal(a.kind, 'data');
+  assert.equal(a.seller, SELLER);
+  assert.equal(a.qualifiedName, 'orchard.sovdata@');
+  assert.equal(a.datasetId, 'orchard-2026');
+  assert.equal(a.title, 'Orchard 2026');
+  assert.equal(a.rows, 1200);
+  assert.equal(a.price, '0.0001');
+  assert.equal(a.currency, 'VRSCTEST');
+  assert.equal(a.unit, 'row');
+  assert.equal(a.serviceId, 'svc-orchard');
+  assert.equal(a.serviceType, 'dataset');
+  assert.deepEqual(a.fields, dataset().fields);
+  assert.equal(a.hireable, true);
+  assert.equal(a.refuseCode, null);
+  assert.equal(a.next, 'hire');
+  assert.equal(b.datasetId, 'pears');
+  assert.equal(b.price, '0.0002');
+});
+
+test('the default browse lists datasets for data, never a data identity that cannot be hired', async () => {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(String(url));
+    const u = new URL(String(url));
+    if (u.pathname.endsWith('/v1/agents')) throw new Error('data identities are not read any more');
+    return {
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: 'svc-agent', verusId: 'iAgent', kind: 'agent', serviceType: 'agent', price: 1, currency: 'VRSCTEST' },
+          { id: 'svc-orchard', verusId: SELLER, kind: 'data', serviceType: 'dataset', price: 0, currency: 'VRSCTEST', hireable: true },
+          { id: 'svc-bare', verusId: 'iBare', kind: 'data', serviceType: 'agent', price: 1, currency: 'VRSCTEST' },
+        ],
+        meta: { total: 3 },
+      }),
+    };
+  };
+  const client = datasetsClient([dataset(), dataset({ datasetId: 'pears', title: 'Pears' })]);
+  const r = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl, client });
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /\/v1\/services\?/);
+  assert.deepEqual(client.calls, [{ limit: 100 }]);
+  assert.deepEqual(r.rows.map((x) => [x.kind, x.serviceId, x.datasetId || null]), [
+    ['agent', 'svc-agent', null],
+    ['data', 'svc-orchard', 'orchard-2026'],
+    ['data', 'svc-orchard', 'pears'],
+  ]);
+  assert.equal(r.rows.some((x) => x.refuseCode === 'DATA_NOT_HIREABLE'), false);
+  assert.equal(r.rows.every((x) => x.kind !== 'data' || x.hireable), true);
+  assert.equal(r.total, 3);
+  // A model-only browse does not read the datasets.
+  const none = datasetsClient([dataset()]);
+  await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'model', fetchImpl, client: none });
+  assert.deepEqual(none.calls, []);
+  // A data listing of another service type is never listed (it cannot be hired), with or without --kind data.
+  const other = datasetsClient([dataset()]);
+  assert.deepEqual((await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', serviceType: 'agent', fetchImpl, client: other })).rows, []);
+  const typed = await fetchMarketplaceListings({ apiUrl: 'https://api.example', serviceType: 'agent', fetchImpl, client: other });
+  assert.deepEqual(typed.rows.map((x) => x.serviceId), ['svc-agent']);
+  assert.deepEqual(other.calls, []);
+  // Junction41's dataset search takes at most 100 characters of q.
+  const long = datasetsClient([]);
+  await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', q: 'b'.repeat(140), client: long });
+  assert.deepEqual(long.calls, [{ q: 'b'.repeat(100), limit: 100 }]);
+});
+
+test('the dataset table: seller, dataset id, rows, price per row and title, in the header\'s columns, no terminal control text', () => {
+  const row = {
+    kind: 'data', hireable: true, next: 'hire', seller: SELLER, datasetId: 'orchard-2026', title: 'Orchard 2026', rows: 1200,
+    price: '0.0001', currency: 'VRSCTEST', unit: 'row', qualifiedName: 'orchard.sovdata@',
+  };
+  const line = datasetTableLine(row);
+  assert.equal(line.indexOf(SELLER), DATASET_TABLE_HEADER.indexOf('SELLER-ID'));
+  assert.equal(line.indexOf('orchard-2026'), DATASET_TABLE_HEADER.indexOf('DATASET'));
+  assert.equal(line.indexOf('1200'), DATASET_TABLE_HEADER.indexOf('ROWS'));
+  assert.equal(line.indexOf('0.0001 VRSCTEST'), DATASET_TABLE_HEADER.indexOf('PRICE/ROW'));
+  assert.match(line, /Orchard 2026/);
+  assert.match(line, /orchard\.sovdata@/);
+  assert.doesNotMatch(datasetTableLine({ ...row, title: 'X\u001b[31mY\u0085\u2028' }), /[\u001b\u0085\u2028]/);
+});
+
+/** The CLI against a fake Junction41 (no network, no keys): the wiring of `listings --kind data`. */
+function fakeJ41(datasets) {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(req.url);
+    const u = new URL(req.url, 'http://127.0.0.1');
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET' && u.pathname === '/v1/datasets') {
+      res.end(JSON.stringify({ data: datasets, nextCursor: null }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'no' } }));
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, hits, url: `http://127.0.0.1:${server.address().port}` })));
+}
+
+function runCli(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+    child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+}
+
+test('cli: `listings --kind data` prints the datasets Junction41 lists (json and the table)', async () => {
+  const j41 = await fakeJ41([dataset(), dataset({ datasetId: 'pears', title: 'Pears', rows: 40 })]);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-listings-'));
+  try {
+    // NODE_ENV=test makes cli.js a module (no parse): the child runs as the command line does.
+    const { NODE_ENV: _testEnv, ...parent } = process.env;
+    const env = { ...parent, HOME: home, J41_API_URL: j41.url };
+    const json = await runCli(['listings', '--kind', 'data', '--json'], env);
+    assert.equal(json.status, 0, json.stderr);
+    const out = JSON.parse(json.stdout.trim());
+    assert.equal(out.ok, true);
+    assert.deepEqual(out.rows.map((r) => r.datasetId), ['orchard-2026', 'pears']);
+    assert.ok(j41.hits.some((h) => h.startsWith('/v1/datasets?')), j41.hits.join(' '));
+    assert.equal(j41.hits.some((h) => h.startsWith('/v1/agents') || h.startsWith('/v1/services')), false, j41.hits.join(' '));
+
+    const table = await runCli(['listings', '--kind', 'data'], env);
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /SELLER-ID\s+DATASET\s+ROWS\s+PRICE\/ROW/);
+    assert.match(table.stdout, /orchard-2026\s+1200\s+0\.0001 VRSCTEST/);
+    assert.match(table.stdout, /--dataset <dataset-id>/);
+    assert.doesNotMatch(table.stdout, /\[refused:/, 'no data row is listed as refused');
+  } finally {
+    j41.server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

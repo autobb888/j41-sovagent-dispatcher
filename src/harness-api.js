@@ -25,6 +25,7 @@ const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const IDEM_KEEP_MS = 7 * 24 * 3600 * 1000;
 const KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const Q_MAX = 200;
+const DATASETS_Q_MAX = 100;
 const httpErr = (status, code, message) => Object.assign(new Error(message), { status, code });
 const guard = (fn) => async (ctx) => {
   try { return await fn(ctx); } catch (e) { throw asHttp(e); }
@@ -107,6 +108,22 @@ function catalogView(s) {
   };
 }
 
+// Stage 2A Task 8: data is offered per dataset; buying data through a contract arrives with plan 2B (Task 5 there).
+const DATA_NOT_YET = 'data contracts arrive in stage 2B';
+
+/** One dataset for sale (GET /v1/datasets, DatasetView) as a catalog item: the seller and its datasetId. */
+function datasetCatalogView(d) {
+  const terms = d.contractTerms && typeof d.contractTerms === 'object' ? d.contractTerms : null;
+  const pricing = d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
+  return {
+    listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
+    kind: 'data', modes: terms && Array.isArray(terms.modes) ? terms.modes : [], terms, termsHash: d.contractTermsHash || null,
+    price: pricing.amount ?? null, currency: pricing.currency || null, unit: 'row', rows: d.rows ?? null,
+    fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
+    available: false, reason: DATA_NOT_YET,
+  };
+}
+
 function contractView(c, req) {
   const L = c.ledger || {};
   return {
@@ -135,9 +152,20 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
         const kind = url.searchParams.get('kind');
         if (kind && !KINDS.includes(kind)) throw httpErr(400, 'bad_request', `kind is one of ${KINDS.join(', ')}`);
         const q = String(url.searchParams.get('q') || '').slice(0, Q_MAX);
-        const res = await publicClient.getServices({ ...(q ? { q } : {}), limit: 100 });
-        const list = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
-        const data = list.map(catalogView).filter((s) => !kind || s.kind === kind);
+        let data = [];
+        if (kind !== 'data') {
+          const res = await publicClient.getServices({ ...(q ? { q } : {}), limit: 100 });
+          const list = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
+          // A dataset listing is offered as its datasets (below), not as the listing.
+          data = list.map(catalogView).filter((s) => s.kind !== 'data' && (!kind || s.kind === kind));
+        }
+        if (!kind || kind === 'data') {
+          // GET /v1/datasets takes a q of at most 100 characters (a longer one is a 400).
+          const dq = q.slice(0, DATASETS_Q_MAX);
+          const res = await publicClient.getDatasets({ ...(dq ? { q: dq } : {}), limit: 100 });
+          const list = res && Array.isArray(res.data) ? res.data : [];
+          data = data.concat(list.filter((d) => d && typeof d.datasetId === 'string').map(datasetCatalogView));
+        }
         return { status: 200, body: { data } };
       }),
     },
@@ -200,4 +228,4 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency }) {
   ];
 }
 
-module.exports = { harnessRoutes, createIdempotency, harnessOf, canonical, catalogView, IDEM_KEEP_MS };
+module.exports = { harnessRoutes, createIdempotency, harnessOf, canonical, catalogView, datasetCatalogView, IDEM_KEEP_MS };

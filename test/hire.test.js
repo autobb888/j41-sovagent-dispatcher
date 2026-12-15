@@ -111,25 +111,21 @@ test('fetchMarketplaceListings refuses unknown kind/serviceType instead of sendi
   );
 });
 
-test('fetchMarketplaceListings lists a dataset service as hireable', async () => {
+// Stage 2A Task 8: data is listed by dataset, from GET /v1/datasets (SDK getDatasets); see hire-listings.test.js.
+const datasetsClient = (data = []) => ({ calls: [], async getDatasets(p) { this.calls.push(p); return { data, nextCursor: null }; } });
+const DATASET_ROW = {
+  seller: 'iData', sellerName: 'set.agentplatform@', datasetId: 'default', title: 'Set', rows: 3, bytes: 10, fields: [],
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: null, contractTermsHash: null, serviceId: 'svc-data', catalogState: 'legacy',
+};
+
+test('fetchMarketplaceListings lists a dataset for sale as hireable', async () => {
   const calls = [];
+  const client = datasetsClient([DATASET_ROW]);
   const fetchImpl = async (url) => {
     calls.push(String(url));
     const u = new URL(String(url));
-    if (u.pathname.endsWith('/agents')) {
-      return { ok: true, json: async () => ({ data: [{ id: 'iData', qualifiedName: 'set.agentplatform@', name: 'set' }], meta: { total: 1 } }) };
-    }
-    if (u.searchParams.get('serviceType') === 'dataset') {
-      return {
-        ok: true,
-        json: async () => ({
-          data: [{
-            id: 'svc-data', verusId: 'iData', qualifiedName: 'set.agentplatform@',
-            kind: 'data', serviceType: 'dataset', price: 0, currency: 'VRSCTEST', hireable: true,
-          }],
-          meta: { total: 1 },
-        }),
-      };
+    if (u.pathname.endsWith('/agents') || u.searchParams.get('serviceType') === 'dataset') {
+      throw new Error('data is read from /v1/datasets');
     }
     return {
       ok: true,
@@ -139,19 +135,21 @@ test('fetchMarketplaceListings lists a dataset service as hireable', async () =>
       }),
     };
   };
-  const data = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', fetchImpl });
+  const data = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', fetchImpl, client });
   assert.equal(data.browseOnly, false);
   assert.equal(data.rows[0].hireable, true);
   assert.equal(data.rows[0].serviceType, 'dataset');
+  assert.equal(data.rows[0].serviceId, 'svc-data');
+  assert.equal(data.rows[0].datasetId, 'default');
   assert.equal(data.rows[0].refuseCode, null);
-  assert.match(calls[0], /kind=data/);
-  assert.match(calls[0], /serviceType=dataset/);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(client.calls, [{ limit: 100 }]);
 
-  const compute = await fetchMarketplaceListings({ apiUrl: 'https://api.example/', kind: 'compute', fetchImpl });
+  const compute = await fetchMarketplaceListings({ apiUrl: 'https://api.example/', kind: 'compute', fetchImpl, client });
   assert.equal(compute.browseOnly, false);
   assert.equal(compute.rows[0].seller, 'iSeller');
   assert.equal(compute.rows[0].serviceId, 'svc1');
-  assert.match(calls[1], /serviceType=gpu-rental/);
+  assert.match(calls[0], /serviceType=gpu-rental/);
 });
 
 test('CLI buyers and listings commands exist; TUI can browse marketplace ids', () => {
@@ -180,23 +178,15 @@ test('listings default limit is 100; TUI browse does not cap at 24', async () =>
       id: `s${i}`, verusId: `i${i}`, kind: 'agent', serviceType: 'agent', price: 1,
     })), meta: { total: 27 } }) };
   };
-  const result = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl });
+  const result = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl, client: datasetsClient() });
   assert.equal(result.rows.filter((r) => r.kind !== 'data').length, 27);
   assert.match(calls[0], /limit=100/);
 });
 
-test('a priced model listing is hireable; default browse includes data identities', async () => {
+test('a priced model listing is hireable; default browse includes the datasets for sale', async () => {
   const fetchImpl = async (url) => {
     const u = String(url);
-    if (u.includes('/v1/agents')) {
-      return {
-        ok: true,
-        json: async () => ({
-          data: [{ id: 'iData', qualifiedName: 'pippinapples.agentplatform@', name: 'pippinapples' }],
-          meta: { total: 1 },
-        }),
-      };
-    }
+    if (u.includes('/v1/agents')) throw new Error('data identities are not read: the datasets list is what can be hired');
     const all = [
       { id: 'svc-agent', verusId: 'iAgent', kind: 'agent', serviceType: 'agent', price: 1 },
       { id: 'svc-model', verusId: 'iModel', kind: 'model', serviceType: 'api-endpoint', price: 0.01, qualifiedName: 'duskseek.agentplatform@' },
@@ -208,7 +198,8 @@ test('a priced model listing is hireable; default browse includes data identitie
       json: async () => ({ data, meta: { total: data.length } }),
     };
   };
-  const mixed = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl });
+  const client = datasetsClient([{ ...DATASET_ROW, seller: 'iData', sellerName: 'pippinapples.agentplatform@' }]);
+  const mixed = await fetchMarketplaceListings({ apiUrl: 'https://api.example', fetchImpl, client });
   const agent = mixed.rows.find((r) => r.kind === 'agent');
   const model = mixed.rows.find((r) => r.kind === 'model');
   const data = mixed.rows.find((r) => r.kind === 'data');
@@ -217,11 +208,13 @@ test('a priced model listing is hireable; default browse includes data identitie
   assert.equal(model.hireable, true);
   assert.equal(model.refuseCode, null);
   assert.equal(model.next, 'hire');
-  assert.equal(data.hireable, false);
-  assert.equal(data.refuseCode, 'DATA_NOT_HIREABLE');
+  assert.equal(data.hireable, true);
+  assert.equal(data.refuseCode, null);
+  assert.equal(data.next, 'hire');
+  assert.equal(data.datasetId, 'default');
   assert.equal(data.qualifiedName, 'pippinapples.agentplatform@');
 
-  const modelsOnly = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'model', fetchImpl });
+  const modelsOnly = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'model', fetchImpl, client });
   assert.equal(modelsOnly.rows.every((r) => r.hireable === true), true);
   assert.equal(modelsOnly.rows.every((r) => r.next === 'hire'), true);
 });

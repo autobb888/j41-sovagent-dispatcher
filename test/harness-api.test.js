@@ -54,11 +54,12 @@ function fakeEngine(agentId) {
   return e;
 }
 
-function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), services = null, client = null, dir = null, slowMs = 0 } = {}) {
-  const d = { dir: dir || fs.mkdtempSync(path.join(TEST_HOME, 'fd-')), engines, searches: [] };
+function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), services = null, datasets = [], client = null, dir = null, slowMs = 0 } = {}) {
+  const d = { dir: dir || fs.mkdtempSync(path.join(TEST_HOME, 'fd-')), engines, searches: [], datasetSearches: [] };
   const publicClient = client || {
     getService: async (id) => { if (slowMs) await new Promise((r) => setTimeout(r, slowMs)); return id === svc.id ? svc : null; },
     getServices: async (p) => { d.searches.push(p); return { data: services || [svc] }; },
+    getDatasets: async (p) => { d.datasetSearches.push(p); return { data: datasets, nextCursor: null }; },
     getSellerRecord: async () => ({ contracts: 0, endedEarly: 0, notServedReports: 0 }),
   };
   d.fd = createFrontDoor({
@@ -242,8 +243,58 @@ test('the catalog wraps the search: kind filter, the query passed on, each listi
     assert.equal(m.termsHash, TERMS_HASH);
     assert.equal(m.seller, SELLER);
     assert.deepEqual(m.terms, TERMS);
-    assert.equal((await s.call('GET', '/v1/harness/catalog', a.token)).body.data.length, 4);
+    // Stage 2A Task 8: data is listed by dataset (GET /v1/datasets), so the dataset service itself is not an item.
+    const all = (await s.call('GET', '/v1/harness/catalog', a.token)).body.data;
+    assert.deepEqual(all.map((x) => x.listingId), ['svc-model-1', 'svc-sg', 'svc-plain']);
     assert.equal((await s.call('GET', '/v1/harness/catalog?kind=lunch', a.token)).status, 400);
+  } finally {
+    await s.close();
+    d.fd.stop();
+  }
+});
+
+test('the catalog lists each dataset for sale as its own item (seller + datasetId), not yet available for contracts', async () => {
+  const CONTRACT_TERMS = { modes: ['per_request'], per_request: { price: '0.01', currency: 'VRSCTEST' } };
+  const ds = (over = {}) => ({
+    seller: SELLER, sellerName: 'orchard.sovdata@', datasetId: 'orchard-2026', title: 'Orchard 2026', description: 'Apples',
+    rows: 1200, bytes: 50000, fields: [{ name: 'color', type: 'string' }], pricing: { currency: 'VRSCTEST', amount: '0.0001' },
+    contractTerms: CONTRACT_TERMS, contractTermsHash: 'c'.repeat(64), serviceId: 'svc-data', catalogState: 'verified', ...over,
+  });
+  const services = [listing(), listing({ id: 'svc-data', serviceType: 'dataset', termsHash: null, contractTerms: null })];
+  const d = door({ services, datasets: [ds(), ds({ datasetId: 'pears', title: 'Pears', contractTerms: null, contractTermsHash: null })] });
+  const a = await harness(d, 'alpha');
+  const s = await serve(d.fd);
+  try {
+    const r = await s.call('GET', '/v1/harness/catalog?kind=data&q=orchard', a.token);
+    assert.equal(r.status, 200);
+    assert.deepEqual(d.datasetSearches, [{ q: 'orchard', limit: 100 }]);
+    assert.deepEqual(r.body.data.map((x) => [x.kind, x.seller, x.datasetId, x.available]), [
+      ['data', SELLER, 'orchard-2026', false], ['data', SELLER, 'pears', false],
+    ]);
+    const item = r.body.data[0];
+    assert.equal(item.reason, 'data contracts arrive in stage 2B');
+    assert.equal(item.listingId, 'svc-data');
+    assert.equal(item.name, 'Orchard 2026');
+    assert.equal(item.sellerName, 'orchard.sovdata@');
+    assert.equal(item.rows, 1200);
+    assert.equal(item.price, '0.0001');
+    assert.equal(item.currency, 'VRSCTEST');
+    assert.equal(item.unit, 'row');
+    assert.deepEqual(item.modes, ['per_request']);
+    assert.deepEqual(item.terms, CONTRACT_TERMS);
+    assert.equal(item.termsHash, 'c'.repeat(64));
+    assert.deepEqual(item.fields, [{ name: 'color', type: 'string' }]);
+    assert.deepEqual(r.body.data[1].modes, []);
+    assert.equal(r.body.data[1].terms, null);
+    // The whole catalog: the model listing and the two datasets; a model-only catalog does not read the datasets.
+    const all = (await s.call('GET', '/v1/harness/catalog', a.token)).body.data;
+    assert.deepEqual(all.map((x) => x.datasetId || x.listingId), ['svc-model-1', 'orchard-2026', 'pears']);
+    d.datasetSearches.length = 0;
+    await s.call('GET', '/v1/harness/catalog?kind=model', a.token);
+    assert.deepEqual(d.datasetSearches, []);
+    // Junction41's dataset search takes at most 100 characters of q.
+    await s.call('GET', `/v1/harness/catalog?kind=data&q=${'a'.repeat(150)}`, a.token);
+    assert.deepEqual(d.datasetSearches, [{ q: 'a'.repeat(100), limit: 100 }]);
   } finally {
     await s.close();
     d.fd.stop();

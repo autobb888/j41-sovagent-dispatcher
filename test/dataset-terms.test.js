@@ -37,3 +37,49 @@ test('dataset token round-trips and rejects a tampered hash', () => {
   assert.equal(readDatasetToken(token, secret).jobId, 'job-1');
   assert.equal(readDatasetToken(token.slice(0, -2) + 'aa', secret), null);
 });
+
+// ── Stage 2A Task 8: v2 terms, built here, pinned by the backend's goldens (copied byte for byte) ─────────────
+const goldens = require('./fixtures/dataset-terms-goldens.json');
+const crypto = require('node:crypto');
+const { datasetTermsV2, hireTerms } = require('../src/dataset-terms');
+
+test('v2 goldens match the backend\'s: the builder gives the same canonical bytes and hash for every v2 case', () => {
+  assert.ok(goldens.v2.length >= 10);
+  for (const c of goldens.v2) {
+    const built = datasetTermsV2(c.input);
+    assert.equal(built.canonical, c.canonical, c.name);
+    assert.equal(built.hash, c.hash, c.name);
+    assert.equal(crypto.createHash('sha256').update(Buffer.from(built.canonical, 'utf8')).digest('hex'), c.hash, c.name);
+    // The posted terms are the canonical terms (q omitted when empty).
+    assert.deepEqual(built.terms, JSON.parse(c.canonical), c.name);
+  }
+});
+
+test('v2: q is omitted when empty or absent; key order of the input does not matter', () => {
+  const a = datasetTermsV2({ dataset: 'orchard-2026', where: [{ value: 'green', op: 'eq', field: 'color' }], q: '' });
+  const b = datasetTermsV2({ q: undefined, where: [{ field: 'color', op: 'eq', value: 'green' }], dataset: 'orchard-2026', v: 2 });
+  assert.equal(a.canonical, '{"dataset":"orchard-2026","v":2,"where":[{"field":"color","op":"eq","value":"green"}]}');
+  assert.equal(b.canonical, a.canonical);
+  assert.equal(Object.prototype.hasOwnProperty.call(a.terms, 'q'), false);
+});
+
+test('v1 bytes and hashes are unchanged (the v1 goldens)', () => {
+  for (const c of goldens.v1) {
+    assert.equal(datasetTermsCanonical(c.input), c.canonical, c.name);
+    assert.equal(datasetTermsHash(c.input), c.hash, c.name);
+  }
+});
+
+test('the hire line goldens: v1 and v2 terms ride in DataFilter, the line is otherwise the platform\'s', () => {
+  assert.equal(goldens.hireLines.length, 2);
+  for (const c of goldens.hireLines) {
+    const t = hireTerms(c.datasetTerms);
+    assert.equal(t.hash, c.termsHash, c.name);
+    assert.deepEqual(t.posted, c.datasetTerms, c.name);
+    const base = c.line.replace(`DataFilter:${c.termsHash}|`, '');
+    assert.notEqual(base, c.line);
+    assert.equal(jobLineWithDataFilter(base, t.hash), c.line, c.name);
+  }
+  assert.equal(hireTerms({ color: 'red' }).version, 1);
+  assert.equal(hireTerms({ v: 2, dataset: 'orchard-2026', where: [] }).version, 2);
+});

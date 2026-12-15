@@ -7,6 +7,7 @@
  * a signed POST /v1/jobs.
  */
 const { parseListingKind } = require('./listing-kind');
+const { DEFAULT_DATASET_ID } = require('./dataset-filter');
 
 function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
   const kind = parseListingKind(sellerKind);
@@ -255,6 +256,11 @@ function listingRowFromService(s) {
   };
 }
 
+/**
+ * A seller's own dataset service: its one active on-chain dataset entry (one per identity, migration 079's rule), whose
+ * price the door uses for the legacy `default` dataset. A buyer never picks with this (stage 2A Task 8): a hire names
+ * its dataset, see chooseDataset.
+ */
 function pickDatasetService(services) {
   const list = (Array.isArray(services) ? services : []).filter((s) => {
     if (!s || !s.id) return false;
@@ -266,38 +272,78 @@ function pickDatasetService(services) {
   return list.length === 1 ? list[0] : null;
 }
 
-function listingRowFromDataAgent(a) {
+/**
+ * Stage 2A Task 8 (design 2026-12-15 §3.4): which of a seller's datasets a hire that names none buys. There is no
+ * auto-pick: a seller with several datasets (or more than one page of them) needs --dataset; a seller whose one dataset
+ * is a catalog dataset needs it too (named in the refusal); only a seller whose one dataset is the legacy `default`
+ * is hired as before. The list is Junction41's GET /v1/datasets?seller=, which holds only what can be hired.
+ * @param {{datasets: Array, hasMore?: boolean, catalogState?: string|null}} o
+ */
+function chooseDataset({ datasets, hasMore = false, catalogState = null } = {}) {
+  const list = (Array.isArray(datasets) ? datasets : []).filter((d) => d && typeof d.datasetId === 'string');
+  if (list.length === 0) {
+    const state = typeof catalogState === 'string' && catalogState ? ` (its catalog: ${catalogState})` : '';
+    return { ok: false, code: 'DATASET_NOT_AVAILABLE', message: `This seller has no dataset for sale${state}.` };
+  }
+  if (list.length > 1 || hasMore) {
+    const shown = list.slice(0, 10).map((d) => d.datasetId).join(', ');
+    const more = hasMore || list.length > 10 ? ', …' : '';
+    return {
+      ok: false,
+      code: 'DATASET_REQUIRED',
+      message: `This seller sells several datasets (${shown}${more}). Name one with --dataset <id>; \`j41-dispatcher listings --kind data\` lists them.`,
+    };
+  }
+  const only = list[0];
+  if (only.datasetId !== DEFAULT_DATASET_ID) {
+    return {
+      ok: false,
+      code: 'DATASET_REQUIRED',
+      message: `This seller sells one dataset, ${only.datasetId}. Name it: --dataset ${only.datasetId}.`,
+    };
+  }
+  return { ok: true, record: only };
+}
+
+/** A dataset for sale (GET /v1/datasets, DatasetView) as a listings row. Every such row can be hired. */
+function listingRowFromDataset(d) {
+  const pricing = d && d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
   return {
-    hireable: false,
-    refuseCode: 'DATA_NOT_HIREABLE',
-    next: 'browse',
+    hireable: true,
+    refuseCode: null,
+    next: 'hire',
     kind: 'data',
-    seller: a.id || a.verusId,
-    qualifiedName: a.qualifiedName || a.name || null,
-    serviceId: null,
-    serviceType: null,
-    price: null,
-    currency: null,
-    name: a.name || null,
+    seller: d.seller || null,
+    qualifiedName: d.sellerName || null,
+    serviceId: d.serviceId || null,
+    serviceType: 'dataset',
+    datasetId: d.datasetId,
+    title: d.title || null,
+    rows: d.rows ?? null,
+    fields: Array.isArray(d.fields) ? d.fields : [],
+    price: pricing.amount ?? null,
+    currency: pricing.currency || null,
+    unit: 'row',
+    name: d.title || null,
   };
 }
 
-async function fetchDataAgentRows({ base, lim, doFetch }) {
-  const u = new URL(`${base}/v1/agents`);
-  u.searchParams.set('status', 'active');
-  u.searchParams.set('kind', 'data');
-  u.searchParams.set('limit', String(lim));
-  const res = await doFetch(u);
-  if (!res.ok) throw new Error(`listings HTTP ${res.status}`);
-  const body = await res.json();
-  return {
-    rows: (body.data || []).map(listingRowFromDataAgent),
-    total: body.meta && body.meta.total,
-  };
+/** The datasets for sale through the SDK's getDatasets (GET /v1/datasets): one row per dataset. */
+async function fetchDatasetRows({ client, q, lim }) {
+  // GET /v1/datasets takes a q of at most 100 characters (a longer one is a 400).
+  const dq = q ? String(q).slice(0, 100) : '';
+  const body = await client.getDatasets({ ...(dq ? { q: dq } : {}), limit: lim });
+  const data = body && Array.isArray(body.data) ? body.data : [];
+  return { rows: data.map(listingRowFromDataset), nextCursor: (body && body.nextCursor) || null };
+}
+
+function publicDatasetsClient(base) {
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  return new J41Client({ apiUrl: base });
 }
 
 async function fetchMarketplaceListings({
-  apiUrl, kind, serviceType, q, limit = 100, fetchImpl,
+  apiUrl, kind, serviceType, q, limit = 100, fetchImpl, client,
 } = {}) {
   const base = String(apiUrl || '').replace(/\/+$/, '');
   if (!base) throw new Error('API URL missing');
@@ -309,6 +355,14 @@ async function fetchMarketplaceListings({
   if (kind && !k) throw new Error('INVALID_KIND: kind must be agent, compute, data, or model');
   if (serviceType && !parseServiceType(serviceType)) {
     throw new Error('INVALID_SERVICE_TYPE: serviceType must be agent, gpu-rental, api-endpoint, or dataset');
+  }
+  // Stage 2A Task 8: data is listed by dataset (GET /v1/datasets through the SDK), one row per dataset for sale.
+  const datasets = () => fetchDatasetRows({ client: client || publicDatasetsClient(base), q, lim });
+  if (k === 'data') {
+    // Data is hired only as a dataset: no data listing of another service type is for sale.
+    if (serviceType && serviceType !== 'dataset') return { rows: [], total: 0, browseOnly: false };
+    const data = await datasets();
+    return { rows: data.rows, total: data.rows.length, nextCursor: data.nextCursor, browseOnly: false };
   }
 
   const u = new URL(`${base}/v1/services`);
@@ -322,32 +376,21 @@ async function fetchMarketplaceListings({
   if (!res.ok) throw new Error(`listings HTTP ${res.status}`);
   const body = await res.json();
   const serviceRows = (body.data || []).map(listingRowFromService);
+  // Data is shown as its datasets for sale, never as a data identity or a data service row (it cannot be hired).
+  const others = serviceRows.filter((row) => row.kind !== 'data');
+  const serviceTotal = body.meta && body.meta.total;
+  const otherTotal = serviceTotal != null ? Math.max(serviceTotal - (serviceRows.length - others.length), others.length) : others.length;
 
-  if (!k) {
-    let dataRows = [];
-    let dataTotal = 0;
-    try {
-      const data = await fetchDataAgentRows({ base, lim, doFetch });
-      const covered = new Set();
-      for (const row of serviceRows) {
-        if (row.kind !== 'data') continue;
-        if (row.seller) covered.add(row.seller);
-        if (row.qualifiedName) covered.add(row.qualifiedName);
-      }
-      dataRows = data.rows.filter((row) => !covered.has(row.seller) && !covered.has(row.qualifiedName));
-      dataTotal = dataRows.length;
-    } catch {
-      dataRows = [];
-    }
-    const serviceTotal = body.meta && body.meta.total;
+  if (!k && (!serviceType || serviceType === 'dataset')) {
+    const data = await datasets();
     return {
-      rows: serviceRows.concat(dataRows),
-      total: (serviceTotal != null ? serviceTotal : serviceRows.length) + dataTotal,
+      rows: others.concat(data.rows),
+      total: otherTotal + data.rows.length,
       browseOnly: false,
     };
   }
 
-  return { rows: serviceRows, total: body.meta && body.meta.total, browseOnly: false };
+  return { rows: others, total: otherTotal, browseOnly: false };
 }
 
 const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'.padEnd(8)} ${'SELLER-ID'.padEnd(38)} ${'SERVICE-ID'.padEnd(38)} TYPE         PRICE`;
@@ -369,10 +412,29 @@ function listingTableLine(r) {
   return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}`;
 }
 
+const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} TITLE`;
+
+/** Text from a seller's catalog, made safe to print: control characters and line separators become '?'. */
+function printable(text, max) {
+  return String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?').slice(0, max);
+}
+
+/** One row of the `listings --kind data` table: seller, dataset id, rows, price per row, title (and seller name). */
+function datasetTableLine(r) {
+  const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
+  const name = r.qualifiedName ? `  (${printable(r.qualifiedName, 80)})` : '';
+  return `  ${printable(r.seller, 60).padEnd(38)} ${printable(r.datasetId, 48).padEnd(24)} ${String(r.rows ?? '').padEnd(10)} ${printable(price, 40).padEnd(22)} ${printable(r.title, 80)}${name}`;
+}
+
 module.exports = {
   assertContractOutputs,
   listingTableLine,
   LISTING_TABLE_HEADER,
+  datasetTableLine,
+  DATASET_TABLE_HEADER,
+  printableText: printable,
+  chooseDataset,
+  listingRowFromDataset,
   assertHireAllowed,
   assertAccessAllowed,
   paymentOutputs,
@@ -386,6 +448,5 @@ module.exports = {
   SERVICE_TYPES,
   pickDatasetService,
   listingRowFromService,
-  listingRowFromDataAgent,
   fetchMarketplaceListings,
 };

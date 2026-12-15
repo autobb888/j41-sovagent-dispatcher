@@ -26,8 +26,7 @@
  * A filter that breaks a rule is refused (FilterRefusal, code VALIDATION_ERROR): it never matches anything.
  */
 
-const { createHash } = require('crypto');
-const { canonicalize } = require('json-canonicalize');
+const { datasetTermsV2 } = require('./dataset-terms');
 
 const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
 const DEFAULT_DATASET_ID = 'default';
@@ -208,11 +207,10 @@ function checkV2Terms(input, record) {
   if (record.datasetId === DEFAULT_DATASET_ID && checked.where.length === 0 && !checked.q) {
     return { ok: false, code: 'DATASET_TERMS_REQUIRED', message: 'The legacy dataset is sold by a question or a condition, not whole.' };
   }
-  const terms = { v: 2, dataset: input.dataset, where: checked.where };
-  if (checked.q) terms.q = checked.q;
-  const canonical = canonicalize(terms);
-  if (Buffer.byteLength(canonical, 'utf8') > V2_MAX_CANONICAL_BYTES) return refused('datasetTerms are too large.');
-  return { ok: true, terms, canonical, hash: createHash('sha256').update(canonical, 'utf8').digest('hex') };
+  // The one v2 builder (Task 8): the buyer's hire, the door's quote and this check hash the same bytes.
+  const built = datasetTermsV2({ dataset: input.dataset, where: checked.where, q: checked.q });
+  if (Buffer.byteLength(built.canonical, 'utf8') > V2_MAX_CANONICAL_BYTES) return refused('datasetTerms are too large.');
+  return { ok: true, terms: built.terms, canonical: built.canonical, hash: built.hash };
 }
 
 /**

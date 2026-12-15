@@ -3366,10 +3366,12 @@ program
   .option('--amount <n>', 'Job price in the listing currency (required only when the listing is hireable)')
   .option('--service <id>', 'Marketplace service id (required for compute gpu-rental and model api-endpoint)')
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
-  .option('--color <value>', 'Dataset hire term')
-  .option('--kind <value>', 'Dataset hire term')
-  .option('--taste <value>', 'Dataset hire term')
-  .option('--q <text>', 'Dataset hire search term')
+  .option('--dataset <id>', 'Dataset hire: the dataset to buy (listings --kind data). Required when the seller sells more than its one default dataset.')
+  .option('--where <field:op:value>', 'Dataset hire filter on a field the dataset declares, repeatable: op is eq, in a,b,c, gte, lte or contains', (value, acc) => { acc.push(value); return acc; }, [])
+  .option('--color <value>', 'Legacy dataset (default) hire term')
+  .option('--kind <value>', 'Legacy dataset (default) hire term')
+  .option('--taste <value>', 'Legacy dataset (default) hire term')
+  .option('--q <text>', 'Dataset hire question')
   .option('--currency <c>', 'Payment currency', NATIVE_COIN)
   .option('--pay', 'Broadcast dual payment (seller + platform fee) after create')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s) then create+pay')
@@ -3430,21 +3432,40 @@ program
       }
       const sellerKind = listing.kind || listing.listingKind || null;
       let serviceType = service && (service.serviceType || service.service_type);
-      if (sellerKind === 'data' && !options.service) {
-        const { pickDatasetService } = require('./hire.js');
-        let listed = [];
-        try {
-          const resp = await agent.client.getServices({
-            verusId: listing.id || listing.verusId || seller,
-          });
-          listed = (resp && (resp.data || resp)) || [];
-        } catch { listed = []; }
-        const picked = pickDatasetService(listed);
-        if (picked) {
-          options.service = picked.id;
-          service = picked;
-          serviceType = 'dataset';
+      const {
+        normalizeDatasetTerms, hasDatasetFilter, descriptionCarriesFilter,
+      } = require('./dataset-terms');
+      const legacyTerms = normalizeDatasetTerms({
+        color: options.color, kind: options.kind, taste: options.taste, q: options.q,
+      });
+      const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
+        || (options.dataset != null && options.dataset !== '') || options.where.length > 0;
+      // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
+      // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
+      let datasetPlan = null;
+      if (datasetHire) {
+        const { planDatasetHire } = require('./dataset-hire');
+        datasetPlan = await planDatasetHire({
+          client: agent.client,
+          seller: listing.id || listing.verusId || seller,
+          dataset: options.dataset,
+          where: options.where,
+          q: options.q,
+          color: options.color,
+          kind: options.kind,
+          taste: options.taste,
+        });
+        if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message);
+        const sold = datasetPlan.record.serviceId || null;
+        if (options.service && sold && options.service !== sold) {
+          fail('DATASET_SERVICE_MISMATCH', `--service ${options.service} is not the listing dataset ${datasetPlan.datasetId} is sold under (${sold}).`);
         }
+        if (!options.service && sold) {
+          const pricing = datasetPlan.record.pricing || {};
+          options.service = sold;
+          service = { id: sold, serviceType: 'dataset', price: pricing.amount, currency: pricing.currency };
+        }
+        serviceType = 'dataset';
       }
       const gate = assertHireAllowed({
         sellerKind,
@@ -3460,18 +3481,19 @@ program
         fail('BAD_AMOUNT', '--amount must be a positive number');
       }
 
-      const {
-        normalizeDatasetTerms, hasDatasetFilter, descriptionCarriesFilter,
-      } = require('./dataset-terms');
-      const datasetTerms = normalizeDatasetTerms({
-        color: options.color, kind: options.kind, taste: options.taste, q: options.q,
-      });
-      const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(datasetTerms);
       if (datasetHire && descriptionCarriesFilter(options.description)) {
         fail('DATASET_TERMS_USE_FLAGS', 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.');
       }
       if (datasetHire && amount < 0.0001) {
         fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
+      }
+      if (datasetHire) {
+        // A catalog dataset prices its own hire: its currency, at least its per-row price (Junction41's checks).
+        const { checkDatasetHirePrice } = require('./dataset-hire');
+        const priced = checkDatasetHirePrice({
+          plan: datasetPlan, amount: String(options.amount), currency: options.currency, description: options.description || 'Dataset hire',
+        });
+        if (!priced.ok) fail(priced.code, priced.message);
       }
       if (service && !datasetHire) {
         const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('./listing-price');
@@ -3499,8 +3521,17 @@ program
         const { assertDatasetHireAmount } = require('./dataset-price');
         const origin = datasetDoorOrigin(listing);
         if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
-        const fetched = await fetchDatasetQuote({ origin, terms: datasetTerms });
-        if (!fetched.ok) fail(fetched.code, fetched.message);
+        // The door's quote: the legacy path (naming its seller) for `default`, /j41/datasets/<i-address>/<id> with the
+        // v2 terms for a catalog dataset, at the price Junction41 lists for it.
+        const v2 = datasetPlan.version === 2;
+        const fetched = await fetchDatasetQuote({
+          origin,
+          seller: datasetPlan.record.seller,
+          datasetId: datasetPlan.datasetId,
+          terms: v2 ? { canonical: datasetPlan.built.canonical } : datasetPlan.terms,
+          ...(v2 ? { expect: { unitPrice: datasetPlan.record.pricing.amount, currency: datasetPlan.record.pricing.currency } } : {}),
+        });
+        if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
         const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
         if (!priced.ok) {
           fail(priced.code, priced.message, {
@@ -3515,6 +3546,11 @@ program
       say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
       say(`  Seller: ${listing.qualifiedName || listing.name || seller}  kind=${sellerKind || 'agent'}`);
       if (service) say(`  Service: ${service.id}  type=${serviceType || 'agent'}  listed=${service.price} ${service.currency || ''}`);
+      if (datasetPlan) {
+        const { printableText } = require('./hire.js');
+        const title = datasetPlan.record.title ? `  ${printableText(datasetPlan.record.title, 80)}` : '';
+        say(`  ${datasetPlan.note}${title}`);
+      }
       if (datasetQuote) say(`  Question: ${datasetQuote.units} row(s) at ${datasetQuote.unitPrice} each`);
       say(`  Amount: ${amount} ${options.currency}`);
       say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
@@ -3573,7 +3609,7 @@ program
           amount,
           currency: options.currency,
           serviceId: options.service,
-          terms: datasetTerms,
+          terms: datasetPlan.terms,
         });
       } else {
         job = await agent.createJob({
@@ -3678,6 +3714,7 @@ program
             kind: sellerKind || 'agent',
           },
           serviceId: options.service || null,
+          ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
           amount,
           currency: options.currency,
           paid: !!options.pay,
@@ -3753,14 +3790,26 @@ program
       } else {
         console.log('\n  Marketplace listings\n');
       }
-      const { listingTableLine, LISTING_TABLE_HEADER } = require('./hire.js');
-      console.log(LISTING_TABLE_HEADER);
-      for (const r of result.rows) console.log(listingTableLine(r));
-      if (!result.rows.length) console.log('  (none)');
+      const {
+        listingTableLine, LISTING_TABLE_HEADER, datasetTableLine, DATASET_TABLE_HEADER,
+      } = require('./hire.js');
+      // Stage 2A Task 8: data is listed by dataset (GET /v1/datasets), one row per dataset for sale.
+      const datasetRows = result.rows.filter((r) => r.datasetId);
+      const otherRows = result.rows.filter((r) => !r.datasetId);
+      if (otherRows.length || !datasetRows.length) {
+        console.log(LISTING_TABLE_HEADER);
+        for (const r of otherRows) console.log(listingTableLine(r));
+        if (!result.rows.length) console.log('  (none)');
+      }
+      if (datasetRows.length) {
+        if (otherRows.length) console.log('\n  Datasets\n');
+        console.log(DATASET_TABLE_HEADER);
+        for (const r of datasetRows) console.log(datasetTableLine(r));
+      }
       if (result.total != null) console.log(`\n  ${result.rows.length} shown / ${result.total} total`);
-      const hasHire = result.rows.some((r) => r.hireable);
+      if (result.nextCursor) console.log('  More datasets: narrow the search with -q <text>.');
+      const hasHire = otherRows.some((r) => r.hireable);
       const hasAccess = result.rows.some((r) => r.next === 'access');
-      const hasData = result.rows.some((r) => r.kind === 'data');
       if (hasHire) {
         console.log('\n  Hire: j41-dispatcher hire <buyer-id> <seller> --service <service-id> --amount <n> [--pay]');
       }
@@ -3769,15 +3818,15 @@ program
         console.log('  Access: j41-dispatcher access <buyer-id> <seller>');
         console.log('  Chat:   j41-dispatcher chat <buyer-id> <seller> --job <job-id> --message "..."');
       }
-      if (hasData) {
-        console.log('  Dataset hire: query the seller first. The price is the matching rows times the per-row price.');
-        console.log('  j41-dispatcher query <seller> --where color=<color> --where taste=<taste>');
-        console.log('  j41-dispatcher hire <buyer-id> <seller> --amount <that price> --color <color> --taste <taste> [--pay]');
-        console.log('  A data identity with no dataset service is DATA_NOT_HIREABLE.');
-        console.log('  Browse: j41-dispatcher browse <seller> [--query limit=50&offset=0]');
-        console.log('  Query:  j41-dispatcher query <seller> [--where color=red] [--select kind,taste]');
+      if (datasetRows.length) {
+        console.log('\n  Dataset hire: the price is the matching rows times the per-row price. hire asks the seller for it first.');
+        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--q <text>] --amount <that price> [--pay]');
+        console.log('  ops: eq, in (a,b,c), gte, lte (number fields), contains (text fields). Each dataset\'s fields: listings --kind data --json');
+        console.log('  The legacy dataset (default) keeps --color/--kind/--taste/--q.');
+        console.log('  A data identity with no dataset for sale is not listed. Hiring one is refused (DATASET_NOT_AVAILABLE, or DATA_NOT_HIREABLE).');
+        console.log('  Browse: j41-dispatcher browse <seller> [--query limit=50&offset=0]   the seller\'s public page, not a hire');
       }
-      if (hasHire) console.log('  Buyer ids: j41-dispatcher buyers\n');
+      if (hasHire || datasetRows.length) console.log('  Buyer ids: j41-dispatcher buyers\n');
       else console.log('');
     } catch (e) {
       if (options.json) emitBuyerJson({ ok: false, code: 'LISTINGS_FAILED', message: e.message || String(e) });
@@ -5034,8 +5083,9 @@ program
       const job = await agent.client.getJob(jobId);
       const seller = job && (job.sellerVerusId || job.seller);
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchDatasetPage } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchDatasetPage, datasetPathOfJob } = require('./dataset-fetch');
       const origin = datasetDoorOrigin(listing);
+      // Stage 2A Task 8: a catalog dataset's rows at /j41/datasets/<i-address>/<id>; `default` at the legacy path.
       const page = await fetchDatasetPage({
         origin,
         jobId,
@@ -5043,6 +5093,7 @@ program
         network: J41_NETWORK,
         offset: options.offset,
         signMessage,
+        ...datasetPathOfJob(job),
       });
       if (!page.ok) {
         fail(page.code, page.message, {
@@ -5056,6 +5107,7 @@ program
           code: 'DATA_OPEN',
           jobId,
           token: page.token,
+          ...(page.dataset ? { dataset: page.dataset, paidRows: page.paidRows, currency: page.currency } : {}),
           count: page.count,
           units: page.units,
           unitPrice: page.unitPrice,
@@ -5065,7 +5117,10 @@ program
           items: page.items,
         });
       } else {
-        console.log(`Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. This page has ${page.items.length}.`);
+        // A catalog page: the payment bought paidRows rows, and count of them match and are served.
+        console.log(page.dataset
+          ? `Dataset ${page.dataset}: the payment bought ${page.paidRows} row(s) at ${page.unitPrice} each; ${page.count} are served. This page has ${page.items.length}.`
+          : `Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. This page has ${page.items.length}.`);
         console.log(JSON.stringify(page.items, null, 2));
         if (page.nextOffset != null) console.log(`Next page: j41-dispatcher data-open ${buyerAgentId} ${jobId} --offset ${page.nextOffset}`);
       }
@@ -5118,7 +5173,7 @@ program
       if (!plan.ok) fail(plan.code, plan.message, { jobId: job.id, status: plan.status, artifactsVersion: plan.artifactsVersion, sealed: false });
       const seller = job.sellerVerusId || job.seller;
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchDatasetPage } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchDatasetPage, datasetPathOfJob } = require('./dataset-fetch');
       const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
       const page = await fetchDatasetPage({
         origin: datasetDoorOrigin(listing),
@@ -5127,6 +5182,7 @@ program
         network: J41_NETWORK,
         offset: options.offset,
         signMessage,
+        ...datasetPathOfJob(job),
       });
       if (!page.ok) fail(page.code, page.message, { jobId: job.id, status: job.status });
       try {
