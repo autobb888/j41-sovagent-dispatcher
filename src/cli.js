@@ -8628,7 +8628,7 @@ program
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
-      const { createOrchardDoor, unitPriceByAgent } = require('./dataset-door');
+      const { createOrchardDoor, unitPriceByAgent, primaryAddressesVia } = require('./dataset-door');
       const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
       const tokenKeyPath = path.join(path.dirname(AGENTS_DIR), 'dataset-token.key');
       let datasetSecret;
@@ -8641,6 +8641,12 @@ program
       setOrchardDoor(createOrchardDoor({
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
+        // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
+        // GET /v1/identity/:id/keys through a data agent's client.
+        identityAddresses: primaryAddressesVia({
+          dataAgents: () => state.agents.filter(isDataAgent),
+          clientOf: async (dataAgent) => (await getAgentSession(state, dataAgent)).client,
+        }),
         // Stage 2A Task 7: one door serves every data agent; a catalog route picks the agent by its i-address.
         sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
           .map((a) => ({ iAddress: a.iAddress, agentDir: path.join(AGENTS_DIR, a.id) })),

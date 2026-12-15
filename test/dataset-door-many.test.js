@@ -136,6 +136,7 @@ function fixture(jobs, opts = {}) {
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
     getJob: async (jobId, o) => { getJobCalls.push([jobId, o && o.seller]); return jobs[jobId] || null; },
     sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
+    identityAddresses: async (id) => (id === BUYER ? ['Rbuyer'] : []),
     ...(opts.now ? { now: opts.now } : {}),
   });
   return { root, a, b, door, getJobCalls, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
@@ -734,5 +735,24 @@ test('the route answers busy 503 with Retry-After: 5, rate-limited 429 with its 
     assert.match(String(seen[0][3] && seen[0][3].clientIp), /127\.0\.0\.1/);
   } finally {
     await close();
+  }
+});
+
+test('POST /j41/datasets/open: a signature from a key that is not the buyer\'s is refused (403), the buyer\'s opens', async () => {
+  const jobs = { 'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
+  const f = fixture(jobs);
+  const { port, close } = await serve(f.door);
+  try {
+    const forged = await request(port, '/j41/datasets/open', {
+      method: 'POST',
+      body: { jobId: 'job-o', timestamp: 1, signature: `ok:J41-DATA-OPEN|Job:job-o|Ts:1|Buyer:${BUYER}:Rattacker`, address: 'Rattacker', buyer: BUYER },
+    });
+    assert.equal(forged.status, 403);
+    assert.equal(forged.json.error, 'DATA_OPEN_SIGNER');
+    assert.equal(forged.json.token, undefined);
+    assert.equal(typeof (await open(port, 'job-o')), 'string');
+  } finally {
+    await close();
+    f.cleanup();
   }
 });

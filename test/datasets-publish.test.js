@@ -568,10 +568,11 @@ test('cli.js registers datasets publish|list and serves every data agent through
   assert.match(publish, /entry price set from dataset \$\{[^}]+\}: \$\{[^}]+\} \$\{[^}]+\} per row/, 'the chosen price is said');
   assert.match(publish, /Junction41 prices each dataset from the catalog; this price shows on listing pages/);
   assert.doesNotMatch(publish, /go together/, 'no flag is required to create the entry');
-  const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('createOrchardDoor({') + 3000);
+  const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('}));', src.indexOf('createOrchardDoor({')));
   assert.match(door, /sellers:/, 'the door is told every data agent');
   assert.match(door, /opts && opts\.seller/, 'a catalog route reads the job through the agent it names');
   assert.match(door, /getUnitPrice: unitPriceByAgent\(\{/, 'a legacy job is priced at its own agent\'s price (fix round 1, M3)');
+  assert.match(door, /identityAddresses: primaryAddressesVia\(\{/, 'data-open checks the signer is the buyer (fix round 1, security)');
 });
 
 test('data-setup keeps the declared datasets when it rewrites agent-config.json', () => {

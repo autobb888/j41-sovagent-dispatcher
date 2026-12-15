@@ -454,7 +454,30 @@ function unitPriceByAgent({ dataAgents, listedPrice }) {
   };
 }
 
-function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, now = Date.now } = {}) {
+/**
+ * identityAddresses for the door (fix round 1, security): an identity's primary R-addresses, read through Junction41's
+ * public GET /v1/identity/:idOrName/keys (the SDK's getIdentityKeys, which verifies the platform signature when one is
+ * pinned and requires it on mainnet) by a data agent's client. null when there is no answer to read.
+ */
+function primaryAddressesVia({ dataAgents, clientOf }) {
+  return async function identityAddresses(idOrName) {
+    const agent = (dataAgents() || [])[0];
+    if (!agent) return null;
+    const client = await clientOf(agent);
+    if (!client || typeof client.getIdentityKeys !== 'function') return null;
+    const keys = await client.getIdentityKeys(idOrName);
+    if (!keys || !Array.isArray(keys.primaryAddresses)) return null;
+    return keys.primaryAddresses.filter((a) => typeof a === 'string' && a);
+  };
+}
+
+// A buyer's primary addresses are kept this long (Junction41's keys route caches them for as long).
+const BUYER_KEYS_TTL_MS = 60_000;
+const BUYER_KEYS_MAX = 1024;
+
+function createOrchardDoor({
+  getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
+} = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
   let cached;
@@ -544,6 +567,20 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
 
   const docCache = createDocCache();
   const fileCache = new Map();
+  const buyerKeys = createLru(BUYER_KEYS_MAX);
+
+  /** The buyer identity's primary R-addresses: kept a minute; a failed lookup is null and not kept (fail closed). */
+  async function buyerPrimaries(buyerId) {
+    const key = String(buyerId || '');
+    if (!key || typeof identityAddresses !== 'function') return null;
+    const kept = buyerKeys.get(key);
+    if (kept && now() - kept.at < BUYER_KEYS_TTL_MS) return kept.addresses;
+    let addresses;
+    try { addresses = await identityAddresses(key); } catch { return null; }
+    if (!Array.isArray(addresses)) return null;
+    buyerKeys.set(key, { at: now(), addresses });
+    return addresses;
+  }
   const scanGate = createScanGate();
   const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
   const quoteMisses = createMissLimit({ now });
@@ -630,6 +667,10 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
       }
       const paid = await paidJob(jobId);
       if (!paid || !buyerMatches(paid.job, buyer, iAddress)) return { error: 'DATA_NOT_PAID' };
+      // Fix round 1 (security): a signature over the buyer's NAME proves nothing by itself; the key that made it must
+      // be a primary address of the job's buyer, as the chain says (read through Junction41, never the request).
+      const primaries = await buyerPrimaries(paid.job.buyerVerusId);
+      if (!primaries || !primaries.includes(address)) return { error: 'DATA_OPEN_SIGNER' };
       const token = mintDatasetToken({
         buyer: paid.job.buyerVerusId,
         jobId,
@@ -824,6 +865,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
 module.exports = {
   createOrchardDoor,
   unitPriceByAgent,
+  primaryAddressesVia,
   createScanGate,
   scanMatches,
   SCAN_MAX_IN_FLIGHT,

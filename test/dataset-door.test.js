@@ -29,6 +29,10 @@ function job(overrides = {}) {
   };
 }
 
+// The buyer identity's primary R-addresses, as GET /v1/identity/:id/keys gives them (fix round 1, security).
+const BUYER_PRIMARIES = { 'russethire.agentplatform@': ['Rbuyer'] };
+const buyerKeys = async (id) => BUYER_PRIMARIES[id] || [];
+
 function doorFor(current, file = docPath, opts = {}) {
   return createOrchardDoor({
     docPath: file,
@@ -37,6 +41,8 @@ function doorFor(current, file = docPath, opts = {}) {
     secret,
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
     getJob: async () => current,
+    identityAddresses: opts.identityAddresses === undefined ? buyerKeys : opts.identityAddresses,
+    ...(opts.now ? { now: opts.now } : {}),
   });
 }
 
@@ -244,4 +250,72 @@ test('a legacy v1 job is priced at its own agent\'s unit price, never the first 
   asked.length = 0;
   assert.equal((await atB.quote({ color: 'red', taste: 'sweet' })).unitPrice, '0.00010000');
   assert.deepEqual(asked, ['a']);
+});
+
+// Fix round 1 (security): the open's signature must come from the buyer, not from any key that signs the buyer's name.
+test('data-open refuses a valid signature from an R-address that is not a primary address of the job\'s buyer', async () => {
+  const sign = (address, buyer = 'russethire.agentplatform@') => ({
+    jobId: 'job-1', timestamp: 1, address, buyer,
+    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:1|Buyer:${buyer}:${address}`,
+  });
+  const asked = [];
+  const lookup = async (id) => { asked.push(id); return ['Rcold', 'Rbuyer']; };
+
+  // Rattacker signs the buyer's name with its own key: the signature verifies, the key is not the buyer's.
+  const door = doorFor(job(), docPath, { identityAddresses: lookup });
+  const forged = await door.openGrant(sign('Rattacker'));
+  assert.equal(forged.error, 'DATA_OPEN_SIGNER');
+  assert.equal(forged.token, undefined);
+  assert.deepEqual(asked, ['russethire.agentplatform@'], 'the job\'s buyer is looked up');
+
+  // Any primary address of the buyer may sign (a multi-key identity).
+  assert.equal(typeof (await door.openGrant(sign('Rbuyer'))).token, 'string');
+  assert.equal(typeof (await door.openGrant(sign('Rcold'))).token, 'string');
+
+  // The lookup is of the JOB's buyer, as the job spells it (the request may spell the same buyer in another case).
+  const spelled = await doorFor(job()).openGrant(sign('Rbuyer', 'RussetHire.agentplatform@'));
+  assert.equal(typeof spelled.token, 'string', JSON.stringify(spelled));
+
+  // A request naming another buyer (and signed by that buyer's key) is not paid.
+  const other = await doorFor(job(), docPath, { identityAddresses: async () => ['Rother'] }).openGrant(sign('Rother', 'other@'));
+  assert.equal(other.token, undefined);
+
+  // Fail closed: no lookup, a lookup that fails, or no list.
+  for (const identityAddresses of [null, async () => { throw new Error('platform down'); }, async () => null, async () => 'Rbuyer']) {
+    const r = await doorFor(job(), docPath, { identityAddresses }).openGrant(sign('Rbuyer'));
+    assert.equal(r.error, 'DATA_OPEN_SIGNER', String(identityAddresses));
+    assert.equal(r.token, undefined);
+  }
+});
+
+test('the buyer\'s addresses are looked up once a minute at most (a failed lookup is not kept)', async () => {
+  let clock = 5_000_000;
+  let calls = 0;
+  let fail = false;
+  const lookup = async () => { calls += 1; if (fail) throw new Error('down'); return ['Rbuyer']; };
+  const door = doorFor(job(), docPath, { identityAddresses: lookup, now: () => clock });
+  for (let i = 0; i < 5; i += 1) assert.equal(typeof (await openToken(door)).token, 'string');
+  assert.equal(calls, 1);
+  clock += 60_001;
+  fail = true;
+  assert.equal((await openToken(door)).error, 'DATA_OPEN_SIGNER');
+  fail = false;
+  assert.equal(typeof (await openToken(door)).token, 'string');
+  assert.equal(calls, 3);
+});
+
+test('primaryAddressesVia reads GET /v1/identity/:id/keys through a data agent\'s SDK client', async () => {
+  const { primaryAddressesVia } = require('../src/dataset-door');
+  const seen = [];
+  const via = primaryAddressesVia({
+    dataAgents: () => [{ id: 'seller-a' }, { id: 'seller-b' }],
+    clientOf: async (agent) => ({
+      getIdentityKeys: async (id) => { seen.push([agent.id, id]); return { iaddress: 'iBuyer', primaryAddresses: ['Rbuyer', 7, 'Rcold'], minimumSignatures: 1 }; },
+    }),
+  });
+  assert.deepEqual(await via('iBuyer'), ['Rbuyer', 'Rcold']);
+  assert.deepEqual(seen, [['seller-a', 'iBuyer']]);
+  assert.equal(await primaryAddressesVia({ dataAgents: () => [], clientOf: async () => null })('iBuyer'), null);
+  const odd = primaryAddressesVia({ dataAgents: () => [{ id: 'a' }], clientOf: async () => ({ getIdentityKeys: async () => ({}) }) });
+  assert.equal(await odd('iBuyer'), null);
 });
