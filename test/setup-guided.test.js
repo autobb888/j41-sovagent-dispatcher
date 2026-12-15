@@ -301,11 +301,11 @@ test('doctor runs one line per guided step, each with its fix, and passes on a c
   for (const id of ['setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness']) {
     assert.equal(lines.find((c) => c.id === id).status, 'pass', id);
   }
-  // chainvue goes down after setup: doctor says so, with the fix
+  // the chain source goes down after setup: doctor says so, with the fix
   const down = await setupChecks({ ...deps, sources: sources({ chainvue: 'down' }) });
   const cs = down.find((c) => c.id === 'setup.chain-source');
   assert.equal(cs.status, 'fail');
-  assert.match(cs.fix, /chainvue/);
+  assert.match(cs.fix, /chain source/);
   // A doctor with no setup at all names the missing guided setup on each step
   const fresh = newHome();
   assert.deepEqual(await setupChecks({ dir: fresh.dir }), [], 'no setup state and no harness: no rows');
@@ -444,15 +444,19 @@ test('a crash after the key was printed, then a resume, does not rotate: the fir
   assert.ok(registryOf(dir).byToken(key), 'the first key still authenticates');
 });
 
-test('on this build (no chainvue source) setup completes, prints the mode and its meaning, and names no unread setting', async () => {
+test('no chain source configured: setup completes, prints the mode, and names the setting that is read to enable it', async () => {
   const { dir } = newHome();
   const { deps } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'unconfigured' }) } });
   const r = await run(deps);
   assert.equal(r.ok, true);
   const row = (await setupChecks(deps)).find((c) => c.id === 'setup.chain-source');
   assert.equal(row.status, 'warn');
-  assert.match(row.fix, /no chainvue source/);
-  assert.doesNotMatch(row.fix + row.detail, /config\.toml|J41_CHAINVUE|\[chainvue\]|url|nothing else is wrong/i);
+  assert.match(row.fix, /\[chain\] rpc_url/);
+  assert.match(row.fix, /J41_CHAIN_RPC_URL/);
+  assert.doesNotMatch(row.fix + row.detail, /in this build|J41_CHAINVUE|\[chainvue\]|nothing else is wrong/i);
+  // the setting it names is the one the dispatcher reads
+  const { resolveChainRpc } = require('../src/chain-rpc');
+  assert.equal(resolveChainRpc({ platform: { network: 'verus' }, chain: { rpc_url: 'https://node.example' } }).state, 'configured');
 });
 
 test('a harness connection owned by root warns; a malformed uid is ignored, not a pass', async () => {
@@ -483,14 +487,14 @@ test('input closed (EOF) on a prompt stops at that step with the resume message'
   assert.match(i.text(), /Stopped at step 1 .*Run `j41-dispatcher setup` again to resume/);
 });
 
-test('no chainvue source in this build: steps 4-6 still run, the end names the mode and what it means', async () => {
+test('no chain source configured: steps 4-6 still run, the end names the mode and what it means', async () => {
   const { dir } = newHome();
   const { deps, io: i } = makeDeps(dir, { deps: { sources: sources({ chainvue: 'unconfigured' }) } });
   const r = await run(deps);
   assert.equal(r.ok, true, i.text());
   assert.equal(r.mode, 'not_configured_fail_closed');
   assert.match(i.text(), /Step 6\/6.*ok/);
-  assert.match(i.text(), /Key-check mode: not_configured_fail_closed: .*contracts are refused until a chainvue source is available; nothing else needs fixing/);
+  assert.match(i.text(), /Key-check mode: not_configured_fail_closed: .*contracts are refused until \[chain\] rpc_url names a Verus node; nothing else needs fixing/);
   assert.ok(r.key);
   const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
   assert.equal(st.steps.chainsource.mode, 'not_configured_fail_closed');
@@ -678,4 +682,116 @@ test('B6: an encrypted key pool passes step 2 on the stored address and says it 
   const c = (await setupChecks(deps)).find((x) => x.step === 2);
   assert.equal(c.status, 'pass');
   assert.match(c.detail, /the stored address for an encrypted key matches a primary address \(not derived: the key is encrypted\)/);
+});
+
+// ── Side task CS: the chain source is a Verus node over JSON-RPC ([chain] rpc_url) ──────────────────────────────
+
+const kcMod = require('../src/access-contract-keycheck');
+const RPC_USER = 'setup-rpcuser-55';
+const RPC_PASS = 'setup-SECRET-pw-0a9';
+const TESTNET_INFO = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', blocks: 100 };
+const MAINNET_INFO = { name: 'VRSC', testnet: false, chainid: 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV', blocks: 4365802 };
+
+/** A fake Verus node holding the owner's identity as identityState() describes it (entry at 50, tip 100). */
+function fakeNodeFetch({ info = TESTNET_INFO, down = false, primaries = ['RPrimary1'] } = {}) {
+  return async (url, init) => {
+    if (down) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    const b = JSON.parse(init.body);
+    const ok = (result) => new Response(JSON.stringify({ result, id: b.id }));
+    if (b.method === 'getinfo') return ok(info);
+    if (b.method === 'getblockcount') return ok(100);
+    if (b.method === 'getidentity') {
+      return ok({ blockheight: 50, status: 'active', identity: { identityaddress: IADDR, primaryaddresses: primaries, minimumsignatures: 1, revocationauthority: IADDR, recoveryauthority: IADDR, flags: 0 } });
+    }
+    return new Response(JSON.stringify({ error: { code: -32601, message: 'Method not found' } }));
+  };
+}
+/** The sources the CLI builds: Junction41 (fake) and the chain source made from [chain] settings. */
+function rpcSources(chain, { network = 'verustest', fetchImpl = fakeNodeFetch() } = {}) {
+  const j41Src = { async getHeight() { return 100; }, async getIdentityAt() { return identityState(); } };
+  return async () => ({
+    j41: j41Src, client: null, network,
+    chainvue: kcMod.chainSourceFromConfig({ platform: { network }, chain: { rpc_url: '', rpc_user: '', rpc_password: '', ...chain } }, { fetchImpl }),
+  });
+}
+
+test('chain source: a testnet node that agrees passes step 3, and setup prints the source and URL it checked', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({}) } });
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(r.mode, 'chainvue_cross_check');
+  assert.match(i.text(), /Step 3\/6 Chain-source check: ok .*https:\/\/api\.verustest\.net.*VRSCTEST/);
+  const row = (await setupChecks(deps)).find((c) => c.id === 'setup.chain-source');
+  assert.equal(row.status, 'pass');
+  assert.match(row.detail, /Verus node JSON-RPC at https:\/\/api\.verustest\.net/);
+});
+
+test('chain source: a node on another chain stops setup at step 3, naming both chains and the URL', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({ rpc_url: 'https://api.verus.services/testnet' }, { fetchImpl: fakeNodeFetch({ info: MAINNET_INFO }) }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 3);
+  assert.equal(r.mode, 'wrong_chain_fail_closed');
+  assert.match(i.text(), /Step 3\/6.*stop.*another chain/);
+  assert.match(i.text(), /https:\/\/api\.verus\.services\/testnet/);
+  assert.match(i.text(), /VRSC\b.*VRSCTEST|VRSCTEST.*VRSC\b/);
+  assert.match(r.fix, /\[chain\] rpc_url/);
+  assert.equal(fs.existsSync(path.join(dir, 'buylists.json')), false, 'nothing after step 3 is written');
+});
+
+test('chain source: a node that disagrees with Junction41 stops setup (mismatch)', async () => {
+  const { dir } = newHome();
+  const { deps } = makeDeps(dir, { deps: { sources: rpcSources({}, { fetchImpl: fakeNodeFetch({ primaries: ['RAttacker'] }) }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.mode, 'mismatch_fail_closed');
+});
+
+test('chain source: an http URL off loopback is refused, and setup stops saying why', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({ rpc_url: 'http://10.0.0.5:18843' }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.step, 3);
+  assert.equal(r.mode, 'unreachable_fail_closed');
+  assert.match(i.text(), /plain http off this machine/);
+  assert.match(r.fix, /https/);
+});
+
+test('chain source: unreachable stops setup with the reason, and the fix names the settings', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({ rpc_url: 'http://127.0.0.1:18843' }, { fetchImpl: fakeNodeFetch({ down: true }) }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.mode, 'unreachable_fail_closed');
+  assert.match(i.text(), /ECONNREFUSED/);
+  assert.match(i.text(), /http:\/\/127\.0\.0\.1:18843/);
+  assert.match(r.fix, /\[chain\] rpc_url/);
+});
+
+test('chain source: mainnet with no rpc_url is not configured (fail closed), and setup says what to set', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({}, { network: 'verus' }) } });
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  assert.equal(r.mode, 'not_configured_fail_closed');
+  assert.match(i.text(), /mainnet has no default chain source/);
+});
+
+test('chain source: the rpc user and password never appear in setup output, doctor rows or setup state', async () => {
+  for (const [label, fetchImpl] of [['agrees', fakeNodeFetch()], ['down', fakeNodeFetch({ down: true })], ['wrong chain', fakeNodeFetch({ info: MAINNET_INFO })]]) {
+    const { dir } = newHome();
+    const src = rpcSources({ rpc_url: 'http://127.0.0.1:18843', rpc_user: RPC_USER, rpc_password: RPC_PASS }, { fetchImpl });
+    const { deps, io: i } = makeDeps(dir, { deps: { sources: src } });
+    await run(deps);
+    const rows = JSON.stringify(await setupChecks(deps));
+    const state = fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8');
+    for (const text of [i.text(), rows, state]) {
+      assert.ok(!text.includes(RPC_PASS), `${label}: password leaked`);
+      assert.ok(!text.includes(RPC_USER), `${label}: user leaked`);
+    }
+    assert.match(i.text(), /http:\/\/127\.0\.0\.1:18843/, label);
+  }
 });

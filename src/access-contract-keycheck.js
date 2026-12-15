@@ -3,16 +3,18 @@
  * Stage 1C Task 5: key checks (owner decision D5), the per-seller epoch floor and sticky v2.
  *
  * - checkIdentity: an identity's state (primary addresses, minimumsignatures, revocation and recovery, the height of
- *   the entry in force) must agree between chainvue and Junction41 at one height. Junction41's state is the last
- *   entry of GET /v1/identity/:id/history?heightStart=0&heightEnd=H at or below H (preflight step 2). chainvue is a
- *   source the caller configures; until it is, every check answers chainvue_unreachable (fail closed).
+ *   the entry in force) must agree between the chain source ("chainvue") and Junction41 at one height. Junction41's
+ *   state is the last entry of GET /v1/identity/:id/history?heightStart=0&heightEnd=H at or below H (preflight step 2).
+ *   Side task CS: the chain source is a Verus node over JSON-RPC (rpcChainSource, [chain] rpc_url; the testnet default
+ *   is https://api.verustest.net, mainnet has none). Unset, every check answers chainvue_unreachable (fail closed); a
+ *   node on another chain answers wrong_chain.
  * - verifyIdentitySig: a `signdata` or `signmessage` signature, verified locally against that state (preflight step 3).
  * - checkSellerIntake: the seller's served intake binding (both signatures, sha256(ek), exp, the freshness statement)
  *   and the epoch floor, which never goes down and lives on disk. A pass is cached until the earlier of the binding's
  *   exp and one hour, and records the seller as v2 (sticky): the legacy grant path then refuses it (use_contract).
  *
- * Reasons: chain_mismatch, chainvue_unreachable, bad_signature, stale, expired, epoch_rollback, and no_binding when
- * Junction41 serves none for the seller.
+ * Reasons: chain_mismatch, chainvue_unreachable, wrong_chain, height_mismatch, revoked, bad_signature, stale, expired,
+ * epoch_rollback, and no_binding when Junction41 serves none for the seller.
  */
 
 const crypto = require('crypto');
@@ -21,6 +23,7 @@ const path = require('path');
 const { verifySigndataOffline, verifyIdentityMessageOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { computeKeyId, SUITE } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
 
 const DAY = 86400;
 const CACHE_SECONDS = 3600;
@@ -94,6 +97,72 @@ function chainvueSource({ getIdentityAt, getHeight } = {}) {
       return getIdentityAt(iaddr, height);
     },
   };
+}
+
+const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
+
+/**
+ * Side task CS: a Verus node over JSON-RPC as the chain source, giving the same state shape as j41Source. Its chain is
+ * checked (getinfo) before any answer is used (chain-rpc.js). "Identity not found" is null, as j41Source gives null for
+ * no entry at or below the height: checkIdentity refuses a null on either side (chain_mismatch). Every other failure
+ * throws a coded error, which checkIdentity refuses.
+ * @param {{url: string, user?: string, password?: string, network: string, fetchImpl?: Function, timeoutMs?: number}} opts
+ */
+function rpcChainSource(opts) {
+  const rpc = createChainRpc(opts);
+  const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
+  return {
+    describe: () => rpc.describe(),
+    async getHeight() {
+      const h = await rpc.call('getblockcount', []);
+      if (!Number.isInteger(h) || h <= 0) throw bad('no chain height');
+      return h;
+    },
+    async getIdentityAt(iaddr, height) {
+      if (!Number.isInteger(height) || height <= 0) throw bad('no height to read at');
+      let r;
+      try {
+        r = await rpc.call('getidentity', [iaddr, height]);
+      } catch (e) {
+        if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_IDENTITY_NOT_FOUND) return null;
+        throw e;
+      }
+      const id = r && r.identity;
+      if (!id || typeof id !== 'object' || Array.isArray(id) || !Number.isInteger(r.blockheight)) throw bad('a malformed identity');
+      // The entry in force at `height` is at or below it; a node that ignored the height gives today's entry.
+      if (r.blockheight > height || r.blockheight <= 0) throw bad('an entry above the height asked');
+      if (I_ADDRESS_RE.test(String(iaddr)) && id.identityaddress !== iaddr) throw bad('another identity');
+      const s = normalState(id, r.blockheight, height);
+      if (r.status === 'revoked') s.revoked = true;
+      return s;
+    },
+  };
+}
+
+/**
+ * The chain source the [chain] settings name (resolveChainRpc). Not configured (mainnet with no rpc_url): an object
+ * with no getIdentityAt, so callers see "not configured" exactly as before. Refused (an http URL off loopback, a URL
+ * carrying credentials, an unknown network): every call throws CHAIN_RPC_CONFIG. Each says why through describe().
+ * `log` gets one line, never a credential.
+ */
+function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log = () => {} } = {}) {
+  const r = resolveChainRpc(cfg, { mainnet });
+  if (r.state === 'configured') {
+    const src = rpcChainSource({ url: r.url, user: r.user, password: r.password, network: r.network, fetchImpl, timeoutMs });
+    const d = src.describe();
+    log(`key checks: chain source ${d.url}${r.defaulted ? ' (the testnet default)' : ''}, expects ${d.expect}, auth ${d.auth}`);
+    return src;
+  }
+  const described = { kind: 'verusd-rpc', state: r.state, url: null, network: r.network, reason: r.reason };
+  log(`key checks: ${r.state === 'refused' ? 'chain source refused' : 'no chain source'}: ${r.reason}; every key check is refused`);
+  if (r.state === 'not_configured') return { describe: () => ({ ...described }) };
+  const refused = async () => { throw chainRpcError('CHAIN_RPC_CONFIG', r.reason); };
+  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused };
+}
+
+/** A failure of the chain source, as checkIdentity names it: another chain, or not reachable/usable. */
+function sourceFailure(e) {
+  return e && e.code === 'CHAIN_RPC_WRONG_CHAIN' ? 'wrong_chain' : 'chainvue_unreachable';
 }
 
 function sameState(a, b) {
@@ -179,16 +248,16 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     let cvTip;
     try {
       cvTip = await chainvue.getHeight();
-    } catch {
-      return refuse('chainvue_unreachable');
+    } catch (e) {
+      return refuse(sourceFailure(e));
     }
     if (!Number.isInteger(cvTip) || Math.abs(cvTip - ourTip) > TIP_SLACK) return refuse('height_mismatch');
     const h = Math.min(ourTip, cvTip);
     let cv;
     try {
       cv = await chainvue.getIdentityAt(iaddr, h);
-    } catch {
-      return refuse('chainvue_unreachable');
+    } catch (e) {
+      return refuse(sourceFailure(e));
     }
     const ours = await j41.getIdentityAt(iaddr, h);
     if (!sameState(cv, ours)) return refuse('chain_mismatch');
@@ -255,6 +324,8 @@ module.exports = {
   FRESH_MAX_AGE_SECONDS,
   j41Source,
   chainvueSource,
+  rpcChainSource,
+  chainSourceFromConfig,
   verifyIdentitySig,
   createKeyCheckState,
   createKeyChecker,

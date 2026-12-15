@@ -5,7 +5,9 @@
  * Six steps, in order:
  *   1 identity      a sovagent identity registered on Junction41 (existing, or new through the existing register path)
  *   2 keys          that identity's key file, and the signing broker answering
- *   3 chain-source  chainvue is reachable AND agrees with Junction41 for the identity (1C's checkIdentity); else stop
+ *   3 chain-source  the chain source (a Verus node over JSON-RPC, [chain] rpc_url) is on the dispatcher's chain, reachable
+ *                   AND agrees with Junction41 for the identity (1C's checkIdentity); else stop. Not configured (mainnet
+ *                   with no rpc_url) is recorded and setup goes on: every key check is then refused (fail closed).
  *   4 ceilings      starting spend ceilings, and an empty buy list
  *   5 isolation     separate user, container, or same user (the owner's choice, recorded)
  *   6 harness       the first harness token (shown once)
@@ -14,7 +16,7 @@
  * remaining work and ends as a clean run does. Every file this module writes goes through writeAtomic (a temp file in
  * the same directory, then a rename; mode 0600), so an interruption never leaves a half-written file.
  *
- * Everything outside this process (the chain, Junction41, chainvue, the signing probe, the prompts, the register path,
+ * Everything outside this process (the chain, Junction41, the chain source, the signing probe, the prompts, the register path,
  * /proc) arrives through `deps`, so the tests run offline.
  */
 
@@ -31,11 +33,16 @@ const DEFAULT_PORT = 9843;
 
 /** The key-check modes the dispatcher can be in (what the last step reports). */
 const KEY_CHECK_MODES = Object.freeze({
-  chainvue_cross_check: 'chainvue cross-check active: a key counts only where chainvue and Junction41 agree',
-  not_configured_fail_closed: 'no chainvue source in this build, failing closed: every key check is refused, so contracts are refused until a chainvue source is available; nothing else needs fixing',
-  unreachable_fail_closed: 'chainvue configured but not reachable, failing closed: every key check is refused',
-  mismatch_fail_closed: 'chainvue and Junction41 disagree about this identity, failing closed: its keys are refused',
+  chainvue_cross_check: 'chain-source cross-check active: a key counts only where the chain source (a Verus node) and Junction41 agree',
+  not_configured_fail_closed: 'no chain source configured, failing closed: every key check is refused, so contracts are refused until [chain] rpc_url names a Verus node; nothing else needs fixing',
+  unreachable_fail_closed: 'chain source configured but not reachable or not usable, failing closed: every key check is refused',
+  wrong_chain_fail_closed: 'the chain source answers for another chain, failing closed: every key check is refused',
+  mismatch_fail_closed: 'the chain source and Junction41 disagree about this identity, failing closed: its keys are refused',
 });
+
+/** What to set to give the dispatcher a chain source (the settings config-loader reads). */
+const CHAIN_SOURCE_SETTING = '[chain] rpc_url in ~/.j41/dispatcher/config.toml (or J41_CHAIN_RPC_URL): a Verus node\'s JSON-RPC, '
+  + 'https, or http://127.0.0.1:<port> for a local verusd with [chain] rpc_user and rpc_password';
 
 const STEPS = Object.freeze([
   { n: 1, id: 'identity', name: 'Identity' },
@@ -94,7 +101,17 @@ function saveState(dir, state, rename) {
 
 function modeFromReason(reason, configured) {
   if (reason === 'chainvue_unreachable') return configured ? 'unreachable_fail_closed' : 'not_configured_fail_closed';
+  if (reason === 'wrong_chain') return 'wrong_chain_fail_closed';
   return 'mismatch_fail_closed';
+}
+
+/** Which chain source was checked, and what it answered, from its describe() (no credentials are ever in it). */
+function sourceText(desc) {
+  if (!desc || typeof desc !== 'object') return null;
+  if (desc.state !== 'configured') return desc.reason ? `chain source: ${desc.reason}` : null;
+  const seen = desc.seen ? `; it answered ${desc.seen.name || '(no name)'}, testnet ${String(desc.seen.testnet)}` : '';
+  const err = desc.lastError && desc.lastError.message ? `; ${desc.lastError.message}` : '';
+  return `checked: Verus node JSON-RPC at ${desc.url}, expects ${desc.expect}${seen}${err}`;
 }
 
 const res = (step, status, detail, fix = null, extra = {}) => ({ id: `setup.${step.id}`, step: step.n, name: step.name, status, detail, fix, next: 'j41-dispatcher setup', ...extra });
@@ -151,7 +168,8 @@ function withDefaults(deps = {}) {
     // () => number | null: a max_sends_per_hour written in config.toml (not the default).
     configuredHourly: deps.configuredHourly || defaultConfiguredHourly,
     deriveAddress: deps.deriveAddress || ((wif, network) => require('@junction41/sovagent-sdk/dist/index.js').wifToAddress(wif, network === 'verus' ? 'verus' : 'verustest')),
-    // () => ({ j41, chainvue }): the two sources checkIdentity compares. chainvue {} = not configured.
+    // () => ({ j41, chainvue }): the two sources checkIdentity compares. chainvue without getIdentityAt = not configured;
+    // its describe(), when present, says which source (URL redacted) and why.
     sources: deps.sources || null,
     saveConfig: deps.saveConfig || ((partial) => require('./config-loader').saveDispatcherConfig(partial)),
     loadConfig: deps.loadConfig || (() => require('./config-loader').loadDispatcherConfig()),
@@ -247,40 +265,49 @@ function checkKeys(d, state) {
   return res(step, 'pass', `this machine's key in ${agentId} is a primary key of ${ident.name}; ${probe.detail}`, null, { agentId });
 }
 
-/** Step 3 is the one live check: chainvue reachable AND agreeing with Junction41 for the owner's identity. */
+/** Step 3 is the one live check: the chain source on our chain, reachable AND agreeing with Junction41 for the identity. */
 async function checkChainSource(d, state) {
   const step = stepOf(3);
   const row = identityOf(d, state);
   if (!row) return res(step, 'fail', 'no VerusID recorded to check', NOT_DONE);
-  const fixFor = (mode) => {
-    if (mode === 'not_configured_fail_closed') {
-      return 'no action needed now: this dispatcher version has no chainvue source yet, so contracts are refused (fail closed) until a version with one is installed';
+  const fixFor = (mode, desc) => {
+    if (mode === 'not_configured_fail_closed') return `to allow contracts, set ${CHAIN_SOURCE_SETTING}; then run j41-dispatcher setup again`;
+    if (mode === 'wrong_chain_fail_closed') {
+      const want = (desc && desc.expect) || 'this dispatcher\'s chain';
+      return `point [chain] rpc_url at a ${want} node (on testnet, leave it empty for the default https://api.verustest.net), then run j41-dispatcher setup again`;
     }
-    if (mode === 'unreachable_fail_closed') return 'check that the chainvue source answers from this machine, then run j41-dispatcher setup again';
-    return `chainvue and Junction41 disagree about ${row.iAddress}; wait a few blocks and run j41-dispatcher setup again, and if it persists tell Junction41 support`;
+    if (mode === 'unreachable_fail_closed') {
+      if (desc && desc.state === 'refused') return `${desc.reason}; then run j41-dispatcher setup again`;
+      return 'check that the chain source ([chain] rpc_url) answers from this machine, and its [chain] rpc_user and rpc_password if it needs them, then run j41-dispatcher setup again';
+    }
+    return `the chain source and Junction41 disagree about ${row.iAddress}; wait a few blocks and run j41-dispatcher setup again, and if it persists tell Junction41 support`;
   };
-  const notConfigured = () => res(step, 'warn', KEY_CHECK_MODES.not_configured_fail_closed, fixFor('not_configured_fail_closed'), { mode: 'not_configured_fail_closed', next: 'j41-dispatcher start' });
-  if (!d.sources) return notConfigured();
-  const { createKeyChecker, createKeyCheckState } = require('./access-contract-keycheck');
+  const withSource = (text, desc) => { const t = sourceText(desc); return t ? `${text} (${t})` : text; };
+  const notConfigured = (desc) => res(step, 'warn', withSource(KEY_CHECK_MODES.not_configured_fail_closed, desc), fixFor('not_configured_fail_closed', desc), { mode: 'not_configured_fail_closed', next: 'j41-dispatcher start' });
+  if (!d.sources) return notConfigured(null);
+  const { createKeyChecker, createKeyCheckState, chainvueSource } = require('./access-contract-keycheck');
   let src;
   try { src = await d.sources(); } catch (e) {
     return res(step, 'fail', `${KEY_CHECK_MODES.unreachable_fail_closed} (${String((e && e.message) || e).slice(0, 120)})`, fixFor('unreachable_fail_closed'), { mode: 'unreachable_fail_closed' });
   }
-  const configured = Boolean(src.chainvue && typeof src.chainvue.getIdentityAt === 'function');
+  const cv = src.chainvue || {};
+  const describe = () => (typeof cv.describe === 'function' ? cv.describe() : null);
+  const configured = typeof cv.getIdentityAt === 'function';
   const checker = createKeyChecker({
-    j41: src.j41, chainvue: require('./access-contract-keycheck').chainvueSource(src.chainvue || {}), client: src.client || null,
+    j41: src.j41, chainvue: chainvueSource(cv), client: src.client || null,
     state: createKeyCheckState(d.dir), network: src.network || 'verustest',
   });
   let r;
   try { r = await checker.checkIdentity(row.iAddress); } catch (e) {
     return res(step, 'fail', `Junction41 could not be read: ${String((e && e.message) || e).slice(0, 120)}`, 'check that Junction41 answers from this machine (j41-dispatcher doctor), then run j41-dispatcher setup again', { mode: 'unreachable_fail_closed' });
   }
+  const desc = describe();
   if (r.ok !== true) {
     const mode = modeFromReason(r.reason, configured);
-    if (mode === 'not_configured_fail_closed') return notConfigured();
-    return res(step, 'fail', `${KEY_CHECK_MODES[mode]} [${r.reason}]`, fixFor(mode), { mode });
+    if (mode === 'not_configured_fail_closed') return notConfigured(desc);
+    return res(step, 'fail', withSource(`${KEY_CHECK_MODES[mode]} [${r.reason}]`, desc), fixFor(mode, desc), { mode });
   }
-  return res(step, 'pass', KEY_CHECK_MODES.chainvue_cross_check, null, { mode: 'chainvue_cross_check' });
+  return res(step, 'pass', withSource(KEY_CHECK_MODES.chainvue_cross_check, desc), null, { mode: 'chainvue_cross_check' });
 }
 
 function checkCeilings(d, state) {

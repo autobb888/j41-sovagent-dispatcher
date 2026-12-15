@@ -1470,13 +1470,15 @@ function getActiveJobs() {
   });
 }
 
-// Stage 1E Task 3: the two sources the chain-source check compares. No chainvue client ships in this build, so
-// chainvue stays unconfigured and the check fails closed (named, with its fix) rather than guessing an address.
+// Stage 1E Task 3, side task CS: the two sources the chain-source check compares: Junction41, and the Verus node that
+// [chain] rpc_url names (testnet default https://api.verustest.net; mainnet has none, so the check fails closed and
+// setup says what to set). The source's describe() tells setup which URL it checked (redacted, never a credential).
 async function guidedSources() {
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-  const { j41Source } = require('./access-contract-keycheck');
+  const { j41Source, chainSourceFromConfig } = require('./access-contract-keycheck');
   const client = new J41Client({ apiUrl: J41_API_URL });
-  return { j41: j41Source(client), client, chainvue: {}, network: J41_NETWORK };
+  const chainvue = chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET });
+  return { j41: j41Source(client), client, chainvue, network: J41_NETWORK };
 }
 
 async function doctorLiveInputs() {
@@ -14624,8 +14626,9 @@ const WEBHOOK_EVENT_MAP = {
 
 /**
  * Stage 1C Task 6: start the contract runtime of an agent whose identity lists a service with contract terms, once.
- * Its client follows the agent's session (re-login included); chainvue is unconfigured until the owner names it, so
- * until then every key check fails closed (chainvue_unreachable) and no request is accepted.
+ * Its client follows the agent's session (re-login included). Its key checks use the dispatcher's one chain source
+ * (chainSourceOf); with none configured, or one that is refused, unreachable or on another chain, every key check fails
+ * closed and no request is accepted.
  */
 function ensureContractRuntime(state, agentInfo, idRaw) {
   const { createContractRuntime, sellsByContract, sellsDataByContract } = require('./access-contract-runtime');
@@ -14640,7 +14643,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
   });
   const rt = createContractRuntime({
     iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
-    agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: {},
+    agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: chainSourceOf(state),
     // 1D Task 5: the store and key checker this agent's buyer engine uses too (one per agent).
     context: contractContextsOf(state).for(agentInfo.id),
     log: (line) => console.log(`[Contract] ${agentInfo.id}: ${line}`),
@@ -14678,6 +14681,19 @@ function agentClientProxy(state, agentInfo) {
   });
 }
 
+/**
+ * Side task CS: the dispatcher's one chain source for key checks (D5), from [chain]: a Verus node's JSON-RPC (testnet
+ * default https://api.verustest.net; mainnet none). Made once, so its getinfo chain check is cached across agents; a
+ * changed [chain] takes effect on restart. One log line says which source (URL redacted) or why there is none.
+ */
+function chainSourceOf(state) {
+  if (!state.chainSource) {
+    const { chainSourceFromConfig } = require('./access-contract-keycheck');
+    state.chainSource = chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET, log: (line) => console.log(`[Contract] ${line}`) });
+  }
+  return state.chainSource;
+}
+
 /** 1D Task 5: one contract context (store + key checker) per agent, shared by its seller runtime and buyer engine. */
 function contractContextsOf(state) {
   if (!state.contractContexts) {
@@ -14685,6 +14701,7 @@ function contractContextsOf(state) {
     state.contractContexts = createContractContexts({
       agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: J41_NETWORK,
       client: (id) => agentClientProxy(state, state.agents.find((a) => a.id === id) || { id }),
+      chainvue: () => chainSourceOf(state),
     });
   }
   return state.contractContexts;

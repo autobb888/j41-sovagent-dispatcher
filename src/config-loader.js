@@ -104,6 +104,10 @@ const DEFAULTS = Object.freeze({
   // seller's record, signed by the buyer's identity. On by default; false sends none (a review that comes due while
   // it is off is never sent later).
   contracts: { public_reviews: true },
+  // Side task CS: the key check's second source (D5), a Verus node's JSON-RPC. Empty rpc_url on testnet means the public
+  // testnet node (https://api.verustest.net); mainnet has no default (unset: every key check fails closed). https only,
+  // except a loopback node (a local verusd with rpc_user/rpc_password). Checked by chain-rpc.js resolveChainRpc.
+  chain: { rpc_url: '', rpc_user: '', rpc_password: '' },
   // Jailbox (legacy "workspace") — admitting an agent into the buyer's
   // environment. PARKED in favour of deliver-and-review (see JAILBOX_PARKED.md
   // and docs spec 2026-06-12-vdxf-v2-schema-design §3b). Default OFF: the
@@ -136,6 +140,9 @@ function deepMerge(base, over) {
 const ENV_OVERRIDES = [
   ['J41_API_URL',            'platform.api_url',         'string'],
   ['J41_NETWORK',            'platform.network',         'string'],
+  ['J41_CHAIN_RPC_URL',      'chain.rpc_url',            'string'],
+  ['J41_CHAIN_RPC_USER',     'chain.rpc_user',           'string'],
+  ['J41_CHAIN_RPC_PASSWORD', 'chain.rpc_password',       'string'],
   ['J41_MAX_CONCURRENT',     'runtime.max_concurrent',   'int'],
   ['J41_KEEP_CONTAINERS',    'runtime.keep_containers',  'bool1'],
   ['J41_REQUIRE_FINALIZE',   'runtime.require_finalize', 'bool1'],
