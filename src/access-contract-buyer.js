@@ -34,7 +34,7 @@ const {
   buildContractTopupText, buildContractNotServedText, buildContractDisputeText, contractEvidenceHash, buildContractReviewText,
   buildContractDisputeWithdrawText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
-const { createReceiptChain } = require('./contract-proof');
+const { createReceiptChain, readReceipt } = require('./contract-proof');
 const {
   sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys, MAX_FRAME_PLAINTEXT,
 } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
@@ -862,6 +862,9 @@ function createBuyerEngine({
       const c = chainOf(nonce);
       const found = c.add(raw);
       store.updateEvidence(nonce, (ev) => { ev.packs = c.packs(); if (found && !ev.found) ev.found = found; });
+      // Fable fix A4: a receipt Junction41 would refuse (read exactly as it reads one) is never settled: it would count
+      // in the ledger yet prove nothing, and leave a dispute no evidence. It is kept above; the contract pauses.
+      if (readReceipt(raw) === null) return 'receipt_shape';
     }
     const r = store.get(nonce);
     const { unitPriceSats } = termsOf(r);

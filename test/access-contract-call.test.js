@@ -809,3 +809,34 @@ test('fix A2: with no count difference a plain resume goes through as before', a
   assert.equal(rec(t).ledger.own.units, own);
   assert.equal((await call(t, 'two')).status, 200);
 });
+
+// ── Fable fix A4: a receipt Junction41's reader would refuse pauses the contract, and is kept as evidence ──
+const { readReceipt } = require('../src/contract-proof');
+for (const [name, tamper] of [
+  ['one extra key in the receipt', (m) => (m.receipt ? { ...m, receipt: { ...m.receipt, bonus: 1 } } : null)],
+  ['one extra key beside the receipt', (m) => (m.receipt ? { ...m, note: 'x' } : null)],
+  ['no prev', (m) => { if (!m.receipt) return null; const { prev, ...r } = m.receipt; void prev; return { ...m, receipt: r }; }],
+]) {
+  test(`fix A4: a receipt with ${name} pauses as receipt_shape and is kept as evidence`, async () => {
+    const t = await activeWorld();
+    t.tamperMsg = tamper;
+    assert.equal((await call(t, 'hi there')).status, 200, 'the answer itself is delivered');
+    assert.equal(paused(t), 1);
+    assert.equal(pauseReason(t), 'receipt_shape');
+    assert.equal(rec(t).paused.reason, 'receipt_shape');
+    const packs = t.store.evidence(t.localId).packs;
+    assert.equal(packs.length, 1, 'kept as evidence');
+    assert.equal(readReceipt(packs[0]), null, 'the strict reader refuses it');
+    await assert.rejects(call(t, 'again'), (e) => e.code === 'contract_paused');
+  });
+}
+
+test('fix A4: a well-formed receipt does not pause, and the strict reader reads it', async () => {
+  const t = await activeWorld();
+  assert.equal((await call(t, 'hi there')).status, 200);
+  assert.equal((await call(t, 'and again')).status, 200);
+  assert.equal(paused(t), 0);
+  const packs = t.store.evidence(t.localId).packs;
+  assert.equal(packs.length, 2);
+  assert.ok(packs.every((p) => readReceipt(p) !== null));
+});
