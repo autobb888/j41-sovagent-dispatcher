@@ -102,5 +102,18 @@ add('unknown_pricing_key', one({ pricing: { currency: 'VRSC', amount: '0.0005', 
 add('contract_terms_null', one({ contractTerms: null }), bad('BAD_RECORD'));
 add('title_lone_surrogate', one().replace('"title":"Dataset alpha"', '"title":"a\\ud800b"'), good(1));
 add('empty_catalog_ok', cat([]), good(0));
+// Control characters (fix round 1): NUL in any string; other C0 in title, field names and enum values; a description keeps \t \n \r.
+add('title_nul', one({ title: 'a\u0000b' }), bad('BAD_RECORD'));
+add('title_c0_unit_separator', one({ title: 'a\u001fb' }), bad('BAD_RECORD'));
+add('title_tab', one({ title: 'a\tb' }), bad('BAD_RECORD'));
+add('description_nul', one({ description: 'a\u0000b' }), bad('BAD_RECORD'));
+add('description_bell', one({ description: 'a\u0007b' }), bad('BAD_RECORD'));
+add('description_tab_newline_cr_ok', one({ description: 'a\tb\nc\rd' }), good(1));
+add('field_name_nul', one({ fields: [{ name: 'a\u0000b', type: 'string' }] }), bad('BAD_RECORD'));
+add('field_name_newline', one({ fields: [{ name: 'a\nb', type: 'string' }] }), bad('BAD_RECORD'));
+add('enum_value_nul', one({ fields: [{ name: 'c', type: 'enum', values: ['ok', 'a\u0000b'] }] }), bad('BAD_RECORD'));
+add('enum_value_escape_char', one({ fields: [{ name: 'c', type: 'enum', values: ['a\u001bb'] }] }), bad('BAD_RECORD'));
+add('currency_nul', one({ pricing: { currency: 'VR\u0000SC', amount: '0.0005' } }), bad('BAD_RECORD'));
+add('title_del_and_nbsp_ok', one({ title: 'a\u007f\u00a0b' }), good(1));
 
 process.stdout.write(`${JSON.stringify(vectors, null, 1)}\n`);
