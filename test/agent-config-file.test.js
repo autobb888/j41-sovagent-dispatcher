@@ -83,6 +83,14 @@ for (const [name, kind, args, wrote] of COMMANDS) {
   });
 }
 
+test('allowlist: listing one it cannot parse says so, not that the list is empty', () => {
+  const a = agent(BROKEN);
+  const r = run('allowlist', a.id);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /could not be read/);
+  assert.doesNotMatch(r.stdout, /empty/);
+});
+
 test('tunnel-setup\'s publicUrl: written in one step, never over a file it cannot parse', () => {
   const { persistAgentPublicUrl } = require('../src/tunnel-setup');
   const a = agent({ datasets: DATASETS });

@@ -625,6 +625,7 @@ const UNREADABLE = [
   ['the config is a list', CONFIG, '[]'],
   ['the config is null', CONFIG, 'null'],
   ['datasets is not a list', CONFIG, `{"datasets":{"apples":${JSON.stringify(localEntry())}}}`],
+  ['datasets is null', CONFIG, '{"datasets":null}'],
   ['the entry names no file', CONFIG, goodConfig({ file: undefined })],
   ['the entry\'s status is neither active nor retired', CONFIG, goodConfig({ status: 'retird' })],
   ['an entry has no id (a typo: which one is not known)', CONFIG, `{"datasets":[{"idd":"apples","file":"apples.json"}]}`],

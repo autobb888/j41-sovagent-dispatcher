@@ -301,6 +301,22 @@ test('minor (a): the owner\'s end is sent whatever the dataset: pending, over a 
   await b.w.engine.reconcile();
   assert.equal(b.w.ends.length, 1);
   assert.equal(b.w.events.filter((e) => e.type === 'contract.seller_ended').at(-1).data.why, 'owner');
+  // The owner asks while a dataset's end is on its way, and that send fails: it is the owner's from then on.
+  const d = await sold();
+  d.w.datasets.unservable.set(DATASET, 'dataset_retired');
+  let fail = null;
+  d.w.endWith.hook = () => new Promise((resolve, reject) => { fail = reject; });
+  const first = d.w.engine.endSold(d.nonce, 'dataset_retired');
+  while (!fail) await new Promise((r) => setImmediate(r));
+  const asked = d.w.engine.endSoldById(d.id);
+  fail(new Error('connect ECONNREFUSED'));
+  assert.equal((await first).ok, false);
+  await assert.rejects(asked, { code: 'send_failed' });
+  d.w.endWith.hook = null;
+  d.w.ends.length = 0;
+  d.w.datasets.unservable.delete(DATASET);
+  await d.w.engine.reconcile();
+  assert.deepEqual([d.w.ends.length, d.w.store.get(d.nonce).sellerEnd.why], [1, 'owner']);
   // The sweep is asking Junction41 about a pending dataset end (which it would drop) as the owner asks for the end: at
   // each turn of that, the end is made once.
   for (let turns = 0; turns < 12; turns += 1) {
