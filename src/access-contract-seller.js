@@ -406,13 +406,22 @@ function createSellerEngine({
     emit('contract.seller_ended', { localId: nonce, contractId: rec.id, reason: 'seller_revoked', why: rec.sellerEnd.why, state });
     return { ok: true, state };
   }
+  /** The owner asks for an end that is pending for its dataset: it is the owner's from now on, on disk. */
+  function ownerAsked(nonce) {
+    const rec = store.get(nonce);
+    if (!rec || !rec.sellerEnd || rec.sellerEnd.done || rec.sellerEnd.why === 'owner') return;
+    store.update(nonce, (r) => { r.sellerEnd.why = 'owner'; });
+    store.flush();
+  }
   async function endOnce(nonce, why) {
     const rec = store.get(nonce);
     if (!rec || rec.role !== 'seller' || typeof rec.id !== 'string') return { ok: false, reason: 'unknown' };
     if (rec.sellerEnd && rec.sellerEnd.done) return { ok: true, state: rec.sellerEnd.state, already: true };
     // The intent is written to disk before anything is sent (with the try, below): whatever happens next, a restart finds
     // it and finishes it.
-    if (!rec.sellerEnd) store.update(nonce, (r) => { r.sellerEnd = { why: String(why), at: now(), tries: 0, done: false }; });
+    const pending = !!rec.sellerEnd;
+    if (!pending) store.update(nonce, (r) => { r.sellerEnd = { why: String(why), at: now(), tries: 0, done: false }; });
+    else if (why === 'owner') ownerAsked(nonce);
     // A try before this one may have landed (its answer lost, or a restart): Junction41 says.
     const settledThere = async () => {
       const c = await client.getContract(rec.id);
@@ -421,6 +430,19 @@ function createSellerEngine({
     if (store.get(nonce).sellerEnd.tries > 0) {
       const there = await settledThere();
       if (there) return endDone(nonce, there);
+    }
+    // 2B fix wave 2, minor (a): an end that waited (a failed send, an open dispute, a restart) is asked about again: the
+    // owner may have put the dataset back since. Served again: the end is dropped. Not known (its files cannot be read):
+    // it waits. One the owner asked for is sent whatever the dataset.
+    if (pending && store.get(nonce).sellerEnd.why !== 'owner' && typeof unservable === 'function') {
+      const still = unservable(rec.datasetId);
+      if (still === null) {
+        store.update(nonce, (r) => { delete r.sellerEnd; });
+        store.flush();
+        log(`${tag(nonce)} the pending end is dropped: its dataset is served again`);
+        return { ok: false, reason: 'served_again' };
+      }
+      if (!UNSERVABLE.includes(still)) return { ok: false, reason: still };
     }
     store.update(nonce, (r) => { r.sellerEnd.tries += 1; });
     store.flush();
@@ -447,11 +469,19 @@ function createSellerEngine({
    * the seller identity. Junction41 refunds a pass its unused time, pro rata, and a metered contract its unspent balance,
    * at settlement. Once per contract: the intent is written before anything is sent, a try after another asks
    * Junction41 first, and concurrent calls share one. An open dispute holds it (DISPUTE_OPEN), and a failed send is
-   * tried again, at each reconcile.
-   * @returns {Promise<{ok:true, state:string, already?:true} | {ok:false, reason:'unknown'|'dispute_open'|'send_failed'}>}
+   * tried again, at each reconcile. Before a later try the dataset is asked about again, unless the owner asked for the
+   * end: served_again (dropped) or dataset_unavailable (it waits).
+   * @returns {Promise<{ok:true, state:string, already?:true}
+   *   | {ok:false, reason:'unknown'|'dispute_open'|'send_failed'|'served_again'|'dataset_unavailable'}>}
    */
   function endSold(nonce, why) {
-    if (ending.has(nonce)) return ending.get(nonce);
+    const running = ending.get(nonce);
+    if (running && why !== 'owner') return running;
+    if (running) {
+      // The owner's end joins the one on its way, as the owner's; had that one just been dropped, it is made now.
+      ownerAsked(nonce);
+      return running.then((r) => (r.reason === 'served_again' ? endSold(nonce, 'owner') : r));
+    }
     const p = endOnce(nonce, why).finally(() => ending.delete(nonce));
     ending.set(nonce, p);
     return p;

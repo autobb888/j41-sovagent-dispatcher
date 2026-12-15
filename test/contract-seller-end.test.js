@@ -109,6 +109,7 @@ test('an end that did not land is sent again at the next reconcile, after a rest
   assert.equal((await w.engine.endSold(nonce, 'dataset_undeclared')).ok, false);
   w.store.flush();
   const again = await world({ storeDir: w.dir, keys: { sellerKey: w.sellerKey, buyerKey: w.buyerKey } });
+  again.datasets.unservable.set(DATASET, 'dataset_undeclared');
   again.records.set(id, w.records.get(id));
   await again.engine.reconcile();
   assert.equal(again.ends.length, 1);
@@ -118,6 +119,7 @@ test('an end that did not land is sent again at the next reconcile, after a rest
 
 test('an open dispute holds the end (DISPUTE_OPEN): it stays pending and is sent once the dispute is found', async () => {
   const { w, id, nonce } = await sold({ state: 'paused' });
+  w.datasets.unservable.set(DATASET, 'dataset_retired');
   w.endWith.hook = async () => { throw Object.assign(new Error('A dispute is open'), { statusCode: 409, code: 'DISPUTE_OPEN' }); };
   assert.deepEqual(await w.engine.endSold(nonce, 'dataset_retired'), { ok: false, reason: 'dispute_open' });
   assert.equal(w.store.get(nonce).sellerEnd.done, false);
@@ -177,5 +179,92 @@ test('the owner ends a sold contract: POST /v1/owner/seller/contracts/:id/end, a
     assert.equal(w.ends.length, 1);
   } finally {
     await new Promise((res) => api.server.close(res));
+  }
+});
+
+// ── 2B fix wave 2, minor (a): an end not yet made is asked about again before it is sent ──
+
+/** A dataset end whose first try never reached Junction41: pending, tries 1. */
+async function pendingEnd({ why = 'dataset_retired', by = why } = {}) {
+  const at = await sold();
+  const { w, nonce } = at;
+  if (why !== 'owner') w.datasets.unservable.set(DATASET, why);
+  w.endWith.hook = async () => { throw new Error('connect ECONNREFUSED'); };
+  assert.deepEqual(await w.engine.endSold(nonce, by), { ok: false, reason: 'send_failed' });
+  w.endWith.hook = null;
+  assert.deepEqual([w.store.get(nonce).sellerEnd.why, w.store.get(nonce).sellerEnd.done], [by, false]);
+  w.ends.length = 0;
+  return at;
+}
+
+test('minor (a): a pending end whose dataset is served again is dropped, not sent; retired once more, it ends', async () => {
+  for (const restart of [false, true]) {
+    const { w, id, nonce } = await pendingEnd();
+    w.datasets.unservable.delete(DATASET); // the owner put it back
+    let on = w;
+    if (restart) {
+      w.store.flush();
+      on = await world({ storeDir: w.dir, keys: { sellerKey: w.sellerKey, buyerKey: w.buyerKey } });
+      on.records.set(id, w.records.get(id));
+    }
+    const r = await on.engine.reconcile();
+    assert.equal(on.ends.length, 0, 'nothing sent');
+    assert.equal(r.ended, 0);
+    assert.equal(on.store.get(nonce).sellerEnd, undefined, 'the intent is gone');
+    assert.equal(createContractStore(on.dir, { keystore: plainKeystore }).get(nonce).sellerEnd, undefined, 'on disk too');
+    assert.equal(on.store.get(nonce).state, 'active');
+    on.datasets.unservable.set(DATASET, 'dataset_retired');
+    await on.engine.reconcile();
+    assert.equal(on.ends.length, 1);
+    assert.equal(on.store.get(nonce).state, 'ended');
+  }
+});
+
+test('minor (a): while its files cannot be read a pending end waits; once they say retired it is sent', async () => {
+  const { w, nonce } = await pendingEnd();
+  w.datasets.unservable.set(DATASET, 'dataset_unavailable');
+  await w.engine.reconcile();
+  assert.equal(w.ends.length, 0);
+  assert.deepEqual([w.store.get(nonce).sellerEnd.why, w.store.get(nonce).sellerEnd.done], ['dataset_retired', false], 'kept');
+  w.datasets.unservable.set(DATASET, 'dataset_retired');
+  await w.engine.reconcile();
+  assert.equal(w.ends.length, 1);
+});
+
+test('minor (a): an end Junction41 already made is kept as made, whatever the dataset is now', async () => {
+  const { w, id, nonce } = await pendingEnd();
+  w.datasets.unservable.delete(DATASET);
+  w.records.set(id, { ...w.records.get(id), state: 'ended' }); // the first try landed after all
+  await w.engine.reconcile();
+  assert.equal(w.ends.length, 0);
+  assert.deepEqual([w.store.get(nonce).sellerEnd.done, w.store.get(nonce).state], [true, 'ended']);
+});
+
+test('minor (a): the owner\'s end is sent whatever the dataset: pending, over a pending dataset end, or asked while one is on its way', async () => {
+  // Pending since the owner asked; the dataset was served all along.
+  const a = await pendingEnd({ why: 'owner' });
+  await a.w.engine.reconcile();
+  assert.equal(a.w.ends.length, 1);
+  // A dataset end is pending, then the owner asks, and that try fails too; the dataset is back: the owner's word stands.
+  const b = await pendingEnd();
+  b.w.datasets.unservable.delete(DATASET);
+  b.w.endWith.hook = async () => { throw new Error('connect ECONNREFUSED'); };
+  await assert.rejects(b.w.engine.endSoldById(b.id), { code: 'send_failed' });
+  b.w.endWith.hook = null;
+  b.w.ends.length = 0;
+  assert.equal(b.w.store.get(b.nonce).sellerEnd.why, 'owner');
+  await b.w.engine.reconcile();
+  assert.equal(b.w.ends.length, 1);
+  assert.equal(b.w.events.filter((e) => e.type === 'contract.seller_ended').at(-1).data.why, 'owner');
+  // The sweep is asking Junction41 about a pending dataset end (which it would drop) as the owner asks for the end: at
+  // each turn of that, the end is made once.
+  for (let turns = 0; turns < 12; turns += 1) {
+    const c = await pendingEnd();
+    c.w.datasets.unservable.delete(DATASET);
+    const sweep = c.w.engine.endSold(c.nonce, 'dataset_retired');
+    for (let i = 0; i < turns; i += 1) await null;
+    assert.deepEqual(await c.w.engine.endSoldById(c.id), { contractId: c.id, state: 'ended' }, `${turns} turns in`);
+    await sweep;
+    assert.equal(c.w.ends.length, 1, `${turns} turns in`);
   }
 });
