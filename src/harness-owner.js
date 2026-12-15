@@ -21,7 +21,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay } = require('./harness-buylist');
-const { feeOf, unknownPayments } = require('./access-contract-buyer');
+const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const RETRY_MS = 5 * 60 * 1000;
@@ -313,6 +313,8 @@ function buyerView(c, { approvals, autoTopUp }) {
     harnessId: req ? req.harnessId : null, requestId: req ? req.id : null, pred: c.pred || null,
     autoTopUp: autoTopUp.status(c.nonce),
     paymentUnknown: unknownPayments(c),
+    // Wiring fix wave (audit 5): payments that went out and that Junction41 has not taken yet (they are being reported).
+    paymentUnreported: unreportedPayments(c),
     // 1F: the end-of-contract review: the harness's rating, and whether it was sent.
     review: c.review ? { rating: c.review.rating ?? null, sent: c.review.sent === true, optedOut: c.review.optedOut === true } : null,
     // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").

@@ -764,7 +764,10 @@ function createApprovals({
         out.push({
           id: `payment_${c.nonce.slice(0, 16)}${p.kind === 'topup' ? `_t${p.topup}` : ''}`, type: 'payment', localId: c.nonce, contractId: c.id || null,
           // Fable fix A5: the seller the money went to, for the owner's "not sent" confirmation.
-          ...p, seller: c.seller || null, harness: harnessId ? { id: harnessId, name: harnessName(harnessId) } : null, choices: ['txid', 'not_sent'],
+          ...p, seller: c.seller || null, harness: harnessId ? { id: harnessId, name: harnessName(harnessId) } : null,
+          // Wiring fix wave (audit 5): one still being reported went out; it is "not sent" only when Junction41 finds no such
+          // transaction (settlePayment refuses it otherwise).
+          choices: p.reporting && p.refused !== 'TX_NOT_FOUND' ? ['txid'] : ['txid', 'not_sent'],
         });
       }
     }
@@ -848,8 +851,9 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       for (const e of q) {
         if (e.type === 'payment') {
           const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
-          io.log(`${u(e.id)}  PAYMENT UNKNOWN contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${e.refused ? `  (Junction41 refused the txid named: ${u(e.refused)})` : ''}`);
-          io.log(`    check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>|not-sent${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}`);
+          const said = e.txid ? `  sent as ${u(e.txid)}; Junction41 ${e.reporting ? 'has not taken it yet, it is reported again' : 'refused it'}: ${u(e.refused)}` : e.refused ? `  (Junction41 refused the txid named: ${u(e.refused)})` : '';
+          io.log(`${u(e.id)}  PAYMENT ${e.txid ? 'NOT CREDITED' : 'UNKNOWN'} contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${said}`);
+          io.log(`    check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>${(e.choices || ['not_sent']).includes('not_sent') ? '|not-sent' : ''}${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}`);
         } else if (e.type === 'pause') {
           io.log(`${u(e.id)}  PAUSED contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller.id)}  ended early: ${e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller.record ? u(e.seller.record.notServedReports) : '?'}`);
           if (e.buyerUnits !== undefined) io.log(`    units: yours ${u(e.buyerUnits)}, the seller's ${u(e.sellerUnits)}`);

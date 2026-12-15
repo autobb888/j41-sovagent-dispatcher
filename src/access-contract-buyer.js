@@ -119,6 +119,39 @@ function refusedBeforeSend(e) {
   return NEVER_CONNECTED.has((e.cause && e.cause.code) || e.code);
 }
 
+/**
+ * Wiring fix wave (audit 5, 6): Junction41's answers to a payment report that are not its last word: the chain could not be
+ * read, or does not show the payment yet, the contract is not in the state for it yet, or the session was dropped. The money
+ * is out, so the report is made again (backoff, across restarts) until Junction41 takes the payment or refuses it for what
+ * it is. A 4xx with no code of Junction41's (HTTP_ERROR: a proxy answered) is not its answer either.
+ */
+const PAYMENT_NOT_FINAL = new Set(['TX_VERIFICATION_FAILED', 'TX_NOT_FOUND', 'TX_NOT_CONFIRMABLE', 'CHAIN_UNAVAILABLE', 'CONTRACT_STATE',
+  'CONTRACT_TS_STALE', 'CONTRACT_INITIAL_TAKEN', 'HTTP_ERROR']);
+const NOT_FINAL_STATUS = new Set([401, 408, 425, 429]);
+/** Junction41 has refused this payment for good: the owner is told (the money went out). */
+const paymentRefused = (e) => Boolean(e && e.statusCode >= 400 && e.statusCode < 500 && !NOT_FINAL_STATUS.has(e.statusCode) && !PAYMENT_NOT_FINAL.has(e.code));
+/** The states in which Junction41 keeps a payment it has not seen confirmed (a 202 on any other is recorded nowhere). */
+const AWAITS_IN = ['requested', 'accepted', 'active', 'paused', 'suspended'];
+const AWAITING = 'awaiting_confirmations';
+/** The SDK's word on a payment report that did not credit it (2.18 at 02920e0): 'awaiting_confirmations', 'refund_filed' or null. */
+const reportStatus = (c) => (c && c.paymentReport && c.paymentReport.status) || null;
+/** After this many reports with no last word (about 25 minutes) the payment is in the owner's queue as well. */
+const REPORTS_BEFORE_OWNER = 12;
+/** A top-up that went out and that Junction41 has not taken or refused: it is being reported. */
+const topupOpen = (tu) => Boolean(tu && tu.txid && !tu.reported && !tu.failed && !tu.unknown);
+/**
+ * Wiring fix wave (audit 7): a key check that did not get an answer from the chain: its source is down, on another chain or
+ * at another height, or the two sources do not show the same identity. Not the seller's doing; the check is made again.
+ */
+const CHAIN_UNANSWERED = new Set(['chainvue_unreachable', 'wrong_chain', 'height_mismatch', 'chain_mismatch', 'identity_unchecked']);
+/**
+ * Junction41 drops an accepted contract that is unpaid for 10 minutes (UNPAID_MINUTES). Counted from the last moment the
+ * contract was known not to be accepted; past this nothing is sent: it would reach a dead contract.
+ */
+const PAY_WITHIN_S = 9 * 60;
+/** A request whose post had no answer goes again as the same text while Junction41 takes its Ts (10 minutes). */
+const REPOST_WITHIN_S = 8 * 60;
+
 /** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
 const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'dataset_too_large', 'row_too_large', 'query_timeout']);
 /** The coins the wallet path pays (sendMultiPayment sends the chain's own coin only). */
@@ -559,8 +592,8 @@ function createBuyerEngine({
     const fee = feeOf(price);
     if (toSats(price) + toSats(fee) > toSats(rec.budget)) return finish(nonce, 'gate_refused', 'budget_below_first_payment');
 
-    const intake = await keyChecker.checkSellerIntake(rec.seller);
-    if (!intake || intake.ok !== true) return finish(nonce, 'keycheck_failed', (intake && intake.reason) || 'unchecked');
+    const intake = chainAnswered(await keyChecker.checkSellerIntake(rec.seller));
+    if (intake.ok !== true) return finish(nonce, 'keycheck_failed', intake.reason || 'unchecked');
 
     const sealSeed = random(32);
     const kGrant = random(32);
@@ -579,13 +612,20 @@ function createBuyerEngine({
     });
   }
 
+  /** A key check's answer; one the chain did not give is thrown, so the step is tried again until its deadline (run). */
+  function chainAnswered(who) {
+    const reason = !who || typeof who !== 'object' ? 'identity_unchecked' : who.ok === true ? null : who.reason;
+    if (reason !== null && CHAIN_UNANSWERED.has(reason)) throw codeErr('chain_unanswered', `the chain check gave no answer (${reason})`, { reason });
+    return who;
+  }
+
   // ── sign ───────────────────────────────────────────────────────────────────────────────────────────────────────
   async function payAddressOk(rec, pay) {
     if (rec.binding.payAddress) return pay === rec.binding.payAddress;
     // No approved address: the payment rule (payment = the seller's i-address or a primary address on chain).
     if (pay === rec.seller) return true;
-    const who = await keyChecker.checkIdentity(rec.seller);
-    return Boolean(who && who.ok === true && Array.isArray(who.state.primaryaddresses) && who.state.primaryaddresses.includes(pay));
+    const who = chainAnswered(await keyChecker.checkIdentity(rec.seller));
+    return Boolean(who.ok === true && Array.isArray(who.state.primaryaddresses) && who.state.primaryaddresses.includes(pay));
   }
 
   /** This contract as Junction41 holds it, found by its nonce among the buyer's newest contracts (null: not there). */
@@ -605,7 +645,9 @@ function createBuyerEngine({
         return undefined;
       }
     }
-    const ts = now();
+    // Wiring fix wave (audit 7): the same text again while its Ts is taken, so a first post that lands after all (its answer
+    // timed out) is this one, and the seller's accept names it.
+    const ts = rec.posting && Number.isInteger(rec.postTs) && now() - rec.postTs < REPOST_WITHIN_S ? rec.postTs : now();
     // 2B Task 4: a data contract names its dataset (Junction41 refuses one without, and a model one with).
     const kind = kindOf(rec);
     const dataset = kind === 'data' ? rec.datasetId : null;
@@ -644,7 +686,7 @@ function createBuyerEngine({
     const signature = await signer.signMessage(text);
     // R11: approving allows the bound pay address for this contract only, until it settles or dies.
     allowContractRecipient(nonce, server.payAddress, rec.seller);
-    save(nonce, { text, pay: server.payAddress, feePay: server.feeAddress, sgEpoch: 0, posting: true });
+    save(nonce, { text, pay: server.payAddress, feePay: server.feeAddress, sgEpoch: 0, posting: true, postTs: ts });
     let c;
     try {
       c = await client.requestContract({ fields, text, signature, buyerKey: rec.buyerKey, buyerSigPk: rec.buyerSigPk, intakeWrap: rec.intakeWrap });
@@ -655,12 +697,15 @@ function createBuyerEngine({
         c = await findPosted(nonce);
         if (!c) return finish(nonce, 'seller_unavailable', 'request_lost');
       } else if (code === 'CONTRACT_TS_STALE') {
+        save(nonce, { postTs: null });
         return undefined; // the next pass builds a fresh Ts
       } else if (code === 'kind_not_available' || code === 'sovguard_v2_unavailable') {
         return finish(nonce, code);
       } else if (code === 'CONTRACT_TEXT_MISMATCH' || code === 'CONTRACT_KEY_MISMATCH' || code === 'CONTRACT_WRAP_MISMATCH') {
         return finish(nonce, 'binding_mismatch', code);
-      } else if (e && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429) {
+      } else if (e && e.statusCode >= 400 && e.statusCode < 500 && !NOT_FINAL_STATUS.has(e.statusCode)) {
+        // A timeout (the SDK's 408) or a dropped session says nothing of the request: it is looked up by its nonce on the
+        // next pass, before anything is posted again.
         return finish(nonce, 'seller_unavailable', code || `http_${e.statusCode}`);
       } else {
         throw e;
@@ -673,8 +718,11 @@ function createBuyerEngine({
   // ── posted: wait for the answer ────────────────────────────────────────────────────────────────────────────────
   async function stepWaitAccept(nonce, rec) {
     let delay = POLL_MIN_MS;
+    // The last moment the contract was known not to be accepted: the time to pay is counted from it.
+    let unaccepted = rec.postedAt;
     for (;;) {
       let c = null;
+      const asked = now();
       try { c = await client.getContract(rec.id); } catch (e) { log(`[contract] ${nonce.slice(0, 12)}… poll: ${e.message}`); }
       if (c) {
         observe(nonce, c);
@@ -683,7 +731,11 @@ function createBuyerEngine({
           return finish(nonce, r === 'seller_full' ? 'seller_full' : r === 'seller_unavailable' ? 'seller_unavailable' : 'seller_refused', r || null);
         }
         if (c.state === 'expired_unpaid') return finish(nonce, 'expired_unpaid');
-        if (c.state !== 'requested') return save(nonce, { step: 'accepted' });
+        if (c.state !== 'requested') {
+          const at = Math.floor(Date.parse(String(c.acceptedAt || '')) / 1000);
+          return save(nonce, { step: 'accepted', payBy: Math.min(now(), Math.max(unaccepted, Number.isFinite(at) ? at : 0)) + PAY_WITHIN_S });
+        }
+        unaccepted = asked;
       }
       if (now() >= rec.postedAt + ACCEPT_WAIT_S) return finish(nonce, 'seller_unavailable', 'no_answer');
       await nap(nonce, delay);
@@ -696,8 +748,8 @@ function createBuyerEngine({
   async function badAccept(nonce, rec, c) {
     if (!c || typeof c.sellerText !== 'string' || typeof c.sellerSignature !== 'string' || typeof c.acceptWrap !== 'string'
       || !HEX64.test(String(c.sellerSigPk || ''))) return 'accept_missing';
-    const who = await keyChecker.checkIdentity(rec.seller);
-    if (!who || who.ok !== true) return (who && who.reason) || 'identity_unchecked';
+    const who = chainAnswered(await keyChecker.checkIdentity(rec.seller));
+    if (who.ok !== true) return who.reason || 'identity_refused';
     if (!verifyIdentitySig(who.state, c.sellerText, c.sellerSignature, 'signmessage', { signerIAddress: rec.seller, network })) return 'bad_signature';
     const m = ACCEPT_RE.exec(c.sellerText);
     if (!m) return 'accept_text';
@@ -714,6 +766,7 @@ function createBuyerEngine({
   async function stepVerify(nonce, rec) {
     const c = await client.getContract(rec.id);
     observe(nonce, c);
+    if (c && (c.state === 'expired_unpaid' || c.state === 'ended')) return finish(nonce, 'expired_unpaid', 'not_paid_in_time');
     const bad = await badAccept(nonce, rec, c);
     if (bad) return finish(nonce, 'seller_refused', bad);
     const keys = await generateSealKeys(new Uint8Array(store.key(nonce, 'sealSeed')), { fromIAddr: buyer, toIAddr: rec.seller, index: 0 });
@@ -739,11 +792,12 @@ function createBuyerEngine({
    * pay_unknown for the owner, who checks the wallet and settles it (settlePayment): its txid, or not sent.
    * `recorded`: whether the possible send is already counted against the budget.
    */
-  function holdUnknown(nonce, outlay, { recorded, why, refused = null }) {
+  function holdUnknown(nonce, outlay, { recorded, why, refused = null, txid = null }) {
     const rec = store.get(nonce);
-    const payUnknown = { at: now(), amount: fromSats(outlay), to: rec.pay, recorded, why, refused };
+    // `txid`: the transaction it went out as, when Junction41 refused that one.
+    const payUnknown = { at: now(), amount: fromSats(outlay), to: rec.pay, recorded, why, refused, ...(txid ? { txid } : {}) };
     save(nonce, { step: 'pay_unknown', txid: null, payUnknown });
-    log(`[contract] ${nonce.slice(0, 12)}… a payment of ${payUnknown.amount} to ${rec.pay} may be live with no transaction id${refused ? ` (Junction41 refused the one named: ${refused})` : ''}: check the wallet, then settle it (approvals list)`);
+    log(`[contract] ${nonce.slice(0, 12)}… a payment of ${payUnknown.amount} to ${rec.pay} ${txid ? `is not credited: Junction41 refused ${txid} (${refused})` : 'may be live with no transaction id'}: check the wallet, then settle it (approvals list)`);
     emit('contract.payment_unknown', { localId: nonce, contractId: rec.id || null, kind: 'initial', amount: payUnknown.amount, to: rec.pay });
   }
 
@@ -752,10 +806,22 @@ function createBuyerEngine({
       // The send may have gone out before a restart: it is never sent twice (C3). The owner settles it.
       return holdUnknown(nonce, toSats(rec.price) + toSats(rec.fee), { recorded: false, why: 'restart' });
     }
-    const pending = typeof wallet.pending === 'function' ? wallet.pending() : null;
-    const plan = planHirePayment({ pending, now: Date.now() });
-    if (!plan.ok) {
-      if (now() >= rec.acceptedAt + 9 * 60) return finish(nonce, 'gate_refused', 'wallet_pending');
+    // Wiring fix wave (audit 6): nothing is sent to a contract Junction41 has dropped, or is about to.
+    if (['expired_unpaid', 'refused', 'ended'].includes(rec.state)) return finish(nonce, 'expired_unpaid', 'not_paid_in_time');
+    if (now() >= (rec.payBy ?? rec.acceptedAt + PAY_WITHIN_S)) {
+      return rec.payHeld ? finish(nonce, 'gate_refused', 'wallet_pending') : finish(nonce, 'expired_unpaid', 'not_paid_in_time');
+    }
+    // Wiring fix wave (audit 2): the wallet's pending spend is settled against the chain by cli.js, so it is awaited; a wallet
+    // that cannot say holds the payment as one that says yes does.
+    let held = null;
+    try {
+      const plan = planHirePayment({ pending: typeof wallet.pending === 'function' ? await wallet.pending() : null, now: Date.now() });
+      if (!plan.ok) held = plan.reason;
+    } catch (e) {
+      held = `the wallet's pending spend is not known (${e && e.message})`;
+    }
+    if (held !== null) {
+      if (!rec.payHeld) { save(nonce, { payHeld: true }); log(`[contract] ${nonce.slice(0, 12)}… not paid yet: ${held}`); }
       await nap(nonce, POLL_MIN_MS * 5);
       return undefined;
     }
@@ -787,24 +853,46 @@ function createBuyerEngine({
   }
 
   // ── paid: report (C3) ──────────────────────────────────────────────────────────────────────────────────────────
-  async function stepReport(nonce, rec) {
+  /**
+   * Wiring fix wave (audit 5, 6): until Junction41 takes the payment, files its refund, or refuses it for good (then the
+   * owner has it, with its transaction). A payment it has not seen confirmed is recorded while the contract is alive, and
+   * credited when it confirms; on one that expired it is recorded nowhere, so it is reported again until the refund is filed.
+   */
+  async function stepReport(nonce) {
     let delay = POLL_MIN_MS;
     for (;;) {
+      const rec = store.get(nonce);
+      if (rec.step !== 'paid') return undefined; // the owner settled it meanwhile
+      const { txid } = rec;
+      const same = () => { const r = store.get(nonce); return r.step === 'paid' && r.txid === txid; };
+      let answer = null;
       try {
-        const c = await client.reportContractPayment(rec.id, { txid: rec.txid, kind: 'initial' });
-        save(nonce, { step: 'reported', reportedAt: now() });
+        const c = await client.reportContractPayment(rec.id, { txid, kind: 'initial' });
+        if (!same()) continue;
         observe(nonce, c);
-        return;
-      } catch (e) {
-        if (e && e.code === 'TXID_ALREADY_USED') return save(nonce, { step: 'reported', reportedAt: now() });
-        if (rec.txidBy === 'owner' && refusedForGood(e)) {
-          const code = String(e.code || e.message).slice(0, 80);
-          const p = rec.payUnknown || {};
-          return holdUnknown(nonce, toSats(p.amount || fromSats(toSats(rec.price) + toSats(rec.fee))), { recorded: p.recorded !== false, why: p.why || 'owner', refused: code });
+        const st = reportStatus(c);
+        const dead = Boolean(c) && !AWAITS_IN.includes(c.state);
+        if (st === 'refund_filed' || (dead && st !== AWAITING)) {
+          save(nonce, { reportedAt: now() });
+          return finish(nonce, 'expired_unpaid', st);
         }
-        save(nonce, { reportError: String((e && (e.code || e.message)) || 'error').slice(0, 80), reportAttempts: (store.get(nonce).reportAttempts || 0) + 1 });
+        if (!dead) return save(nonce, { step: 'reported', reportedAt: now() });
+        answer = AWAITING;
+      } catch (e) {
+        if (e === STOP) throw e;
+        if (!same()) continue;
+        answer = String((e && (e.code || e.message)) || 'error').slice(0, 80);
+        const taken = e && e.code === 'TXID_ALREADY_USED';
+        if (taken && rec.txidBy !== 'owner') {
+          return rec.state === 'expired_unpaid' ? finish(nonce, 'expired_unpaid') : save(nonce, { step: 'reported', reportedAt: now() });
+        }
+        if (taken || paymentRefused(e)) {
+          const p = rec.payUnknown || {};
+          return holdUnknown(nonce, toSats(p.amount || fromSats(toSats(rec.price) + toSats(rec.fee))), { recorded: p.recorded !== false, why: p.why || 'refused', refused: answer, txid });
+        }
         log(`[contract] ${nonce.slice(0, 12)}… payment report: ${e && e.message}`);
       }
+      save(nonce, { reportError: answer, reportAttempts: (rec.reportAttempts || 0) + 1 });
       await nap(nonce, delay);
       delay = Math.min(delay * 2, REPORT_MAX_MS);
     }
@@ -817,6 +905,9 @@ function createBuyerEngine({
       const rec = store.get(nonce);
       if (rec.state && rec.state !== 'accepted' && rec.state !== 'requested') {
         const outcome = rec.state === 'expired_unpaid' || rec.state === 'refused' ? 'expired_unpaid' : 'active';
+        // Wiring fix wave (audit 6): the payment reported did not confirm in time. It may still: reported again, until
+        // Junction41 files its refund.
+        if (outcome === 'expired_unpaid') return save(nonce, { step: 'paid', reportError: 'expired_unpaid', reportAttempts: 0 });
         // Task 11: a renewal that went live ends its predecessor (the switch); a restart finishes it at start.
         if (outcome === 'active' && rec.pred) save(nonce, { switchPending: true });
         finish(nonce, outcome);
@@ -846,8 +937,12 @@ function createBuyerEngine({
       } catch (e) {
         if (e === STOP) return null;
         log(`[contract] ${nonce.slice(0, 12)}… ${rec.step}: ${e && e.message}`);
-        if (BEFORE_MONEY.has(rec.step) && now() >= rec.createdAt + ACCEPT_WAIT_S + 60) {
-          finish(nonce, rec.step === 'accepted' ? 'expired_unpaid' : 'seller_unavailable', 'unreachable');
+        // An accepted contract has its own deadline, the time to pay. Wiring fix wave (audit 7): a chain source that gave no
+        // answer until then is why, not the seller.
+        const until = rec.step === 'accepted' && Number.isInteger(rec.payBy) ? rec.payBy : rec.createdAt + ACCEPT_WAIT_S + 60;
+        if (BEFORE_MONEY.has(rec.step) && now() >= until) {
+          if (e && e.code === 'chain_unanswered') finish(nonce, 'keycheck_failed', e.reason);
+          else finish(nonce, rec.step === 'accepted' ? 'expired_unpaid' : 'seller_unavailable', 'unreachable');
           continue;
         }
         try { await nap(nonce, delay); } catch (e2) { if (e2 === STOP) return null; throw e2; }
@@ -2110,40 +2205,58 @@ function createBuyerEngine({
     try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
     if (typeof wallet.markPending === 'function') wallet.markPending({ txid, at: Date.now(), kind: 'contract-topup', amount: Number(fromSats(outlay)) });
     const tu = await reportTopup(nonce, i, TOPUP_FIRST_TRIES);
-    if (!tu.reported && !tu.failed) retryTopups(nonce);
+    if (topupOpen(tu)) retryTopups(nonce);
     return { txid, amount: value, fee, reported: Boolean(tu.reported), owed: Boolean(tu.owed) };
   }
 
-  /** Report top-up i, up to `tries` times (C3); its text is signed afresh each time (Ts within 10 minutes). */
+  /**
+   * Report top-up i, up to `tries` times (C3); its text is signed afresh each time (Ts within 10 minutes). Wiring fix wave
+   * (audit 5, 6): it ends when Junction41 takes the payment or files its refund, or refuses it for good (the owner has it
+   * then, with its transaction). Any other answer is not its last: the report is made again.
+   */
   async function reportTopup(nonce, i, tries) {
     let delay = POLL_MIN_MS;
     for (let n = 0; n < tries; n += 1) {
       if (stopped) throw STOP;
       const r = store.get(nonce);
       const tu = r.topups[i];
+      if (!topupOpen(tu)) return tu;
+      const { txid } = tu;
+      /** Still the transaction this top-up is named by (the owner may name another while this one's answer is on its way). */
+      const same = () => { const t = store.get(nonce).topups[i]; return topupOpen(t) && t.txid === txid; };
+      let code = null;
+      let refused = false;
       try {
-        const text = buildContractTopupText({ nonce, txid: tu.txid, amount: tu.amount, ts: now() });
-        const c = await client.reportContractPayment(r.id, { txid: tu.txid, kind: 'topup', text, signature: await signer.signMessage(text) });
-        // Money that reaches an ended contract is filed by Junction41 as a refund: the record comes back without it.
-        const owed = Boolean(c && !LIVE.includes(c.state) && !(c.credited || []).some((p) => p.txid === tu.txid));
-        markTopup(nonce, i, { reported: true, reportedAt: now(), owed });
-        if (owed) emit('contract.topup_owed', { localId: nonce, contractId: r.id, txid: tu.txid, amount: tu.amount });
+        const text = buildContractTopupText({ nonce, txid, amount: tu.amount, ts: now() });
+        const c = await client.reportContractPayment(r.id, { txid, kind: 'topup', text, signature: await signer.signMessage(text) });
+        if (!same()) { observe(nonce, c); continue; }
+        const st = reportStatus(c);
+        const dead = Boolean(c) && !AWAITS_IN.includes(c.state);
+        if (st !== AWAITING || !dead) {
+          // Money that reaches an ended contract is filed by Junction41 as a refund.
+          const owed = st === 'refund_filed' || (dead && st === null && !(c.credited || []).some((p) => p.txid === txid));
+          markTopup(nonce, i, { reported: true, reportedAt: now(), owed });
+          if (owed) emit('contract.topup_owed', { localId: nonce, contractId: r.id, txid, amount: tu.amount });
+          observe(nonce, c);
+          return store.get(nonce).topups[i];
+        }
         observe(nonce, c);
-        return store.get(nonce).topups[i];
+        code = AWAITING;
       } catch (e) {
         if (e === STOP) throw e;
-        if (e && e.code === 'TXID_ALREADY_USED') {
+        if (!same()) continue;
+        code = String((e && (e.code || e.message)) || 'error').slice(0, 80);
+        refused = paymentRefused(e);
+        if (e && e.code === 'TXID_ALREADY_USED' && tu.txidBy !== 'owner') {
           markTopup(nonce, i, { reported: true, reportedAt: now() });
           return store.get(nonce).topups[i];
         }
-        const code = String((e && (e.code || e.message)) || 'error').slice(0, 80);
-        const final = refusedForGood(e);
-        // A txid the owner named that Junction41 refuses: back to the owner, never failed (the money may still be out).
-        const back = final && tu.txidBy === 'owner';
-        markTopup(nonce, i, { reportError: code, reportAttempts: (tu.reportAttempts || 0) + 1, ...(back ? { unknown: true, txid: null, ownerRefused: code } : final ? { failed: `report: ${code}` } : {}) });
-        if (back) emit('contract.payment_unknown', { localId: nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
         log(`[contract] ${nonce.slice(0, 12)}… top-up report: ${e && e.message}`);
-        if (final) return store.get(nonce).topups[i];
+      }
+      markTopup(nonce, i, { reportError: code, reportAttempts: (tu.reportAttempts || 0) + 1, ...(refused ? ownersTopup(txid, code) : {}) });
+      if (refused) {
+        emit('contract.payment_unknown', { localId: nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
+        return store.get(nonce).topups[i];
       }
       if (n + 1 < tries) {
         await nap(nonce, delay);
@@ -2152,15 +2265,17 @@ function createBuyerEngine({
     }
     return store.get(nonce).topups[i];
   }
+  /** A top-up whose transaction Junction41 refused for good: back to the owner, never dropped (the money went out). */
+  const ownersTopup = (txid, code) => ({ unknown: true, txid: null, refusedTxid: txid, ownerRefused: code });
 
   /** Keep reporting every sent, unreported top-up of a contract until each is reported (or this engine stops). */
   function retryTopups(nonce) {
     if (topupProcs.has(nonce)) return topupProcs.get(nonce);
     const p = (async () => {
-      const r = store.get(nonce);
-      for (let i = 0; i < (r.topups || []).length; i += 1) {
-        const tu = store.get(nonce).topups[i];
-        if (tu.txid && !tu.reported && !tu.failed) await reportTopup(nonce, i, Infinity);
+      for (;;) {
+        const i = (store.get(nonce).topups || []).findIndex(topupOpen);
+        if (i < 0) return;
+        await reportTopup(nonce, i, Infinity);
       }
     })().catch((e) => { if (e !== STOP) log(`[contract] ${nonce.slice(0, 12)}… top-up reports: ${e && e.message}`); })
       .finally(() => topupProcs.delete(nonce));
@@ -2170,15 +2285,21 @@ function createBuyerEngine({
 
   /** At start: a top-up sent and not reported is reported again; one whose send may have gone out is never resent. */
   function resumeTopups(r) {
-    const topups = r.topups || [];
-    topups.forEach((tu, i) => {
+    (r.topups || []).forEach((tu, i) => {
+      // Wiring fix wave (audit 5): a top-up given up before this version. Its money went out: reported again, or the owner's.
+      const given = !tu.reported && tu.txid && /^report: (.+)$/.exec(String(tu.failed || ''));
+      if (given) {
+        const final = paymentRefused({ statusCode: 400, code: given[1] }) && !['UNAUTHORIZED', 'TIMEOUT', 'REQUEST_TIMEOUT'].includes(given[1]);
+        markTopup(r.nonce, i, { failed: null, ...(final ? ownersTopup(tu.txid, given[1]) : {}) });
+        if (final) emit('contract.payment_unknown', { localId: r.nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
+      }
       if (!tu.txid && !tu.failed && !tu.unknown) {
         markTopup(r.nonce, i, { unknown: true, recorded: false });
         log(`[contract] ${r.nonce.slice(0, 12)}… a top-up to ${r.pay} may have been broadcast before a restart and is not sent again: check the wallet, then settle it (approvals list)`);
         emit('contract.payment_unknown', { localId: r.nonce, contractId: r.id || null, kind: 'topup', topup: i, amount: tu.amount, to: r.pay });
       }
     });
-    if (topups.some((tu) => tu.txid && !tu.reported && !tu.failed)) retryTopups(r.nonce);
+    if ((store.get(r.nonce).topups || []).some(topupOpen)) retryTopups(r.nonce);
   }
 
   /**
@@ -2186,6 +2307,10 @@ function createBuyerEngine({
    * wallet: `{ txid }` — it went out as that transaction, reported now (and counted, if it never was); or
    * `{ sent: false }` — it never went out: a first payment ends the contract, a top-up is failed. `topup` picks the
    * top-up by its index. A txid Junction41 refuses comes back to the owner, never sent again.
+   *
+   * Wiring fix wave (audit 5): a payment that went out and is still being reported is settled here too: its txid reports it
+   * at once, another one takes its place, and "not sent" is taken only when Junction41's last answer is that no such
+   * transaction exists (it was dropped and never mined).
    */
   async function settlePayment(contractId, o = {}) {
     const nonce = resolveId(contractId);
@@ -2197,33 +2322,41 @@ function createBuyerEngine({
       if (!Number.isInteger(o.topup) || o.topup < 0) throw codeErr('bad_topup', 'A top-up is named by its index, from 0');
       const i = o.topup;
       const tu = (r.topups || [])[i];
-      if (!tu || !tu.unknown || tu.reported || tu.failed) throw codeErr('not_unknown', 'That top-up is not waiting for the owner');
+      if (!tu || tu.reported || tu.failed || !(tu.unknown || topupOpen(tu))) throw codeErr('not_unknown', 'That top-up is not waiting for the owner');
       if (!hasTxid) {
+        if (!tu.unknown && tu.reportError !== 'TX_NOT_FOUND') throw paymentSent(tu.txid, tu.reportError);
         markTopup(nonce, i, { unknown: false, failed: 'owner: not sent' });
         return { settled: 'not_sent' };
       }
       const outlay = toSats(tu.amount) + toSats(tu.fee || '0');
-      markTopup(nonce, i, { unknown: false, txid: o.txid, txidBy: 'owner', ownerRefused: null });
+      markTopup(nonce, i, { unknown: false, txid: o.txid, txidBy: tu.txid === o.txid ? tu.txidBy || null : 'owner', ownerRefused: null, refusedTxid: null, reportError: null, reportAttempts: 0, recorded: true });
       if (tu.recorded === false) {
         try { recordSendOutcome({ kind: 'contract_topup', jobId: nonce, toAddress: r.pay, amount: fromSats(outlay), amountSats: Number(outlay), txid: o.txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
       }
       const done = await reportTopup(nonce, i, TOPUP_FIRST_TRIES);
-      if (!done.reported && !done.failed && done.txid) retryTopups(nonce);
+      if (topupOpen(done)) retryTopups(nonce);
       return { settled: 'sent', txid: o.txid, reported: Boolean(done.reported) };
     }
-    if (r.step !== 'pay_unknown') throw codeErr('not_unknown', 'No first payment of this contract waits for the owner');
+    if (r.step !== 'pay_unknown' && !(r.step === 'paid' && r.txid)) throw codeErr('not_unknown', 'No first payment of this contract waits for the owner');
     if (!hasTxid) {
+      if (r.step === 'paid' && r.reportError !== 'TX_NOT_FOUND') throw paymentSent(r.txid, r.reportError);
       finish(nonce, 'expired_unpaid', 'payment_not_sent');
+      wake(nonce);
       return { settled: 'not_sent' };
     }
     const p = r.payUnknown || {};
     if (p.recorded === false) {
       try { recordSendOutcome({ kind: 'contract_initial', jobId: nonce, toAddress: r.pay, amount: p.amount, amountSats: Number(toSats(p.amount)), txid: o.txid }); } catch (e) { log(`[contract] ledger: ${e.message}`); }
     }
-    save(nonce, { step: 'paid', txid: o.txid, txidBy: 'owner', paidAt: now(), payUnknown: { ...p, recorded: true, refused: null, settledAt: now() } });
-    launch(nonce);
+    save(nonce, {
+      step: 'paid', txid: o.txid, txidBy: r.txid === o.txid ? r.txidBy || null : 'owner', paidAt: now(), reportError: null, reportAttempts: 0,
+      ...(r.payUnknown ? { payUnknown: { ...p, recorded: true, refused: null, txid: null, settledAt: now() } } : {}),
+    });
+    if (running.has(nonce)) wake(nonce);
+    else launch(nonce);
     return { settled: 'sent', txid: o.txid };
   }
+  const paymentSent = (txid, answer) => codeErr('payment_sent', `That payment went out as ${txid} and is being reported (Junction41's last answer: ${answer || 'none yet'}): "not sent" is taken only once Junction41 finds no such transaction`);
 
   /**
    * C2: a renewal is a new contract (new keys, a new nonce) naming its predecessor, through requestContract, so the
@@ -2375,23 +2508,42 @@ function createBuyerEngine({
 
 /**
  * The payments of a buyer contract record that wait for the owner to settle them: a first payment in pay_unknown,
- * and each top-up whose payment is unknown. `topup` is the index the owner settles it by.
+ * and each top-up whose payment is unknown. `topup` is the index the owner settles it by. Wiring fix wave (audit 5): and a
+ * payment that went out (`txid`) and that Junction41 has refused, or not taken after REPORTS_BEFORE_OWNER reports (those go
+ * on: `reporting`); `refused` is its last answer.
  */
 function unknownPayments(rec) {
   const out = [];
   if (rec && rec.step === 'pay_unknown') {
     const p = rec.payUnknown || {};
-    out.push({ kind: 'initial', amount: p.amount || null, to: p.to || rec.pay || null, at: p.at ?? null, refused: p.refused || null });
+    out.push({ kind: 'initial', amount: p.amount || null, to: p.to || rec.pay || null, at: p.at ?? null, refused: p.refused || null, ...(p.txid ? { txid: p.txid } : {}) });
   }
   ((rec && rec.topups) || []).forEach((tu, i) => {
     if (tu.unknown && !tu.reported && !tu.failed) {
-      out.push({ kind: 'topup', topup: i, amount: tu.amount, fee: tu.fee || null, to: rec.pay || null, at: tu.at ?? null, refused: tu.ownerRefused || null });
+      out.push({ kind: 'topup', topup: i, amount: tu.amount, fee: tu.fee || null, to: rec.pay || null, at: tu.at ?? null, refused: tu.ownerRefused || null, ...(tu.refusedTxid ? { txid: tu.refusedTxid } : {}) });
+    }
+  });
+  for (const { answer, attempts, ...p } of unreportedPayments(rec)) if (attempts >= REPORTS_BEFORE_OWNER) out.push({ ...p, refused: answer, reporting: true });
+  return out;
+}
+/**
+ * Wiring fix wave (audit 5): the payments that went out and that Junction41 has not taken yet, each still being reported:
+ * the transaction, how often it was reported, and Junction41's last answer (null: none yet).
+ */
+function unreportedPayments(rec) {
+  const out = [];
+  if (rec && rec.step === 'paid' && rec.txid) {
+    out.push({ kind: 'initial', txid: rec.txid, amount: rec.price || null, fee: rec.fee || null, to: rec.pay || null, at: rec.paidAt ?? null, attempts: rec.reportAttempts || 0, answer: rec.reportError || null });
+  }
+  ((rec && rec.topups) || []).forEach((tu, i) => {
+    if (topupOpen(tu)) {
+      out.push({ kind: 'topup', topup: i, txid: tu.txid, amount: tu.amount, fee: tu.fee || null, to: rec.pay || null, at: tu.at ?? null, attempts: tu.reportAttempts || 0, answer: tu.reportError || null });
     }
   });
   return out;
 }
 
 module.exports = {
-  createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, dataCeiling, spendUnreceipted, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
+  createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, dataCeiling, spendUnreceipted, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, unreportedPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
   freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
 };

@@ -49,8 +49,8 @@ function renderApprovals(data) {
     const lines = [];
     if (e.type === 'payment') {
       const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
-      lines.push(`  ${RED}PAYMENT UNKNOWN${RESET}  contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}`);
-      lines.push(`    ${DIM}check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>|not-sent${RESET}`);
+      lines.push(`  ${RED}PAYMENT ${e.txid ? 'NOT CREDITED' : 'UNKNOWN'}${RESET}  contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${e.txid ? `  sent as ${u(e.txid, 64)}: ${u(e.refused)}` : ''}`);
+      lines.push(`    ${DIM}check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>${(e.choices || ['not_sent']).includes('not_sent') ? '|not-sent' : ''}${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}${RESET}`);
     } else if (e.type === 'pause') {
       lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
@@ -88,7 +88,7 @@ function renderContracts(data) {
   if (!bought.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          SELLER           MODE          BALANCE / DEPOSITS${RESET}`);
   for (const c of boughtShown) {
-    const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : ''}`;
+    const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : c.paymentUnreported && c.paymentUnreported.length ? `  ${YELLOW}PAYMENT NOT CREDITED YET${RESET}` : ''}`;
     lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${dataset(c) ? ` ${dataset(c)}` : ''}${flags}`);
   }
   if (bought.length > boughtShown.length) lines.push(`  … ${bought.length - boughtShown.length} more contracts you buy — j41-dispatcher contracts list`);

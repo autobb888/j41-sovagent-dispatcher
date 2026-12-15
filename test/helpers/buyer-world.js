@@ -371,7 +371,8 @@ async function buyerWorld({
     agentId: 'agent-b', buyer: BUYER, network: 'verustest', client: engineClient || t.client, store: t.store, keyChecker: t.keyChecker,
     signer: { signMessage: async (text) => { t.signed.push(text); return signer.signMessage(text); } },
     wallet: {
-      pending: () => null,
+      // 2B wiring fix wave: the pending spend the wallet answers (t.walletPending; it may be async, as cli.js's is).
+      pending: () => (t.walletPending ? t.walletPending() : null),
       send: async (outputs) => {
         if (walletFails) throw new Error('No UTXOs available');
         // A wallet whose send throws as t.walletError says (it may push to t.sends: the money went out).

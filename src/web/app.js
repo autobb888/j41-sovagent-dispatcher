@@ -160,11 +160,11 @@
     const rows = list(items).map((e) => {
       const id = e.id;
       if (e.type === 'payment') {
-        return h('tr', null, cell('payment unknown'), cell(e.contractId || e.localId), cell(`${e.kind === 'topup' ? `top-up ${fmt(e.topup)}` : 'first payment'}: ${fmt(e.amount)} to ${fmt(e.to)}`),
+        return h('tr', null, cell(e.txid ? 'payment not credited' : 'payment unknown'), cell(e.contractId || e.localId), cell(`${e.kind === 'topup' ? `top-up ${fmt(e.topup)}` : 'first payment'}: ${fmt(e.amount)} to ${fmt(e.to)}${e.txid ? `; sent as ${fmt(e.txid, 80)}; Junction41 answers ${fmt(e.refused)}` : ''}`),
           h('td', null, h('div', { class: 'actions' },
             h('input', { type: 'text', placeholder: 'transaction id', 'data-role': 'txid', autocomplete: 'off', spellcheck: 'false' }),
             btn('sent', 'go', { 'data-do': 'payment-sent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null }),
-            btn('not sent', 'stop', {
+            Array.isArray(e.choices) && !e.choices.includes('not_sent') ? null : btn('not sent', 'stop', {
               'data-do': 'payment-notsent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null,
               'data-amount': fmt(e.amount, 40), 'data-seller': fmt(e.seller, 80),
             }))));
@@ -253,6 +253,9 @@
   /** 2B Task 5: a data contract's listing, with the one dataset it is on. */
   const listingOf = (c) => `${fmt(c.listing)}${c.kind === 'data' && c.datasetId ? `, dataset ${fmt(c.datasetId)}` : ''}`;
 
+  /** Wiring fix wave (audit 5): the payments that went out and that Junction41 has not taken yet. */
+  const unreportedOf = (c) => list(c.paymentUnreported).map((p) => `; ${p.kind === 'topup' ? `top-up ${fmt(p.topup)}` : 'first payment'} of ${fmt(p.amount)} not credited yet (${fmt(p.txid, 80)}: ${fmt(p.answer || 'being reported')})`).join('');
+
   function renderContracts(buyer, seller, disputes, o = {}) {
     const lim = o.limits || {};
     const now = Number.isFinite(o.now) ? o.now : Date.now();
@@ -262,7 +265,7 @@
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
       return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(listingOf(c)), cell(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
-        cell(`credit ${credit}; paid in ${fmt(c.deposits)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
+        cell(`credit ${credit}; paid in ${fmt(c.deposits)}${unreportedOf(c)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
           h('input', { type: 'text', placeholder: 'amount', 'data-role': 'topup', autocomplete: 'off', class: 'amt' }),

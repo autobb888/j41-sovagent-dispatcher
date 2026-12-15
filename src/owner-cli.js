@@ -26,6 +26,10 @@ const listingOf = (c) => `${u(c.listing)}${c.kind === 'data' && c.datasetId ? ` 
 function printContract(io, c) {
   const paused = c.paused ? `  PAUSED (${u(c.paused.reason)})` : '';
   io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
+  // Wiring fix wave (audit 5): money that went out and is not credited is always said, with what to do.
+  const what = (p) => (p.kind === 'topup' ? `top-up #${u(p.topup)}` : 'first payment');
+  for (const p of c.paymentUnreported || []) io.log(`    PAYMENT NOT CREDITED YET: ${what(p)} of ${u(p.amount)}, sent as ${u(p.txid)}; reported ${u(p.attempts)} time(s), Junction41's last answer: ${u(p.answer || 'none')}; it is reported again`);
+  if ((c.paymentUnknown || []).length) io.log(`    PAYMENT WAITS FOR YOU: ${c.paymentUnknown.map(what).join(', ')} — j41-dispatcher approvals list`);
 }
 
 /** `j41-dispatcher contracts list|sold|end|topup|withdraw|capacity`. Seller disputes and answers live in access-contract-seller.js. */
