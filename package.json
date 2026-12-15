@@ -26,6 +26,7 @@
     "build": "./scripts/build-image.sh",
     "lint": "node --check src/*.js src/executors/*.js",
     "test": "node --check src/*.js src/executors/*.js && node --test test/*.test.js",
+    "test:wiring": "node --test test/wiring/*.test.js",
     "prepublishOnly": "node scripts/no-file-deps.js",
     "postinstall": "node scripts/postinstall.js"
   },
