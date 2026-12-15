@@ -923,6 +923,11 @@ async function runDoctor(opts = {}) {
     checks.push(mkCheck('image.canonicalize', 'Canonicalize pin', 'warn', pin.detail || 'cannot confirm job-agent image'));
   }
 
+  // The owner token is only sent to a control listener our own user owns; that check reads /proc/net/tcp (Linux).
+  if (osInfo.platform !== 'linux') {
+    checks.push(mkCheck('control.listener', 'Control listener', 'skip', `control listener ownership: not checkable on ${osInfo.platform}`));
+  }
+
   // Stage 1E Task 3: one line per guided-setup step, each with its fix. Only a doctor given `opts.setup`
   // (the CLI, and tests) runs them: they read the dispatcher's setup state and may ask the chain sources.
   if (opts.setup) {

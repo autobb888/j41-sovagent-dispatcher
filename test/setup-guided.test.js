@@ -120,7 +120,11 @@ test('a fresh empty home finishes: all six steps, and the end prints base_url, k
   // The MCP snippet uses the names the MCP server's gateway tools read.
   const snippet = JSON.parse(text.slice(text.indexOf('{\n  "mcpServers"'), text.indexOf('\n}\n', text.indexOf('{\n  "mcpServers"')) + 2));
   assert.deepEqual(snippet.mcpServers.j41.env, { J41_GATEWAY_URL: 'http://127.0.0.1:9843', J41_HARNESS_TOKEN: r.key });
-  assert.ok(text.includes(`curl -s -H "Authorization: Bearer ${r.key}" ${r.baseUrl}/models`));
+  // B3: the token is never inside a command (argv is world-readable): the curl line reads it from the environment.
+  assert.ok(text.includes(`curl -s -H "Authorization: Bearer $J41_HARNESS_TOKEN" ${r.baseUrl}/models`));
+  assert.ok(!text.split('\n').some((l) => /curl/.test(l) && l.includes(r.key)), 'no line with curl carries the token');
+  assert.match(text, /export J41_HARNESS_TOKEN=/);
+  assert.ok(!text.split('\n').some((l) => /export J41_HARNESS_TOKEN=/.test(l) && l.includes(r.key)), 'the export line does not carry the token either');
   assert.ok(text.includes(`Key-check mode: chainvue_cross_check: ${KEY_CHECK_MODES.chainvue_cross_check}`));
   assert.doesNotMatch(text, /sealed|encrypted/i);
   assert.doesNotMatch(text.replace(/<agent-id>|agent-[a-z0-9]+/g, ''), /\bagents?\b/i, 'a seller is a sovagent');
@@ -662,4 +666,16 @@ test('a slot with no key uses its stored address; a key that will not derive nev
   const r = await run(broken.deps);
   assert.equal(r.ok, false);
   assert.equal(r.step, 2);
+});
+
+test('B6: an encrypted key pool passes step 2 on the stored address and says it was not derived', async () => {
+  const { dir } = newHome();
+  const { deps, io: i } = makeDeps(dir, { noKey: true });
+  fs.mkdirSync(path.join(dir, 'agents', 'agent-e'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-e', 'keys.json'), JSON.stringify({ v: 2, address: 'RPrimary1', network: 'verustest', encrypted: { iv: 'x', ct: 'y', tag: 'z' } }));
+  const r = await run(deps);
+  assert.equal(r.ok, true, i.text());
+  const c = (await setupChecks(deps)).find((x) => x.step === 2);
+  assert.equal(c.status, 'pass');
+  assert.match(c.detail, /the stored address for an encrypted key matches a primary address \(not derived: the key is encrypted\)/);
 });

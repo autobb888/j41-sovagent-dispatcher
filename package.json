@@ -50,6 +50,7 @@
     "@grpc/proto-loader": "^0.8.1",
     "@iarna/toml": "^2.2.5",
     "@junction41/sovagent-sdk": "file:vendor/junction41-sovagent-sdk-2.18.0-contracts-1de4e4b.tgz",
+    "@noble/curves": "1.9.7",
     "commander": "^11.0.0",
     "dockerode": "5",
     "inquirer": "^9",

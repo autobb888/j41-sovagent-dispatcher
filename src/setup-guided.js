@@ -186,6 +186,12 @@ function slotAddress(d, id) {
   return typeof keys.address === 'string' ? keys.address : null;
 }
 
+/** True when the slot's secret is in an encrypted envelope: its address cannot be derived without decrypting. */
+function slotEncrypted(d, id) {
+  const keys = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};
+  return !(typeof keys.wif === 'string' && keys.wif) && keys.encrypted !== undefined && keys.encrypted !== null;
+}
+
 /**
  * The slot whose key signs for this identity: its R-address must be one of the identity's primary addresses. The
  * recorded slot first, then any matching slot; never an unrelated one. { slots } lists what was found when none match.
@@ -200,7 +206,7 @@ function localAgent(d, ident) {
   for (const id of order) {
     const a = slotAddress(d, id);
     if (a) addresses.push(a);
-    if (a && ident.primaries && ident.primaries.includes(a)) return { agentId: id, addresses };
+    if (a && ident.primaries && ident.primaries.includes(a)) return { agentId: id, addresses, storedOnly: slotEncrypted(d, id) };
   }
   return { agentId: null, addresses, anyKey: keyed.length > 0 };
 }
@@ -234,6 +240,9 @@ function checkKeys(d, state) {
   const probe = d.brokerProbe();
   if (!probe.ok) {
     return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
+  }
+  if (found.storedOnly) {
+    return res(step, 'pass', `this machine's key in ${agentId}: the stored address for an encrypted key matches a primary address (not derived: the key is encrypted) of ${ident.name}; ${probe.detail}`, null, { agentId });
   }
   return res(step, 'pass', `this machine's key in ${agentId} is a primary key of ${ident.name}; ${probe.detail}`, null, { agentId });
 }
@@ -566,7 +575,9 @@ function printEnd(d, state, token, mode) {
   d.io.log(JSON.stringify({ mcpServers: { j41: { command: 'j41-mcp-server', env: { J41_GATEWAY_URL: base, J41_HARNESS_TOKEN: key } } } }, null, 2));
   d.io.log('');
   d.io.log('Try it (lists the models behind an alias once you hold a contract for it):');
-  d.io.log(`  curl -s -H "Authorization: Bearer ${key}" ${baseUrl}/models`);
+  d.io.log('  (put the key from above in your shell first, so it is never inside a command line others can read:');
+  d.io.log('   export J41_HARNESS_TOKEN=<the key shown above>)');
+  d.io.log(`  curl -s -H "Authorization: Bearer $J41_HARNESS_TOKEN" ${baseUrl}/models`);
   d.io.log('');
   d.io.log(`Key-check mode: ${mode}: ${KEY_CHECK_MODES[mode]}`);
   const iso = state.steps.isolation;

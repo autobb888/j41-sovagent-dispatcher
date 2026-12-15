@@ -16,10 +16,47 @@ const http = require('http');
 const TOKEN_FILE = () => path.join(os.homedir(), '.j41', 'dispatcher', 'control.token');
 
 /**
+ * Is the listener on 127.0.0.1:<port> ours? Reads /proc/net/tcp text: the LISTEN (st 0A) sockets whose local address is
+ * 127.0.0.1:<port>. Every one must belong to `uid`; none at all is its own refusal. Pure: the text and uid are given.
+ * Returns { ok: true } or { ok: false, code, message }.
+ */
+function listenerOwnership(text, port, uid) {
+  const hexPort = Number(port).toString(16).toUpperCase().padStart(4, '0');
+  const owners = [];
+  for (const line of String(text || '').split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 8 || !/^[0-9]+:$/.test(f[0])) continue;
+    const [addr, lp] = (f[1] || '').split(':');
+    if (f[3] === '0A' && addr && addr.toUpperCase() === '0100007F' && lp && lp.toUpperCase() === hexPort) owners.push(Number(f[7]));
+  }
+  if (!owners.length) return { ok: false, code: 'control_not_listening', message: `Nothing is listening on 127.0.0.1:${port}: is the dispatcher running? (the owner token was not sent)` };
+  if (owners.some((u) => u !== uid)) return { ok: false, code: 'control_listener_not_ours', message: `The listener on 127.0.0.1:${port} belongs to another user, not the dispatcher's: the owner token was not sent. Free the port and restart the dispatcher.` };
+  return { ok: true };
+}
+
+function defaultProcNetTcp() { try { return fs.readFileSync('/proc/net/tcp', 'utf8'); } catch { return null; } }
+
+/**
+ * THE one ownership check, run before any owner token is read or sent (controlCall, controlStream, and through them
+ * the web launcher and every owner command). Linux only: elsewhere it is not checkable and the call proceeds (doctor
+ * says so). An unreadable /proc on Linux fails closed. Throws an Error with `.code`.
+ */
+function assertControlListenerOurs(port, host, { procNetTcp = defaultProcNetTcp, uid = typeof process.getuid === 'function' ? process.getuid() : null, platform = process.platform } = {}) {
+  if (platform !== 'linux') return;
+  const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+  if (host !== '127.0.0.1') fail('control_listener_not_ours', `The owner token is only sent to 127.0.0.1 (asked for ${host})`);
+  const text = procNetTcp();
+  if (typeof text !== 'string' || uid === null) fail('control_listener_not_ours', 'Could not read which user holds the control port: the owner token was not sent');
+  const r = listenerOwnership(text, port, uid);
+  if (!r.ok) fail(r.code, r.message);
+}
+
+/**
  * One call. Resolves the answer's `data`; rejects with `<status>: <error>` on a 4xx/5xx, or with a "not running"
  * message when nothing answers on the port.
  */
-function controlCall(method, p, body = null, { port = 9843, token = null, host = '127.0.0.1' } = {}) {
+function controlCall(method, p, body = null, { port = 9843, token = null, host = '127.0.0.1', procNetTcp, uid, platform } = {}) {
+  try { assertControlListenerOurs(port, host, { ...(procNetTcp ? { procNetTcp } : {}), ...(uid !== undefined ? { uid } : {}), ...(platform ? { platform } : {}) }); } catch (e) { return Promise.reject(e); }
   const tok = token || fs.readFileSync(TOKEN_FILE(), 'utf8').trim();
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
@@ -47,7 +84,8 @@ function controlCall(method, p, body = null, { port = 9843, token = null, host =
  * A server-sent stream (GET /v1/owner/events). Calls onFrame(parsedData, rawId) for each `data:` frame; stops when
  * onFrame returns false, when the stream ends, or on the caller's signal. Resolves the number of frames seen.
  */
-function controlStream(method, p, onFrame, { port = 9843, token = null, host = '127.0.0.1', signal = null } = {}) {
+function controlStream(method, p, onFrame, { port = 9843, token = null, host = '127.0.0.1', signal = null, procNetTcp, uid, platform } = {}) {
+  try { assertControlListenerOurs(port, host, { ...(procNetTcp ? { procNetTcp } : {}), ...(uid !== undefined ? { uid } : {}), ...(platform ? { platform } : {}) }); } catch (e) { return Promise.reject(e); }
   const tok = token || fs.readFileSync(TOKEN_FILE(), 'utf8').trim();
   return new Promise((resolve, reject) => {
     let n = 0;
@@ -94,4 +132,4 @@ function controlStream(method, p, onFrame, { port = 9843, token = null, host = '
   });
 }
 
-module.exports = { controlCall, controlStream };
+module.exports = { controlCall, controlStream, listenerOwnership, assertControlListenerOurs };

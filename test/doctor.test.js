@@ -917,3 +917,13 @@ test('CLI doctorLiveInputs and TUI doctor/status fetch outboundSshV1 before runD
   assert.match(status, /outboundSshV1/);
   assert.match(status, /compute\.outbound-ssh-v1/);
 });
+
+test('B1: off Linux, doctor shows that control listener ownership is not checkable; on Linux there is no such row', async () => {
+  const mac = await runDoctor(baseOpts({ platform: 'darwin', arch: 'arm64', release: '24.0.0', execSync: dockerExec({ images: { 'job-agent': true } }) }));
+  const row = check(mac, 'control.listener');
+  assert.ok(row, 'a row is shown');
+  assert.equal(row.detail, 'control listener ownership: not checkable on darwin');
+  assert.notEqual(row.status, 'fail');
+  const lin = await runDoctor(baseOpts({ execSync: dockerExec({ images: { 'job-agent': true } }) }));
+  assert.equal(check(lin, 'control.listener'), undefined);
+});

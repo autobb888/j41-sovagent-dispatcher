@@ -1227,6 +1227,11 @@ test('dashboard --web mints a code, prints the address, and opens a 0600 page fi
     assert.doesNotMatch(fileDuring.body, /<script/i);
     assert.match(path.basename(opened[0]), /^dashboard-open-[0-9a-f]{16}\.html$/);
     assert.equal(timer.ms, 60_000);
+    // B5: the by-hand address is printed (again, with why) BEFORE the wait starts, not only when something failed
+    const waitAt = lines.findIndex((l) => /Waiting/.test(l));
+    const hintAt = lines.findIndex((l) => /snap|flatpak/i.test(l));
+    const fallbackAt = hintAt >= 0 && lines[hintAt + 1] === url ? hintAt : -1;
+    assert.ok(fallbackAt >= 0 && fallbackAt < waitAt, `fallback address line before the wait: ${JSON.stringify(lines)}`);
     assert.ok(fs.existsSync(opened[0]), 'still there before its timer');
     timer.fn();
     await run;

@@ -147,6 +147,8 @@ async function runWebDashboard({ port, controlCall, open, io = console, noOpen =
   process.once('exit', cleanup);
   process.once('SIGINT', onSigint);
   try { open(file); } catch { /* the address above works by hand */ }
+  io.log('If no browser page opened (a snap or flatpak browser cannot read the launch file), open this address by hand:');
+  io.log(url);
   io.log(`(Waiting ${LAUNCH_FILE_TTL_MS / 1000} s while the browser reads the sign-in page; Ctrl-C ends it sooner.)`);
   await new Promise((resolve) => { setTimer(() => { cleanup(); resolve(); }, LAUNCH_FILE_TTL_MS); });
   process.removeListener('exit', cleanup);

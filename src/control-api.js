@@ -458,7 +458,13 @@ function startControlApi(state, handlers, opts = {}) {
     console.log(`[ControlAPI] http://127.0.0.1:${bound}/v1/  (bearer token: ${TOKEN_PATH()})`);
   });
   server.on('error', (err) => {
-    console.error(`[ControlAPI] Server error: ${err.message}`);
+    console.error(`[ControlAPI] Server error: ${err.code ? err.code + ': ' : ''}${err.message}`);
+    // A control API that did not bind must not leave the dispatcher running without it (or with another process
+    // holding the port the owner's CLI talks to): fatal.
+    if (!server.listening) {
+      console.error('[ControlAPI] The control API could not listen: exiting. Free the port (control_api_port) and start again.');
+      (typeof opts.exit === 'function' ? opts.exit : process.exit)(1);
+    }
   });
 
   return { server, bus, token, routes: table.map((r) => ({ method: r.method, path: r.path })), mount };
