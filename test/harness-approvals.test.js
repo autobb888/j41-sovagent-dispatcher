@@ -50,7 +50,7 @@ function setup({ buyer = fakeBuyer(), svc = listing(), records = {} } = {}) {
   t.spend = createRuleSpend({ dir });
   t.make = () => createApprovals({
     dir, buyer: t.buyer, client: t.client, buylists: t.buylists, ruleSpend: t.spend, emit: (type, data) => t.events.push({ type, data }),
-    now: () => t.clock, harnessName: (id) => `name-${id}`, log: () => {},
+    now: () => t.clock, harnessName: (id) => `name-${id}`, log: () => {}, contractLive: (localId) => (t.live ? t.live(localId) : true),
   });
   t.ap = t.make();
   return t;
@@ -640,4 +640,33 @@ test('fix A5: an unknown payment in the queue names the seller it went to (the w
   const q = t.ap.queue().filter((e) => e.type === 'payment');
   assert.equal(q.length, 1);
   assert.deepEqual({ kind: q[0].kind, amount: q[0].amount, seller: q[0].seller }, { kind: 'topup', amount: '1.5', seller: SELLER });
+});
+
+// ── Fable fix A3: a pause case leaves the queue when its contract ends by any path ──
+test('fix A3: the contract\'s ended event closes its open pause case (contract_ended), whoever ended it', async () => {
+  for (const reason of ['buyer', 'term', 'seller_revoked']) {
+    const t = await pausedCase('divergence');
+    assert.ok(pauseCase(t));
+    await t.ap.onEvent('contract.ended', { localId: LOCAL, contractId: 'c-1', state: 'ended', reason });
+    assert.equal(pauseCase(t), undefined, `${reason}: off the queue`);
+    const file = JSON.parse(fs.readFileSync(path.join(t.dir, 'pauses', `pause_${LOCAL.slice(0, 16)}.json`), 'utf8'));
+    assert.deepEqual({ state: file.state, resolution: file.resolution }, { state: 'resolved', resolution: 'contract_ended' });
+    assert.ok(file.resolvedAt);
+    t.ap = t.make();
+    assert.equal(pauseCase(t), undefined, 'and after a restart');
+    assert.deepEqual(t.buyer.resolutions, [], 'nothing asked of 1C');
+  }
+  // Another contract's end leaves this case alone.
+  const t = await pausedCase('divergence');
+  await t.ap.onEvent('contract.ended', { localId: 'cd'.repeat(32), contractId: 'c-2', state: 'ended', reason: 'term' });
+  assert.ok(pauseCase(t));
+});
+
+test('fix A3: the queue never lists a pause case whose contract is not live', async () => {
+  const t = await pausedCase('divergence');
+  assert.ok(pauseCase(t));
+  t.live = (localId) => localId !== LOCAL;
+  assert.equal(pauseCase(t), undefined);
+  t.live = null;
+  assert.ok(pauseCase(t), 'only hidden: the case itself is untouched');
 });

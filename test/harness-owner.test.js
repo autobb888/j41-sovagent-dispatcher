@@ -653,3 +653,39 @@ test('fix A1: a paused contract, or one with a dispute open, refuses the owner\'
     d.fd.stop();
   }
 });
+
+// ── Fable fix A3: a pause case leaves the owner's queue when its contract ends by another path ──
+test('fix A3: pause, then the owner\'s end or Junction41\'s term sweep: the pause case leaves the queue', async () => {
+  for (const how of ['owner end', 'term sweep']) {
+    _resetDispatcherRateLimit();
+    const t = await buyerWorld();
+    const d = door({ engines: { 'agent-b': t.engine }, svc: await t.client.getService('svc-model-1'), clock: { t: Date.now() } });
+    // The dispatcher's bus: every engine event reaches the front door (cli.js does this).
+    t.bus.push = function push(ev) { Array.prototype.push.call(this, ev); d.fd.onEvent(ev.type, ev.data); return this.length; };
+    d.fd.fleet.engine('agent-b');
+    const { localId } = await bought(d);
+    assert.equal(await t.engine.whenDone(localId), 'active');
+    await flush();
+    const s = await serve(d.fd);
+    try {
+      const owner = s.api.token;
+      const id = t.store.get(localId).id;
+      const pauseOf = async () => (await s.call('GET', '/v1/owner/approvals', owner)).body.data.filter((e) => e.type === 'pause' && e.localId === localId);
+      await t.engine.pauseContract(localId, 'canary');
+      await flush(); await flush();
+      assert.equal((await pauseOf()).length, 1, `${how}: the pause is queued`);
+      if (how === 'owner end') {
+        assert.equal((await s.call('POST', `/v1/owner/contracts/${id}/end`, owner, {})).status, 200);
+      } else {
+        t.w.records.set(id, { ...t.w.records.get(id), state: 'ended', endReason: 'term' });
+        await t.engine.onContractEvent('contract.ended', id);
+      }
+      await flush(); await flush();
+      assert.equal(t.store.get(localId).state, 'ended');
+      assert.deepEqual(await pauseOf(), [], `${how}: off the queue`);
+    } finally {
+      await s.close();
+      d.fd.stop();
+    }
+  }
+});

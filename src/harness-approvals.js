@@ -507,6 +507,7 @@ function createApprovals({
   async function onEvent(type, data = {}) {
     if (type === 'contract.outcome' && data.localId) return settle(data.localId, data.outcome);
     if (type === 'contract.dispute_resolved') return noteDispute(data);
+    if (type === 'contract.ended' && data.localId) return closeEnded(String(data.localId));
     if (type !== 'contract.paused' || !/^[0-9a-f]{64}$/.test(String(data.localId || ''))) return undefined;
     const c = (buyer.listContracts() || []).find((x) => x && x.nonce === data.localId);
     const reqId = byLocal.get(data.localId);
@@ -551,6 +552,17 @@ function createApprovals({
   function writeCase(p) {
     pauses.set(p.id, p);
     writeAtomic(path.join(PAUSE_DIR, `${p.id}.json`), p);
+  }
+  /**
+   * Fable fix A3: a contract that ended by any path (the owner's end, Junction41's term sweep, the seller) takes its open
+   * pause case off the queue: resolved, resolution contract_ended. An open dispute goes on to its finding regardless.
+   */
+  function closeEnded(localId) {
+    const pc = [...pauses.values()].find((p) => p.state === 'open' && p.localId === localId);
+    if (!pc) return undefined;
+    writeCase({ ...pc, state: 'resolved', resolution: 'contract_ended', resolvedAt: iso() });
+    audit({ action: 'pause_resolution', by: 'system', requestId: pc.id, harnessId: pc.harnessId, decision: 'contract_ended' });
+    return pauses.get(pc.id);
   }
   /** 1F: 1C read a finding (or a withdrawal): the open case for that contract shows it. */
   function noteDispute(data) {
@@ -656,7 +668,8 @@ function createApprovals({
   function queue() {
     sweep();
     const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open').map(pauseEntry), ...paymentEntries()];
+    // Fable fix A3: a pause case whose contract is not live is never listed (its end closes it; this holds if that was missed).
+    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries()];
   }
 
   return {
