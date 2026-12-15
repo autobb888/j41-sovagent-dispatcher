@@ -26,6 +26,7 @@ const DATASET_ERROR_STATUS = {
   DATASET_CURRENCY_MISMATCH: 409,
   DATASET_RATE_LIMITED: 429,
   DATASET_BUSY: 503,
+  DATASET_SELLER_UNKNOWN: 404,
 };
 
 /** A dataset refusal: the code, the message and the price fields it carries; never a row. */
@@ -254,18 +255,8 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
       const header = req.headers.authorization || '';
       const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
       const query = new URL(req.url, 'http://127.0.0.1').searchParams;
-      const sendDatasetError = (rows) => {
-        const status = rows.error === 'DATASET_TOO_LARGE' ? 413 : (rows.error === 'PAYMENT_SHORT' ? 402 : 400);
-        const payload = { error: rows.error, message: rows.message };
-        for (const key of ['maxBytes', 'bytes', 'matchCount', 'units', 'unit', 'unitPrice', 'amount']) {
-          if (rows[key] != null) payload[key] = rows[key];
-        }
-        res.writeHead(status, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'private, no-store',
-        });
-        res.end(JSON.stringify(payload));
-      };
+      // The catalog routes' refusal (same codes, same body; busy 503 and rate-limited 429 carry Retry-After).
+      const sendDatasetError = (rows) => sendCatalogDatasetError(res, rows);
       let body = publicOrchardCard();
       if (token && orchardDoor && typeof orchardDoor.rowsForToken === 'function') {
         try {
@@ -285,7 +276,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
             kind: query.get('kind'),
             taste: query.get('taste'),
             q: query.get('q'),
-          });
+          }, { seller: query.get('seller'), clientIp: req.socket && req.socket.remoteAddress });
           if (quoted && quoted.error) {
             sendDatasetError(quoted);
             return;

@@ -440,10 +440,12 @@ function decodeTermsParam(raw) {
  * job, so it keeps the first data agent's price, as before.
  */
 function unitPriceByAgent({ dataAgents, listedPrice }) {
-  return async function getUnitPrice({ job } = {}) {
+  return async function getUnitPrice({ job, seller } = {}) {
     const list = dataAgents() || [];
-    const agent = job
-      ? list.find((a) => a && typeof a.iAddress === 'string' && a.iAddress === job.sellerVerusId)
+    // A job's seller, or the seller a legacy quote names (Task 7 ruling, extends round 1); else the first agent.
+    const named = job ? job.sellerVerusId : seller;
+    const agent = job || seller
+      ? list.find((a) => a && typeof a.iAddress === 'string' && a.iAddress === named)
       : list[0];
     if (!agent) return null;
     try {
@@ -477,6 +479,7 @@ const BUYER_KEYS_MAX = 1024;
 
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
+  scanGate = createScanGate(),
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -525,18 +528,17 @@ function createOrchardDoor({
     return { count: filtered.length };
   }
 
-  // A paid job is priced at its own seller's price (getUnitPrice({ job })); the anonymous quote names no job.
-  async function unitPriceNow(job) {
+  // A paid job is priced at its own seller's price (getUnitPrice({ job })); a legacy quote that names its seller at that
+  // agent's (getUnitPrice({ seller })); a quote that names neither as before.
+  async function unitPriceNow({ job, seller } = {}) {
     if (unitPrice != null && unitPrice !== '') return unitPrice;
-    if (typeof getUnitPrice === 'function') return getUnitPrice(job ? { job } : {});
-    return null;
+    if (typeof getUnitPrice !== 'function') return null;
+    if (job) return getUnitPrice({ job });
+    return getUnitPrice(seller ? { seller } : {});
   }
 
-  async function priceFor(terms, job) {
-    const counted = await matchCount(terms);
-    if (counted && counted.error) return counted;
-    const price = await unitPriceNow(job);
-    const quote = quoteDataset({ matchCount: counted.count, unitPrice: price });
+  function priced(count, price) {
+    const quote = quoteDataset({ matchCount: count, unitPrice: price });
     if (!quote.ok) return { error: quote.code, message: quote.message };
     return quote;
   }
@@ -581,31 +583,48 @@ function createOrchardDoor({
     buyerKeys.set(key, { at: now(), addresses });
     return addresses;
   }
-  const scanGate = createScanGate();
   const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
   const quoteMisses = createMissLimit({ now });
 
-  /** A quote's count: from the kept counts, or one gated scan (refused busy or rate-limited, never queued forever). */
-  async function quoteCount(dataFile, match, rec, termsHash, clientIp) {
-    let st;
-    try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-    const key = [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
+  /** Every scan of a dataset file (quote or paid page, catalog or legacy) holds one slot of the gate; full is busy. */
+  async function gated(scan) {
+    const slot = scanGate.acquire();
+    if (!slot) return { error: 'DATASET_BUSY', retryAfter: SCAN_BUSY_RETRY_AFTER_S, message: 'The door is reading other requests. Try again shortly.' };
+    const release = await slot;
+    try {
+      return await scan();
+    } finally {
+      release();
+    }
+  }
+
+  /** A quote's count: from the kept counts, or one gated scan that this client's minute allows. */
+  async function limitedCount(key, clientIp, count) {
     const kept = quoteCounts.get(key);
     if (kept !== undefined) return { count: kept };
     const allowed = quoteMisses.take(clientIp);
     if (!allowed.ok) {
       return { error: 'DATASET_RATE_LIMITED', retryAfter: allowed.retryAfter, message: `Too many quotes that need a count from this address. Try again in ${allowed.retryAfter} s.` };
     }
-    const slot = scanGate.acquire();
-    if (!slot) return { error: 'DATASET_BUSY', retryAfter: SCAN_BUSY_RETRY_AFTER_S, message: 'The door is counting other quotes. Try again shortly.' };
-    const release = await slot;
-    try {
-      const counted = await countSource(dataFile, match, byteCap, docCache);
-      if (!counted.error) quoteCounts.set(key, counted.count);
+    return gated(async () => {
+      const counted = await count();
+      if (counted && !counted.error) quoteCounts.set(key, counted.count);
       return counted;
-    } finally {
-      release();
-    }
+    });
+  }
+
+  async function quoteCount(dataFile, match, rec, termsHash, clientIp) {
+    let st;
+    try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
+    const key = [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
+    return limitedCount(key, clientIp, () => countSource(dataFile, match, byteCap, docCache));
+  }
+
+  /** The legacy quote's count (the door's one legacy file; a missing file throws, as before, and the route answers the card). */
+  async function legacyQuoteCount(normalized, clientIp) {
+    const st = fs.statSync(file);
+    const key = ['legacy', file, st.size, st.mtimeMs, st.ino, datasetTermsHash(normalized)].join('|');
+    return limitedCount(key, clientIp, () => matchCount(normalized));
   }
 
   /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable. */
@@ -699,50 +718,64 @@ function createOrchardDoor({
           if (!same) return null;
         }
       }
-      const priced = await priceFor(paid.terms.normalized, paid.job);
-      if (priced && priced.error) return priced;
-      const cover = paymentCoversQuote({ paid: paid.job.amount, quote: priced });
-      if (!cover.ok) {
+      // The price is read first (it may ask Junction41); the count and the page then hold one slot of the scan gate.
+      const price = await unitPriceNow({ job: paid.job });
+      return gated(async () => {
+        const counted = await matchCount(paid.terms.normalized);
+        if (counted && counted.error) return counted;
+        const quote = priced(counted.count, price);
+        if (quote.error) return quote;
+        const cover = paymentCoversQuote({ paid: paid.job.amount, quote });
+        if (!cover.ok) {
+          return {
+            error: cover.code,
+            message: cover.message,
+            unit: quote.unit,
+            unitPrice: quote.unitPrice,
+            matchCount: quote.matchCount,
+            units: quote.units,
+            amount: quote.amount,
+          };
+        }
+        const offset = pageOffset(query);
+        if (classify() === 'jsonl') {
+          const rows = await pageJsonl(file, (row) => rowMatches(row, paid.terms.normalized), offset);
+          return { dataset: 'orchardapples', ...pricedPage(rows, quote) };
+        }
+        const rows = rowsForTerms(paid.terms.normalized, offset);
+        if (rows && rows.error) return rows;
         return {
-          error: cover.code,
-          message: cover.message,
-          unit: priced.unit,
-          unitPrice: priced.unitPrice,
-          matchCount: priced.matchCount,
-          units: priced.units,
-          amount: priced.amount,
+          dataset: 'orchardapples',
+          ...pricedPage({
+            count: rows.count,
+            items: rows.items,
+            offset: rows.offset,
+            nextOffset: rows.nextOffset,
+            truncated: rows.truncated,
+          }, quote),
         };
-      }
-      const offset = pageOffset(query);
-      if (classify() === 'jsonl') {
-        const rows = await pageJsonl(file, (row) => rowMatches(row, paid.terms.normalized), offset);
-        return { dataset: 'orchardapples', ...pricedPage(rows, priced) };
-      }
-      const rows = rowsForTerms(paid.terms.normalized, offset);
-      if (rows && rows.error) return rows;
-      return {
-        dataset: 'orchardapples',
-        ...pricedPage({
-          count: rows.count,
-          items: rows.items,
-          offset: rows.offset,
-          nextOffset: rows.nextOffset,
-          truncated: rows.truncated,
-        }, priced),
-      };
+      });
     },
     /** The legacy route's quote (v1 params). */
-    async quote(terms) {
+    async quote(terms, { seller = null, clientIp } = {}) {
       const normalized = normalizeDatasetTerms(terms || {});
-      const priced = await priceFor(normalized);
-      if (priced && priced.error) return priced;
+      // Task 7 ruling (extends round 1): seller=<i-address> names the data agent whose price answers. It must be one
+      // this door serves, exactly; no param is the quote as before (the first data agent's price).
+      if (seller !== null && seller !== undefined && !sellerOf(seller)) {
+        return { error: 'DATASET_SELLER_UNKNOWN', message: 'No data agent of this door has that i-address.' };
+      }
+      // The count holds a slot of the scan gate and counts against this client's minute (a counted quote does not).
+      const counted = await legacyQuoteCount(normalized, clientIp);
+      if (counted && counted.error) return counted;
+      const quote = priced(counted.count, await unitPriceNow({ seller }));
+      if (quote.error) return quote;
       return {
         quote: true,
-        unit: priced.unit,
-        unitPrice: priced.unitPrice,
-        matchCount: priced.matchCount,
-        units: priced.units,
-        amount: priced.amount,
+        unit: quote.unit,
+        unitPrice: quote.unitPrice,
+        matchCount: quote.matchCount,
+        units: quote.units,
+        amount: quote.amount,
       };
     },
 
@@ -830,18 +863,23 @@ function createOrchardDoor({
           unit: bought.unit, unitPrice: bought.unitPrice, currency: bought.currency, units: 0, amount: '0.00000000',
         };
       }
-      const src = datasetSource(dataFile, byteCap, docCache);
-      if (src.error) return src;
-      // One pass: the rows of this page, and how many of the paid rows there are (it stops at the paid count).
+      // One pass, holding one slot of the scan gate: the rows of this page, and how many of the paid rows there are
+      // (it stops at the paid count). A buyer looping pages costs what a quote costs.
       const start = pageOffset(query);
       const end = Math.min(start + MAX_DATASET_ROWS, bought.rows);
       const items = [];
       let served = 0;
-      await scanMatches(dataFile, src, m.match, (row) => {
-        if (served >= start && served < end) items.push(row);
-        served += 1;
-        return served < bought.rows;
+      const scanned = await gated(async () => {
+        const src = datasetSource(dataFile, byteCap, docCache);
+        if (src.error) return src;
+        await scanMatches(dataFile, src, m.match, (row) => {
+          if (served >= start && served < end) items.push(row);
+          served += 1;
+          return served < bought.rows;
+        });
+        return null;
       });
+      if (scanned) return scanned;
       const offset = Math.min(start, served);
       const next = offset + items.length;
       return {

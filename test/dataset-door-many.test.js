@@ -130,7 +130,9 @@ function fixture(jobs, opts = {}) {
   const getJobCalls = [];
   const door = createOrchardDoor({
     docPath: TEMPLATE,
-    unitPrice: '0.0001',
+    unitPrice: opts.getUnitPrice ? undefined : '0.0001',
+    getUnitPrice: opts.getUnitPrice,
+    scanGate: opts.scanGate,
     maxBytes: opts.maxBytes,
     secret: SECRET,
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
@@ -754,5 +756,151 @@ test('POST /j41/datasets/open: a signature from a key that is not the buyer\'s i
   } finally {
     await close();
     f.cleanup();
+  }
+});
+
+// ── Task 7 ruling (extends round 1): paid scans and the legacy quote take the gate; the legacy quote names its seller ──
+
+/** A gate that records each acquire and release, and can be made full. */
+function recordingGate() {
+  const log = [];
+  let full = false;
+  return {
+    log,
+    fill(v = true) { full = v; },
+    acquire() {
+      if (full) { log.push('refused'); return null; }
+      log.push('acquire');
+      return Promise.resolve(() => log.push('release'));
+    },
+  };
+}
+
+test('paid scans take the scan gate: a catalog page and a legacy page each hold one slot; a full gate is busy (503, Retry-After: 5)', async () => {
+  const LEGACY_V1 = {
+    id: 'job-1', buyerVerusId: BUYER, amount: '0.0002', payment: { verified: true },
+    reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+    datasetTerms: { v: 1, color: 'red', taste: 'sweet', canonical: '{"color":"red","taste":"sweet","v":1}', hash: 'h1' },
+  };
+  const jobs = { 'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }), 'job-1': LEGACY_V1 };
+  const gate = recordingGate();
+  const f = fixture(jobs, { scanGate: gate });
+  const { port, close } = await serve(f.door);
+  try {
+    const tP = await open(port, 'job-p');
+    const t1 = await open(port, 'job-1');
+    gate.log.length = 0;
+    const page = await request(port, `/j41/datasets/${IA}/pears?offset=100`, bearer(tP));
+    assert.equal(page.status, 200, page.text);
+    assert.equal(page.json.items.length, 100);
+    assert.deepEqual(gate.log, ['acquire', 'release'], 'a catalog page');
+    gate.log.length = 0;
+    const legacy = await request(port, '/j41/datasets/orchard-apples.json', bearer(t1));
+    assert.equal(legacy.json.count, 2, legacy.text);
+    assert.deepEqual(gate.log, ['acquire', 'release'], 'a legacy page: count and page in one slot');
+
+    gate.fill();
+    for (const [p, t] of [[`/j41/datasets/${IA}/pears`, tP], ['/j41/datasets/orchard-apples.json', t1]]) {
+      const busy = await request(port, p, bearer(t));
+      assert.equal(busy.status, 503, `${p}: ${busy.text}`);
+      assert.equal(busy.headers['retry-after'], '5');
+      assert.equal(busy.json.error, 'DATASET_BUSY');
+      assert.equal(busy.json.items, undefined);
+    }
+    const legacyQuote = await request(port, '/j41/datasets/orchard-apples.json?quote=1&color=red');
+    assert.equal(legacyQuote.status, 503, legacyQuote.text);
+    assert.equal(legacyQuote.headers['retry-after'], '5');
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('the legacy quote: 60 counts a minute per client, a counted quote is never refused (429 with Retry-After)', async () => {
+  let clock = 2_000_000;
+  const f = fixture({}, { now: () => clock });
+  try {
+    const q = (n, ip = 'ip-1') => f.door.quote({ q: `q${n}` }, { clientIp: ip });
+    for (let n = 0; n < 60; n += 1) assert.equal((await q(n)).quote, true, `quote ${n}`);
+    const limited = await q(60);
+    assert.equal(limited.error, 'DATASET_RATE_LIMITED');
+    assert.ok(limited.retryAfter >= 1 && limited.retryAfter <= 60);
+    for (let i = 0; i < 70; i += 1) assert.equal((await q(i % 60)).quote, true, 'counted already');
+    assert.equal((await q(60, 'ip-2')).quote, true);
+    clock += 60_000;
+    assert.equal((await q(61)).quote, true);
+  } finally {
+    f.cleanup();
+  }
+  // Over HTTP: the route passes the client address, and answers 429 with Retry-After.
+  const g = fixture({});
+  const { port, close } = await serve(g.door);
+  try {
+    for (let n = 0; n < 60; n += 1) assert.equal((await request(port, `/j41/datasets/orchard-apples.json?quote=1&q=x${n}`)).status, 200);
+    const limited = await request(port, '/j41/datasets/orchard-apples.json?quote=1&q=x60');
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers['retry-after']) >= 1);
+    assert.equal(limited.json.error, 'DATASET_RATE_LIMITED');
+  } finally {
+    await close();
+    g.cleanup();
+  }
+});
+
+test('the legacy quote honours seller=<i-address>: that agent\'s price; unknown is 404; no param is today\'s answer', async () => {
+  const { unitPriceByAgent } = require('../src/dataset-door');
+  const agents = [{ iAddress: IA, price: '0.0001' }, { iAddress: IB, price: '0.0005' }];
+  const asked = [];
+  const getUnitPrice = unitPriceByAgent({ dataAgents: () => agents, listedPrice: async (a) => { asked.push(a.iAddress); return a.price; } });
+  const f = fixture({}, { getUnitPrice });
+  const { port, close } = await serve(f.door);
+  try {
+    const LEGACY = '/j41/datasets/orchard-apples.json?quote=1&color=red&taste=sweet';
+    const atB = await request(port, `${LEGACY}&seller=${IB}`);
+    assert.equal(atB.status, 200, atB.text);
+    assert.equal(atB.text, '{"quote":true,"unit":"row","unitPrice":"0.00050000","matchCount":2,"units":2,"amount":"0.00100000"}');
+    const atA = await request(port, `${LEGACY}&seller=${IA}`);
+    assert.equal(atA.text, '{"quote":true,"unit":"row","unitPrice":"0.00010000","matchCount":2,"units":2,"amount":"0.00020000"}');
+    assert.deepEqual(asked, [IB, IA]);
+    // No param: exactly today's answer (the first data agent's price).
+    asked.length = 0;
+    const today = await request(port, LEGACY);
+    assert.equal(today.text, '{"quote":true,"unit":"row","unitPrice":"0.00010000","matchCount":2,"units":2,"amount":"0.00020000"}');
+    assert.deepEqual(asked, [IA]);
+    // An i-address no data agent here holds, another spelling of one, or an empty param: not found, no count, no price.
+    asked.length = 0;
+    for (const seller of ['iUnknownSe11erCCCCCCCCCCCCCCCCCCC', IB.toLowerCase(), '']) {
+      const r = await request(port, `${LEGACY}&seller=${encodeURIComponent(seller)}`);
+      assert.equal(r.status, 404, `${seller}: ${r.text}`);
+      assert.equal(r.json.error, 'DATASET_SELLER_UNKNOWN');
+      assert.equal(r.json.matchCount, undefined);
+    }
+    assert.deepEqual(asked, []);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('the legacy route passes seller and the client address to the quote, and maps busy and rate-limited', async () => {
+  const seen = [];
+  const answers = [
+    { error: 'DATASET_BUSY', retryAfter: 5, message: 'busy' },
+    { error: 'DATASET_RATE_LIMITED', retryAfter: 12, message: 'slow down' },
+  ];
+  const stub = { quote: async (...args) => { seen.push(args); return answers.shift(); } };
+  const { port, close } = await serve(stub);
+  try {
+    const busy = await request(port, `/j41/datasets/orchard-apples.json?quote=1&q=ripe&seller=${IA}`);
+    assert.equal(busy.status, 503);
+    assert.equal(busy.headers['retry-after'], '5');
+    const limited = await request(port, '/j41/datasets/orchard-apples.json?quote=1&q=ripe');
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers['retry-after'], '12');
+    assert.equal(seen[0][1].seller, IA);
+    assert.match(String(seen[0][1].clientIp), /127\.0\.0\.1/);
+    assert.equal(seen[1][1].seller, null, 'no param: no seller');
+  } finally {
+    await close();
   }
 });
