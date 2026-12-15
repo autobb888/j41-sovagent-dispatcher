@@ -69,8 +69,11 @@ const guard = (fn) => async (ctx) => {
 // ── auto top-up ──────────────────────────────────────────────────────────────────────────────────────────────────
 /** 1C's top-up refusals that come before its wallet send: nothing moved. Any other throw may follow a send. */
 const BEFORE_SEND = new Set(['not_live', 'not_active', 'unknown_contract', 'not_metered', 'bad_amount', 'topup_in_progress', 'gate_refused', 'wallet', 'contract_paused']);
-/** Fable fix A1: a contract the engine has paused (or Junction41 holds paused or suspended), or one under an open dispute, is never topped up on its own. */
-const held = (c) => Boolean(c.paused) || c.state === 'paused' || c.state === 'suspended' || Boolean(c.dispute && c.dispute.state === 'open');
+/**
+ * Fable fix A1: a contract the engine has paused (or Junction41 holds paused), or one under an open dispute, is never
+ * topped up on its own. A suspended one is: Junction41 suspends only for credit, and a payment reactivates it.
+ */
+const held = (c) => Boolean(c.paused) || c.state === 'paused' || Boolean(c.dispute && c.dispute.state === 'open');
 
 function createAutoTopUp({
   dir = DEFAULT_DIR(), approvals, buylists, ruleSpend, fleet, emit = () => {}, now = Date.now, log = () => {}, everyMs = TICK_MS,

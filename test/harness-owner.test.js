@@ -577,11 +577,10 @@ test('owner settle: the CLI settles an unknown top-up by its index, and not-sent
 });
 
 // ── Fable fix A1: no top-up reaches a contract the engine has paused, or one under an open dispute ──
-test('fix A1: auto top-up sends nothing to a paused, suspended or disputed contract; the crossing waits for the resume', async () => {
+test('fix A1: auto top-up sends nothing to a paused or disputed contract; the crossing waits for the resume', async () => {
   for (const [name, shape] of [
     ['paused by the engine', (r) => { r.paused = { reason: 'divergence' }; }],
     ['paused at Junction41', (r) => { r.state = 'paused'; }],
-    ['suspended', (r) => { r.state = 'suspended'; }],
     ['under an open dispute', (r) => { r.dispute = { id: 'd-1', state: 'open', how: null }; }],
   ]) {
     const d = door();
@@ -597,6 +596,17 @@ test('fix A1: auto top-up sends nothing to a paused, suspended or disputed contr
     assert.deepEqual(e.topups, [[localId, '1']], `${name}: once it runs again, the low balance is topped up`);
     d.fd.stop();
   }
+});
+
+test('fix A1 (revised): a contract Junction41 suspended for credit is what auto top-up is for: it is topped up', async () => {
+  const d = door();
+  const e = d.engines['agent-b'];
+  const { localId } = await bought(d, { autoTopUp: { belowPct: 20, amount: '1' } });
+  await e.activate(localId, '0.05', '10');
+  Object.assign(e.records[0], { state: 'suspended', suspendReason: 'credit' });
+  await d.fd.autoTopUp.tick();
+  assert.deepEqual(e.topups, [[localId, '1']], 'suspended for credit: topped up');
+  d.fd.stop();
 });
 
 test('fix A1: a paused contract, or one with a dispute open, refuses the owner\'s top-up with contract_paused unless forced (route and CLI)', async () => {
