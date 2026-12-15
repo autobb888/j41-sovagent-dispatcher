@@ -35,7 +35,7 @@ const MODEL_RECEIPT_KEYS = ['unitsIn', 'unitsOut', 'price', 'cumUnits', 'cumPric
 const DATA_RECEIPT_KEYS = [...MODEL_RECEIPT_KEYS, 'resultHash'];
 
 function fakeRes() {
-  const r = { status: null, headers: null, text: '', headersSent: false, writableEnded: false };
+  const r = { status: null, headers: null, text: '', headersSent: false, writableEnded: false, destroyed: false };
   r.writeHead = (s, h) => { r.status = s; r.headers = h; r.headersSent = true; return r; };
   r.write = (c) => { r.text += String(c); return true; };
   r.end = (c) => { if (c) r.text += String(c); r.writableEnded = true; };
@@ -57,8 +57,9 @@ function writeRows(rows, { jsonl = false } = {}) {
  * change the dataset under the live contract.
  */
 async function dataServed({ mode = 'metered_term', credited = '5', rows = [row(1), row(2), row(3)], jsonl = false, fields = FIELDS,
-  dailyUnits = 10, unitPrice = '0.0001', gate = null, now = undefined, timeoutMs = undefined, upstream = null } = {}) {
-  const w = await world({ maxContracts: 5, dataTerms: { unitPrice, fairUse: { rps: 1000, concurrent: 64, dailyUnits } } });
+  dailyUnits = 10, unitPrice = '0.0001', gate = null, now = undefined, timeoutMs = undefined, upstream = null, concurrent = 64,
+  handlerOpts = {} } = {}) {
+  const w = await world({ maxContracts: 5, dataTerms: { unitPrice, fairUse: { rps: 1000, concurrent, dailyUnits } } });
   const req = await w.dataRequest({ mode });
   assert.deepEqual(await w.engine.onContractRequested(req.record.id), { ok: true, action: 'accepted' });
   w.records.set(req.record.id, { ...w.records.get(req.record.id), state: 'active', credited: credited ? [{ txid: TX, kind: 'initial', amount: credited }] : [] });
@@ -71,7 +72,7 @@ async function dataServed({ mode = 'metered_term', credited = '5', rows = [row(1
   const ds = { file: writeRows(rows, { jsonl }), fields, status: 'active' };
   const scanGate = gate || createScanGate();
   const upstreamCalls = [];
-  const handler = createDataHandler({ datasets: (id) => (id === DATASET ? ds : null), scanGate, ...(now ? { now } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
+  const handler = createDataHandler({ datasets: (id) => (id === DATASET ? ds : null), scanGate, ...(now ? { now } : {}), ...(timeoutMs ? { timeoutMs } : {}), ...handlerOpts });
   const engine = createServeEngine({
     seller: SELLER, store: w.store, client: w.client, log: () => {}, data: handler,
     upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }),
@@ -84,8 +85,7 @@ async function dataServed({ mode = 'metered_term', credited = '5', rows = [row(1
     return sealFrame({ key: keys.b2s, signSecret: buyerSeed, header: { channel: nonce, dir: 'b2s', seq: b.seq++, requestId: reqId }, plaintext: Buffer.from(JSON.stringify(pt)) });
   });
   /** Post frames; open every answer frame as the buyer would; reassemble the answer and find the receipt. */
-  b.post = async (frames) => {
-    const res = fakeRes();
+  b.post = async (frames, { res = fakeRes() } = {}) => {
     await engine.serve(nonce, `${frames.map(encodeFrame).join('\n')}\n`, res);
     const lines = res.text.split('\n').filter((l) => l !== '' && l !== '{}');
     const outcome = JSON.parse(lines.pop()).o;
@@ -108,12 +108,12 @@ async function dataServed({ mode = 'metered_term', credited = '5', rows = [row(1
     };
   };
   /** One query; a body past one frame is sent in parts of 8,000 characters, as the buyer splits it (part 0 has the path). */
-  b.query = (body, { path: p = '/data/query', method = 'POST', chunk = null } = {}) => {
+  b.query = (body, { path: p = '/data/query', method = 'POST', chunk = null, res = undefined } = {}) => {
     const text = chunk === null ? JSON.stringify(body) : chunk;
     const parts = [];
     for (let i = 0; i === 0 || i < text.length; i += 8000) parts.push({ chunk: text.slice(i, i + 8000) });
     Object.assign(parts[0], { method, path: p, headers: {} });
-    return b.post(b.frames(parts));
+    return b.post(b.frames(parts), { res });
   };
   b.ledger = () => b.w.store.get(nonce).ledger;
   return b;
@@ -403,11 +403,40 @@ test('the handler waits 20 s by default before a filter is cut', () => {
   assert.equal(require('../src/contract-data-handler').QUERY_TIMEOUT_MS, 20_000);
 });
 
-test('a dataset file the seller cannot read answers 503, not charged', async () => {
+test('fix round 1 (M5): 503 dataset_unavailable has one shape: a content-free refusal, no receipt, not charged, not a call', async () => {
+  const shapes = [];
+  // A dataset file the seller cannot read.
   const b = await dataServed();
   b.ds.file = path.join(tmp(), 'missing.json');
-  const r = await b.query(RED);
-  assert.deepEqual([r.status, r.answer.error, r.receipt.unitsIn], [503, 'dataset_unavailable', 0]);
+  const unreadable = await b.query(RED);
+  assert.equal(unreadable.answerText, null, 'no answer is sealed');
+  assert.equal(unreadable.receipt, null, 'no receipt');
+  assert.equal(b.ledger().calls || 0, 0, 'not a call, not charged');
+  shapes.push(unreadable.refusal);
+  // A file that is there but is not JSON.
+  b.ds.file = path.join(tmp(), 'broken.json');
+  fs.writeFileSync(b.ds.file, '{"items": [not json');
+  const broken = await b.query(RED);
+  assert.deepEqual([broken.answerText, broken.receipt, b.ledger().calls || 0], [null, null, 0]);
+  shapes.push(broken.refusal);
+  // A handler that fails.
+  const c = await dataServed();
+  c.handler.answer = async () => { throw new Error('the handler broke'); };
+  const failed = await c.query(RED);
+  assert.deepEqual([failed.answerText, failed.receipt, c.ledger().calls || 0], [null, null, 0]);
+  shapes.push(failed.refusal);
+  // An engine with no data handler.
+  const d = await dataServed();
+  const bare = createServeEngine({ seller: SELLER, store: d.w.store, client: d.w.client, log: () => {}, upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }) });
+  d.engine.serve = bare.serve;
+  const res = fakeRes();
+  await bare.serve(d.nonce, `${d.frames([{ method: 'POST', path: '/data/query', headers: {}, chunk: JSON.stringify(RED) }]).map(encodeFrame).join('\n')}\n`, res);
+  const line = res.text.split('\n').filter((l) => l !== '' && l !== '{}')[0];
+  shapes.push(JSON.parse(Buffer.from(openFrame(decodeFrame(line), { key: d.keys.s2b, senderPub: d.sellerPub, window: d.window, expect: { channel: d.nonce, dir: 's2b' } }).plaintext).toString()));
+  for (const r of shapes) {
+    assert.deepEqual([r.status, r.reason], [503, 'dataset_unavailable']);
+    assert.deepEqual(Object.keys(r).filter((k) => k !== 'kc').sort(), ['reason', 'reqId', 'status'], 'the same refusal, nothing else');
+  }
 });
 
 // ── the scan gate: one per dispatcher, shared with the door ─────────────────────────────────────────────────────────
@@ -690,4 +719,186 @@ test('the CLI starts a contract runtime for a data seller whose published catalo
   const rt = state.contractRuntimes.get(agentInfo.id);
   await rt.first;
   rt.stop();
+});
+
+// ── fix round 1 ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const strictUtf8 = (text) => {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(text, 'utf8')) === text; } catch { return false; }
+};
+/** A promise, or 'hung' when it has not settled within ms. */
+const within = (p, ms) => Promise.race([p, new Promise((r) => { setTimeout(() => r('hung'), ms).unref(); })]);
+
+test('fix round 1 (I1): a throw after the answer (sealing it or settling it) releases the query\'s hold: with concurrent 1 the next query is served', async () => {
+  for (const where of ['seal', 'settle']) {
+    const b = await dataServed({ concurrent: 1 });
+    const store = b.w.store;
+    const reserve = store.reserve.bind(store);
+    const update = store.update.bind(store);
+    let armed = where;
+    store.reserve = (...a) => {
+      if (a[2] === 's2b' && armed === 'seal') { armed = null; throw new Error('the disk is full'); }
+      if (a[2] === 's2b' && armed === 'settle') armed = 'settle-next'; // the answer is sealed: the next write is the settle
+      return reserve(...a);
+    };
+    store.update = (...a) => {
+      if (armed === 'settle-next') { armed = null; throw new Error('the disk is full'); }
+      return update(...a);
+    };
+    const first = await b.query(RED);
+    assert.deepEqual([first.outcome, first.receipt, b.ledger().calls || 0], ['error', null, 0], `${where}: the query that threw ends, unsettled`);
+    const next = await within(b.query(RED), 5000);
+    assert.notEqual(next, 'hung');
+    assert.equal(next.status, 200, `${where}: the next query is served, not refused 429 concurrency`);
+    assert.equal(next.receipt.calls, 1);
+  }
+});
+
+test('fix round 1 (I2): a query waits for the gate at most the pool\'s 30 s; past it, 503 dataset_busy, not charged, and the late slot goes straight back', async () => {
+  const { GATE_WAIT_MS } = require('../src/contract-data-handler');
+  assert.equal(GATE_WAIT_MS, require('../src/access-contract-admission').QUEUE_WAIT_MS);
+  assert.equal(GATE_WAIT_MS, 30_000);
+  const gate = createScanGate({ max: 1, queue: 8 });
+  const b = await dataServed({ gate, handlerOpts: { gateWaitMs: 40 } });
+  const release = await gate.acquire(); // the door holds the one slot past the wait
+  const r = await within(b.query(RED), 3000);
+  release();
+  assert.notEqual(r, 'hung', 'the wait is bounded');
+  assert.deepEqual([r.refusal.status, r.refusal.reason, r.refusal.retryAfter], [503, 'dataset_busy', 5]);
+  assert.deepEqual([r.receipt, b.ledger().calls || 0], [null, 0]);
+  await settle();
+  // The slot passed to the query that gave up, which handed it back: one slot, free again.
+  const again = await within(b.query(RED), 3000);
+  assert.equal(again.status, 200, 'the next query is served within its wait');
+});
+
+test('fix round 1 (I2): a buyer gone while the query waits for the gate: no scan, nothing sealed, no charge, the chain head unchanged; the next query settles in order', async () => {
+  const gate = createScanGate({ max: 1, queue: 8 });
+  const b = await dataServed({ gate });
+  assert.equal((await b.query(RED)).status, 200);
+  const head = b.ledger().lastReceiptHash;
+  const release = await gate.acquire();
+  const res = fakeRes();
+  const pending = b.query(RED, { res });
+  await settle();
+  res.destroyed = true; // the relay drops the seller's connection: the buyer has gone
+  const read = b.handler.stats.rowsRead;
+  release();
+  const gone = await pending;
+  assert.deepEqual(gone.msgs, [], 'nothing is sealed for a buyer who has gone');
+  assert.equal(b.handler.stats.rowsRead, read, 'the file is not scanned');
+  const L = b.ledger();
+  assert.deepEqual([L.calls, L.cumUnits, L.cumPriceSats, L.lastReceiptHash], [1, 1, '10000', head]);
+  const next = await b.query(RED);
+  assert.deepEqual([next.status, next.receipt.calls, next.receipt.cumUnits, next.receipt.prev], [200, 2, 2, head]);
+});
+
+test('fix round 1 (I2): a buyer gone just before settle: no receipt, no charge, the chain head unchanged; the next query settles in order', async () => {
+  for (const mode of ['metered_term', 'pass']) {
+    const b = await dataServed({ mode, dailyUnits: 2 });
+    assert.equal((await b.query(RED)).status, 200);
+    const head = b.ledger().lastReceiptHash;
+    const res = fakeRes();
+    const write = res.write;
+    res.write = (c) => { const ok = write(c); res.destroyed = true; return ok; }; // the connection drops as the answer goes out
+    const gone = await b.query(RED, { res });
+    assert.equal(gone.status, 200, 'the answer went out before the buyer did');
+    assert.equal(gone.receipt, null, 'no receipt');
+    const L = b.ledger();
+    assert.deepEqual([L.calls, L.cumUnits, L.daily.units, L.lastReceiptHash], [1, 1, 1, head], `${mode}: not charged, the chain where it was`);
+    const next = await b.query(RED);
+    assert.deepEqual([next.status, next.receipt.calls, next.receipt.cumUnits, next.receipt.prev], [200, 2, 2, head], `${mode}: the pass's cap was not spent either`);
+  }
+});
+
+test('fix round 1 (M2): pieces() never cuts between the two halves of a character', () => {
+  const { pieces } = require('../src/access-contract-serve');
+  for (const text of ['\u{1F600}'.repeat(20000), `a${'\u{1F600}'.repeat(20000)}`, `ab${'\u{10348}'.repeat(30000)}`]) {
+    const pcs = pieces(text);
+    assert.ok(pcs.length >= 3);
+    assert.equal(pcs.join(''), text);
+    for (const p of pcs) assert.ok(strictUtf8(p), 'each piece is valid UTF-8 alone');
+  }
+});
+
+test('fix round 1 (M2): an answer over 32 KB of non-BMP characters: each chunk is valid UTF-8 alone, and the chunks\' bytes hash to resultHash', async () => {
+  for (const pad of ['', 'x', 'xy', 'xyz']) {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ id: i, color: 'red', name: `${pad}${'\u{1F600}'.repeat(900)}` }));
+    const b = await dataServed({ rows });
+    const r = await b.query(RED);
+    const chunks = r.msgs.filter((m) => m.chunk !== undefined).map((m) => m.chunk);
+    assert.ok(Buffer.byteLength(r.answerText, 'utf8') > 32 * 1024);
+    assert.ok(chunks.length >= 3);
+    for (const c of chunks) assert.ok(strictUtf8(c), `pad ${pad.length}: a chunk round-trips as UTF-8 on its own`);
+    assert.equal(sha256hex(Buffer.concat(chunks.map((c) => Buffer.from(c, 'utf8')))), r.receipt.resultHash, 'the chunks\' bytes are the hashed bytes');
+  }
+});
+
+test('fix round 1 (M1): the count is kept per file version, published fields and filter: page 2 and a repeat read only to the page\'s end; a change counts again', async () => {
+  const b = await dataServed({ rows: Array.from({ length: 1000 }, (_, i) => row(i)), credited: '100' });
+  const read = () => b.handler.stats.rowsRead;
+  let at = read();
+  const p1 = await b.query(RED);
+  assert.equal(read() - at, 1000, 'the first page counts the whole file');
+  at = read();
+  const p2 = await b.query({ ...RED, offset: 100 });
+  assert.deepEqual([p2.answer.rows.length, p2.answer.rows[0], p2.answer.total, p2.answer.nextOffset], [100, row(100), 1000, 200]);
+  assert.equal(read() - at, 200, 'page 2 reads to its own end');
+  at = read();
+  const again = await b.query(RED);
+  assert.equal(again.answerText, p1.answerText, 'the same answer, byte for byte');
+  assert.equal(read() - at, 100, 'a repeat reads to its page\'s end');
+  at = read();
+  const past = await b.query({ ...RED, offset: 1000 });
+  assert.deepEqual([past.answer.rows, past.answer.total, past.answer.nextOffset], [[], 1000, null]);
+  assert.equal(read() - at, 0, 'a page past the known total reads nothing');
+  at = read();
+  await b.query({ where: [{ field: 'id', op: 'gte', value: 500 }] });
+  assert.equal(read() - at, 1000, 'another filter is another count');
+  fs.writeFileSync(b.ds.file, JSON.stringify({ items: Array.from({ length: 1001 }, (_, i) => row(i)) }));
+  at = read();
+  const changed = await b.query({ ...RED, offset: 100 });
+  assert.deepEqual([changed.answer.total, changed.answer.nextOffset, read() - at], [1001, 200, 1001], 'a new file version is counted again');
+  b.ds.fields = [...FIELDS, { name: 'extra', type: 'string' }];
+  at = read();
+  assert.equal((await b.query({ ...RED, offset: 100 })).answer.total, 1001);
+  assert.equal(read() - at, 1001, 'new published fields are counted again');
+});
+
+test('fix round 1 (M1): the handler keeps its counts in the count cache it is given, under contract-query keys', async () => {
+  const kept = new Map();
+  const b = await dataServed({ handlerOpts: { countCache: { get: (k) => kept.get(k), set: (k, v) => { kept.set(k, v); } } } });
+  assert.equal((await b.query(RED)).answer.total, 3);
+  assert.deepEqual([...kept.values()], [3]);
+  assert.ok([...kept.keys()][0].startsWith('contract-query|'), 'never a door key (those start with the file\'s path)');
+});
+
+test('fix round 1 (M1): the dispatcher makes one count cache with its gate, and gives it to the door and to every data contract (cli.js)', () => {
+  const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const helper = cli.slice(cli.indexOf('function datasetReadersOf(state) {'), cli.indexOf('function datasetReadersOf(state) {') + 600);
+  assert.match(helper, /countCache: createCountCache\(\)/);
+  const door = cli.slice(cli.indexOf('setOrchardDoor(createOrchardDoor({'), cli.indexOf('setOrchardDoor(createOrchardDoor({') + 400);
+  assert.match(door, /countCache: datasetReadersOf\(state\)\.countCache/);
+  const ensure = cli.slice(cli.indexOf('function ensureContractRuntime(state, agentInfo, idRaw) {'), cli.indexOf('function datasetReadersOf(state) {'));
+  assert.match(ensure, /countCache: datasetReadersOf\(state\)\.countCache/);
+  const rt = fs.readFileSync(path.join(__dirname, '..', 'src', 'access-contract-runtime.js'), 'utf8');
+  assert.match(rt, /createDataHandler\(\{[^}]*countCache[^}]*\}\)/);
+});
+
+test('fix round 1 (M3): a metered query is admitted only when the balance less what is held covers one unit price; short of it, 402 no_credit, not charged', async () => {
+  // 1.5 unit prices: the first query holds one while it waits, which leaves half a unit price for the second.
+  const gate = createScanGate({ max: 1, queue: 8 });
+  const b = await dataServed({ credited: '0.00015', gate });
+  const release = await gate.acquire();
+  const first = b.query(RED);
+  await settle();
+  const second = b.query(RED);
+  await settle();
+  release();
+  const [a, short] = await Promise.all([first, second]);
+  assert.deepEqual([a.status, a.receipt.balance], [200, '0.00005']);
+  assert.deepEqual(short.refusal && [short.refusal.status, short.refusal.reason], [402, 'no_credit']);
+  assert.equal(short.receipt, null);
+  const L = b.ledger();
+  assert.deepEqual([L.calls, L.cumPriceSats], [1, '10000'], 'the balance is never overdrawn');
 });

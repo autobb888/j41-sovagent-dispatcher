@@ -8718,6 +8718,7 @@ program
         // 2B Task 3: the dispatcher's one scan gate and document cache, shared with every data contract's queries.
         scanGate: datasetReadersOf(state).scanGate,
         docCache: datasetReadersOf(state).docCache,
+        countCache: datasetReadersOf(state).countCache,
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
         // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
@@ -14649,6 +14650,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // 2B Task 3: a data contract's queries read through the door's gate and cache (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
     docCache: datasetReadersOf(state).docCache,
+    countCache: datasetReadersOf(state).countCache,
   });
   state.contractRuntimes.set(agentInfo.id, rt);
   console.log(`[Contract] ${agentInfo.id}: selling by contract (intake keys published every 3 days)`);
@@ -14656,13 +14658,14 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
 }
 
 /**
- * 2B Task 3: the dispatcher's ONE dataset scan gate and parsed-document cache, made once and shared by the dataset door
- * and every data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1).
+ * 2B Task 3: the dispatcher's ONE dataset scan gate, parsed-document cache and count cache, made once and shared by the
+ * dataset door and every data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1)
+ * and the counts of every reader share one bound.
  */
 function datasetReadersOf(state) {
   if (!state.datasetReaders) {
-    const { createScanGate, createDocCache } = require('./dataset-door');
-    state.datasetReaders = { scanGate: createScanGate(), docCache: createDocCache() };
+    const { createScanGate, createDocCache, createCountCache } = require('./dataset-door');
+    state.datasetReaders = { scanGate: createScanGate(), docCache: createDocCache(), countCache: createCountCache() };
   }
   return state.datasetReaders;
 }

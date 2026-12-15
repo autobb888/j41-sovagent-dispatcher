@@ -15,15 +15,24 @@
  * 200 with rows []. The bytes returned are the exact bytes the buyer receives (the engine hashes them as resultHash).
  *
  * Statuses: 200; 400 bad_query; 410 dataset_retired (retired, or no longer published or declared); 500 row_too_large
- * (one row alone passes 1 MB); 503 dataset_unavailable (the file cannot be read); 504 query_timeout (the filter ran past
- * 20 s). The dataset's file is read through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate):
- * when it is full the answer is { busy, retryAfter } and the engine refuses the query 503 with Retry-After.
+ * (one row alone passes 1 MB); 504 query_timeout (the filter ran past 20 s). Each is an answer, with a receipt.
+ * The dataset's file is read through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate): when
+ * it is full, or no slot comes within the pool's 30 s, the answer is { busy, retryAfter } and the engine refuses the
+ * query 503 dataset_busy with Retry-After (a slot that comes later is handed straight back). A file that cannot be read
+ * is { unavailable }, which the engine refuses 503 dataset_unavailable: a refusal, never an answer (fix round 1, M5). A
+ * buyer gone by the time the gate is held ({ gone }) is not scanned for.
+ *
+ * Fix round 1 (M1): `total` is counted once per file version, published fields and filter, and kept in the
+ * dispatcher's count cache (the door's quote counts, dataset-door.js createCountCache); with the total known, the scan
+ * stops at the page's end, and a page past the total reads nothing (as the door's paid page).
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { checkFilter, compileFilter, DATASET_ID_RE } = require('./dataset-filter');
-const { datasetSource, scanMatches, MAX_DATASET_BYTES, SCAN_BUSY_RETRY_AFTER_S } = require('./dataset-door');
+const { datasetSource, scanMatches, createCountCache, MAX_DATASET_BYTES, SCAN_BUSY_RETRY_AFTER_S } = require('./dataset-door');
+const { QUEUE_WAIT_MS } = require('./access-contract-admission');
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, datasetFileMap } = require('./data-setup');
 
@@ -33,10 +42,38 @@ const QUERY_BODY_MAX = 16 * 1024;
 const MAX_QUERY_ROWS = 100;
 const MAX_ANSWER_BYTES = 1024 * 1024;
 const QUERY_TIMEOUT_MS = 20_000;
+/** Fix round 1 (I2): a query waits for the scan gate at most as long as a call waits for its pool (30 s). */
+const GATE_WAIT_MS = QUEUE_WAIT_MS;
 const QUERY_KEYS = ['where', 'q', 'offset'];
 
 const isPlainObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const TIMEOUT = Symbol('query_timeout');
+const BUSY = Object.freeze({ busy: true, retryAfter: SCAN_BUSY_RETRY_AFTER_S });
+const UNAVAILABLE = Object.freeze({ unavailable: true });
+const sha256Hex = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+
+/**
+ * The key of a query's count: the file version, the published fields and the filter as checked. It starts
+ * 'contract-query|', and a door key starts with the file's path, so the two never read each other's counts.
+ */
+const countKeyOf = (file, st, fields, where, q) => ['contract-query', file, st.size, st.mtimeMs, st.ino,
+  sha256Hex(JSON.stringify(fields)), sha256Hex(JSON.stringify({ where, q }))].join('|');
+
+/** The gate's slot within ms, else null; a slot that comes after that is released at once. */
+function slotWithin(slot, ms) {
+  return new Promise((resolve) => {
+    let late = false;
+    const timer = setTimeout(() => { late = true; resolve(null); }, ms);
+    slot.then((release) => {
+      if (late) {
+        release();
+        return;
+      }
+      clearTimeout(timer);
+      resolve(release);
+    });
+  });
+}
 
 /** An error answer: its exact bytes, which the receipt hashes like any answer. */
 function reply(status, error, message) {
@@ -76,20 +113,30 @@ function answerSize(rowBytes, k, total, next) {
  *   seller serves it now (agentDatasets(agentDir).resolve), null when it is no longer published or declared
  * @param {{acquire(): (Promise<Function>|null)}} o.scanGate - the dispatcher's one scan gate (the door's)
  * @param {object} [o.docCache] - the door's parsed-document cache, shared
+ * @param {{get(key:string):number|undefined, set(key:string, n:number):void}} [o.countCache] - the dispatcher's count
+ *   cache, shared with the door (none given: one of its own)
  */
-function createDataHandler({ datasets, scanGate, docCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS, byteCap = MAX_DATASET_BYTES } = {}) {
+function createDataHandler({ datasets, scanGate, docCache = null, countCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS,
+  gateWaitMs = GATE_WAIT_MS, byteCap = MAX_DATASET_BYTES } = {}) {
   if (!scanGate || typeof scanGate.acquire !== 'function') throw new Error('A data handler reads through the dispatcher\'s scan gate; none was given');
   if (typeof datasets !== 'function') throw new Error('A data handler needs the agent\'s datasets');
+  const counts = countCache || createCountCache();
+  /** Rows read from dataset files, for the owner's view and the tests. */
+  const stats = { rowsRead: 0 };
 
   /** The terms a data contract is served at: the ones agreed at accept (never the live record), or null. */
   function terms(rec) {
     return rec && rec.kind === 'data' && rec.terms && typeof rec.datasetId === 'string' ? rec.terms : null;
   }
 
-  /** One scan: the page from `offset` within the bounds, and the matching total. Throws TIMEOUT past the deadline. */
-  async function page(file, src, match, offset) {
+  /**
+   * One scan: the page from `offset` within the bounds. With the total unknown it reads the whole file and counts it
+   * (`counted`); known, it stops at the page's end. Throws TIMEOUT past the deadline.
+   */
+  async function page(file, src, match, offset, known) {
     const deadline = now() + timeoutMs;
     const timed = (row) => {
+      stats.rowsRead += 1;
       if (now() > deadline) throw TIMEOUT;
       return match(row);
     };
@@ -97,9 +144,9 @@ function createDataHandler({ datasets, scanGate, docCache = null, now = Date.now
     const rowBytes = [];
     let kept = '{"rows":['.length;
     let full = false;
-    let total = 0;
+    let seen = 0;
     await scanMatches(file, src, timed, (r) => {
-      if (total >= offset && !full && rows.length < MAX_QUERY_ROWS) {
+      if (seen >= offset && !full && rows.length < MAX_QUERY_ROWS) {
         const b = Buffer.byteLength(JSON.stringify(r), 'utf8');
         // Keep rows while they alone fit; the exact size, with the tail, is settled below.
         if (kept + b + (rows.length > 0 ? 1 : 0) > MAX_ANSWER_BYTES) full = true;
@@ -109,20 +156,29 @@ function createDataHandler({ datasets, scanGate, docCache = null, now = Date.now
           rowBytes.push(b);
         }
       }
-      total += 1;
+      seen += 1;
+      return known === undefined || !(full || rows.length >= MAX_QUERY_ROWS);
     });
+    const total = known === undefined ? seen : known;
     // The page ends at the last row whose answer, tail included, fits in MAX_ANSWER_BYTES.
     const nextOf = (k) => (offset + k < total ? offset + k : null);
     let k = rows.length;
     while (k > 0 && answerSize(rowBytes, k, total, nextOf(k)) > MAX_ANSWER_BYTES) k -= 1;
-    return { rows: rows.slice(0, k), total, nextOffset: nextOf(k) };
+    return { rows: rows.slice(0, k), total, nextOffset: nextOf(k), counted: known === undefined ? seen : undefined };
   }
 
+  const ok = (p) => {
+    const bytes = Buffer.from(JSON.stringify({ rows: p.rows, total: p.total, nextOffset: p.nextOffset }), 'utf8');
+    if (bytes.length > MAX_ANSWER_BYTES) throw new Error('an answer passed 1 MB'); // never: the page is sized in page()
+    return { status: 200, bytes, rows: p.rows.length };
+  };
+
   /**
-   * One query on the contract's dataset.
-   * @returns {Promise<{status: number, bytes: Buffer, rows: number} | {busy: true, retryAfter: number}>}
+   * One query on the contract's dataset. `gone()` is true once the buyer's connection is gone.
+   * @returns {Promise<{status: number, bytes: Buffer, rows: number} | {busy: true, retryAfter: number}
+   *   | {unavailable: true} | {gone: true}>}
    */
-  async function answer(rec, bodyText) {
+  async function answer(rec, bodyText, { gone = () => false } = {}) {
     const query = readQuery(bodyText);
     if (!query.ok) return reply(400, 'bad_query', query.message);
     const ds = DATASET_ID_RE.test(String(rec && rec.datasetId)) ? datasets(rec.datasetId) : null;
@@ -130,31 +186,38 @@ function createDataHandler({ datasets, scanGate, docCache = null, now = Date.now
     const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
     if (!checked.ok) return reply(400, 'bad_query', checked.message);
     const match = compileFilter({ where: checked.where, q: checked.q }, ds.fields);
+    let st;
+    try { st = fs.statSync(ds.file); } catch { return UNAVAILABLE; }
+    const key = countKeyOf(ds.file, st, ds.fields, checked.where, checked.q);
+    const known = counts.get(key);
+    // Past the known total there is nothing to read.
+    if (known !== undefined && query.offset >= known) return ok({ rows: [], total: known, nextOffset: null });
     const slot = scanGate.acquire();
-    if (!slot) return { busy: true, retryAfter: SCAN_BUSY_RETRY_AFTER_S };
-    const release = await slot;
+    if (!slot) return BUSY;
+    const release = await slotWithin(slot, gateWaitMs);
+    if (!release) return BUSY;
     try {
+      if (gone()) return { gone: true };
       const src = datasetSource(ds.file, byteCap, docCache);
-      if (src.error) return reply(503, 'dataset_unavailable', 'This dataset\'s file cannot be read on the seller\'s side.');
+      if (src.error) return UNAVAILABLE;
       let p;
       try {
-        p = await page(ds.file, src, match, query.offset);
+        p = await page(ds.file, src, match, query.offset, known);
       } catch (e) {
         if (e === TIMEOUT) return reply(504, 'query_timeout', `The filter ran past ${Math.round(timeoutMs / 1000)} s. Narrow it.`);
         throw e;
       }
+      if (p.counted !== undefined) counts.set(key, p.counted);
       if (p.rows.length === 0 && query.offset < p.total) {
         return reply(500, 'row_too_large', `Row ${query.offset} of this query is larger than 1 MB, so it cannot be answered here. Ask from offset ${query.offset + 1} to pass it.`);
       }
-      const bytes = Buffer.from(JSON.stringify(p), 'utf8');
-      if (bytes.length > MAX_ANSWER_BYTES) throw new Error('an answer passed 1 MB'); // never: the page is sized above
-      return { status: 200, bytes, rows: p.rows.length };
+      return ok(p);
     } finally {
       release();
     }
   }
 
-  return { terms, answer };
+  return { terms, answer, stats };
 }
 
 // ── the agent's datasets, as the runtime serves them ───────────────────────────────────────────────────────────────
@@ -233,5 +296,5 @@ function sellsDataByContract(agentDir) {
 
 module.exports = {
   createDataHandler, agentDatasets, sellsDataByContract, readQuery,
-  DATA_QUERY_PATH, QUERY_BODY_MAX, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_TIMEOUT_MS,
+  DATA_QUERY_PATH, QUERY_BODY_MAX, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_TIMEOUT_MS, GATE_WAIT_MS,
 };

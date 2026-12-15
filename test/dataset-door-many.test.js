@@ -137,6 +137,7 @@ function fixture(jobs, opts = {}) {
     unitPrice: opts.getUnitPrice ? undefined : '0.0001',
     getUnitPrice: opts.getUnitPrice,
     scanGate: opts.scanGate,
+    countCache: opts.countCache,
     maxBytes: opts.maxBytes,
     secret: SECRET,
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
@@ -1445,6 +1446,21 @@ test('I-2 residual: the read cap is per data agent — a page names its agent an
     }
     assert.equal(f.getJobCalls.length, 41);
   } finally {
+    f.cleanup();
+  }
+});
+
+test('2B Task 3 fix round 1 (M1): the door keeps its quote counts in the count cache it is given (the dispatcher\'s one, shared with data contracts)', async () => {
+  const kept = new Map();
+  const f = fixture({}, { countCache: { get: (k) => kept.get(k), set: (k, v) => { kept.set(k, v); } } });
+  const { port, close } = await serve(f.door);
+  try {
+    const q = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }] }));
+    assert.equal(q.json.matchCount, 4);
+    assert.deepEqual([...kept.values()], [4], 'the count is in the given cache');
+    assert.ok(!([...kept.keys()][0]).startsWith('contract-query|'), 'a door key is never a contract query\'s');
+  } finally {
+    await close();
     f.cleanup();
   }
 });

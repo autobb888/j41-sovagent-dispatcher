@@ -84,7 +84,13 @@ function fromSats(sats) {
   return `${neg ? '-' : ''}${whole}${frac ? `.${frac}` : ''}`;
 }
 
-/** Split text so each piece's JSON form fits a frame. */
+/** The first half of a UTF-16 surrogate pair (a character outside the BMP). */
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
+
+/**
+ * Split text so each piece's JSON form fits a frame. Fix round 1 (M2): a cut never falls between the two halves of a
+ * character, so each piece is valid UTF-8 on its own and the pieces' bytes, joined, are the text's bytes.
+ */
 function pieces(text) {
   const out = [];
   let rest = text;
@@ -95,6 +101,7 @@ function pieces(text) {
       bytes = Buffer.byteLength(JSON.stringify(rest.slice(0, n)), 'utf8')) {
       n = Math.max(1, Math.min(n - 1, Math.floor((n * CHUNK_JSON_MAX) / bytes)));
     }
+    if (n < rest.length && isHighSurrogate(rest.charCodeAt(n - 1))) n = n > 1 ? n - 1 : 2;
     out.push(rest.slice(0, n));
     rest = rest.slice(n);
   }
@@ -325,6 +332,8 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
       if (!res.writableEnded) res.end(`${JSON.stringify({ o: outcome })}\n`);
     };
     return {
+      /** Fix round 1 (I2): the buyer has gone (the relay closed the seller's connection) or the answer has ended. */
+      gone: () => Boolean(res.destroyed || res.writableEnded),
       seal,
       bytesOf,
       sealBytes,
@@ -415,7 +424,10 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     const t = now();
     const deposits = BigInt(L.creditedSats || '0') + BigInt(L.carriedSats || '0');
     const held = inflight.get(nonce) || 0n;
-    if (metered && deposits - BigInt(L.cumPriceSats || '0') - held <= 0n) {
+    const free = deposits - BigInt(L.cumPriceSats || '0') - held;
+    // Fix round 1 (M3): a query's price is known before it runs, so one the balance cannot pay is refused like an empty
+    // balance; nothing is overdrawn.
+    if (metered && (free <= 0n || (isData && free < toSats(String(terms.unitPrice))))) {
       // I4: a checkpoint proposal at the seller's totals; once the buyer countersigns, the statement goes to Junction41.
       afterCheckpoint(nonce);
       return out.refuse(reqId, 402, 'no_credit', { checkpoint: proposal(nonce, rec, ch) });
@@ -717,8 +729,11 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
    * 2B Task 3: one query on a data contract. Admission is the contract's own limits (a pass holds one unit of its daily
    * cap while the query runs, so concurrent queries never pass it), then the dataset's pool; the handler then reads the
    * file through the dispatcher's scan gate. Its answer is sealed like a model answer (part 0 with status and headers),
-   * then the receipt: one unit when the status is below 400, else nothing charged. A busy gate, or a handler that
-   * fails, is a content-free refusal (503), not a call. No idempotency key: a repeat is a new query and a new charge.
+   * then the receipt: one unit when the status is below 400, else nothing charged. A busy gate, or a dataset that cannot
+   * be read (the file, or the handler failing), is a content-free refusal (503 dataset_busy, 503 dataset_unavailable),
+   * not a call. No idempotency key: a repeat is a new query and a new charge.
+   * Fix round 1: the contract's hold (its cap unit and concurrency slot) is released on every path, a throw included
+   * (I1); a buyer gone after the gate wait or before the settle is not charged and the receipt chain does not move (I2).
    */
   async function admitAndQuery({ nonce, rec, terms, out, reqId, reqCommit, bodyIn, metered, unitPriceSats, t }) {
     const lim = limitsFor(nonce, rec, terms);
@@ -733,33 +748,35 @@ function createServeEngine({ seller, store, client, upstreamConfig, upstream = n
     }
     let a = null;
     try {
-      a = await data.answer(rec, bodyIn);
+      a = await data.answer(rec, bodyIn, { gone: out.gone });
     } catch (e) {
       log(`contract ${nonce.slice(0, 12)}… query failed: ${String((e && e.message) || e).slice(0, 200)}`);
     } finally {
       slot();
     }
-    if (a && a.busy) {
+    let receiptBytes;
+    try {
+      if (a && a.busy) return out.refuse(reqId, 503, 'dataset_busy', { retryAfter: a.retryAfter });
+      if (a && a.gone) return out.finish('error');
+      // {unavailable} (a file that cannot be read) has no status: it and a handler that failed are one refusal (M5).
+      if (!a || !Number.isInteger(a.status) || !Buffer.isBuffer(a.bytes)) return out.refuse(reqId, 503, 'dataset_unavailable');
+      const pcs = pieces(a.bytes.toString('utf8'));
+      pcs.forEach((chunk, i) => {
+        const msg = { reqId, reqCommit, part: i, last: i === pcs.length - 1, chunk };
+        if (i === 0) Object.assign(msg, { status: a.status, headers: { 'content-type': 'application/json' } });
+        out.seal(reqId, msg);
+      });
+      // The buyer may have gone while the answer was read or sent: nothing is charged and the chain stays where it is.
+      if (out.gone()) return out.finish('error');
+      const charged = a.status < 400;
+      const unitsIn = charged ? 1 : 0;
+      const price = metered && charged ? unitPriceSats : 0n;
+      const resultHash = crypto.createHash('sha256').update(a.bytes).digest('hex');
+      receiptBytes = settle({ nonce, out, reqId, reqCommit, unitsIn, unitsOut: 0, price, t, resultHash });
+      lim.charge(unitsIn);
+    } finally {
       mine.done();
-      return out.refuse(reqId, 503, 'dataset_busy', { retryAfter: a.retryAfter });
     }
-    if (!a || !Number.isInteger(a.status) || !Buffer.isBuffer(a.bytes)) {
-      mine.done();
-      return out.refuse(reqId, 503, 'dataset_unavailable');
-    }
-    const pcs = pieces(a.bytes.toString('utf8'));
-    pcs.forEach((chunk, i) => {
-      const msg = { reqId, reqCommit, part: i, last: i === pcs.length - 1, chunk };
-      if (i === 0) Object.assign(msg, { status: a.status, headers: { 'content-type': 'application/json' } });
-      out.seal(reqId, msg);
-    });
-    const charged = a.status < 400;
-    const unitsIn = charged ? 1 : 0;
-    const price = metered && charged ? unitPriceSats : 0n;
-    const resultHash = crypto.createHash('sha256').update(a.bytes).digest('hex');
-    const receiptBytes = settle({ nonce, out, reqId, reqCommit, unitsIn, unitsOut: 0, price, t, resultHash });
-    lim.charge(unitsIn);
-    mine.done();
     out.sealBytes(reqId, receiptBytes);
     out.finish(OUTCOME_OF(a.status));
   }

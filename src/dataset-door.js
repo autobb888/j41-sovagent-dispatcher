@@ -285,6 +285,11 @@ function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {
   };
 }
 
+/** The counts kept per file version, fields and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
+function createCountCache() {
+  return createLru(QUOTE_COUNT_CACHE_MAX);
+}
+
 function createLru(max) {
   const map = new Map();
   return {
@@ -546,7 +551,9 @@ function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
   // 2B Task 3: the dispatcher makes ONE gate and one parsed-document cache and gives both to the door and to every data
   // contract's handler (cli.js datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
-  scanGate = createScanGate(), docCache = createDocCache(),
+  // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
+  // count in the same bounded LRU (its keys start 'contract-query|', never a file path, so neither reads the other's).
+  scanGate = createScanGate(), docCache = createDocCache(), countCache = createCountCache(),
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -688,7 +695,7 @@ function createOrchardDoor({
     buyerKeys.set(key, { at: now(), addresses });
     return addresses;
   }
-  const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
+  const quoteCounts = countCache;
   const quoteMisses = createMissLimit({ now });
   const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
   const openBuyerLimit = createMissLimit({ perWindow: OPEN_PER_BUYER_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
@@ -1077,6 +1084,7 @@ module.exports = {
   primaryAddressesVia,
   createScanGate,
   createDocCache,
+  createCountCache,
   datasetSource,
   scanMatches,
   SCAN_BUSY_RETRY_AFTER_S,

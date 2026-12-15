@@ -59,6 +59,7 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {object} [o.scanGate] - 2B Task 3: the dispatcher's one dataset scan gate (the door's); none, no data contract
  *   is served (its queries are refused 503, never read through a second gate)
  * @param {object} [o.docCache] - 2B Task 3: the door's parsed-document cache, shared
+ * @param {object} [o.countCache] - 2B Task 3 fix round 1 (M1): the dispatcher's count cache, shared with the door
  */
 function createContractRuntime({
   iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
@@ -69,7 +70,7 @@ function createContractRuntime({
   context = null,
   // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
   emit = () => {},
-  scanGate = null, docCache = null,
+  scanGate = null, docCache = null, countCache = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -117,7 +118,7 @@ function createContractRuntime({
   };
 
   store.start();
-  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache }) : null;
+  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache }) : null;
   const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);

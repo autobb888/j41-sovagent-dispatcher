@@ -315,5 +315,5 @@ function _resetPools() {
 
 module.exports = {
   createPool, poolFor, dataPoolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, poolStats, _resetPools,
-  DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_BOUND,
+  DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_BOUND, QUEUE_WAIT_MS,
 };
