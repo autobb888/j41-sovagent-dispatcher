@@ -131,6 +131,7 @@ function fixture(jobs, opts = {}) {
   ], opts.catalogA);
   const b = makeAgent(root, 'agent-b', [{ id: 'orchard-2026', rows: apples(3), amount: '0.0005' }]);
   const getJobCalls = [];
+  const keysCalls = [];
   const door = createOrchardDoor({
     docPath: TEMPLATE,
     unitPrice: opts.getUnitPrice ? undefined : '0.0001',
@@ -147,10 +148,14 @@ function fixture(jobs, opts = {}) {
       return job;
     },
     sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
-    identityAddresses: async (id) => (id === BUYER ? ['Rbuyer'] : []),
+    identityAddresses: async (id) => {
+      keysCalls.push(id);
+      const known = opts.buyerKeys || { [BUYER]: ['Rbuyer'] };
+      return Object.prototype.hasOwnProperty.call(known, id) ? known[id] : [];
+    },
     ...(opts.now ? { now: opts.now } : {}),
   });
-  return { root, a, b, door, getJobCalls, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, a, b, door, getJobCalls, keysCalls, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
 test('catalog.json serves the exact published bytes', async () => {
@@ -1125,8 +1130,9 @@ test('I-2: a job not found or not paid is kept 60 s per route, so repeated opens
   const jobs = { 'job-u': { ...v2Job('job-u', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }), payment: { verified: false } } };
   const f = fixture(jobs, { now: () => clock });
   try {
-    for (let i = 0; i < 5; i += 1) assert.equal((await f.door.openGrant(openBody('job-none'))).error, 'DATA_NOT_PAID');
-    for (let i = 0; i < 5; i += 1) assert.equal((await f.door.openGrant(openBody('job-u'))).error, 'DATA_NOT_PAID');
+    // Four each: with the open inside the 60 s, nine, under the buyer's ten a minute (I-2 residual).
+    for (let i = 0; i < 4; i += 1) assert.equal((await f.door.openGrant(openBody('job-none'))).error, 'DATA_NOT_PAID');
+    for (let i = 0; i < 4; i += 1) assert.equal((await f.door.openGrant(openBody('job-u'))).error, 'DATA_NOT_PAID');
     assert.deepEqual(f.getJobCalls.map(([j]) => j), ['job-none', 'job-u'], 'one read each');
     // Paid now, but inside the 60 s the miss stands; after it the job is read again and opens.
     jobs['job-u'].payment = { verified: true };
@@ -1150,17 +1156,18 @@ test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (4
   const door = { ...f.door, openGrant: async (b) => { calls.push(b && b.jobId); return f.door.openGrant(b); } };
   const { port, close } = await serve(door);
   try {
+    // From a key that is not the buyer's (I-2 residual: the buyer's own key has ten a minute, the door ten reads).
     for (let i = 0; i < 30; i += 1) {
-      const r = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody(`job-${i}`) });
+      const r = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody(`job-${i}`, nowTs(), 'Rother') });
       assert.equal(r.status, 403, `open ${i}: ${r.text}`);
-      assert.equal(r.json.error, 'DATA_NOT_PAID');
+      assert.equal(r.json.error, 'DATA_OPEN_SIGNER');
     }
     const limited = await request(port, '/j41/datasets/open', { method: 'POST', body: openBody('job-x') });
     assert.equal(limited.status, 429, limited.text);
     assert.equal(limited.json.error, 'DATA_OPEN_RATE_LIMITED');
     assert.ok(Number(limited.headers['retry-after']) >= 1 && Number(limited.headers['retry-after']) <= 60);
     assert.equal(calls.length, 30, 'the 31st open did no work');
-    assert.equal(f.getJobCalls.length, 30);
+    assert.equal(f.getJobCalls.length, 0);
     clock += 60_000;
     // A body over the cap is refused unread; a stale Ts is named.
     // readBody answers 413 and drops the connection, so a client may see either.
@@ -1168,7 +1175,7 @@ test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (4
       .catch((e) => ({ status: e.code }));
     assert.ok([413, 'ECONNRESET', 'EPIPE'].includes(big.status), String(big.status));
     assert.equal(calls.length, 30, 'an oversized body is not opened');
-    assert.equal(f.getJobCalls.length, 30);
+    assert.equal(f.getJobCalls.length, 0);
     // Just under the cap is read.
     const fits = await request(port, '/j41/datasets/open', { method: 'POST', body: { ...openBody('job-w'), pad: 'x'.repeat(3600) } });
     assert.equal(fits.status, 403, fits.text);
@@ -1233,6 +1240,211 @@ test('M-3: a paid catalog job is served at its hired unit price and currency, no
     assert.equal(b.json.error, 'DATASET_UNIT_PRICE');
   } finally {
     await close();
+    f.cleanup();
+  }
+});
+
+// ── final fix wave (I-2 residual): an open is checked against the CLAIMED buyer's primary addresses before any job is
+// read; 10 opens a minute per buyer identity; 10 uncached job reads a minute per data agent, door-wide ──
+
+const { OPEN_PER_BUYER_PER_MINUTE, JOB_READS_PER_MINUTE } = require('../src/dataset-door');
+const BUYER2 = 'pippinbuyer.agentplatform@';
+const KEYS2 = { [BUYER]: ['Rbuyer'], [BUYER2]: ['Rbuyer2'] };
+/** An open of jobId, claiming buyer, signed by address (the test verifier accepts ok:<message>:<address>). */
+const openAs = (buyer, address, jobId, ts = nowTs()) => ({
+  jobId, timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${buyer}:${address}`, address, buyer,
+});
+
+test('I-2 residual: 30 opens a minute with made-up job ids from one self-made key read no job; the buyer still opens', async () => {
+  let clock = Date.now();
+  const jobs = { 'job-real': v2Job('job-real', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
+  const f = fixture(jobs, { now: () => clock });
+  const { port, close } = await serve(f.door);
+  try {
+    // The key signs correctly for itself, but it is no primary address of the identity it claims (a real buyer's, or
+    // a made-up one).
+    for (let i = 0; i < 30; i += 1) {
+      const claimed = i % 2 === 0 ? BUYER : `madeup${i}@`;
+      const r = await request(port, '/j41/datasets/open', { method: 'POST', body: openAs(claimed, 'Rselfmade', `job-fake-${i}`) });
+      assert.equal(r.status, 403, `open ${i}: ${r.text}`);
+      assert.equal(r.json.error, 'DATA_OPEN_SIGNER');
+    }
+    assert.equal(f.getJobCalls.length, 0, 'no job is read for an open whose key is not the claimed buyer\'s');
+    assert.equal(f.keysCalls.filter((id) => id === BUYER).length, 1, 'the claimed buyer\'s keys are read once and kept');
+    // Not even for a real paid job.
+    clock += 60_000;
+    const named = await request(port, '/j41/datasets/open', { method: 'POST', body: openAs(BUYER, 'Rselfmade', 'job-real') });
+    assert.equal(named.json.error, 'DATA_OPEN_SIGNER');
+    assert.equal(f.getJobCalls.length, 0);
+    // The buyer's own open still works: one read, and the rows.
+    const ok = await request(port, '/j41/datasets/open', { method: 'POST', body: openAs(BUYER, 'Rbuyer', 'job-real') });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(typeof ok.json.token, 'string');
+    assert.deepEqual(f.getJobCalls, [['job-real', undefined]]);
+    const rows = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(ok.json.token));
+    assert.equal(rows.status, 200, rows.text);
+    assert.equal(rows.json.count, 12);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('I-2 residual: a key of another identity cannot open the buyer\'s job by naming itself (the job\'s buyer is checked too)', async () => {
+  const jobs = { 'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
+  const f = fixture(jobs, { buyerKeys: KEYS2 });
+  try {
+    // BUYER2 signs as itself and names the job's buyer's i-address: the claimed buyer's keys pass, the job's do not.
+    const r = await f.door.openGrant({ ...openAs(BUYER2, 'Rbuyer2', 'job-1'), iAddress: BUYER });
+    assert.equal(r.error, 'DATA_OPEN_SIGNER');
+    assert.equal(r.token, undefined);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('I-2 residual: 10 opens a minute per buyer identity (429, Retry-After); a refused signature spends none of them', async () => {
+  assert.equal(OPEN_PER_BUYER_PER_MINUTE, 10);
+  let clock = Date.now();
+  const jobs = {
+    'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
+    'job-2': v2Job('job-2', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012', buyer: BUYER2 }),
+  };
+  const f = fixture(jobs, { now: () => clock, buyerKeys: { ...KEYS2, 'RussetHire.AgentPlatform': ['Rbuyer'] } });
+  const { port, close } = await serve(f.door);
+  const post = (body) => request(port, '/j41/datasets/open', { method: 'POST', body });
+  try {
+    // Someone without the buyer's key names the buyer: refused, and the buyer's minute is untouched.
+    for (let i = 0; i < 5; i += 1) assert.equal((await f.door.openGrant(openAs(BUYER, 'Rselfmade', 'job-1'))).error, 'DATA_OPEN_SIGNER');
+    for (let i = 0; i < 10; i += 1) {
+      const r = await post(openAs(BUYER, 'Rbuyer', 'job-1'));
+      assert.equal(r.status, 200, `open ${i}: ${r.text}`);
+    }
+    const limited = await post(openAs(BUYER, 'Rbuyer', 'job-1'));
+    assert.equal(limited.status, 429, limited.text);
+    assert.equal(limited.json.error, 'DATA_OPEN_RATE_LIMITED');
+    assert.match(limited.json.message, /buyer identity/);
+    assert.equal(limited.headers['retry-after'], '60');
+    // The same identity however it is spelled.
+    const spelled = await f.door.openGrant(openAs('RussetHire.AgentPlatform', 'Rbuyer', 'job-1'));
+    assert.equal(spelled.error, 'DATA_OPEN_RATE_LIMITED');
+    // Another buyer has a minute of their own; the buyer's comes back after it.
+    assert.equal((await post(openAs(BUYER2, 'Rbuyer2', 'job-2'))).status, 200);
+    clock += 60_000;
+    assert.equal((await post(openAs(BUYER, 'Rbuyer', 'job-1'))).status, 200);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('I-2 residual: 10 uncached job reads a minute per data agent, door-wide — then 503 with Retry-After; kept answers are free', async () => {
+  assert.equal(JOB_READS_PER_MINUTE, 10);
+  let clock = Date.now();
+  const jobs = {
+    'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
+    'job-2': v2Job('job-2', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012', buyer: BUYER2 }),
+  };
+  const f = fixture(jobs, { now: () => clock, buyerKeys: KEYS2 });
+  const { port, close } = await serve(f.door);
+  const post = (body) => request(port, '/j41/datasets/open', { method: 'POST', body });
+  try {
+    const token = (await post(openAs(BUYER, 'Rbuyer', 'job-1'))).json.token;
+    assert.equal(typeof token, 'string');
+    // A burst: the buyer's other nine opens name jobs that do not exist; each costs one read.
+    for (let i = 0; i < 9; i += 1) assert.equal((await post(openAs(BUYER, 'Rbuyer', `job-none-${i}`))).json.error, 'DATA_NOT_PAID');
+    assert.equal(f.getJobCalls.length, 10);
+    // The ten are spent: another buyer's open of their own real job is busy, and reads nothing.
+    const busy = await post(openAs(BUYER2, 'Rbuyer2', 'job-2'));
+    assert.equal(busy.status, 503, busy.text);
+    assert.equal(busy.json.error, 'DATASET_BUSY');
+    assert.equal(busy.headers['retry-after'], '60');
+    assert.equal(f.getJobCalls.length, 10);
+    // Kept answers cost nothing: a kept miss, and the paid job's kept view (its pages are served).
+    assert.equal((await post(openAs(BUYER2, 'Rbuyer2', 'job-none-0'))).json.error, 'DATA_NOT_PAID');
+    const kept = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(token));
+    assert.equal(kept.status, 200, kept.text);
+    assert.equal(kept.json.count, 12);
+    assert.equal(f.getJobCalls.length, 10);
+    // Once the view is old, a page needs a read: busy, with the rest of the minute as Retry-After.
+    clock += JOB_VIEW_TTL_MS;
+    const page = await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(token));
+    assert.equal(page.status, 503, page.text);
+    assert.equal(page.json.error, 'DATASET_BUSY');
+    assert.equal(page.headers['retry-after'], '30');
+    assert.equal(page.json.items, undefined);
+    assert.equal(f.getJobCalls.length, 10);
+    // The next minute reads again.
+    clock += 30_000;
+    assert.equal((await post(openAs(BUYER2, 'Rbuyer2', 'job-2'))).status, 200);
+    assert.equal((await request(port, `/j41/datasets/${IA}/orchard-2026`, bearer(token))).status, 200);
+    assert.equal(f.getJobCalls.length, 12);
+  } finally {
+    await close();
+    f.cleanup();
+  }
+});
+
+test('I-2 residual: the read cap is per data agent — a page names its agent and spends its ten only; an open or a legacy page spends each agent\'s', async () => {
+  let clock = Date.now();
+  const jobs = {};
+  for (let i = 0; i < 10; i += 1) jobs[`job-a${i}`] = v2Job(`job-a${i}`, { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' });
+  jobs['job-b'] = v2Job('job-b', { seller: IB, dataset: 'orchard-2026', where: [], amount: '0.0015', buyer: BUYER2 });
+  jobs['job-l'] = {
+    id: 'job-l', buyerVerusId: BUYER2, amount: '0.0002', payment: { verified: true },
+    reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+    datasetTerms: { v: 1, color: 'red', taste: 'sweet', canonical: '{"color":"red","taste":"sweet","v":1}', hash: '6c1c0f1cf3f0a8f2c1d3a1f2e0d4c5b6a7980f1e2d3c4b5a69788796a5b4c3d2' },
+  };
+  const f = fixture(jobs, { now: () => clock, buyerKeys: KEYS2, sellerAware: true });
+  const tokenOf = async (buyer, address, jobId) => {
+    const r = await f.door.openGrant(openAs(buyer, address, jobId));
+    assert.equal(typeof r.token, 'string', `${jobId}: ${JSON.stringify(r)}`);
+    return r.token;
+  };
+  try {
+    const tokensA = [];
+    for (let i = 0; i < 10; i += 1) tokensA.push(await tokenOf(BUYER, 'Rbuyer', `job-a${i}`));
+    // An open names no seller: the dispatcher may read it through every data agent, so each agent's ten are spent.
+    const full = await f.door.openGrant(openAs(BUYER2, 'Rbuyer2', 'job-b'));
+    assert.equal(full.error, 'DATASET_BUSY');
+    assert.equal(full.retryAfter, 60);
+    assert.equal(f.getJobCalls.length, 10);
+
+    clock += 60_000; // a new minute; every view is old
+    const tokenB = await tokenOf(BUYER2, 'Rbuyer2', 'job-b');
+    const tokenL = await tokenOf(BUYER2, 'Rbuyer2', 'job-l'); // each agent: 2 reads
+    clock += JOB_VIEW_TTL_MS;
+    // Pages named to agent A: eight more reads fill A's ten.
+    for (let i = 0; i < 8; i += 1) {
+      const rows = await f.door.rowsForDataset(IA, 'orchard-2026', tokensA[i], new URLSearchParams());
+      assert.equal(rows && rows.count, 12, JSON.stringify(rows));
+    }
+    assert.deepEqual(f.getJobCalls.at(-1), ['job-a7', IA]);
+    const busyA = await f.door.rowsForDataset(IA, 'orchard-2026', tokensA[8], new URLSearchParams());
+    assert.equal(busyA && busyA.error, 'DATASET_BUSY');
+    assert.equal(busyA.retryAfter, 30);
+    // A legacy page names no seller: A's ten are spent, so it is busy too.
+    const legacy = await f.door.rowsForToken(tokenL, new URLSearchParams());
+    assert.equal(legacy && legacy.error, 'DATASET_BUSY');
+    assert.equal(f.getJobCalls.length, 20);
+    // Agent B has spent two of its ten: its page is read and served.
+    const rowsB = await f.door.rowsForDataset(IB, 'orchard-2026', tokenB, new URLSearchParams());
+    assert.equal(rowsB && rowsB.count, 3, JSON.stringify(rowsB));
+    assert.deepEqual(f.getJobCalls.at(-1), ['job-b', IB]);
+
+    clock += 60_000; // a third minute: agent B spends its ten on pages asked at its path for jobs it did not sell
+    for (let i = 0; i < 10; i += 1) assert.equal(await f.door.rowsForDataset(IB, 'orchard-2026', tokensA[i], new URLSearchParams()), null);
+    assert.equal(f.getJobCalls.length, 31);
+    // Agent A has all ten, but a legacy page may be read through B as well: busy, and A is not charged for it.
+    const legacyB = await f.door.rowsForToken(tokenL, new URLSearchParams());
+    assert.equal(legacyB && legacyB.error, 'DATASET_BUSY');
+    assert.equal(f.getJobCalls.length, 31);
+    for (let i = 0; i < 10; i += 1) {
+      const rows = await f.door.rowsForDataset(IA, 'orchard-2026', tokensA[i], new URLSearchParams());
+      assert.equal(rows && rows.count, 12, `page ${i}: ${JSON.stringify(rows)}`);
+    }
+    assert.equal(f.getJobCalls.length, 41);
+  } finally {
     f.cleanup();
   }
 });

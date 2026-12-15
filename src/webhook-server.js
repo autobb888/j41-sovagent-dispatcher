@@ -30,6 +30,12 @@ const DATASET_ERROR_STATUS = {
   DATASET_SELLER_UNKNOWN: 404,
 };
 
+// POST /j41/datasets/open: the refusals that are not 403 (I-2 residual).
+const OPEN_REFUSAL_STATUS = {
+  DATA_OPEN_RATE_LIMITED: 429,
+  DATASET_BUSY: 503,
+};
+
 /** A dataset refusal: the code, the message and the price fields it carries; never a row. */
 function sendCatalogDatasetError(res, rows) {
   const status = DATASET_ERROR_STATUS[rows.error] || 400;
@@ -312,7 +318,8 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
         return;
       }
       // Final fix wave (I-2): a per-client limit before any work, then a capped body; the door then checks the Ts,
-      // the signature and the job (a job not found or not paid is kept a minute).
+      // the signature, that its key is a primary address of the buyer it claims, that buyer's opens a minute, and
+      // only then the job (a job not found or not paid is kept a minute; the door's job reads a minute are capped).
       if (typeof orchardDoor.admitOpen === 'function') {
         const admitted = orchardDoor.admitOpen(req.socket && req.socket.remoteAddress);
         if (!admitted || !admitted.ok) {
@@ -330,7 +337,12 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext) {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) parsed = {};
       try {
         const opened = await orchardDoor.openGrant(parsed);
-        res.writeHead(opened && opened.token ? 200 : 403, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' });
+        // I-2 residual: a buyer identity over its opens a minute is 429, a door over its job reads a minute is 503;
+        // both carry Retry-After. Every other refusal is 403.
+        const status = opened && opened.token ? 200 : (OPEN_REFUSAL_STATUS[opened && opened.error] || 403);
+        const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' };
+        if (status !== 200 && Number.isInteger(opened && opened.retryAfter) && opened.retryAfter > 0) headers['Retry-After'] = String(opened.retryAfter);
+        res.writeHead(status, headers);
         res.end(JSON.stringify(opened && opened.token
           ? { token: opened.token }
           : { error: (opened && opened.error) || 'denied', ...(opened && typeof opened.message === 'string' ? { message: opened.message } : {}) }));

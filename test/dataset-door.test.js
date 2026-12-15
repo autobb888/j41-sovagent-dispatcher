@@ -268,14 +268,16 @@ test('data-open refuses a valid signature from an R-address that is not a primar
   const forged = await door.openGrant(sign('Rattacker'));
   assert.equal(forged.error, 'DATA_OPEN_SIGNER');
   assert.equal(forged.token, undefined);
-  assert.deepEqual(asked, ['russethire.agentplatform@'], 'the job\'s buyer is looked up');
+  assert.deepEqual(asked, ['russethire.agentplatform@'], 'the claimed buyer is looked up (here also the job\'s buyer), once');
 
   // Any primary address of the buyer may sign (a multi-key identity).
   assert.equal(typeof (await door.openGrant(sign('Rbuyer'))).token, 'string');
   assert.equal(typeof (await door.openGrant(sign('Rcold'))).token, 'string');
 
-  // The lookup is of the JOB's buyer, as the job spells it (the request may spell the same buyer in another case).
-  const spelled = await doorFor(job()).openGrant(sign('Rbuyer', 'RussetHire.agentplatform@'));
+  // The claimed buyer is looked up as the request spells it, the job's buyer as the job spells it; Junction41's keys
+  // route answers a name in any case (I-2 residual: the claimed buyer is checked before the job is read).
+  const anyCase = async (id) => BUYER_PRIMARIES[String(id).toLowerCase()] || [];
+  const spelled = await doorFor(job(), docPath, { identityAddresses: anyCase }).openGrant(sign('Rbuyer', 'RussetHire.agentplatform@'));
   assert.equal(typeof spelled.token, 'string', JSON.stringify(spelled));
 
   // A request naming another buyer (and signed by that buyer's key) is not paid.

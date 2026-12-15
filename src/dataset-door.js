@@ -506,6 +506,42 @@ const OPEN_PER_MINUTE = 30;
 const OPEN_TS_SKEW_S = 300;
 const DATA_OPEN_BODY_LIMIT = 4096;
 
+// Final fix wave (I-2 residual): an open whose key is a primary address of the buyer it claims may be made this many
+// times a minute per buyer identity; and the door reads at most this many jobs a minute from Junction41 per data agent
+// (a kept view or a kept miss is not a read), so the rest of that agent's 30 a minute stays for its own accept and
+// deliver. Over it, the open or page is busy: 503 with Retry-After.
+const OPEN_PER_BUYER_PER_MINUTE = 10;
+const JOB_READS_PER_MINUTE = 10;
+const JOB_READ_AGENTS_MAX = 1024;
+
+/**
+ * Per data agent, job reads a window. admit(agents): when every agent named has a read left, each is charged one and
+ * { ok: true }; else nothing is charged and { ok: false, retryAfter } (seconds until the last of them has one again).
+ */
+function createJobReadLimit({ perWindow = JOB_READS_PER_MINUTE, windowMs = QUOTE_WINDOW_MS, now = Date.now } = {}) {
+  const agents = new Map();
+  return {
+    admit(names) {
+      const t = now();
+      const windows = [...new Set(names.map((n) => String(n || '')))].map((key) => {
+        let w = agents.get(key);
+        if (!w || t - w.start >= windowMs) {
+          if (!w && agents.size >= JOB_READ_AGENTS_MAX) agents.delete(agents.keys().next().value);
+          w = { start: t, n: 0 };
+          agents.set(key, w);
+        }
+        return w;
+      });
+      const spent = windows.filter((w) => w.n >= perWindow);
+      if (spent.length > 0) {
+        return { ok: false, retryAfter: Math.max(...spent.map((w) => Math.max(1, Math.ceil((w.start + windowMs - t) / 1000)))) };
+      }
+      for (const w of windows) w.n += 1;
+      return { ok: true };
+    },
+  };
+}
+
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
   scanGate = createScanGate(),
@@ -598,8 +634,19 @@ function createOrchardDoor({
   // review window closes while it is kept).
   // A job not found or not paid is kept JOB_MISS_TTL_MS per route (I-2): the seller a route names is part of the key,
   // so a miss through one data agent never hides the job from its own seller's route. A failed read is not kept.
+  // A read that is neither kept view nor kept miss spends one of JOB_READS_PER_MINUTE (I-2 residual): a route that
+  // names its seller, that data agent's; one that names none (the open, the legacy page), every data agent's, since
+  // the dispatcher may read it through each of them. Over it: { error: 'DATASET_BUSY', retryAfter }, and no read.
   const jobViews = createLru(JOB_CACHE_MAX);
   const jobMisses = createLru(JOB_CACHE_MAX);
+  const jobReads = createJobReadLimit({ now });
+  function readersOf(seller) {
+    if (seller) return [seller];
+    let list;
+    try { list = typeof sellers === 'function' ? sellers() : sellers; } catch { list = null; }
+    const named = Array.isArray(list) ? list.map((s) => s && s.iAddress).filter((a) => typeof a === 'string' && a) : [];
+    return named.length > 0 ? named : [''];
+  }
   async function paidJob(jobId, seller) {
     const id = String(jobId);
     const kept = jobViews.get(id);
@@ -607,6 +654,14 @@ function createOrchardDoor({
     const missKey = `${seller || ''}|${id}`;
     const missed = jobMisses.get(missKey);
     if (missed !== undefined && now() - missed < JOB_MISS_TTL_MS) return null;
+    const allowed = jobReads.admit(readersOf(seller));
+    if (!allowed.ok) {
+      return {
+        error: 'DATASET_BUSY',
+        retryAfter: allowed.retryAfter,
+        message: `The seller's door has read its share of jobs from Junction41 this minute. Try again in ${allowed.retryAfter} s.`,
+      };
+    }
     const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
     const view = paidView(job);
     if (view) jobViews.set(id, { at: now(), job });
@@ -635,6 +690,7 @@ function createOrchardDoor({
   const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
   const quoteMisses = createMissLimit({ now });
   const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
+  const openBuyerLimit = createMissLimit({ perWindow: OPEN_PER_BUYER_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
   // A paid job's served-row count, min(matching, bought), per file version, fields, terms and rows bought (I-1 c).
   const paidCounts = createLru(QUOTE_COUNT_CACHE_MAX);
 
@@ -747,10 +803,21 @@ function createOrchardDoor({
       if (typeof verifyMessage !== 'function' || !verifyMessage(message, address, signature)) {
         return { error: 'DATA_OPEN_SIGNATURE' };
       }
+      // I-2 residual: the key must be a primary address of the buyer the open CLAIMS (its keys read through Junction41
+      // and kept a minute; the answer must name that identity) before any job is read, so a self-made key reads no
+      // job. Then that buyer identity may open OPEN_PER_BUYER_PER_MINUTE times a minute (a refused key spends none).
+      const claimed = await buyerPrimaries(buyer);
+      if (!claimed || !claimed.includes(address)) return { error: 'DATA_OPEN_SIGNER' };
+      const perBuyer = openBuyerLimit.take(idKey(buyer));
+      if (!perBuyer.ok) {
+        return { error: 'DATA_OPEN_RATE_LIMITED', retryAfter: perBuyer.retryAfter, message: `Too many opens for this buyer identity. Try again in ${perBuyer.retryAfter} s.` };
+      }
       const paid = await paidJob(jobId);
+      if (paid && paid.error) return paid;
       if (!paid || !buyerMatches(paid.job, buyer, iAddress)) return { error: 'DATA_NOT_PAID' };
       // Fix round 1 (security): a signature over the buyer's NAME proves nothing by itself; the key that made it must
-      // be a primary address of the job's buyer, as the chain says (read through Junction41, never the request).
+      // be a primary address of the job's buyer, as the chain says (read through Junction41, never the request). The
+      // claimed buyer may match the job only through the iAddress the request names, so the job's buyer is checked too.
       const primaries = await buyerPrimaries(paid.job.buyerVerusId);
       if (!primaries || !primaries.includes(address)) return { error: 'DATA_OPEN_SIGNER' };
       const token = mintDatasetToken({
@@ -767,6 +834,7 @@ function createOrchardDoor({
       const body = readDatasetToken(token, secret);
       if (!body || Date.now() > Number(body.exp)) return null;
       const paid = await paidJob(body.jobId);
+      if (paid && paid.error) return paid;
       if (!paid) return null;
       if (paid.terms.version === 2 && paid.terms.dataset !== DEFAULT_DATASET_ID) return null;
       if (paid.terms.hash !== body.hash) return null;
@@ -910,6 +978,7 @@ function createOrchardDoor({
       const body = readDatasetToken(token, secret);
       if (!body || Date.now() > Number(body.exp)) return null;
       const paid = await paidJob(body.jobId, iAddress);
+      if (paid && paid.error) return paid;
       if (!paid) return null;
       if (paid.job.sellerVerusId !== iAddress) return null;
       const terms = paid.terms;
@@ -1015,6 +1084,8 @@ module.exports = {
   JOB_VIEW_TTL_MS,
   JOB_MISS_TTL_MS,
   OPEN_PER_MINUTE,
+  OPEN_PER_BUYER_PER_MINUTE,
+  JOB_READS_PER_MINUTE,
   OPEN_TS_SKEW_S,
   DATA_OPEN_BODY_LIMIT,
   termsFromJob,
