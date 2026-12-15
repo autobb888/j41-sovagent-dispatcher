@@ -13,7 +13,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const SP = require('../src/spend-policy');
-const { activeWorld, chatAnswer, UPSTREAM_TEXT, sats, amt } = require('./helpers/buyer-world');
+const { activeWorld, chatAnswer, UPSTREAM_TEXT, UNIT_PRICE, sats, amt, holdNextReceipt } = require('./helpers/buyer-world');
 const { decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 
 const CHAT = '/v1/chat/completions';
@@ -889,4 +889,104 @@ test('fix A2: with no count difference resume_checkpoint goes through as before'
   await t.engine.pauseResolution(t.localId, 'resume_checkpoint');
   assert.equal(t.w.records.get(t.id).state, 'active');
   assert.equal(t.checkpoints.length, cps + 1);
+});
+
+// ── 2B Task 4 fix round 2: the checkpoint is a barrier (model contracts too) ──
+const unitsOfCp = (cp) => Number(/\|Units:(\d+)\|/.exec(cp.text)[1]);
+const sellerCum = (t) => t.w.store.get(rec(t).nonce).ledger.cumUnits;
+const napMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('fix round 2: a checkpoint taken while a call is in flight waits for its receipt and signs it, no pause (model, 5 and 60 calls): due, checkpoint_required, a 402 co-signature and the closing checkpoint', { timeout: 120_000 }, async () => {
+  // One call's units (every call here is the same), for deposits that run out where a scenario needs.
+  const scout = await activeWorld();
+  await call(scout);
+  const per = BigInt(rec(scout).ledger.acc.units);
+  scout.engine.stop();
+  for (const N of [5, 60]) {
+    for (const scenario of ['due', 'required', 'cosign', 'end']) {
+      const name = `${scenario} after ${N}`;
+      const spend = per * BigInt(N + 1) * sats(UNIT_PRICE);
+      const over = { required: { deposit: amt(spend * 10n) }, cosign: { deposit: amt(spend) } }[scenario] || {};
+      const t = await activeWorld({}, over);
+      for (let i = 0; i < N; i += 1) assert.equal((await call(t)).status, 200, name);
+      const h = holdNextReceipt(t);
+      const a = call(t).then((o) => o.status, (e) => e.code);
+      await h.served;
+      // (A itself may have been refused checkpoint_required first, and its checkpoint taken: that is before A was served.)
+      const before = t.checkpoints.length;
+      assert.equal(BigInt(sellerCum(t)), per * BigInt(N + 1), name);
+      let b;
+      if (scenario === 'end') {
+        b = t.engine.endContract(t.localId, 'buyer').then(() => 'ended', (e) => e.code);
+      } else {
+        if (scenario === 'due') t.clock += 601;
+        b = call(t).then((o) => o.refused || o.status, (e) => e.code);
+      }
+      await napMs(50);
+      assert.equal(t.checkpoints.length, before, `${name}: nothing is signed while A's receipt is on its way`);
+      h.release();
+      assert.equal(await a, 200, name);
+      assert.equal(await b, { due: 200, required: 200, cosign: 'no_credit', end: 'ended' }[scenario], name);
+      assert.ok(!rec(t).paused, `${name}: no pause (${rec(t).paused && rec(t).paused.reason})`);
+      assert.equal(paused(t), 0, name);
+      const signed = t.checkpoints.slice(before);
+      assert.equal(BigInt(unitsOfCp(signed[0])), per * BigInt(N + 1), `${name}: the checkpoint signs A`);
+      if (scenario === 'end') assert.match(signed[0].text, /\|Final:1\|/);
+      const L = rec(t).ledger;
+      assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerCum(t), acc: sellerCum(t), pending: 0 }, name);
+      t.engine.stop();
+    }
+  }
+});
+
+test('fix round 2: a call opened before a checkpoint fell due does not go out while the checkpoint runs', async () => {
+  const t = await activeWorld();
+  for (let i = 0; i < 5; i += 1) await call(t);
+  const per = rec(t).ledger.acc.units / 5;
+  // Opened: its checks are done (no checkpoint was due), nothing is sent until it is read.
+  const s = await t.engine.contractCall(t.localId, chat(), { stream: true });
+  t.clock += 601;
+  const orig = t.client.relayFrames;
+  let drained = null;
+  t.client.relayFrames = async function* checkpointFirst(...args) {
+    t.client.relayFrames = orig;
+    // The due checkpoint's request: the opened call is read now, and given a head start.
+    drained = (async () => { let text = ''; for await (const chunk of s) text += chunk; return text; })();
+    await napMs(30);
+    yield* orig.apply(this, args);
+  };
+  assert.equal((await call(t)).status, 200);
+  assert.equal(JSON.parse(await drained).choices[0].message.content, UPSTREAM_TEXT);
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  assert.equal(unitsOfCp(t.checkpoints.at(-1)), 5 * per, 'the checkpoint signed the five calls before it');
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units }, { own: 7 * per, acc: 7 * per });
+  t.engine.stop();
+});
+
+test('fix round 2: a pool of six workers, 300 calls with jitter at the relay (model): checkpoints are taken, nothing pauses', { timeout: 120_000 }, async () => {
+  const t = await activeWorld();
+  const orig = t.client.relayFrames;
+  t.client.relayFrames = async function* jitter(...args) {
+    for await (const item of orig.apply(this, args)) {
+      await napMs(Math.floor(Math.random() * 4));
+      yield item;
+    }
+  };
+  let issued = 0;
+  const codes = {};
+  const worker = async () => {
+    while (issued < 300 && !rec(t).paused) {
+      issued += 1;
+      const c = await call(t).then((o) => String(o.status), (e) => e.code);
+      codes[c] = (codes[c] || 0) + 1;
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  assert.deepEqual(codes, { 200: 300 });
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerCum(t), acc: sellerCum(t), pending: 0 });
+  assert.ok(t.checkpoints.length >= 2, 'checkpoints were taken along the way');
+  t.engine.stop();
 });

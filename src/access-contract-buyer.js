@@ -29,7 +29,10 @@
  * called; an answered query is one unit of the buyer's own count, and every data receipt must carry resultHash, the
  * sha256 of the answer received (its parts' text joined, as UTF-8), or the contract pauses receipt_result_hash. Fix
  * round 1: every data receipt must bill exactly what the query was (unitsIn 1 for an answer, 0 otherwise; unitsOut 0),
- * or the contract pauses receipt_units; such a receipt is kept but never settled, and a data checkpoint is exact.
+ * or the contract pauses receipt_units; such a receipt is kept but never settled, and a data checkpoint is exact. Fix
+ * round 2 (both kinds): a checkpoint, a co-signature or a resync runs one at a time per contract, after the calls in flight
+ * there have settled (at most QUIET_WAIT_MS), and no call goes out meanwhile; a receipt stopped unsettled is still the
+ * seller's count (confirm_seller_count, the resume); a query's reason is its own receipt's.
  */
 
 const crypto = require('crypto');
@@ -94,6 +97,12 @@ const WINDOW = 4096;
 const MAX_REQUEST_FRAMES = 64;
 const CHECKPOINT_EVERY_CALLS = 100;
 const CHECKPOINT_EVERY_S = 600;
+/**
+ * 2B Task 4 fix round 2: how long a checkpoint waits for the content calls in flight on its contract before it goes ahead
+ * anyway (ms): the relay's idle timeout (the SDK cuts a call that receives nothing for a minute). A call still in flight
+ * past it is one whose caller holds its stream open.
+ */
+const QUIET_WAIT_MS = 60_000;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
 /** 1F: receipts the buyer keeps in revealable form, oldest first: the evidence for a contract dispute. */
 const RECEIPTS_KEPT = 64;
@@ -119,11 +128,14 @@ const DISPUTE_CHECK_S = 600;
 /**
  * Fable fix A2: how far the seller's count (its furthest receipt the ledger holds) is past the buyer's own, which a
  * resume would take as the buyer's count: { ownUnits, sellerUnits, extraUnits }, or null when it is not past it.
+ * 2B Task 4 fix round 2: a receipt stopped unsettled (receipt_units, receipt_result_hash: L.stopped) is one the ledger
+ * holds too.
  */
 function sellerCountGap(rec) {
   const L = rec && rec.ledger;
   if (!L || !L.acc || !L.own || !Number.isInteger(L.acc.units) || !Number.isInteger(L.own.units)) return null;
-  const sellerUnits = (Array.isArray(L.pending) ? L.pending : []).reduce((m, p) => (Number.isInteger(p && p.cumUnits) && p.cumUnits > m ? p.cumUnits : m), L.acc.units);
+  const held = [...(Array.isArray(L.pending) ? L.pending : []), L.stopped];
+  const sellerUnits = held.reduce((m, p) => (Number.isInteger(p && p.cumUnits) && p.cumUnits > m ? p.cumUnits : m), L.acc.units);
   const ownUnits = L.own.units;
   return sellerUnits > ownUnits ? { ownUnits, sellerUnits, extraUnits: sellerUnits - ownUnits } : null;
 }
@@ -236,6 +248,8 @@ function createBuyerEngine({
   nowMs = () => Date.now(),
   // Owner round: whether this buyer's end-of-contract reviews are sent (config.toml [contracts] public_reviews).
   publicReviews = () => true,
+  // 2B Task 4 fix round 2: QUIET_WAIT_MS (tests shorten it).
+  quietWaitMs = QUIET_WAIT_MS,
 }) {
   const running = new Map();
   /** Renewals whose switch is being made (switchDue never runs one twice at once). */
@@ -745,6 +759,47 @@ function createBuyerEngine({
   // ── Task 10: sealed calls, receipts, the ledger and pause ──────────────────────────────────────────────────────
   const chans = new Map();
   const inflight = new Map();
+  /**
+   * 2B Task 4 fix round 2: a checkpoint is a barrier. A checkpoint, a co-signature or a resync runs one at a time per
+   * contract; it waits until no content call is in flight there (every receipt the seller signed for them is settled), at
+   * most quietWaitMs; and no content call goes out until it is done. So the totals it compares with the buyer's own
+   * count, and signs, are the ones both sides hold: none of the seller's is still on its way back.
+   */
+  const barriers = new Map(); // nonce -> the barrier running there (a promise that resolves when it is done)
+  const quietWaiters = new Map(); // nonce -> the running barrier's wake-up, called when nothing is in flight
+  function whenQuiet(nonce) {
+    if (!inflight.get(nonce)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let timer = null;
+      const wake = (quiet) => {
+        clearTimeout(timer);
+        if (quietWaiters.get(nonce) === wake) quietWaiters.delete(nonce);
+        resolve(quiet);
+      };
+      timer = setTimeout(() => wake(false), quietWaitMs);
+      if (timer.unref) timer.unref();
+      quietWaiters.set(nonce, wake);
+    });
+  }
+  /** A content call has settled (or failed): the barrier waiting on its contract goes ahead once none is in flight. */
+  function wakeQuiet(nonce) {
+    const wake = quietWaiters.get(nonce);
+    if (wake && !inflight.get(nonce)) wake(true);
+  }
+  async function exclusive(nonce, fn) {
+    while (barriers.has(nonce)) await barriers.get(nonce);
+    let done;
+    barriers.set(nonce, new Promise((resolve) => { done = resolve; }));
+    try {
+      if (!(await whenQuiet(nonce))) {
+        log(`[contract] ${nonce.slice(0, 12)}… ${inflight.get(nonce)} call(s) still in flight after ${quietWaitMs / 1000}s: the checkpoint goes ahead`);
+      }
+      return await fn();
+    } finally {
+      barriers.delete(nonce);
+      done();
+    }
+  }
   const codeErr = (code, message, extra = {}) => Object.assign(new Error(message || code), { code }, extra);
   /** A report Junction41 will refuse again as it stands (a 4xx that is not a rate limit, a state to wait for, or a stale Ts). */
   const refusedForGood = (e) => Boolean(e && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429 && !['CONTRACT_STATE', 'CONTRACT_TS_STALE'].includes(e.code));
@@ -759,7 +814,7 @@ function createBuyerEngine({
 
   function freshLedger() {
     return { acc: { units: 0, priceSats: '0' }, own: { units: 0 }, calls: 0, pending: [], cp: { seq: 0, at: null, calls: 0 },
-      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure() };
+      faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure(), stopped: null };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -932,7 +987,8 @@ function createBuyerEngine({
    * I5, I6: one receipt against the ledger. Returns the reason to pause, or null.
    *
    * The reasons, first to last (2B Task 4 fix round 1). A receipt with more than one fault pauses for the first:
-   *   1. contradiction (the seller's own receipts disagree: a proof; callAttempts asks the chain first), receipt_shape;
+   *   1. contradiction (this receipt and the seller's own receipts kept disagree, or it disagrees with itself: a proof,
+   *      found as it is kept; fix round 2: only its own, not one another receipt made), receipt_shape;
    *   2. receipt_price, receipt_balance, receipt_backwards, divergence (the receipt's own arithmetic, its place in the
    *      chain, and the counts as settled);
    *   3. receipt_units: a data receipt bills other units than the query was (`expect`: unitsIn 1 for an answer below
@@ -940,18 +996,24 @@ function createBuyerEngine({
    *   4. receipt_result_hash: a data receipt names another answer (`answerBad`).
    * A data receipt paused for 3 or 4 is kept (the evidence above) but never settled: the seller's settled count, which a
    * checkpoint signs, does not move, and so it cannot make a divergence either. The buyer's own count takes the query
-   * as served or not (`ownUnits`); a dispute sets the two counts against the receipt kept.
+   * as served or not (`ownUnits`); a dispute sets the two counts against the receipt kept. Fix round 2: its totals are
+   * noted (L.stopped): still the seller's count, for confirm_seller_count and a resume.
    */
-  function settle(nonce, receipt, ownUnits, raw, { expect = null, answerBad = false } = {}) {
+  function settle(nonce, receipt, ownUnits, raw, opts) {
     // 1F: every receipt the seller signed is kept, in revealable form, before any check: a lying one is the evidence.
+    let found = null;
     if (raw) {
       const c = chainOf(nonce);
-      const found = c.add(raw);
+      found = c.add(raw);
       store.updateEvidence(nonce, (ev) => { ev.packs = c.packs(); if (found && !ev.found) ev.found = found; });
       // Fable fix A4: a receipt Junction41 would refuse (read exactly as it reads one) is never settled: it would count
       // in the ledger yet prove nothing, and leave a dispute no evidence. It is kept above; the contract pauses.
       if (readReceipt(raw) === null) return 'receipt_shape';
     }
+    const reason = settleCounts(nonce, receipt, ownUnits, raw, opts);
+    return found ? 'contradiction' : reason;
+  }
+  function settleCounts(nonce, receipt, ownUnits, raw, { expect = null, answerBad = false } = {}) {
     const r = store.get(nonce);
     const { unitPriceSats } = termsOf(r);
     const x = receipt || {};
@@ -969,7 +1031,10 @@ function createBuyerEngine({
       const L0 = ledgerOf(nonce);
       // A receipt that goes backwards pauses as that (below, as for any receipt); otherwise it stops here, unsettled.
       if (!(x.cumUnits - per < L0.acc.units || cumPrice - price < BigInt(L0.acc.priceSats))) {
-        edit(nonce, (L) => { L.own = { units: L.own.units + ownUnits }; });
+        edit(nonce, (L) => {
+          L.own = { units: L.own.units + ownUnits };
+          if (!L.stopped || x.cumUnits > L.stopped.cumUnits) L.stopped = { cumUnits: x.cumUnits, cumPriceSats: cumPrice.toString() };
+        });
         return unitsBad ? 'receipt_units' : 'receipt_result_hash';
       }
     }
@@ -1106,6 +1171,9 @@ function createBuyerEngine({
       let text = '';
       let receipt = null;
       let failed = true;
+      // Fix round 2: no content call goes out while a checkpoint, a co-signature or a resync runs on its contract. No
+      // await from the last look to the count in flight.
+      if (content) while (barriers.has(nonce)) await barriers.get(nonce);
       if (content) inflight.set(nonce, (inflight.get(nonce) || 0) + 1);
       try {
         for await (const ev of attempt(nonce, request)) {
@@ -1126,7 +1194,11 @@ function createBuyerEngine({
         throw e;
       } finally {
         // No await from here to the settlement below: a concurrent call cannot see this one counted out but unsettled.
-        if (content) inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
+        // Fix round 2: nor can a barrier woken here, which runs only at this generator's next await or yield.
+        if (content) {
+          inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
+          wakeQuiet(nonce);
+        }
       }
       // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
       const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
@@ -1153,10 +1225,9 @@ function createBuyerEngine({
           }
           // Fix round 1: a data receipt bills exactly one unit in for an answer, nothing for a refused or failed query.
           const expect = data ? { unitsIn: head.status < 400 ? 1 : 0, unitsOut: 0 } : null;
-          const bad = settle(nonce, receipt.receipt, own, receipt.raw, { expect, answerBad: hashBad });
           // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason (the
-          // order of the rest: settle).
-          const reason = contradiction(nonce) ? 'contradiction' : bad;
+          // order: settle). Fix round 2: the reason is this receipt's own; another query's contradiction is its own.
+          const reason = settle(nonce, receipt.receipt, own, receipt.raw, { expect, answerBad: hashBad });
           if (reason) {
             await pause(nonce, reason);
             paused = (store.get(nonce).paused && store.get(nonce).paused.reason) || reason;
@@ -1169,6 +1240,9 @@ function createBuyerEngine({
       if (data && head) yield { type: 'settled', receipt: receipt ? receipt.receipt : null, paused };
       if (!refusal) return;
       const why = refusal.reason;
+      // Fix round 2: a content call's checkpoint, co-signature or resync takes the contract's barrier; a control call's
+      // runs inside the barrier already (its checkpoint or resync).
+      const guarded = (fn) => (content ? exclusive(nonce, fn) : fn());
       if (why === 'key_confirm' && !tried.has(why)) {
         tried.add(why);
         edit(nonce, (L) => { L.kcDone = false; });
@@ -1176,15 +1250,15 @@ function createBuyerEngine({
       }
       if (why === 'checkpoint_required' && !tried.has(why)) {
         tried.add(why);
-        await checkpoint(nonce);
+        await guarded(() => checkpointNow(nonce));
         continue;
       }
       if (why === 'replay' && refusal.resync && Number.isInteger(refusal.resync.floor) && !tried.has(why)) {
         tried.add(why);
-        await resync(nonce, refusal.resync.floor);
+        await guarded(() => resyncNow(nonce, refusal.resync.floor));
         continue;
       }
-      if (refusal.status === 402 && refusal.checkpoint) await cosign(nonce, refusal.checkpoint);
+      if (refusal.status === 402 && refusal.checkpoint) await guarded(() => cosignNow(nonce, refusal.checkpoint));
       yield { type: 'refused', status: refusal.status, reason: why, msg: refusal };
       return;
     }
@@ -1230,13 +1304,18 @@ function createBuyerEngine({
     if (anyUnits) return null;
     const own = ledgerOf(nonce).own.units;
     // 2B Task 4 fix round 1: a data count is exact (one unit an answered query), so it has no tokenizer band: a seller
-    // total above the buyer's own count is a divergence, never signed.
+    // total above the buyer's own count is a divergence, never signed. Fix round 2: it is compared with nothing in flight
+    // (the barrier), so every receipt the seller signed for a query sent is in the buyer's own count by then.
     if (kindOf(store.get(nonce)) === 'data') return units > own ? 'divergence' : null;
     if (units * 100 > own * (100 + DIVERGENCE_PCT)) return 'divergence';
     return null;
   }
 
-  async function checkpoint(nonce, { final = false, adopt = 'within' } = {}) {
+  /** Fix round 2: a checkpoint takes the contract's barrier (its retries and the closing one included). */
+  function checkpoint(nonce, opts) {
+    return exclusive(nonce, () => checkpointNow(nonce, opts));
+  }
+  async function checkpointNow(nonce, { final = false, adopt = 'within' } = {}) {
     const ch = chanOf(nonce);
     const L = ledgerOf(nonce);
     let totals = { units: L.acc.units, priceSats: BigInt(L.acc.priceSats) };
@@ -1329,8 +1408,11 @@ function createBuyerEngine({
     return entry;
   }
 
-  /** A sealed 402 carries the seller's checkpoint at its totals: co-signed and posted when it is the buyer's view too. */
-  async function cosign(nonce, proposal) {
+  /**
+   * A sealed 402 carries the seller's checkpoint at its totals: co-signed and posted when it is the buyer's view too.
+   * Fix round 2: inside the contract's barrier (callAttempts).
+   */
+  async function cosignNow(nonce, proposal) {
     const ch = chanOf(nonce);
     const L = ledgerOf(nonce);
     const m = CHECKPOINT_RE.exec(String(proposal && proposal.text));
@@ -1362,8 +1444,11 @@ function createBuyerEngine({
     return true;
   }
 
-  /** I5: jump to the seller's floor and show it the last receipt; its cumulative becomes the buyer's view. */
-  async function resync(nonce, floor) {
+  /**
+   * I5: jump to the seller's floor and show it the last receipt; its cumulative becomes the buyer's view. Fix round 2:
+   * inside the contract's barrier (callAttempts).
+   */
+  async function resyncNow(nonce, floor) {
     const ch = chanOf(nonce);
     ch.sendSeq = Math.max(ch.sendSeq, floor);
     edit(nonce, (L) => { L.resyncs += 1; });
@@ -1381,9 +1466,14 @@ function createBuyerEngine({
   }
 
   async function dueCheckpoint(nonce) {
-    const L = ledgerOf(nonce);
-    const since = L.cp.at ?? store.get(nonce).finishedAt ?? now();
-    if (L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S)) await checkpoint(nonce);
+    const due = () => {
+      const L = ledgerOf(nonce);
+      const since = L.cp.at ?? store.get(nonce).finishedAt ?? now();
+      return L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S);
+    };
+    // Fix round 2: asked again once the calls in flight have settled: another caller's checkpoint may have been taken
+    // meanwhile, or a receipt paused the contract (a paused contract signs nothing until the owner resolves it).
+    if (due()) await exclusive(nonce, async () => { if (due() && !store.get(nonce).paused) await checkpointNow(nonce); });
   }
 
   /** The checks every content call passes, a due checkpoint, then its events. */
@@ -1716,9 +1806,12 @@ function createBuyerEngine({
     const c = await client.pauseContract(r.id, { text, signature: await signer.signMessage(text) });
     // From here the comparison starts again at the seller's verified totals.
     edit(nonce, (L) => {
-      const top = L.pending.reduce((m, p) => (p.cumUnits > m.units ? { units: p.cumUnits, priceSats: p.cumPriceSats } : m), L.acc);
+      // Fix round 2: with the receipt stopped unsettled, if any (the next one follows it).
+      const held = L.stopped ? [...L.pending, L.stopped] : L.pending;
+      const top = held.reduce((m, p) => (p.cumUnits > m.units ? { units: p.cumUnits, priceSats: p.cumPriceSats } : m), L.acc);
       L.acc = top;
       L.pending = [];
+      L.stopped = null;
       L.own = { units: top.units };
     });
     // 1F: what was disputed (or let go) is not found again. Owner round: the receipts stay, so the first receipt after

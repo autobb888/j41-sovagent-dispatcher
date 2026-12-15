@@ -587,6 +587,15 @@ test('fix A2: a count difference offers resume_accept_seller_count, labelled wit
   assert.equal(pauseCase(t), undefined);
 });
 
+test('2B Task 4 fix round 2: a receipt stopped for its answer (kept out of the settled count) is still the seller\'s count', async () => {
+  const t = await pausedCase('receipt_result_hash', { counts: { buyerUnits: 10, sellerUnits: 11 } });
+  t.buyer.contracts[0].ledger = { acc: { units: 10, priceSats: '1000' }, pending: [], own: { units: 10 }, stopped: { cumUnits: 11, cumPriceSats: '1100' } };
+  const e = pauseCase(t);
+  assert.deepEqual(e.choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute']);
+  assert.deepEqual(e.countGap, { ownUnits: 10, sellerUnits: 11, extraUnits: 1 });
+  assert.equal(e.labels.resume_accept_seller_count, 'Resume and accept the seller\'s count: 11 units, 1 more than yours');
+});
+
 test('fix A2: no count difference: plain resume, no label', async () => {
   const t = await pausedCase('divergence');
   t.buyer.contracts[0].ledger = { acc: { units: 10, priceSats: '1000' }, pending: [], own: { units: 10 } };

@@ -62,7 +62,7 @@ const KIND_OF = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compu
 
 async function buyerWorld({
   server = {}, svc = {}, autoAccept = true, tamper = null, intake = null, sleep = null, storeDir = null, reportFails = 0,
-  walletFails = false, onPoll = null, upstream = null, serveOpts = {}, dataTerms = {}, dataSvc = {},
+  walletFails = false, onPoll = null, upstream = null, serveOpts = {}, dataTerms = {}, dataSvc = {}, quietWaitMs = null,
 } = {}) {
   const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } }, dataTerms });
   const dir = storeDir || tmpDir();
@@ -383,6 +383,8 @@ async function buyerWorld({
     emit: (type, data) => t.bus.push({ type, data }),
     now: () => t.clock,
     nowMs: () => (t.ms === null ? Date.now() : t.ms),
+    // 2B Task 4 fix round 2: how long a checkpoint waits for the calls in flight (the engine's default is a minute).
+    ...(quietWaitMs ? { quietWaitMs } : {}),
     // Owner round: the owner's public-reviews setting (config.toml [contracts] public_reviews), on unless t.publicReviews is false.
     publicReviews: () => t.publicReviews !== false,
     log: (line) => t.logs.push(String(line)),
@@ -427,4 +429,48 @@ async function activeWorld(opts = {}, over = {}) {
   return t;
 }
 
-module.exports = { buyerWorld, activeWorld, ask, streamRes, chatAnswer, TERMS, BINDING, UNIT_PRICE, UPSTREAM_TEXT, feeOf, sats, amt, err, hex };
+/**
+ * 2B Task 4 fix round 2: hold the next answered call's receipt at the relay. The seller has served and settled the call
+ * when `served` resolves; the buyer has its answer, but not its receipt (the last frame) or the outcome, until release().
+ * A refusal (one frame, then the outcome) and a control answer pass, and leave the hold for the next call.
+ */
+function holdNextReceipt(t) {
+  const orig = t.client.relayFrames;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let servedDone;
+  const served = new Promise((r) => { servedDone = r; });
+  let armed = true;
+  t.client.relayFrames = async function* relayFrames(id, token, wires) {
+    if (!armed) { yield* orig.call(this, id, token, wires); return; }
+    const items = [];
+    for await (const item of orig.call(this, id, token, wires)) items.push(item);
+    if (items.length < 3) { yield* items; return; }
+    armed = false;
+    servedDone();
+    for (const item of items.slice(0, -2)) yield item;
+    await gate;
+    yield* items.slice(-2);
+  };
+  return { served, release: () => release() };
+}
+/** 2B Task 4 fix round 2: the next relayed call stalls before the seller sees it (`stalled`), until release(). */
+function stallNextRelay(t) {
+  const orig = t.client.relayFrames;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let stalledDone;
+  const stalled = new Promise((r) => { stalledDone = r; });
+  let armed = true;
+  t.client.relayFrames = async function* relayFrames(id, token, wires) {
+    if (armed) {
+      armed = false;
+      stalledDone();
+      await gate;
+    }
+    yield* orig.call(this, id, token, wires);
+  };
+  return { stalled, release: () => release() };
+}
+
+module.exports = { buyerWorld, activeWorld, ask, holdNextReceipt, stallNextRelay, streamRes, chatAnswer, TERMS, BINDING, UNIT_PRICE, UPSTREAM_TEXT, feeOf, sats, amt, err, hex };

@@ -10,7 +10,10 @@
 // receipt_result_hash; that query is not counted as served, and its receipt is kept. Fix round 1: every data receipt
 // bills exactly unitsIn 1 for an answer (0 for a refused or failed query) and unitsOut 0, else receipt_units; a receipt paused
 // for its own units or answer is kept as evidence but never settled, so no checkpoint signs it; a data checkpoint is
-// exact (no tokenizer band); an answer without a receipt returns no rows (no_receipt).
+// exact (no tokenizer band); an answer without a receipt returns no rows (no_receipt). Fix round 2: a checkpoint (due,
+// checkpoint_required, a 402 co-signature, the closing one) waits for the queries in flight, one at a time per contract,
+// and no query goes out while it runs; a stopped receipt is still the seller's count (confirm_seller_count); a query
+// reports only its own receipt's reason.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +28,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const SP = require('../src/spend-policy');
-const { buyerWorld } = require('./helpers/buyer-world');
+const { buyerWorld, holdNextReceipt, stallNextRelay } = require('./helpers/buyer-world');
 const { SELLER, PAY, DATASET, DATA_LISTING } = require('./helpers/seller-world');
 const { createDataHandler } = require('../src/contract-data-handler');
 const { createScanGate } = require('../src/dataset-door');
@@ -34,6 +37,7 @@ const { createBuyerFleet } = require('../src/harness-fleet');
 const { REASONS } = require('../src/harness-events');
 const { DISPUTABLE } = require('../src/access-contract-buyer');
 const { buildContractText, contractRef } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
+const { sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 
 const sha256hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const FIELDS = [{ name: 'id', type: 'number' }, { name: 'color', type: 'string' }, { name: 'name', type: 'string' }];
@@ -478,6 +482,255 @@ test('concurrent queries: eight at once, two of them bad queries, count six answ
   assert.deepEqual({ own: L.own.units, acc: L.acc.units, calls: L.calls, pending: L.pending.length }, { own: 6, acc: 6, calls: 8, pending: 0 });
   assert.equal(pauses(t).length, 0);
   assert.equal((await query(t)).receipt.cumUnits, 7);
+});
+
+// ── fix round 2: the checkpoint is a barrier; a stopped receipt is still the seller's; a query's own reason ──
+const unitsOf = (cp) => Number(/\|Units:(\d+)\|/.exec(cp.text)[1]);
+const sellerLedger = (t) => t.w.store.get(rec(t).nonce).ledger;
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('fix round 2: a checkpoint taken while a query is in flight waits for its receipt and signs it, no pause: due, checkpoint_required, a 402 co-signature and the closing checkpoint', async () => {
+  const N = 60;
+  for (const scenario of ['due', 'required', 'cosign', 'end']) {
+    // required: the deposit makes the seller's 10% rule refuse the query after A; cosign: it pays exactly N + 1 queries,
+    // so the query after A is refused 402 with the seller's checkpoint to co-sign.
+    const over = { required: { deposit: amt(UNIT * 10n * BigInt(N + 1)) }, cosign: { deposit: amt(UNIT * BigInt(N + 1)) } }[scenario] || {};
+    const t = await activeData(MANY, over);
+    await answered(t, N);
+    // A: answered and settled by the seller; its receipt is held on the way back.
+    const h = holdNextReceipt(t);
+    const a = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+    await h.served;
+    // (A itself may have been refused checkpoint_required first, and its checkpoint taken: that is before A was served.)
+    const before = t.checkpoints.length;
+    assert.equal(sellerLedger(t).cumUnits, N + 1, scenario);
+    let b;
+    if (scenario === 'end') {
+      b = t.engine.endContract(t.localId, 'buyer').then(() => 'ended', (e) => e.code);
+    } else {
+      if (scenario === 'due') t.clock += 601;
+      b = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+    }
+    await nap(50);
+    assert.equal(t.checkpoints.length, before, `${scenario}: nothing is signed while A's receipt is on its way`);
+    assert.equal(sellerLedger(t).cumUnits, N + 1, `${scenario}: and no query goes out`);
+    h.release();
+    assert.equal(await a, N + 1, scenario);
+    assert.equal(await b, { due: N + 2, required: N + 2, cosign: 'no_credit', end: 'ended' }[scenario], scenario);
+    assert.ok(!rec(t).paused, `${scenario}: no pause`);
+    assert.equal(pauses(t).length, 0, scenario);
+    const signed = t.checkpoints.slice(before);
+    assert.equal(unitsOf(signed[0]), N + 1, `${scenario}: the checkpoint signs A`);
+    if (scenario === 'end') assert.match(signed[0].text, /\|Final:1\|/);
+    const L = rec(t).ledger;
+    assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerLedger(t).cumUnits, acc: sellerLedger(t).cumUnits, pending: 0 }, scenario);
+    t.engine.stop();
+  }
+});
+
+test('fix round 2: a pool of six workers, 300 queries with jitter at the relay: checkpoints are taken, nothing pauses', { timeout: 120_000 }, async () => {
+  const t = await activeData({ dataTerms: { fairUse: { rps: 1000, concurrent: 64, dailyUnits: 5000 } } });
+  const orig = t.client.relayFrames;
+  t.client.relayFrames = async function* jitter(...args) {
+    for await (const item of orig.apply(this, args)) {
+      await nap(crypto.randomInt(0, 4));
+      yield item;
+    }
+  };
+  let issued = 0;
+  const codes = {};
+  const worker = async () => {
+    while (issued < 300 && !rec(t).paused) {
+      issued += 1;
+      const c = await query(t).then(() => 'ok', (e) => e.code);
+      codes[c] = (codes[c] || 0) + 1;
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  assert.deepEqual(codes, { ok: 300 });
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length, seller: sellerLedger(t).cumUnits }, { own: 300, acc: 300, pending: 0, seller: 300 });
+  assert.ok(t.checkpoints.length >= 2, 'checkpoints were taken along the way');
+  t.engine.stop();
+});
+
+test('fix round 2: a due checkpoint waiting for a query whose receipt then pauses the contract is not taken', async () => {
+  const t = await activeData(MANY);
+  await answered(t, 3);
+  const before = t.checkpoints.length;
+  const h = holdNextReceipt(t);
+  // A's receipt bills its answer as output: own and seller agree on 4, so only the pause stops a checkpoint at 4.
+  lieInReceipt(t, (r) => ({ ...r, unitsIn: 0, unitsOut: 1 }));
+  const a = query(t).then(() => 'answered', (e) => e.code);
+  await h.served;
+  t.tamperMsg = null;
+  t.clock += 601;
+  const b = query(t).then(() => 'answered', (e) => e.code);
+  h.release();
+  assert.equal(await a, 'receipt_units');
+  assert.equal(await b, 'contract_paused');
+  assert.equal(rec(t).paused.reason, 'receipt_units');
+  assert.equal(t.checkpoints.length, before, 'nothing is signed while the contract is paused');
+  t.engine.stop();
+});
+
+test('fix round 2: the wait is bounded: a query stalled on its way out holds a due checkpoint only that long', { timeout: 20_000 }, async () => {
+  const t = await activeData({ ...MANY, quietWaitMs: 200 });
+  await answered(t, 3);
+  const s = stallNextRelay(t);
+  const x = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await s.stalled;
+  t.clock += 601;
+  const b = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  assert.equal(await Promise.race([b, nap(5000).then(() => 'still waiting')]), 4);
+  assert.ok(t.logs.some((l) => /still in flight after 0\.2s/.test(l)), t.logs.join('\n'));
+  assert.equal(unitsOf(t.checkpoints.at(-1)), 3, 'the checkpoint went ahead at the totals both hold');
+  s.release();
+  assert.equal(await x, 5);
+  assert.ok(!rec(t).paused);
+  t.engine.stop();
+});
+
+test('fix round 2: a resync taken while a query is in flight waits for its receipt: the seller\'s count is the buyer\'s, no pause', async () => {
+  const t = await activeData(MANY);
+  await answered(t, 5);
+  const nonce = rec(t).nonce;
+  const h = holdNextReceipt(t);
+  const a = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await h.served;
+  // B's frames go out under a seq the seller has seen (a buyer whose seq went back): refused replay, with a floor.
+  const held = t.client.relayFrames;
+  t.client.relayFrames = function replayed(id, token, wires) {
+    t.client.relayFrames = held;
+    const keys = deriveDirectionKeys(new Uint8Array(t.store.key(nonce, 'kContract')));
+    const sk = new Uint8Array(t.store.key(nonce, 'buyerSigSk'));
+    const pub = Buffer.from(t.w.store.get(nonce).buyerSigPk, 'hex');
+    const again = wires.map((wire) => {
+      const f = decodeFrame(wire);
+      const o = openFrame(f, { key: keys.b2s, senderPub: pub, window: new ReplayWindow(4096), expect: { channel: nonce, dir: 'b2s' } });
+      return encodeFrame(sealFrame({ key: keys.b2s, signSecret: sk, header: { ...o.header, seq: o.header.seq - 1 }, plaintext: o.plaintext }));
+    });
+    return held.call(this, id, token, again);
+  };
+  const sent = t.relays.length;
+  const b = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await nap(50);
+  assert.equal(t.relays.length - sent, 1, 'B was refused replay, and waits for A before it resyncs (no resync sent yet)');
+  assert.equal(sellerLedger(t).cumUnits, 6);
+  h.release();
+  assert.equal(await a, 6);
+  assert.equal(await b, 7);
+  assert.equal(rec(t).ledger.resyncs, 1);
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  assert.deepEqual({ own: rec(t).ledger.own.units, acc: rec(t).ledger.acc.units }, { own: 7, acc: 7 });
+  t.engine.stop();
+});
+
+test('fix round 2: a checkpoint refused replay resyncs inside its own barrier (the closing one after a restart from an old copy)', { timeout: 20_000 }, async () => {
+  const t = await activeData(MANY);
+  await answered(t, 3);
+  // Restored from an old copy: the seq ceiling is back at 0, so the next frame, the closing checkpoint's, replays.
+  t.store.update(t.localId, (r) => { r.ceilings = {}; });
+  t.store.flush();
+  t.restart();
+  await Promise.race([t.engine.endContract(t.localId, 'buyer'), nap(5000).then(() => { throw new Error('the closing checkpoint is stuck'); })]);
+  assert.equal(rec(t).ledger.resyncs, 1);
+  assert.match(t.checkpoints.at(-1).text, /\|Units:3\|Price:0\.0003\|Final:1\|/);
+  t.engine.stop();
+});
+
+test('fix round 2: two queries finding a checkpoint due take one: the second sees it taken', async () => {
+  const t = await activeData(MANY);
+  await answered(t, 3);
+  const before = t.checkpoints.length;
+  t.clock += 601;
+  assert.deepEqual(await Promise.all([query(t), query(t)]).then((o) => o.map((x) => x.receipt.cumUnits).sort()), [4, 5]);
+  assert.deepEqual(t.checkpoints.slice(before).map(unitsOf), [3], 'one checkpoint, at the three queries before them');
+  t.engine.stop();
+});
+
+/** A seller that books one unit more than it served, in its ledger as in its receipt (the receipt's arithmetic holds). */
+const booksExtra = (t) => (msg) => {
+  if (msg.receipt === undefined) return null;
+  t.w.store.update(rec(t).nonce, (s) => { s.ledger.cumUnits += 1; s.ledger.cumPriceSats = (BigInt(s.ledger.cumPriceSats) + UNIT).toString(); });
+  return { ...msg, receipt: overbill(1)(msg.receipt) };
+};
+
+test('fix round 2: a receipt stopped for its answer or its units is still the seller\'s count: resume and resume_checkpoint ask to accept it, and accepting resumes', async () => {
+  const cases = [
+    ['a receipt naming another answer', RED, () => (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, resultHash: 'ee'.repeat(32) } } : null)],
+    ['a refused query the seller books', BAD_Q, booksExtra],
+  ];
+  for (const [name, q, lie] of cases) {
+    for (const how of ['resume_accept_seller_count', 'resume_checkpoint']) {
+      const t = await activeData(MANY);
+      await answered(t, 3);
+      t.tamperMsg = lie(t);
+      await assert.rejects(query(t, q), (e) => ['receipt_result_hash', 'receipt_units'].includes(e.code), name);
+      t.tamperMsg = null;
+      const before = t.checkpoints.length;
+      for (const choice of ['resume', 'resume_checkpoint']) {
+        await assert.rejects(t.engine.pauseResolution(t.localId, choice), (e) => e.code === 'confirm_seller_count'
+          && e.ownUnits === 3 && e.sellerUnits === 4 && e.extraUnits === 1, `${name}: ${choice}`);
+      }
+      assert.equal(t.checkpoints.length, before, `${name}: nothing signed`);
+      assert.ok(rec(t).paused, `${name}: still paused`);
+      if (how === 'resume_checkpoint') {
+        await t.engine.pauseResolution(t.localId, 'resume_checkpoint', { acceptSellerCount: true });
+        assert.equal(unitsOf(t.checkpoints.at(-1)), 4, `${name}: the seller's count, signed as the owner chose`);
+      } else {
+        await t.engine.pauseResolution(t.localId, 'resume_accept_seller_count');
+      }
+      assert.ok(!rec(t).paused, name);
+      assert.equal(rec(t).ledger.stopped, null, `${name}: the resume takes the stopped receipt in`);
+      assert.equal((await query(t)).receipt.cumUnits, 5, `${name} (${how}): the next receipt follows the stopped one`);
+      assert.ok(!rec(t).paused, `${name} (${how}): no receipt_skipped`);
+      assert.deepEqual({ own: rec(t).ledger.own.units, acc: rec(t).ledger.acc.units }, { own: 5, acc: 5 }, name);
+      t.engine.stop();
+    }
+  }
+  // Own and seller agree (the answer's unit billed as output): plain resume, and the next receipt follows the stopped one.
+  const t = await activeData(MANY);
+  await answered(t, 3);
+  lieInReceipt(t, (r) => ({ ...r, unitsIn: 0, unitsOut: 1 }));
+  await assert.rejects(query(t), (e) => e.code === 'receipt_units');
+  t.tamperMsg = null;
+  await t.engine.pauseResolution(t.localId, 'resume');
+  assert.equal((await query(t)).receipt.cumUnits, 5);
+  assert.ok(!rec(t).paused);
+  t.engine.stop();
+});
+
+test('fix round 2: two receipts stopped at once: the furthest is the seller\'s count', async () => {
+  const t = await activeData(MANY);
+  await answered(t, 3);
+  t.tamperMsg = (msg) => (msg.receipt ? { ...msg, receipt: { ...msg.receipt, resultHash: 'ee'.repeat(32) } } : null);
+  const out = await Promise.all([query(t), query(t)].map((p) => p.then(() => 'answered', (e) => e.code)));
+  t.tamperMsg = null;
+  assert.deepEqual(out, ['receipt_result_hash', 'receipt_result_hash']);
+  assert.equal(rec(t).ledger.stopped.cumUnits, 5);
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'confirm_seller_count' && e.sellerUnits === 5 && e.extraUnits === 2);
+  await t.engine.pauseResolution(t.localId, 'resume_accept_seller_count');
+  assert.equal((await query(t)).receipt.cumUnits, 6);
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  t.engine.stop();
+});
+
+test('fix round 2: a query answers from its own receipt: a clean one returns its rows while another query\'s contradiction pauses the contract', async () => {
+  const t = await activeData(MANY);
+  const h = holdNextReceipt(t);
+  const y = query(t).then((o) => o.rows.length, (e) => e.code);
+  await h.served;
+  // X's receipt bills two units at the price of one: it contradicts itself, a proof. Its link to Y's holds.
+  lieInReceipt(t, (r) => ({ ...r, unitsIn: 2, cumUnits: r.cumUnits + 1 }));
+  await assert.rejects(query(t), (e) => e.code === 'contradiction');
+  t.tamperMsg = null;
+  h.release();
+  assert.equal(await y, 2, 'Y\'s receipt is clean: its rows');
+  assert.equal(rec(t).paused.reason, 'contradiction');
+  assert.equal(rec(t).ledger.acc.units, 1, 'Y is settled');
+  t.engine.stop();
 });
 
 // ── what is counted ───────────────────────────────────────────────────────────────────────────────────────────────
