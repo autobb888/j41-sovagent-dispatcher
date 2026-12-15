@@ -19642,6 +19642,7 @@ program
   .option('--kind <kind>', 'add: model | data | compute | agent')
   .option('--seller <i-address>', 'add: one seller (default any)')
   .option('--listing <id>', 'add: one listing (default any)')
+  .option('--dataset <id>', 'add: one dataset (kind data, with --seller; default every dataset of the listing)')
   .option('--deny', 'add: a deny rule (matches kind, seller and listing)')
   .option('--modes <list>', 'add: allowed modes, comma-separated: metered_term,pass,per_request')
   .option('--max-unit-price <amount>', 'add: the largest price per unit')
@@ -20026,6 +20027,8 @@ if (process.env.NODE_ENV === 'test') {
   module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
+    // Side task CS: the two sources `setup` and `doctor` compare, for the behavioural wiring test.
+    guidedSources,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.

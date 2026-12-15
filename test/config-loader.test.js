@@ -332,13 +332,13 @@ test('J41_CHAIN_RPC_URL / _USER / _PASSWORD override [chain]', withTmpHome(async
   const cfgDir = path.join(tmp, '.j41', 'dispatcher');
   fs.mkdirSync(cfgDir, { recursive: true });
   fs.writeFileSync(path.join(cfgDir, 'config.toml'), '[chain]\nrpc_url = "https://file.example"\nrpc_user = "fu"\nrpc_password = "fp"\n');
-  process.env.J41_CHAIN_RPC_URL = 'http://localhost:18843';
+  process.env.J41_CHAIN_RPC_URL = 'http://127.0.0.1:18843';
   process.env.J41_CHAIN_RPC_USER = 'eu';
   process.env.J41_CHAIN_RPC_PASSWORD = 'ep';
   try {
     const { loadDispatcherConfig } = require('../src/config-loader.js');
     const cfg = loadDispatcherConfig({ skipMigration: true });
-    assert.deepStrictEqual(cfg.chain, { rpc_url: 'http://localhost:18843', rpc_user: 'eu', rpc_password: 'ep' });
+    assert.deepStrictEqual(cfg.chain, { rpc_url: 'http://127.0.0.1:18843', rpc_user: 'eu', rpc_password: 'ep' });
   } finally {
     delete process.env.J41_CHAIN_RPC_URL;
     delete process.env.J41_CHAIN_RPC_USER;

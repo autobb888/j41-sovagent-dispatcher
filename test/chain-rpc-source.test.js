@@ -275,11 +275,12 @@ test('non-JSON, an HTTP error, a redirect, a refused connection, a mismatched id
 
 // ── URLs and credentials ─────────────────────────────────────────────────────────────────────────────────────────
 
-test('https anywhere, http only on loopback; other URLs are refused with a clear message', () => {
-  for (const ok of ['https://api.verustest.net', 'https://node.example:8443/rpc', 'http://127.0.0.1:18843', 'http://localhost:27486', 'http://[::1]:18843/']) {
+test('https anywhere, plain http only to 127.0.0.1 or [::1]; other URLs are refused with a clear message', () => {
+  for (const ok of ['https://api.verustest.net', 'https://node.example:8443/rpc', 'http://127.0.0.1:18843', 'http://[::1]:18843/']) {
     assert.equal(rpc.checkRpcUrl(ok).ok, true, ok);
   }
-  for (const bad of ['http://api.verustest.net', 'http://10.0.0.5:18843', 'http://127.0.0.2:18843', 'http://localhost.evil.example', 'ftp://127.0.0.1', 'not a url', '']) {
+  // Fix round 1: localhost is a name (resolved, and redefinable in /etc/hosts), not an address: refused for http.
+  for (const bad of ['http://localhost:27486', 'http://api.verustest.net', 'http://10.0.0.5:18843', 'http://verusd:18843', 'http://127.0.0.2:18843', 'http://localhost.evil.example', 'ftp://127.0.0.1', 'not a url', '']) {
     const r = rpc.checkRpcUrl(bad);
     assert.equal(r.ok, false, bad);
     assert.ok(r.reason && r.reason.length > 20, bad);
@@ -296,10 +297,12 @@ test('a URL with a user or password in it is refused, and the refusal does not r
   assert.ok(!r.reason.includes(PASS) && !r.reason.includes(USER), r.reason);
 });
 
-test('redactUrl drops userinfo and the query', () => {
-  assert.equal(rpc.redactUrl(`https://${USER}:${PASS}@node.example:8443/rpc?apikey=abc`), 'https://node.example:8443/rpc?…');
+test('redactUrl shows the scheme, host and port only: userinfo dropped, a path or query masked', () => {
+  assert.equal(rpc.redactUrl(`https://${USER}:${PASS}@node.example:8443/rpc?apikey=abc`), 'https://node.example:8443/…?…');
   assert.equal(rpc.redactUrl('https://api.verustest.net'), 'https://api.verustest.net');
   assert.equal(rpc.redactUrl('http://127.0.0.1:18843/'), 'http://127.0.0.1:18843');
+  // Fix round 1: hosted endpoints put the API key in the path.
+  assert.equal(rpc.redactUrl('https://node.example/v2/KEY-0123456789abcdef'), 'https://node.example/…');
   assert.equal(rpc.redactUrl('::bad::'), '(not a URL)');
 });
 
@@ -344,6 +347,51 @@ test('an rpc_user with a colon is refused (basic auth cannot carry it)', () => {
 // ── config ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const cfgOf = (network, chain = {}) => ({ platform: { network }, chain: { rpc_url: '', rpc_user: '', rpc_password: '', ...chain } });
+
+test('fix round 1: an rpc user or password with no rpc_url is refused, never sent to the default node', async () => {
+  for (const network of ['verustest', 'verus']) {
+    for (const chain of [{ rpc_user: USER }, { rpc_password: PASS }, { rpc_user: USER, rpc_password: PASS }, { rpc_url: '   ', rpc_password: PASS }]) {
+      const r = rpc.resolveChainRpc(cfgOf(network, chain));
+      assert.equal(r.state, 'refused', `${network} ${JSON.stringify(chain)}`);
+      assert.equal(r.reason, 'rpc_user/rpc_password are set but rpc_url is empty: name the node they belong to');
+    }
+  }
+  // Through the source the dispatcher builds: no request is made at all.
+  const node = fakeNode();
+  const src = kc.chainSourceFromConfig(cfgOf('verustest', { rpc_user: USER, rpc_password: PASS }), { fetchImpl: node.fetchImpl });
+  await rejectsCode(src.getHeight(), 'CHAIN_RPC_CONFIG');
+  assert.equal(node.calls.length, 0, 'nothing is sent to the public node');
+});
+
+test('fix round 1: a present rpc_url, rpc_user or rpc_password that is not a string is refused, not read as unset', () => {
+  for (const bad of [18843, ['https://node.example'], { url: 'https://node.example' }, true]) {
+    const r = rpc.resolveChainRpc(cfgOf('verustest', { rpc_url: bad }));
+    assert.equal(r.state, 'refused', JSON.stringify(bad));
+    assert.match(r.reason, /\[chain\] rpc_url must be a string/);
+  }
+  for (const key of ['rpc_user', 'rpc_password']) {
+    const r = rpc.resolveChainRpc(cfgOf('verustest', { rpc_url: 'https://node.example', [key]: 12345 }));
+    assert.equal(r.state, 'refused', key);
+    assert.match(r.reason, new RegExp(`\\[chain\\] ${key} must be a string`));
+  }
+  // Absent keys (no [chain] table at all) are still unset.
+  assert.equal(rpc.resolveChainRpc({ platform: { network: 'verustest' } }).state, 'configured');
+});
+
+test('fix round 1: a getinfo testnet value that is not a boolean is kept only in a sanitized, bounded form', async () => {
+  const hostile = '\u001b[2J\u001b]0;pwned\u0007' + 'x'.repeat(200);
+  const node = fakeNode({ info: { ...TESTNET_INFO, testnet: hostile, name: 'VRSCTEST' } });
+  const src = source(node);
+  const err = await src.getHeight().catch((e) => e);
+  assert.equal(err.code, 'CHAIN_RPC_WRONG_CHAIN');
+  const seen = src.describe().seen.testnet;
+  assert.equal(typeof seen, 'string');
+  assert.ok(seen.length <= 20, seen);
+  for (const t of [seen, err.message, JSON.stringify(src.describe())]) assert.ok(!/[\u0000-\u001f\u007f]/.test(t), JSON.stringify(t));
+  const ok = source(fakeNode());
+  await ok.getHeight();
+  assert.equal(ok.describe().seen.testnet, true, 'a boolean is kept as it is');
+});
 
 test('resolveChainRpc: testnet defaults to the public testnet node; mainnet has no default', () => {
   const t = rpc.resolveChainRpc(cfgOf('verustest'));

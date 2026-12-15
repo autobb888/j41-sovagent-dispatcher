@@ -8,9 +8,11 @@
  *   throws CHAIN_RPC_WRONG_CHAIN on every call and no other method is asked. (https://api.verus.services/testnet
  *   answers mainnet data: this is the check that catches it.)
  * - Bounded: a timeout over the request and its body (default 10 s), a body cap (default 1 MB), no redirects.
- * - https only, except a loopback node (127.0.0.1, ::1, localhost): a local verusd with its rpc user and password.
- * - Credentials go only in the Authorization header. No message, error or description carries them, or a URL's
- *   userinfo or query.
+ * - https only, except a loopback node by address (127.0.0.1 or [::1]; not the name localhost): a local verusd with its
+ *   rpc user and password. A verusd in a sibling container (http://verusd:18843) is not loopback: refused.
+ * - Credentials go only in the Authorization header, and only to the node rpc_url names: set without an rpc_url they
+ *   are refused, never sent to the default node. No message, error or description carries them, or a URL's userinfo,
+ *   path or query.
  *
  * Every failure is a thrown Error with a `code` (CHAIN_RPC_*): the key checker refuses on any of them (fail closed).
  * Only getinfo, getblockcount and getidentity are used; a shared public node answers wallet methods "Method not found".
@@ -29,7 +31,8 @@ const CHAINS = Object.freeze({
   verus: Object.freeze({ name: 'VRSC', testnet: false, chainid: 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV' }),
 });
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+/** Loopback by address only: the name localhost is resolved (and redefinable), so it is not trusted for plain http. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 
 function chainRpcError(code, message, extra = {}) {
   const e = new Error(message);
@@ -38,12 +41,14 @@ function chainRpcError(code, message, extra = {}) {
   return e;
 }
 
-/** The URL without userinfo, and with any query shown only as "?…"; "(not a URL)" when it does not parse. */
+/**
+ * The URL as it may be shown: scheme, host and port only. Userinfo is dropped; a path shows as "/…" and a query as "?…"
+ * (hosted endpoints put API keys in either). "(not a URL)" when it does not parse.
+ */
 function redactUrl(raw) {
   let u;
   try { u = new URL(String(raw)); } catch { return '(not a URL)'; }
-  const pathPart = u.pathname === '/' ? '' : u.pathname;
-  return `${u.protocol}//${u.host}${pathPart}${u.search ? '?…' : ''}`;
+  return `${u.protocol}//${u.host}${u.pathname && u.pathname !== '/' ? '/…' : ''}${u.search ? '?…' : ''}`;
 }
 
 /** { ok: true, url } for an https URL, or http on a loopback host; else { ok: false, reason } (never echoing secrets). */
@@ -59,7 +64,7 @@ function checkRpcUrl(raw) {
   if (u.protocol === 'https:') return { ok: true, url: u };
   if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname)) return { ok: true, url: u };
   if (u.protocol === 'http:') {
-    return { ok: false, reason: `[chain] rpc_url ${redactUrl(text)} is plain http off this machine: use https, or http only to a node on loopback (127.0.0.1, ::1, localhost)` };
+    return { ok: false, reason: `[chain] rpc_url ${redactUrl(text)} is plain http to a host that is not loopback: use https, or http only to a node at 127.0.0.1 or [::1]` };
   }
   return { ok: false, reason: `[chain] rpc_url ${redactUrl(text)} is not http or https` };
 }
@@ -73,17 +78,27 @@ function resolveChainRpc(cfg, { mainnet = false } = {}) {
   const chain = (cfg && cfg.chain) || {};
   const network = mainnet ? 'verus' : String((cfg && cfg.platform && cfg.platform.network) || '');
   if (!CHAINS[network]) {
-    return { state: 'refused', network, reason: `platform.network "${network.slice(0, 40)}" is neither verustest nor verus, so no chain source can be checked against it` };
+    return { state: 'refused', network, reason: `platform.network "${nodeText(network).slice(0, 40)}" is neither verustest nor verus, so no chain source can be checked against it` };
+  }
+  // A value that is present but not a string (a TOML number, array or table) is a mistake, never "unset".
+  for (const key of ['rpc_url', 'rpc_user', 'rpc_password']) {
+    if (chain[key] !== undefined && chain[key] !== null && typeof chain[key] !== 'string') {
+      return { state: 'refused', network, reason: `[chain] ${key} must be a string${key === 'rpc_url' ? ' (a URL)' : ''}` };
+    }
   }
   const set = typeof chain.rpc_url === 'string' ? chain.rpc_url.trim() : '';
+  const user = typeof chain.rpc_user === 'string' ? chain.rpc_user : '';
+  const password = typeof chain.rpc_password === 'string' ? chain.rpc_password : '';
+  // Credentials belong to one node: with no rpc_url they would go to the default (public) node. Refused, never sent.
+  if (!set && (user || password)) {
+    return { state: 'refused', network, reason: 'rpc_user/rpc_password are set but rpc_url is empty: name the node they belong to' };
+  }
   if (!set && network === 'verus') {
     return { state: 'not_configured', network, reason: 'mainnet has no default chain source: set [chain] rpc_url (J41_CHAIN_RPC_URL) to a VRSC node\'s JSON-RPC (https, or http://127.0.0.1:<port> for a local verusd with [chain] rpc_user and rpc_password)' };
   }
   const url = set || TESTNET_DEFAULT_RPC_URL;
   const checked = checkRpcUrl(url);
   if (!checked.ok) return { state: 'refused', network, reason: checked.reason };
-  const user = typeof chain.rpc_user === 'string' ? chain.rpc_user : '';
-  const password = typeof chain.rpc_password === 'string' ? chain.rpc_password : '';
   if (user.includes(':')) return { state: 'refused', network, reason: '[chain] rpc_user may not contain ":" (HTTP basic auth cannot carry it)' };
   return { state: 'configured', url, user, password, network, defaulted: !set };
 }
@@ -213,8 +228,13 @@ function createChainRpc({
 
   async function verifyChain() {
     const info = await rawCall('getinfo', []);
+    // What the node said is printed later: its testnet flag is kept as is only when boolean, else sanitized and bounded.
     seen = info && typeof info === 'object'
-      ? { name: nodeText(info.name).slice(0, 40), testnet: info.testnet, chainid: nodeText(info.chainid).slice(0, 64) }
+      ? {
+        name: nodeText(info.name).slice(0, 40),
+        testnet: typeof info.testnet === 'boolean' ? info.testnet : nodeText(JSON.stringify(info.testnet)).slice(0, 20),
+        chainid: nodeText(info.chainid).slice(0, 64),
+      }
       : null;
     if (!info || typeof info !== 'object' || info.name !== expect.name || info.testnet !== expect.testnet || info.chainid !== expect.chainid) {
       const said = seen ? `${seen.name || '(no name)'} (testnet: ${String(seen.testnet)}, chain id ${seen.chainid || '(none)'})` : 'no chain';

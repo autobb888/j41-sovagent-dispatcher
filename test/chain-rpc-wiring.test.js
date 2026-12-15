@@ -91,14 +91,55 @@ test('a node on another chain: the running dispatcher\'s key checks refuse (wron
   assert.deepEqual(seen.map(([, m]) => m), ['getinfo']);
 });
 
-test('setup and doctor build their chain source from [chain], with the mainnet gate', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const guided = cli.slice(cli.indexOf('async function guidedSources() {'), cli.indexOf('async function doctorLiveInputs() {'));
-  assert.ok(guided.length > 0);
-  assert.match(guided, /const chainvue = chainSourceFromConfig\(loadDispatcherConfig\(\), \{ mainnet: IS_MAINNET \}\);/);
-  assert.match(guided, /return \{ j41: j41Source\(client\), client, chainvue, network: J41_NETWORK \};/);
-  assert.match(cli, /setup: \{ port: [^\n]*sources: guidedSources/);
-  const contexts = cli.slice(cli.indexOf('function chainSourceOf(state) {'), cli.indexOf('function agentContractWallet('));
-  assert.match(contexts, /chainSourceFromConfig\(loadDispatcherConfig\(\), \{ mainnet: IS_MAINNET,/);
-  assert.match(contexts, /chainvue: \(\) => chainSourceOf\(state\),/);
+// Fix round 1: guidedSources (what `setup` and `doctor` compare) checked by what it does, not by its source text.
+async function guided(tomlText) {
+  process.env.NODE_ENV = 'test';
+  const cli = require('../src/cli.js');
+  const { invalidateConfigCache } = require('../src/config-loader.js');
+  const file = path.join(TEST_HOME, '.j41', 'dispatcher', 'config.toml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (tomlText === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, tomlText, { mode: 0o600 });
+  invalidateConfigCache();
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const b = JSON.parse(init.body);
+    seen.push([String(url), b.method, (init.headers && init.headers.Authorization) || null]);
+    const ok = (result) => new Response(JSON.stringify({ result, id: b.id }));
+    if (b.method === 'getinfo') return ok(TESTNET_INFO);
+    return ok(TIP);
+  };
+  try {
+    const src = await cli.guidedSources();
+    let height = null;
+    let error = null;
+    try { height = await src.chainvue.getHeight(); } catch (e) { error = e.code; }
+    return { src, seen, height, error, describe: src.chainvue.describe() };
+  } finally {
+    globalThis.fetch = realFetch;
+    fs.rmSync(file, { force: true });
+    invalidateConfigCache();
+  }
+}
+
+test('setup and doctor (guidedSources) ask the [chain] node: the testnet default, then the configured one', async () => {
+  const d = await guided(null);
+  assert.equal(d.height, TIP);
+  assert.equal(d.describe.url, 'https://api.verustest.net');
+  assert.ok(d.seen.length > 0 && d.seen.every(([u]) => u === 'https://api.verustest.net/'), JSON.stringify(d.seen));
+  assert.equal(typeof d.src.j41.getIdentityAt, 'function');
+  assert.equal(d.src.network, 'verustest');
+  const c = await guided('[chain]\nrpc_url = "http://127.0.0.1:18843"\nrpc_user = "wire-u"\nrpc_password = "wire-p"\n');
+  assert.equal(c.height, TIP);
+  assert.ok(c.seen.every(([u, , auth]) => u === 'http://127.0.0.1:18843/' && auth === `Basic ${Buffer.from('wire-u:wire-p').toString('base64')}`), JSON.stringify(c.seen.map(([u, m]) => [u, m])));
+});
+
+test('guidedSources: credentials with no rpc_url are refused and nothing is sent; a refused URL is refused', async () => {
+  const creds = await guided('[chain]\nrpc_password = "wire-p"\n');
+  assert.equal(creds.error, 'CHAIN_RPC_CONFIG');
+  assert.equal(creds.seen.length, 0, 'nothing reaches the public node');
+  assert.equal(creds.describe.state, 'refused');
+  const http = await guided('[chain]\nrpc_url = "http://verusd:18843"\n');
+  assert.equal(http.error, 'CHAIN_RPC_CONFIG');
+  assert.equal(http.seen.length, 0);
 });

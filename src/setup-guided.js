@@ -109,9 +109,11 @@ function modeFromReason(reason, configured) {
 function sourceText(desc) {
   if (!desc || typeof desc !== 'object') return null;
   if (desc.state !== 'configured') return desc.reason ? `chain source: ${desc.reason}` : null;
-  const seen = desc.seen ? `; it answered ${desc.seen.name || '(no name)'}, testnet ${String(desc.seen.testnet)}` : '';
-  const err = desc.lastError && desc.lastError.message ? `; ${desc.lastError.message}` : '';
-  return `checked: Verus node JSON-RPC at ${desc.url}, expects ${desc.expect}${seen}${err}`;
+  // Printed to a terminal: no control, C1 or bidi/format characters, whatever a node put in its answer.
+  const shown = (v, n) => String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, n);
+  const seen = desc.seen ? `; it answered ${shown(desc.seen.name || '(no name)', 40)}, testnet ${shown(desc.seen.testnet, 20)}` : '';
+  const err = desc.lastError && desc.lastError.message ? `; ${shown(desc.lastError.message, 400)}` : '';
+  return `checked: Verus node JSON-RPC at ${shown(desc.url, 200)}, expects ${shown(desc.expect, 20)}${seen}${err}`;
 }
 
 const res = (step, status, detail, fix = null, extra = {}) => ({ id: `setup.${step.id}`, step: step.n, name: step.name, status, detail, fix, next: 'j41-dispatcher setup', ...extra });

@@ -735,7 +735,7 @@ test('chain source: a node on another chain stops setup at step 3, naming both c
   assert.equal(r.step, 3);
   assert.equal(r.mode, 'wrong_chain_fail_closed');
   assert.match(i.text(), /Step 3\/6.*stop.*another chain/);
-  assert.match(i.text(), /https:\/\/api\.verus\.services\/testnet/);
+  assert.match(i.text(), /https:\/\/api\.verus\.services\/…/, 'the path is masked');
   assert.match(i.text(), /VRSC\b.*VRSCTEST|VRSCTEST.*VRSC\b/);
   assert.match(r.fix, /\[chain\] rpc_url/);
   assert.equal(fs.existsSync(path.join(dir, 'buylists.json')), false, 'nothing after step 3 is written');
@@ -756,7 +756,7 @@ test('chain source: an http URL off loopback is refused, and setup stops saying 
   assert.equal(r.ok, false);
   assert.equal(r.step, 3);
   assert.equal(r.mode, 'unreachable_fail_closed');
-  assert.match(i.text(), /plain http off this machine/);
+  assert.match(i.text(), /plain http to a host that is not loopback/);
   assert.match(r.fix, /https/);
 });
 
@@ -794,4 +794,15 @@ test('chain source: the rpc user and password never appear in setup output, doct
     }
     assert.match(i.text(), /http:\/\/127\.0\.0\.1:18843/, label);
   }
+});
+
+test('chain source: a hostile node\'s getinfo cannot put control characters into setup output', async () => {
+  const { dir } = newHome();
+  const info = { ...TESTNET_INFO, name: 'VRSC\u001b[2J', testnet: '\u001b]0;pwned\u0007' };
+  const { deps, io: i } = makeDeps(dir, { deps: { sources: rpcSources({}, { fetchImpl: fakeNodeFetch({ info }) }) } });
+  const r = await run(deps);
+  assert.equal(r.mode, 'wrong_chain_fail_closed');
+  assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(i.text()), JSON.stringify(i.text()));
+  const rows = await setupChecks(deps);
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(rows.find((c) => c.id === 'setup.chain-source').detail));
 });
