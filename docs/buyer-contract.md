@@ -36,7 +36,8 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `ARTIFACTS_NOT_BUYER` | this identity is not the buyer |
 | `DATA_OPEN_DENIED` | the dataset door refused the buyer |
 | `DATA_OPEN_STALE` | the open's `Ts` is more than five minutes from the door's clock; check the clock |
-| `DATA_OPEN_RATE_LIMITED` | more than 30 opens a minute from this address; wait `Retry-After` |
+| `DATA_OPEN_RATE_LIMITED` | more than 30 opens a minute from this address, or more than 10 for this buyer identity; wait `Retry-After` (the message says how long) |
+| `DATASET_BUSY` (data-open) | the door has made its 10 job reads a minute from Junction41 for this seller; wait `Retry-After` (the message says how long) and open again. The open is not repeated for you |
 | `DATA_URL_MISSING` | the seller listing has no website |
 | `DATA_ROWS_DENIED` | the row read failed, or the door named a next page that does not move forward |
 
