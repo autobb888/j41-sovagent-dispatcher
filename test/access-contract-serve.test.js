@@ -738,6 +738,68 @@ test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !proce
 });
 const toSatsT = (s) => require('../src/access-contract-seller').toSats(String(s));
 
+// 2B Task 2: the data vectors, APPENDED after the 1F ones, whose bytes never change (test/contract-proof.test.js and
+// the backend pin them). A data receipt is the model receipt with `resultHash`, the sha256 of the answer bytes, written
+// last, after `prev`; one answered query is unitsIn 1, unitsOut 0. Until the seller serves data (2B Task 3) each
+// receipt is built here in that format and sealed as the seller's writer seals it: sealFrame with the contract's s2b
+// key and the seller's signing key, on the contract's channel, at the next seq, answering a real buyer request frame.
+// Run with MAKE_DATA_PROOF_VECTORS=1: every other entry is kept byte for byte and only the "data: " entries at the end
+// are replaced; then copy the file, byte for byte, to the backend's test/fixtures/. (MAKE_PROOF_VECTORS=1 rewrites the
+// whole file: run this after it.)
+test('2B data proof vectors (appended only with MAKE_DATA_PROOF_VECTORS=1)', { skip: !process.env.MAKE_DATA_PROOF_VECTORS }, async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const file = path.join(__dirname, 'fixtures', 'contract-proof-vectors.json');
+  const raw = fs.readFileSync(file, 'utf8');
+  const out = JSON.parse(raw).filter((v) => !v.name.startsWith('data: '));
+  assert.ok(raw.startsWith(JSON.stringify(out, null, 1).slice(0, -2)), 'the kept entries are the file\'s first bytes, unchanged');
+  const UNIT = 10000n;
+  const add = (name, b, packs, expect) => out.push({ name, unitPriceSats: '10000', sellerSigPk: b.w.store.get(b.nonce).sellerSigPk, packs: packs.map(packOf), expect });
+  const seller = async () => {
+    const b = await controlled({ credited: '100' });
+    const sk = b.w.store.key(b.nonce, 'sellerSigSk');
+    const deposit = toSatsT('100');
+    const l = { cumUnits: 0, cumSats: 0n, calls: 0, prev: '0'.repeat(64), seq: 0 };
+    /** One answered query: `price` is what the seller charges for it; `skip` units the seller adds to its totals unasked. */
+    b.query = (answer, { price = UNIT, skip = 0 } = {}) => {
+      const [req] = b.frames([{ method: 'POST', path: '/data/query', headers: {}, chunk: JSON.stringify({ where: [{ field: 'color', op: 'eq', value: 'red' }], q: '', offset: 0 }) }]);
+      const reqId = req.header.requestId;
+      l.cumUnits += 1 + skip;
+      l.cumSats += price + BigInt(skip) * UNIT;
+      l.calls += 1;
+      const receipt = { unitsIn: 1, unitsOut: 0, price: fromSats(price), cumUnits: l.cumUnits, cumPrice: fromSats(l.cumSats),
+        balance: fromSats(deposit - l.cumSats), calls: l.calls, prev: l.prev, resultHash: sha256hex(Buffer.from(JSON.stringify(answer), 'utf8')) };
+      const plaintext = Buffer.from(JSON.stringify({ reqId, reqCommit: req.header.commit, receipt }), 'utf8');
+      l.prev = sha256hex(plaintext);
+      const f = sealFrame({ key: b.keys.s2b, signSecret: sk, header: { channel: b.nonce, dir: 's2b', seq: l.seq++, requestId: reqId }, plaintext });
+      const o = openFrame(decodeFrame(encodeFrame(f)), { key: b.keys.s2b, senderPub: b.sellerPub, window: b.window, expect: { channel: b.nonce, dir: 's2b' } });
+      return { f, kf: o.kf, plaintext: o.plaintext };
+    };
+    return b;
+  };
+  const row = (i) => ({ id: i, color: 'red', name: `apple ${i}` });
+  const page = (rows, total, nextOffset) => ({ rows, total, nextOffset });
+
+  let b = await seller();
+  add('data: honest', b, [
+    b.query(page(Array.from({ length: 100 }, (_, i) => row(i)), 250, 100)),
+    b.query(page([row(100), row(101)], 250, 102)),
+    b.query(page([], 0, null)), // no match: 200 [] and charged
+  ], null);
+
+  b = await seller();
+  const first = b.query(page([row(1)], 1, null));
+  add('data: price', b, [first, b.query(page([row(2)], 1, null), { price: 2n * UNIT })], 'price');
+
+  b = await seller();
+  const one = b.query(page([row(1)], 1, null));
+  const jump = b.query(page([row(3)], 1, null), { skip: 40 });
+  assert.equal(receiptOf(jump).prev, sha256hex(one.plaintext));
+  add('data: chain', b, [one, jump], 'chain');
+
+  fs.writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
+});
+
 // ── 1F final review C1: a resync from another fork never makes the honest seller's chain contradict itself ──
 async function forkWorld(oldIsBig) {
   const { findContradiction } = require('../src/contract-proof');

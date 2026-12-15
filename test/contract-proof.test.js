@@ -117,3 +117,61 @@ test('owner round: the chain forgets its oldest past the limit; load() keeps wit
   assert.deepEqual(d.top().pack, next({ calls: 9 }), 'the furthest kept receipt (the seller\'s count)');
   assert.equal(createReceiptChain({ unitPriceSats: P }).top(), null);
 });
+
+// ── 2B Task 2: a data receipt carries `resultHash` (sha256 of the answer bytes), appended last, after `prev` ──
+const MODEL_KEYS = ['unitsIn', 'unitsOut', 'price', 'cumUnits', 'cumPrice', 'balance', 'calls', 'prev'];
+const H = 'ab'.repeat(32);
+const base2b = { reqId: 'r1', reqCommit: 'a'.repeat(64), receipt: { unitsIn: 1, unitsOut: 0, price: '0.0001', cumUnits: 1, cumPrice: '0.0001', balance: '0.9999', calls: 1, prev: '0'.repeat(64) } };
+const pack2b = (o) => ({ frame: 'f', kf: 'k', plaintext: Buffer.from(JSON.stringify(o)).toString('base64') });
+const withRH = (v, more = {}) => ({ ...base2b, receipt: { ...base2b.receipt, resultHash: v, ...more } });
+
+test('a receipt with resultHash reads', () => {
+  const r = readReceipt(pack2b(withRH(H)));
+  assert.ok(r, 'it reads');
+  assert.equal(r.resultHash, H);
+  assert.equal(r.cumUnits, 1);
+  assert.equal(readReceipt(pack2b({ ...withRH(H), kc: 'cd'.repeat(32) })).resultHash, H, 'with the first frame\'s key confirmation too');
+  assert.equal('resultHash' in readReceipt(pack2b(base2b)), false, 'a model receipt reads without one');
+});
+
+test('resultHash that is not 64 lowercase hex is refused', () => {
+  for (const bad of ['AB'.repeat(32), 'ab'.repeat(31) + 'a', H + 'a', '', 'zz'.repeat(32), ` ${H.slice(1)}`, 7, null, true, [H], { h: H }]) {
+    assert.equal(readReceipt(pack2b(withRH(bad))), null, JSON.stringify(bad));
+  }
+});
+
+test('any other extra key is still refused', () => {
+  const r = base2b.receipt;
+  const drop = (k) => { const o = { ...r, resultHash: H }; delete o[k]; return { ...base2b, receipt: o }; };
+  const refused = {
+    'another receipt key': { ...base2b, receipt: { ...r, note: 'x' } },
+    'resultHash and another receipt key': withRH(H, { note: 'x' }),
+    'resultHash at the top level': { ...base2b, resultHash: H },
+    'resultHash in another case': { ...base2b, receipt: { ...r, resulthash: H } },
+    'resultHash standing in for balance': drop('balance'),
+    'resultHash standing in for prev': drop('prev'),
+  };
+  for (const [name, o] of Object.entries(refused)) assert.equal(readReceipt(pack2b(o)), null, name);
+});
+
+test('model receipts unchanged: the 1F entries are byte for byte the 1F file, and the data vectors are appended after them', () => {
+  const raw = require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures', 'contract-proof-vectors.json'), 'utf8');
+  const isData = (v) => v.name.startsWith('data: ');
+  const model = VECTORS.filter((v) => !isData(v));
+  const data = VECTORS.filter(isData);
+  const old = JSON.stringify(model, null, 1) + '\n';
+  assert.equal(crypto.createHash('sha256').update(old).digest('hex'), 'cdfbead44cde4a79d5a208dfb9098c57df49bdeb05af0cb76d52f461ef8f064c', 'the 1F file');
+  assert.ok(raw.startsWith(old.slice(0, -3) + ',\n {\n  "name": "data: '), 'the 1F bytes come first, unchanged');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'ff3d615465c4a0d12e3f836860e64fd220083ae2486caafcb44fc3e3cc12131d', 'byte for byte the backend\'s copy (test/contracts/proof.test.ts pins the same)');
+  assert.equal(VECTORS.findIndex(isData), model.length, 'nothing is inserted among them');
+  assert.deepEqual([...new Set(data.map((v) => v.expect))].sort(), [null, 'chain', 'price'].sort(), 'data vectors for every rule');
+  const keysOf = (p) => Object.keys(JSON.parse(Buffer.from(p.plaintext, 'base64').toString('utf8')).receipt);
+  for (const v of model) for (const p of v.packs) {
+    assert.deepEqual(keysOf(p), MODEL_KEYS, `${v.name}: a model receipt has no resultHash`);
+    assert.equal('resultHash' in readReceipt(p), false);
+  }
+  for (const v of data) for (const p of v.packs) {
+    assert.deepEqual(keysOf(p), [...MODEL_KEYS, 'resultHash'], `${v.name}: resultHash is appended last, after prev`);
+    assert.match(String(readReceipt(p).resultHash), /^[0-9a-f]{64}$/);
+  }
+});

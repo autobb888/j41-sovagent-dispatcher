@@ -21,11 +21,14 @@ const DECIMAL = /^(0|[1-9][0-9]*)(\.[0-9]{1,8})?$/;
 const PLAINTEXT_MAX = 2048;
 const TOP_KEYS = new Set(['reqId', 'reqCommit', 'receipt', 'kc']);
 const RECEIPT_KEYS = ['unitsIn', 'unitsOut', 'price', 'cumUnits', 'cumPrice', 'balance', 'calls', 'prev'];
+/** 2B: a data contract's receipt also carries the sealed answer's sha256, written last, after `prev`. */
+const RESULT_HASH = 'resultHash';
 
 /**
- * A receipt plaintext, read exactly as Junction41 reads it (backend src/contracts/proof.ts): only these keys, every
- * count a safe whole number (calls from 1), prices in the 8-decimal form. Anything else is null, so a receipt
- * Junction41 would refuse never becomes a proof or a count's evidence here (review I2).
+ * A receipt plaintext, read exactly as Junction41 reads it (backend src/contracts/proof.ts): only these keys (and,
+ * on a data receipt, `resultHash`: 64 lowercase hex), every count a safe whole number (calls from 1), prices in the
+ * 8-decimal form. Anything else is null, so a receipt Junction41 would refuse never becomes a proof or a count's
+ * evidence here (review I2).
  */
 function readReceipt(pack) {
   try {
@@ -38,7 +41,9 @@ function readReceipt(pack) {
     const x = o.receipt;
     if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
     const keys = Object.keys(x);
-    if (keys.length !== RECEIPT_KEYS.length || !RECEIPT_KEYS.every((k) => keys.includes(k))) return null;
+    const hasResult = keys.includes(RESULT_HASH);
+    if (keys.length !== RECEIPT_KEYS.length + (hasResult ? 1 : 0) || !RECEIPT_KEYS.every((k) => keys.includes(k))) return null;
+    if (hasResult && (typeof x.resultHash !== 'string' || !HEX64.test(x.resultHash))) return null;
     const ints = [x.unitsIn, x.unitsOut, x.cumUnits, x.calls].every((n) => Number.isSafeInteger(n) && n >= 0);
     if (!ints || x.calls < 1 || !HEX64.test(String(x.prev)) || typeof x.balance !== 'string') return null;
     if (typeof x.price !== 'string' || typeof x.cumPrice !== 'string' || !DECIMAL.test(x.price) || !DECIMAL.test(x.cumPrice)) return null;
@@ -46,6 +51,7 @@ function readReceipt(pack) {
       hash: crypto.createHash('sha256').update(bytes).digest('hex'),
       unitsIn: x.unitsIn, unitsOut: x.unitsOut, cumUnits: x.cumUnits, calls: x.calls, prev: x.prev,
       price: toSats(String(x.price)), cumPrice: toSats(String(x.cumPrice)),
+      ...(hasResult ? { resultHash: x.resultHash } : {}),
     };
   } catch {
     return null;
