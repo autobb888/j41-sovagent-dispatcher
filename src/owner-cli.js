@@ -29,6 +29,7 @@ function printContract(io, c) {
   // Wiring fix wave (audit 5): money that went out and is not credited is always said, with what to do.
   const what = (p) => (p.kind === 'topup' ? `top-up #${u(p.topup)}` : 'first payment');
   for (const p of c.paymentUnreported || []) io.log(`    PAYMENT NOT CREDITED YET: ${what(p)} of ${u(p.amount)}, sent as ${u(p.txid)}; reported ${u(p.attempts)} time(s), Junction41's last answer: ${u(p.answer || 'none')}; it is reported again`);
+  if (c.closing && c.closing.status === 'not_signed') io.log(`    the closing checkpoint was not signed by both${c.closing.reason ? ` (${u(c.closing.reason)})` : ''}: Junction41 settles from the last one${c.closing.last ? `, ${u(c.closing.last.units)} units at ${u(c.closing.last.price)}` : ' (none was signed)'}`);
   if ((c.paymentUnknown || []).length) io.log(`    PAYMENT WAITS FOR YOU: ${c.paymentUnknown.map(what).join(', ')} — j41-dispatcher approvals list`);
 }
 

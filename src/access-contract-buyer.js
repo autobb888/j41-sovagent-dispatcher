@@ -91,7 +91,22 @@ const MAY_HAVE_SENT = new Set(['TIMEOUT', 'RELAY_TRUNCATED', 'RESPONSE_TOO_LARGE
 const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
   'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE', 'CERT_CHAIN_TOO_LONG',
   'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'INVALID_CA', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID']);
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'INVALID_CA', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID',
+  // Wiring fix wave: the other end does not speak TLS.
+  'ERR_SSL_WRONG_VERSION_NUMBER']);
+/** Node's words for a connection cut during the TLS handshake (its code, ECONNRESET, is also a reset after the request). */
+const CUT_IN_HANDSHAKE = 'Client network socket disconnected before secure TLS connection was established';
+/** True when a relayed call failed before anything of it was written. */
+function neverConnected(e) {
+  const cause = e && e.cause && e.cause.code ? e.cause : e;
+  return Boolean(cause) && (NEVER_CONNECTED.has(cause.code) || (cause.code === 'ECONNRESET' && String(cause.message || '').includes(CUT_IN_HANDSHAKE)));
+}
+/**
+ * Wiring fix wave (audit 8): Junction41's relay says the contract is over, or not in a state for calls (relay.ts): settled or
+ * dead, ended (one relay per 5 s until it settles), or suspended. The buyer's record is behind: it is read again.
+ */
+const RELAY_SAYS_OVER = new Set(['CONTRACT_GONE', 'CLOSING_RATE', 'CONTRACT_NOT_ACTIVE']);
+const relaySaysOver = (e) => Boolean(e) && Number.isInteger(e.statusCode) && RELAY_SAYS_OVER.has(e.code);
 /**
  * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
  * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
@@ -116,7 +131,7 @@ function spendUnreceipted(L, units) {
 function refusedBeforeSend(e) {
   if (!e) return false;
   if (Number.isInteger(e.statusCode)) return !MAY_HAVE_SENT.has(e.code) && !(e.code === 'HTTP_ERROR' && e.statusCode >= 500);
-  return NEVER_CONNECTED.has((e.cause && e.cause.code) || e.code);
+  return neverConnected(e);
 }
 
 /**
@@ -160,6 +175,7 @@ const ACCEPT_RE = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:([0-9a-f]{64})\|Ref:([0-9a-f
 const ACCEPT_WAIT_S = 15 * 60;
 const POLL_MIN_MS = 2000;
 const POLL_MAX_MS = 60_000;
+const REREAD_GAP_MS = 600;
 const REPORT_MAX_MS = 5 * 60_000;
 const STATES = new Set(['requested', 'accepted', 'refused', 'active', 'paused', 'suspended', 'expired_unpaid', 'ended']);
 /** Events that end a contract's use of its allowlist entry and keys. */
@@ -184,7 +200,13 @@ const RECEIPTS_KEPT = 64;
 const DIVERGENCE_PCT = 2;
 /** Review I4: waits between tries of a refused closing checkpoint (seconds; about 19 minutes in all). */
 const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
-const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch']);
+const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch', 'CONTRACT_GONE']);
+/**
+ * Wiring fix wave (audit 4): how long after the end the closing checkpoint goes on waiting for a relay (Junction41 settles
+ * an ended contract after 30 minutes), and the wait when its CLOSING_RATE names none.
+ */
+const CLOSE_WITHIN_S = 28 * 60;
+const CLOSING_GAP_S = 5;
 /** How the owner resolves a pause (1F: dispute). The approvals queue imports this list. */
 // Owner round: 'withdraw' closes an open dispute (ending a contract no longer does); offered only while one is open.
 // Fable fix A2: 'resume_accept_seller_count' is resume when the seller counts more than the buyer: the owner takes the
@@ -288,6 +310,8 @@ const TOPUP_FIRST_TRIES = 3;
 const DEPOSIT_SUMS_MAX = 4096;
 const FALLBACK_TOKENIZER = 'j41-utf8-4';
 const CHECKPOINT_RE = /^J41-CONTRACT-CHECKPOINT\|v:1\|Nonce:([0-9a-f]{64})\|Seq:([0-9]{1,12})\|Units:([0-9]{1,15})\|Price:([0-9]{1,12}(?:\.[0-9]{1,8})?)\|Final:(0|1)\|Ts:([0-9]{1,12})$/;
+
+const STATEMENT_RE = /^J41-CONTRACT-STATEMENT\|v:1\|Nonce:([0-9a-f]{64})\|Units:([0-9]{1,15})\|Price:([0-9]{1,12}(?:\.[0-9]{1,8})?)\|Balance:-?[0-9]{1,12}(?:\.[0-9]{1,8})?\|Ts:[0-9]{1,12}$/;
 
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hex = (u8) => Buffer.from(u8).toString('hex');
@@ -510,11 +534,76 @@ function createBuyerEngine({
       save(nonce, { settledAt: c.settledAt, refundOwed: typeof c.refundOwed === 'string' ? c.refundOwed : null });
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
-    save(nonce, c.state === 'ended' ? { state: c.state, endedAt: now() } : { state: c.state });
+    const at = Math.floor(Date.parse(String(c.endedAt || '')) / 1000);
+    save(nonce, c.state === 'ended' ? { state: c.state, endedAt: Number.isFinite(at) ? Math.min(now(), at) : now() } : { state: c.state });
     if (c.state === 'ended') dropEvidence(nonce); // owner round: no dispute can be opened once it has ended
-    if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active') closeOut(nonce);
+    if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active' && !store.get(nonce).settledAt) closeOut(nonce);
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
     emit(`contract.${c.state}`, { localId: nonce, contractId: rec.id || c.id || null, state: c.state, reason: reason || null });
+  }
+
+  /**
+   * Wiring fix wave (audit 8): a contract as Junction41 holds it, read by the engine itself because a webhook may have been
+   * missed: what the webhooks would have done is done. A pause kept here that Junction41 has not recorded stands.
+   */
+  async function seen(nonce, c) {
+    if (!c) return;
+    const was = store.get(nonce);
+    observe(nonce, was.paused && c.state === 'active' ? { ...c, state: was.state } : c);
+    const r = store.get(nonce);
+    if (r.settledAt && !was.settledAt) {
+      emit('contract.settled', { localId: nonce, contractId: r.id, state: r.state });
+      await creditCarried(r);
+      release(nonce);
+    }
+  }
+  const reread = async (nonce) => seen(nonce, await client.getContract(store.get(nonce).id));
+  /**
+   * Wiring fix wave (audit 8): at start, every contract that was live, or ended and not settled, is read from Junction41:
+   * the newest in one list, the others one by one; tried again (2 s doubling, at most 5 minutes) until each was read.
+   */
+  async function rereadAll() {
+    const left = new Set(store.list().filter((r) => mine(r) && r.id && r.step === 'done' && r.outcome === 'active'
+      && (LIVE.includes(r.state) || (r.state === 'ended' && !r.settledAt))).map((r) => r.nonce));
+    let listed = false;
+    for (let delay = POLL_MIN_MS; left.size;) {
+      try {
+        if (!listed) {
+          for (const c of (await client.listContracts({ role: 'buyer', limit: 200 })) || []) {
+            if (c && left.has(c.nonce)) { await seen(c.nonce, c); left.delete(c.nonce); }
+          }
+          listed = true;
+        }
+        for (const nonce of [...left]) {
+          if (stopped) return;
+          // Junction41 answers 120 of these a minute.
+          if (left.size > 30) await nap('reread', REREAD_GAP_MS);
+          try {
+            await reread(nonce);
+          } catch (e) {
+            if (!(e && e.statusCode === 404)) throw e;
+            log(`[contract] ${nonce.slice(0, 12)}… Junction41 has no such contract`);
+          }
+          left.delete(nonce);
+        }
+      } catch (e) {
+        if (e === STOP) throw e;
+        log(`[contract] contracts not read from Junction41 (${left.size} left): ${e && e.message}`);
+        await nap('reread', delay);
+        delay = Math.min(delay * 2, REPORT_MAX_MS);
+      }
+    }
+  }
+  /** The error a content call's caller gets: the contract is over when the relay said so and Junction41's record agrees. */
+  async function overOr(nonce, e) {
+    if (!relaySaysOver(e)) return e;
+    try {
+      await reread(nonce);
+    } catch (x) {
+      log(`[contract] ${nonce.slice(0, 12)}… ${e.code}, and not read from Junction41: ${x && x.message}`);
+    }
+    const { state } = store.get(nonce);
+    return state === 'active' ? e : codeErr('not_active', `The contract is not active (${state})`, { stopped: true });
   }
 
   function release(nonce) {
@@ -1055,7 +1144,10 @@ function createBuyerEngine({
       faults: 0, kcDone: false, lastReceipt: null, resyncs: 0, hour: null, measure: freshMeasure(), stopped: null,
       // 2B final fix wave (I3), data contracts: queries sent now (`out`), those that ended without a receipt and are not
       // paid for (`unreceipted`), and those paid for at a checkpoint (`unreceiptedPaid`).
-      out: 0, unreceipted: 0, unreceiptedPaid: 0 };
+      out: 0, unreceipted: 0, unreceiptedPaid: 0,
+      // Wiring fix wave (audit 3): a run of the dispatcher has made calls here and has not stopped cleanly since: the next
+      // run asks the seller's total before its first call (openSession).
+      open: false };
   }
   function ledgerOf(nonce) {
     return { ...freshLedger(), ...(store.get(nonce).ledger || {}) };
@@ -1159,6 +1251,7 @@ function createBuyerEngine({
     try {
       const wires = frames.map(encodeFrame);
       if (progress.onSend) progress.onSend();
+      progress.handed = true;
       for await (const item of link.relayFrames(r.id, ch.token, wires)) {
         progress.reached = true; // the relay answers 200 only to a request it forwards
         if (item.outcome !== undefined) {
@@ -1289,8 +1382,10 @@ function createBuyerEngine({
     let reason = null;
     let crossing = null;
     edit(nonce, (L) => {
+      const furthest = x.cumUnits >= (L.balanceAt ?? -1);
+      const backwards = x.cumUnits - per < L.acc.units || cumPrice - price < BigInt(L.acc.priceSats);
       // Task 11: the balance of the furthest receipt, and whether it crossed 10% of the deposits it implies.
-      if (x.cumUnits >= (L.balanceAt ?? -1)) {
+      if (furthest) {
         const deposits = balance + cumPrice;
         const low = balance * 100n < deposits * BigInt(LOW_CREDIT_PCT);
         L.balance = signedAmount(balance);
@@ -1302,9 +1397,11 @@ function createBuyerEngine({
       L.own = { units: L.own.units + ownUnits };
       L.calls += 1;
       L.cp = { ...L.cp, calls: L.cp.calls + 1 };
-      L.lastReceipt = raw;
+      // What a resync shows the seller: its furthest receipt. Wiring fix wave (audit 3): never a backwards one, which would
+      // leave a seller that lost its counts where it is.
+      if (furthest && !backwards) L.lastReceipt = raw;
       const entry = { cumUnits: x.cumUnits, cumPriceSats: cumPrice.toString(), per, priceSats: price.toString() };
-      if (x.cumUnits - per < L.acc.units || cumPrice - price < BigInt(L.acc.priceSats)) { reason = 'receipt_backwards'; return; }
+      if (backwards) { reason = 'receipt_backwards'; return; }
       L.pending = [...L.pending, entry];
       // Settle in the seller's order: each receipt starts where the one before it ended.
       for (let moved = true; moved;) {
@@ -1398,7 +1495,8 @@ function createBuyerEngine({
       yield* callAttempts(nonce, request, probe);
     } catch (e) {
       // Fix round 3: a call the buyer stops for its own pause, or the contract's end, is not measured against the seller.
-      stopped = Boolean(e && e.stopped);
+      // Wiring fix wave: nor is one that failed on the buyer's own side (notSeller).
+      stopped = Boolean(e && (e.stopped || e.notSeller));
       probe.outcome = isTimeout(e) ? 'timeout' : 'error';
       throw e;
     } finally {
@@ -1416,6 +1514,15 @@ function createBuyerEngine({
     // answer: resultHash, the sha256 of the answer as received, its parts' text joined and encoded as UTF-8 (fix round 1:
     // the joined text, so parts cut between the two halves of a character are not a fault).
     const data = content && kindOf(store.get(nonce)) === 'data';
+    if (content) {
+      try {
+        await openSession(nonce);
+      } catch (e) {
+        if (e && typeof e === 'object' && !e.notSeller && !e.stopped) countHour(nonce, true);
+        throw await overOr(nonce, e);
+      }
+      if (probe) probe.t0 = nowMs(); // the seller's time is the call's, not the resync's
+    }
     for (;;) {
       let refusal = null;
       let head = null;
@@ -1467,8 +1574,11 @@ function createBuyerEngine({
       } catch (e) {
         thrown = e;
         if (e && e.code === 'bad_response') fault(nonce, e.message);
-        if (content) countHour(nonce, true);
-        throw e;
+        // Wiring fix wave (concern 2): a call that failed here (signing in, the keystore, sealing), that met no connection or
+        // a certificate it refuses, or that Junction41 refused because the contract is over, says nothing of the seller: not
+        // in the hour's errors, not in the review's measure.
+        if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e))))) e.notSeller = true;
+        if (content && !(e && e.notSeller)) countHour(nonce, true);
       } finally {
         if (progress.sent) {
           // Not unreceipted: its receipt is settled below, the seller refused it, it never went out (the relay's own
@@ -1481,6 +1591,7 @@ function createBuyerEngine({
         // Fix round 2: nor can a barrier woken here, which runs only at this generator's next await or yield.
         if (flight) bar.leave(nonce, flight);
       }
+      if (thrown) throw content ? await overOr(nonce, thrown) : thrown;
       // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
       const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
       if (hashBad) failed = true;
@@ -1509,6 +1620,9 @@ function createBuyerEngine({
           // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason (the
           // order: settle). Fix round 2: the reason is this receipt's own; another query's contradiction is its own.
           const reason = settle(nonce, receipt.receipt, own, receipt.raw, { expect, answerBad: hashBad });
+          // Wiring fix wave (audit 3): on disk with the counts it makes, so a kill comes back even with the seller. A write
+          // that fails costs no answer: the next run asks the seller's total first (openSession).
+          try { store.save(nonce); } catch (e) { log(`[contract] ${nonce.slice(0, 12)}… receipt not written: ${e && e.message}`); }
           if (reason) {
             await pause(nonce, reason);
             paused = (store.get(nonce).paused && store.get(nonce).paused.reason) || reason;
@@ -1558,8 +1672,26 @@ function createBuyerEngine({
     }
   }
 
-  /** A control request (/j41/…): its one JSON answer, or the refusal. */
+  /**
+   * A control request (/j41/…): its one JSON answer, or the refusal. Wiring fix wave (audit 4): Junction41 relays an ended
+   * contract once per 5 s, so a request that meets CLOSING_RATE waits what it says and goes again, as it was, for as long as
+   * the closing checkpoint has (closeOut).
+   */
   async function control(nonce, pathName, payload) {
+    for (;;) {
+      try {
+        return await controlOnce(nonce, pathName, payload);
+      } catch (e) {
+        const c = closing.get(nonce);
+        if (!c || !relaySaysOver(e) || e.code !== 'CLOSING_RATE') throw e;
+        const wait = Number.isInteger(e.retryAfter) && e.retryAfter > 0 ? e.retryAfter : CLOSING_GAP_S;
+        if (now() + wait > c.until) throw e;
+        c.waiting();
+        await nap(nonce, wait * 1000);
+      }
+    }
+  }
+  async function controlOnce(nonce, pathName, payload) {
     let status = null;
     let body = '';
     let refused = null;
@@ -1611,7 +1743,7 @@ function createBuyerEngine({
   /** 2B final fix wave (I3): the owner is told what a checkpoint paid for without a receipt. */
   function tellUnreceipted(nonce, paid, total, final) {
     if (!(paid > 0)) return;
-    log(`[contract] ${nonce.slice(0, 12)}… ${paid} query(s) sent with no receipt back are paid for: signed the seller's total ${total}`);
+    log(`[contract] ${nonce.slice(0, 12)}… ${paid} query(s) sent with no receipt back are paid for: the seller's total ${total} is taken`);
     emit('contract.unreceipted_paid', { localId: nonce, contractId: store.get(nonce).id, units: paid, total, final });
   }
 
@@ -1644,7 +1776,11 @@ function createBuyerEngine({
           l.cp = { seq, at: now(), calls: 0, units: totals.units, price: fromSats(totals.priceSats), final };
           l.acc = { units: totals.units, priceSats: totals.priceSats.toString() };
           l.pending = [];
-          if (adopt === 'always') l.own = { units: totals.units };
+          if (adopt === 'always') {
+            l.own = { units: totals.units };
+            // Wiring fix wave (audit 3): a count given up by the owner is not brought back by the receipt that carried it.
+            if (Number.isInteger(l.balanceAt) && l.balanceAt > totals.units) { l.balanceAt = totals.units; l.lastReceipt = null; }
+          }
         });
         tellUnreceipted(nonce, paid, totals.units, final);
         await postCheckpoint(nonce, { text, buyerSig, sellerSig: a.sellerSig });
@@ -1678,7 +1814,15 @@ function createBuyerEngine({
     if (closing.has(nonce)) return closing.get(nonce);
     let firstDone;
     const first = new Promise((resolve) => { firstDone = resolve; });
-    const done = (async () => {
+    /** Wiring fix wave: what the owner's view says of it (Junction41 settles from the last checkpoint both signed). */
+    const notMade = (why) => {
+      log(`[contract] ${nonce.slice(0, 12)}… the closing checkpoint was not made (${why}): Junction41 settles from the last one`);
+      save(nonce, { closingFailed: { reason: String(why).slice(0, 80), at: now() } });
+      return false;
+    };
+    const entry = { first, done: null, until: Math.max((store.get(nonce).endedAt || now()) + CLOSE_WITHIN_S, now() + 60), waiting: () => firstDone(false) };
+    closing.set(nonce, entry);
+    entry.done = (async () => {
       try {
         for (let i = 0; ; i += 1) {
           const r = store.get(nonce);
@@ -1695,11 +1839,9 @@ function createBuyerEngine({
             why = (e && e.code) || 'unreachable';
           }
           firstDone(ok);
-          if (ok) return true;
-          if (NO_FINAL_RETRY.has(why) || i >= FINAL_RETRY_S.length) {
-            log(`[contract] ${nonce.slice(0, 12)}… the closing checkpoint was not made (${why}): Junction41 settles from the last one`);
-            return false;
-          }
+          if (ok) { if (store.get(nonce).closingFailed) save(nonce, { closingFailed: null }); return true; }
+          if (why === 'CONTRACT_GONE') { try { await reread(nonce); } catch (e) { log(`[contract] ${nonce.slice(0, 12)}… not read: ${e && e.message}`); } }
+          if (NO_FINAL_RETRY.has(why) || i >= FINAL_RETRY_S.length || now() + FINAL_RETRY_S[i] > entry.until) return notMade(why);
           await nap(nonce, FINAL_RETRY_S[i] * 1000);
         }
       } catch (e) {
@@ -1710,8 +1852,6 @@ function createBuyerEngine({
         closing.delete(nonce);
       }
     })();
-    const entry = { first, done };
-    closing.set(nonce, entry);
     return entry;
   }
 
@@ -1760,23 +1900,70 @@ function createBuyerEngine({
 
   /**
    * I5: jump to the seller's floor and show it the last receipt; its cumulative becomes the buyer's view. Fix round 2:
-   * inside the contract's barrier (callAttempts).
+   * inside the contract's barrier (callAttempts). Wiring fix wave (audit 3): with no receipt to show, the seller's signed
+   * statement says its total; and queries whose receipts were lost are paid from the allowance here as at a checkpoint
+   * (dataCeiling), or the next receipt would not follow the buyer's count. True when both are at one total.
    */
-  async function resyncNow(nonce, floor) {
+  async function resyncNow(nonce, floor = 0) {
     const ch = chanOf(nonce);
     ch.sendSeq = Math.max(ch.sendSeq, floor);
     edit(nonce, (L) => { L.resyncs += 1; });
     const last = ledgerOf(nonce).lastReceipt;
-    if (!last) return;
-    const r = await control(nonce, '/j41/resync', last);
-    const a = r.ok && r.answer;
-    if (!a || !Number.isInteger(a.cumUnits)) return;
+    const r = await control(nonce, last ? '/j41/resync' : '/j41/statement', last || {});
+    const a = (r.ok && r.answer) || null;
+    let units;
     let p;
-    try { p = toSats(String(a.cumPrice)); } catch { return; }
-    if (Number.isInteger(a.floor)) ch.sendSeq = Math.max(ch.sendSeq, a.floor);
-    const bad = totalsFault(nonce, a.cumUnits, p);
-    if (bad) { await pause(nonce, bad); return; }
-    edit(nonce, (L) => { L.acc = { units: a.cumUnits, priceSats: p.toString() }; L.pending = []; });
+    if (last) {
+      if (!a || !Number.isInteger(a.cumUnits)) return false;
+      units = a.cumUnits;
+      try { p = toSats(String(a.cumPrice)); } catch { return false; }
+      if (Number.isInteger(a.floor)) ch.sendSeq = Math.max(ch.sendSeq, a.floor);
+    } else {
+      const m = a && STATEMENT_RE.exec(String(a.text));
+      let good = false;
+      try { good = Boolean(m) && m[1] === nonce && verifyEd25519(Buffer.from(String(a.sig), 'hex'), Buffer.from(a.text, 'utf8'), ch.sellerPub); } catch { good = false; }
+      if (!good) { fault(nonce, 'a statement that does not verify'); return false; }
+      units = Number(m[2]);
+      p = toSats(m[3]);
+    }
+    const bad = totalsFault(nonce, units, p, { signing: true });
+    if (bad) {
+      // Held as the seller's count, as a receipt stopped unsettled is: a plain resume is refused (confirm_seller_count), and
+      // the one that accepts it goes on from it.
+      if (bad === 'divergence') edit(nonce, (L) => { if (!L.stopped || units > L.stopped.cumUnits) L.stopped = { cumUnits: units, cumPriceSats: p.toString() }; });
+      await pause(nonce, bad);
+      return false;
+    }
+    let paid = 0;
+    edit(nonce, (L) => {
+      paid = spendUnreceipted(L, units);
+      L.acc = { units, priceSats: p.toString() };
+      L.pending = [];
+    });
+    tellUnreceipted(nonce, paid, units, false);
+    return true;
+  }
+
+  /** The contracts this run has made a content call on (or is about to): each was level with the seller first. */
+  const opened = new Set();
+  /**
+   * Wiring fix wave (audit 3): before a run's first content call on a contract, a resync when the last run did not stop
+   * cleanly: what it had out when it was killed is settled (the allowance, or a pause for the owner) before more is bought.
+   * One that fails leaves the next call to make it again.
+   */
+  async function openSession(nonce) {
+    if (opened.has(nonce)) return;
+    if (!ledgerOf(nonce).open) {
+      opened.add(nonce);
+      edit(nonce, (L) => { L.open = true; });
+      store.save(nonce);
+      return;
+    }
+    await bar.exclusive(nonce, 'resync', async () => {
+      if (opened.has(nonce)) return;
+      if (!store.get(nonce).paused) await resyncNow(nonce);
+      opened.add(nonce);
+    });
   }
 
   /**
@@ -1918,9 +2105,19 @@ function createBuyerEngine({
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
     // Owner round: an open dispute stays open through the end (it still gets its finding); withdrawDispute closes it.
     const text = buildContractEndText({ nonce, by: 'buyer', reason, ts: now() });
-    const c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
+    let c;
+    try {
+      c = await client.endContract(r.id, { text, signature: await signer.signMessage(text) });
+    } catch (e) {
+      // Wiring fix wave (audit 8): it had ended already, and the buyer was not told: read again, and closed out.
+      if (!(e && e.code === 'CONTRACT_STATE')) throw e;
+      await reread(nonce);
+      if (LIVE.includes(store.get(nonce).state)) throw e;
+      c = store.get(nonce);
+    }
     save(nonce, { paused: null });
     observe(nonce, c && c.state ? c : { state: 'ended' });
+    if (store.get(nonce).settledAt) return { state: store.get(nonce).state };
     // C4: the closing checkpoint at the totals both sides hold. Review I4: the first try is awaited; a seller that has
     // not yet learned of the end is tried again in the background.
     await closeOut(nonce).first;
@@ -2115,6 +2312,21 @@ function createBuyerEngine({
     if (choice === 'dispute') return dispute(nonce);
     if (choice === 'withdraw') return withdrawDispute(nonce);
     if (choice === 'end') return endContract(nonce, 'buyer');
+    if (choice === 'resume' && r.paused.reason === 'receipt_backwards') {
+      // Wiring fix wave (audit 3): the seller lost calls it had counted (it came back from an older record). Its own furthest
+      // receipt is shown to it first and it takes its count back; without that the next receipt would go backwards again.
+      let level = false;
+      try {
+        level = await bar.exclusive(nonce, 'resync', () => resyncNow(nonce));
+      } catch (e) {
+        if (e === STOP) throw e;
+        log(`[contract] ${nonce.slice(0, 12)}… resync for the resume: ${e && e.message}`);
+      }
+      if (level !== true) {
+        throw codeErr('seller_not_level', 'The seller did not take its own last receipt back into its count, so the next call would pause the contract again: '
+          + 'try again later, resume from a checkpoint (resume_checkpoint: at the seller\'s lower count), or end the contract');
+      }
+    }
     if (choice === 'resume_checkpoint') {
       // The owner takes the seller's numbers: they are signed by both before calls resume.
       if (!(await checkpoint(nonce, { adopt: 'always' }))) throw codeErr('checkpoint_failed', 'The checkpoint did not complete');
@@ -2477,9 +2689,10 @@ function createBuyerEngine({
         if (!started && r.ledger && r.ledger.out > 0) edit(r.nonce, (L) => { L.unreceipted += L.out; L.out = 0; });
         if (STEPS[r.step]) launch(r.nonce);
         resumeTopups(r);
-        if (r.state === 'ended' && r.step === 'done' && r.outcome === 'active') closeOut(r.nonce);
+        if (r.state === 'ended' && r.step === 'done' && r.outcome === 'active' && !r.settledAt) closeOut(r.nonce);
       }
       started = true;
+      rereadAll().catch((e) => { if (e !== STOP) log(`[contract] contracts not read from Junction41: ${e && e.message}`); });
       switchDue();
     },
     /** Settles once every top-up report this engine is retrying has ended. */
@@ -2488,6 +2701,9 @@ function createBuyerEngine({
     },
     stop() {
       stopped = true;
+      // Wiring fix wave (audit 3): a clean stop: nothing was out on these, so the next run starts level.
+      for (const nonce of opened) if (store.has(nonce) && !bar.inFlight(nonce)) edit(nonce, (L) => { L.open = false; });
+      opened.clear();
       for (const nonce of wakers.keys()) wake(nonce);
       store.flush();
     },

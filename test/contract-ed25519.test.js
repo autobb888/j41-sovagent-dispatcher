@@ -54,5 +54,5 @@ test('every Ed25519 check in the contract code goes through the strict helper', 
   const serve = fs.readFileSync(path.join(src, 'access-contract-serve.js'), 'utf8');
   const buyer = fs.readFileSync(path.join(src, 'access-contract-buyer.js'), 'utf8');
   assert.equal((serve.match(/verifyEd25519\(/g) || []).length, 1, 'the seller checks the buyer\'s checkpoint signature');
-  assert.equal((buyer.match(/verifyEd25519\(/g) || []).length, 3, 'the buyer checks the seller\'s three countersignatures');
+  assert.equal((buyer.match(/verifyEd25519\(/g) || []).length, 4, 'the buyer checks the seller\'s three countersignatures and its statement');
 });

@@ -233,18 +233,22 @@ test('a query that was out when the dispatcher stopped is counted at the next st
   assert.deepEqual([L(t).out, ...counts(t)], [0, 1, 1, 0]);
   h.release();
   await x;
+  // Wiring fix wave (audit 3): the last run did not stop cleanly, so this run's first query asks the seller's total first:
+  // the one that was out is paid from the allowance.
+  await query(t);
+  assert.deepEqual([L(t).out, ...counts(t)], [0, 3, 0, 1]);
   // Started again in this run (not a restart): the query out now is this engine's, and it counts it when it ends.
   const h2 = holdNextAnswer(t);
   const y = query(t).catch(() => null);
   await h2.reached;
   t.engine.start();
-  assert.deepEqual([L(t).out, ...counts(t)], [1, 1, 1, 0], 'not counted while it is out');
+  assert.deepEqual([L(t).out, ...counts(t)], [1, 3, 0, 1], 'not counted while it is out');
   h2.release();
   await y;
   assert.equal(L(t).out, 0);
-  assert.equal(L(t).own.units + L(t).unreceipted, 3, 'three sent in all');
+  assert.equal(L(t).own.units + L(t).unreceipted, 4, 'four sent in all');
   await t.engine.endContract(t.localId, 'buyer');
-  assert.match(finals(t)[0].text, /\|Units:3\|Price:0\.0003\|Final:1\|/);
+  assert.match(finals(t)[0].text, /\|Units:4\|Price:0\.0004\|Final:1\|/);
   t.engine.stop();
 });
 

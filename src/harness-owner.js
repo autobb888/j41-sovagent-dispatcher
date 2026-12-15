@@ -302,6 +302,13 @@ function refundOwedOf(c, { buyer }) {
   const atSettlement = settled && settled.status === 'settled' && typeof c.refundOwed === 'string' ? c.refundOwed : null;
   return { atSettlement, lateTopUps: buyer ? lateTopUpsOf(c) : null };
 }
+function closingOf(c) {
+  if (c.state !== 'ended' || c.outcome !== 'active') return null;
+  const cp = c.ledger && c.ledger.cp;
+  if (cp && cp.final) return { status: 'signed', units: cp.units ?? null, price: cp.price ?? null };
+  const last = cp && cp.seq > 0 ? { units: cp.units ?? null, price: cp.price ?? null } : null;
+  return c.closingFailed ? { status: 'not_signed', reason: c.closingFailed.reason || null, last } : { status: c.settledAt ? 'not_signed' : 'being_made', last };
+}
 function buyerView(c, { approvals, autoTopUp }) {
   const L = c.ledger || {};
   const req = approvals.forContract(c.nonce);
@@ -320,6 +327,9 @@ function buyerView(c, { approvals, autoTopUp }) {
     // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
+    // Wiring fix wave (audit 4): an ended contract's closing checkpoint: signed by both, not signed (and why: Junction41
+    // settles from the last one both signed), or still being made. null: not ended.
+    closing: closingOf(c),
     refundOwed: refundOwedOf(c, { buyer: true }),
     uptime: uptimeOf(L),
     // 2B final fix wave (I3), a data contract: queries sent whose receipts never came: `open` is what the next checkpoint

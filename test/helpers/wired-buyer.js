@@ -47,12 +47,11 @@ async function wired(t, { data = false, rules = {}, world = {} } = {}) {
     L: () => w.store.get(w.localId).ledger,
     /** kill -9: nothing flushed, nothing stopped; a new process reads what is on disk. The old engine is cut off. */
     kill: () => {
-      const old = w.engine;
-      const frozen = w.store;
-      for (const k of ['flush', 'save', 'setKey', 'eraseKeys', 'reserve', 'dropEvidence']) frozen[k] = () => 0;
+      // Its store writes nothing from here; only then is the engine stopped, so it does nothing more either.
+      for (const k of ['flush', 'save', 'setKey', 'dropKey', 'eraseKeys', 'reserve', 'dropEvidence']) w.store[k] = () => 0;
+      w.engine.stop();
       w.store = createContractStore(w.dir, { keystore: plainKeystore });
       w.engine = w.make();
-      return old;
     },
     /** The content and control calls the seller has been handed. */
     relayed: () => server.relays.filter((x) => !x.refused).length,
