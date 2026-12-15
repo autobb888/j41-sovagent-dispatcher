@@ -683,7 +683,8 @@ test('1F receipt chain: resync keeps the chain', async () => {
 });
 
 // The proof vectors Task 3's backend check is pinned to. Regenerate with MAKE_PROOF_VECTORS=1 (then copy the file,
-// byte for byte, to the backend's test/fixtures/).
+// byte for byte, to the backend's test/fixtures/). 2B: the "data: " vectors (made by the 2B generator below) are
+// carried forward unchanged after the regenerated 1F entries, never dropped.
 test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !process.env.MAKE_PROOF_VECTORS }, async () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -734,7 +735,9 @@ test('1F proof vectors (written only with MAKE_PROOF_VECTORS=1)', { skip: !proce
   assert.equal(receiptOf(jump).prev, sha256hex(a.plaintext));
   add('chain', b, [a, jump], 'chain');
 
-  fs.writeFileSync(path.join(__dirname, 'fixtures', 'contract-proof-vectors.json'), JSON.stringify(out, null, 1) + '\n');
+  const file = path.join(__dirname, 'fixtures', 'contract-proof-vectors.json');
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).filter((v) => v.name.startsWith('data: ')) : [];
+  fs.writeFileSync(file, JSON.stringify([...out, ...data], null, 1) + '\n');
 });
 const toSatsT = (s) => require('../src/access-contract-seller').toSats(String(s));
 
@@ -743,9 +746,10 @@ const toSatsT = (s) => require('../src/access-contract-seller').toSats(String(s)
 // last, after `prev`; one answered query is unitsIn 1, unitsOut 0. Until the seller serves data (2B Task 3) each
 // receipt is built here in that format and sealed as the seller's writer seals it: sealFrame with the contract's s2b
 // key and the seller's signing key, on the contract's channel, at the next seq, answering a real buyer request frame.
-// Run with MAKE_DATA_PROOF_VECTORS=1: every other entry is kept byte for byte and only the "data: " entries at the end
-// are replaced; then copy the file, byte for byte, to the backend's test/fixtures/. (MAKE_PROOF_VECTORS=1 rewrites the
-// whole file: run this after it.)
+// Each data vector also carries `answers`: the exact answer body each receipt hashes (answers[i] for packs[i]), so
+// resultHash is pinned byte for byte. Run with MAKE_DATA_PROOF_VECTORS=1: every other entry is kept byte for byte and
+// only the "data: " entries at the end are replaced; then copy the file, byte for byte, to the backend's
+// test/fixtures/. (MAKE_PROOF_VECTORS=1 regenerates only the 1F entries and carries these forward.)
 test('2B data proof vectors (appended only with MAKE_DATA_PROOF_VECTORS=1)', { skip: !process.env.MAKE_DATA_PROOF_VECTORS }, async () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -754,7 +758,8 @@ test('2B data proof vectors (appended only with MAKE_DATA_PROOF_VECTORS=1)', { s
   const out = JSON.parse(raw).filter((v) => !v.name.startsWith('data: '));
   assert.ok(raw.startsWith(JSON.stringify(out, null, 1).slice(0, -2)), 'the kept entries are the file\'s first bytes, unchanged');
   const UNIT = 10000n;
-  const add = (name, b, packs, expect) => out.push({ name, unitPriceSats: '10000', sellerSigPk: b.w.store.get(b.nonce).sellerSigPk, packs: packs.map(packOf), expect });
+  const add = (name, b, packs, expect) => out.push({ name, unitPriceSats: '10000', sellerSigPk: b.w.store.get(b.nonce).sellerSigPk, packs: packs.map(packOf),
+    answers: packs.map((o) => o.answer), expect });
   const seller = async () => {
     const b = await controlled({ credited: '100' });
     const sk = b.w.store.key(b.nonce, 'sellerSigSk');
@@ -762,18 +767,19 @@ test('2B data proof vectors (appended only with MAKE_DATA_PROOF_VECTORS=1)', { s
     const l = { cumUnits: 0, cumSats: 0n, calls: 0, prev: '0'.repeat(64), seq: 0 };
     /** One answered query: `price` is what the seller charges for it; `skip` units the seller adds to its totals unasked. */
     b.query = (answer, { price = UNIT, skip = 0 } = {}) => {
+      const body = JSON.stringify(answer); // the exact answer bytes the buyer receives
       const [req] = b.frames([{ method: 'POST', path: '/data/query', headers: {}, chunk: JSON.stringify({ where: [{ field: 'color', op: 'eq', value: 'red' }], q: '', offset: 0 }) }]);
       const reqId = req.header.requestId;
       l.cumUnits += 1 + skip;
       l.cumSats += price + BigInt(skip) * UNIT;
       l.calls += 1;
       const receipt = { unitsIn: 1, unitsOut: 0, price: fromSats(price), cumUnits: l.cumUnits, cumPrice: fromSats(l.cumSats),
-        balance: fromSats(deposit - l.cumSats), calls: l.calls, prev: l.prev, resultHash: sha256hex(Buffer.from(JSON.stringify(answer), 'utf8')) };
+        balance: fromSats(deposit - l.cumSats), calls: l.calls, prev: l.prev, resultHash: sha256hex(Buffer.from(body, 'utf8')) };
       const plaintext = Buffer.from(JSON.stringify({ reqId, reqCommit: req.header.commit, receipt }), 'utf8');
       l.prev = sha256hex(plaintext);
       const f = sealFrame({ key: b.keys.s2b, signSecret: sk, header: { channel: b.nonce, dir: 's2b', seq: l.seq++, requestId: reqId }, plaintext });
       const o = openFrame(decodeFrame(encodeFrame(f)), { key: b.keys.s2b, senderPub: b.sellerPub, window: b.window, expect: { channel: b.nonce, dir: 's2b' } });
-      return { f, kf: o.kf, plaintext: o.plaintext };
+      return { f, kf: o.kf, plaintext: o.plaintext, answer: body };
     };
     return b;
   };

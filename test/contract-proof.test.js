@@ -162,7 +162,7 @@ test('model receipts unchanged: the 1F entries are byte for byte the 1F file, an
   const old = JSON.stringify(model, null, 1) + '\n';
   assert.equal(crypto.createHash('sha256').update(old).digest('hex'), 'cdfbead44cde4a79d5a208dfb9098c57df49bdeb05af0cb76d52f461ef8f064c', 'the 1F file');
   assert.ok(raw.startsWith(old.slice(0, -3) + ',\n {\n  "name": "data: '), 'the 1F bytes come first, unchanged');
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'ff3d615465c4a0d12e3f836860e64fd220083ae2486caafcb44fc3e3cc12131d', 'byte for byte the backend\'s copy (test/contracts/proof.test.ts pins the same)');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'ec31c57a578fa479e5ff623bb2f31aa6003d2a0e6d023ed5812e6c45dfb27087', 'byte for byte the backend\'s copy (test/contracts/proof.test.ts pins the same)');
   assert.equal(VECTORS.findIndex(isData), model.length, 'nothing is inserted among them');
   assert.deepEqual([...new Set(data.map((v) => v.expect))].sort(), [null, 'chain', 'price'].sort(), 'data vectors for every rule');
   const keysOf = (p) => Object.keys(JSON.parse(Buffer.from(p.plaintext, 'base64').toString('utf8')).receipt);
@@ -174,4 +174,26 @@ test('model receipts unchanged: the 1F entries are byte for byte the 1F file, an
     assert.deepEqual(keysOf(p), [...MODEL_KEYS, 'resultHash'], `${v.name}: resultHash is appended last, after prev`);
     assert.match(String(readReceipt(p).resultHash), /^[0-9a-f]{64}$/);
   }
+});
+
+// ── 2B Task 2 review: `prev` must be a 64-hex STRING, as Junction41 reads it (an array whose text is one was accepted
+// here and refused there), and each data vector carries the exact answer bytes its receipts hash ──
+test('prev that is not a 64-hex string is refused, even an array whose text would be one', () => {
+  const Z = '0'.repeat(64);
+  for (const bad of [[Z], [[Z]]]) assert.equal(readReceipt(pack2b({ ...base2b, receipt: { ...base2b.receipt, prev: bad } })), null, JSON.stringify(bad));
+});
+
+test('each data vector carries the exact answer body its receipts hash (sha256(answer) is resultHash)', () => {
+  const data = VECTORS.filter((v) => v.name.startsWith('data: '));
+  assert.ok(data.length >= 3);
+  for (const v of data) {
+    assert.ok(Array.isArray(v.answers) && v.answers.length === v.packs.length, `${v.name}: one answer per receipt`);
+    v.packs.forEach((p, i) => {
+      const a = v.answers[i];
+      assert.deepEqual(Object.keys(JSON.parse(a)), ['rows', 'total', 'nextOffset'], `${v.name}[${i}]: the answer's shape`);
+      assert.equal(JSON.stringify(JSON.parse(a)), a, `${v.name}[${i}]: the answer is compact JSON`);
+      assert.equal(crypto.createHash('sha256').update(Buffer.from(a, 'utf8')).digest('hex'), readReceipt(p).resultHash, `${v.name}[${i}]`);
+    });
+  }
+  for (const v of VECTORS.filter((x) => !x.name.startsWith('data: '))) assert.equal('answers' in v, false, `${v.name}: a model vector has no answers`);
 });

@@ -45,7 +45,7 @@ function readReceipt(pack) {
     if (keys.length !== RECEIPT_KEYS.length + (hasResult ? 1 : 0) || !RECEIPT_KEYS.every((k) => keys.includes(k))) return null;
     if (hasResult && (typeof x.resultHash !== 'string' || !HEX64.test(x.resultHash))) return null;
     const ints = [x.unitsIn, x.unitsOut, x.cumUnits, x.calls].every((n) => Number.isSafeInteger(n) && n >= 0);
-    if (!ints || x.calls < 1 || !HEX64.test(String(x.prev)) || typeof x.balance !== 'string') return null;
+    if (!ints || x.calls < 1 || typeof x.prev !== 'string' || !HEX64.test(x.prev) || typeof x.balance !== 'string') return null;
     if (typeof x.price !== 'string' || typeof x.cumPrice !== 'string' || !DECIMAL.test(x.price) || !DECIMAL.test(x.cumPrice)) return null;
     return {
       hash: crypto.createHash('sha256').update(bytes).digest('hex'),
