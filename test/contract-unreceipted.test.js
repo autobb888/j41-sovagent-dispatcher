@@ -61,6 +61,10 @@ async function lose(t) {
   await assert.rejects(query(t), (e) => e.code === 'no_receipt');
   t.dropMsg = null;
 }
+/** One more query out at the pause whose request was lost: counted, never served. */
+async function lose2(t) {
+  t.store.update(t.store.get(t.localId).nonce, (r) => { r.ledger.unreceipted += 1; });
+}
 /** The next relayed call is answered by `gen` instead (an async generator taking the real one). */
 function nextRelay(t, gen) {
   const real = t.client.relayFrames;
@@ -241,6 +245,39 @@ test('a query that was out when the dispatcher stopped is counted at the next st
   assert.equal(L(t).own.units + L(t).unreceipted, 3, 'three sent in all');
   await t.engine.endContract(t.localId, 'buyer');
   assert.match(finals(t)[0].text, /\|Units:3\|Price:0\.0003\|Final:1\|/);
+  t.engine.stop();
+});
+
+// 2B fix wave 2 (N1): resuming at the seller's count pays for the lost query once. The allowance was left open, so the
+// same query could be charged again at the next checkpoint.
+for (const choice of ['resume_accept_seller_count', 'resume_checkpoint']) {
+  test(`N1: ${choice} spends the allowance: a seller then claiming own + the old allowance is refused`, async () => {
+    const t = await active();
+    await query(t);
+    await lose(t);
+    await query(t); // answered; the seller's third receipt does not follow the first, so the contract pauses
+    assert.deepEqual(pauses(t).map((e) => e.data.reason), ['receipt_skipped']);
+    assert.deepEqual(counts(t), [2, 1, 0]);
+    await t.engine.pauseResolution(t.localId, choice, { acceptSellerCount: true });
+    assert.deepEqual(counts(t), [3, 0, 1], 'the lost query is in the count now, and no longer open');
+    inflate(t, 1); // the seller claims 4: own 3 + the allowance it was already paid for
+    await t.engine.endContract(t.localId, 'buyer');
+    assert.equal(finals(t).length, 0, 'not signed');
+    assert.deepEqual(counts(t), [3, 0, 1]);
+    t.engine.stop();
+  });
+}
+
+test('N1: a resume at a count below what was lost keeps the rest of the allowance', async () => {
+  const t = await active();
+  await query(t);
+  await lose(t);
+  await query(t);
+  await lose2(t);
+  await t.engine.pauseResolution(t.localId, 'resume_accept_seller_count');
+  assert.deepEqual(counts(t), [3, 1, 1], 'one paid for by the resume; the other, never served, still open');
+  await t.engine.endContract(t.localId, 'buyer');
+  assert.match(finals(t)[0].text, /\|Units:3\|/);
   t.engine.stop();
 });
 

@@ -100,7 +100,7 @@ function dataCeiling(L) {
   return L.own.units + L.unreceipted;
 }
 /**
- * The buyer has signed `units`. Above its own count, the difference is queries it sent whose receipts were lost: taken
+ * The buyer has signed `units`, or resumed at them. Above its own count, the difference is queries it sent whose receipts were lost: taken
  * into its own count, spent from the allowance, and kept for the owner (unreceiptedPaid). Returns how many.
  */
 function spendUnreceipted(L, units) {
@@ -2034,6 +2034,9 @@ function createBuyerEngine({
       L.acc = top;
       L.pending = [];
       L.stopped = null;
+      // 2B fix wave 2 (N1): the seller's count taken here pays for the queries whose receipts were lost, as a signature
+      // does: they leave the allowance, so no later total can charge them again.
+      spendUnreceipted(L, top.units);
       L.own = { units: top.units };
     });
     // 1F: what was disputed (or let go) is not found again. Owner round: the receipts stay, so the first receipt after
