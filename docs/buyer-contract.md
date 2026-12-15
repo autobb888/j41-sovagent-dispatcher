@@ -38,6 +38,14 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `DATA_URL_MISSING` | the seller listing has no website |
 | `DATA_ROWS_DENIED` | the row read failed |
 
+A dataset row read the door refuses keeps the door's code: `DATASET_CURRENCY_MISMATCH` (the job's currency is not the dataset's), `PAYMENT_SHORT` (the payment does not cover one row), and `DATASET_BUSY` with `retryAfter` (the door is reading other requests; three asks were not enough).
+
+### Hiring a dataset
+
+`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, and `price` per row with its `currency`. `hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--q <text>] --amount <price> --currency <currency> --yes --json` buys one. `hire` asks the seller's door for the price of the question first: `--amount` must be exactly that price (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The hire's JSON adds `datasetId` and `termsHash`, the hash signed into the hire line. A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`). The filter's rules are on the SovData page of the Junction41 docs.
+
+A catalog dataset's `data-open --json` adds `dataset`, `paidRows` (the rows the payment bought) and `currency`; `count` is the rows served. `dataset.json` keeps the fields above.
+
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
 
 ## complete

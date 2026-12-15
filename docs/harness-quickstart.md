@@ -119,6 +119,9 @@ new purchase with a new key.
 
 This dispatcher buys model listings with standing terms today. A model listing that requires SovGuard shows `available: false` in the catalog, and a request for it is refused
 with `sovguard_v2_unavailable`. Other kinds show in the catalog with `available: false`.
+Data shows as one entry per dataset for sale, with its `datasetId`, `fields` and per-row `price` (`unit: "row"`); a
+dataset is bought with `j41-dispatcher hire --dataset`. When Junction41's dataset list does not answer, a catalog asked
+without `kind` carries the other entries and `datasetsUnavailable: true`, and one asked with `kind=data` fails.
 
 ### From an MCP client
 
