@@ -29,6 +29,11 @@
 //   - a checkpoint_required has a checkpoint taken for it (after its refusal), unless the contract was paused or ended;
 //   - no receipt goes backwards or is skipped; the barrier's count in flight is the model's;
 //   - every ordering ends: every call and barrier done, no barrier set, no timer armed (no deadlock).
+//
+// How many calls (2B final fix wave, M14): `npm test` runs TWO content calls with the two barriers (every ordering, a few
+// CPU-seconds; it kills every barrier mutant the three-call run kills). Set J41_BARRIER_THREE_CALLS=1 to run THREE (about
+// 2.3 million orderings, several CPU-minutes), e.g. before changing createCheckpointBarrier:
+//   J41_BARRIER_THREE_CALLS=1 node --test test/contract-barrier-interleavings.test.js
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { Worker, isMainThread, parentPort } = require('node:worker_threads');
@@ -39,7 +44,9 @@ const { createCheckpointBarrier } = require('../src/access-contract-buyer');
 
 const N = 'ab'.repeat(32); // the contract's nonce
 const Q = 60_000; // the bound (QUIET_WAIT_MS)
-const CALLS = 3;
+/** Two content calls by default; three with J41_BARRIER_THREE_CALLS=1 (the header). Worker threads inherit the env. */
+const THREE_CALLS = process.env.J41_BARRIER_THREE_CALLS === '1';
+const CALLS = THREE_CALLS ? 3 : 2;
 const KINDS = ['required', '402', 'close', 'due', 'resync'];
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -383,7 +390,7 @@ if (!isMainThread) {
     assert.equal(bar.isSet(N), false);
   });
 
-  test('fix round 4: every ordering of three calls and two barriers (checkpoint_required, 402, close, due, resync) with the bound\'s expiry keeps the barrier\'s rules', { timeout: 3_600_000 }, async (t) => {
+  test(`fix round 4: every ordering of ${THREE_CALLS ? 'three' : 'two'} calls and two barriers (checkpoint_required, 402, close, due, resync) with the bound's expiry keeps the barrier's rules`, { timeout: 3_600_000 }, async (t) => {
     const per = new Map(PAIRS.map((kinds) => [kinds.join('+'), { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 }]));
     const add = (key, r) => { const x = per.get(key); for (const k of Object.keys(x)) x[k] += r[k]; };
     const jobs = [];
