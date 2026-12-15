@@ -26,12 +26,17 @@
  * A filter that breaks a rule is refused (FilterRefusal, code VALIDATION_ERROR): it never matches anything.
  */
 
+const { createHash } = require('crypto');
+const { canonicalize } = require('json-canonicalize');
+
 const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
 const DEFAULT_DATASET_ID = 'default';
 const V2_MAX_CONDITIONS = 8;
 const V2_MAX_IN_VALUES = 32;
 const V2_MAX_STRING_CHARS = 256;
 const V2_OPS = Object.freeze(['eq', 'in', 'gte', 'lte', 'contains']);
+// Junction41's cap on a canonical form (utils/canonical-json.ts CANONICAL_MAX_BYTES): terms longer are refused.
+const V2_MAX_CANONICAL_BYTES = 8192;
 // Junction41's question pattern (dataset-terms.ts Q): up to 200 characters, ending on a letter, a number, ? or !.
 const Q_RE = /^[a-z0-9](?:[a-z0-9 _.,:;!?'"()-]{0,198}[a-z0-9?!])?$/;
 const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
@@ -122,7 +127,8 @@ function checkFilter(filter, fields) {
     }
   }
   let q = '';
-  if (raw.q !== undefined && raw.q !== null && raw.q !== '') {
+  // As Junction41: a q that is present and not '' must be a valid question (q: null is refused, not read as none).
+  if (raw.q !== undefined && raw.q !== '') {
     if (typeof raw.q === 'string' && unsafeText(raw.q)) return refused(`q ${UNSAFE_TEXT_MESSAGE}`);
     if (typeof raw.q !== 'string' || !Q_RE.test(raw.q)) return refused('q is not a valid question.');
     q = raw.q;
@@ -204,7 +210,9 @@ function checkV2Terms(input, record) {
   }
   const terms = { v: 2, dataset: input.dataset, where: checked.where };
   if (checked.q) terms.q = checked.q;
-  return { ok: true, terms };
+  const canonical = canonicalize(terms);
+  if (Buffer.byteLength(canonical, 'utf8') > V2_MAX_CANONICAL_BYTES) return refused('datasetTerms are too large.');
+  return { ok: true, terms, canonical, hash: createHash('sha256').update(canonical, 'utf8').digest('hex') };
 }
 
 /**
@@ -231,5 +239,6 @@ module.exports = {
   V2_MAX_CONDITIONS,
   V2_MAX_IN_VALUES,
   V2_MAX_STRING_CHARS,
+  V2_MAX_CANONICAL_BYTES,
   V2_OPS,
 };
