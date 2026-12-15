@@ -15,6 +15,17 @@ const add = (name, bytes, expect) => {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
   vectors.push({ name, bytesB64: buf.toString('base64'), expect: expect.ok ? { ...expect, hash: sha(buf) } : expect });
 };
+// The four big cases are stored as a recipe, not as bytes (the file stays small). Both tests build the bytes the same
+// way and check them against `sha256` first: gen.kind 'datasets' is {v:1, datasets: count records, the template with
+// datasetId "d-<i>"}; gen.kind 'pad' is the JSON of {v:1, datasets:[template]} followed by spaces up to gen.size bytes.
+const addGen = (name, gen, expect) => {
+  const t = gen.template;
+  const text = gen.kind === 'datasets'
+    ? cat(Array.from({ length: gen.count }, (_, i) => ({ ...t, datasetId: `d-${i}` })))
+    : cat([t]);
+  const buf = Buffer.from(gen.kind === 'pad' ? text + ' '.repeat(gen.size - Buffer.byteLength(text)) : text, 'utf8');
+  vectors.push({ name, gen, sha256: sha(buf), expect: expect.ok ? { ...expect, hash: sha(buf) } : expect });
+};
 const ds = (id, over) => ({
   datasetId: id,
   title: `Dataset ${id}`,
@@ -42,13 +53,10 @@ add('valid_three_terms_retired', cat([
   ds('beta-2', { status: 'retired', pricing: { currency: 'VRSC', amount: '12.3456' } }),
   ds('g'.repeat(48), { fields: [], rows: 0, bytes: 0, contractTerms: { modes: ['per_request'], unit: 'query', unitPrice: '0.001', capacity: { maxContracts: 10, maxConcurrent: 5 } } }),
 ]), good(3));
-add('valid_1000_datasets', cat(Array.from({ length: 1000 }, (_, i) => ds(`d-${i}`))), good(1000));
-{
-  const base = cat([ds('alpha')]);
-  add('valid_exactly_1mb', base + ' '.repeat(MB - Buffer.byteLength(base)), good(1));
-  add('too_large_1mb_plus_1', base + ' '.repeat(MB + 1 - Buffer.byteLength(base)), bad('TOO_LARGE'));
-}
-add('too_many_1001', cat(Array.from({ length: 1001 }, (_, i) => ds(`d-${i}`))), bad('TOO_MANY'));
+addGen('valid_1000_datasets', { kind: 'datasets', count: 1000, template: ds('x') }, good(1000));
+addGen('valid_exactly_1mb', { kind: 'pad', size: MB, template: ds('alpha') }, good(1));
+addGen('too_large_1mb_plus_1', { kind: 'pad', size: MB + 1, template: ds('alpha') }, bad('TOO_LARGE'));
+addGen('too_many_1001', { kind: 'datasets', count: 1001, template: ds('x') }, bad('TOO_MANY'));
 add('duplicate_id', cat([ds('alpha'), ds('beta'), ds('alpha')]), bad('DUPLICATE_ID'));
 add('id_uppercase', one({ datasetId: 'Alpha' }), bad('BAD_RECORD'));
 add('id_trailing_newline', one({ datasetId: 'alpha\n' }), bad('BAD_RECORD'));
@@ -81,6 +89,18 @@ add('constructor_key', `{"v":1,"datasets":[{"datasetId":"a","constructor":1}]}`,
 add('version_2', cat([ds('alpha')], 2), bad('BAD_VERSION'));
 add('version_missing', JSON.stringify({ datasets: [] }), bad('BAD_VERSION'));
 add('datasets_not_array', '{"v":1,"datasets":{}}', bad('BAD_RECORD'));
+add('duplicate_field_name', one({ fields: [{ name: 'color', type: 'string' }, { name: 'color', type: 'number' }] }), bad('BAD_RECORD'));
+add('rows_1e3', one().replace('"rows":1200', '"rows":1e3'), good(1));
+add('rows_negative_zero', one().replace('"rows":1200', '"rows":-0'), good(1));
+add('rows_1_point_0', one().replace('"rows":1200', '"rows":1.0'), good(1));
+add('title_80_four_byte_chars', one({ title: '\u{1F600}'.repeat(80) }), good(1));
+add('title_81_four_byte_chars', one({ title: '\u{1F600}'.repeat(81) }), bad('BAD_RECORD'));
+add('duplicate_json_key', one().replace('"rows":1200', '"rows":5,"rows":1200'), good(1));
+add('unknown_top_level_key', cat([ds('alpha')]).replace('{"v":1,', '{"v":1,"extra":true,'), bad('BAD_RECORD'));
+add('unknown_field_key', one({ fields: [{ name: 'c', type: 'string', extra: 1 }] }), bad('BAD_RECORD'));
+add('unknown_pricing_key', one({ pricing: { currency: 'VRSC', amount: '0.0005', extra: 1 } }), bad('BAD_RECORD'));
+add('contract_terms_null', one({ contractTerms: null }), bad('BAD_RECORD'));
+add('title_lone_surrogate', one().replace('"title":"Dataset alpha"', '"title":"a\\ud800b"'), good(1));
 add('empty_catalog_ok', cat([]), good(0));
 
 process.stdout.write(`${JSON.stringify(vectors, null, 1)}\n`);

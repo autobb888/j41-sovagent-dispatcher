@@ -86,7 +86,12 @@ function checkRecord(d, i) {
     if (!Number.isSafeInteger(d[k]) || d[k] < 0) refuse('BAD_RECORD', `${where} ${k} must be an integer of 0 or more`);
   }
   if (!Array.isArray(d.fields) || d.fields.length > MAX_FIELDS) refuse('BAD_RECORD', `${where} fields must be a list of at most ${MAX_FIELDS}`);
-  d.fields.forEach((f, j) => checkField(f, `${where}.fields[${j}]`));
+  const names = new Set();
+  d.fields.forEach((f, j) => {
+    checkField(f, `${where}.fields[${j}]`);
+    if (names.has(f.name)) refuse('BAD_RECORD', `${where}.fields[${j}] name "${f.name}" is declared twice`);
+    names.add(f.name);
+  });
   if (!isObj(d.pricing)) refuse('BAD_RECORD', `${where} pricing is missing`);
   onlyKeys(d.pricing, ['currency', 'amount'], `${where}.pricing`);
   if (typeof d.pricing.currency !== 'string' || d.pricing.currency.length === 0 || chars(d.pricing.currency) > MAX_CURRENCY_CHARS) {

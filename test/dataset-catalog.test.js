@@ -14,12 +14,33 @@ const raw = fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-catalog-ve
 const V = JSON.parse(raw.toString('utf8'));
 
 test('the catalog vectors are the ones the backend pins', () => {
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'c2393eac93db053a8fa2078829cd59ab44b935e9828e8c202c6e54931e34d2c7');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'd3adc3ac3e1a81a358f147274cb70962c747baf4b6e9751d09a29707c5117293');
+});
+
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const cat = (datasets) => JSON.stringify({ v: 1, datasets });
+/** The bytes of a vector: literal, or built from its recipe (see make-dataset-catalog-vectors.js) and checked against its sha256. */
+function bytesOf(v) {
+  if (!v.gen) return Buffer.from(v.bytesB64, 'base64');
+  const g = v.gen;
+  let text;
+  if (g.kind === 'datasets') text = cat(Array.from({ length: g.count }, (_, i) => ({ ...g.template, datasetId: `d-${i}` })));
+  else if (g.kind === 'pad') {
+    text = cat([g.template]);
+    text += ' '.repeat(g.size - Buffer.byteLength(text));
+  } else throw new Error(`unknown recipe ${g.kind}`);
+  const buf = Buffer.from(text, 'utf8');
+  assert.equal(sha(buf), v.sha256, `recipe ${v.name} builds the bytes the vector names`);
+  return buf;
+}
+
+test('the vectors file is small (the big cases are recipes)', () => {
+  assert.ok(raw.length < 100 * 1024);
 });
 
 for (const v of V) {
   test(`vector ${v.name}`, () => {
-    const r = validateCatalog(Buffer.from(v.bytesB64, 'base64'));
+    const r = validateCatalog(bytesOf(v));
     assert.equal(r.ok, v.expect.ok);
     if (v.expect.ok) {
       assert.equal(r.hash, v.expect.hash);
