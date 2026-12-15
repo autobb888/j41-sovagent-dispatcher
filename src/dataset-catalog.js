@@ -15,7 +15,8 @@ const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/
 
 const MAX_BYTES = 1048576;
 const MAX_DATASETS = 1000;
-const ID_RE = /^[a-z0-9-]{1,48}$/;
+// 2B final fix wave (M3): `-` alone is refused (the contract text's "no dataset"); dataset-filter.js DATASET_ID_RE is the same rule.
+const ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
 const MAX_TITLE = 80;
 const MAX_DESCRIPTION = 1000;
 const MAX_FIELDS = 32;

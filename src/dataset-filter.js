@@ -28,7 +28,9 @@
 
 const { datasetTermsV2 } = require('./dataset-terms');
 
-const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
+// 2B final fix wave (M3): `-` alone is refused: it is the contract text's "no dataset" (Dataset:-), so a dataset named
+// it could be published but never contracted.
+const DATASET_ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
 const DEFAULT_DATASET_ID = 'default';
 const V2_MAX_CONDITIONS = 8;
 const V2_MAX_IN_VALUES = 32;

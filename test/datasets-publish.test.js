@@ -437,6 +437,8 @@ test('a second publish of the same agent while one runs is refused', async () =>
 test('the reserved id `default`, a duplicate id and a missing price are refused before anything is read', async () => {
   for (const [label, datasets, code] of [
     ['default', [{ ...ORCHARD, id: 'default' }], 'DATASETS_CONFIG'],
+    // 2B final fix wave (M3): `-` alone is the contract text's "no dataset": never a dataset id.
+    ['dash alone', [{ ...ORCHARD, id: '-' }], 'DATASETS_CONFIG'],
     ['duplicate', [ORCHARD, { ...ORCHARD }], 'DATASETS_CONFIG'],
     ['no price', [{ ...ORCHARD, price: undefined }], 'DATASETS_CONFIG'],
   ]) {

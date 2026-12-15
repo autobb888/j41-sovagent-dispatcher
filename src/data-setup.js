@@ -17,7 +17,8 @@ const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptio
 // `file` is a JSON document ({"items": [...]} or a list) or one JSON object per line, relative to the agent's
 // directory or absolute. `datasets publish` builds the catalog from them; the door serves each file's rows.
 
-const DATASET_ID_RE = /^[a-z0-9-]{1,48}$/;
+// 2B final fix wave (M3): `-` alone is refused (the contract text's "no dataset"), as the catalog refuses it.
+const DATASET_ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
 // The legacy single dataset's id: Junction41 quotes and accepts v1 terms for it at the legacy path, so a catalog
 // record of that name would read as the legacy dataset. Refused here (the shared catalog validator allows it).
 const RESERVED_DATASET_IDS = new Set(['default']);
@@ -63,7 +64,7 @@ function readDatasetsConfig(agentConfig, agentDir) {
     const d = list[i];
     const at = `datasets[${i}]`;
     if (!d || typeof d !== 'object' || Array.isArray(d)) return datasetsRefusal(`${at} is not an object.`);
-    if (typeof d.id !== 'string' || !DATASET_ID_RE.test(d.id)) return datasetsRefusal(`${at}.id must be 1 to 48 of a-z, 0-9 and -.`);
+    if (typeof d.id !== 'string' || !DATASET_ID_RE.test(d.id)) return datasetsRefusal(`${at}.id must be 1 to 48 of a-z, 0-9 and -, and not - alone.`);
     if (RESERVED_DATASET_IDS.has(d.id)) {
       return datasetsRefusal(`${at}.id "${d.id}" is reserved for the legacy single dataset; choose another id.`);
     }

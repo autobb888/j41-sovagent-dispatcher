@@ -939,5 +939,22 @@
    "count": 1,
    "hash": "f46744f8f24231fb6ca44d1291eca0ba9e77774fa4fa03c8467548f395e0ea3a"
   }
+ },
+ {
+  "name": "id_dash_alone",
+  "bytesB64": "eyJ2IjoxLCJkYXRhc2V0cyI6W3siZGF0YXNldElkIjoiLSIsInRpdGxlIjoiRGF0YXNldCBhbHBoYSIsImRlc2NyaXB0aW9uIjoiUm93cyBvZiB0aGluZ3MuIiwicm93cyI6MTIwMCwiYnl0ZXMiOjQ4MDAwLCJmaWVsZHMiOlt7Im5hbWUiOiJjb2xvciIsInR5cGUiOiJlbnVtIiwidmFsdWVzIjpbInJlZCIsImdyZWVuIiwiYmx1ZSJdfSx7Im5hbWUiOiJ3ZWlnaHQiLCJ0eXBlIjoibnVtYmVyIn0seyJuYW1lIjoibmFtZSIsInR5cGUiOiJzdHJpbmcifSx7Im5hbWUiOiJvayIsInR5cGUiOiJib29sZWFuIn1dLCJwcmljaW5nIjp7ImN1cnJlbmN5IjoiVlJTQyIsImFtb3VudCI6IjAuMDAwNSJ9LCJzdGF0dXMiOiJhY3RpdmUifV19",
+  "expect": {
+   "ok": false,
+   "code": "BAD_RECORD"
+  }
+ },
+ {
+  "name": "id_two_dashes_ok",
+  "bytesB64": "eyJ2IjoxLCJkYXRhc2V0cyI6W3siZGF0YXNldElkIjoiLS0iLCJ0aXRsZSI6IkRhdGFzZXQgYWxwaGEiLCJkZXNjcmlwdGlvbiI6IlJvd3Mgb2YgdGhpbmdzLiIsInJvd3MiOjEyMDAsImJ5dGVzIjo0ODAwMCwiZmllbGRzIjpbeyJuYW1lIjoiY29sb3IiLCJ0eXBlIjoiZW51bSIsInZhbHVlcyI6WyJyZWQiLCJncmVlbiIsImJsdWUiXX0seyJuYW1lIjoid2VpZ2h0IiwidHlwZSI6Im51bWJlciJ9LHsibmFtZSI6Im5hbWUiLCJ0eXBlIjoic3RyaW5nIn0seyJuYW1lIjoib2siLCJ0eXBlIjoiYm9vbGVhbiJ9XSwicHJpY2luZyI6eyJjdXJyZW5jeSI6IlZSU0MiLCJhbW91bnQiOiIwLjAwMDUifSwic3RhdHVzIjoiYWN0aXZlIn1dfQ==",
+  "expect": {
+   "ok": true,
+   "count": 1,
+   "hash": "a1a368f97bc9584804e264c8e183bac986abde0e55657ce02aad9cde65878962"
+  }
  }
 ]

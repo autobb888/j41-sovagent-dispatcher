@@ -14,7 +14,7 @@ const raw = fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-catalog-ve
 const V = JSON.parse(raw.toString('utf8'));
 
 test('the catalog vectors are the ones the backend pins', () => {
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'f794b291184532e86ca925eb28e951764ee8a7bfb83238579726512e75f0ddf5');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), '5dbd351bb8ff5bbbd156cbdc5e4b02257b7f6f6f8e545c83ecc53314488abf04');
 });
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

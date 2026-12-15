@@ -153,5 +153,9 @@ add('enum_value_lone_surrogate', one().replace('"values":["red","green","blue"]'
 add('id_default', one({ datasetId: 'default' }), bad('BAD_RECORD'));
 add('id_default_retired', cat([ds('alpha'), ds('default', { status: 'retired' })]), bad('BAD_RECORD'));
 add('id_default_prefix_ok', one({ datasetId: 'default-2' }), good(1));
+// 2B final fix wave (M3): `-` alone is the contract text's "no dataset" (Dataset:-), so no catalog dataset is named it: a
+// dataset that could never be contracted is refused where it is published. Two dashes are an id like any other.
+add('id_dash_alone', one({ datasetId: '-' }), bad('BAD_RECORD'));
+add('id_two_dashes_ok', one({ datasetId: '--' }), good(1));
 
 process.stdout.write(`${JSON.stringify(vectors, null, 1)}\n`);
