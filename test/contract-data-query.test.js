@@ -489,7 +489,7 @@ const unitsOf = (cp) => Number(/\|Units:(\d+)\|/.exec(cp.text)[1]);
 const sellerLedger = (t) => t.w.store.get(rec(t).nonce).ledger;
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('fix round 2: a checkpoint taken while a query is in flight waits for its receipt and signs it, no pause: due, checkpoint_required, a 402 co-signature and the closing checkpoint', async () => {
+test('fix round 2: a checkpoint taken while a query is in flight waits for its receipt and signs it, no pause: checkpoint_required, a 402 co-signature and the closing checkpoint; a due one waits for the next call (round 3)', async () => {
   const N = 60;
   for (const scenario of ['due', 'required', 'cosign', 'end']) {
     // required: the deposit makes the seller's 10% rule refuse the query after A; cosign: it pays exactly N + 1 queries,
@@ -513,14 +513,17 @@ test('fix round 2: a checkpoint taken while a query is in flight waits for its r
     }
     await nap(50);
     assert.equal(t.checkpoints.length, before, `${scenario}: nothing is signed while A's receipt is on its way`);
-    assert.equal(sellerLedger(t).cumUnits, N + 1, `${scenario}: and no query goes out`);
+    // Fix round 3: a due checkpoint never waits: B goes out at once, and the checkpoint is left for the next call.
+    if (scenario === 'due') assert.equal(await Promise.race([b, nap(3000).then(() => 'held')]), N + 2, 'due: B is not held');
+    else assert.equal(sellerLedger(t).cumUnits, N + 1, `${scenario}: and no query goes out`);
     h.release();
     assert.equal(await a, N + 1, scenario);
     assert.equal(await b, { due: N + 2, required: N + 2, cosign: 'no_credit', end: 'ended' }[scenario], scenario);
+    if (scenario === 'due') assert.equal((await query(t)).receipt.cumUnits, N + 3, 'due: the next query takes the checkpoint first');
     assert.ok(!rec(t).paused, `${scenario}: no pause`);
     assert.equal(pauses(t).length, 0, scenario);
     const signed = t.checkpoints.slice(before);
-    assert.equal(unitsOf(signed[0]), N + 1, `${scenario}: the checkpoint signs A`);
+    assert.equal(unitsOf(signed[0]), scenario === 'due' ? N + 2 : N + 1, `${scenario}: the checkpoint signs A`);
     if (scenario === 'end') assert.match(signed[0].text, /\|Final:1\|/);
     const L = rec(t).ledger;
     assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerLedger(t).cumUnits, acc: sellerLedger(t).cumUnits, pending: 0 }, scenario);
@@ -551,44 +554,120 @@ test('fix round 2: a pool of six workers, 300 queries with jitter at the relay: 
   assert.deepEqual(codes, { ok: 300 });
   const L = rec(t).ledger;
   assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length, seller: sellerLedger(t).cumUnits }, { own: 300, acc: 300, pending: 0, seller: 300 });
-  assert.ok(t.checkpoints.length >= 2, 'checkpoints were taken along the way');
+  // Fix round 3: with six workers something is always in flight, so the buyer's due checkpoint (100 calls) is deferred;
+  // the seller's checkpoint_required (200 calls) forces one, which waits for the calls in flight.
+  assert.ok(t.checkpoints.length >= 1, 'checkpoints were taken along the way');
   t.engine.stop();
 });
 
-test('fix round 2: a due checkpoint waiting for a query whose receipt then pauses the contract is not taken', async () => {
-  const t = await activeData(MANY);
+test('fix round 3: a call behind a checkpoint_required or co-signature barrier does not go out once a receipt paused the contract, and the barrier signs nothing', async () => {
+  for (const scenario of ['required', 'cosign']) {
+    // After three answered queries and A, the seller refuses B: its 10% rule (required) or no credit (cosign).
+    const t = await activeData(MANY, { deposit: amt(UNIT * (scenario === 'required' ? 40n : 4n)) });
+    await answered(t, 3);
+    const h = holdNextReceipt(t);
+    // A's receipt bills its answer as output: own and seller agree on 4, so only the pause stops a checkpoint at 4.
+    lieInReceipt(t, (r) => ({ ...r, unitsIn: 0, unitsOut: 1 }));
+    const a = query(t).then(() => 'answered', (e) => e.code);
+    await h.served;
+    t.tamperMsg = null;
+    const before = t.checkpoints.length;
+    const b = query(t).then(() => 'answered', (e) => e.code);
+    await nap(30);
+    // C: opened with nothing due, it waits at B's barrier.
+    const c = query(t).then(() => 'answered', (e) => e.code);
+    await nap(30);
+    const sent = t.relays.length;
+    h.release();
+    assert.equal(await a, 'receipt_units', scenario);
+    assert.equal(await b, scenario === 'required' ? 'contract_paused' : 'no_credit', scenario);
+    assert.equal(await c, 'contract_paused', scenario);
+    assert.equal(t.relays.length, sent, `${scenario}: nothing goes out after the pause: no checkpoint, no call`);
+    assert.equal(t.checkpoints.length, before, `${scenario}: nothing signed`);
+    assert.equal(rec(t).paused.reason, 'receipt_units');
+    // A call the buyer stopped for its own pause is not measured against the seller (B refused 402 by the seller is).
+    assert.equal(rec(t).ledger.measure.calls, scenario === 'required' ? 4 : 5, scenario);
+    t.engine.stop();
+  }
+});
+
+test('fix round 3: a due checkpoint never waits: callers with a query stalled in flight go out at once, and the checkpoint is taken once the contract is quiet', { timeout: 30_000 }, async () => {
+  const t = await activeData(MANY); // the bound is the default minute: a caller held for it fails here
   await answered(t, 3);
   const before = t.checkpoints.length;
-  const h = holdNextReceipt(t);
-  // A's receipt bills its answer as output: own and seller agree on 4, so only the pause stops a checkpoint at 4.
-  lieInReceipt(t, (r) => ({ ...r, unitsIn: 0, unitsOut: 1 }));
-  const a = query(t).then(() => 'answered', (e) => e.code);
-  await h.served;
-  t.tamperMsg = null;
-  t.clock += 601;
-  const b = query(t).then(() => 'answered', (e) => e.code);
-  h.release();
-  assert.equal(await a, 'receipt_units');
-  assert.equal(await b, 'contract_paused');
-  assert.equal(rec(t).paused.reason, 'receipt_units');
-  assert.equal(t.checkpoints.length, before, 'nothing is signed while the contract is paused');
-  t.engine.stop();
-});
-
-test('fix round 2: the wait is bounded: a query stalled on its way out holds a due checkpoint only that long', { timeout: 20_000 }, async () => {
-  const t = await activeData({ ...MANY, quietWaitMs: 200 });
-  await answered(t, 3);
   const s = stallNextRelay(t);
   const x = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
   await s.stalled;
   t.clock += 601;
-  const b = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
-  assert.equal(await Promise.race([b, nap(5000).then(() => 'still waiting')]), 4);
-  assert.ok(t.logs.some((l) => /still in flight after 0\.2s/.test(l)), t.logs.join('\n'));
-  assert.equal(unitsOf(t.checkpoints.at(-1)), 3, 'the checkpoint went ahead at the totals both hold');
+  const k = Promise.all(Array.from({ length: 4 }, () => query(t).then((o) => o.receipt.cumUnits, (e) => e.code)));
+  assert.deepEqual(await Promise.race([k.then((v) => v.slice().sort()), nap(3000).then(() => 'held')]), [4, 5, 6, 7]);
+  assert.equal(t.checkpoints.length, before, 'deferred while X is in flight');
+  assert.ok(!t.logs.some((l) => /still in flight/.test(l)), 'nothing waited');
   s.release();
-  assert.equal(await x, 5);
+  assert.equal(await x, 8);
+  assert.equal((await query(t)).receipt.cumUnits, 9);
+  assert.deepEqual(t.checkpoints.slice(before).map(unitsOf), [8], 'taken by the first call with nothing in flight');
   assert.ok(!rec(t).paused);
+  t.engine.stop();
+});
+
+test('fix round 3: callers refused checkpoint_required while a query is stalled join one checkpoint: one wait, at most the bound', { timeout: 30_000 }, async () => {
+  // The seller's 10% rule refuses a query once three are not checkpointed.
+  const t = await activeData({ ...MANY, quietWaitMs: 300 }, { deposit: amt(UNIT * 30n) });
+  await answered(t, 3);
+  const before = t.checkpoints.length;
+  const s = stallNextRelay(t);
+  const x = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await s.stalled;
+  const k = Promise.all(Array.from({ length: 3 }, () => query(t).then((o) => o.receipt.cumUnits, (e) => e.code)));
+  assert.deepEqual(await Promise.race([k.then((v) => v.slice().sort()), nap(5000).then(() => 'held')]), [4, 5, 6]);
+  assert.deepEqual(t.checkpoints.slice(before).map(unitsOf), [3], 'one checkpoint for the three');
+  assert.equal(t.logs.filter((l) => /still in flight after 0\.3s/.test(l)).length, 1, 'one wait');
+  s.release();
+  assert.equal(await x, 7, 'X, refused in its turn, is served after its own checkpoint');
+  assert.ok(!rec(t).paused);
+  t.engine.stop();
+});
+
+test('fix round 3: once nothing was in flight the bound is whole again: a later checkpoint_required waits for the query then in flight', { timeout: 30_000 }, async () => {
+  const t = await activeData({ ...MANY, quietWaitMs: 300 }, { deposit: amt(UNIT * 30n) });
+  await answered(t, 3);
+  // The bound is spent on X, stalled: B, refused checkpoint_required, goes ahead after it (checkpoint at 3; B is 4).
+  const s = stallNextRelay(t);
+  const x = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await s.stalled;
+  assert.equal((await query(t)).receipt.cumUnits, 4);
+  s.release();
+  assert.equal(await x, 5, 'X is served; nothing is in flight, and no checkpoint ran meanwhile');
+  // A is served (6) and its receipt held; C is refused checkpoint_required: its checkpoint waits for A, as at first.
+  const h = holdNextReceipt(t);
+  const a = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await h.served;
+  const c = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await nap(50);
+  h.release();
+  assert.deepEqual([await a, await c], [6, 7]);
+  assert.equal(unitsOf(t.checkpoints.at(-1)), 6, 'the checkpoint waited for A');
+  assert.ok(!rec(t).paused, `no pause (${rec(t).paused && rec(t).paused.reason})`);
+  t.engine.stop();
+});
+
+test('fix round 3: the closing checkpoint behind a checkpoint_required already waiting waits at most one bound in all', { timeout: 30_000 }, async () => {
+  const t = await activeData({ ...MANY, quietWaitMs: 1000 }, { deposit: amt(UNIT * 30n) });
+  await answered(t, 3);
+  const s = stallNextRelay(t);
+  const x = query(t).then((o) => o.receipt.cumUnits, (e) => e.code);
+  await s.stalled;
+  const b = query(t).then((o) => o.receipt.cumUnits, (e) => e.code); // refused checkpoint_required: waits for X
+  await nap(100);
+  const t0 = Date.now();
+  await t.engine.endContract(t.localId, 'buyer');
+  const took = Date.now() - t0;
+  assert.ok(took < 1500, `the end took ${took} ms: one bound (1000 ms) is the most`);
+  assert.match(t.checkpoints.at(-1).text, /\|Units:3\|Price:0\.0003\|Final:1\|/);
+  assert.equal(await b, 'not_active');
+  s.release();
+  await x;
   t.engine.stop();
 });
 

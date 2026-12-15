@@ -98,9 +98,10 @@ const MAX_REQUEST_FRAMES = 64;
 const CHECKPOINT_EVERY_CALLS = 100;
 const CHECKPOINT_EVERY_S = 600;
 /**
- * 2B Task 4 fix round 2: how long a checkpoint waits for the content calls in flight on its contract before it goes ahead
- * anyway (ms): the relay's idle timeout (the SDK cuts a call that receives nothing for a minute). A call still in flight
- * past it is one whose caller holds its stream open.
+ * 2B Task 4 fix round 2: how long, in all, a contract's checkpoints wait for its content calls in flight to settle before
+ * they go ahead anyway (ms), per contract: the wait for one set of calls in flight is shared by every checkpoint queued
+ * behind it (fix round 3). It caps a stall; it is not a call timeout: a call can be in flight for longer (a long model
+ * answer: the relay's keep-alives, every 15 s, reset the SDK's one-minute idle timer). A due checkpoint never waits.
  */
 const QUIET_WAIT_MS = 60_000;
 /** A seller cumulative more than this far over the buyer's own count pauses the contract. */
@@ -764,11 +765,22 @@ function createBuyerEngine({
    * contract; it waits until no content call is in flight there (every receipt the seller signed for them is settled), at
    * most quietWaitMs; and no content call goes out until it is done. So the totals it compares with the buyer's own
    * count, and signs, are the ones both sides hold: none of the seller's is still on its way back.
+   * Fix round 3: the wait is per contract, not per barrier: it starts when a barrier first waits for the calls in flight
+   * (quietFrom) and ends when none is, so barriers queued behind it share what is left of it. A checkpoint_required
+   * or 402 refusal joins the barrier running instead of queuing its own (coalesced); a due checkpoint never waits
+   * (dueCheckpoint).
    */
   const barriers = new Map(); // nonce -> the barrier running there (a promise that resolves when it is done)
   const quietWaiters = new Map(); // nonce -> the running barrier's wake-up, called when nothing is in flight
+  const quietFrom = new Map(); // nonce -> when (Date.now()) a barrier began waiting for the calls now in flight
   function whenQuiet(nonce) {
-    if (!inflight.get(nonce)) return Promise.resolve(true);
+    if (!inflight.get(nonce)) {
+      quietFrom.delete(nonce);
+      return Promise.resolve(true);
+    }
+    if (!quietFrom.has(nonce)) quietFrom.set(nonce, Date.now());
+    const left = quietFrom.get(nonce) + quietWaitMs - Date.now();
+    if (left <= 0) return Promise.resolve(false);
     return new Promise((resolve) => {
       let timer = null;
       const wake = (quiet) => {
@@ -776,15 +788,17 @@ function createBuyerEngine({
         if (quietWaiters.get(nonce) === wake) quietWaiters.delete(nonce);
         resolve(quiet);
       };
-      timer = setTimeout(() => wake(false), quietWaitMs);
+      timer = setTimeout(() => wake(false), left);
       if (timer.unref) timer.unref();
       quietWaiters.set(nonce, wake);
     });
   }
   /** A content call has settled (or failed): the barrier waiting on its contract goes ahead once none is in flight. */
   function wakeQuiet(nonce) {
+    if (inflight.get(nonce)) return;
+    quietFrom.delete(nonce);
     const wake = quietWaiters.get(nonce);
-    if (wake && !inflight.get(nonce)) wake(true);
+    if (wake) wake(true);
   }
   async function exclusive(nonce, fn) {
     while (barriers.has(nonce)) await barriers.get(nonce);
@@ -799,6 +813,11 @@ function createBuyerEngine({
       barriers.delete(nonce);
       done();
     }
+  }
+  /** Fix round 3: a later caller joins the barrier running on the contract (its checkpoint is this call's too). */
+  function coalesced(nonce, fn) {
+    const running = barriers.get(nonce);
+    return running ? running.then(() => null) : exclusive(nonce, fn);
   }
   const codeErr = (code, message, extra = {}) => Object.assign(new Error(message || code), { code }, extra);
   /** A report Junction41 will refuse again as it stands (a 4xx that is not a rate limit, a state to wait for, or a stale Ts). */
@@ -1145,13 +1164,16 @@ function createBuyerEngine({
   async function* callEvents(nonce, request) {
     if (String(request.path || '').startsWith('/j41/')) { yield* callAttempts(nonce, request, null); return; }
     const probe = { t0: nowMs(), firstByte: null, outcome: 'ok' };
+    let stopped = false;
     try {
       yield* callAttempts(nonce, request, probe);
     } catch (e) {
+      // Fix round 3: a call the buyer stops for its own pause, or the contract's end, is not measured against the seller.
+      stopped = Boolean(e && e.stopped);
       probe.outcome = isTimeout(e) ? 'timeout' : 'error';
       throw e;
     } finally {
-      edit(nonce, (L) => {
+      if (!stopped) edit(nonce, (L) => {
         const m = L.measure ? { ...L.measure, hist: [...L.measure.hist] } : freshMeasure();
         L.measure = measureCall(m, { outcome: probe.outcome, firstByteMs: probe.firstByte });
       });
@@ -1174,6 +1196,13 @@ function createBuyerEngine({
       // Fix round 2: no content call goes out while a checkpoint, a co-signature or a resync runs on its contract. No
       // await from the last look to the count in flight.
       if (content) while (barriers.has(nonce)) await barriers.get(nonce);
+      // Fix round 3: and none goes out on a contract paused, or no longer live, since it was opened (a barrier it waited
+      // behind, a receipt, the owner), nor is a refused one sent again then.
+      if (content) {
+        const cur = store.get(nonce);
+        if (cur.paused) throw codeErr('contract_paused', `The contract is paused (${cur.paused.reason})`, { stopped: true });
+        if (!LIVE.includes(cur.state)) throw codeErr('not_active', 'The contract is not active', { stopped: true });
+      }
       if (content) inflight.set(nonce, (inflight.get(nonce) || 0) + 1);
       try {
         for await (const ev of attempt(nonce, request)) {
@@ -1241,8 +1270,11 @@ function createBuyerEngine({
       if (!refusal) return;
       const why = refusal.reason;
       // Fix round 2: a content call's checkpoint, co-signature or resync takes the contract's barrier; a control call's
-      // runs inside the barrier already (its checkpoint or resync).
+      // runs inside the barrier already (its checkpoint or resync). Fix round 3: a checkpoint_required or a 402 joins the
+      // barrier running, if any (coalesced); and neither signs anything on a contract paused meanwhile.
       const guarded = (fn) => (content ? exclusive(nonce, fn) : fn());
+      const joined = (fn) => (content ? coalesced(nonce, fn) : fn());
+      const unlessPaused = (fn) => async () => (store.get(nonce).paused ? null : fn());
       if (why === 'key_confirm' && !tried.has(why)) {
         tried.add(why);
         edit(nonce, (L) => { L.kcDone = false; });
@@ -1250,7 +1282,7 @@ function createBuyerEngine({
       }
       if (why === 'checkpoint_required' && !tried.has(why)) {
         tried.add(why);
-        await guarded(() => checkpointNow(nonce));
+        await joined(unlessPaused(() => checkpointNow(nonce)));
         continue;
       }
       if (why === 'replay' && refusal.resync && Number.isInteger(refusal.resync.floor) && !tried.has(why)) {
@@ -1258,7 +1290,7 @@ function createBuyerEngine({
         await guarded(() => resyncNow(nonce, refusal.resync.floor));
         continue;
       }
-      if (refusal.status === 402 && refusal.checkpoint) await guarded(() => cosignNow(nonce, refusal.checkpoint));
+      if (refusal.status === 402 && refusal.checkpoint) await joined(unlessPaused(() => cosignNow(nonce, refusal.checkpoint)));
       yield { type: 'refused', status: refusal.status, reason: why, msg: refusal };
       return;
     }
@@ -1465,15 +1497,17 @@ function createBuyerEngine({
     edit(nonce, (L) => { L.acc = { units: a.cumUnits, priceSats: p.toString() }; L.pending = []; });
   }
 
+  /**
+   * Fix round 3: a due checkpoint never waits. With a call in flight, or a checkpoint already running, it is left to the
+   * next call (due is a schedule; the seller's checkpoint_required forces one if it lags), so no call is held for it but
+   * for its own round trip. Taken, it is the contract's barrier at once: no await between the look and the barrier. Its
+   * caller has just found the contract not paused (openCall), with no await since.
+   */
   async function dueCheckpoint(nonce) {
-    const due = () => {
-      const L = ledgerOf(nonce);
-      const since = L.cp.at ?? store.get(nonce).finishedAt ?? now();
-      return L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S);
-    };
-    // Fix round 2: asked again once the calls in flight have settled: another caller's checkpoint may have been taken
-    // meanwhile, or a receipt paused the contract (a paused contract signs nothing until the owner resolves it).
-    if (due()) await exclusive(nonce, async () => { if (due() && !store.get(nonce).paused) await checkpointNow(nonce); });
+    const L = ledgerOf(nonce);
+    const since = L.cp.at ?? store.get(nonce).finishedAt ?? now();
+    const due = L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S);
+    if (due && !inflight.get(nonce) && !barriers.has(nonce)) await exclusive(nonce, () => checkpointNow(nonce));
   }
 
   /** The checks every content call passes, a due checkpoint, then its events. */

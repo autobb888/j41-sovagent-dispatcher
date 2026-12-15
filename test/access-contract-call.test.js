@@ -505,7 +505,8 @@ test('review C1: a resync answer priced above what its units make is not adopted
   t.store.flush();
   overcharge(t, 3000000);
   t.restart();
-  await call(t, 'hi there');
+  // 2B Task 4 fix round 3: the call is not sent again on the contract its resync paused.
+  await assert.rejects(call(t, 'hi there'), (e) => e.code === 'contract_paused');
   assert.equal(rec(t).ledger.acc.priceSats, '10000000', 'the seller\'s total was not taken');
   assert.equal(pauseReason(t), 'checkpoint_price');
 });
@@ -519,7 +520,8 @@ test('review C1: a resync answer with more units than the divergence bound is no
   t.store.flush();
   t.restart();
   t.upstream = async () => chatAnswer();
-  await call(t, 'hi there');
+  // 2B Task 4 fix round 3: the call is not sent again on the contract its resync paused.
+  await assert.rejects(call(t, 'hi there'), (e) => e.code === 'contract_paused');
   assert.equal(rec(t).ledger.acc.units, 1000, 'the seller\'s total was not taken');
   assert.equal(pauseReason(t), 'divergence');
 });
@@ -896,7 +898,7 @@ const unitsOfCp = (cp) => Number(/\|Units:(\d+)\|/.exec(cp.text)[1]);
 const sellerCum = (t) => t.w.store.get(rec(t).nonce).ledger.cumUnits;
 const napMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('fix round 2: a checkpoint taken while a call is in flight waits for its receipt and signs it, no pause (model, 5 and 60 calls): due, checkpoint_required, a 402 co-signature and the closing checkpoint', { timeout: 120_000 }, async () => {
+test('fix round 2: a checkpoint taken while a call is in flight waits for its receipt and signs it, no pause (model, 5 and 60 calls): checkpoint_required, a 402 co-signature and the closing checkpoint; a due one waits for the next call (round 3)', { timeout: 120_000 }, async () => {
   // One call's units (every call here is the same), for deposits that run out where a scenario needs.
   const scout = await activeWorld();
   await call(scout);
@@ -924,13 +926,17 @@ test('fix round 2: a checkpoint taken while a call is in flight waits for its re
       }
       await napMs(50);
       assert.equal(t.checkpoints.length, before, `${name}: nothing is signed while A's receipt is on its way`);
+      // Fix round 3: a due checkpoint never waits: B goes out at once, and the checkpoint is left for the next call.
+      if (scenario === 'due') assert.equal(await Promise.race([b, napMs(3000).then(() => 'held')]), 200, `${name}: B is not held`);
+      else assert.equal(BigInt(sellerCum(t)), per * BigInt(N + 1), `${name}: and no call goes out`);
       h.release();
       assert.equal(await a, 200, name);
       assert.equal(await b, { due: 200, required: 200, cosign: 'no_credit', end: 'ended' }[scenario], name);
+      if (scenario === 'due') assert.equal((await call(t)).status, 200, `${name}: the next call takes the checkpoint first`);
       assert.ok(!rec(t).paused, `${name}: no pause (${rec(t).paused && rec(t).paused.reason})`);
       assert.equal(paused(t), 0, name);
       const signed = t.checkpoints.slice(before);
-      assert.equal(BigInt(unitsOfCp(signed[0])), per * BigInt(N + 1), `${name}: the checkpoint signs A`);
+      assert.equal(BigInt(unitsOfCp(signed[0])), per * BigInt(scenario === 'due' ? N + 2 : N + 1), `${name}: the checkpoint signs A`);
       if (scenario === 'end') assert.match(signed[0].text, /\|Final:1\|/);
       const L = rec(t).ledger;
       assert.deepEqual({ own: L.own.units, acc: L.acc.units, pending: L.pending.length }, { own: sellerCum(t), acc: sellerCum(t), pending: 0 }, name);
