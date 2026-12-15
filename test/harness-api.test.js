@@ -687,6 +687,8 @@ test('2B Task 5: each 1C error has its own answer on the query route, with the s
       [codeErr('refused', 'The seller refused the query: checkpoint_required', { status: 409, reason: 'checkpoint_required' }), 409, 'checkpoint_required'],
       [codeErr('refused', 'The seller refused the query: bad_frame', { status: 400, reason: 'bad_frame' }), 502, 'bad_frame'],
       [codeErr('dataset_retired', 'This dataset is retired: it answers no more queries.', { status: 410 }), 410, 'dataset_retired'],
+      // 2B final fix wave (I1): a dataset over the 32 MB a contract query reads; the seller ends the contract.
+      [codeErr('dataset_too_large', 'This dataset is larger than 32 MB', { status: 410 }), 410, 'dataset_too_large'],
       [codeErr('query_timeout', 'The filter ran past 20 s. Narrow it.', { status: 504 }), 504, 'query_timeout'],
       [codeErr('row_too_large', 'Row 3 of this query is larger than 1 MB', { status: 500 }), 502, 'row_too_large'],
       [codeErr('query_failed', 'query_failed', { status: 500 }), 502, 'query_failed'],

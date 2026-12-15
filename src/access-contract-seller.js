@@ -31,7 +31,7 @@ const { unwrapSecret, wrapSecret } = require('@junction41/sovagent-sdk/dist/cryp
 const { decodeWrap, encodeWrap, wrapHash, decodeSealPublicKey } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { deriveContractKey } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const {
-  buildContractText, buildContractAcceptText, buildContractFullText, contractRef, buildContractDisputeAnswerText,
+  buildContractText, buildContractAcceptText, buildContractFullText, contractRef, buildContractDisputeAnswerText, buildContractEndText,
 } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
@@ -43,6 +43,10 @@ const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
 const ACCEPT_NOTE = 'Accepting records your agreement; it does not lower your ledger.';
 /** States a predecessor may be in (as Junction41 checks it). */
 const PRED_LIVE = ['active', 'paused', 'suspended'];
+/** 2B final fix wave (I2): the states Junction41 ends a contract from (POST /v1/contracts/:id/end). */
+const ENDABLE = PRED_LIVE;
+/** States in which an end not yet made may still be made (the contract may still become endable). */
+const NOT_YET_ENDABLE = ['requested', 'accepted'];
 /** States with no further use for a contract's keys. */
 const DEAD = ['refused', 'expired_unpaid'];
 /** States whose record's confirmed payments reconcile credits. */
@@ -100,6 +104,7 @@ function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
+  unservable = null,
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -137,6 +142,11 @@ function createSellerEngine({
     const id = c.datasetId;
     const own = typeof id === 'string' && DATASET_ID_RE.test(id) && typeof localDataset === 'function' ? localDataset(id) : null;
     if (!own || own.status !== 'active') return { refuse: 'dataset_unknown' };
+    // 2B final fix wave (I1): a dataset this seller could not serve (over the 32 MB a contract query reads, or not as it
+    // serves it now) is never sold: the contract would be ended at its first query.
+    const why = typeof unservable === 'function' ? unservable(id) : null;
+    if (why === 'dataset_too_large') return { refuse: 'dataset_too_large' };
+    if (why) return { refuse: 'dataset_unknown' };
     let d;
     try {
       d = await client.getDataset(seller, id);
@@ -376,6 +386,82 @@ function createSellerEngine({
     return { contractId, disputeId: note.disputeId, state: note.state, how: note.how, ...(answer === 'accept' ? { note: ACCEPT_NOTE } : {}) };
   }
 
+  // ── 2B final fix wave (I2): the seller's end of a contract it sold (J41-CONTRACT-END By:seller, seller_revoked) ──
+  const ending = new Map();
+  /** The end is made (or Junction41 shows the contract no longer live): kept, mirrored, and told once. */
+  function endDone(nonce, state) {
+    store.update(nonce, (r) => { r.sellerEnd.done = true; r.sellerEnd.state = state; r.state = state; });
+    store.flush();
+    const rec = store.get(nonce);
+    log(`${tag(nonce)} ended by the seller (seller_revoked, ${rec.sellerEnd.why}): ${state}`);
+    emit('contract.seller_ended', { localId: nonce, contractId: rec.id, reason: 'seller_revoked', why: rec.sellerEnd.why, state });
+    return { ok: true, state };
+  }
+  async function endOnce(nonce, why) {
+    const rec = store.get(nonce);
+    if (!rec || rec.role !== 'seller' || typeof rec.id !== 'string') return { ok: false, reason: 'unknown' };
+    if (rec.sellerEnd && rec.sellerEnd.done) return { ok: true, state: rec.sellerEnd.state, already: true };
+    // The intent is written to disk before anything is sent (with the try, below): whatever happens next, a restart finds
+    // it and finishes it.
+    if (!rec.sellerEnd) store.update(nonce, (r) => { r.sellerEnd = { why: String(why), at: now(), tries: 0, done: false }; });
+    // A try before this one may have landed (its answer lost, or a restart): Junction41 says.
+    const settledThere = async () => {
+      const c = await client.getContract(rec.id);
+      return c && c.nonce === nonce && !ENDABLE.includes(c.state) && !NOT_YET_ENDABLE.includes(c.state) ? c.state : null;
+    };
+    if (store.get(nonce).sellerEnd.tries > 0) {
+      const there = await settledThere();
+      if (there) return endDone(nonce, there);
+    }
+    store.update(nonce, (r) => { r.sellerEnd.tries += 1; });
+    store.flush();
+    const text = buildContractEndText({ nonce, by: 'seller', reason: 'seller_revoked', ts: now() });
+    let out;
+    try {
+      out = await client.endContract(rec.id, { text, signature: await signer.signMessage(text) });
+    } catch (e) {
+      const code = e && typeof e.code === 'string' ? e.code : null;
+      if (code === 'CONTRACT_STATE') {
+        const there = await settledThere().catch(() => null);
+        if (there) return endDone(nonce, there);
+      }
+      store.update(nonce, (r) => { r.sellerEnd.lastError = String(code || (e && e.message) || e).slice(0, 80); });
+      store.flush();
+      log(`${tag(nonce)} the seller end was not made (${String((e && e.message) || e).slice(0, 160)}); it is tried again at the next reconcile`);
+      return { ok: false, reason: code === 'DISPUTE_OPEN' ? 'dispute_open' : 'send_failed' };
+    }
+    return endDone(nonce, out && typeof out.state === 'string' ? out.state : 'ended');
+  }
+  /**
+   * End a contract this seller sold and can no longer serve (`why`: dataset_retired, dataset_undeclared,
+   * dataset_too_large) or that its owner ends (`owner`): J41-CONTRACT-END By:seller, Reason:seller_revoked, signed by
+   * the seller identity. Junction41 refunds a pass its unused time, pro rata, and a metered contract its unspent balance,
+   * at settlement. Once per contract: the intent is written before anything is sent, a try after another asks
+   * Junction41 first, and concurrent calls share one. An open dispute holds it (DISPUTE_OPEN), and a failed send is
+   * tried again, at each reconcile.
+   * @returns {Promise<{ok:true, state:string, already?:true} | {ok:false, reason:'unknown'|'dispute_open'|'send_failed'}>}
+   */
+  function endSold(nonce, why) {
+    if (ending.has(nonce)) return ending.get(nonce);
+    const p = endOnce(nonce, why).finally(() => ending.delete(nonce));
+    ending.set(nonce, p);
+    return p;
+  }
+  /** The owner's `contracts end <id>` on a contract it sold. */
+  async function endSoldById(contractId) {
+    const rec = store.list().find((r) => r.role === 'seller' && r.id === contractId);
+    if (!rec) throw codeErr('unknown_contract', `No seller contract ${String(contractId).slice(0, 64)}`);
+    const pending = rec.sellerEnd && !rec.sellerEnd.done;
+    if (!pending && !ENDABLE.includes(rec.state)) throw codeErr('not_live', `Contract ${contractId} is ${rec.state}: only an active, paused or suspended contract is ended`);
+    const r = await endSold(rec.nonce, 'owner');
+    if (!r.ok) {
+      throw codeErr(r.reason, r.reason === 'dispute_open'
+        ? 'An open dispute holds the end: the dispatcher sends it once the dispute is found'
+        : 'The end was not made; the dispatcher tries again at its next reconcile');
+    }
+    return { contractId, state: r.state };
+  }
+
   /**
    * Mirror Junction41's record into the store: its state, its confirmed payments (credit is once per txid), and its
    * settlement (renewals credited). A dead or settled contract's keys are erased (review 8).
@@ -440,10 +526,27 @@ function createSellerEngine({
         log(`${tag(c.nonce)} reconcile: answering failed: ${String((e && e.message) || e).slice(0, 200)}`);
       }
     }
+    // 2B final fix wave (I2): every live data contract on a dataset this seller can no longer serve — retired, dropped
+    // from its catalog or agent-config.json (a publish or a config load), or over the cap — is ended; an end not yet
+    // made is tried again. At start and every reconcile; a query on such a dataset ends its contract at once.
+    out.ended = 0;
+    for (const rec of store.list()) {
+      if (rec.role !== 'seller' || rec.settled) continue;
+      const pending = rec.sellerEnd && !rec.sellerEnd.done;
+      const why = pending ? rec.sellerEnd.why
+        : rec.kind === 'data' && ENDABLE.includes(rec.state) && typeof unservable === 'function' ? unservable(rec.datasetId) : null;
+      if (!why) continue;
+      try {
+        if ((await endSold(rec.nonce, why)).ok) out.ended += 1;
+      } catch (e) {
+        out.failed += 1;
+        log(`${tag(rec.nonce)} reconcile: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`);
+      }
+    }
     return out;
   }
 
-  return { onContractRequested, onContractEvent, reconcile, disputes, answerDispute };
+  return { onContractRequested, onContractEvent, reconcile, disputes, answerDispute, endSold, endSoldById };
 }
 
 /** `j41-dispatcher contracts disputes | answer <contract-id> accept|reject`: a client of the running dispatcher's owner routes. */

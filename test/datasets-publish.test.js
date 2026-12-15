@@ -328,6 +328,34 @@ test('refuses a dataset whose file is missing', async () => {
   }
 });
 
+test('2B final fix wave (I1): a dataset sold by contract is at most 32 MB; publish refuses a larger one before anything is read or written', async () => {
+  const { MAX_DATASET_BYTES } = require('../src/dataset-door');
+  const TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
+  const big = { ...PEARS, contract_terms: TERMS };
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD, big] });
+  try {
+    // A sparse file one byte over the cap (nothing is read: the size refuses it).
+    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES + 1);
+    const r = await h.run();
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
+    assert.match(r.message, /pears/);
+    assert.match(r.message, /contract_terms/);
+    assert.deepEqual(h.calls, [], 'the identity is not even read');
+    assert.equal(fs.existsSync(catalogPathFor(h.dir)), false);
+    // At the cap it is sold by contract; retired, or without contract_terms, a larger file is not refused for size.
+    const at = (datasets) => buildLocalCatalog({ agentDir: h.dir, agentConfig: { kind: 'data', datasets } });
+    fs.writeFileSync(path.join(h.dir, 'data', 'pears.jsonl'), `${JSON.stringify(apples(1)[0])}\n`);
+    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES);
+    assert.equal((await at([big])).ok, true, 'at the cap');
+    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES + 1);
+    assert.equal((await at([{ ...big, status: 'retired' }])).ok, true, 'retired');
+    assert.equal((await at([PEARS])).ok, true, 'no contract_terms: one-off hire only');
+  } finally {
+    h.done();
+  }
+});
+
 test('a catalog refused by validateCatalog is never published', async () => {
   const cases = {
     'a title over 80 characters': { ...ORCHARD, title: 'T'.repeat(81) },

@@ -14,8 +14,11 @@
  * nextOffset there); `total` counts every matching row; nextOffset is null when the page reaches the end. No match is
  * 200 with rows []. The bytes returned are the exact bytes the buyer receives (the engine hashes them as resultHash).
  *
- * Statuses: 200; 400 bad_query; 410 dataset_retired (retired, or no longer published or declared); 500 row_too_large
- * (one row alone passes 1 MB); 504 query_timeout (the filter ran past 20 s). Each is an answer, with a receipt.
+ * Statuses: 200; 400 bad_query; 410 dataset_retired (retired, or no longer published or declared); 410
+ * dataset_too_large (the file is over MAX_DATASET_BYTES, 32 MB, the most a contract query reads: 2B final fix wave, I1);
+ * 500 row_too_large (one row alone passes 1 MB); 504 query_timeout (the filter ran past 20 s). Each is an answer, with
+ * a receipt. A 410 also tells the runtime (onUnservable), which ends the contract by the seller (seller_revoked, I2):
+ * a dataset that answers no more queries is not left sold.
  * The dataset's file is read through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate): when
  * it is full, or no slot comes within the pool's 30 s, the answer is { busy, retryAfter } and the engine refuses the
  * query 503 dataset_busy with Retry-After (a slot that comes later is handed straight back). A file that cannot be read
@@ -49,6 +52,7 @@ const QUERY_KEYS = ['where', 'q', 'offset'];
 const isPlainObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const TIMEOUT = Symbol('query_timeout');
 const BUSY = Object.freeze({ busy: true, retryAfter: SCAN_BUSY_RETRY_AFTER_S });
+const TOO_LARGE = Symbol('dataset_too_large');
 const UNAVAILABLE = Object.freeze({ unavailable: true });
 const sha256Hex = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -73,6 +77,23 @@ function slotWithin(slot, ms) {
       resolve(release);
     });
   });
+}
+
+/**
+ * 2B final fix wave (I1, I2): why a data contract's dataset can no longer be served, or null.
+ *   dataset_undeclared  no longer in the published catalog or agent-config.json (resolve gave null);
+ *   dataset_retired     retired in either;
+ *   dataset_too_large   its file is over the cap: MAX_DATASET_BYTES, 32 MB, which a query reads well inside its 20 s.
+ * A file that cannot be read right now is not a reason (it may be being replaced): its queries are refused 503
+ * dataset_unavailable, a refusal and not an end.
+ * @param {{file: string, status: string}|null} ds - agentDatasets(agentDir).resolve(id)
+ */
+function unservableReason(ds, byteCap = MAX_DATASET_BYTES) {
+  if (!ds) return 'dataset_undeclared';
+  if (ds.status !== 'active') return 'dataset_retired';
+  let st;
+  try { st = fs.statSync(ds.file); } catch { return null; }
+  return st.isFile() && st.size > byteCap ? 'dataset_too_large' : null;
 }
 
 /** An error answer: its exact bytes, which the receipt hashes like any answer. */
@@ -115,9 +136,11 @@ function answerSize(rowBytes, k, total, next) {
  * @param {object} [o.docCache] - the door's parsed-document cache, shared
  * @param {{get(key:string):number|undefined, set(key:string, n:number):void}} [o.countCache] - the dispatcher's count
  *   cache, shared with the door (none given: one of its own)
+ * @param {(rec: object, why: string) => void} [o.onUnservable] - 2B final fix wave (I2): told when a query finds the
+ *   contract's dataset unservable (unservableReason), so the runtime ends the contract; it must not throw
  */
 function createDataHandler({ datasets, scanGate, docCache = null, countCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS,
-  gateWaitMs = GATE_WAIT_MS, byteCap = MAX_DATASET_BYTES } = {}) {
+  gateWaitMs = GATE_WAIT_MS, byteCap = MAX_DATASET_BYTES, onUnservable = () => {} } = {}) {
   if (!scanGate || typeof scanGate.acquire !== 'function') throw new Error('A data handler reads through the dispatcher\'s scan gate; none was given');
   if (typeof datasets !== 'function') throw new Error('A data handler needs the agent\'s datasets');
   const counts = countCache || createCountCache();
@@ -178,23 +201,37 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
    * @returns {Promise<{status: number, bytes: Buffer, rows: number} | {busy: true, retryAfter: number}
    *   | {unavailable: true} | {gone: true}>}
    */
+  /** The 410 for a dataset that answers no more queries; the runtime is told, and ends the contract (I2). */
+  function unservable(rec, why) {
+    try { onUnservable(rec, why); } catch { /* the answer stands; the reconcile sweep ends it */ }
+    if (why === 'dataset_too_large') {
+      return reply(410, 'dataset_too_large', `This dataset is larger than ${Math.floor(byteCap / (1024 * 1024))} MB, more than a contract query reads: it answers no more queries, and the seller ends the contract.`);
+    }
+    return reply(410, 'dataset_retired', 'This dataset is retired: it answers no more queries, and the seller ends the contract.');
+  }
+
   async function answer(rec, bodyText, { gone = () => false } = {}) {
     const query = readQuery(bodyText);
     if (!query.ok) return reply(400, 'bad_query', query.message);
     const ds = DATASET_ID_RE.test(String(rec && rec.datasetId)) ? datasets(rec.datasetId) : null;
-    if (!ds || ds.status !== 'active') return reply(410, 'dataset_retired', 'This dataset is retired: it answers no more queries.');
+    if (!ds || ds.status !== 'active') return unservable(rec, unservableReason(ds, byteCap));
     const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
     if (!checked.ok) return reply(400, 'bad_query', checked.message);
     const match = compileFilter({ where: checked.where, q: checked.q }, ds.fields);
-    /** The count's key and the count kept for the file as it is now, or null when the file cannot be read. */
+    /**
+     * The count's key and the count kept for the file as it is now; null when the file cannot be read; TOO_LARGE when it
+     * is over the cap (2B final fix wave, I1: never read, under the gate too).
+     */
     const version = () => {
       let st;
       try { st = fs.statSync(ds.file); } catch { return null; }
+      if (st.isFile() && st.size > byteCap) return TOO_LARGE;
       const key = countKeyOf(ds.file, st, ds.fields, checked.where, checked.q);
       return { key, known: counts.get(key) };
     };
     let v = version();
     if (!v) return UNAVAILABLE;
+    if (v === TOO_LARGE) return unservable(rec, 'dataset_too_large');
     // Past the known total there is nothing to read.
     if (v.known !== undefined && query.offset >= v.known) return ok({ rows: [], total: v.known, nextOffset: null });
     const slot = scanGate.acquire();
@@ -207,6 +244,7 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
       // is answered, and its count kept, as the new version: never its rows under the old version's total.
       v = version();
       if (!v) return UNAVAILABLE;
+      if (v === TOO_LARGE) return unservable(rec, 'dataset_too_large');
       if (v.known !== undefined && query.offset >= v.known) return ok({ rows: [], total: v.known, nextOffset: null });
       const { key, known } = v;
       const src = datasetSource(ds.file, byteCap, docCache);
@@ -215,7 +253,8 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
       try {
         p = await page(ds.file, src, match, query.offset, known);
       } catch (e) {
-        if (e === TIMEOUT) return reply(504, 'query_timeout', `The filter ran past ${Math.round(timeoutMs / 1000)} s. Narrow it.`);
+        // 2B final fix wave (I1): the time is the file's to read, whatever the filter; a narrower one is no faster.
+        if (e === TIMEOUT) return reply(504, 'query_timeout', `The seller could not read this dataset within ${Math.round(timeoutMs / 1000)} s. Ask again later; this query is not charged.`);
         throw e;
       }
       if (p.counted !== undefined) counts.set(key, p.counted);
@@ -306,6 +345,6 @@ function sellsDataByContract(agentDir) {
 }
 
 module.exports = {
-  createDataHandler, agentDatasets, sellsDataByContract, readQuery,
+  createDataHandler, agentDatasets, sellsDataByContract, readQuery, unservableReason,
   DATA_QUERY_PATH, QUERY_BODY_MAX, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_TIMEOUT_MS, GATE_WAIT_MS,
 };

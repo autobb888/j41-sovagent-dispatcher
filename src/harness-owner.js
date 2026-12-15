@@ -424,6 +424,17 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
       }),
     },
     {
+      // 2B final fix wave (I2): the owner ends a contract its agent sold (J41-CONTRACT-END By:seller, seller_revoked).
+      method: 'POST', path: '/v1/owner/seller/contracts/:id/end', handler: guard(async ({ params }) => {
+        for (const [, rt] of sellerRuntimes() || new Map()) {
+          if (!rt || !rt.store || typeof rt.endSold !== 'function') continue;
+          if (!rt.store.list().some((c) => c.role === 'seller' && c.id === params.id)) continue;
+          return { status: 200, body: { data: await rt.endSold(params.id) } };
+        }
+        throw httpErr(404, 'unknown_contract', `No seller contract ${String(params.id).slice(0, 64)}`);
+      }),
+    },
+    {
       method: 'GET', path: '/v1/owner/seller/capacity', handler: () => {
         const { poolStats } = require('./access-contract-admission');
         const pools = poolStats();

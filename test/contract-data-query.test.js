@@ -908,6 +908,14 @@ test('a 4xx is not counted: a bad query (400) and a retired dataset (410) settle
   t.ds.status = 'active';
   assert.equal((await query(t)).receipt.cumUnits, 1);
   assert.equal(rec(t).ledger.own.units, 1);
+  // 2B final fix wave (I1): a file over the 32 MB a contract query reads is 410 dataset_too_large, the seller's answer,
+  // not charged (the seller ends the contract).
+  const { MAX_DATASET_BYTES } = require('../src/dataset-door');
+  const size = fs.statSync(t.ds.file).size;
+  fs.truncateSync(t.ds.file, MAX_DATASET_BYTES + 1);
+  await assert.rejects(query(t), (e) => e.code === 'dataset_too_large' && e.status === 410 && /32 MB/.test(e.message));
+  assert.equal(rec(t).ledger.own.units, 1, 'not counted');
+  fs.truncateSync(t.ds.file, size);
 });
 
 test('a refusal is not a query served: 503 dataset_busy (with Retry-After) and dataset_unavailable move no count', async () => {

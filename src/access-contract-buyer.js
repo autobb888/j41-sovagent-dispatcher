@@ -81,7 +81,7 @@ const BUYABLE_KINDS = ['model', 'data'];
 /** A record's kind; one written before 2B is a model contract. */
 const kindOf = (r) => (r && r.kind) || 'model';
 /** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
-const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'row_too_large', 'query_timeout']);
+const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'dataset_too_large', 'row_too_large', 'query_timeout']);
 /** The coins the wallet path pays (sendMultiPayment sends the chain's own coin only). */
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
 const ACCEPT_RE = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:([0-9a-f]{64})\|Ref:([0-9a-f]{64})\|SellerSig:([0-9a-f]{64})\|SWrap:([0-9a-f]{64})\|SG-ToSeller:(on|off)@([0-9]{1,7})\|Ts:([0-9]{1,12})$/;
@@ -1662,7 +1662,8 @@ function createBuyerEngine({
    *                       recorded (receipt_result_hash, Review focus 1; receipt_units, other units than the query was;
    *                       any other receipt reason, settle's order);
    *   no_receipt          an answer without its receipt: no rows;
-   *   bad_query, dataset_retired, row_too_large, query_timeout (query_failed for another)  the seller's answer, not charged;
+   *   bad_query, dataset_retired, dataset_too_large, row_too_large, query_timeout (query_failed for another)  the
+   *                       seller's answer, not charged (a 410 means the seller ends the contract: seller_revoked);
    *   no_credit (402)  the balance does not pay one query; Junction41 suspends a data contract for credit only at 0, so
    *                    nothing comes to wait for: top it up or end it;
    *   refused  any other refusal (503 dataset_busy with retryAfter, 503 dataset_unavailable, 429, 409), not a query served.

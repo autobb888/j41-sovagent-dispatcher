@@ -17,7 +17,7 @@ const { createSellerEngine } = require('./access-contract-seller');
 const { readOnChainServices, findOne, serviceTypeOf } = require('./onchain-listing');
 const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
-const { createDataHandler, agentDatasets, sellsDataByContract } = require('./contract-data-handler');
+const { createDataHandler, agentDatasets, sellsDataByContract, unservableReason } = require('./contract-data-handler');
 
 const RETIRE_AFTER_SECONDS = 2 * 3600;
 const RECONCILE_MS = 5 * 60_000;
@@ -86,6 +86,8 @@ function createContractRuntime({
     listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
     localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
     random: crypto.randomBytes, emit,
+    // 2B final fix wave (I1, I2): a dataset retired, dropped or over the cap is refused at accept and ends its contracts.
+    unservable: (id) => unservableReason(datasets.resolve(id)),
   });
   const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
 
@@ -110,7 +112,7 @@ function createContractRuntime({
   const reconcile = () => {
     if (!reconciling) {
       reconciling = engine.reconcile()
-        .then((n) => { if (n.answered || n.failed) log(`contracts: reconcile answered ${n.answered}, synced ${n.synced}, failed ${n.failed}`); })
+        .then((n) => { if (n.answered || n.failed || n.ended) log(`contracts: reconcile answered ${n.answered}, synced ${n.synced}, ended ${n.ended || 0}, failed ${n.failed}`); })
         .catch((e) => log(`contracts: reconcile failed: ${String((e && e.message) || e).slice(0, 200)}`))
         .finally(() => { reconciling = null; });
     }
@@ -118,7 +120,12 @@ function createContractRuntime({
   };
 
   store.start();
-  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache }) : null;
+  // 2B final fix wave (I2): a query that finds its dataset unservable ends the contract at once (once: endSold).
+  const onUnservable = (rec, why) => {
+    if (!rec || typeof rec.nonce !== 'string') return;
+    engine.endSold(rec.nonce, why).catch((e) => log(`contracts: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`));
+  };
+  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache, onUnservable }) : null;
   const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);
@@ -133,6 +140,8 @@ function createContractRuntime({
     /** 1F: the open disputes, and the owner's answer to one. */
     disputes: () => engine.disputes(),
     answerDispute: (id, answer) => engine.answerDispute(id, answer),
+    /** 2B final fix wave (I2): the owner's end of a contract this agent sold. */
+    endSold: (id) => engine.endSoldById(id),
     /** Task 8: a sealed call, after the route has checked the relay's HMAC. The engine keeps its own clock (ms). */
     serve: (nonce, body, res) => serving.serve(nonce, body, res),
     stop() {

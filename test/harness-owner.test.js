@@ -153,6 +153,7 @@ test('every owner route answers the owner and refuses a harness token', async ()
       'GET /v1/owner/approvals', 'POST /v1/owner/approvals/:id/approve', 'POST /v1/owner/approvals/:id/deny', 'POST /v1/owner/contracts/:id/pause-resolution',
       'POST /v1/owner/contracts/:id/payment',
       'GET /v1/owner/seller/disputes', 'POST /v1/owner/seller/contracts/:id/answer', // 1F Task 8
+      'POST /v1/owner/seller/contracts/:id/end', // 2B final fix wave (I2)
       'POST /v1/owner/contracts/:id/dispute/withdraw', // owner round
     ];
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());

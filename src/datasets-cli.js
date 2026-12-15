@@ -99,6 +99,14 @@ async function buildLocalCatalog({ agentDir, agentConfig = null } = {}) {
     if (!st || !st.isFile()) {
       return fail('DATASET_FILE_MISSING', `The dataset "${d.id}" names the file ${d.file}, which does not exist. Nothing was written.`);
     }
+    // 2B final fix wave (I1): a dataset sold by contract is at most MAX_DATASET_BYTES (32 MB), what a contract query
+    // reads well inside its 20 s. A larger one is sold by one-off hire only (no contractTerms), or retired.
+    if (d.contractTerms !== undefined && d.status === 'active' && st.size > MAX_DATASET_BYTES) {
+      return fail('DATASET_TOO_LARGE_FOR_CONTRACTS',
+        `The dataset "${d.id}" (${d.file}) is ${st.size} bytes; a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
+        + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms to sell it by one-off hire, `
+        + 'or split it. Nothing was written.');
+    }
     const counted = await countDatasetRows(d.file, { byteCap: MAX_DATASET_BYTES });
     if (counted.error) {
       return fail('DATASET_FILE_UNREADABLE', `The dataset "${d.id}" (${d.file}) could not be counted: ${counted.message} Nothing was written.`);

@@ -19576,6 +19576,7 @@ program
   .command('contracts [action] [args...]')
   .description('Contracts — actions: disputes (default) | answer <contract-id> accept|reject (you sell); '
     + 'list | end <contract-id> | topup <contract-id> <amount> | withdraw <contract-id> (the dispute) (you buy); sold | capacity. '
+    + 'end on a contract you sold ends it as the seller (seller_revoked): the buyer is refunded a pass\'s unused time or a metered balance. '
     + 'Nothing answers a dispute on its own: unanswered at its deadline (72 hours), Junction41 finds for the buyer.')
   .option('--json', 'print the dispatcher\'s answer as JSON')
   .option('--force', 'topup: top up a contract that is paused or under an open dispute anyway')

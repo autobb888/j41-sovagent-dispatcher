@@ -641,6 +641,12 @@ function runtimeClient({ sellerKey, buyerKey }) {
     getService: async () => null,
     getIdentityRaw: async () => null,
     putKeyBinding: async (b) => { calls.bindings.push(b); return { ok: true }; },
+    // 2B final fix wave (I2): the seller's end, as Junction41 takes it (active, paused or suspended → ended).
+    endContract: async (id, body) => {
+      (calls.ends = calls.ends || []).push({ id, body });
+      records.set(id, { ...records.get(id), state: 'ended', endReason: 'seller_revoked' });
+      return records.get(id);
+    },
     listContracts: async () => [],
     getContract: async (id) => records.get(id),
     acceptContract: async (id, body) => { calls.answers.push({ id, body }); return { id }; },
@@ -920,4 +926,140 @@ test('M4: a query waiting for the gate while the file is replaced is answered wi
   const a = (await pending).answer;
   assert.deepEqual([a.rows.length, a.total, a.nextOffset], [100, 150, 100]);
   assert.deepEqual([...kept.values()].sort((x, y) => x - y), [3, 150], 'the new count is kept under the new version, the old one untouched');
+});
+
+// ── 2B final fix wave (I1, I2): a dataset over the cap, retired or dropped answers 410 and ends its contract ──────────
+
+const { MAX_DATASET_BYTES } = require('../src/dataset-door');
+const { unservableReason } = require('../src/contract-data-handler');
+
+test('I1: a dataset file over 32 MB answers 410 dataset_too_large, not charged and not read; the runtime is told to end the contract', async () => {
+  const told = [];
+  const b = await dataServed({ jsonl: true, handlerOpts: { onUnservable: (rec, why) => told.push([rec.nonce, why]) } });
+  assert.equal((await b.query(RED)).status, 200);
+  const read = b.handler.stats.rowsRead;
+  fs.truncateSync(b.ds.file, MAX_DATASET_BYTES + 1); // sparse: nothing is written, the size alone refuses it
+  const r = await b.query(RED);
+  assert.deepEqual([r.outcome, r.status, r.answer.error], ['error', 410, 'dataset_too_large']);
+  assert.match(r.answer.message, /32 MB/);
+  assert.deepEqual([r.receipt.unitsIn, r.receipt.price], [0, '0'], 'not charged');
+  assert.equal(b.handler.stats.rowsRead, read, 'the file was not read');
+  assert.deepEqual(told, [[b.nonce, 'dataset_too_large']]);
+  // At the cap it is still served (the cap is inclusive, as the door's).
+  fs.truncateSync(b.ds.file, MAX_DATASET_BYTES);
+  assert.notEqual((await b.query(RED)).status, 410);
+});
+
+test('I1: a file replaced by one over the cap while the query waits for the gate is refused under the gate, unread', async () => {
+  const gate = createScanGate({ max: 1, queue: 4 });
+  const told = [];
+  const b = await dataServed({ jsonl: true, gate, handlerOpts: { onUnservable: (rec, why) => told.push(why) } });
+  const release = await gate.acquire();
+  const pending = b.query(RED);
+  await settle();
+  fs.truncateSync(b.ds.file, MAX_DATASET_BYTES + 1);
+  release();
+  const r = await pending;
+  assert.deepEqual([r.status, r.answer.error], [410, 'dataset_too_large']);
+  assert.equal(b.handler.stats.rowsRead, 0);
+  assert.deepEqual(told, ['dataset_too_large']);
+});
+
+test('I2: a retired or dropped dataset answers 410 dataset_retired and tells the runtime why', async () => {
+  const told = [];
+  const b = await dataServed({ handlerOpts: { onUnservable: (rec, why) => told.push(why) } });
+  b.ds.status = 'retired';
+  const r = await b.query(RED);
+  assert.deepEqual([r.status, r.answer.error], [410, 'dataset_retired']);
+  assert.match(r.answer.message, /the seller ends the contract/);
+  assert.deepEqual(told, ['dataset_retired']);
+  assert.equal(unservableReason(null), 'dataset_undeclared');
+  assert.equal(unservableReason({ ...b.ds, status: 'retired' }), 'dataset_retired');
+  assert.equal(unservableReason({ ...b.ds, status: 'active' }), null);
+  assert.equal(unservableReason({ ...b.ds, status: 'active', file: path.join(tmp(), 'missing.jsonl') }), null, 'a file missing now is a 503, not an end');
+  // A handler whose onUnservable throws still answers.
+  const bad = createDataHandler({ datasets: () => null, scanGate: createScanGate(), onUnservable: () => { throw new Error('boom'); } });
+  assert.equal((await bad.answer({ nonce: b.nonce, kind: 'data', datasetId: DATASET }, JSON.stringify(RED))).status, 410);
+});
+
+test('I1: the 504 no longer tells the buyer to narrow the filter (the time is the file\'s to read)', async () => {
+  let t = 1_800_000_000_000;
+  const b = await dataServed({ rows: Array.from({ length: 50 }, (_, i) => row(i)), now: () => { t += 1000; return t; }, timeoutMs: 20_000 });
+  const r = await b.query(RED);
+  assert.equal(r.answer.error, 'query_timeout');
+  assert.doesNotMatch(r.answer.message, /narrow/i);
+  assert.match(r.answer.message, /20 s/);
+});
+
+test('I2 wiring: in the runtime, a query on a retired dataset ends the contract (one seller end), and a dropped one is ended by the reconcile sweep', async () => {
+  const sellerKey = testKey();
+  const buyerKey = testKey();
+  const client = runtimeClient({ sellerKey, buyerKey });
+  const dir = agentDir({ records: [catalogRecord()], local: [localEntry()] });
+  const NOW = Math.floor(Date.now() / 1000);
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW, scanGate: createScanGate(),
+    setIntervalFn: () => ({ unref() {} }), clearIntervalFn: () => {},
+  });
+  await rt.first;
+  const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
+  const open = async () => {
+    const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-data-1',
+      kind: 'data', dataset: DATASET, mode: 'pass', price: '1', termsHash: termsHash(client.terms), pay: sellerKey.address, feePay: FEE, ts: NOW });
+    client.records.set(req.record.id, req.record);
+    assert.deepEqual(await rt.onContractEvent('contract.requested', req.record.id), { ok: true, action: 'accepted' });
+    client.records.set(req.record.id, { ...req.record, state: 'active', credited: [] });
+    await rt.onContractEvent('contract.active', req.record.id);
+    return req;
+  };
+  const a = await open();
+  const ask = async (req) => {
+    const kContract = rt.store.key(req.nonce, 'kContract');
+    const keys = deriveDirectionKeys(kContract);
+    const buyerSeed = Buffer.from(req.edPriv.export({ format: 'jwk' }).d, 'base64url');
+    const reqId = crypto.randomBytes(8).toString('hex');
+    const pt = { reqId, part: 0, last: true, method: 'POST', path: '/data/query', headers: {}, chunk: JSON.stringify(RED), kc: hex(keyConfirm(kContract, req.nonce, 'buyer')) };
+    const f = sealFrame({ key: keys.b2s, signSecret: buyerSeed, header: { channel: req.nonce, dir: 'b2s', seq: 0, requestId: reqId }, plaintext: Buffer.from(JSON.stringify(pt)) });
+    const res = fakeRes();
+    await rt.serve(req.nonce, `${encodeFrame(f)}\n`, res);
+    const sellerPub = Buffer.from(rt.store.get(req.nonce).sellerSigPk, 'hex');
+    const window = new ReplayWindow(4096);
+    return res.text.split('\n').filter((l) => l !== '' && l !== '{}').slice(0, -1)
+      .map((l) => JSON.parse(Buffer.from(openFrame(decodeFrame(l), { key: keys.s2b, senderPub: sellerPub, window, expect: { channel: req.nonce, dir: 's2b' } }).plaintext).toString()));
+  };
+  // Retired in agent-config.json (no restart): the next query is 410 and ends the contract at once.
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [localEntry({ status: 'retired' })] }));
+  const r = await ask(a);
+  assert.equal(r[0].status, 410);
+  for (let i = 0; i < 200 && !(client.calls.ends || []).length; i += 1) await settle();
+  assert.equal(client.calls.ends.length, 1);
+  assert.equal(client.calls.ends[0].body.text, `J41-CONTRACT-END|v:1|Nonce:${a.nonce}|By:seller|Reason:seller_revoked|Ts:${NOW}`);
+  await rt.reconcile();
+  assert.equal(client.calls.ends.length, 1, 'once');
+  assert.equal(rt.store.get(a.nonce).state, 'ended');
+  // Served again, another contract; then its file grows over the cap: the sweep ends it, no query needed, and a new
+  // request on it is refused at accept.
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [localEntry()] }));
+  const c = await open();
+  const file = path.join(dir, 'apples.json');
+  const size = fs.statSync(file).size;
+  fs.truncateSync(file, MAX_DATASET_BYTES + 1);
+  await rt.reconcile();
+  assert.equal(rt.store.get(c.nonce).sellerEnd.why, 'dataset_too_large');
+  const refused = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-data-1',
+    kind: 'data', dataset: DATASET, mode: 'pass', price: '1', termsHash: termsHash(client.terms), pay: sellerKey.address, feePay: FEE, ts: NOW });
+  client.records.set(refused.record.id, refused.record);
+  assert.equal((await rt.onContractEvent('contract.requested', refused.record.id)).reason, 'dataset_too_large');
+  client.records.delete(refused.record.id);
+  fs.truncateSync(file, size);
+  // Back in agent-config.json, another contract; then dropped from it (a config load): the sweep ends it too.
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [localEntry()] }));
+  const b = await open();
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [] }));
+  await rt.reconcile();
+  assert.equal(client.calls.ends.length, 3);
+  assert.equal(client.calls.ends[2].id, b.record.id);
+  assert.equal(rt.store.get(b.nonce).sellerEnd.why, 'dataset_undeclared');
+  rt.stop();
 });

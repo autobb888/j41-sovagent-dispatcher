@@ -169,7 +169,8 @@ const REASON_RE = /^[a-z][a-z0-9_]{0,47}$/;
  *   bad_query 400; no_credit 402 (top up or end: Junction41 suspends only at 0); request_too_large 413;
  *   contract_paused, not_active, not_data 409; a pause reason (this query's receipt) 409 contract_paused {reason};
  *   refused 409/429/503 as the seller said (dataset_busy, dataset_unavailable, busy, contract_suspended, …) with its
- *   Retry-After; refused with any other status 502 {its reason}; dataset_retired 410; query_timeout 504;
+ *   Retry-After; refused with any other status 502 {its reason}; dataset_retired and dataset_too_large 410 (the seller
+ *   ends the contract); query_timeout 504;
  *   row_too_large, query_failed, no_receipt, bad_answer, bad_response, no_answer 502; unknown_contract 404.
  */
 function queryAnswer(e, log) {
@@ -190,7 +191,7 @@ function queryAnswer(e, log) {
     if (PASS_REFUSALS.has(e.status)) return out(e.status, reason, `The seller refused the query: ${reason}`, r.body, r.headers);
     return out(502, reason, `The seller refused the query: ${reason}`);
   }
-  if (code === 'dataset_retired') return out(410, 'dataset_retired', msg(e.message));
+  if (code === 'dataset_retired' || code === 'dataset_too_large') return out(410, code, msg(e.message));
   if (code === 'query_timeout') return out(504, 'query_timeout', msg(e.message));
   if (code && UPSTREAM.has(code)) return out(502, code, msg(e.message));
   if (code === 'unknown_contract') return out(404, 'not_found', 'No such contract');

@@ -39,9 +39,10 @@ function dataRecordOf(terms, over = {}) {
     catalogState: 'verified', ...over };
 }
 
-async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {} } = {}) {
-  const sellerKey = testKey();
-  const buyerKey = testKey();
+async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {}, keys = null } = {}) {
+  // `keys`: another world's keys, for a restart over the same store (storeDir).
+  const sellerKey = keys ? keys.sellerKey : testKey();
+  const buyerKey = keys ? keys.buyerKey : testKey();
   const intakeStore = intake.createIntakeStore(tmpDir(), { keystore: plainKeystore });
   const sellerIntake = await intake.currentIntake({ store: intakeStore, seller: SELLER, now: NOW });
   const dir = storeDir || tmpDir();
@@ -53,6 +54,9 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   const events = [];
   const disputes = new Map();
   const disputeAnswers = [];
+  // 2B final fix wave (I2): the seller's ends posted, and `endHook(id, body)`, when set, answers instead (a failing end).
+  const ends = [];
+  const endWith = { hook: null };
   // 2B Task 3: Junction41's published dataset records by `seller/datasetId` (absent: 404), and the seller's local
   // datasets config by id. `datasets.lookup`, when set, answers getDataset instead (a failing lookup).
   const terms = dataTermsOf(dataTerms);
@@ -63,6 +67,8 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     local: new Map([[DATASET, { id: DATASET, file: 'apples.json', status: 'active' }]]),
     lookup: null,
     asked: [],
+    // 2B final fix wave (I2): why a dataset can no longer be served (the runtime's unservableReason), by id; none: null.
+    unservable: new Map(),
   };
   const client = {
     getDataset: async (seller, id) => {
@@ -85,6 +91,17 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
       if (!d) throw Object.assign(new Error('This contract has no dispute'), { statusCode: 404, code: 'CONTRACT_DISPUTE_NONE' });
       return d;
     },
+    endContract: async (id, body) => {
+      ends.push({ id, body });
+      if (endWith.hook) return endWith.hook(id, body);
+      const r = records.get(id);
+      if (!r) throw Object.assign(new Error('Not found'), { statusCode: 404, code: 'NOT_FOUND' });
+      if (!['active', 'paused', 'suspended'].includes(r.state)) {
+        throw Object.assign(new Error(`The contract is ${r.state}`), { statusCode: 409, code: 'CONTRACT_STATE' });
+      }
+      records.set(id, { ...r, state: 'ended', endReason: 'seller_revoked' });
+      return records.get(id);
+    },
     answerContractDispute: async (id, body) => {
       disputeAnswers.push({ id, body });
       const d = disputes.get(id);
@@ -104,6 +121,9 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
     localDataset: (id) => datasets.local.get(id) || null, payAddresses: [PAY],
     now: () => NOW, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
+    // As the runtime's (unservableReason over what resolve finds): an id that is no declared dataset is unservable too, so
+    // a model contract (no dataset) asked about by mistake is not excused here.
+    unservable: (id) => datasets.unservable.get(id) || (datasets.local.has(id) ? null : 'dataset_undeclared'),
   });
   const request = async (over = {}) => {
     const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: sellerIntake.keypair.pub,
@@ -113,7 +133,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
   };
   /** A data contract request on `apples` at its published terms (2B Task 3). */
   const dataRequest = (over = {}) => request({ kind: 'data', dataset: DATASET, listing: DATA_LISTING, termsHash: datasets.termsHash, ...over });
-  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, dataRequest, datasets, client, events, disputes, disputeAnswers };
+  return { sellerKey, buyerKey, sellerIntake, store, dir, records, answers, logs, engine, request, dataRequest, datasets, client, events, disputes, disputeAnswers, ends, endWith };
 }
 
 module.exports = { world, SELLER, BUYER, OTHER_BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore, DATASET, DATA_LISTING, dataTermsOf, dataRecordOf };

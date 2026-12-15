@@ -409,6 +409,20 @@ test('2B final fix wave (I4): a data contract\'s pool is its dataset\'s; the dat
   assert.equal((await w.engine.onContractRequested((await w.request()).record.id)).action, 'full');
 });
 
+test('2B final fix wave (I1): a data contract on a dataset over the 32 MB cap is refused dataset_too_large, and Junction41 is not asked', async () => {
+  const w = await world();
+  w.datasets.unservable.set(DATASET, 'dataset_too_large');
+  const req = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(req.record.id)).reason, 'dataset_too_large');
+  assert.equal(w.store.get(req.nonce).state, 'refused');
+  // Declared but no longer as this seller serves it (dropped from its published catalog): never sold.
+  w.datasets.unservable.set(DATASET, 'dataset_undeclared');
+  const other = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(other.record.id)).reason, 'dataset_unknown');
+  assert.deepEqual(w.datasets.asked, []);
+  assert.equal(w.answers.length, 0);
+});
+
 test('2B: a data contract on a dataset this agent does not declare (or has retired) is refused, and Junction41 is not asked', async () => {
   const w = await world();
   w.datasets.records.set(`${SELLER}/pears`, { ...w.datasets.records.get(`${SELLER}/${DATASET}`), datasetId: 'pears' });

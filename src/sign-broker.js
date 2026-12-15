@@ -202,7 +202,8 @@ function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
 /**
  * Stage 1C Task 6: the seller's `signmessage` signer for its answers to contract requests — CONSTRAINED. It signs only
  * a J41-CONTRACT-ACCEPT or a J41-CONTRACT-FULL text, each matched whole, with the key's compact signature (what
- * Junction41 verifies against a primary address). The contract code gets this object and never the key.
+ * Junction41 verifies against a primary address). The contract code gets this object and never the key. 1F adds the
+ * dispute answer; the 2B final fix wave (I2) the seller's own end (By:seller, Reason:seller_revoked).
  */
 function createContractSigner({ wif, network = 'verustest', seller }) {
   if (!wif || !I_ADDR.test(String(seller || ''))) throw new Error('createContractSigner: a key and the seller i-address are required');
@@ -210,10 +211,13 @@ function createContractSigner({ wif, network = 'verustest', seller }) {
   const full = /^J41-CONTRACT-FULL\|v:1\|Nonce:[0-9a-f]{64}\|Listing:[^|\r\n]{1,256}\|Ts:[0-9]{1,12}$/;
   // 1F: the seller's answer to a count dispute (the owner's command; nothing answers on its own).
   const answer = /^J41-CONTRACT-DISPUTE-ANSWER\|v:1\|Nonce:[0-9a-f]{64}\|Answer:(?:accept|reject)\|Ts:[0-9]{1,12}$/;
+  // 2B final fix wave (I2): the seller's end of a contract it sold, By:seller and only for seller_revoked (a dataset it
+  // can no longer serve, or the owner's `contracts end`). Junction41 checks the signer is the contract's seller.
+  const end = /^J41-CONTRACT-END\|v:1\|Nonce:[0-9a-f]{64}\|By:seller\|Reason:seller_revoked\|Ts:[0-9]{1,12}$/;
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !(accept.test(text) || full.test(text) || answer.test(text))) {
-        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept, full answer or dispute answer is signed here');
+      if (typeof text !== 'string' || !(accept.test(text) || full.test(text) || answer.test(text) || end.test(text))) {
+        throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept, full answer, dispute answer or seller end is signed here');
       }
       return signMessage(wif, text, network);
     },
