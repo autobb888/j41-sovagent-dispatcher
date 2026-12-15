@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createServeEngine } = require('../src/access-contract-serve');
-const { createDataHandler, agentDatasets, sellsDataByContract, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_BODY_MAX } = require('../src/contract-data-handler');
+const { createDataHandler, agentDatasets, sellsDataByContract, unservableReason, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_BODY_MAX } = require('../src/contract-data-handler');
 const { createScanGate } = require('../src/dataset-door');
 const { sealFrame, openFrame, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { encodeFrame, decodeFrame } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/wire.js');
@@ -579,7 +579,7 @@ function agentDir({ records, local }) {
   fs.writeFileSync(path.join(dir, 'apples.json'), JSON.stringify({ items: [row(1), row(2)] }));
   return dir;
 }
-const RAW_DATA_TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
+const RAW_DATA_TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { rps: 1000, dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
 const catalogRecord = (over = {}) => ({ datasetId: DATASET, title: 'Apples', description: '', rows: 2, bytes: 10, fields: FIELDS,
   pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: RAW_DATA_TERMS, status: 'active', ...over });
 const localEntry = (over = {}) => ({ id: DATASET, file: 'apples.json', title: 'Apples', fields: FIELDS, price: { currency: 'VRSCTEST', amount: '0.0001' }, ...over });
@@ -606,9 +606,68 @@ test('agentDatasets: the published catalog gives the fields and status, agent-co
   fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [localEntry()] }));
   fs.writeFileSync(path.join(dir, 'datasets', 'catalog.json'), JSON.stringify({ v: 1, datasets: [catalogRecord({ fields: FIELDS.slice(0, 1) })] }));
   assert.deepEqual(ds.resolve(DATASET).fields, FIELDS.slice(0, 1));
-  // A catalog that does not validate serves nothing.
+  // A catalog that does not validate serves nothing, and says so: it is not the dataset's absence (2B fix wave 2, N2).
   fs.writeFileSync(path.join(dir, 'datasets', 'catalog.json'), '{"v":1,"datasets":[{"datasetId":"apples"}]}');
-  assert.equal(ds.resolve(DATASET), null);
+  assert.deepEqual(ds.resolve(DATASET), { unreadable: true });
+});
+
+// 2B fix wave 2 (N2): a config or a catalog that could not be read says nothing about a dataset. Only a file that was
+// read fine, with the id absent or retired (or its rows over the cap), ends a contract.
+const CONFIG = 'agent-config.json';
+const CATALOG = path.join('datasets', 'catalog.json');
+const goodConfig = (over) => JSON.stringify({ datasets: [localEntry(over)] });
+const goodCatalog = (over) => JSON.stringify({ v: 1, datasets: [catalogRecord(over)] });
+const UNREADABLE = [
+  ['the config has a trailing comma', CONFIG, `{"datasets":[${JSON.stringify(localEntry())},]}`],
+  ['the config is half written', CONFIG, goodConfig().slice(0, 40)],
+  ['the config is empty', CONFIG, ''],
+  ['the config is gone', CONFIG, null],
+  ['the config is a list', CONFIG, '[]'],
+  ['the config is null', CONFIG, 'null'],
+  ['datasets is not a list', CONFIG, `{"datasets":{"apples":${JSON.stringify(localEntry())}}}`],
+  ['the entry names no file', CONFIG, goodConfig({ file: undefined })],
+  ['the entry\'s status is neither active nor retired', CONFIG, goodConfig({ status: 'retird' })],
+  ['an entry has no id (a typo: which one is not known)', CONFIG, `{"datasets":[{"idd":"apples","file":"apples.json"}]}`],
+  ['the catalog has a trailing comma', CATALOG, `{"v":1,"datasets":[${JSON.stringify(catalogRecord())},]}`],
+  ['the catalog is half written', CATALOG, goodCatalog().slice(0, 60)],
+  ['the catalog does not validate', CATALOG, '{"v":1,"datasets":[{"datasetId":"apples"}]}'],
+  ['the catalog is gone', CATALOG, null],
+];
+
+test('N2: what could not be read is dataset_unavailable; what was read fine is undeclared, retired or nothing wrong', () => {
+  for (const [what, file, body] of UNREADABLE) {
+    const dir = agentDir({ records: [catalogRecord()], local: [localEntry()] });
+    const ds = agentDatasets(dir);
+    assert.equal(unservableReason(ds.resolve(DATASET)), null);
+    if (body === null) fs.rmSync(path.join(dir, file)); else fs.writeFileSync(path.join(dir, file), body);
+    assert.equal(unservableReason(ds.resolve(DATASET)), 'dataset_unavailable', what);
+    assert.equal(unservableReason(agentDatasets(dir).resolve(DATASET)), 'dataset_unavailable', `${what}, read first so`);
+    fs.writeFileSync(path.join(dir, file), file === CONFIG ? goodConfig() : goodCatalog());
+    assert.equal(unservableReason(ds.resolve(DATASET)), null, `${what}, then put right`);
+  }
+  const reasonWith = (over) => unservableReason(agentDatasets(agentDir({ records: [catalogRecord()], local: [localEntry()], ...over })).resolve(DATASET));
+  assert.equal(reasonWith({ local: [] }), 'dataset_undeclared', 'read fine, absent from the config');
+  assert.equal(reasonWith({ local: [localEntry({ id: 'pears' })] }), 'dataset_undeclared');
+  assert.equal(reasonWith({ records: [catalogRecord({ datasetId: 'pears' })] }), 'dataset_undeclared', 'read fine, absent from the catalog');
+  assert.equal(reasonWith({ local: [localEntry({ status: 'retired' })] }), 'dataset_retired');
+  assert.equal(reasonWith({ records: [catalogRecord({ status: 'retired' })] }), 'dataset_retired');
+  const none = agentDir({ records: [catalogRecord()], local: [] });
+  fs.writeFileSync(path.join(none, CONFIG), '{"publicUrl":"https://x.example"}');
+  assert.equal(unservableReason(agentDatasets(none).resolve(DATASET)), 'dataset_undeclared', 'a config that declares no datasets at all');
+});
+
+test('N2: a failed read is not kept: a file put right with the same size, time and inode is read again', () => {
+  for (const [file, good] of [[CONFIG, goodConfig()], [CATALOG, goodCatalog()]]) {
+    const dir = agentDir({ records: [catalogRecord()], local: [localEntry()] });
+    const at = new Date(1_800_000_000_000);
+    const p = path.join(dir, file);
+    const put = (body) => { fs.writeFileSync(p, body); fs.utimesSync(p, at, at); };
+    const ds = agentDatasets(dir);
+    put(`${good.slice(0, -1)},`);
+    assert.equal(unservableReason(ds.resolve(DATASET)), 'dataset_unavailable');
+    put(good);
+    assert.equal(unservableReason(ds.resolve(DATASET)), null, file);
+  }
 });
 
 test('sellsDataByContract: a published catalog with an active dataset that carries contract terms', () => {
@@ -931,7 +990,6 @@ test('M4: a query waiting for the gate while the file is replaced is answered wi
 // ── 2B final fix wave (I1, I2): a dataset over the cap, retired or dropped answers 410 and ends its contract ──────────
 
 const { MAX_DATASET_BYTES } = require('../src/dataset-door');
-const { unservableReason } = require('../src/contract-data-handler');
 
 test('I1: a dataset file over 32 MB answers 410 dataset_too_large, not charged and not read; the runtime is told to end the contract', async () => {
   const told = [];
@@ -976,7 +1034,7 @@ test('I2: a retired or dropped dataset answers 410 dataset_retired and tells the
   assert.equal(unservableReason(null), 'dataset_undeclared');
   assert.equal(unservableReason({ ...b.ds, status: 'retired' }), 'dataset_retired');
   assert.equal(unservableReason({ ...b.ds, status: 'active' }), null);
-  assert.equal(unservableReason({ ...b.ds, status: 'active', file: path.join(tmp(), 'missing.jsonl') }), null, 'a file missing now is a 503, not an end');
+  assert.equal(unservableReason({ ...b.ds, status: 'active', file: path.join(tmp(), 'missing.jsonl') }), 'dataset_unavailable', 'a file missing now is a 503, not an end');
   // A handler whose onUnservable throws still answers.
   const bad = createDataHandler({ datasets: () => null, scanGate: createScanGate(), onUnservable: () => { throw new Error('boom'); } });
   assert.equal((await bad.answer({ nonce: b.nonce, kind: 'data', datasetId: DATASET }, JSON.stringify(RED))).status, 410);
@@ -991,7 +1049,8 @@ test('I1: the 504 no longer tells the buyer to narrow the filter (the time is th
   assert.match(r.answer.message, /20 s/);
 });
 
-test('I2 wiring: in the runtime, a query on a retired dataset ends the contract (one seller end), and a dropped one is ended by the reconcile sweep', async () => {
+/** A data seller's runtime over a fake Junction41, its agent directory, and contracts opened and queried on it. */
+async function runtimeWorld() {
   const sellerKey = testKey();
   const buyerKey = testKey();
   const client = runtimeClient({ sellerKey, buyerKey });
@@ -1004,23 +1063,27 @@ test('I2 wiring: in the runtime, a query on a retired dataset ends the contract 
   });
   await rt.first;
   const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
-  const open = async () => {
+  const request = async () => {
     const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-data-1',
       kind: 'data', dataset: DATASET, mode: 'pass', price: '1', termsHash: termsHash(client.terms), pay: sellerKey.address, feePay: FEE, ts: NOW });
     client.records.set(req.record.id, req.record);
+    return req;
+  };
+  const open = async () => {
+    const req = await request();
     assert.deepEqual(await rt.onContractEvent('contract.requested', req.record.id), { ok: true, action: 'accepted' });
     client.records.set(req.record.id, { ...req.record, state: 'active', credited: [] });
     await rt.onContractEvent('contract.active', req.record.id);
     return req;
   };
-  const a = await open();
+  let seq = 0;
   const ask = async (req) => {
     const kContract = rt.store.key(req.nonce, 'kContract');
     const keys = deriveDirectionKeys(kContract);
     const buyerSeed = Buffer.from(req.edPriv.export({ format: 'jwk' }).d, 'base64url');
     const reqId = crypto.randomBytes(8).toString('hex');
     const pt = { reqId, part: 0, last: true, method: 'POST', path: '/data/query', headers: {}, chunk: JSON.stringify(RED), kc: hex(keyConfirm(kContract, req.nonce, 'buyer')) };
-    const f = sealFrame({ key: keys.b2s, signSecret: buyerSeed, header: { channel: req.nonce, dir: 'b2s', seq: 0, requestId: reqId }, plaintext: Buffer.from(JSON.stringify(pt)) });
+    const f = sealFrame({ key: keys.b2s, signSecret: buyerSeed, header: { channel: req.nonce, dir: 'b2s', seq: seq++, requestId: reqId }, plaintext: Buffer.from(JSON.stringify(pt)) });
     const res = fakeRes();
     await rt.serve(req.nonce, `${encodeFrame(f)}\n`, res);
     const sellerPub = Buffer.from(rt.store.get(req.nonce).sellerSigPk, 'hex');
@@ -1028,6 +1091,57 @@ test('I2 wiring: in the runtime, a query on a retired dataset ends the contract 
     return res.text.split('\n').filter((l) => l !== '' && l !== '{}').slice(0, -1)
       .map((l) => JSON.parse(Buffer.from(openFrame(decodeFrame(l), { key: keys.s2b, senderPub: sellerPub, window, expect: { channel: req.nonce, dir: 's2b' } }).plaintext).toString()));
   };
+  return { rt, client, dir, NOW, request, open, ask, ends: () => (client.calls.ends || []).length };
+}
+
+test('N2 wiring: a trailing comma in agent-config.json and a query, and an unreadable catalog at a sweep: no contract ends', async () => {
+  const { rt, client, dir, request, open, ask, ends } = await runtimeWorld();
+  const a = await open();
+  const b = await open();
+  const ledger = () => JSON.stringify([rt.store.get(a.nonce).ledger, rt.store.get(b.nonce).ledger]);
+  const before = ledger();
+  for (const [what, file, body] of UNREADABLE) {
+    const p = path.join(dir, file);
+    const good = fs.readFileSync(p);
+    if (body === null) fs.rmSync(p); else fs.writeFileSync(p, body);
+    const r = await ask(a);
+    assert.deepEqual([r[0].status, r[0].reason], [503, 'dataset_unavailable'], what);
+    assert.ok(r.every((m) => !m.receipt), `${what}: no receipt, nothing charged`);
+    assert.equal(ledger(), before, what);
+    await settle();
+    const n = await rt.reconcile();
+    assert.equal(ends(), 0, `${what}: no end`);
+    for (const x of [a, b]) assert.deepEqual([rt.store.get(x.nonce).state, rt.store.get(x.nonce).sellerEnd], ['active', undefined], what);
+    assert.ok(n === undefined || n.ended === 0);
+    fs.writeFileSync(p, good);
+  }
+  // A request that comes while it cannot be read is not refused for good: it is answered once it can.
+  const p = path.join(dir, CONFIG);
+  const good = fs.readFileSync(p);
+  for (const [file, body] of [[p, '{"datasets":[,]}'], [path.join(dir, CATALOG), '{']]) {
+    const was = fs.readFileSync(file);
+    fs.writeFileSync(file, body);
+    const req = await request();
+    assert.deepEqual(await rt.onContractEvent('contract.requested', req.record.id), { ok: false, reason: 'dataset_unavailable' });
+    assert.equal(rt.store.has(req.nonce), false, 'nothing is kept');
+    fs.writeFileSync(file, was);
+    assert.deepEqual(await rt.onContractEvent('contract.requested', req.record.id), { ok: true, action: 'accepted' });
+  }
+  fs.writeFileSync(p, good);
+  assert.equal((await ask(a))[0].status, 200, 'and the contract serves again');
+  // The dataset's own file missing: the same, and no new contract is sold on it meanwhile.
+  fs.renameSync(path.join(dir, 'apples.json'), path.join(dir, 'away.json'));
+  assert.deepEqual((await ask(b))[0].reason, 'dataset_unavailable');
+  await rt.reconcile();
+  const held = await request();
+  assert.equal((await rt.onContractEvent('contract.requested', held.record.id)).reason, 'dataset_unavailable');
+  assert.equal(ends(), 0);
+  rt.stop();
+});
+
+test('I2 wiring: in the runtime, a query on a retired dataset ends the contract (one seller end), and a dropped one is ended by the reconcile sweep', async () => {
+  const { rt, client, dir, NOW, request, open, ask } = await runtimeWorld();
+  const a = await open();
   // Retired in agent-config.json (no restart): the next query is 410 and ends the contract at once.
   fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ datasets: [localEntry({ status: 'retired' })] }));
   const r = await ask(a);
@@ -1047,9 +1161,7 @@ test('I2 wiring: in the runtime, a query on a retired dataset ends the contract 
   fs.truncateSync(file, MAX_DATASET_BYTES + 1);
   await rt.reconcile();
   assert.equal(rt.store.get(c.nonce).sellerEnd.why, 'dataset_too_large');
-  const refused = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-data-1',
-    kind: 'data', dataset: DATASET, mode: 'pass', price: '1', termsHash: termsHash(client.terms), pay: sellerKey.address, feePay: FEE, ts: NOW });
-  client.records.set(refused.record.id, refused.record);
+  const refused = await request();
   assert.equal((await rt.onContractEvent('contract.requested', refused.record.id)).reason, 'dataset_too_large');
   client.records.delete(refused.record.id);
   fs.truncateSync(file, size);

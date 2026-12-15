@@ -23,6 +23,7 @@ const REPO_DIR = path.join(__dirname, '..');
 const J41_DIR = path.join(os.homedir(), '.j41');
 const DISPATCHER_DIR = path.join(J41_DIR, 'dispatcher');
 const AGENTS_DIR = path.join(DISPATCHER_DIR, 'agents');
+const { readAgentConfig, writeAgentConfig } = require('./agent-config-file');
 const CONFIG_FILE = path.join(DISPATCHER_DIR, 'config.json');
 
 const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.js');
@@ -271,6 +272,12 @@ async function withBack(fn) {
     await fn();
   } catch (e) {
     if (e === BACK) return; // ESC pressed — go back
+    // An agent-config.json that could not be parsed is not written over (agent-config-file.js): say so, stay in the menu.
+    if (e && e.code === 'AGENT_CONFIG_UNREADABLE') {
+      console.log(`\n  ❌ ${e.message}\n`);
+      await new Promise((r) => setTimeout(r, process.env.NODE_ENV === 'test' ? 0 : 4000)); // the menu clears the screen
+      return;
+    }
     throw e;
   }
 }
@@ -1571,7 +1578,7 @@ async function addAgentScreen(inquirer) {
           }
         }
 
-        saveAgentConfig(agentId, execConfig);
+        saveExecutorConfig(agentId, execConfig);
         console.log(`\n  ✅ Executor config saved. You can change it later via "Configure Agent Executor".\n`);
       }
     } else {
@@ -2100,8 +2107,16 @@ function loadAgentConfig(agentId) {
 function saveAgentConfig(agentId, config) {
   const agentDir = path.join(AGENTS_DIR, agentId);
   fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-  const configPath = path.join(agentDir, 'agent-config.json');
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  writeAgentConfig(agentDir, config);
+}
+
+/**
+ * The executor screens write the executor's settings in place of the whole file. The datasets the agent sells stay: a
+ * dataset no longer declared ends its live contracts, and choosing an executor does not mean that (2B fix wave 2, N2).
+ */
+function saveExecutorConfig(agentId, config) {
+  const { datasets } = readAgentConfig(path.join(AGENTS_DIR, agentId));
+  saveAgentConfig(agentId, datasets === undefined ? config : { ...config, datasets });
 }
 
 async function promptPreferAllowlist(inquirer, agentId) {
@@ -2923,7 +2938,7 @@ async function executorConfigScreen(inquirer) {
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Save this configuration?', default: true }]);
   if (!confirm) return;
 
-  saveAgentConfig(agentId, newConfig);
+  saveExecutorConfig(agentId, newConfig);
   console.log(`\n  ✅ Saved to ~/.j41/dispatcher/agents/${agentId}/agent-config.json`);
   console.log('  Restart dispatcher to apply.\n');
 
@@ -4423,4 +4438,4 @@ if (require.main === module) {
   main().catch(e => { console.error(e); process.exit(1); });
 }
 
-module.exports = { mainMenuChoices, signupStopsAtIdentity, main };
+module.exports = { mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, withBack, main };

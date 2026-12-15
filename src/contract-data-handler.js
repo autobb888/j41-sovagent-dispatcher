@@ -84,16 +84,19 @@ function slotWithin(slot, ms) {
  *   dataset_undeclared  no longer in the published catalog or agent-config.json (resolve gave null);
  *   dataset_retired     retired in either;
  *   dataset_too_large   its file is over the cap: MAX_DATASET_BYTES, 32 MB, which a query reads well inside its 20 s.
- * A file that cannot be read right now is not a reason (it may be being replaced): its queries are refused 503
- * dataset_unavailable, a refusal and not an end.
- * @param {{file: string, status: string}|null} ds - agentDatasets(agentDir).resolve(id)
+ * And 'dataset_unavailable', which is no reason to end (2B fix wave 2, N2): the config, the catalog or the dataset's
+ * file could not be read right now (an owner's edit, a file being replaced), so nothing is known of the dataset. Its
+ * queries are refused 503 dataset_unavailable, uncharged; a pending end waits; a new contract is not answered yet.
+ * @param {{file: string, status: string}|{unreadable: true}|null} ds - agentDatasets(agentDir).resolve(id)
  */
 function unservableReason(ds, byteCap = MAX_DATASET_BYTES) {
   if (!ds) return 'dataset_undeclared';
+  if (ds.unreadable) return 'dataset_unavailable';
   if (ds.status !== 'active') return 'dataset_retired';
   let st;
-  try { st = fs.statSync(ds.file); } catch { return null; }
-  return st.isFile() && st.size > byteCap ? 'dataset_too_large' : null;
+  try { st = fs.statSync(ds.file); } catch { return 'dataset_unavailable'; }
+  if (!st.isFile()) return 'dataset_unavailable';
+  return st.size > byteCap ? 'dataset_too_large' : null;
 }
 
 /** An error answer: its exact bytes, which the receipt hashes like any answer. */
@@ -214,6 +217,7 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
     const query = readQuery(bodyText);
     if (!query.ok) return reply(400, 'bad_query', query.message);
     const ds = DATASET_ID_RE.test(String(rec && rec.datasetId)) ? datasets(rec.datasetId) : null;
+    if (ds && ds.unreadable) return UNAVAILABLE;
     if (!ds || ds.status !== 'active') return unservable(rec, unservableReason(ds, byteCap));
     const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
     if (!checked.ok) return reply(400, 'bad_query', checked.message);
@@ -272,7 +276,10 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
 
 // ── the agent's datasets, as the runtime serves them ───────────────────────────────────────────────────────────────
 
-/** A small file, parsed again only when it changes (size, mtime, inode); null when absent or unreadable. */
+/**
+ * A small file, parsed again only when it changes (size, mtime, inode); null when it could not be read: absent, or
+ * `parse` threw. A failure is never kept (2B fix wave 2, N2): the next read tries again.
+ */
 function fileReader(parse) {
   const kept = new Map();
   return (p) => {
@@ -283,26 +290,39 @@ function fileReader(parse) {
     const hit = kept.get(p);
     if (hit && hit.key === key) return hit.value;
     let value;
-    try { value = parse(fs.readFileSync(p)); } catch { value = null; }
+    try { value = parse(fs.readFileSync(p)); } catch { kept.delete(p); return null; }
     kept.set(p, { key, value });
     return value;
   };
 }
 
-/** The published catalog's records by id (the exact bytes whose hash is on chain), or null when it does not validate. */
+/** The published catalog's records by id (the exact bytes whose hash is on chain); throws when it does not validate. */
 const readCatalog = (bytes) => {
   const v = validateCatalog(bytes);
-  return v.ok ? new Map(v.datasets.map((d) => [d.datasetId, d])) : null;
+  if (!v.ok) throw new Error('the catalog does not validate');
+  return new Map(v.datasets.map((d) => [d.datasetId, d]));
 };
 
-/** agent-config.json's datasets by id: the file (as the door reads it) and the status (default active). */
+/** What could not be read: neither there nor gone (2B fix wave 2, N2). */
+const UNREADABLE = Object.freeze({ unreadable: true });
+
+/**
+ * agent-config.json's datasets by id: the file (as the door reads it) and the status (default active). Throws when the
+ * list itself cannot be trusted to say what is absent: not an object, `datasets` not a list, or an entry with no id (a
+ * typo: which dataset it is, is not known). An entry that is there but says neither what to serve nor that it is
+ * retired is UNREADABLE. A config with no `datasets` declares none.
+ */
 const readLocal = (agentDir) => (bytes) => {
   const cfg = JSON.parse(bytes.toString('utf8'));
+  if (!isPlainObject(cfg) || (cfg.datasets !== undefined && !Array.isArray(cfg.datasets))) throw new Error('no datasets list');
   const files = datasetFileMap(cfg, agentDir);
   const out = new Map();
-  for (const d of Array.isArray(cfg && cfg.datasets) ? cfg.datasets : []) {
-    if (!d || typeof d.id !== 'string' || !files.has(d.id) || out.has(d.id)) continue;
-    out.set(d.id, { id: d.id, file: files.get(d.id), status: d.status === undefined ? 'active' : String(d.status) });
+  for (const d of cfg.datasets || []) {
+    if (!d || typeof d.id !== 'string') throw new Error('a datasets entry with no id');
+    if (out.has(d.id)) continue;
+    const status = d.status === undefined ? 'active' : d.status;
+    if (status === 'retired') out.set(d.id, { id: d.id, file: files.get(d.id) || null, status });
+    else out.set(d.id, status === 'active' && files.has(d.id) ? { id: d.id, file: files.get(d.id), status } : UNREADABLE);
   }
   return out;
 };
@@ -311,18 +331,19 @@ const readLocal = (agentDir) => (bytes) => {
  * One data agent's datasets. local(id): its own agent-config.json entry ({id, file, status}) or null — what the seller
  * declares (accept checks it). resolve(id): what a query is served from — the PUBLISHED record's fields and status (as
  * the door serves a catalog dataset, design §3.5) with the file agent-config.json names; retired when either says so;
- * null when either no longer has it.
+ * null when either no longer has it. Each is { unreadable: true } when the file it needs could not be read: the dataset
+ * is then neither served nor taken as gone (2B fix wave 2, N2).
  */
 function agentDatasets(agentDir) {
   const catalog = fileReader(readCatalog);
   const config = fileReader(readLocal(agentDir));
   const local = (id) => {
     const m = config(path.join(agentDir, 'agent-config.json'));
-    return (m && m.get(id)) || null;
+    return m ? m.get(id) || null : UNREADABLE;
   };
   const published = (id) => {
     const m = catalog(catalogPathFor(agentDir));
-    return (m && m.get(id)) || null;
+    return m ? m.get(id) || null : UNREADABLE;
   };
   return {
     local,
@@ -330,6 +351,7 @@ function agentDatasets(agentDir) {
     resolve(id) {
       const rec = published(id);
       const own = local(id);
+      if ((rec && rec.unreadable) || (own && own.unreadable)) return UNREADABLE;
       if (!rec || !own) return null;
       return { file: own.file, fields: rec.fields, status: rec.status === 'active' && own.status === 'active' ? 'active' : 'retired' };
     },
@@ -338,10 +360,9 @@ function agentDatasets(agentDir) {
 
 /** True when the agent's published catalog has an active dataset with contract terms (it sells data by contract). */
 function sellsDataByContract(agentDir) {
-  let bytes;
-  try { bytes = fs.readFileSync(catalogPathFor(agentDir)); } catch { return false; }
-  const records = readCatalog(bytes);
-  return Boolean(records && [...records.values()].some((d) => d.status === 'active' && d.contractTerms !== undefined));
+  let records;
+  try { records = readCatalog(fs.readFileSync(catalogPathFor(agentDir))); } catch { return false; } // asked again at each profile sync
+  return [...records.values()].some((d) => d.status === 'active' && d.contractTerms !== undefined);
 }
 
 module.exports = {

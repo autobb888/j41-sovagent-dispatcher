@@ -88,14 +88,8 @@ function persistAgentPublicUrl(agentId, publicUrl, { homedir, fs: fss } = {}) {
   const home = homedir || os.homedir();
   const agentDir = path.join(home, '.j41', 'dispatcher', 'agents', agentId);
   fss.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-  const configPath = path.join(agentDir, 'agent-config.json');
-  let config = {};
-  try {
-    if (fss.existsSync(configPath)) config = JSON.parse(fss.readFileSync(configPath, 'utf8'));
-  } catch { config = {}; }
-  config.publicUrl = publicUrl;
-  writeMode(fss, configPath, JSON.stringify(config, null, 2) + '\n', 0o600);
-  return configPath;
+  const { readAgentConfig, writeAgentConfig } = require('./agent-config-file');
+  return writeAgentConfig(agentDir, { ...readAgentConfig(agentDir, { fs: fss }), publicUrl }, { fs: fss });
 }
 
 function persistSshHostname(agentId, sshHost, sshPort, { cfg, saveDispatcherConfig } = {}) {
@@ -236,6 +230,7 @@ async function runTunnelSetup(opts = {}) {
 }
 
 module.exports = {
+  persistAgentPublicUrl,
   DEFAULT_WEBHOOK_PORT,
   DEFAULT_SSH_PORT,
   normalizeDnsHost,

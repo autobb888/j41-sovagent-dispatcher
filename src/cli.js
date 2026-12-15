@@ -246,6 +246,26 @@ const STRANDED_REPORTS_PATH = path.join(DISPATCHER_DIR, 'stranded-reports.json')
 const DISPUTE_REPORTS_PATH = path.join(DISPATCHER_DIR, 'dispute-refund-reports.json');
 const FINALIZE_STATE_FILENAME = 'finalize-state.json';
 
+const { readAgentConfig, writeAgentConfig } = require('./agent-config-file');
+/** agent-config.json for a command that writes it back: one that cannot be parsed ends the command, nothing written. */
+function agentConfigOrExit(agentId) {
+  try {
+    return readAgentConfig(path.join(AGENTS_DIR, agentId));
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    return process.exit(1);
+  }
+}
+/** Written in one step; its path. A write that fails ends the command. */
+function writeAgentConfigOrExit(agentId, config) {
+  try {
+    return writeAgentConfig(path.join(AGENTS_DIR, agentId), config);
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    return process.exit(1);
+  }
+}
+
 const J41_API_URL = cfg.platform.api_url;
 const J41_NETWORK = cfg.platform.network;
 const { planPlatformSigner, applyPlatformSigner } = require('./platform-signer');
@@ -3067,11 +3087,7 @@ program
       process.exit(1);
     }
 
-    const configPath = path.join(AGENTS_DIR, agentId, 'agent-config.json');
-    let cfg = {};
-    try {
-      if (fs.existsSync(configPath)) cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    } catch {}
+    let cfg = agentConfigOrExit(agentId);
 
     const act = String(action || 'list').trim().toLowerCase();
     if (!action || act === 'list') {
@@ -3123,8 +3139,7 @@ program
         console.warn(`   may still be allowlisted — check with: allowlist ${agentId} list`);
       }
     }
-    fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n');
-    fs.chmodSync(configPath, 0o600);
+    writeAgentConfigOrExit(agentId, cfg);
     console.log(`✅ ${act === 'add' ? 'Added' : 'Removed'} ${identity} ${act === 'add' ? 'to' : 'from'} ${agentId} allowlist`);
     if (act === 'remove') {
       console.log(`   Current allowlist: ${loadBuyerAllowlist(cfg).join(', ') || '(empty)'}`);
@@ -6528,17 +6543,13 @@ program
     };
 
     // Merge into agent-config.json
-    const configPath = path.join(agentDir, 'agent-config.json');
-    let config = {};
-    try { if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch {}
+    let config = agentConfigOrExit(agentId);
     config.apiEndpointUrl = options.upstreamUrl;
     if (options.upstreamAuth) config.apiEndpointAuth = options.upstreamAuth.startsWith('Bearer ') ? options.upstreamAuth : `Bearer ${options.upstreamAuth}`;
     config.publicUrl = publicUrl;
     config.modelPricing = modelPricing;
     config.rateLimits = rateLimits;
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
-    try { fs.chmodSync(configPath, 0o600); } catch {}
-    console.log(`✓ Wrote ${configPath}`);
+    console.log(`✓ Wrote ${writeAgentConfigOrExit(agentId, config)}`);
 
     if (!options.register) {
       console.log('Config saved. Skipping platform registration (--no-register).');
@@ -6818,9 +6829,7 @@ program
       applyDataAgentConfig,
     } = require('./data-setup');
 
-    const configPath = path.join(agentDir, 'agent-config.json');
-    let config = {};
-    try { if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch {}
+    let config = agentConfigOrExit(agentId);
 
     let allowHosts = [];
     try {
@@ -6849,9 +6858,7 @@ program
       }
     }
 
-    fs.writeFileSync(configPath, JSON.stringify(plan.agentConfig, null, 2) + '\n');
-    try { fs.chmodSync(configPath, 0o600); } catch {}
-    console.log(`✓ Wrote ${configPath}`);
+    console.log(`✓ Wrote ${writeAgentConfigOrExit(agentId, plan.agentConfig)}`);
 
     if (!options.register) {
       console.log('Config saved. Skipping on-chain VDXF (--no-register).');
@@ -6879,8 +6886,7 @@ program
         onProgress: (msg) => console.log(`  ${msg}`),
       });
       const onChainCfg = applyDataAgentConfig(plan.agentConfig, { onChain: true });
-      fs.writeFileSync(configPath, JSON.stringify(onChainCfg, null, 2) + '\n');
-      try { fs.chmodSync(configPath, 0o600); } catch {}
+      writeAgentConfig(agentDir, onChainCfg);
       console.log(`✓ VDXF website/networkEndpoints written (${result.writeTxid || 'ok'})`);
       for (const line of plan.nextLines) console.log(line);
     } catch (e) {
@@ -7080,9 +7086,7 @@ program
       process.exit(1);
     }
 
-    const configPath = path.join(agentDir, 'agent-config.json');
-    let config = {};
-    try { if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch {}
+    let config = agentConfigOrExit(agentId);
 
     let periodMin = null;
     if (options.hours !== undefined || options.minutes !== undefined) {
@@ -7128,9 +7132,7 @@ program
       ackPostpayVastRisk: options.ackPostpayVastRisk,
       rentalPeriodMin: periodMin,
     });
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
-    try { fs.chmodSync(configPath, 0o600); } catch {}
-    console.log(`✓ Wrote ${configPath}`);
+    console.log(`✓ Wrote ${writeAgentConfigOrExit(agentId, config)}`);
 
     if (!options.register) {
       console.log('Config saved. Skipping platform registration (--no-register).');
@@ -8372,8 +8374,8 @@ program
             if (webhookUrl && localCfg.publicUrl !== webhookUrl) {
               localCfg.publicUrl = webhookUrl;
               try {
-                const localCfgPath = path.join(AGENTS_DIR, a.id, 'agent-config.json');
-                fs.writeFileSync(localCfgPath, JSON.stringify(localCfg, null, 2), { mode: 0o600 });
+                // Refused (and said, below) when the file there could not be parsed: localCfg is then {} (2B fix wave 2, N2).
+                writeAgentConfig(path.join(AGENTS_DIR, a.id), localCfg);
               } catch (e) {
                 console.warn(`[API] ${a.id}: could not persist publicUrl from --webhook-url: ${e.message}`);
               }

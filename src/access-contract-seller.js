@@ -47,6 +47,9 @@ const PRED_LIVE = ['active', 'paused', 'suspended'];
 const ENDABLE = PRED_LIVE;
 /** States in which an end not yet made may still be made (the contract may still become endable). */
 const NOT_YET_ENDABLE = ['requested', 'accepted'];
+// What ends a data contract for its dataset (unservableReason's answers). 'dataset_unavailable' is not one: a config, a
+// catalog or a data file that could not be read says nothing about the dataset (2B fix wave 2, N2).
+const UNSERVABLE = ['dataset_undeclared', 'dataset_retired', 'dataset_too_large'];
 /** States with no further use for a contract's keys. */
 const DEAD = ['refused', 'expired_unpaid'];
 /** States whose record's confirmed payments reconcile credits. */
@@ -141,10 +144,16 @@ function createSellerEngine({
   async function dataView(c) {
     const id = c.datasetId;
     const own = typeof id === 'string' && DATASET_ID_RE.test(id) && typeof localDataset === 'function' ? localDataset(id) : null;
+    const why = typeof unservable === 'function' ? unservable(id) : null;
+    // 2B fix wave 2 (N2): its config, catalog or file could not be read. Nothing is known of the dataset, so the request
+    // is not refused for good: it is asked again, as when Junction41 cannot be read.
+    if ((own && own.unreadable) || why === 'dataset_unavailable') {
+      log(`${tag(c.nonce)} dataset ${id}: agent-config.json, the catalog or the dataset's file could not be read; the request is answered once it can`);
+      return { fail: 'dataset_unavailable' };
+    }
     if (!own || own.status !== 'active') return { refuse: 'dataset_unknown' };
     // 2B final fix wave (I1): a dataset this seller could not serve (over the 32 MB a contract query reads, or not as it
     // serves it now) is never sold: the contract would be ended at its first query.
-    const why = typeof unservable === 'function' ? unservable(id) : null;
     if (why === 'dataset_too_large') return { refuse: 'dataset_too_large' };
     if (why) return { refuse: 'dataset_unknown' };
     let d;
@@ -535,7 +544,8 @@ function createSellerEngine({
       const pending = rec.sellerEnd && !rec.sellerEnd.done;
       const why = pending ? rec.sellerEnd.why
         : rec.kind === 'data' && ENDABLE.includes(rec.state) && typeof unservable === 'function' ? unservable(rec.datasetId) : null;
-      if (!why) continue;
+      // Only what is known to be gone ends a contract: not a dataset whose files could not be read (2B fix wave 2, N2).
+      if (!pending && !UNSERVABLE.includes(why)) continue;
       try {
         if ((await endSold(rec.nonce, why)).ok) out.ended += 1;
       } catch (e) {
