@@ -357,6 +357,20 @@ function createCheckpointBarrier({
 }
 
 /**
+ * 2B final fix wave (M2): a checkpoint_required or a 402 signs nothing on a contract that is paused or no longer live
+ * (an ended contract signs only its closing checkpoint, which never comes through here). One guard: the engine's
+ * callAttempts and the interleaving model (test/contract-barrier-interleavings.test.js) both use this function.
+ * @param {() => {paused?: any, state: string}} read - the contract's record as it is when the barrier runs fn
+ * @param {() => Promise<any>} fn - what the barrier runs (a checkpoint or a co-signature)
+ */
+function signsUnlessStopped(read, fn) {
+  return async () => {
+    const r = read();
+    return r.paused || !LIVE.includes(r.state) ? null : fn();
+  };
+}
+
+/**
  * @param {object} o
  * @param {string} o.buyer - the buyer agent's i-address
  * @param {object} o.client - the agent's signed-in Junction41 client
@@ -1337,7 +1351,7 @@ function createBuyerEngine({
       // Fix round 2: a content call's checkpoint, co-signature or resync takes the contract's barrier; a control call's
       // runs inside the barrier already (its checkpoint or resync). Fix round 3: a 402 joins the barrier set, if any; and
       // neither a checkpoint_required nor a 402 signs anything on a contract paused meanwhile.
-      const unlessPaused = (fn) => async () => (store.get(nonce).paused ? null : fn());
+      const unlessPaused = (fn) => signsUnlessStopped(() => store.get(nonce), fn);
       if (why === 'key_confirm' && !tried.has(why)) {
         tried.add(why);
         edit(nonce, (L) => { L.kcDone = false; });
@@ -2273,6 +2287,6 @@ function unknownPayments(rec) {
 }
 
 module.exports = {
-  createBuyerEngine, createCheckpointBarrier, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
+  createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
   freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
 };

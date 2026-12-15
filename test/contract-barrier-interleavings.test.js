@@ -40,7 +40,7 @@ const { Worker, isMainThread, parentPort } = require('node:worker_threads');
 // The orderings run in worker threads (this file, loaded again): only the main thread declares the test.
 const test = isMainThread ? require('node:test') : null;
 
-const { createCheckpointBarrier } = require('../src/access-contract-buyer');
+const { createCheckpointBarrier, signsUnlessStopped } = require('../src/access-contract-buyer');
 
 const N = 'ab'.repeat(32); // the contract's nonce
 const Q = 60_000; // the bound (QUIET_WAIT_MS)
@@ -105,6 +105,9 @@ function world(kinds) {
   }
   /** The buyer proposes its settled totals; the seller answers at its count then (a mismatch: its count, checked). */
   const checkpoint = (final) => async () => {
+    // 2B final fix wave (M2): once the contract has ended, only its closing checkpoint begins (no Final:0 on an ended
+    // contract). One begun before the end may finish after it: it signs a count the buyer agrees with.
+    if (m.ended && !final) fail('a Final:0 checkpoint begun after the end');
     if (m.acc > m.own) fail('the settled totals passed the buyer\'s own count');
     const proposed = m.acc;
     await answer();
@@ -113,6 +116,7 @@ function world(kinds) {
     return sign(s, final);
   };
   const cosign = (proposal) => async () => {
+    if (m.ended) fail('a 402 co-signature begun after the end');
     if (proposal.seq <= m.cpSeq) return false; // a checkpoint was taken since the seller refused: not co-signed
     if (proposal.units > m.own) return divergence('a 402 proposal');
     if (proposal.units > m.seller.served) fail('a proposal above the units served');
@@ -130,8 +134,11 @@ function world(kinds) {
     m.pending = [];
     return undefined;
   };
-  /** The engine's unlessPaused (checkpoint_required, 402); here an ended contract signs nothing either. */
-  const unlessPaused = (fn) => async () => (m.paused || m.ended ? null : fn());
+  /**
+   * The engine's own guard (checkpoint_required, 402: signsUnlessStopped, 2B final fix wave M2), read against the model's
+   * contract: paused, or ended (no longer live).
+   */
+  const unlessPaused = (fn) => signsUnlessStopped(() => ({ paused: m.paused, state: m.ended ? 'ended' : 'active' }), fn);
 
   /** Every barrier's fn, as the barrier runs it: the moment it goes ahead is checked. */
   const proceeds = (b, fn) => async () => {
