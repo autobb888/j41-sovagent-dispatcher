@@ -6,8 +6,11 @@
 // dataset record's terms, Terms hash and Currency. queryContract sends the sealed POST /data/query
 // {"where":[…], "q": text, "offset": n} and returns {rows, total, nextOffset, receipt}. An answered query (status
 // below 400) is one unit of the buyer's own count; nothing else is. Every data receipt must carry resultHash, the sha256
-// of the answer bytes as received (each chunk's UTF-8 bytes, joined): one without it, or with another, pauses the
-// contract receipt_result_hash; that query is not counted as served, and its receipt is kept.
+// of the answer as received (its parts' text joined, as UTF-8): one without it, or with another, pauses the contract
+// receipt_result_hash; that query is not counted as served, and its receipt is kept. Fix round 1: every data receipt
+// bills exactly unitsIn 1 for an answer (0 for a refused or failed query) and unitsOut 0, else receipt_units; a receipt paused
+// for its own units or answer is kept as evidence but never settled, so no checkpoint signs it; a data checkpoint is
+// exact (no tokenizer band); an answer without a receipt returns no rows (no_receipt).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,6 +42,23 @@ const ROWS = [apple(1), apple(2, 'green'), apple(3)];
 const RED = { where: [{ field: 'color', op: 'eq', value: 'red' }], q: '', offset: 0 };
 const answerOf = (rows, total, nextOffset) => JSON.stringify({ rows, total, nextOffset });
 const rec = (t) => t.store.get(t.localId);
+/** A query naming a field the dataset does not publish: 400 bad_query, a 0-unit receipt. */
+const BAD_Q = { where: [{ field: 'weight', op: 'eq', value: 1 }] };
+/** One unit of the seller world's data terms (0.0001), in sats; amounts as the seller writes them. */
+const UNIT = 10000n;
+const sats = (a) => { const [w, f = ''] = String(a).replace('-', '').split('.'); const v = BigInt(w) * 100000000n + BigInt((f + '00000000').slice(0, 8)); return String(a).startsWith('-') ? -v : v; };
+const amt = (s) => { const v = s < 0n ? -s : s; const f = (v % 100000000n).toString().padStart(8, '0').replace(/0+$/, ''); return `${s < 0n ? '-' : ''}${v / 100000000n}${f ? `.${f}` : ''}`; };
+/** A receipt billing `extra` units more than the seller served, every total kept consistent: only the units lie. */
+const overbill = (extra) => (r) => {
+  const add = BigInt(extra) * UNIT;
+  return { ...r, unitsIn: r.unitsIn + extra, price: amt(sats(r.price) + add), cumUnits: r.cumUnits + extra, cumPrice: amt(sats(r.cumPrice) + add), balance: amt(sats(r.balance) - add) };
+};
+/** Data terms with room for many queries a day (the seller world's default is 10). */
+const MANY = { dataTerms: { fairUse: { rps: 1000, concurrent: 64, dailyUnits: 1000 } } };
+/** `n` honest answered queries, one after another. */
+async function answered(t, n) {
+  for (let i = 0; i < n; i += 1) await query(t);
+}
 const pauses = (t) => t.bus.filter((e) => e.type === 'contract.paused');
 
 /** Backend test/fixtures/contract-text-goldens.json (sha256 2b05ab79…), its three "data contract, …" entries, copied byte for byte. */
@@ -284,15 +304,16 @@ test('Review focus 1: an answer that does not match its receipt\'s resultHash pa
   const ev = pauses(t);
   assert.equal(ev.length, 1);
   assert.deepEqual([ev[0].data.reason, ev[0].data.buyerUnits, ev[0].data.sellerUnits], ['receipt_result_hash', 0, 1], 'it carries both counts');
-  assert.deepEqual({ own: r.ledger.own.units, acc: r.ledger.acc.units, calls: r.ledger.calls }, { own: 0, acc: 1, calls: 1 },
-    'the seller\'s count moves (its receipt is settled); the buyer\'s own does not');
+  // Fix round 1: a receipt paused for its own answer is kept, never settled: neither count moves, and no checkpoint
+  // signs it. The seller's count is its kept receipt (the dispute below says SellerUnits:1).
+  assert.deepEqual({ own: r.ledger.own.units, acc: r.ledger.acc.units, calls: r.ledger.calls }, { own: 0, acc: 0, calls: 0 },
+    'the receipt is kept, not settled');
   // Nor is it a call served in the buyer's own measurement: the review counts it as an error.
   assert.deepEqual({ calls: r.ledger.measure.calls, errors: r.ledger.measure.errors }, { calls: 1, errors: 1 });
   // The receipt is kept, in revealable form, exactly as the seller signed it.
   const packs = t.store.evidence(t.localId).packs;
   assert.equal(packs.length, 1);
   assert.equal(JSON.parse(Buffer.from(packs[0].plaintext, 'base64').toString('utf8')).receipt.resultHash, 'ee'.repeat(32));
-  assert.deepEqual(r.ledger.lastReceipt, packs[0]);
   assert.ok(REASONS.has('receipt_result_hash'), 'a harness event carries it as itself');
   // The count path applies: the owner can dispute the count (the rows are sealed, so there is no proof).
   assert.ok(DISPUTABLE.includes('receipt_result_hash'));
@@ -330,12 +351,12 @@ test('a >32 KB answer of non-BMP characters arrives in parts; resultHash is sha2
   assert.equal(rec(t).ledger.own.units, 1);
 });
 
-test('the bytes are joined, not the text: a seller that cuts a character between two parts fails the hash', async () => {
+test('the text is joined: parts that split a character between them still match the receipt (the answer is the same)', async () => {
   const name = '🍎'.repeat(400);
   const rows = Array.from({ length: 40 }, (_, i) => apple(i, 'red', name));
   const t = await activeData({ rows });
-  // The seller moves the second half of the last whole character of part 0 to part 1: the text joined is the same, the
-  // parts are not each valid UTF-8, and their bytes joined are not the answer's bytes.
+  // Part 0 gives its last low surrogate to part 1: neither part is valid UTF-8 alone, but the text joined is the answer,
+  // and the receipt names the answer's bytes. Cutting at a UTF-16 boundary is not a fault.
   let carry = null;
   t.tamperMsg = (msg) => {
     if (msg.chunk === undefined || msg.part > 1) return null;
@@ -347,9 +368,116 @@ test('the bytes are joined, not the text: a seller that cuts a character between
     }
     return { ...msg, chunk: carry + msg.chunk };
   };
-  await assert.rejects(query(t), (e) => e.code === 'receipt_result_hash');
-  assert.ok(carry && carry.length >= 1, 'the cut was made');
-  assert.equal(rec(t).paused.reason, 'receipt_result_hash');
+  const out = await query(t);
+  assert.ok(carry && carry.length >= 1 && /^[\udc00-\udfff]/.test(carry), 'the cut split a pair');
+  assert.deepEqual(out.rows, rows);
+  assert.equal(out.receipt.resultHash, sha256hex(Buffer.from(answerOf(rows, 40, null), 'utf8')));
+  assert.equal(pauses(t).length, 0);
+  assert.equal(rec(t).ledger.own.units, 1);
+});
+
+// ── fix round 1: what a data receipt bills, and the order of the reasons ───────────────────────────────────────────
+
+test('a data receipt bills exactly what the query was: a refused query charged, two units for one answer, or the unit as output, pauses receipt_units, unsettled', async () => {
+  for (const [name, q, lie, own, sellerUnits] of [
+    ['a refused query charged one unit', BAD_Q, overbill(1), 50, 51],
+    ['one answer charged two units', RED, overbill(1), 51, 52],
+    ['the answer\'s unit billed as output', RED, (r) => ({ ...r, unitsIn: 0, unitsOut: 1 }), 51, 51],
+    ['one answer charged a second unit as output', RED, (r) => ({ ...overbill(1)(r), unitsIn: r.unitsIn, unitsOut: 1 }), 51, 52],
+  ]) {
+    const t = await activeData(MANY);
+    // Past 50 queries the 2% band of a model contract would take one extra unit without a word.
+    await answered(t, 50);
+    lieInReceipt(t, lie);
+    await assert.rejects(query(t, q), (e) => e.code === 'receipt_units' && e.reason === 'receipt_units', name);
+    t.tamperMsg = null;
+    const r = rec(t);
+    assert.equal(r.paused.reason, 'receipt_units', name);
+    assert.deepEqual({ own: r.ledger.own.units, acc: r.ledger.acc.units, calls: r.ledger.calls }, { own, acc: 50, calls: 50 },
+      `${name}: the buyer counts what was served; the receipt is not settled`);
+    const ev = pauses(t);
+    assert.deepEqual([ev.length, ev[0].data.buyerUnits, ev[0].data.sellerUnits], [1, own, sellerUnits], `${name}: both counts, for a dispute`);
+    assert.equal(t.store.evidence(t.localId).packs.length, 51, `${name}: the receipt is kept`);
+    assert.ok(REASONS.has('receipt_units') && DISPUTABLE.includes('receipt_units'));
+    // The closing checkpoint signs what was served, never the receipt's units.
+    await t.engine.endContract(t.localId, 'buyer');
+    assert.match(t.checkpoints.at(-1).text, new RegExp(`\\|Units:${own}\\|Price:${amt(BigInt(own) * UNIT).replace('.', '\\.')}\\|Final:1\\|`), name);
+  }
+});
+
+test('a data checkpoint is exact: a seller that books a unit it never answered is a divergence, and the unit is never signed', async () => {
+  const t = await activeData(MANY);
+  await answered(t, 50);
+  const nonce = rec(t).nonce;
+  t.w.store.update(nonce, (s) => {
+    s.ledger.cumUnits += 1;
+    s.ledger.cumPriceSats = (BigInt(s.ledger.cumPriceSats) + UNIT).toString();
+  });
+  t.clock += 601; // a checkpoint is due before the next query; the seller answers it with its own totals (51)
+  await assert.rejects(query(t), (e) => e.code === 'contract_paused');
+  assert.equal(rec(t).paused.reason, 'divergence');
+  assert.ok(!t.checkpoints.some((c) => /\|Units:51\|/.test(c.text)), 'the seller\'s extra unit is never signed');
+  assert.equal(rec(t).ledger.acc.units, 50);
+});
+
+test('an answer with no receipt returns no rows: no_receipt', async () => {
+  const t = await activeData();
+  t.dropMsg = (msg) => msg.receipt !== undefined;
+  await assert.rejects(query(t), (e) => e.code === 'no_receipt' && e.status === 200);
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units, faults: L.faults }, { own: 0, acc: 0, faults: 1 });
+});
+
+test('the pause reasons have an order, and the query reports the one recorded: the receipt\'s arithmetic, then units, then the answer', async () => {
+  // A refused query charged one unit, whose receipt names another answer too: receipt_units.
+  const a = await activeData();
+  lieInReceipt(a, (r) => ({ ...overbill(1)(r), resultHash: 'ee'.repeat(32) }));
+  await assert.rejects(query(a, BAD_Q), (e) => e.code === 'receipt_units' && e.reason === 'receipt_units');
+  assert.equal(rec(a).paused.reason, 'receipt_units');
+  // The same with its balance left as it was (balance + cumPrice is no deposit): receipt_balance, before units.
+  const b = await activeData();
+  lieInReceipt(b, (r) => ({ ...overbill(1)(r), balance: r.balance, resultHash: 'ee'.repeat(32) }));
+  await assert.rejects(query(b, BAD_Q), (e) => e.code === 'receipt_balance');
+  assert.equal(rec(b).paused.reason, 'receipt_balance');
+  // With its price left at 0 the receipt contradicts itself (price is not units x unit price): a proof, first of all.
+  const p = await activeData();
+  lieInReceipt(p, (r) => ({ ...r, unitsIn: 1, resultHash: 'ee'.repeat(32) }));
+  await assert.rejects(query(p, BAD_Q), (e) => e.code === 'contradiction');
+  assert.equal(rec(p).paused.reason, 'contradiction');
+  // A receipt that goes back (it starts below the count settled; its prev names no kept receipt, so the chain sees no
+  // contradiction) and bills a refused query: receipt_backwards, before units.
+  const k = await activeData();
+  await answered(k, 2);
+  lieInReceipt(k, (r) => ({ ...r, unitsIn: 1, price: amt(UNIT), cumUnits: 1, cumPrice: amt(UNIT), balance: amt(sats(r.balance) + sats(r.cumPrice) - UNIT), prev: 'ab'.repeat(32) }));
+  await assert.rejects(query(k, BAD_Q), (e) => e.code === 'receipt_backwards');
+  assert.equal(rec(k).paused.reason, 'receipt_backwards');
+  // An answered query whose receipt only names another answer: receipt_result_hash (as in Review focus 1).
+  const c = await activeData();
+  lieInReceipt(c, (r) => ({ ...r, resultHash: 'ee'.repeat(32) }));
+  await assert.rejects(query(c), (e) => e.code === 'receipt_result_hash');
+  assert.equal(rec(c).paused.reason, 'receipt_result_hash');
+});
+
+test('a query reports the pause as recorded: paused (canary) while its overbilling receipt was on the way, it says canary', async () => {
+  const t = await activeData();
+  t.tamperMsg = (msg) => {
+    if (msg.receipt === undefined) return null;
+    t.engine.pauseContract(t.localId, 'canary'); // recorded at once, before this receipt is read
+    return { ...msg, receipt: overbill(1)(msg.receipt) };
+  };
+  await assert.rejects(query(t, BAD_Q), (e) => e.code === 'canary' && e.reason === 'canary');
+  assert.equal(rec(t).paused.reason, 'canary');
+  assert.equal(rec(t).ledger.acc.units, 0, 'the receipt is still not settled');
+});
+
+test('concurrent queries: eight at once, two of them bad queries, count six answered and settle eight receipts, no pause', async () => {
+  const t = await activeData(MANY);
+  const out = await Promise.all(Array.from({ length: 8 }, (_, i) => query(t, i % 4 === 3 ? BAD_Q : RED).then(() => 'answered', (e) => e.code)));
+  assert.deepEqual(out.slice().sort(), ['answered', 'answered', 'answered', 'answered', 'answered', 'answered', 'bad_query', 'bad_query']);
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own.units, acc: L.acc.units, calls: L.calls, pending: L.pending.length }, { own: 6, acc: 6, calls: 8, pending: 0 });
+  assert.equal(pauses(t).length, 0);
+  assert.equal((await query(t)).receipt.cumUnits, 7);
 });
 
 // ── what is counted ───────────────────────────────────────────────────────────────────────────────────────────────

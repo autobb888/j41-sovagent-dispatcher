@@ -70,7 +70,7 @@ async function buyerWorld({
     w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [], statements: [],
     posts: [], signed: [], polls: 0, clock: NOW, relays: [], pauses: [], ends: [], withdrawals: [], checkpoints: [], upstreamCalls: [],
     // Relay hooks: a seller message re-sealed as tampered, and the outcome line as the relay reports it.
-    tamperMsg: null, tamperOutcome: null, tamperHeader: null,
+    tamperMsg: null, tamperOutcome: null, tamperHeader: null, dropMsg: null,
     walletError: null, walletReturns: undefined, sellerLate: false, sellerLearns: null,
     // Task 11: top-up reports that fail (a count), and the not-served reports posted.
     failTopups: 0, notServed: [], loseTopupResponses: 0,
@@ -154,11 +154,13 @@ async function buyerWorld({
   }));
   /** Re-seal one seller frame with its message changed (a seller that lies, holding its own keys). */
   function reseal(line, nonce) {
-    if (!t.tamperMsg && !t.tamperHeader) return line;
+    if (!t.tamperMsg && !t.tamperHeader && !t.dropMsg) return line;
     const f = decodeFrame(line);
     const keys = deriveDirectionKeys(w.store.key(nonce, 'kContract'));
     const o = openFrame(f, { key: keys.s2b, senderPub: Buffer.from(w.store.get(nonce).sellerSigPk, 'hex'), window: new ReplayWindow(4096), expect: { channel: nonce, dir: 's2b' } });
     const msg = JSON.parse(Buffer.from(o.plaintext).toString('utf8'));
+    // 2B Task 4 fix round 1: a frame the seller never sends (null: dropped).
+    if (t.dropMsg && t.dropMsg(msg)) return null;
     const next = t.tamperMsg ? t.tamperMsg(msg) : null;
     const header = { channel: f.header.channel, dir: 's2b', seq: f.header.seq, requestId: f.header.requestId };
     const head = t.tamperHeader ? t.tamperHeader(header, msg) : null;
@@ -267,7 +269,8 @@ async function buyerWorld({
           yield { outcome: t.tamperOutcome ? t.tamperOutcome(o) : o };
           return;
         }
-        yield { frame: reseal(line, nonce) };
+        const frame = reseal(line, nonce);
+        if (frame !== null) yield { frame };
       }
       await done;
       throw err(502, 'RELAY_TRUNCATED');

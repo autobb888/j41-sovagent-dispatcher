@@ -62,6 +62,8 @@ test('an event carries IDs and states only: no field outside the allowlist, and 
     ev.record('contract.paused', { localId: L1, contractId: 'c-1', state: 'paused', reason: 'divergence' }),
     // 2B Task 4: a data receipt whose resultHash is not the answer's.
     ev.record('contract.paused', { localId: L1, contractId: 'c-1', state: 'paused', reason: 'receipt_result_hash' }),
+    // 2B Task 4 fix round 1: a data receipt that bills other units than the query was.
+    ev.record('contract.paused', { localId: L1, contractId: 'c-1', state: 'paused', reason: 'receipt_units' }),
   ];
   for (const e of out) {
     assert.ok(e, 'recorded');
@@ -71,6 +73,7 @@ test('an event carries IDs and states only: no field outside the allowlist, and 
   }
   assert.equal(out[3].reason, 'other', 'free text becomes other');
   assert.equal(out[8].reason, 'receipt_result_hash', 'the resultHash pause is carried as itself, not as other');
+  assert.equal(out[9].reason, 'receipt_units', 'a data receipt billing other units is carried as itself');
   assert.equal(out[4].state, 'active');
   assert.equal(out[2].contractId, L1, 'the contract is named by its localId');
   assert.equal(out[2].requestId, 'req_1');

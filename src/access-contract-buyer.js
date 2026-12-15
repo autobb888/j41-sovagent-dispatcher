@@ -27,7 +27,9 @@
  * Junction41, not the listing's services row: the record's terms, termsHash and pricing currency are the contract's, and
  * its text says Kind:data and Dataset:<id>. A data contract is queried (queryContract: the sealed POST /data/query), never
  * called; an answered query is one unit of the buyer's own count, and every data receipt must carry resultHash, the
- * sha256 of the answer bytes received, or the contract pauses receipt_result_hash.
+ * sha256 of the answer received (its parts' text joined, as UTF-8), or the contract pauses receipt_result_hash. Fix
+ * round 1: every data receipt must bill exactly what the query was (unitsIn 1 for an answer, 0 otherwise; unitsOut 0),
+ * or the contract pauses receipt_units; such a receipt is kept but never settled, and a data checkpoint is exact.
  */
 
 const crypto = require('crypto');
@@ -107,9 +109,10 @@ const RESOLUTIONS = ['resume', 'resume_accept_seller_count', 'resume_checkpoint'
 /**
  * 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. 2B Task 4: a data
  * receipt whose resultHash is not the answer's cannot be proved to Junction41 (the rows are sealed); the query is left
- * out of the buyer's own count, so the count path applies (plan 2B Global constraints, "Disputes").
+ * out of the buyer's own count, so the count path applies (plan 2B Global constraints, "Disputes"). Fix round 1: so
+ * does a data receipt billing other units than the query was (receipt_units).
  */
-const DISPUTABLE = ['divergence', 'contradiction', 'receipt_result_hash'];
+const DISPUTABLE = ['divergence', 'contradiction', 'receipt_result_hash', 'receipt_units'];
 /** 1F: an open dispute is read again this often, in case its webhook was lost. */
 const DISPUTE_CHECK_S = 600;
 
@@ -925,8 +928,21 @@ function createBuyerEngine({
     store.dropEvidence(nonce);
   }
 
-  /** I5, I6: one receipt against the ledger. Returns a divergence reason, or null. */
-  function settle(nonce, receipt, ownUnits, raw) {
+  /**
+   * I5, I6: one receipt against the ledger. Returns the reason to pause, or null.
+   *
+   * The reasons, first to last (2B Task 4 fix round 1). A receipt with more than one fault pauses for the first:
+   *   1. contradiction (the seller's own receipts disagree: a proof; callAttempts asks the chain first), receipt_shape;
+   *   2. receipt_price, receipt_balance, receipt_backwards, divergence (the receipt's own arithmetic, its place in the
+   *      chain, and the counts as settled);
+   *   3. receipt_units: a data receipt bills other units than the query was (`expect`: unitsIn 1 for an answer below
+   *      400, else 0; unitsOut 0, always);
+   *   4. receipt_result_hash: a data receipt names another answer (`answerBad`).
+   * A data receipt paused for 3 or 4 is kept (the evidence above) but never settled: the seller's settled count, which a
+   * checkpoint signs, does not move, and so it cannot make a divergence either. The buyer's own count takes the query
+   * as served or not (`ownUnits`); a dispute sets the two counts against the receipt kept.
+   */
+  function settle(nonce, receipt, ownUnits, raw, { expect = null, answerBad = false } = {}) {
     // 1F: every receipt the seller signed is kept, in revealable form, before any check: a lying one is the evidence.
     if (raw) {
       const c = chainOf(nonce);
@@ -948,6 +964,15 @@ function createBuyerEngine({
     const per = x.unitsIn + x.unitsOut;
     if (price !== BigInt(per) * unitPriceSats) return 'receipt_price';
     if (!depositSteps(r).includes(balance + cumPrice)) return 'receipt_balance';
+    const unitsBad = expect !== null && (x.unitsIn !== expect.unitsIn || x.unitsOut !== expect.unitsOut);
+    if (unitsBad || answerBad) {
+      const L0 = ledgerOf(nonce);
+      // A receipt that goes backwards pauses as that (below, as for any receipt); otherwise it stops here, unsettled.
+      if (!(x.cumUnits - per < L0.acc.units || cumPrice - price < BigInt(L0.acc.priceSats))) {
+        edit(nonce, (L) => { L.own = { units: L.own.units + ownUnits }; });
+        return unitsBad ? 'receipt_units' : 'receipt_result_hash';
+      }
+    }
     let reason = null;
     let crossing = null;
     edit(nonce, (L) => {
@@ -1072,8 +1097,8 @@ function createBuyerEngine({
     const tried = new Set();
     const content = !String(request.path || '').startsWith('/j41/');
     // 2B Task 4: a data contract's content call is a query (one unit when answered below 400), and its receipt names the
-    // answer: resultHash, the sha256 of the answer's bytes as received, each part's UTF-8 joined (the seller cuts parts
-    // only between whole characters, so they are the answer's bytes).
+    // answer: resultHash, the sha256 of the answer as received, its parts' text joined and encoded as UTF-8 (fix round 1:
+    // the joined text, so parts cut between the two halves of a character are not a fault).
     const data = content && kindOf(store.get(nonce)) === 'data';
     for (;;) {
       let refusal = null;
@@ -1081,7 +1106,6 @@ function createBuyerEngine({
       let text = '';
       let receipt = null;
       let failed = true;
-      const answerHash = data ? crypto.createHash('sha256') : null;
       if (content) inflight.set(nonce, (inflight.get(nonce) || 0) + 1);
       try {
         for await (const ev of attempt(nonce, request)) {
@@ -1091,11 +1115,7 @@ function createBuyerEngine({
             head = ev;
             yield ev;
           }
-          else if (ev.type === 'chunk') {
-            text += ev.text;
-            if (answerHash) answerHash.update(Buffer.from(ev.text, 'utf8'));
-            yield ev;
-          }
+          else if (ev.type === 'chunk') { text += ev.text; yield ev; }
           else if (ev.type === 'receipt') receipt = ev;
           // Review focus 5: a dataset retired under a live contract (410) is the seller not serving it.
           else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 || (data && head.status === 410) : refusal && (refusal.status >= 500 || refusal.status === 429));
@@ -1109,13 +1129,15 @@ function createBuyerEngine({
         if (content) inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
       }
       // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
-      const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== answerHash.digest('hex')));
+      const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
       if (hashBad) failed = true;
       if (content) countHour(nonce, failed);
       if (probe) {
         const st = head ? head.status : refusal ? refusal.status : null;
         probe.outcome = !failed ? 'ok' : st === 504 || st === 408 ? 'timeout' : 'error';
       }
+      // The pause this call's receipt caused, as recorded (a concurrent call may have recorded its own first).
+      let paused = null;
       if (head && content) {
         if (!receipt) {
           fault(nonce, 'an answer with no receipt');
@@ -1129,18 +1151,22 @@ function createBuyerEngine({
             const u = countUnits(termsOf(r).tokenizer, requestMessages(String(request.body || '')), responseText(text));
             own = u.unitsIn + u.unitsOut;
           }
-          // The receipt is kept and settled (the seller's count moves) before any pause, a mismatched one too.
-          const bad = settle(nonce, receipt.receipt, own, receipt.raw);
-          // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason.
-          if (contradiction(nonce)) await pause(nonce, 'contradiction');
-          else if (hashBad && bad !== 'receipt_shape') await pause(nonce, 'receipt_result_hash');
-          else if (bad) await pause(nonce, bad);
+          // Fix round 1: a data receipt bills exactly one unit in for an answer, nothing for a refused or failed query.
+          const expect = data ? { unitsIn: head.status < 400 ? 1 : 0, unitsOut: 0 } : null;
+          const bad = settle(nonce, receipt.receipt, own, receipt.raw, { expect, answerBad: hashBad });
+          // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason (the
+          // order of the rest: settle).
+          const reason = contradiction(nonce) ? 'contradiction' : bad;
+          if (reason) {
+            await pause(nonce, reason);
+            paused = (store.get(nonce).paused && store.get(nonce).paused.reason) || reason;
+          }
         }
       }
       // A receipt still waiting for its predecessor once nothing is in flight: the seller charged a call never seen.
       if (content && !inflight.get(nonce) && ledgerOf(nonce).pending.length > 0 && !store.get(nonce).paused) await pause(nonce, 'receipt_skipped');
-      // queryContract returns the receipt with the rows; nothing else reads this event.
-      if (data && head) yield { type: 'settled', receipt: receipt ? receipt.receipt : null, hashBad };
+      // queryContract returns the receipt with the rows, or throws the pause it caused; nothing else reads this event.
+      if (data && head) yield { type: 'settled', receipt: receipt ? receipt.receipt : null, paused };
       if (!refusal) return;
       const why = refusal.reason;
       if (why === 'key_confirm' && !tried.has(why)) {
@@ -1201,7 +1227,12 @@ function createBuyerEngine({
   function totalsFault(nonce, units, priceSats, { anyUnits = false } = {}) {
     if (!Number.isInteger(units) || units < 0) return 'checkpoint_price';
     if (priceSats !== BigInt(units) * termsOf(store.get(nonce)).unitPriceSats) return 'checkpoint_price';
-    if (!anyUnits && units * 100 > ledgerOf(nonce).own.units * (100 + DIVERGENCE_PCT)) return 'divergence';
+    if (anyUnits) return null;
+    const own = ledgerOf(nonce).own.units;
+    // 2B Task 4 fix round 1: a data count is exact (one unit an answered query), so it has no tokenizer band: a seller
+    // total above the buyer's own count is a divergence, never signed.
+    if (kindOf(store.get(nonce)) === 'data') return units > own ? 'divergence' : null;
+    if (units * 100 > own * (100 + DIVERGENCE_PCT)) return 'divergence';
     return null;
   }
 
@@ -1414,7 +1445,10 @@ function createBuyerEngine({
    * {"where":[…], "q": text, "offset": n} (the dataset is the contract's, never named), answered with
    * {rows, total, nextOffset} and the seller's receipt, returned as {rows, total, nextOffset, receipt}. An answered query
    * (below 400) is one unit of the buyer's own count, a refused or failed one none. Thrown, with `status`:
-   *   receipt_result_hash  the receipt does not name these answer bytes: the contract is paused (Review focus 1);
+   *   a pause reason      this query's receipt is not one the buyer accepts, and the contract is paused: the reason as
+   *                       recorded (receipt_result_hash, Review focus 1; receipt_units, other units than the query was;
+   *                       any other receipt reason, settle's order);
+   *   no_receipt          an answer without its receipt: no rows;
    *   bad_query, dataset_retired, row_too_large, query_timeout (query_failed for another)  the seller's answer, not charged;
    *   no_credit (402)  the balance does not pay one query; Junction41 suspends a data contract for credit only at 0, so
    *                    nothing comes to wait for: top it up or end it;
@@ -1450,10 +1484,13 @@ function createBuyerEngine({
         ? 'The contract has no credit for another query: top it up or end it'
         : `The seller refused the query: ${refused.reason}`, { status: refused.status, reason: refused.reason, retryAfter: retryAfterOf(refused) });
     }
-    if (settled && settled.hashBad) {
-      throw codeErr('receipt_result_hash', 'The answer is not the one the seller\'s receipt names: the contract is paused', { status });
+    // Fix round 1: a receipt the buyer cannot accept pauses the contract; the query reports the pause as recorded.
+    if (settled && settled.paused) {
+      throw codeErr(settled.paused, `The seller's receipt for this query is not one the buyer accepts: the contract is paused (${settled.paused})`, { status, reason: settled.paused });
     }
     if (!Number.isInteger(status)) throw codeErr('no_answer', 'The seller sent no answer', { status: null });
+    // Fix round 1: rows without the seller's receipt for them are not returned.
+    if (!settled || !settled.receipt) throw codeErr('no_receipt', 'The seller answered without a receipt: no rows are returned', { status });
     let a = null;
     try { a = JSON.parse(text); } catch { a = null; }
     if (status >= 400) {
@@ -1593,7 +1630,8 @@ function createBuyerEngine({
   /**
    * The owner disputes a divergence or a contradiction: a contradiction is sent as a proof with the receipts that
    * show it; otherwise the seller's furthest receipt is sent with both counts, for the seller to accept or reject.
-   * 2B Task 4: a data answer its receipt does not name (receipt_result_hash) is disputed on the counts too.
+   * 2B Task 4: a data answer its receipt does not name (receipt_result_hash), or a data receipt billing other units
+   * than the query was (receipt_units), is disputed on the counts too.
    */
   async function dispute(nonce) {
     const r = store.get(nonce);

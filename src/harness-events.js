@@ -48,9 +48,10 @@ const REASONS = new Set([
   'binding_mismatch', 'keycheck_failed', 'gate_refused', 'seller_refused', 'seller_full', 'seller_unavailable', 'expired_unpaid',
   // a contract ended or suspended (Junction41: CONTRACT_END_REASONS, the credit sweeps)
   'term', 'buyer', 'seller_revoked', 'credit', 'credit_exhausted',
-  // a contract paused by 1C (a receipt it could not accept); 2B: a data receipt whose resultHash is not the answer's
+  // a contract paused by 1C (a receipt it could not accept); 2B: a data receipt whose resultHash is not the answer's,
+  // or that bills other units than the query was
   'divergence', 'checkpoint_price', 'canary', 'receipt_backwards', 'receipt_skipped', 'receipt_balance', 'receipt_price', 'receipt_shape',
-  'receipt_result_hash',
+  'receipt_result_hash', 'receipt_units',
   // 1F: the seller's receipts contradict each other; and how a dispute was found (or withdrawn)
   'contradiction', 'proof', 'accepted', 'rejected', 'unanswered', 'withdrawn',
   // auto top-up
