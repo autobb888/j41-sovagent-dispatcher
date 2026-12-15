@@ -119,9 +119,20 @@
       rows.length > shown.length ? h('p', null, btn(`Show more (${rows.length - shown.length} hidden)`, '', { 'data-more': panel })) : null);
   }
 
-  const CHOICE_LABEL = { resume: 'resume', resume_checkpoint: 'resume from checkpoint', end: 'end', dispute: 'dispute', withdraw: 'withdraw dispute' };
-  /** One button for each resolution the server offers for this case (e.choices), and no other. */
-  const resolveButtons = (id, choices) => list(choices).map((c) => btn(CHOICE_LABEL[c] || String(c), c === 'end' || c === 'dispute' ? 'stop' : '', { 'data-do': 'resolve', 'data-id': id, 'data-choice': c }));
+  const CHOICE_LABEL = {
+    resume: 'resume', resume_accept_seller_count: 'resume and accept the seller\'s count', resume_checkpoint: 'resume from checkpoint', end: 'end', dispute: 'dispute', withdraw: 'withdraw dispute',
+  };
+  /** The choice that takes the seller's count (Fable fix A2): asked before it is sent. */
+  const TAKES_SELLER_COUNT = 'resume_accept_seller_count';
+  /**
+   * One button for each resolution the server offers for this case (e.choices), and no other; worded as the server
+   * words it (e.labels: the seller's count a resume would take), else by its name here.
+   */
+  const resolveButtons = (id, choices, labels) => list(choices).map((c) => btn(
+    labels && typeof labels[c] === 'string' ? fmt(labels[c]) : CHOICE_LABEL[c] || String(c),
+    c === 'end' || c === 'dispute' || c === TAKES_SELLER_COUNT ? 'stop' : '', { 'data-do': 'resolve', 'data-id': id, 'data-choice': c }));
+  /** Fable fix A2: what accepting a dispute does, and does not do (a dispute moves no money). */
+  const ACCEPT_NOTE = 'Accepting records your agreement; it does not lower your ledger.';
   const lines = (...ls) => ls.filter((x) => x !== null && x !== undefined && x !== '').map((l) => h('div', null, l));
   const sellerLine = (s) => {
     const x = obj(s);
@@ -150,7 +161,10 @@
           h('td', null, h('div', { class: 'actions' },
             h('input', { type: 'text', placeholder: 'transaction id', 'data-role': 'txid', autocomplete: 'off', spellcheck: 'false' }),
             btn('sent', 'go', { 'data-do': 'payment-sent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null }),
-            btn('not sent', 'stop', { 'data-do': 'payment-notsent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null }))));
+            btn('not sent', 'stop', {
+              'data-do': 'payment-notsent', 'data-id': e.contractId || e.localId, 'data-topup': e.kind === 'topup' ? e.topup : null,
+              'data-amount': fmt(e.amount, 40), 'data-seller': fmt(e.seller, 80),
+            }))));
       }
       if (e.type === 'pause') {
         const sl = obj(e.seller);
@@ -160,7 +174,7 @@
           sellerLine(sl),
           e.buyerUnits !== undefined ? `your count ${fmt(e.buyerUnits)}, the seller's count ${fmt(e.sellerUnits)}` : null,
           d ? `dispute ${fmt(d.id)}: ${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}` : null)),
-          h('td', null, h('div', { class: 'actions' }, resolveButtons(e.contractId || e.localId, e.choices))));
+          h('td', null, h('div', { class: 'actions' }, resolveButtons(e.contractId || e.localId, e.choices, obj(e.labels)))));
       }
       const hn = obj(e.harness);
       const a = obj(e.asked);
@@ -226,11 +240,18 @@
     for (const e of list(approvals)) if (e && e.type === 'pause') { if (e.localId) m[e.localId] = e.choices; if (e.contractId) m[e.contractId] = e.choices; }
     return m;
   }
+  /** The server's words for those resolutions (Fable fix A2), keyed the same way. */
+  function pauseLabels(approvals) {
+    const m = {};
+    for (const e of list(approvals)) if (e && e.type === 'pause') { const l = obj(e.labels); if (e.localId) m[e.localId] = l; if (e.contractId) m[e.contractId] = l; }
+    return m;
+  }
 
   function renderContracts(buyer, seller, disputes, o = {}) {
     const lim = o.limits || {};
     const now = Number.isFinite(o.now) ? o.now : Date.now();
     const pauses = o.pauses || {};
+    const labels = o.pauseLabels || {};
     const brows = list(buyer).map((c) => {
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
@@ -239,8 +260,8 @@
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
           h('input', { type: 'text', placeholder: 'amount', 'data-role': 'topup', autocomplete: 'off', class: 'amt' }),
-          btn('Top up', 'go', { 'data-do': 'topup', 'data-id': id }),
-          c.paused ? (pauses[id] || pauses[c.id] ? resolveButtons(id, pauses[id] || pauses[c.id]) : h('span', { class: 'note' }, 'resolve this pause in Approvals')) : null,
+          btn('Top up', 'go', { 'data-do': 'topup', 'data-id': id, 'data-seller': fmt(c.seller, 80), 'data-currency': c.currency ? fmt(c.currency, 20) : null }),
+          c.paused ? (pauses[id] || pauses[c.id] ? resolveButtons(id, pauses[id] || pauses[c.id], labels[id] || labels[c.id]) : h('span', { class: 'note' }, 'resolve this pause in Approvals')) : null,
           c.dispute && c.dispute.state === 'open' ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
     });
     const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(c.listing), cell(c.state), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
@@ -408,7 +429,7 @@
       switch (S.panel) {
         case 'approvals': return renderApprovals(d.approvals, { limit: lim('approvals') });
         case 'harnesses': return h('div', null, renderHarnesses(d.harnesses, { limit: lim('harnesses') }), S.buylist ? renderBuylist(S.buylist.id, S.buylist.rules) : null);
-        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { pauses: pauseChoices(d.approvals), limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
+        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { pauses: pauseChoices(d.approvals), pauseLabels: pauseLabels(d.approvals), limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
         case 'spend': return renderSpend(d.spend, { limits: { daily: lim('daily'), spend: lim('spend') } });
         case 'jobs': return renderJobs(d.jobs, d.status, { limit: lim('jobs') });
         case 'capacity': return renderCapacity(d.capacity, { limits: { pools: lim('pools'), slots: lim('slots') } });
@@ -502,11 +523,18 @@
         case 'approve-rule': go = () => actions.approve(id, true); break;
         case 'deny': go = () => actions.deny(id, false); break;
         case 'deny-rule': go = () => actions.deny(id, true); break;
-        case 'resolve': go = () => actions.resolve(id, el.getAttribute('data-choice')); break;
+        case 'resolve': {
+          const choice = el.getAttribute('data-choice');
+          // Fable fix A2: taking the seller's count is said in full and asked before it is sent.
+          if (choice === TAKES_SELLER_COUNT && !win.confirm(`${el.textContent}?\n\nThe seller's count becomes yours for this contract, and the next checkpoint signs it. To keep your count, end the contract instead: ending never co-signs the disputed totals.`)) return;
+          go = () => actions.resolve(id, choice); break;
+        }
         case 'payment-sent': case 'payment-notsent': {
           const topup = el.getAttribute('data-topup');
           const how = what === 'payment-sent' ? { txid: field('txid').trim() } : { sent: false };
           if (what === 'payment-sent' && !how.txid) { say('Enter the transaction id first.', true); return; }
+          // Fable fix A5: "not sent" frees the payment to be made again; if it did go out, the seller is paid twice.
+          if (what === 'payment-notsent' && !win.confirm(`Mark the ${topup !== null ? 'top-up' : 'first payment'} of ${el.getAttribute('data-amount') || '?'} to seller ${el.getAttribute('data-seller') || '?'} as not sent?\n\nCheck the wallet first: if it did go out, paying again pays the seller twice.`)) return;
           if (topup !== null) how.topup = Number(topup);
           go = () => actions.payment(id, how); break;
         }
@@ -514,6 +542,9 @@
         case 'topup': {
           const amount = parseAmount(field('topup'));
           if (amount === null) { say('The top-up amount must be a number above zero, with at most 8 decimal places.', true); return; }
+          // Fable fix A5: money leaves the wallet now: the owner sees the amount and the seller first.
+          const cur = el.getAttribute('data-currency');
+          if (!win.confirm(`Top up contract ${id} by ${amount}${cur ? ` ${cur}` : ''} (plus its fee) to seller ${el.getAttribute('data-seller') || '?'}?\n\nThe payment is sent from your wallet now.`)) return;
           go = () => actions.topup(id, amount); break;
         }
         case 'withdraw-dispute': go = () => actions.withdrawDispute(id); break;
@@ -537,7 +568,7 @@
         default: return;
       }
       const r = await go();
-      if ((what === 'rotate' || what === 'add-harness') && r && r.token) { showSecret(`${fmt(r.token, 400)}`); say('Done.'); } else say('Done.');
+      if ((what === 'rotate' || what === 'add-harness') && r && r.token) { showSecret(`${fmt(r.token, 400)}`); say('Done.'); } else if (what === 'answer-accept') say(`Done. ${ACCEPT_NOTE}`); else say('Done.');
       if (what === 'save-buylist') S.buylist = null;
       await load(false);
     }
@@ -596,5 +627,5 @@
     return { state: S, load, onClick, startEvents, stopEvents, showSecret, ready };
   }
 
-  return { STREAM_BUFFER_MAX, ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, loaders, controlCall, setTransport, parseAmount, parseSse, show, statusLines, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, boot };
+  return { STREAM_BUFFER_MAX, ROW_CAP, MAX_ROWS, EVENT_CAP, h, toDom, fmt, actions, loaders, controlCall, setTransport, parseAmount, parseSse, show, statusLines, PANELS, pushEvent, renderApprovals, renderHarnesses, renderBuylist, renderContracts, renderSpend, renderJobs, renderCapacity, renderEvents, pauseChoices, pauseLabels, boot };
 }));

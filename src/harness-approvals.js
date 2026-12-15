@@ -29,7 +29,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
-const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE } = require('./access-contract-buyer');
+const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap } = require('./access-contract-buyer');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = 24 * 60 * 60 * 1000;
@@ -531,14 +531,22 @@ function createApprovals({
     return pc;
   }
 
+  /** Fable fix A2: how far the seller's count is past the buyer's own on the paused contract, as 1C's ledger holds it. */
+  function gapOf(p) {
+    const c = (buyer.listContracts() || []).find((x) => x && x.nonce === p.localId);
+    return c ? sellerCountGap(c) : null;
+  }
+  const acceptLabel = (g) => `Resume and accept the seller's count: ${g.sellerUnits} units, ${g.extraUnits} more than yours`;
   /**
    * 1F: what an open case offers. A divergence or contradiction offers a dispute once; while it is open, end (the
    * dispute goes on to its finding: owner round) or withdraw; after a finding or a withdrawal, resume,
-   * resume_checkpoint and end.
+   * resume_checkpoint and end. Fable fix A2: when the seller counts more than the buyer, plain resume is not offered:
+   * resume_accept_seller_count names what it does (a finding moves no count; ending never co-signs the disputed totals).
    */
-  function choicesOf(p) {
+  function choicesOf(p, gap = gapOf(p)) {
     if (p.dispute && p.dispute.state === 'open') return ['end', 'withdraw'];
-    return RESOLUTIONS.filter((c) => c !== 'withdraw' && (c !== 'dispute' || (DISPUTABLE.includes(p.reason) && !p.dispute)));
+    return RESOLUTIONS.filter((c) => c !== 'withdraw' && (c !== 'dispute' || (DISPUTABLE.includes(p.reason) && !p.dispute))
+      && c !== (gap ? 'resume' : 'resume_accept_seller_count'));
   }
   function writeCase(p) {
     pauses.set(p.id, p);
@@ -554,9 +562,13 @@ function createApprovals({
     return pauses.get(pc.id);
   }
 
-  /** The owner resolves a pause: resume, resume_checkpoint, end, or (1F) dispute, and (owner round) withdraw it. */
-  async function resolvePause(contractId, choice, { by = 'owner' } = {}) {
-    if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_checkpoint, end, dispute or withdraw');
+  /**
+   * The owner resolves a pause: resume, resume_checkpoint, end, or (1F) dispute, and (owner round) withdraw it. Fable fix
+   * A2: resume_accept_seller_count (or resume with acceptSellerCount) takes the seller's count; a plain resume past the
+   * buyer's own count is refused 409 confirm_seller_count with ownUnits, sellerUnits and extraUnits.
+   */
+  async function resolvePause(contractId, choice, { by = 'owner', acceptSellerCount = false } = {}) {
+    if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_accept_seller_count, resume_checkpoint, end, dispute or withdraw');
     const key = String(contractId);
     const pc = [...pauses.values()].find((p) => p.state === 'open' && (p.localId === key || p.contractId === key));
     const target = pc ? pc.localId : key;
@@ -570,9 +582,12 @@ function createApprovals({
     if (choice === 'withdraw' && !open) throw httpErr(409, 'no_dispute', 'No dispute is open on this contract');
     let out;
     try {
-      out = await buyer.pauseResolution(target, choice);
+      out = await buyer.pauseResolution(target, choice, ...(acceptSellerCount === true ? [{ acceptSellerCount: true }] : []));
     } catch (e) {
       if (e && e.code === 'unknown_contract') throw httpErr(404, e.code, e.message);
+      if (e && e.code === 'confirm_seller_count') {
+        throw Object.assign(httpErr(409, e.code, e.message), { ownUnits: e.ownUnits, sellerUnits: e.sellerUnits, extraUnits: e.extraUnits });
+      }
       if (e && e.code) throw httpErr(409, e.code, e.message);
       throw e;
     }
@@ -608,12 +623,17 @@ function createApprovals({
     };
   }
   function pauseEntry(p) {
+    const gap = gapOf(p);
+    const choices = choicesOf(p, gap);
     return {
       id: p.id, type: 'pause', localId: p.localId, contractId: p.contractId, reason: p.reason,
       harness: p.harnessId ? { id: p.harnessId, name: harnessName(p.harnessId) } : null,
-      seller: { id: p.seller, ...p.seller_ }, openedAt: p.openedAt, choices: choicesOf(p),
+      seller: { id: p.seller, ...p.seller_ }, openedAt: p.openedAt, choices,
       ...(Number.isInteger(p.buyerUnits) ? { buyerUnits: p.buyerUnits, sellerUnits: p.sellerUnits } : {}),
       ...(p.dispute ? { dispute: { ...p.dispute } } : {}),
+      // Fable fix A2: the seller's count a resume would take, and the words its choice is offered with.
+      ...(gap ? { countGap: { ...gap } } : {}),
+      ...(gap && choices.includes('resume_accept_seller_count') ? { labels: { resume_accept_seller_count: acceptLabel(gap) } } : {}),
     };
   }
   /** Payments the engine could not name, from the contracts themselves (so a restart loses none). */
@@ -625,7 +645,8 @@ function createApprovals({
         const harnessId = reqId && reqs.get(reqId) ? reqs.get(reqId).harnessId : null;
         out.push({
           id: `payment_${c.nonce.slice(0, 16)}${p.kind === 'topup' ? `_t${p.topup}` : ''}`, type: 'payment', localId: c.nonce, contractId: c.id || null,
-          ...p, harness: harnessId ? { id: harnessId, name: harnessName(harnessId) } : null, choices: ['txid', 'not_sent'],
+          // Fable fix A5: the seller the money went to, for the owner's "not sent" confirmation.
+          ...p, seller: c.seller || null, harness: harnessId ? { id: harnessId, name: harnessName(harnessId) } : null, choices: ['txid', 'not_sent'],
         });
       }
     }
@@ -679,7 +700,17 @@ function approvalRoutes(ap) {
     },
     {
       method: 'POST', path: '/v1/owner/contracts/:id/pause-resolution',
-      handler: async ({ params, body }) => ({ status: 200, body: { data: await ap.resolvePause(params.id, body.choice) } }),
+      handler: async ({ params, body }) => {
+        try {
+          return { status: 200, body: { data: await ap.resolvePause(params.id, body.choice, { acceptSellerCount: body.acceptSellerCount === true }) } };
+        } catch (e) {
+          // Fable fix A2: the refusal carries the three numbers the owner decides on.
+          if (e && e.code === 'confirm_seller_count') {
+            return { status: 409, body: { error: e.message, code: e.code, ownUnits: e.ownUnits, sellerUnits: e.sellerUnits, extraUnits: e.extraUnits } };
+          }
+          throw e;
+        }
+      },
     },
   ];
 }
@@ -706,6 +737,8 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           if (e.dispute) io.log(`    dispute ${u(e.dispute.id)}: ${u(e.dispute.state)}${e.dispute.how ? ` (${u(e.dispute.how)})` : ''}`);
           const open = e.dispute && e.dispute.state === 'open';
           io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${e.choices.map((c) => u(c)).join('|')}${open ? '  (ending keeps the dispute; withdraw closes it)' : ''}`);
+          // Fable fix A2: a choice that takes the seller's count says so.
+          for (const [c, label] of Object.entries(e.labels || {})) io.log(`    ${u(c)}: ${u(label, 200)} (ending never co-signs the disputed totals)`);
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
@@ -727,7 +760,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       return r;
     }
     case 'resolve': {
-      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_checkpoint|end|dispute|withdraw');
+      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_accept_seller_count|resume_checkpoint|end|dispute|withdraw');
       const body = { choice: args[1] };
       const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, body, opts);
       io.log(`Contract ${id}: ${args[1]}.`);

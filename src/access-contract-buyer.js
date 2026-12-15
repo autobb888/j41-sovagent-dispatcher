@@ -85,11 +85,25 @@ const FINAL_RETRY_S = [5, 15, 30, 60, 120, 300, 600];
 const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_signature', 'mismatch']);
 /** How the owner resolves a pause (1F: dispute). The approvals queue imports this list. */
 // Owner round: 'withdraw' closes an open dispute (ending a contract no longer does); offered only while one is open.
-const RESOLUTIONS = ['resume', 'resume_checkpoint', 'end', 'dispute', 'withdraw'];
+// Fable fix A2: 'resume_accept_seller_count' is resume when the seller counts more than the buyer: the owner takes the
+// seller's count by name. Plain 'resume' is refused then (confirm_seller_count).
+const RESOLUTIONS = ['resume', 'resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute', 'withdraw'];
 /** 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. */
 const DISPUTABLE = ['divergence', 'contradiction'];
 /** 1F: an open dispute is read again this often, in case its webhook was lost. */
 const DISPUTE_CHECK_S = 600;
+
+/**
+ * Fable fix A2: how far the seller's count (its furthest receipt the ledger holds) is past the buyer's own, which a
+ * resume would take as the buyer's count: { ownUnits, sellerUnits, extraUnits }, or null when it is not past it.
+ */
+function sellerCountGap(rec) {
+  const L = rec && rec.ledger;
+  if (!L || !L.acc || !L.own || !Number.isInteger(L.acc.units) || !Number.isInteger(L.own.units)) return null;
+  const sellerUnits = (Array.isArray(L.pending) ? L.pending : []).reduce((m, p) => (Number.isInteger(p && p.cumUnits) && p.cumUnits > m ? p.cumUnits : m), L.acc.units);
+  const ownUnits = L.own.units;
+  return sellerUnits > ownUnits ? { ownUnits, sellerUnits, extraUnits: sellerUnits - ownUnits } : null;
+}
 /** 1F: how long after the end the harness may still rate a contract; past it the review is sent unrated. */
 const RATING_WINDOW_MS = 3_600_000;
 const RATING_WINDOW_S = RATING_WINDOW_MS / 1000;
@@ -1471,11 +1485,21 @@ function createBuyerEngine({
     return { dispute: { id: kept.id, state: kept.state, how: kept.how } };
   }
 
-  async function pauseResolution(contractId, choice) {
-    if (!RESOLUTIONS.includes(choice)) throw new Error('A pause resolves as resume, resume_checkpoint, end, dispute or withdraw');
+  async function pauseResolution(contractId, choiceIn, { acceptSellerCount = false } = {}) {
+    if (!RESOLUTIONS.includes(choiceIn)) throw new Error('A pause resolves as resume, resume_accept_seller_count, resume_checkpoint, end, dispute or withdraw');
     const nonce = resolveId(contractId);
     const r = store.get(nonce);
     if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
+    const accept = acceptSellerCount === true || choiceIn === 'resume_accept_seller_count';
+    const choice = choiceIn === 'resume_accept_seller_count' ? 'resume' : choiceIn;
+    if (choice === 'resume' && !accept) {
+      // Fable fix A2: a dispute moves no count. Resuming past the buyer's own count takes the seller's: only by name.
+      const gap = sellerCountGap({ ledger: ledgerOf(nonce) });
+      if (gap) {
+        throw codeErr('confirm_seller_count', `The seller counts ${gap.sellerUnits} units, ${gap.extraUnits} more than your ${gap.ownUnits}: resuming takes `
+          + 'its count. Resume and accept the seller\'s count (resume_accept_seller_count), or end the contract (ending never co-signs the disputed totals)', gap);
+      }
+    }
     if (choice === 'dispute') return dispute(nonce);
     if (choice === 'withdraw') return withdrawDispute(nonce);
     if (choice === 'end') return endContract(nonce, 'buyer');
@@ -1839,6 +1863,6 @@ function unknownPayments(rec) {
 }
 
 module.exports = {
-  createBuyerEngine, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE,
+  createBuyerEngine, feeOf, effectiveEnd, switchAt, unknownPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
   freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
 };

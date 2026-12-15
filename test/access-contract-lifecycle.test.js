@@ -524,7 +524,7 @@ async function contradicted() {
 }
 
 test('RESOLUTIONS offers a dispute, and (owner round) its withdrawal', () => {
-  assert.deepEqual(RESOLUTIONS, ['resume', 'resume_checkpoint', 'end', 'dispute', 'withdraw']);
+  assert.deepEqual(RESOLUTIONS, ['resume', 'resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute', 'withdraw']);
 });
 
 test('a contradiction pauses the contract with both counts', async () => {
@@ -678,14 +678,17 @@ async function disputedWorld(before) {
 
 test('owner round: withdrawDispute posts the buyer\'s signed withdrawal; the contract can then resume', async () => {
   const { t } = await disputedWorld();
-  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'CONTRACT_DISPUTE_OPEN');
+  // Fable fix A2: a plain resume is refused first for the count; taking the seller's count, Junction41 refuses it while the dispute is open.
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'confirm_seller_count');
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume_accept_seller_count'), (e) => e.code === 'CONTRACT_DISPUTE_OPEN');
   const out = await t.engine.pauseResolution(t.localId, 'withdraw');
   assert.equal(t.withdrawals.length, 1);
   assert.match(t.withdrawals[0].text, new RegExp(`^J41-CONTRACT-DISPUTE-WITHDRAW\\|v:1\\|Nonce:${t.localId}\\|Ts:[0-9]+$`));
   assert.match(t.withdrawals[0].signature, /\S/);
   assert.deepEqual(out.dispute, { id: rec(t).dispute.id, state: 'withdrawn', how: 'withdrawn' });
   assert.equal(events(t, 'contract.dispute_resolved').at(-1).data.reason, 'withdrawn');
-  await t.engine.pauseResolution(t.localId, 'resume');
+  // Fable fix A2: the seller still counts more: the owner takes its count by name.
+  await t.engine.pauseResolution(t.localId, 'resume_accept_seller_count');
   assert.equal(t.w.records.get(t.id).state, 'active');
   await assert.rejects(t.engine.withdrawDispute(t.localId), (e) => e.code === 'no_dispute', 'nothing open: nothing posted');
   assert.equal(t.withdrawals.length, 1);
@@ -737,7 +740,9 @@ test('owner round: a finding after the renewal started does not hold the switch;
   const { t: u } = await disputedWorld();
   u.resolveDispute(u.id, 'found_buyer', 'accepted');
   await u.engine.onContractEvent('contract.dispute_resolved', u.id);
-  await u.engine.pauseResolution(u.localId, 'resume');
+  // Fable fix A2: a finding for the buyer moves no count; a plain resume would take the seller's, so it is refused.
+  await assert.rejects(u.engine.pauseResolution(u.localId, 'resume'), (e) => e.code === 'confirm_seller_count' && e.extraUnits > 0);
+  await u.engine.pauseResolution(u.localId, 'resume', { acceptSellerCount: true });
   const s2 = await renewed(u, { carryCredit: false });
   assert.equal(Date.parse(rec(u, s2).termStart) / 1000, u.termEnd(u.id) + 600);
   u.clock = u.termEnd(u.id);

@@ -560,3 +560,84 @@ test('owner round: end with a dispute open reaches 1C without any withdraw', asy
   assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute'], [LOCAL, 'end']]);
   assert.equal(pauseCase(t), undefined);
 });
+
+// ── Fable fix A2: a count difference is never resumed by a plain "resume" ──
+const GAP_LEDGER = () => ({ acc: { units: 12, priceSats: '1200' }, pending: [], own: { units: 10 } });
+
+test('fix A2: a count difference offers resume_accept_seller_count, labelled with the seller\'s count, in place of plain resume', async () => {
+  const t = await pausedCase('divergence');
+  t.buyer.contracts[0].ledger = GAP_LEDGER();
+  let e = pauseCase(t);
+  assert.deepEqual(e.choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute']);
+  assert.deepEqual(e.countGap, { ownUnits: 10, sellerUnits: 12, extraUnits: 2 });
+  assert.deepEqual(e.labels, { resume_accept_seller_count: 'Resume and accept the seller\'s count: 12 units, 2 more than yours' });
+  // A receipt further on (not yet settled in order) is the seller's count too.
+  t.buyer.contracts[0].ledger.pending = [{ cumUnits: 15, per: 3, cumPriceSats: '1500', priceSats: '300' }];
+  e = pauseCase(t);
+  assert.equal(e.labels.resume_accept_seller_count, 'Resume and accept the seller\'s count: 15 units, 5 more than yours');
+  // After a finding for the buyer the count is still the seller's: the choice is still the explicit one.
+  await t.ap.resolvePause('c-1', 'dispute');
+  await t.ap.onEvent('contract.dispute_resolved', { localId: LOCAL, contractId: 'c-1', state: 'paused', reason: 'accepted', dispute: { id: 'd-1', state: 'found_buyer', how: 'accepted' } });
+  assert.deepEqual(pauseCase(t).choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end']);
+  await t.ap.resolvePause('c-1', 'resume_accept_seller_count');
+  assert.deepEqual(t.buyer.resolutions, [[LOCAL, 'dispute'], [LOCAL, 'resume_accept_seller_count']]);
+  assert.equal(pauseCase(t), undefined);
+});
+
+test('fix A2: no count difference: plain resume, no label', async () => {
+  const t = await pausedCase('divergence');
+  t.buyer.contracts[0].ledger = { acc: { units: 10, priceSats: '1000' }, pending: [], own: { units: 10 } };
+  const e = pauseCase(t);
+  assert.deepEqual(e.choices, ['resume', 'resume_checkpoint', 'end', 'dispute']);
+  assert.equal(e.countGap, undefined);
+  assert.equal(e.labels, undefined);
+});
+
+test('fix A2: a resume the engine refuses for a count difference answers 409 confirm_seller_count with the three numbers (route and CLI); acceptSellerCount passes', async () => {
+  const t = await pausedCase('receipt_skipped', { counts: {} });
+  t.buyer.contracts[0].ledger = GAP_LEDGER();
+  const seen = [];
+  t.buyer.pauseResolution = async (id, choice, opts) => {
+    seen.push([id, choice, opts || null]);
+    if (choice === 'resume' && !(opts && opts.acceptSellerCount)) {
+      throw Object.assign(new Error('The seller counts 12 units, 2 more than your 10'), { code: 'confirm_seller_count', ownUnits: 10, sellerUnits: 12, extraUnits: 2 });
+    }
+    return { state: 'active' };
+  };
+  await assert.rejects(t.ap.resolvePause('c-1', 'resume'), (x) => x.status === 409 && x.code === 'confirm_seller_count' && x.ownUnits === 10 && x.sellerUnits === 12 && x.extraUnits === 2);
+  assert.ok(pauseCase(t), 'the case stays open');
+  const api = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap), harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  const call = (method, p, token, body) => new Promise((res, rej) => {
+    const data = body !== undefined ? JSON.stringify(body) : null;
+    const rq = http.request({ host: '127.0.0.1', port, method, path: p, headers: { Authorization: `Bearer ${token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) } }, (rs) => {
+      let s = ''; rs.on('data', (c) => { s += c; }); rs.on('end', () => res({ status: rs.statusCode, body: s ? JSON.parse(s) : null }));
+    });
+    rq.on('error', rej); if (data) rq.write(data); rq.end();
+  });
+  try {
+    const r = await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'resume' });
+    assert.equal(r.status, 409);
+    assert.deepEqual({ code: r.body.code, ownUnits: r.body.ownUnits, sellerUnits: r.body.sellerUnits, extraUnits: r.body.extraUnits },
+      { code: 'confirm_seller_count', ownUnits: 10, sellerUnits: 12, extraUnits: 2 });
+    const out = [];
+    await runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port, token: api.token });
+    assert.ok(out.some((l) => l.includes('resume_accept_seller_count') && l.includes('Resume and accept the seller\'s count: 12 units, 2 more than yours')), out.join('\n'));
+    await assert.rejects(runApprovalsCommand('resolve', ['c-1', 'resume'], {}, { log: () => {} }, { port, token: api.token }), /12 units/);
+    const ok = await call('POST', '/v1/owner/contracts/c-1/pause-resolution', api.token, { choice: 'resume', acceptSellerCount: true });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(seen.at(-1), [LOCAL, 'resume', { acceptSellerCount: true }]);
+    assert.equal(pauseCase(t), undefined);
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
+});
+
+test('fix A5: an unknown payment in the queue names the seller it went to (the web asks before "not sent")', async () => {
+  const t = setup();
+  t.buyer.contracts = [{ nonce: LOCAL, id: 'c-1', seller: SELLER, role: 'buyer', pay: 'RPay', topups: [{ amount: '1.5', fee: '0.075', txid: null, unknown: true }] }];
+  const q = t.ap.queue().filter((e) => e.type === 'payment');
+  assert.equal(q.length, 1);
+  assert.deepEqual({ kind: q[0].kind, amount: q[0].amount, seller: q[0].seller }, { kind: 'topup', amount: '1.5', seller: SELLER });
+});

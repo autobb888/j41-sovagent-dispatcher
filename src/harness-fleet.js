@@ -54,7 +54,7 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
       return e ? e.whenDone(localId) : Promise.resolve(null);
     },
     // As 1C's own: these are async (an unknown contract rejects), renewContract answers at once.
-    pauseResolution: async (id, choice) => must(id).pauseResolution(id, choice),
+    pauseResolution: async (id, choice, opts) => must(id).pauseResolution(id, choice, opts),
     endContract: async (id, reason) => must(id).endContract(id, reason),
     withdrawDispute: async (id) => must(id).withdrawDispute(id),
     topUp: async (id, amount, opts) => must(id).topUp(id, amount, opts),

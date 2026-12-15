@@ -299,7 +299,9 @@ test('1F: a dispute found while its webhook was lost reaches the queue and the h
     await m.fd.autoRenew.tick();
     await tick();
     assert.deepEqual(pc().dispute, { id: 'd-1', state: 'found_buyer', how: 'unanswered' });
-    assert.deepEqual(pc().choices, ['resume', 'resume_checkpoint', 'end']);
+    // Fable fix A2: the finding moved no count; the seller's is still past the buyer's, so resume names it.
+    assert.deepEqual(pc().choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end']);
+    assert.match(pc().labels.resume_accept_seller_count, /^Resume and accept the seller's count: \d+ units, 21 more than yours$/);
     const ev = m.fd.events.list(a.h.id).filter((e) => e.type === 'contract.dispute_resolved');
     assert.equal(ev.length, 1);
     assert.deepEqual({ reason: ev[0].reason, contractId: ev[0].contractId }, { reason: 'unanswered', contractId: a.localId });

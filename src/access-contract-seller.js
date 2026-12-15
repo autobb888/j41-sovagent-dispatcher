@@ -35,6 +35,8 @@ const { intakeKeypair } = require('./access-contract-intake');
 
 /** States that hold a capacity slot. */
 const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
+/** Fable fix A2: what accepting a dispute does, and does not do (a dispute moves no money). */
+const ACCEPT_NOTE = 'Accepting records your agreement; it does not lower your ledger.';
 /** States a predecessor may be in (as Junction41 checks it). */
 const PRED_LIVE = ['active', 'paused', 'suspended'];
 /** States with no further use for a contract's keys. */
@@ -305,7 +307,10 @@ function createSellerEngine({
       sellerUnits: r.dispute.sellerUnits, deadlineAt: r.dispute.deadlineAt,
     }));
   }
-  /** The owner's answer: signed with the seller identity (the constrained signer) and posted. */
+  /**
+   * The owner's answer: signed with the seller identity (the constrained signer) and posted. Fable fix A2: an accept
+   * carries ACCEPT_NOTE, which every place that shows the result shows.
+   */
   async function answerDispute(contractId, answer) {
     if (answer !== 'accept' && answer !== 'reject') throw codeErr('bad_answer', 'An answer is accept or reject');
     const rec = store.list().find((r) => r.role === 'seller' && r.id === contractId);
@@ -316,7 +321,7 @@ function createSellerEngine({
     const text = buildContractDisputeAnswerText({ nonce: rec.nonce, answer, ts: now() });
     const out = await client.answerContractDispute(contractId, { text, signature: await signer.signMessage(text) });
     const note = writeNote({ id: contractId, nonce: rec.nonce }, out);
-    return { contractId, disputeId: note.disputeId, state: note.state, how: note.how };
+    return { contractId, disputeId: note.disputeId, state: note.state, how: note.how, ...(answer === 'accept' ? { note: ACCEPT_NOTE } : {}) };
   }
 
   /**
@@ -409,7 +414,7 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
       const answer = args[1];
       if (!id || (answer !== 'accept' && answer !== 'reject')) throw new Error('contracts answer <contract-id> accept|reject');
       const r = await controlCall('POST', `/v1/owner/seller/contracts/${encodeURIComponent(id)}/answer`, { answer }, opts);
-      io.log(`Contract ${u(id)}: ${answer}ed — the dispute is ${u(r.state)}.`);
+      io.log(`Contract ${u(id)}: ${answer}ed — the dispute is ${u(r.state)}.${answer === 'accept' ? ` ${ACCEPT_NOTE}` : ''}`);
       return r;
     }
     default: {
@@ -421,4 +426,4 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
   }
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE, runContractsCommand };
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, LIVE, runContractsCommand, ACCEPT_NOTE };

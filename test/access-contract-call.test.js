@@ -252,7 +252,8 @@ test('every pause resolution reaches its state', async () => {
   await call(t, 'hi there');
   assert.equal(t.w.records.get(t.id).state, 'paused');
   t.tamperMsg = shift(500); // the seller goes on from the total it over-counted
-  await t.engine.pauseResolution(t.localId, 'resume');
+  // Fable fix A2: past the buyer's own count, the owner takes the seller's count by name.
+  await t.engine.pauseResolution(t.localId, 'resume', { acceptSellerCount: true });
   assert.equal(t.w.records.get(t.id).state, 'active');
   assert.equal((await call(t, 'after resume')).status, 200, 'calls flow again, measured from the resumed baseline');
   assert.equal(paused(t), 1);
@@ -761,4 +762,50 @@ test('1F review M4: an UNAUTHORIZED review (a dropped session) is tried again, n
   await t.engine.sendReviewsDue();
   assert.equal(t.reviews.length, 1);
   assert.equal(t.reviews[0].rating, 4);
+});
+
+// ── Fable fix A2: resume never takes the seller's count without the owner saying so ──
+test('fix A2: resume after a count difference is refused with confirm_seller_count and the three numbers; nothing is posted', async () => {
+  const t = await activeWorld();
+  t.tamperMsg = inflate(500);
+  await call(t, 'hi there');
+  assert.equal(pauseReason(t), 'divergence');
+  const L = rec(t).ledger;
+  const own = L.own.units;
+  const seller = Math.max(L.acc.units, ...L.pending.map((p) => p.cumUnits));
+  assert.ok(seller > own, 'the seller counts more');
+  const posted = t.pauses.length;
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'confirm_seller_count'
+    && e.ownUnits === own && e.sellerUnits === seller && e.extraUnits === seller - own && e.message.includes(String(seller)));
+  assert.equal(t.pauses.length, posted, 'no resume was posted');
+  assert.ok(rec(t).paused, 'still paused');
+  assert.equal(t.w.records.get(t.id).state, 'paused');
+  assert.equal(rec(t).ledger.own.units, own, 'the buyer\'s count is unchanged');
+
+  t.tamperMsg = shift(500); // the seller goes on from the total it over-counted
+  await t.engine.pauseResolution(t.localId, 'resume', { acceptSellerCount: true });
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  assert.equal(rec(t).ledger.own.units, seller, 'accepted: the buyer\'s count is the seller\'s');
+  assert.equal(rec(t).paused, null);
+
+  // The approvals choice does the same.
+  t.tamperMsg = both(shift(500), inflate(500));
+  await call(t, 'again');
+  assert.equal(paused(t), 2);
+  const seller2 = Math.max(rec(t).ledger.acc.units, ...rec(t).ledger.pending.map((p) => p.cumUnits));
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume'), (e) => e.code === 'confirm_seller_count');
+  await t.engine.pauseResolution(t.localId, 'resume_accept_seller_count');
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  assert.equal(rec(t).ledger.own.units, seller2);
+});
+
+test('fix A2: with no count difference a plain resume goes through as before', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  const own = rec(t).ledger.own.units;
+  await t.engine.pauseContract(t.localId, 'canary');
+  await t.engine.pauseResolution(t.localId, 'resume');
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  assert.equal(rec(t).ledger.own.units, own);
+  assert.equal((await call(t, 'two')).status, 200);
 });

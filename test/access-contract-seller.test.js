@@ -123,3 +123,26 @@ test('the owner commands: contracts disputes lists them; contracts answer posts 
     await new Promise((res) => api.server.close(res));
   }
 });
+
+// ── Fable fix A2: the seller's owner is told what accepting does, and does not do ──
+test('fix A2: accepting a dispute tells the seller\'s owner it records agreement and does not lower the ledger (engine and CLI)', async () => {
+  const NOTE = 'Accepting records your agreement; it does not lower your ledger.';
+  const { w, id } = await disputed();
+  await w.engine.onContractEvent('contract.disputed', id);
+  const rt = { store: w.store, disputes: () => w.engine.disputes(), answerDispute: (cid, a) => w.engine.answerDispute(cid, a) };
+  const routes = ownerRoutes({ sellerRuntimes: () => new Map([['agent-s', rt]]), registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, ruleSpend: {}, spend: {}, agentIds: () => [] });
+  const api = startControlApi({}, {}, { port: 0, routes, harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const opts = { port: api.server.address().port, token: api.token };
+  try {
+    const out = [];
+    const r = await runContractsCommand('answer', [id, 'accept'], {}, { log: (l) => out.push(String(l)) }, opts);
+    assert.equal(r.note, NOTE);
+    assert.ok(out.some((l) => l.includes(NOTE)), out.join('\n'));
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
+  const rj = await disputed();
+  const out2 = await rj.w.engine.answerDispute(rj.id, 'reject');
+  assert.equal(out2.note, undefined, 'a rejection carries no such note');
+});
