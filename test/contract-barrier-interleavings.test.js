@@ -360,6 +360,29 @@ if (!isMainThread) {
     }
   });
 
+  // Round 3's rule, now the module's: a 402 joins the barrier set, whatever its kind (its checkpoint, or the next 402's
+  // fresh proposal, covers this one), and runs its own co-signature only when none is set. The orderings above allow
+  // either (a co-signature after a resync is sound too), so this pins it.
+  test('fix round 3 (in the module): a 402 joins the barrier set and co-signs nothing of its own; with none set it co-signs', async () => {
+    for (const kind of ['checkpoint', 'cosign', 'resync']) {
+      const bar = createCheckpointBarrier({ quietWaitMs: Q });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const first = bar.exclusive(N, kind, async () => { await gate; return true; });
+      let own = 0;
+      const joined = bar.joinAny(N, 'cosign', async () => { own += 1; return true; });
+      release();
+      await first;
+      assert.equal(await joined, null, `${kind}: joined`);
+      assert.equal(own, 0, `${kind}: no co-signature of its own`);
+    }
+    const bar = createCheckpointBarrier({ quietWaitMs: Q });
+    let own = 0;
+    assert.equal(await bar.joinAny(N, 'cosign', async () => { own += 1; return true; }), true);
+    assert.equal(own, 1, 'none set: its own');
+    assert.equal(bar.isSet(N), false);
+  });
+
   test('fix round 4: every ordering of three calls and two barriers (checkpoint_required, 402, close, due, resync) with the bound\'s expiry keeps the barrier\'s rules', { timeout: 3_600_000 }, async (t) => {
     const per = new Map(PAIRS.map((kinds) => [kinds.join('+'), { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 }]));
     const add = (key, r) => { const x = per.get(key); for (const k of Object.keys(x)) x[k] += r[k]; };
