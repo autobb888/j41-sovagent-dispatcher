@@ -66,6 +66,17 @@ test('a call is sealed, relayed, answered and receipted; the ledger holds both c
   assert.equal(L.kcDone, true, 'the seller answered without kc: the buyer stops sending it');
 });
 
+test('2B Task 4: a model contract is called, not queried: queryContract refuses it and sends nothing; its calls count as before', async () => {
+  const t = await activeWorld();
+  await assert.rejects(t.engine.queryContract(t.localId, { where: [], q: '', offset: 0 }), (e) => e.code === 'not_data');
+  assert.equal(t.relays.length, 0);
+  assert.equal((await call(t, 'hi there')).status, 200);
+  const L = rec(t).ledger;
+  assert.deepEqual({ own: L.own, acc: L.acc }, { own: { units: 7 }, acc: { units: 7, priceSats: '70000' } }, 'counted from the tokens, as before');
+  assert.equal(rec(t).kind, 'model');
+  assert.equal(rec(t).datasetId, null);
+});
+
 test('a 40 KB request goes as 3 frames and is answered; a 2 MB request is refused before sending (C5)', async () => {
   const t = await activeWorld();
   const r = await call(t, 'x'.repeat(40 * 1024));

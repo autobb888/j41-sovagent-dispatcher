@@ -103,8 +103,11 @@ test('without a binding, the pay address must be the seller\'s own on chain', as
   assert.equal(bad.signed.length, 0);
 });
 
-test('a data kind, a SovGuard switch and another seller\'s listing are refused before anything is signed (I8)', async () => {
+test('a compute kind, a model request on a data listing, a SovGuard switch and another seller\'s listing are refused before anything is signed (I8)', async () => {
   for (const [opts, over, outcome] of [
+    // 2B Task 4: data contracts open (contract-data-query.test.js); compute still waits, and a model request is never
+    // made on a dataset listing.
+    [{ svc: { serviceType: 'gpu-rental' } }, {}, 'kind_not_available'],
     [{ svc: { serviceType: 'dataset' } }, {}, 'kind_not_available'],
     [{ svc: { sovguard: true } }, {}, 'sovguard_v2_unavailable'],
     [{}, { sovguard: true }, 'sovguard_v2_unavailable'],
@@ -403,6 +406,26 @@ test('the buyer signer signs only this buyer\'s model request with SovGuard off'
   }
   const accept = buildContractAcceptText({ nonce: base.nonce, ref: '05'.repeat(32), sellerSig: '06'.repeat(32), swrap: '07'.repeat(32), sgToSeller: false, sgEpoch: 0, ts: NOW });
   await assert.rejects(signer.signMessage(accept), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+  await assert.rejects(signer.signMessage(`${buildContractText(base)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
+});
+
+test('2B Task 4: the buyer signer signs a data request naming a well-formed dataset, and no other data or kind', async () => {
+  const w = await world();
+  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const base = {
+    nonce: 'ab'.repeat(32), buyer: BUYER, seller: SELLER, listing: 'svc-data-1', dataset: 'apples', kind: 'data', mode: 'metered_term',
+    term: 30, termsHash: TERMS_HASH, price: '1', currency: 'VRSCTEST', pay: PAY, fee: '0.05', feePay: FEE, buyerKey: '01'.repeat(32),
+    buyerSig: '02'.repeat(32), relay: '03'.repeat(32), wrap: '04'.repeat(32), sgToBuyer: false, sgToSeller: false, sgEpoch: 0,
+    pred: null, carry: '0', ts: NOW,
+  };
+  for (const over of [{}, { dataset: 'weather-eu-hourly', mode: 'pass' }, { dataset: 'a'.repeat(48), mode: 'per_request', term: null }]) {
+    assert.match(await signer.signMessage(buildContractText({ ...base, ...over })), /\S/, JSON.stringify(over));
+  }
+  // `Dataset:-` is the text's "no dataset": a data text never says it (a dataset named "-" is not bought either).
+  for (const over of [{ dataset: null }, { dataset: '-' }, { dataset: 'Apples' }, { dataset: 'big_apples' }, { dataset: 'a'.repeat(49) },
+    { kind: 'compute' }, { kind: 'agent' }, { buyer: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' }, { sgToBuyer: true }, { sgToSeller: true }]) {
+    await assert.rejects(signer.signMessage(buildContractText({ ...base, ...over })), /CONTRACT_SIGN_REFUSED|Only this buyer/, JSON.stringify(over));
+  }
   await assert.rejects(signer.signMessage(`${buildContractText(base)}|x`), /CONTRACT_SIGN_REFUSED|Only this buyer/);
 });
 

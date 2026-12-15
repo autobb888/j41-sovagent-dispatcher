@@ -61,6 +61,8 @@ function createBuyerFleet({ makeEngine, log = () => {} }) {
     settlePayment: async (id, choice) => must(id).settlePayment(id, choice),
     renewContract: (id, opts) => must(id).renewContract(id, opts),
     contractCall: async (id, req, opts) => must(id).contractCall(id, req, opts),
+    /** 2B Task 4: one query on a data contract: { where, q, offset } → { rows, total, nextOffset, receipt }. */
+    queryContract: async (id, query) => must(id).queryContract(id, query),
     pauseContract: async (id, reason) => must(id).pauseContract(id, reason),
     rateContract: async (id, rating) => must(id).rateContract(id, rating),
     /** Each engine's due renewal switches (R10), one engine after another. */

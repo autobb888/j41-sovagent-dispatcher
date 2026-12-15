@@ -21,6 +21,13 @@
  *  reported wait for the contract to leave `accepted`.
  * Every state change seen (webhook or poll) is re-emitted on the bus as contract.<state>, and each process ends with
  * one contract.outcome carrying a map §3.5 outcome code.
+ *
+ * 2B Task 4 (SovData standing query access, design 2026-12-15 §3.4): a request carries its kind, model or data. A data
+ * request names one dataset of the seller's catalog (datasetId) and is checked against that dataset's record at
+ * Junction41, not the listing's services row: the record's terms, termsHash and pricing currency are the contract's, and
+ * its text says Kind:data and Dataset:<id>. A data contract is queried (queryContract: the sealed POST /data/query), never
+ * called; an answered query is one unit of the buyer's own count, and every data receipt must carry resultHash, the
+ * sha256 of the answer bytes received, or the contract pauses receipt_result_hash.
  */
 
 const crypto = require('crypto');
@@ -40,7 +47,10 @@ const {
 } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { keyConfirm } = require('@junction41/sovagent-sdk/dist/contracts/keys.js');
 const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js');
+const { parseContractTerms, termsHash: termsHashOf } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { pieces, responseText, requestMessages, OUTCOME_OF } = require('./access-contract-serve');
+const { DATA_QUERY_PATH } = require('./contract-data-handler');
+const { DATASET_ID_RE } = require('./dataset-filter');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment } = require('./hire-pay');
@@ -60,6 +70,12 @@ const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 const MODES = ['per_request', 'metered_term', 'pass'];
 /** The contract kind of each listing type, as Junction41 maps it (map §3.1). */
 const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', agent: 'agent' };
+/** 2B Task 4: the kinds a buyer contracts for (compute and agent wait). */
+const BUYABLE_KINDS = ['model', 'data'];
+/** A record's kind; one written before 2B is a model contract. */
+const kindOf = (r) => (r && r.kind) || 'model';
+/** The error answers a data query may carry (contract-data-handler.js); any other is query_failed. */
+const QUERY_ERRORS = new Set(['bad_query', 'dataset_retired', 'row_too_large', 'query_timeout']);
 /** The coins the wallet path pays (sendMultiPayment sends the chain's own coin only). */
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
 const ACCEPT_RE = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:([0-9a-f]{64})\|Ref:([0-9a-f]{64})\|SellerSig:([0-9a-f]{64})\|SWrap:([0-9a-f]{64})\|SG-ToSeller:(on|off)@([0-9]{1,7})\|Ts:([0-9]{1,12})$/;
@@ -88,8 +104,12 @@ const NO_FINAL_RETRY = new Set(['fault', 'divergence', 'checkpoint_price', 'bad_
 // Fable fix A2: 'resume_accept_seller_count' is resume when the seller counts more than the buyer: the owner takes the
 // seller's count by name. Plain 'resume' is refused then (confirm_seller_count).
 const RESOLUTIONS = ['resume', 'resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute', 'withdraw'];
-/** 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. */
-const DISPUTABLE = ['divergence', 'contradiction'];
+/**
+ * 1F: the pauses with a count to dispute: they carry both counts, and only they offer a dispute. 2B Task 4: a data
+ * receipt whose resultHash is not the answer's cannot be proved to Junction41 (the rows are sealed); the query is left
+ * out of the buyer's own count, so the count path applies (plan 2B Global constraints, "Disputes").
+ */
+const DISPUTABLE = ['divergence', 'contradiction', 'receipt_result_hash'];
 /** 1F: an open dispute is read again this often, in case its webhook was lost. */
 const DISPUTE_CHECK_S = 600;
 
@@ -284,22 +304,52 @@ function createBuyerEngine({
   }
 
   // ── check ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  /**
+   * 2B Task 4: what a data contract is bought at: its dataset's record at Junction41 (GET /v1/datasets/:seller/:id),
+   * never the listing's services row. The record must be this seller's, this dataset's and this listing's, and carry
+   * terms whose hash is its contractTermsHash (the Terms the text signs; the receipts are checked at these terms).
+   * {offer: {currency, termsHash, terms}} | {refuse: [outcome, reason]}; a lookup that fails is thrown (checked again).
+   */
+  async function dataOffer(rec) {
+    let d;
+    try {
+      d = await client.getDataset(rec.seller, rec.datasetId);
+    } catch (e) {
+      if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) return { refuse: ['kind_not_available', 'dataset_not_for_sale'] };
+      throw e;
+    }
+    if (!d || d.seller !== rec.seller || d.datasetId !== rec.datasetId) return { refuse: ['binding_mismatch', 'dataset'] };
+    if (d.serviceId !== rec.listing) return { refuse: ['binding_mismatch', 'listing'] };
+    if (d.contractTerms === null || d.contractTerms === undefined || !d.contractTermsHash) return { refuse: ['kind_not_available', 'terms_unavailable'] };
+    const terms = parseContractTerms(d.contractTerms, 'data');
+    if (!terms || termsHashOf(terms) !== d.contractTermsHash) return { refuse: ['binding_mismatch', 'terms_hash'] };
+    return { offer: { currency: d.pricing && d.pricing.currency, termsHash: d.contractTermsHash, terms } };
+  }
+
   async function stepCheck(nonce, recIn) {
     let rec = recIn;
+    const kind = kindOf(rec);
     const svc = await client.getService(rec.listing);
     if (!svc) return finish(nonce, 'kind_not_available', 'no_listing');
     // Junction41 takes the seller from the listing; the intake key is checked for, and wrapped to, rec.seller.
     if (svc.verusId !== rec.seller) return finish(nonce, 'binding_mismatch', 'seller');
-    if ((KIND_OF_SERVICE[svc.serviceType || 'agent'] || 'agent') !== 'model') return finish(nonce, 'kind_not_available');
+    // It takes the kind from the listing too: a data contract is bought on a dataset listing, a model one on a model listing.
+    if ((KIND_OF_SERVICE[svc.serviceType || 'agent'] || 'agent') !== kind) return finish(nonce, 'kind_not_available');
     if (svc.sovguard === true || rec.sovguard === true) return finish(nonce, 'sovguard_v2_unavailable');
-    if (!NATIVE.has(String(svc.currency))) return finish(nonce, 'gate_refused', 'currency_unsupported');
-    if (!HEX64.test(String(svc.termsHash || ''))) return finish(nonce, 'binding_mismatch', 'terms_hash');
+    let offer = { currency: svc.currency, termsHash: svc.termsHash, terms: svc.contractTerms || {} };
+    if (kind === 'data') {
+      const d = await dataOffer(rec);
+      if (d.refuse) return finish(nonce, ...d.refuse);
+      offer = d.offer;
+    }
+    if (!NATIVE.has(String(offer.currency))) return finish(nonce, 'gate_refused', 'currency_unsupported');
+    if (!HEX64.test(String(offer.termsHash || ''))) return finish(nonce, 'binding_mismatch', 'terms_hash');
     if (rec.bindFromCatalog && !rec.binding.termsHash) {
-      save(nonce, { binding: { ...rec.binding, termsHash: svc.termsHash } });
+      save(nonce, { binding: { ...rec.binding, termsHash: offer.termsHash } });
       rec = store.get(nonce);
     }
-    if (svc.termsHash !== rec.binding.termsHash) return finish(nonce, 'binding_mismatch', 'terms_hash');
-    const terms = svc.contractTerms || {};
+    if (offer.termsHash !== rec.binding.termsHash) return finish(nonce, 'binding_mismatch', 'terms_hash');
+    const { terms } = offer;
     if (!Array.isArray(terms.modes) || !terms.modes.includes(rec.mode)) return finish(nonce, 'kind_not_available', 'mode_not_offered');
     let price = rec.deposit;
     if (rec.mode === 'pass') {
@@ -328,7 +378,7 @@ function createBuyerEngine({
       store.setKey(nonce, name, bytes);
     }
     save(nonce, {
-      step: 'sign', price, fee, currency: svc.currency, terms, buyerKey: encodeSealPublicKey(buyerSeal.pub), buyerKeyId: hex(buyerSeal.pub.keyId),
+      step: 'sign', price, fee, currency: offer.currency, terms, buyerKey: encodeSealPublicKey(buyerSeal.pub), buyerKeyId: hex(buyerSeal.pub.keyId),
       buyerSigPk: hex(ed25519.getPublicKey(new Uint8Array(sigSeed))), relayHash: sha256Hex(relayToken), intakeWrap, intakeEpoch: intake.epoch,
     });
   }
@@ -360,20 +410,32 @@ function createBuyerEngine({
       }
     }
     const ts = now();
+    // 2B Task 4: a data contract names its dataset (Junction41 refuses one without, and a model one with).
+    const kind = kindOf(rec);
+    const dataset = kind === 'data' ? rec.datasetId : null;
     const fields = {
-      nonce, listing: rec.listing, mode: rec.mode, ...(rec.term != null ? { term: rec.term } : {}),
+      nonce, listing: rec.listing, ...(dataset ? { dataset } : {}), mode: rec.mode, ...(rec.term != null ? { term: rec.term } : {}),
       ...(rec.mode !== 'pass' ? { price: rec.price } : {}), buyerKey: rec.buyerKeyId, buyerSig: sha256Hex(Buffer.from(rec.buyerSigPk, 'hex')),
       relay: rec.relayHash, wrap: wrapHash(rec.intakeWrap), sgToBuyer: 'off', sgToSeller: 'off', sgEpoch: 0,
       ...(rec.pred ? { pred: rec.pred } : {}), carry: rec.carry || '0', ts,
     };
-    const server = await client.getContractText(fields);
+    let server;
+    try {
+      server = await client.getContractText(fields);
+    } catch (e) {
+      // 2B Task 4: the dataset withdrawn, or its terms gone, since the check. Junction41's answer is final, not a lapse
+      // to try again for 15 minutes; anything else is (the step runs again).
+      if (dataset && e && e.code === 'DATASET_NOT_AVAILABLE') return finish(nonce, 'kind_not_available', 'dataset_not_for_sale');
+      if (dataset && e && e.code === 'terms_unavailable') return finish(nonce, 'kind_not_available', 'terms_unavailable');
+      throw e;
+    }
     if (!server || server.termsHash !== rec.binding.termsHash || !(await payAddressOk(rec, server.payAddress))) {
       return finish(nonce, 'binding_mismatch', 'pay_or_terms');
     }
     let text;
     try {
       text = buildContractText({
-        nonce, buyer, seller: rec.seller, listing: rec.listing, dataset: null, kind: 'model', mode: rec.mode, term: rec.term ?? null,
+        nonce, buyer, seller: rec.seller, listing: rec.listing, dataset, kind, mode: rec.mode, term: rec.term ?? null,
         termsHash: rec.binding.termsHash, price: rec.price, currency: rec.currency, pay: server.payAddress, fee: rec.fee,
         feePay: server.feeAddress, buyerKey: rec.buyerKeyId, buyerSig: fields.buyerSig, relay: rec.relayHash, wrap: fields.wrap,
         sgToBuyer: false, sgToSeller: false, sgEpoch: 0, pred: rec.pred || null, carry: rec.carry || '0', ts,
@@ -622,6 +684,14 @@ function createBuyerEngine({
     if (!I_ADDR.test(String(o.seller || ''))) throw new Error('requestContract: seller is an i-address');
     if (typeof o.listingId !== 'string' || !o.listingId) throw new Error('requestContract: listingId is required');
     if (!MODES.includes(o.mode)) throw new Error(`requestContract: mode is one of ${MODES.join(', ')}`);
+    // 2B Task 4: the kind (default model) and, for data, the one dataset of the seller's catalog it is bought on.
+    const kind = o.kind === undefined ? 'model' : o.kind;
+    if (!BUYABLE_KINDS.includes(kind)) throw new Error('requestContract: kind is model or data');
+    // "-" is the contract text's "no dataset" (Dataset:-): the constrained signer never signs a data text saying it.
+    if (kind === 'data' && (typeof o.datasetId !== 'string' || !DATASET_ID_RE.test(o.datasetId) || o.datasetId === '-')) {
+      throw new Error('requestContract: a data contract names its dataset (datasetId)');
+    }
+    if (kind === 'model' && o.datasetId !== undefined && o.datasetId !== null) throw new Error('requestContract: only a data contract names a dataset');
     const term = o.mode === 'per_request' ? null : Number(o.term);
     if (term !== null && !(Number.isInteger(term) && term >= 1 && term <= 365)) throw new Error('requestContract: term is 1–365 days');
     if (!isAmount(o.budget)) throw new Error('requestContract: budget is a positive amount');
@@ -635,7 +705,7 @@ function createBuyerEngine({
     }
     const nonce = o.localId || hex(random(32));
     store.create(nonce, {
-      role: 'buyer', agentId: agentId || null, buyer, seller: o.seller, listing: o.listingId, mode: o.mode, term,
+      role: 'buyer', agentId: agentId || null, buyer, seller: o.seller, listing: o.listingId, kind, datasetId: kind === 'data' ? o.datasetId : null, mode: o.mode, term,
       budget: fromSats(toSats(o.budget)), deposit: o.deposit === undefined ? null : o.deposit, sovguard: o.sovguard === true,
       // I7: the approval's binding, or (none given) the catalog's termsHash read at check and the payment rule.
       binding: o.binding ? { termsHash: b.termsHash, payAddress: b.payAddress } : { termsHash: null, payAddress: null },
@@ -1001,12 +1071,17 @@ function createBuyerEngine({
   async function* callAttempts(nonce, request, probe) {
     const tried = new Set();
     const content = !String(request.path || '').startsWith('/j41/');
+    // 2B Task 4: a data contract's content call is a query (one unit when answered below 400), and its receipt names the
+    // answer: resultHash, the sha256 of the answer's bytes as received, each part's UTF-8 joined (the seller cuts parts
+    // only between whole characters, so they are the answer's bytes).
+    const data = content && kindOf(store.get(nonce)) === 'data';
     for (;;) {
       let refusal = null;
       let head = null;
       let text = '';
       let receipt = null;
       let failed = true;
+      const answerHash = data ? crypto.createHash('sha256') : null;
       if (content) inflight.set(nonce, (inflight.get(nonce) || 0) + 1);
       try {
         for await (const ev of attempt(nonce, request)) {
@@ -1016,9 +1091,14 @@ function createBuyerEngine({
             head = ev;
             yield ev;
           }
-          else if (ev.type === 'chunk') { text += ev.text; yield ev; }
+          else if (ev.type === 'chunk') {
+            text += ev.text;
+            if (answerHash) answerHash.update(Buffer.from(ev.text, 'utf8'));
+            yield ev;
+          }
           else if (ev.type === 'receipt') receipt = ev;
-          else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 : refusal && (refusal.status >= 500 || refusal.status === 429));
+          // Review focus 5: a dataset retired under a live contract (410) is the seller not serving it.
+          else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 || (data && head.status === 410) : refusal && (refusal.status >= 500 || refusal.status === 429));
         }
       } catch (e) {
         if (e && e.code === 'bad_response') fault(nonce, e.message);
@@ -1028,6 +1108,9 @@ function createBuyerEngine({
         // No await from here to the settlement below: a concurrent call cannot see this one counted out but unsettled.
         if (content) inflight.set(nonce, (inflight.get(nonce) || 1) - 1);
       }
+      // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
+      const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== answerHash.digest('hex')));
+      if (hashBad) failed = true;
       if (content) countHour(nonce, failed);
       if (probe) {
         const st = head ? head.status : refusal ? refusal.status : null;
@@ -1038,15 +1121,26 @@ function createBuyerEngine({
           fault(nonce, 'an answer with no receipt');
         } else {
           const r = store.get(nonce);
-          const own = head.status < 400 ? countUnits(termsOf(r).tokenizer, requestMessages(String(request.body || '')), responseText(text)) : { unitsIn: 0, unitsOut: 0 };
-          const bad = settle(nonce, receipt.receipt, own.unitsIn + own.unitsOut, receipt.raw);
+          let own = 0;
+          if (data) {
+            // Review focus 1: a query whose answer is not the one its receipt names is not counted as served.
+            own = head.status < 400 && !hashBad ? 1 : 0;
+          } else if (head.status < 400) {
+            const u = countUnits(termsOf(r).tokenizer, requestMessages(String(request.body || '')), responseText(text));
+            own = u.unitsIn + u.unitsOut;
+          }
+          // The receipt is kept and settled (the seller's count moves) before any pause, a mismatched one too.
+          const bad = settle(nonce, receipt.receipt, own, receipt.raw);
           // 1F: the seller's own signed receipts contradicting each other is a proof; it outranks any other reason.
           if (contradiction(nonce)) await pause(nonce, 'contradiction');
+          else if (hashBad && bad !== 'receipt_shape') await pause(nonce, 'receipt_result_hash');
           else if (bad) await pause(nonce, bad);
         }
       }
       // A receipt still waiting for its predecessor once nothing is in flight: the seller charged a call never seen.
       if (content && !inflight.get(nonce) && ledgerOf(nonce).pending.length > 0 && !store.get(nonce).paused) await pause(nonce, 'receipt_skipped');
+      // queryContract returns the receipt with the rows; nothing else reads this event.
+      if (data && head) yield { type: 'settled', receipt: receipt ? receipt.receipt : null, hashBad };
       if (!refusal) return;
       const why = refusal.reason;
       if (why === 'key_confirm' && !tried.has(why)) {
@@ -1261,8 +1355,8 @@ function createBuyerEngine({
     if (L.cp.calls >= CHECKPOINT_EVERY_CALLS || (L.cp.calls > 0 && now() - since >= CHECKPOINT_EVERY_S)) await checkpoint(nonce);
   }
 
-  async function contractCall(contractId, request = {}, { stream = false, head = false } = {}) {
-    const nonce = resolveId(contractId);
+  /** The checks every content call passes, a due checkpoint, then its events. */
+  async function openCall(nonce, request) {
     const r = store.get(nonce);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_active', 'The contract is not active');
     if (r.paused) throw codeErr('contract_paused', `The contract is paused (${r.paused.reason})`);
@@ -1271,12 +1365,19 @@ function createBuyerEngine({
     if (request.body && pieces(request.body).length > MAX_REQUEST_FRAMES) throw codeErr('request_too_large', `A request is at most ${MAX_REQUEST_FRAMES} frames`);
     await dueCheckpoint(nonce);
     if (store.get(nonce).paused) throw codeErr('contract_paused', 'The contract is paused');
-    const events = callEvents(nonce, request);
-    // A refusal's Retry-After (a seller's 429), in whole seconds, when it gave one.
-    const retryAfterOf = (ev) => {
-      const sec = ev.msg && ev.msg.retryAfter;
-      return Number.isInteger(sec) && sec > 0 ? sec : null;
-    };
+    return callEvents(nonce, request);
+  }
+  /** A refusal's Retry-After (a seller's 429 or 503 dataset_busy), in whole seconds, when it gave one. */
+  const retryAfterOf = (ev) => {
+    const sec = ev.msg && ev.msg.retryAfter;
+    return Number.isInteger(sec) && sec > 0 ? sec : null;
+  };
+
+  async function contractCall(contractId, request = {}, { stream = false, head = false } = {}) {
+    const nonce = resolveId(contractId);
+    // 2B Task 4: a data contract has one content path, and its answers are checked against their receipts: queryContract.
+    if (kindOf(store.get(nonce)) === 'data') throw codeErr('bad_request', 'A data contract is queried (queryContract), not called');
+    const events = await openCall(nonce, request);
     if (stream) {
       // head: the answer's status and headers come first, as {type: 'head'}, and each chunk as {type: 'chunk', text}.
       return (async function* chunks() {
@@ -1306,6 +1407,64 @@ function createBuyerEngine({
     }
     // `refused`: the seller's own refusal (its reason), not an answer from its model.
     return refused ? { status, headers, body, refused } : { status, headers, body };
+  }
+
+  /**
+   * 2B Task 4: one query on a data contract (plan 2B "A query, exact"): the sealed POST /data/query with
+   * {"where":[…], "q": text, "offset": n} (the dataset is the contract's, never named), answered with
+   * {rows, total, nextOffset} and the seller's receipt, returned as {rows, total, nextOffset, receipt}. An answered query
+   * (below 400) is one unit of the buyer's own count, a refused or failed one none. Thrown, with `status`:
+   *   receipt_result_hash  the receipt does not name these answer bytes: the contract is paused (Review focus 1);
+   *   bad_query, dataset_retired, row_too_large, query_timeout (query_failed for another)  the seller's answer, not charged;
+   *   no_credit (402)  the balance does not pay one query; Junction41 suspends a data contract for credit only at 0, so
+   *                    nothing comes to wait for: top it up or end it;
+   *   refused  any other refusal (503 dataset_busy with retryAfter, 503 dataset_unavailable, 429, 409), not a query served.
+   * No idempotency key: a repeat is a new query and a new charge.
+   */
+  async function queryContract(contractId, query = {}) {
+    const nonce = resolveId(contractId);
+    if (kindOf(store.get(nonce)) !== 'data') throw codeErr('not_data', 'Only a data contract is queried');
+    const isObject = query !== null && typeof query === 'object' && !Array.isArray(query);
+    const extra = isObject ? Object.keys(query).find((k) => !['where', 'q', 'offset'].includes(k)) : null;
+    if (!isObject || extra !== undefined) throw codeErr('bad_query', `A query is {where, q, offset}${extra ? `, not ${String(extra).slice(0, 32)}` : ''}`);
+    const { where = [], q = '', offset = 0 } = query;
+    if (!Array.isArray(where)) throw codeErr('bad_query', 'where is a list of conditions');
+    if (typeof q !== 'string') throw codeErr('bad_query', 'q is text');
+    if (!Number.isSafeInteger(offset) || offset < 0) throw codeErr('bad_query', 'offset is a whole number of 0 or more');
+    const events = await openCall(nonce, {
+      method: 'POST', path: DATA_QUERY_PATH, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ where, q, offset }),
+    });
+    let status = null;
+    let text = '';
+    let refused = null;
+    let settled = null;
+    for await (const ev of events) {
+      if (ev.type === 'head') status = ev.status;
+      else if (ev.type === 'chunk') text += ev.text;
+      else if (ev.type === 'refused') refused = ev;
+      else if (ev.type === 'settled') settled = ev;
+    }
+    if (refused) {
+      const credit = refused.reason === 'no_credit';
+      throw codeErr(credit ? 'no_credit' : 'refused', credit
+        ? 'The contract has no credit for another query: top it up or end it'
+        : `The seller refused the query: ${refused.reason}`, { status: refused.status, reason: refused.reason, retryAfter: retryAfterOf(refused) });
+    }
+    if (settled && settled.hashBad) {
+      throw codeErr('receipt_result_hash', 'The answer is not the one the seller\'s receipt names: the contract is paused', { status });
+    }
+    if (!Number.isInteger(status)) throw codeErr('no_answer', 'The seller sent no answer', { status: null });
+    let a = null;
+    try { a = JSON.parse(text); } catch { a = null; }
+    if (status >= 400) {
+      const error = a && typeof a.error === 'string' && QUERY_ERRORS.has(a.error) ? a.error : 'query_failed';
+      const message = a && typeof a.message === 'string' && a.message ? a.message.slice(0, 300) : error;
+      throw codeErr(error, message, { status });
+    }
+    const page = a && Array.isArray(a.rows) && Number.isSafeInteger(a.total) && a.total >= 0
+      && (a.nextOffset === null || (Number.isSafeInteger(a.nextOffset) && a.nextOffset >= 0));
+    if (!page) throw codeErr('bad_answer', 'The seller\'s answer is not {rows, total, nextOffset}', { status });
+    return { rows: a.rows, total: a.total, nextOffset: a.nextOffset, receipt: settled ? settled.receipt : null };
   }
 
   async function endContract(contractId, reason = 'buyer') {
@@ -1434,6 +1593,7 @@ function createBuyerEngine({
   /**
    * The owner disputes a divergence or a contradiction: a contradiction is sent as a proof with the receipts that
    * show it; otherwise the seller's furthest receipt is sent with both counts, for the seller to accept or reject.
+   * 2B Task 4: a data answer its receipt does not name (receipt_result_hash) is disputed on the counts too.
    */
   async function dispute(nonce) {
     const r = store.get(nonce);
@@ -1718,8 +1878,10 @@ function createBuyerEngine({
     const r = store.get(pred);
     if (r.step !== 'done' || r.outcome !== 'active' || !LIVE.includes(r.state)) throw codeErr('not_live', 'The contract is not live');
     if (carryCredit && r.mode !== 'metered_term') throw codeErr('carry_needs_metered', 'Carry:all needs a metered contract');
+    // 2B: a renewal is for the same kind and dataset (Junction41's CONTRACT_PRED_MISMATCH).
     return requestContract({
-      agentId: r.agentId || undefined, seller: r.seller, listingId: r.listing, mode: r.mode, term: r.term ?? undefined,
+      agentId: r.agentId || undefined, seller: r.seller, listingId: r.listing, kind: kindOf(r), ...(kindOf(r) === 'data' ? { datasetId: r.datasetId } : {}),
+      mode: r.mode, term: r.term ?? undefined,
       budget: r.budget, deposit: r.deposit ?? undefined, sovguard: r.sovguard, binding: r.binding, pred, carry: carryCredit ? 'all' : '0',
     });
   }
@@ -1803,6 +1965,7 @@ function createBuyerEngine({
     requestContract,
     onContractEvent,
     contractCall,
+    queryContract,
     pauseContract,
     switchDue,
     postPausesDue,

@@ -8,7 +8,7 @@ const { createBuyerEngine } = require('../../src/access-contract-buyer');
 const { createContractStore } = require('../../src/access-contract-store');
 const { createBuyerContractSigner } = require('../../src/sign-broker');
 const { createServeEngine } = require('../../src/access-contract-serve');
-const { world, SELLER, BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore } = require('./seller-world');
+const { world, SELLER, BUYER, PAY, FEE, TERMS_HASH, NOW, tmpDir, plainKeystore, DATA_LISTING } = require('./seller-world');
 const { buildContractText, contractRef, contractEvidenceHash } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { decodeSealPublicKey, wrapHash } = require('@junction41/sovagent-sdk/dist/contracts/wire.js');
 const { sealFrame, openFrame, encodeFrame, decodeFrame, ReplayWindow, deriveDirectionKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
@@ -57,11 +57,14 @@ function streamRes() {
   return { res, lines };
 }
 
+/** Junction41's contract kind of each listing type (backend KIND_OF_SERVICE). */
+const KIND_OF = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', agent: 'agent' };
+
 async function buyerWorld({
   server = {}, svc = {}, autoAccept = true, tamper = null, intake = null, sleep = null, storeDir = null, reportFails = 0,
-  walletFails = false, onPoll = null, upstream = null, serveOpts = {},
+  walletFails = false, onPoll = null, upstream = null, serveOpts = {}, dataTerms = {}, dataSvc = {},
 } = {}) {
-  const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } } });
+  const w = await world({ maxContracts: 5, listingOver: { terms: { ...TERMS } }, dataTerms });
   const dir = storeDir || tmpDir();
   const t = {
     w, dir, store: createContractStore(dir, { keystore: plainKeystore }), sends: [], reports: [], bus: [], textCalls: [], statements: [],
@@ -78,12 +81,32 @@ async function buyerWorld({
   };
   t.upstream = upstream || (async (c) => { t.upstreamCalls.push(c); return chatAnswer(); });
   const service = { id: 'svc-model-1', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false, termsHash: TERMS_HASH, currency: 'VRSCTEST', contractTerms: TERMS, ...svc };
-  const srv = { pay: PAY, termsHash: TERMS_HASH, tamperText: null, ...server };
+  // 2B Task 4: the dataset entry's services row. A data contract's terms, Terms hash and Currency are never this row's:
+  // they are its catalog record's (w.datasets.records, served by GET /v1/datasets/:seller/:datasetId), as Junction41 reads them.
+  const dataService = { id: DATA_LISTING, verusId: SELLER, serviceType: 'dataset', sovguard: false, ...dataSvc };
+  const srv = { pay: PAY, termsHash: TERMS_HASH, dataTermsHash: null, tamperText: null, ...server };
+  /** As backend resolveContractDefaults: the kind is the listing's; a data contract names one dataset, a model one none. */
   function serverText(f) {
-    const price = f.mode === 'pass' ? TERMS.termOptions.find((o) => o.days === Number(f.term)).passPrice : String(f.price);
+    const listing = f.listing === dataService.id ? dataService : service;
+    const kind = KIND_OF[listing.serviceType || 'agent'] || 'agent';
+    if (kind !== 'model' && kind !== 'data') throw err(400, 'kind_not_available');
+    if (kind === 'model' && f.dataset !== undefined) throw err(400, 'dataset_not_allowed');
+    if (kind === 'data' && f.dataset === undefined) throw err(400, 'dataset_required');
+    let terms = TERMS;
+    let termsHash = srv.termsHash;
+    let currency = service.currency;
+    if (kind === 'data') {
+      const record = w.datasets.records.get(`${SELLER}/${f.dataset}`);
+      if (!record) throw err(409, 'DATASET_NOT_AVAILABLE');
+      if (!record.contractTerms || !record.contractTermsHash) throw err(400, 'terms_unavailable');
+      terms = record.contractTerms;
+      termsHash = srv.dataTermsHash || record.contractTermsHash;
+      currency = record.pricing.currency;
+    }
+    const price = f.mode === 'pass' ? terms.termOptions.find((o) => o.days === Number(f.term)).passPrice : String(f.price);
     const p = {
-      nonce: f.nonce, buyer: BUYER, seller: SELLER, listing: f.listing, dataset: null, kind: 'model', mode: f.mode,
-      term: f.term === undefined ? null : Number(f.term), termsHash: srv.termsHash, price, currency: service.currency, pay: srv.pay,
+      nonce: f.nonce, buyer: BUYER, seller: SELLER, listing: f.listing, dataset: kind === 'data' ? f.dataset : null, kind, mode: f.mode,
+      term: f.term === undefined ? null : Number(f.term), termsHash, price, currency, pay: srv.pay,
       fee: feeOf(price), feePay: FEE, buyerKey: f.buyerKey, buyerSig: f.buyerSig, relay: f.relay, wrap: f.wrap, sgToBuyer: false,
       sgToSeller: false, sgEpoch: Number(f.sgEpoch || 0), pred: f.pred || null, carry: f.carry || '0', ts: Number(f.ts),
     };
@@ -177,8 +200,14 @@ async function buyerWorld({
     await w.engine.onContractEvent('contract.settled', id);
     await t.engine.onContractEvent('contract.settled', id);
   };
+  t.datasetCalls = [];
   t.client = {
-    getService: async (id) => (id === service.id ? service : null),
+    getService: async (id) => (id === service.id ? service : id === dataService.id ? dataService : null),
+    // GET /v1/datasets/:seller/:datasetId: the record the seller world serves (w.datasets.records; absent: 404).
+    getDataset: async (seller, id) => {
+      t.datasetCalls.push([seller, id]);
+      return w.client.getDataset(seller, id);
+    },
     getContractText: async (fields) => {
       t.textCalls.push(fields);
       const { p, text } = serverText(fields);
@@ -193,7 +222,7 @@ async function buyerWorld({
       if ([...w.records.values()].some((r) => r.nonce === p.nonce)) throw err(409, 'CONTRACT_NONCE_TAKEN');
       const id = crypto.randomUUID();
       w.records.set(id, {
-        id, nonce: p.nonce, buyer: BUYER, seller: SELLER, listingId: p.listing, datasetId: null, kind: 'model', mode: p.mode,
+        id, nonce: p.nonce, buyer: BUYER, seller: SELLER, listingId: p.listing, datasetId: p.dataset, kind: p.kind, mode: p.mode,
         termDays: p.term, termsHash: p.termsHash, price: p.price, currency: p.currency, payAddress: p.pay, fee: p.fee, feeAddress: FEE,
         buyerKey: body.buyerKey, buyerKeyId: hex(decodeSealPublicKey(body.buyerKey).keyId), buyerSigPk: body.buyerSigPk, sellerSigPk: null,
         intakeWrap: body.intakeWrap, intakeWrapHash: wrapHash(body.intakeWrap), acceptWrap: null, ref: contractRef(text),
