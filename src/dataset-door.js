@@ -225,6 +225,91 @@ async function countJsonl(file, match) {
   return { count: matched };
 }
 
+// ── what quotes may cost (fix round 1, I1) ─────────────────────────────────
+// A quote is anonymous and counts a whole dataset. The door's event loop also carries the money-path webhooks, so:
+//  - at most SCAN_MAX_IN_FLIGHT quote scans run at once, across every agent and dataset; SCAN_QUEUE_MAX wait; past
+//    that a quote is refused busy (503, Retry-After: 5);
+//  - a count is kept (QUOTE_COUNT_CACHE_MAX, least recently used first out) per file version, published fields and
+//    terms hash, so a repeated quote, and Junction41's quote at hire time, cost no scan;
+//  - one client (its address) may make QUOTE_MISSES_PER_MINUTE quotes a minute that need a scan (429); a counted one
+//    is never refused;
+//  - a scan of a parsed JSON document yields to the event loop every SCAN_YIELD_ROWS rows.
+const SCAN_MAX_IN_FLIGHT = 2;
+const SCAN_QUEUE_MAX = 32;
+const SCAN_BUSY_RETRY_AFTER_S = 5;
+const QUOTE_COUNT_CACHE_MAX = 1024;
+const QUOTE_MISSES_PER_MINUTE = 60;
+const QUOTE_WINDOW_MS = 60_000;
+const QUOTE_CLIENTS_MAX = 10_000;
+const SCAN_YIELD_ROWS = 5000;
+
+const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+/** At most `max` holders at once and `queue` waiting. acquire() is a promise of a release function, or null when full. */
+function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {}) {
+  let active = 0;
+  const waiting = [];
+  function releaser() {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const next = waiting.shift();
+      if (next) next(releaser());
+      else active -= 1;
+    };
+  }
+  return {
+    acquire() {
+      if (active < max) {
+        active += 1;
+        return Promise.resolve(releaser());
+      }
+      if (waiting.length >= queue) return null;
+      return new Promise((resolve) => waiting.push(resolve));
+    },
+  };
+}
+
+function createLru(max) {
+  const map = new Map();
+  return {
+    get(key) {
+      if (!map.has(key)) return undefined;
+      const value = map.get(key);
+      map.delete(key);
+      map.set(key, value);
+      return value;
+    },
+    set(key, value) {
+      map.delete(key);
+      map.set(key, value);
+      while (map.size > max) map.delete(map.keys().next().value);
+    },
+  };
+}
+
+/** Per client, a number of scans a window. take(client): { ok: true } or { ok: false, retryAfter } in seconds. */
+function createMissLimit({ perWindow = QUOTE_MISSES_PER_MINUTE, windowMs = QUOTE_WINDOW_MS, now = Date.now } = {}) {
+  const clients = new Map();
+  return {
+    take(client) {
+      const t = now();
+      const key = String(client || 'unknown');
+      let w = clients.get(key);
+      if (!w || t - w.start >= windowMs) {
+        // A bounded table: when full, the oldest client entry goes (O(1), never a sweep).
+        if (!w && clients.size >= QUOTE_CLIENTS_MAX) clients.delete(clients.keys().next().value);
+        w = { start: t, n: 0 };
+        clients.set(key, w);
+      }
+      if (w.n >= perWindow) return { ok: false, retryAfter: Math.max(1, Math.ceil((w.start + windowMs - t) / 1000)) };
+      w.n += 1;
+      return { ok: true };
+    },
+  };
+}
+
 // ── catalog dataset files ───────────────────────────────────────────────────
 
 const unavailable = (message) => ({ error: 'DATASET_UNAVAILABLE', message });
@@ -313,6 +398,7 @@ async function scanMatches(file, src, match, visit) {
   }
   const items = src.items;
   for (let i = 0; i < items.length; i += 1) {
+    if (i > 0 && i % SCAN_YIELD_ROWS === 0) await yieldToLoop();
     if (match(items[i]) && visit(items[i]) === false) return;
   }
 }
@@ -348,7 +434,7 @@ function decodeTermsParam(raw) {
   }
 }
 
-function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers } = {}) {
+function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, now = Date.now } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
   let cached;
@@ -437,6 +523,32 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
 
   const docCache = createDocCache();
   const fileCache = new Map();
+  const scanGate = createScanGate();
+  const quoteCounts = createLru(QUOTE_COUNT_CACHE_MAX);
+  const quoteMisses = createMissLimit({ now });
+
+  /** A quote's count: from the kept counts, or one gated scan (refused busy or rate-limited, never queued forever). */
+  async function quoteCount(dataFile, match, rec, termsHash, clientIp) {
+    let st;
+    try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
+    const key = [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
+    const kept = quoteCounts.get(key);
+    if (kept !== undefined) return { count: kept };
+    const allowed = quoteMisses.take(clientIp);
+    if (!allowed.ok) {
+      return { error: 'DATASET_RATE_LIMITED', retryAfter: allowed.retryAfter, message: `Too many quotes that need a count from this address. Try again in ${allowed.retryAfter} s.` };
+    }
+    const slot = scanGate.acquire();
+    if (!slot) return { error: 'DATASET_BUSY', retryAfter: SCAN_BUSY_RETRY_AFTER_S, message: 'The door is counting other quotes. Try again shortly.' };
+    const release = await slot;
+    try {
+      const counted = await countSource(dataFile, match, byteCap, docCache);
+      if (!counted.error) quoteCounts.set(key, counted.count);
+      return counted;
+    } finally {
+      release();
+    }
+  }
 
   /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable. */
   function cachedFile(p, parse) {
@@ -590,7 +702,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
      * A count and a price for v2 terms (base64url of their canonical JSON), never a row. null when the agent or the
      * dataset is unknown; { error } when the terms are refused or the file cannot be read.
      */
-    async quoteDataset(iAddress, datasetId, termsParam) {
+    async quoteDataset(iAddress, datasetId, termsParam, { clientIp } = {}) {
       const seller = sellerOf(iAddress);
       if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
       const rec = recordOf(seller, datasetId);
@@ -603,7 +715,7 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
       if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
       const m = matcherFor(checked.terms.where, checked.terms.q, rec);
       if (m.error) return m;
-      const counted = await countSource(dataFile, m.match, byteCap, docCache);
+      const counted = await quoteCount(dataFile, m.match, rec, checked.hash, clientIp);
       if (counted.error) return counted;
       const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
       if (!quote.ok) return { error: quote.code, message: quote.message };
@@ -690,6 +802,13 @@ function createOrchardDoor({ getJob, secret, verifyMessage, docPath, maxBytes, u
 
 module.exports = {
   createOrchardDoor,
+  createScanGate,
+  scanMatches,
+  SCAN_MAX_IN_FLIGHT,
+  SCAN_QUEUE_MAX,
+  SCAN_YIELD_ROWS,
+  QUOTE_COUNT_CACHE_MAX,
+  QUOTE_MISSES_PER_MINUTE,
   termsFromJob,
   countDatasetRows,
   windowExpiresMs,

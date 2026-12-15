@@ -19,7 +19,14 @@ function setOrchardDoor(door) {
 const DATASET_AGENT_ROUTE = /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)$/;
 const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
 
-const DATASET_ERROR_STATUS = { DATASET_TOO_LARGE: 413, PAYMENT_SHORT: 402, DATASET_UNAVAILABLE: 404, DATASET_CURRENCY_MISMATCH: 409 };
+const DATASET_ERROR_STATUS = {
+  DATASET_TOO_LARGE: 413,
+  PAYMENT_SHORT: 402,
+  DATASET_UNAVAILABLE: 404,
+  DATASET_CURRENCY_MISMATCH: 409,
+  DATASET_RATE_LIMITED: 429,
+  DATASET_BUSY: 503,
+};
 
 /** A dataset refusal: the code, the message and the price fields it carries; never a row. */
 function sendCatalogDatasetError(res, rows) {
@@ -28,10 +35,9 @@ function sendCatalogDatasetError(res, rows) {
   for (const key of ['maxBytes', 'bytes', 'matchCount', 'units', 'unit', 'unitPrice', 'currency', 'amount']) {
     if (rows[key] != null) payload[key] = rows[key];
   }
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'private, no-store',
-  });
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' };
+  if (Number.isInteger(rows.retryAfter) && rows.retryAfter > 0) headers['Retry-After'] = String(rows.retryAfter);
+  res.writeHead(status, headers);
   res.end(JSON.stringify(payload));
 }
 
@@ -88,7 +94,7 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
         return;
       }
     } else if (query.get('quote') === '1') {
-      const quoted = await door.quoteDataset(iAddress, segment, query.get('terms'));
+      const quoted = await door.quoteDataset(iAddress, segment, query.get('terms'), { clientIp: req.socket && req.socket.remoteAddress });
       if (!quoted) {
         sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
         return;

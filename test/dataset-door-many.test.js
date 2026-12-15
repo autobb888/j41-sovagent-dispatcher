@@ -136,6 +136,7 @@ function fixture(jobs, opts = {}) {
     verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
     getJob: async (jobId, o) => { getJobCalls.push([jobId, o && o.seller]); return jobs[jobId] || null; },
     sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
+    ...(opts.now ? { now: opts.now } : {}),
   });
   return { root, a, b, door, getJobCalls, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
@@ -566,5 +567,172 @@ test('paid rows: exact satoshi math, 402 only when the payment covers no row, an
   } finally {
     await close();
     f.cleanup();
+  }
+});
+
+// ── fix round 1, I1: what quotes may cost the door ──────────────────────────
+
+const {
+  createScanGate, scanMatches, SCAN_MAX_IN_FLIGHT, SCAN_QUEUE_MAX, SCAN_YIELD_ROWS, QUOTE_COUNT_CACHE_MAX, QUOTE_MISSES_PER_MINUTE,
+} = require('../src/dataset-door');
+
+const termsB64 = (terms) => b64(canonicalize(terms));
+// apples(n) weighs 100 + i: weight >= 100 + n matches all but the first n rows.
+const weightAtLeast = (dataset, n) => termsB64({ v: 2, dataset, where: [{ field: 'weight_g', op: 'gte', value: 100 + n }] });
+
+test('the limits are the ruling\'s: 2 scans in flight, 32 queued, 1,024 counts kept, 60 scans a minute per client, a yield every 5,000 rows', () => {
+  assert.deepEqual([SCAN_MAX_IN_FLIGHT, SCAN_QUEUE_MAX, QUOTE_COUNT_CACHE_MAX, QUOTE_MISSES_PER_MINUTE, SCAN_YIELD_ROWS], [2, 32, 1024, 60, 5000]);
+});
+
+test('the scan gate: at most max in flight, then a queue, then null; a release lets the next one in, once', async () => {
+  const gate = createScanGate({ max: 2, queue: 1 });
+  const r1 = await gate.acquire();
+  const r2 = await gate.acquire();
+  let third = null;
+  const p3 = gate.acquire();
+  p3.then((r) => { third = r; });
+  assert.equal(gate.acquire(), null, 'the queue is full');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(third, null, 'still waiting');
+  r1();
+  r1(); // a second release of the same slot frees nothing more
+  await new Promise((r) => setImmediate(r));
+  assert.equal(typeof third, 'function');
+  const p4 = gate.acquire();
+  assert.ok(p4, 'the queue has room again');
+  let fourth = null;
+  p4.then((r) => { fourth = r; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fourth, null, 'two in flight (r2 and the third): the fourth waits even after r1 was released twice');
+  r2();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(typeof fourth, 'function');
+});
+
+test('quotes beyond 2 scanning and 32 waiting are refused busy (503, Retry-After: 5); the rest are answered', async () => {
+  const f = fixture({});
+  try {
+    const calls = Array.from({ length: 35 }, (_, i) => f.door.quoteDataset(IA, 'pears', weightAtLeast('pears', i), { clientIp: `10.0.0.${i}` }));
+    const out = await Promise.all(calls);
+    const busy = out.map((r, i) => (r.error === 'DATASET_BUSY' ? i : null)).filter((i) => i !== null);
+    assert.deepEqual(busy, [34], 'only the 35th');
+    assert.equal(out[34].retryAfter, 5);
+    out.slice(0, 34).forEach((r, i) => assert.equal(r.matchCount, 250 - i, `quote ${i}`));
+    // The slots were released: a new quote is answered.
+    assert.equal((await f.door.quoteDataset(IA, 'pears', weightAtLeast('pears', 100), { clientIp: '10.0.1.1' })).matchCount, 150);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a client may make 60 quotes a minute that need a scan; a quote already counted costs nothing and is never refused', async () => {
+  let clock = 1_000_000;
+  const f = fixture({}, { now: () => clock });
+  try {
+    const q = (n, ip = 'ip-1') => f.door.quoteDataset(IA, 'orchard-2026', weightAtLeast('orchard-2026', n), { clientIp: ip });
+    for (let n = 0; n < 60; n += 1) assert.equal((await q(n)).quote, true, `quote ${n}`);
+    const limited = await q(60);
+    assert.equal(limited.error, 'DATASET_RATE_LIMITED');
+    assert.ok(limited.retryAfter >= 1 && limited.retryAfter <= 60);
+    assert.equal(limited.matchCount, undefined);
+    // Counted already (the same file, fields and terms): answered from the count, as often as asked.
+    for (let i = 0; i < 100; i += 1) assert.equal((await q(i % 60)).matchCount, Math.max(0, 12 - (i % 60)));
+    // Another client has its own minute.
+    assert.equal((await q(60, 'ip-2')).matchCount, 0);
+    // A minute later the client may scan again.
+    clock += 60_000;
+    assert.equal((await q(61)).quote, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a count is kept per file version, published fields and terms: a changed file or catalog is counted again', async () => {
+  const f = fixture({});
+  try {
+    const crisp = termsB64({ v: 2, dataset: 'orchard-2026', where: [], q: 'crisp' });
+    assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 6);
+    fs.writeFileSync(path.join(f.a.dir, 'data', 'orchard-2026.json'), JSON.stringify({ items: apples(20) }));
+    assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 10, 'the file changed');
+    // Republished without `variety`: q searches declared string and enum fields only, so "crisp" matches nothing.
+    const fields = FIELDS.filter((x) => x.name !== 'variety');
+    fs.writeFileSync(catalogPathFor(f.a.dir), buildCatalog([record('orchard-2026', { rows: 20, fields }), record('pears', { amount: '0.0002', rows: 250 })]).bytes);
+    assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 0, 'the fields changed');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a scan of a JSON document yields to the event loop every 5,000 rows (quote and paid rows)', async () => {
+  // The helper: a setImmediate queued before the scan runs after rows 5,000 and 10,000.
+  const items = apples(12000);
+  let visited = 0;
+  const atTick = [];
+  let live = true;
+  const spin = () => { if (!live) return; atTick.push(visited); setImmediate(spin); };
+  setImmediate(spin);
+  try {
+    await scanMatches('unused', { mode: 'json', items }, () => true, () => { visited += 1; });
+  } finally {
+    live = false;
+  }
+  assert.deepEqual(atTick, [5000, 10000]);
+
+  // Through the door: the event loop turns during a quote and during a paid page of a 12,000-row document.
+  const jobs = { 'job-h': v2Job('job-h', { seller: IA, dataset: 'huge', where: [{ field: 'weight_g', op: 'gte', value: 11000 }], amount: '1' }) };
+  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: items }] });
+  try {
+    f.door.datasetCard(IA, 'huge');
+    const ticksDuring = async (fn) => {
+      let ticks = 0;
+      let on = true;
+      const t = () => { if (!on) return; ticks += 1; setImmediate(t); };
+      setImmediate(t);
+      try {
+        return { out: await fn(), ticks };
+      } finally {
+        on = false;
+      }
+    };
+    // Warm the parsed copy first, so the ticks are the scan's.
+    await f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 0), { clientIp: 'w' });
+    const quoted = await ticksDuring(() => f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 5), { clientIp: 'w' }));
+    assert.equal(quoted.out.matchCount, 12000 - 5);
+    assert.ok(quoted.ticks >= 2, `quote: ${quoted.ticks} turns`);
+    const { port, close } = await serve(f.door);
+    let token;
+    try { token = await open(port, 'job-h'); } finally { await close(); }
+    const paid = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', token, new URLSearchParams()));
+    assert.equal(paid.out.count, 12000 - (11000 - 100));
+    assert.ok(paid.ticks >= 2, `paid rows: ${paid.ticks} turns`);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('the route answers busy 503 with Retry-After: 5, rate-limited 429 with its Retry-After, and passes the client address', async () => {
+  const seen = [];
+  const answers = [
+    { error: 'DATASET_BUSY', retryAfter: 5, message: 'busy' },
+    { error: 'DATASET_RATE_LIMITED', retryAfter: 37, message: 'slow down' },
+  ];
+  const stub = {
+    catalogBytes: () => null,
+    datasetCard: () => null,
+    rowsForDataset: async () => null,
+    quoteDataset: async (...args) => { seen.push(args); return answers.shift(); },
+  };
+  const { port, close } = await serve(stub);
+  try {
+    const busy = await request(port, quotePath(IA, 'pears', { v: 2, dataset: 'pears', where: [] }));
+    assert.equal(busy.status, 503);
+    assert.equal(busy.headers['retry-after'], '5');
+    assert.equal(busy.json.error, 'DATASET_BUSY');
+    const limited = await request(port, quotePath(IA, 'pears', { v: 2, dataset: 'pears', where: [] }));
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers['retry-after'], '37');
+    assert.match(String(seen[0][3] && seen[0][3].clientIp), /127\.0\.0\.1/);
+  } finally {
+    await close();
   }
 });
