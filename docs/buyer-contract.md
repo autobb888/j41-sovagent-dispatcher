@@ -38,7 +38,7 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `DATA_URL_MISSING` | the seller listing has no website |
 | `DATA_ROWS_DENIED` | the row read failed |
 
-A dataset row read the door refuses keeps the door's code: `DATASET_CURRENCY_MISMATCH` (the job's currency is not the dataset's), `PAYMENT_SHORT` (the payment does not cover one row), and `DATASET_BUSY` with `retryAfter` (the door is reading other requests; three asks were not enough).
+A dataset row read the door refuses keeps the door's code: `DATASET_CURRENCY_MISMATCH` (a catalog dataset only: the job's currency is not the dataset's), `PAYMENT_SHORT` (a catalog dataset: the payment does not cover one row; the legacy `default` dataset: it does not cover every matching row, and no partial set is served), and `DATASET_BUSY` with `retryAfter` (the door is reading other requests; three asks were not enough).
 
 ### Hiring a dataset
 
