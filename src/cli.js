@@ -12600,12 +12600,11 @@ function contractRecordsOf(state, agentId) {
 }
 
 /**
- * For each of one sovagent's contract refunds: null (the node shows the money, or there is no node to ask), or why it
- * is held. `run` carries what was read from one batch to the next.
+ * For each of one sovagent's contract refunds: null (the node shows the money, or there is no node to ask and its own
+ * records show nothing wrong), or why it is held. `run` carries what was read from one batch to the next.
  */
 async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}) {
   const source = chainSourceOf(state);
-  if (typeof source.getTransaction !== 'function') return entries.map(() => null);
   let books;
   try {
     run.records = run.records || contractRecordsOf(state, agentId);
@@ -12657,7 +12656,7 @@ function tellRefundHold(state, type, key, e) {
   state.emitEvent?.(type, { jobId: key, agentId: e.agentInfoId, amount: e.refundAmount, buyerAddress: e.buyerAddress, reason: held ? e.held.reason : e.reason });
   const what = `${key} → ${untrusted(e.buyerAddress, 60)} (${e.refundAmount} ${e.orphan?.currency || NATIVE_COIN})`;
   if (held) console.error(`[refund] ⏸  HELD, not sent: ${what}: ${untrusted(e.held.reason, 400)}. It is asked about again by itself.`);
-  else console.log(`[refund] Your own node shows the payment now; waiting for your approval: ${what}`);
+  else console.log(`[refund] Nothing holds it any more; waiting for your approval: ${what}`);
 }
 
 /**

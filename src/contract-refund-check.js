@@ -18,8 +18,10 @@
  * same way. A pass is refunded (its unused time) only when its seller ended it, so one with no end by this seller on
  * record is held.
  *
- * With no chain source, or a node that does not look up transactions (getrawtransaction), there is nothing to check
- * against: Junction41's word stands, as it does when payments are credited (contract-tx-check.js).
+ * What the seller's own records show to be wrong needs no node, so it is looked at first, also with no node to ask: a
+ * payment made for a job or named for something else too, a pass this seller did not end, a refund to somebody who is not
+ * the buyer. For the rest, with no chain source or a node that does not look up transactions (getrawtransaction) there is
+ * nothing to check against: Junction41's word stands, as it does when payments are credited (contract-tx-check.js).
  */
 
 const { satsTo, looksUpNothing } = require('./contract-tx-check');
@@ -85,10 +87,11 @@ function refundBooks({ records, entries, paid, own, jobPaying = () => null, run 
 /**
  * @param {object} o
  * @param {{getTransaction?, getHeight?, getIdentityAt?}} o.source - the chain source (access-contract-keycheck.js)
- * @returns {(entry: object, books: object) => Promise<null|string>} null: the node shows the money; else why it is held
+ * @returns {(entry: object, books: object) => Promise<null|string>} null: the node shows the money, or there is none to
+ *   ask and the seller's records show nothing wrong; else why it is held
  */
 function createRefundCheck({ source }) {
-  if (!source || typeof source.getTransaction !== 'function') return async () => null;
+  const asks = Boolean(source) && typeof source.getTransaction === 'function';
 
   return async function check(entry, books) {
     const ownKey = STRANDED_PREFIX + entry.legId;
@@ -125,17 +128,50 @@ function createRefundCheck({ source }) {
       return false;
     }
 
-    /** The satoshis the node shows this payment gave the contract; held when there is any doubt about it. */
-    async function received(txid, rec) {
+    /** Nothing from before this can have paid for the contract (seconds). */
+    function earliest(rec) {
+      const accepted = /\|Ts:([0-9]{1,12})$/.exec(String((rec && rec.answer && rec.answer.text) || ''));
+      return accepted ? Number(accepted[1]) - PREDATES_S : 0;
+    }
+
+    /** Held when this dispatcher's job payments name this one (`rec`: the contract it is said to be for, if there is one). */
+    function notForAJob(txid, rec) {
+      let job;
+      try { job = books.jobPaying(txid, earliest(rec)); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
+      if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
+    }
+
+    /** Held when anything else is said to be paid with this payment. */
+    function notForAnother(txid, rec) {
       const other = (books.named.get(txid) || []).find((by) => (by.key ? by.key !== settlementKey(rec) && by.key !== lateKey(rec, txid) : by.nonce !== rec.nonce));
       if (other) hold(`Junction41 names the payment ${txid} for ${other.key ? `the refund ${other.key.slice(STRANDED_PREFIX.length)}` : `contract ${books.sold.get(other.nonce).id}`} too`);
+    }
+
+    /** What the seller's own records show to be wrong with this refund (the head comment). */
+    function ownRecords(rec, named) {
+      if (!rec) {
+        if (HEX64.test(named)) notForAJob(named, null);
+        return;
+      }
+      if (rec.buyer !== entry.buyerAddress) hold(`the refund is addressed to ${entry.buyerAddress}; the contract's buyer is ${rec.buyer}`);
+      // tries: an end that was sent, also when its answer was lost.
+      if (!late && rec.mode === 'pass' && !(rec.sellerEnd && rec.sellerEnd.tries > 0)) {
+        hold('this dispatcher has no end of this pass by you on record, and Junction41 owes a pass refund only when its seller ended it');
+      }
+      const clean = (txid, r) => { notForAnother(txid, r); notForAJob(txid, r); };
+      if (late && !paymentsOf(rec).has(late)) return void clean(late, rec);
+      // Its payments, and those of the contracts whose balance it carried in (as heldFor reads them).
+      const line = new Set();
+      for (let r = rec; r && !line.has(r); r = carriedIn(r) > 0n ? books.sold.get(r.pred) : null) {
+        line.add(r);
+        for (const txid of paymentsOf(r)) clean(txid, r);
+      }
+    }
+
+    /** The satoshis the node shows this payment gave the contract; held when there is any doubt about it. */
+    async function received(txid, rec) {
       const memo = `${rec.nonce}:${txid}`;
       if (books.run.seen.has(memo)) return books.run.seen.get(memo);
-      const accepted = /\|Ts:([0-9]{1,12})$/.exec(String((rec.answer && rec.answer.text) || ''));
-      const since = accepted ? Number(accepted[1]) - PREDATES_S : 0;
-      let job;
-      try { job = books.jobPaying(txid, since); } catch (e) { hold(`the record of this dispatcher's job payments could not be read (${e.message})`); }
-      if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
       const tx = await lookUp(txid);
       if (!tx || tx.txid !== txid) hold(`your own Verus node does not show the payment ${txid} that Junction41 reports`);
       const confirmations = Number(tx.confirmations) || 0;
@@ -143,7 +179,7 @@ function createRefundCheck({ source }) {
       const pays = rec.pay ? [rec.pay] : books.own;
       const sats = pays.reduce((sum, a) => sum + satsTo(tx, a), 0n);
       if (sats === 0n) hold(`the payment ${txid} pays nothing to ${pays.join(' or ')}`);
-      if (Number.isFinite(tx.blocktime) && tx.blocktime < since) hold(`the payment ${txid} was made before the contract`);
+      if (Number.isFinite(tx.blocktime) && tx.blocktime < earliest(rec)) hold(`the payment ${txid} was made before the contract`);
       if (!(await sentByBuyer(tx, rec, confirmations))) hold(`the payment ${txid} was not sent by the contract's buyer`);
       books.run.seen.set(memo, sats);
       return sats;
@@ -156,13 +192,15 @@ function createRefundCheck({ source }) {
       return new Set([...(ledgerOf(rec).creditedTxids || []), ...(rec.unconfirmed || []), ...named.filter((t) => HEX64.test(t))]);
     }
 
+    const carriedIn = (rec) => (rec.carry === 'all' ? BigInt(ledgerOf(rec).carriedSats || '0') : 0n);
+
     /** What the seller still holds for a contract (the head comment), but for this refund. `next`: the renewal that asks. */
     async function heldFor(rec, next = null) {
       const L = ledgerOf(rec);
       const payments = paymentsOf(rec);
       let got = 0n;
       for (const txid of payments) got += await received(txid, rec);
-      const carried = rec.carry === 'all' ? BigInt(L.carriedSats || '0') : 0n;
+      const carried = carriedIn(rec);
       if (carried > 0n) {
         const before = books.sold.get(rec.pred);
         if (!before || before === rec) hold(`this dispatcher has no record of the contract it carried ${coins(carried)} in from`);
@@ -185,12 +223,13 @@ function createRefundCheck({ source }) {
     }
 
     try {
-      // First the payment this refund names: a node that looks up nothing decides nothing, whatever the records say.
       const named = late || String(entry.strandedTxid).toLowerCase();
-      if (HEX64.test(named)) await lookUp(named);
       const rec = books.byId.get(contractOfLegId(entry.legId));
+      ownRecords(rec, named);
+      if (!asks) return null;
+      // Then the payment this refund names: a node that looks up nothing decides nothing, whatever else the records lack.
+      if (HEX64.test(named)) await lookUp(named);
       if (!rec) hold('this dispatcher has no record of this contract, so it cannot check what you received for it');
-      if (rec.buyer !== entry.buyerAddress) hold(`the refund is addressed to ${entry.buyerAddress}; the contract's buyer is ${rec.buyer}`);
       const sats = amountSats(entry.refundAmount); // what is sent
       if (sats === null) hold('its amount cannot be read');
       const asked = BigInt(sats);
@@ -198,10 +237,6 @@ function createRefundCheck({ source }) {
         const got = await received(late, rec);
         if (asked > got) hold(`the payment ${late} pays ${coins(got)} to you; the refund asks for ${coins(asked)}`);
         return null;
-      }
-      // tries: an end that was sent, also when its answer was lost.
-      if (!late && rec.mode === 'pass' && !(rec.sellerEnd && rec.sellerEnd.tries > 0)) {
-        hold('this dispatcher has no end of this pass by you on record, and Junction41 owes a pass refund only when its seller ended it');
       }
       const h = await heldFor(rec);
       if (asked > h.left) {

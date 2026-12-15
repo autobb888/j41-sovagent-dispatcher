@@ -67,15 +67,15 @@ const sold = (over = {}) => ({
 const ENDED = { why: 'owner', at: AT + 900, tries: 1, done: true, state: 'ended' };
 const used = (price) => ({ checkpoint: { seq: 1, units: 1, price, final: true } });
 
-function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)] } = {}) {
+function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)], node = null } = {}) {
   for (const f of [LEDGER, path.join(dispDir, 'refunded-jobs.json'), STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH]) fs.rmSync(f, { force: true });
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
   fs.rmSync(CONTRACTS, { recursive: true, force: true });
   fs.mkdirSync(CONTRACTS, { recursive: true });
   _resetDispatcherRateLimit(false);
   for (const r of records) fs.writeFileSync(path.join(CONTRACTS, `${r.nonce}.json`), JSON.stringify(r));
-  const j = new Map(legs.map((l) => [l.legId, l]));
-  const w = { node: fakeNode(txs), sends: [], events: [], said: '', reported: [] };
+  const j = new Map(legs.map((l) => [l.legId, { ...l }]));
+  const w = { node: node || fakeNode(txs), sends: [], events: [], said: '', reported: [] };
   const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
   const client = { request: async (method, p, body) => {
     if (method === 'GET') return { data: [...j.values()].filter((l) => l.status === 'owed'), meta: { nextCursor: null } };
@@ -227,6 +227,14 @@ test('a pass this seller never ended: Junction41 owes its buyer nothing back; la
   }
 });
 
+/** The notes as a process that has just started has them. */
+function freshNotes() {
+  const p = require.resolve('../src/job-payment-notes.js');
+  const was = require.cache[p];
+  delete require.cache[p];
+  try { return require(p); } finally { require.cache[p] = was; }
+}
+
 /** What the dispatcher reads of its jobs, through the session it really opens (getAgentSession), with Junction41 faked. */
 async function readsOf(jobs, extensions = []) {
   const load = Module._load;
@@ -258,6 +266,7 @@ test('a payment that the same buyer made for a job: never returned as late money
     async (t) => (await readsOf([{ id: JOB, paymentsSeen: [{ txid: t, side: 'labour' }] }])).getMyJobs({ role: 'seller' }),
     async (t) => (await readsOf([{ id: JOB, strandedReactivationPayments: [{ agentTxid: t, feeTxid: null }] }])).getJob(JOB),
     async (t) => (await readsOf([{ id: JOB, strandedExtensionPayments: [{ agentTxid: null, feeTxid: t }] }])).getJob(JOB),
+    async (t) => (await readsOf([{ id: JOB, paymentAmbiguities: [{ txid: t, legs: ['hire-agent', 'ext:1'], reason: 'ambiguous' }] }])).getJob(JOB),
     async (t) => (await readsOf([], [{ id: 'ext-1', jobId: JOB, agentTxid: t, feeTxid: T('8') }])).getExtensions(JOB),
   ];
   for (const [i, read] of reads.entries()) {
@@ -276,11 +285,14 @@ test('a payment that the same buyer made for a job: never returned as late money
   fs.appendFileSync(path.join(notes, file), `\n${T('d').slice(0, 40)}`);
   await reads[0](T('d1'));
   await neverSent(late(T('d1')), /was made for job job-77/);
-  // Noted in the month the contract was made, or later: read. Earlier, it cannot be a payment of this contract.
+  // Noted from the month before the contract on: read (the request, and a clock that is off, can be in the month before).
+  // Earlier, it cannot be a payment of this contract.
   const month = (s) => `${new Date(s * 1000).toISOString().slice(0, 7)}.txt`;
   fs.renameSync(path.join(notes, file), path.join(notes, month(AT)));
   await neverSent(late(first), /was made for job job-77/);
   fs.renameSync(path.join(notes, month(AT)), path.join(notes, month(AT - 40 * 86400)));
+  await neverSent(late(first), /was made for job job-77/);
+  fs.renameSync(path.join(notes, month(AT - 40 * 86400)), path.join(notes, month(AT - 70 * 86400)));
   const w = world(late(first));
   await w.sweep(); await w.approve(key(lateLeg(first)));
   assert.deepEqual(w.sends, [[BUYER, 1]]);
@@ -291,18 +303,68 @@ test('a payment that the same buyer made for a job: never returned as late money
   fs.rmSync(notes, { recursive: true });
 });
 
-test('a job read that cannot be noted is still a job read', async () => {
-  fs.writeFileSync(path.join(dispDir, 'job-payments'), 'not a directory');
-  const job = { id: 'job-78', payment: { txid: T('7') } };
-  const { error } = console;
-  let said = '';
-  const client = await readsOf([job]);
-  console.error = (...a) => { said += a.join(' '); };
-  try {
-    assert.equal(await client.getJob('job-78'), job);
-    assert.deepEqual((await client.getMyJobs()).data, [job]);
-  } finally { console.error = error; fs.rmSync(path.join(dispDir, 'job-payments')); }
-  assert.match(said, /job payment.*not noted/i);
+test('a restart does not note the payments of this month again', async () => {
+  const notes = path.join(dispDir, 'job-payments');
+  fs.rmSync(notes, { recursive: true, force: true });
+  const jobs = ['1', '2', '3'].map((c) => ({ id: `job-${c}`, payment: { txid: T(`e${c}`) } }));
+  let at = Date.UTC(2026, 11, 15);
+  const run = async (list) => {
+    const client = { getMyJobs: async () => ({ data: list }) };
+    freshNotes().noteJobPaymentsOf(client, { now: () => at });
+    await client.getMyJobs(); await client.getMyJobs();
+  };
+  const lines = (file) => fs.readFileSync(path.join(notes, file), 'utf8').split('\n').filter(Boolean);
+  await run(jobs.slice(0, 2));
+  await run(jobs);
+  await run([{ ...jobs[0], payment: { txid: jobs[0].payment.txid.toUpperCase() } }]);
+  assert.deepEqual(lines('2026-12.txt'), jobs.map((j) => `${j.payment.txid} ${j.id}`));
+  // In a new month each known payment is written once more: the refund check may read only that file.
+  at = Date.UTC(2027, 0, 2);
+  await run(jobs); await run(jobs);
+  assert.equal(lines('2027-01.txt').length, 3);
+  fs.rmSync(notes, { recursive: true });
+});
+
+/** Nodes that show no payment: none configured, and one without getrawtransaction. */
+const NO_LOOKUP = [{ describe: () => ({}) }, { getTransaction: async () => { throw Object.assign(new Error('x'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }];
+
+test('what this dispatcher\'s own records show to be wrong needs no node: held with no chain source, one that looks up nothing, and before a node is asked', async () => {
+  const noted = T('f1');
+  await (await readsOf([{ id: 'job-79', payment: { txid: noted } }])).getJob('job-79');
+  const cases = [
+    [{ legs: [leg({ amount: 0.6 })], records: [sold({ mode: 'pass' })] }, /no end of this pass by you/],
+    [{ legs: [leg({ txid: noted })], records: [sold({ ledger: { creditedTxids: [noted] } })] }, /f1.* was made for job job-79/],
+    [{ legs: [leg({ amount: 2 })], records: [sold({ unconfirmed: [noted] })] }, /f1.* was made for job job-79/],
+    [{ legs: [lateLeg(noted)] }, /f1.* was made for job job-79/],
+    [{ legs: [lateLeg(noted)], records: [] }, /f1.* was made for job job-79/],
+    // What the renewal carried in was never paid for the earlier contract.
+    [{ legs: [leg({ amount: 2, txid: TOPUP })], records: [sold({ pred: NONCE2, carry: 'all', ledger: { creditedTxids: [TOPUP], carriedSats: '100000000' } }),
+      sold({ id: CID2, nonce: NONCE2, ledger: { creditedTxids: [noted] } })] }, /f1.* was made for job job-79/],
+    [{ legs: [leg({ payAddress: OTHER, buyerVerusId: OTHER })] }, /the contract's buyer is/],
+    [{ records: [sold(), sold({ id: CID2, nonce: NONCE2 })] }, new RegExp(`the payment 1{64} .*${CID2}`)],
+  ];
+  for (const [setup, why] of cases) {
+    for (const node of NO_LOOKUP) await neverSent({ ...setup, node }, why);
+    const w = world(setup);
+    w.node.error = Object.assign(new Error('refused'), { code: 'CHAIN_RPC_UNREACHABLE' });
+    await w.sweep();
+    assert.match(w.ledger()[key(setup.legs ? setup.legs[0] : leg())].held.reason, why);
+    assert.deepEqual(w.node.asked, []);
+  }
+  // What the records do not contradict is Junction41's word, as before.
+  const honest = [
+    { legs: [leg({ amount: 0.6 })], records: [sold({ mode: 'pass', sellerEnd: ENDED })] },
+    { legs: [leg({ amount: 5 })] },
+    { legs: [lateLeg()] },
+    { legs: [lateLeg()], records: [sold({ mode: 'pass' })] },
+  ];
+  for (const setup of honest) {
+    for (const node of NO_LOOKUP) {
+      const w = world({ ...setup, node });
+      await w.sweep(); await w.approve(key(setup.legs[0]));
+      assert.deepEqual(w.sends, [[BUYER, setup.legs[0].amount]], w.said);
+    }
+  }
 });
 
 test('a refund to somebody who is not the contract\'s buyer, and one for a contract this dispatcher never sold', async () => {
@@ -407,9 +469,8 @@ test('the owner is asked with the reason before the word is taken, and a no leav
 });
 
 test('no chain source, or a node that does not look up transactions: Junction41\'s word, as before', async () => {
-  for (const node of [{ describe: () => ({}) }, { getTransaction: async () => { throw Object.assign(new Error('x'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }]) {
-    const w = world({ records: [] });
-    w.node = node;
+  for (const node of NO_LOOKUP) {
+    const w = world({ records: [], node });
     await w.sweep();
     await w.approve(key(leg()));
     assert.deepEqual(w.sends, [[BUYER, 1]]);
@@ -467,4 +528,31 @@ test('the command: --pay-unconfirmed names one refund, never --all', async () =>
   try { await assert.rejects(program.parseAsync(['node', 'x', 'refunds', 'approve', '--all', '--yes', '--pay-unconfirmed']), /exit/); } finally { Object.assign(console, { log, error }); process.exit = exit; }
   assert.equal(code, 1);
   assert.match(said, /for one refund/);
+});
+
+// The last test: from here on this process holds every contract refund.
+test('a job read that cannot be noted is still a job read; contract refunds are then held for as long as this process runs, with or without a node', async () => {
+  const notes = path.join(dispDir, 'job-payments');
+  fs.rmSync(notes, { recursive: true, force: true });
+  fs.writeFileSync(notes, 'not a directory');
+  const job = { id: 'job-78', payment: { txid: T('7') } };
+  const { error } = console;
+  let said = '';
+  const client = await readsOf([job]);
+  console.error = (...a) => { said += a.join(' '); };
+  try {
+    assert.equal(await client.getJob('job-78'), job);
+    assert.deepEqual((await client.getMyJobs()).data, [job]);
+  } finally { console.error = error; fs.rmSync(notes); }
+  assert.match(said, /job payment.*not noted.*restart/is);
+  // Nothing that was read since says whether LATE paid for a job: it may be the one that was not noted.
+  for (const node of [null, { describe: () => ({}) }]) {
+    for (let i = 0; i < 2; i += 1) {
+      await neverSent({ legs: [lateLeg()], txs: [tx(PAID, 1), tx(LATE, 1)], node }, /job payment could not be written down.*restart/);
+      await client.getJob('job-78'); // it is noted now; another may be missing all the same
+    }
+  }
+  // Another process (the dispatcher after a restart, or one command) reads its jobs again.
+  const r = freshNotes().jobPaymentReader();
+  assert.deepEqual([r(T('7'), AT), r(LATE, AT)], ['job-78', null]);
 });
