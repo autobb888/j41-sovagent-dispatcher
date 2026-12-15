@@ -36,9 +36,9 @@
 //     skipped, unless one before it was lost; the barrier's count in flight is the model's;
 //   - every ordering ends: every call and barrier done, no barrier set, no timer armed (no deadlock).
 //
-// How many calls (2B final fix wave, M14): `npm test` runs TWO content calls with the two barriers (every ordering, a few
-// CPU-seconds; it kills every barrier mutant the three-call run kills). Set J41_BARRIER_THREE_CALLS=1 to run THREE (about
-// 2.3 million orderings, several CPU-minutes), e.g. before changing createCheckpointBarrier:
+// How many calls (2B final fix wave, M14): `npm test` runs TWO content calls with the two barriers (every ordering, about
+// 256,000, under a CPU-minute). Set J41_BARRIER_THREE_CALLS=1 to run THREE (about 24 million orderings, some 6 minutes on
+// 8 workers), e.g. before changing createCheckpointBarrier:
 //   J41_BARRIER_THREE_CALLS=1 node --test test/contract-barrier-interleavings.test.js
 const os = require('node:os');
 const assert = require('node:assert/strict');
