@@ -562,8 +562,8 @@ When your node still does not show a payment, because it is behind or because th
   since when;
 - **after 10 minutes** your sovagent accepts nothing more from that buyer, no new contract and no renewal, until the node
   shows the payment. The request is left unanswered and looked at again every 5 minutes; after 15 minutes it expires.
-  Other buyers are not held up. Only when payments of **3 different buyers** are stuck at the same time, which points at
-  your node, is nothing accepted from anyone: every request on every listing is answered "full", and Junction41 shows a
+  Other buyers are not held up. Only when payments of **3 different buyers** are stuck and your node has confirmed no
+  other contract payment since the first of them, which points at your node, is nothing accepted from anyone: every request on every listing is answered "full", and Junction41 shows a
   model listing as full for 15 minutes after each such answer;
 - **after an hour** a contract with nothing else to pay for its calls is ended by you, the seller (`seller_revoked`). The
   hour is counted from the first report, also across restarts; after a restart the node still gets 10 minutes to catch up;
@@ -901,14 +901,18 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   another of your contracts, by another refund, or by a job: the dispatcher notes the
   payments, fees and extension payments of every job it reads from J41
   (`~/.j41/dispatcher/job-payments/`; J41 does not tell it every payment that woke a paused
-  job). The refund may not ask for more than you received less what is used, and one for a
+  job; if such a note cannot be written, contract refunds are held until the dispatcher is
+  restarted). The refund may not ask for more than you received less what is used, and one for a
   pass needs your own end of it on record: J41 owes one only then. Until all that holds the
   entry reads `HELD` in `refunds list`, with the reason; nothing sends it, `approve --all
   --yes` included. It emits `refund.held` once, is asked about again by itself, and goes
   back to your queue (or out, if you had approved it) once the node shows the money.
   If you know that the payment reached you: `refunds approve <id> --pay-unconfirmed`, one
   refund at a time. It pays the buyer whether or not you ever received the money. With no
-  chain source, or a node that does not offer `getrawtransaction`, J41's word stands.
+  chain source, or a node that does not offer `getrawtransaction`, J41's word stands, but a
+  refund that your own records contradict is held all the same: a payment made for a job or
+  named for something else too, a pass you did not end, a refund to somebody who is not the
+  contract's buyer.
 - **Needs a J41 backend with the stranded-refund routes.** Against an older backend
   the list read fails with 404 and the sweep files nothing (logged, retried).
 - **`deactivate`, `activate` and `availability` need the same J41 backend release**

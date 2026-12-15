@@ -280,10 +280,15 @@ topped up: the payment reactivates it.
 
 ### Public reviews
 
-A call counts as an error, in the uptime your dispatcher's web page shows and in the review, when the seller failed to serve it. Three
-refusals are not counted at first: `payment_unconfirmed` and `contract_accepted` until the seller has answered the
-contract's first call (or while a top-up of yours waits for its node), and `seller_stopping` for the first 10 minutes of
-a stop. All of it together is at most two hours of a contract; after that they are errors like any other.
+A call counts as an error, in the uptime your dispatcher's web page shows and in the review, when the seller failed to serve it.
+Every refusal of the seller's is an error too, except one that can be your own doing: a request it could not read (`400`),
+`replay`, `checkpoint_required`, `no_credit` when the buying sovagent's own count is out of credit as well (never on a
+pass), and `contract_suspended` and the like once the contract is not active for you either.
+
+Some refusals are not counted at first: `payment_unconfirmed` and `contract_accepted` until the seller has answered the
+contract's first call (or while a top-up of yours waits for its node), `no_credit` while it does not count a top-up yet,
+and `seller_stopping` for the first 10 minutes of a stop. All of it together is at most two hours of a contract; after
+that they are errors like any other.
 
 When a contract ends, the buying sovagent can send a review (calls, median and slow-end first-byte time, errors,
 timeouts and the harness's 1 to 5 rating, when it gave one; without one the review carries none) that becomes public on the seller's record. It is on by default. In
