@@ -902,3 +902,22 @@ test('fix round 1 (M3): a metered query is admitted only when the balance less w
   const L = b.ledger();
   assert.deepEqual([L.calls, L.cumPriceSats], [1, '10000'], 'the balance is never overdrawn');
 });
+
+// 2B final fix wave (M4): the file's version is read again once the scan gate is held. A file replaced while a query
+// waits for the gate is answered with its own total and nextOffset, never the new rows under the old file's count, and
+// its count is kept under the new version.
+test('M4: a query waiting for the gate while the file is replaced is answered with the new file\'s total and nextOffset', async () => {
+  const gate = createScanGate({ max: 1, queue: 8 });
+  const kept = new Map();
+  const b = await dataServed({ gate, credited: '100', handlerOpts: { countCache: { get: (k) => kept.get(k), set: (k, v) => { kept.set(k, v); } } } });
+  assert.equal((await b.query(RED)).answer.total, 3, 'the old version\'s count is kept');
+  const hold = await gate.acquire();
+  const pending = b.query(RED);
+  for (let i = 0; i < 5; i += 1) await settle();
+  fs.writeFileSync(`${b.ds.file}.new`, JSON.stringify({ items: Array.from({ length: 150 }, (_, i) => row(i)) }));
+  fs.renameSync(`${b.ds.file}.new`, b.ds.file);
+  hold();
+  const a = (await pending).answer;
+  assert.deepEqual([a.rows.length, a.total, a.nextOffset], [100, 150, 100]);
+  assert.deepEqual([...kept.values()].sort((x, y) => x - y), [3, 150], 'the new count is kept under the new version, the old one untouched');
+});

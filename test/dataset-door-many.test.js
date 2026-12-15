@@ -1464,3 +1464,31 @@ test('2B Task 3 fix round 1 (M1): the door keeps its quote counts in the count c
     f.cleanup();
   }
 });
+
+// 2B final fix wave (M4): the file's version is read again once the scan gate is held. A file replaced while a page
+// waits for the gate is served with its own count: never the new rows under the old file's total and nextOffset.
+test('M4: a paid page waiting for the gate while the file is replaced is served the new file\'s count, not the old one', async () => {
+  const { createScanGate: gateOf } = require('../src/dataset-door');
+  const gate = gateOf({ max: 1, queue: 8 });
+  const jobs = { 'job-w': v2Job('job-w', { seller: IA, dataset: 'huge', where: [], amount: '1' }) };
+  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: apples(300) }], scanGate: gate });
+  try {
+    const { port, close } = await serve(f.door);
+    let tw;
+    try { tw = await open(port, 'job-w'); } finally { await close(); }
+    const first = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams());
+    assert.equal(first.count, 300, 'the paid count of the first file version is kept');
+    const hold = await gate.acquire();
+    const pending = f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100'));
+    await new Promise((r) => setImmediate(r));
+    // Replaced whole (a new inode and size), as a seller's atomic update does, while the page waits.
+    const file = path.join(f.a.dir, 'data', 'huge.json');
+    fs.writeFileSync(`${file}.new`, JSON.stringify({ items: apples(150) }));
+    fs.renameSync(`${file}.new`, file);
+    hold();
+    const page = await pending;
+    assert.deepEqual([page.count, page.items.length, page.items[0].id, page.nextOffset, page.truncated], [150, 50, 100, null, false]);
+  } finally {
+    f.cleanup();
+  }
+});

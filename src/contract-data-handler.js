@@ -186,18 +186,29 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
     const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
     if (!checked.ok) return reply(400, 'bad_query', checked.message);
     const match = compileFilter({ where: checked.where, q: checked.q }, ds.fields);
-    let st;
-    try { st = fs.statSync(ds.file); } catch { return UNAVAILABLE; }
-    const key = countKeyOf(ds.file, st, ds.fields, checked.where, checked.q);
-    const known = counts.get(key);
+    /** The count's key and the count kept for the file as it is now, or null when the file cannot be read. */
+    const version = () => {
+      let st;
+      try { st = fs.statSync(ds.file); } catch { return null; }
+      const key = countKeyOf(ds.file, st, ds.fields, checked.where, checked.q);
+      return { key, known: counts.get(key) };
+    };
+    let v = version();
+    if (!v) return UNAVAILABLE;
     // Past the known total there is nothing to read.
-    if (known !== undefined && query.offset >= known) return ok({ rows: [], total: known, nextOffset: null });
+    if (v.known !== undefined && query.offset >= v.known) return ok({ rows: [], total: v.known, nextOffset: null });
     const slot = scanGate.acquire();
     if (!slot) return BUSY;
     const release = await slotWithin(slot, gateWaitMs);
     if (!release) return BUSY;
     try {
       if (gone()) return { gone: true };
+      // 2B final fix wave (M4): the file's version is read again under the gate. A file replaced while this query waited
+      // is answered, and its count kept, as the new version: never its rows under the old version's total.
+      v = version();
+      if (!v) return UNAVAILABLE;
+      if (v.known !== undefined && query.offset >= v.known) return ok({ rows: [], total: v.known, nextOffset: null });
+      const { key, known } = v;
       const src = datasetSource(ds.file, byteCap, docCache);
       if (src.error) return UNAVAILABLE;
       let p;

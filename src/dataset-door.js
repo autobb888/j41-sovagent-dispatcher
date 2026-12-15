@@ -1030,19 +1030,31 @@ function createOrchardDoor({
       // paid count, both per file version (final fix wave, I-1 c). Unknown, this page's pass counts them (it stops at the
       // paid count) and keeps the number; known, the pass stops at this page's end, and a page past the paid rows reads
       // nothing. Each pass holds one slot of the scan gate.
-      let st;
-      try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-      const countKey = countKeyOf(dataFile, st, rec, terms.hash);
-      const paidKey = `${countKey}|${bought.rows}`;
-      const quoted = quoteCounts.get(countKey);
-      let total = quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey);
+      /** The paid count's key and the count kept for the file as it is now (quoted or paid), or an error. */
+      const version = () => {
+        let st;
+        try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
+        const countKey = countKeyOf(dataFile, st, rec, terms.hash);
+        const paidKey = `${countKey}|${bought.rows}`;
+        const quoted = quoteCounts.get(countKey);
+        return { paidKey, total: quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey) };
+      };
+      const before = version();
+      if (before.error) return before;
+      let total = before.total;
       const start = pageOffset(query);
       const items = [];
       if (total === undefined || start < total) {
-        const stopAt = total === undefined ? bought.rows : Math.min(start + MAX_DATASET_ROWS, total);
-        const end = Math.min(start + MAX_DATASET_ROWS, stopAt);
         let served = 0;
         const scanned = await gated(async () => {
+          // 2B final fix wave (M4): the file's version is read again under the gate. A file replaced while this page
+          // waited is served, and its count kept, as the new version: never its rows under the old version's count.
+          const now = version();
+          if (now.error) return now;
+          total = now.total;
+          if (total !== undefined && start >= total) return null;
+          const stopAt = total === undefined ? bought.rows : Math.min(start + MAX_DATASET_ROWS, total);
+          const end = Math.min(start + MAX_DATASET_ROWS, stopAt);
           const src = datasetSource(dataFile, byteCap, docCache);
           if (src.error) return src;
           await scanMatches(dataFile, src, m.match, (row) => {
@@ -1050,13 +1062,13 @@ function createOrchardDoor({
             served += 1;
             return served < stopAt;
           });
+          if (total === undefined) {
+            total = served;
+            paidCounts.set(now.paidKey, total);
+          }
           return null;
         });
         if (scanned) return scanned;
-        if (total === undefined) {
-          total = served;
-          paidCounts.set(paidKey, total);
-        }
       }
       const offset = Math.min(start, total);
       const next = offset + items.length;
