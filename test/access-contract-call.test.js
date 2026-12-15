@@ -1108,13 +1108,18 @@ test('fix round 4: a seller that refuses checkpoint_required again after the che
   const nonce = rec(t).nonce;
   // Before every relayed request the seller's count since its checkpoint is at its bound: every call is refused.
   const orig = t.client.relayFrames;
+  let relays = 0;
   t.client.relayFrames = function refusing(...args) {
+    relays += 1;
+    // A loop here need never yield to a timer (the relay is in memory): it is stopped at the tenth relay instead.
+    if (relays > 10) throw Object.assign(new Error('looped: the call was sent again and again'), { code: 'looped' });
     t.w.store.update(nonce, (s) => { s.ledger.uncheckpointed = { calls: 200, priceSats: '0', since: null }; });
     return orig.apply(this, args);
   };
   const before = t.checkpoints.length;
-  const r = await Promise.race([call(t), napMs(5000).then(() => 'looped')]);
+  const r = await Promise.race([call(t).catch((e) => `threw ${e.code || e.message}`), napMs(5000).then(() => 'looped')]);
   assert.notEqual(r, 'looped');
+  assert.equal(relays, 3, 'the call, its checkpoint, the call once more');
   assert.deepEqual({ status: r.status, refused: r.refused }, { status: 409, refused: 'checkpoint_required' });
   assert.equal(t.checkpoints.length - before, 1, 'one checkpoint was taken for it');
   t.engine.stop();

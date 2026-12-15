@@ -341,6 +341,25 @@ if (!isMainThread) {
     }
   });
 } else {
+  // The model's resync returns nothing, as the engine's resyncNow does, so no ordering above tells a kind check from a
+  // result check: this one does. A checkpoint_required joins only a checkpoint or a co-signature, whatever a resync
+  // returns; it joins a checkpoint that took one, and takes none of its own.
+  test('fix round 4: a checkpoint_required never counts a resync as its checkpoint, whatever the resync returns', async () => {
+    for (const [kind, joined] of [['resync', false], ['checkpoint', true], ['cosign', true]]) {
+      const bar = createCheckpointBarrier({ quietWaitMs: Q });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const first = bar.exclusive(N, kind, async () => { await gate; return true; });
+      let own = 0;
+      const required = bar.required(N, async () => { own += 1; return true; });
+      release();
+      assert.equal(await first, true);
+      assert.equal(await required, true, `${kind}: a checkpoint was taken for it`);
+      assert.equal(own, joined ? 0 : 1, joined ? `${kind}: joined, and took none of its own` : `${kind}: its own checkpoint, after it`);
+      assert.equal(bar.isSet(N), false);
+    }
+  });
+
   test('fix round 4: every ordering of three calls and two barriers (checkpoint_required, 402, close, due, resync) with the bound\'s expiry keeps the barrier\'s rules', { timeout: 3_600_000 }, async (t) => {
     const per = new Map(PAIRS.map((kinds) => [kinds.join('+'), { orderings: 0, withExpiry: 0, paused: 0, finalFailed: 0 }]));
     const add = (key, r) => { const x = per.get(key); for (const k of Object.keys(x)) x[k] += r[k]; };
