@@ -150,3 +150,38 @@ test('fix A2: accepting a dispute tells the seller\'s owner it records agreement
   assert.match(pg.els.notice.textContent, /Accepting records your agreement; it does not lower your ledger\./);
   pg.c.stopEvents();
 });
+
+const CP_LABEL = 'Resume from the seller\'s checkpoint: 1021 units, 21 more than yours';
+const CP_PAUSE = { ...PAUSE, labels: { ...PAUSE.labels, resume_checkpoint: CP_LABEL } };
+
+test('fix A2: resume_checkpoint past the buyer\'s count shows its label, asks first, and sends acceptSellerCount only once confirmed', async () => {
+  const texts = (node) => { const out = []; const walk = (n) => { if (n.tag === '#text') out.push(n.text); (n.children || []).forEach(walk); }; walk(node); return out; };
+  const buttons = (node) => { const out = []; const walk = (n) => { if (n.tag === 'button') out.push(n); (n.children || []).forEach(walk); }; walk(node); return out; };
+  assert.deepEqual(texts(buttons(app.renderApprovals([CP_PAUSE])).find((b) => b.attrs['data-choice'] === 'resume_checkpoint')), [CP_LABEL]);
+  const pg = page({ '/v1/owner/approvals': [CP_PAUSE] });
+  await pg.boot('approvals');
+  pg.confirmAnswer = false;
+  pg.click(pg.button('resolve', 'resume_checkpoint'));
+  await flushAll();
+  assert.equal(pg.confirms().length, 1);
+  assert.ok(pg.confirms()[0][1].includes(CP_LABEL), pg.confirms()[0][1]);
+  assert.deepEqual(pg.sends(), [], 'cancelled: nothing sent');
+  pg.confirmAnswer = true;
+  pg.click(pg.button('resolve', 'resume_checkpoint'));
+  await flushAll();
+  const at = pg.log.findIndex((x) => x[0] === 'send');
+  assert.deepEqual(pg.log[at], ['send', 'POST', '/v1/owner/contracts/c1/pause-resolution', { choice: 'resume_checkpoint', acceptSellerCount: true }]);
+  assert.equal(pg.log[at - 1][0], 'confirm');
+  pg.c.stopEvents();
+});
+
+test('fix A2: with no count difference resume_checkpoint is sent as before: no confirm, no acceptSellerCount', async () => {
+  const plain = { ...PAUSE, choices: ['resume', 'resume_checkpoint', 'end'], countGap: undefined, labels: undefined };
+  const pg = page({ '/v1/owner/approvals': [plain] });
+  await pg.boot('approvals');
+  pg.click(pg.button('resolve', 'resume_checkpoint'));
+  await flushAll();
+  assert.equal(pg.confirms().length, 0);
+  assert.deepEqual(pg.sends()[0], ['send', 'POST', '/v1/owner/contracts/c1/pause-resolution', { choice: 'resume_checkpoint' }]);
+  pg.c.stopEvents();
+});

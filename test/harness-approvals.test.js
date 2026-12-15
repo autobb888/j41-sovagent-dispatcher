@@ -570,7 +570,10 @@ test('fix A2: a count difference offers resume_accept_seller_count, labelled wit
   let e = pauseCase(t);
   assert.deepEqual(e.choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end', 'dispute']);
   assert.deepEqual(e.countGap, { ownUnits: 10, sellerUnits: 12, extraUnits: 2 });
-  assert.deepEqual(e.labels, { resume_accept_seller_count: 'Resume and accept the seller\'s count: 12 units, 2 more than yours' });
+  assert.deepEqual(e.labels, {
+    resume_accept_seller_count: 'Resume and accept the seller\'s count: 12 units, 2 more than yours',
+    resume_checkpoint: 'Resume from the seller\'s checkpoint: 12 units, 2 more than yours',
+  });
   // A receipt further on (not yet settled in order) is the seller's count too.
   t.buyer.contracts[0].ledger.pending = [{ cumUnits: 15, per: 3, cumPriceSats: '1500', priceSats: '300' }];
   e = pauseCase(t);
@@ -669,4 +672,33 @@ test('fix A3: the queue never lists a pause case whose contract is not live', as
   assert.equal(pauseCase(t), undefined);
   t.live = null;
   assert.ok(pauseCase(t), 'only hidden: the case itself is untouched');
+});
+
+test('fix A2: resume_checkpoint past the buyer\'s count answers 409 confirm_seller_count (route and CLI); --accept-seller-count passes it', async () => {
+  const t = await pausedCase('receipt_skipped', { counts: {} });
+  t.buyer.contracts[0].ledger = GAP_LEDGER();
+  const seen = [];
+  t.buyer.pauseResolution = async (id, choice, opts) => {
+    seen.push([id, choice, opts || null]);
+    if (choice === 'resume_checkpoint' && !(opts && opts.acceptSellerCount)) {
+      throw Object.assign(new Error('The seller counts 12 units, 2 more than your 10: its checkpoint signs its count'), { code: 'confirm_seller_count', ownUnits: 10, sellerUnits: 12, extraUnits: 2 });
+    }
+    return { state: 'active' };
+  };
+  assert.deepEqual(pauseCase(t).choices, ['resume_accept_seller_count', 'resume_checkpoint', 'end']);
+  const api = startControlApi({}, {}, { port: 0, routes: approvalRoutes(t.ap), harnessByToken: () => null });
+  await new Promise((res) => api.server.once('listening', res));
+  const port = api.server.address().port;
+  try {
+    const out = [];
+    await runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port, token: api.token });
+    assert.ok(out.some((l) => l.includes('resume_checkpoint: Resume from the seller\'s checkpoint: 12 units, 2 more than yours') && l.includes('--accept-seller-count')), out.join('\n'));
+    await assert.rejects(runApprovalsCommand('resolve', ['c-1', 'resume_checkpoint'], {}, { log: () => {} }, { port, token: api.token }), /12 units/);
+    assert.ok(pauseCase(t), 'the case stays open');
+    await runApprovalsCommand('resolve', ['c-1', 'resume_checkpoint'], { acceptSellerCount: true }, { log: () => {} }, { port, token: api.token });
+    assert.deepEqual(seen.map((x) => x[2]), [null, { acceptSellerCount: true }]);
+    assert.equal(pauseCase(t), undefined);
+  } finally {
+    await new Promise((res) => api.server.close(res));
+  }
 });

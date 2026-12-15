@@ -68,7 +68,7 @@
   const actions = {
     approve: (id, addRule) => controlCall('POST', `/v1/owner/approvals/${enc(id)}/approve`, { addRule: addRule === true }),
     deny: (id, addDenyRule) => controlCall('POST', `/v1/owner/approvals/${enc(id)}/deny`, { addDenyRule: addDenyRule === true }),
-    resolve: (id, choice) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/pause-resolution`, { choice }),
+    resolve: (id, choice, acceptSellerCount) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/pause-resolution`, { choice, ...(acceptSellerCount === true ? { acceptSellerCount: true } : {}) }),
     payment: (id, how) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/payment`, how),
     end: (id) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/end`, undefined),
     topup: (id, amount) => controlCall('POST', `/v1/owner/contracts/${enc(id)}/topup`, { amount }),
@@ -128,9 +128,12 @@
    * One button for each resolution the server offers for this case (e.choices), and no other; worded as the server
    * words it (e.labels: the seller's count a resume would take), else by its name here.
    */
-  const resolveButtons = (id, choices, labels) => list(choices).map((c) => btn(
-    labels && typeof labels[c] === 'string' ? fmt(labels[c]) : CHOICE_LABEL[c] || String(c),
-    c === 'end' || c === 'dispute' || c === TAKES_SELLER_COUNT ? 'stop' : '', { 'data-do': 'resolve', 'data-id': id, 'data-choice': c }));
+  const resolveButtons = (id, choices, labels) => list(choices).map((c) => {
+    // A choice the server words with the seller's count takes that count: it is asked before it is sent.
+    const named = Boolean(labels && typeof labels[c] === 'string');
+    return btn(named ? fmt(labels[c]) : CHOICE_LABEL[c] || String(c), c === 'end' || c === 'dispute' || c === TAKES_SELLER_COUNT || named ? 'stop' : '',
+      { 'data-do': 'resolve', 'data-id': id, 'data-choice': c, 'data-confirm': named || c === TAKES_SELLER_COUNT ? '1' : null });
+  });
   /** Fable fix A2: what accepting a dispute does, and does not do (a dispute moves no money). */
   const ACCEPT_NOTE = 'Accepting records your agreement; it does not lower your ledger.';
   const lines = (...ls) => ls.filter((x) => x !== null && x !== undefined && x !== '').map((l) => h('div', null, l));
@@ -525,9 +528,14 @@
         case 'deny-rule': go = () => actions.deny(id, true); break;
         case 'resolve': {
           const choice = el.getAttribute('data-choice');
-          // Fable fix A2: taking the seller's count is said in full and asked before it is sent.
-          if (choice === TAKES_SELLER_COUNT && !win.confirm(`${el.textContent}?\n\nThe seller's count becomes yours for this contract, and the next checkpoint signs it. To keep your count, end the contract instead: ending never co-signs the disputed totals.`)) return;
-          go = () => actions.resolve(id, choice); break;
+          // Fable fix A2: taking the seller's count (resume_accept_seller_count, or resume_checkpoint past your count) is said
+          // in full and asked before it is sent; resume_checkpoint then carries acceptSellerCount.
+          const asks = choice === TAKES_SELLER_COUNT || el.getAttribute('data-confirm') === '1';
+          const what = choice === 'resume_checkpoint' ? 'The checkpoint signs the seller\'s count, and it becomes yours for this contract.'
+            : 'The seller\'s count becomes yours for this contract, and the next checkpoint signs it.';
+          if (asks && !win.confirm(`${el.textContent}?\n\n${what} To keep your count, end the contract instead: ending never co-signs the disputed totals.`)) return;
+          const accept = asks && choice !== TAKES_SELLER_COUNT;
+          go = () => actions.resolve(id, choice, accept); break;
         }
         case 'payment-sent': case 'payment-notsent': {
           const topup = el.getAttribute('data-topup');

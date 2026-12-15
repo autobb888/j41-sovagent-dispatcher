@@ -262,7 +262,8 @@ test('every pause resolution reaches its state', async () => {
   await call(t, 'hi there');
   assert.equal(paused(t), 2);
   t.tamperMsg = null; // the checkpoint takes the seller's own ledger: what it truly holds from here on
-  await t.engine.pauseResolution(t.localId, 'resume_checkpoint');
+  // Fable fix A2: past the buyer's own count, resuming from the seller's checkpoint is the owner's explicit choice.
+  await t.engine.pauseResolution(t.localId, 'resume_checkpoint', { acceptSellerCount: true });
   assert.equal(t.w.records.get(t.id).state, 'active');
   const cp = t.checkpoints[t.checkpoints.length - 1];
   assert.match(cp.text, new RegExp(`\\|Units:${rec(t).ledger.acc.units}\\|`), 'the checkpoint takes the seller\'s numbers');
@@ -839,4 +840,42 @@ test('fix A4: a well-formed receipt does not pause, and the strict reader reads 
   const packs = t.store.evidence(t.localId).packs;
   assert.equal(packs.length, 2);
   assert.ok(packs.every((p) => readReceipt(p) !== null));
+});
+
+// ── Fable fix A2 (follow-up): resume_checkpoint is the same concession, signed: it asks too ──
+test('fix A2: after a count difference resume_checkpoint is refused with confirm_seller_count and the three numbers; nothing is signed', async () => {
+  const t = await activeWorld();
+  t.tamperMsg = inflate(500);
+  await call(t, 'hi there');
+  assert.equal(pauseReason(t), 'divergence');
+  const L = rec(t).ledger;
+  const own = L.own.units;
+  const seller = Math.max(L.acc.units, ...L.pending.map((p) => p.cumUnits));
+  assert.ok(seller > own);
+  const relays = t.relays.length;
+  const cps = t.checkpoints.length;
+  const posted = t.pauses.length;
+  await assert.rejects(t.engine.pauseResolution(t.localId, 'resume_checkpoint'), (e) => e.code === 'confirm_seller_count'
+    && e.ownUnits === own && e.sellerUnits === seller && e.extraUnits === seller - own && /checkpoint/.test(e.message));
+  assert.equal(t.relays.length, relays, 'no checkpoint was proposed to the seller');
+  assert.equal(t.checkpoints.length, cps, 'nothing co-signed');
+  assert.equal(t.pauses.length, posted, 'no resume posted');
+  assert.ok(rec(t).paused, 'still paused');
+  assert.equal(rec(t).ledger.own.units, own);
+
+  t.tamperMsg = null; // the checkpoint takes the seller's own ledger
+  await t.engine.pauseResolution(t.localId, 'resume_checkpoint', { acceptSellerCount: true });
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  assert.match(t.checkpoints[t.checkpoints.length - 1].text, new RegExp(`\\|Units:${rec(t).ledger.acc.units}\\|`), 'accepted: the checkpoint takes the seller\'s numbers');
+  assert.equal(rec(t).ledger.own.units, rec(t).ledger.acc.units);
+});
+
+test('fix A2: with no count difference resume_checkpoint goes through as before', async () => {
+  const t = await activeWorld();
+  await call(t, 'one');
+  await t.engine.pauseContract(t.localId, 'canary');
+  const cps = t.checkpoints.length;
+  await t.engine.pauseResolution(t.localId, 'resume_checkpoint');
+  assert.equal(t.w.records.get(t.id).state, 'active');
+  assert.equal(t.checkpoints.length, cps + 1);
 });

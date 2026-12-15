@@ -538,6 +538,7 @@ function createApprovals({
     return c ? sellerCountGap(c) : null;
   }
   const acceptLabel = (g) => `Resume and accept the seller's count: ${g.sellerUnits} units, ${g.extraUnits} more than yours`;
+  const checkpointLabel = (g) => `Resume from the seller's checkpoint: ${g.sellerUnits} units, ${g.extraUnits} more than yours`;
   /**
    * 1F: what an open case offers. A divergence or contradiction offers a dispute once; while it is open, end (the
    * dispute goes on to its finding: owner round) or withdraw; after a finding or a withdrawal, resume,
@@ -576,8 +577,9 @@ function createApprovals({
 
   /**
    * The owner resolves a pause: resume, resume_checkpoint, end, or (1F) dispute, and (owner round) withdraw it. Fable fix
-   * A2: resume_accept_seller_count (or resume with acceptSellerCount) takes the seller's count; a plain resume past the
-   * buyer's own count is refused 409 confirm_seller_count with ownUnits, sellerUnits and extraUnits.
+   * A2: resume_accept_seller_count (or resume with acceptSellerCount) takes the seller's count; a plain resume, or a
+   * resume_checkpoint without acceptSellerCount, past the buyer's own count is refused 409 confirm_seller_count with
+   * ownUnits, sellerUnits and extraUnits.
    */
   async function resolvePause(contractId, choice, { by = 'owner', acceptSellerCount = false } = {}) {
     if (!RESOLUTIONS.includes(choice)) throw httpErr(400, 'bad_choice', 'A pause resolves as resume, resume_accept_seller_count, resume_checkpoint, end, dispute or withdraw');
@@ -645,7 +647,10 @@ function createApprovals({
       ...(p.dispute ? { dispute: { ...p.dispute } } : {}),
       // Fable fix A2: the seller's count a resume would take, and the words its choice is offered with.
       ...(gap ? { countGap: { ...gap } } : {}),
-      ...(gap && choices.includes('resume_accept_seller_count') ? { labels: { resume_accept_seller_count: acceptLabel(gap) } } : {}),
+      // resume_checkpoint signs the seller's count: it is named too, and the engine refuses it without acceptSellerCount.
+      ...(gap && choices.includes('resume_accept_seller_count') ? {
+        labels: { resume_accept_seller_count: acceptLabel(gap), ...(choices.includes('resume_checkpoint') ? { resume_checkpoint: checkpointLabel(gap) } : {}) },
+      } : {}),
     };
   }
   /** Payments the engine could not name, from the contracts themselves (so a restart loses none). */
@@ -751,7 +756,9 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           const open = e.dispute && e.dispute.state === 'open';
           io.log(`    resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${e.choices.map((c) => u(c)).join('|')}${open ? '  (ending keeps the dispute; withdraw closes it)' : ''}`);
           // Fable fix A2: a choice that takes the seller's count says so.
-          for (const [c, label] of Object.entries(e.labels || {})) io.log(`    ${u(c)}: ${u(label, 200)} (ending never co-signs the disputed totals)`);
+          for (const [c, label] of Object.entries(e.labels || {})) {
+            io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
+          }
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
@@ -773,8 +780,9 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
       return r;
     }
     case 'resolve': {
-      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_accept_seller_count|resume_checkpoint|end|dispute|withdraw');
-      const body = { choice: args[1] };
+      if (!id || !args[1]) throw new Error('approvals resolve <contract-id> resume|resume_accept_seller_count|resume_checkpoint [--accept-seller-count]|end|dispute|withdraw');
+      // Fable fix A2: --accept-seller-count lets a resume (resume_checkpoint) take a seller's count past yours.
+      const body = { choice: args[1], ...(o.acceptSellerCount === true ? { acceptSellerCount: true } : {}) };
       const r = await controlCall('POST', `/v1/owner/contracts/${encodeURIComponent(id)}/pause-resolution`, body, opts);
       io.log(`Contract ${id}: ${args[1]}.`);
       return r;

@@ -1495,12 +1495,16 @@ function createBuyerEngine({
     if (!r.paused) throw codeErr('not_paused', 'The contract is not paused');
     const accept = acceptSellerCount === true || choiceIn === 'resume_accept_seller_count';
     const choice = choiceIn === 'resume_accept_seller_count' ? 'resume' : choiceIn;
-    if (choice === 'resume' && !accept) {
-      // Fable fix A2: a dispute moves no count. Resuming past the buyer's own count takes the seller's: only by name.
+    if ((choice === 'resume' || choice === 'resume_checkpoint') && !accept) {
+      // Fable fix A2: a dispute moves no count. Resuming past the buyer's own count takes the seller's (and resuming from
+      // its checkpoint signs it): only when the owner says so.
       const gap = sellerCountGap({ ledger: ledgerOf(nonce) });
       if (gap) {
-        throw codeErr('confirm_seller_count', `The seller counts ${gap.sellerUnits} units, ${gap.extraUnits} more than your ${gap.ownUnits}: resuming takes `
-          + 'its count. Resume and accept the seller\'s count (resume_accept_seller_count), or end the contract (ending never co-signs the disputed totals)', gap);
+        const how = choice === 'resume_checkpoint'
+          ? 'its checkpoint signs its count. Resume from the seller\'s checkpoint with acceptSellerCount (approvals resolve … resume_checkpoint --accept-seller-count)'
+          : 'resuming takes its count. Resume and accept the seller\'s count (resume_accept_seller_count)';
+        throw codeErr('confirm_seller_count', `The seller counts ${gap.sellerUnits} units, ${gap.extraUnits} more than your ${gap.ownUnits}: ${how}, `
+          + 'or end the contract (ending never co-signs the disputed totals)', gap);
       }
     }
     if (choice === 'dispute') return dispute(nonce);
