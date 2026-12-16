@@ -221,8 +221,10 @@ test('the same file again: the copy is used as it is, and nothing is written', a
   publish(agentDir, first);
   const stamps = () => everyFile(path.join(agentDir, 'datasets')).map((f) => { const s = fs.statSync(path.join(agentDir, 'datasets', f)); return [f, s.ino, s.mtimeMs]; });
   const before = stamps();
+  const made = t.mock.method(fs, 'mkdirSync');
   assert.deepEqual(await build(agentDir, source, {}, at('2026-12-20T00:00:00Z')), first, 'and its date stays');
   assert.deepEqual(stamps(), before);
+  assert.equal(made.mock.callCount(), 0, 'the file is not copied again to find that out');
 });
 
 test('another content under a published number is refused, and the published copy stays', async (t) => {
@@ -255,6 +257,12 @@ test('other fields or another kind under a published number are refused; a lower
   }
   assert.equal((await build(agentDir, source, { edition: 3, fields: [{ type: 'number', name: 'n' }] })).number, 3, 'the same field, its keys in another order');
   assert.equal((await refusal(build(agentDir, source, { edition: 3, kind: 'file', fields: [] }))).code, 'DATASET_EDITION_CHANGED_FILE');
+  // Rows without declared fields, then the same bytes as a file: only the kind says that it is another content.
+  publish(agentDir, await build(agentDir, source, { edition: 4, fields: [] }));
+  const asFile = await refusal(build(agentDir, source, { edition: 4, kind: 'file', fields: [] }));
+  assert.equal(asFile.code, 'DATASET_EDITION_CHANGED_FILE');
+  assert.match(asFile.message, /^The kind of "apples".*edition 4.*"edition": 5/);
+  publish(agentDir, readEdition(agentDir, 'apples', 3));
   const lower = await refusal(build(agentDir, source, { edition: 2 }));
   assert.equal(lower.code, 'DATASET_EDITION_LOWER');
   assert.match(lower.message, /"apples".*edition 2.*edition 3/);

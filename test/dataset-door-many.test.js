@@ -1258,6 +1258,10 @@ test('M-3: a paid catalog job is served at its hired unit price and currency, no
     const w = await request(port, `/j41/datasets/${IA}/pears`, bearer(told));
     assert.equal(w.json.error, 'DATASET_UNIT_PRICE');
     assert.doesNotMatch(w.text, /undefined/);
+    // Then a file: there are no rows any more, whatever was paid.
+    await f.a.publish({ pears: { kind: 'file', fields: [], file_name: 'pears.txt', media_type: 'text/plain' } });
+    const gone = await request(port, `/j41/datasets/${IA}/pears`, bearer(th));
+    assert.deepEqual([gone.status, gone.json.error], [404, 'DATASET_UNAVAILABLE'], gone.text);
   } finally {
     await close();
     f.cleanup();
