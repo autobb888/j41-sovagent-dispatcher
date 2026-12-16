@@ -402,6 +402,18 @@ test('a wrong --txid changes nothing: the right one still works, and a job that 
   }
 });
 
+test('a --txid that cannot be looked up yet is kept too: a plain pay sends nothing until --pay-again, and the right id still works', async () => {
+  for (const fails of [() => { throw notFound(); }, () => { throw refusal('HTTP_503', 'node is away', 503); }]) {
+    const dir = tmp();
+    const away = { lookup: async () => fails() };
+    const a = await adoptPayment({ ...rig(dir, { args: away }).args, txid: TX2 });
+    assert.deepEqual([a.code, a.txid], ['PAY_UNKNOWN', TX2]);
+    const b = rig(dir, { args: { ...away, again: true } });
+    assert.deepEqual([(await payJobOnce(b.args)).code, b.log.includes('send')], ['PAY_UNKNOWN', false]);
+    assert.deepEqual(await adoptPayment({ ...rig(dir).args, txid: TXID }), { ok: true, txid: TXID, resumed: true });
+  }
+});
+
 test('a --txid that Junction41 does not take yet is kept: a plain pay reports it again, and sends nothing', async () => {
   for (const [code, status] of [['HTTP_503', 503], ['UNCONFIRMED_CAP_EXCEEDED', 409], ['PAYMENT_NEEDS_CONFIRMATION', 409], ['UNAUTHORIZED', 401], ['INVALID_PAYMENT', 400]]) {
     const dir = tmp();

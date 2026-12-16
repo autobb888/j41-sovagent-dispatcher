@@ -114,10 +114,20 @@ async function waitOldPending({ stamps, wait, force, resolvePending, clock, paus
 
 const sats = (n) => Math.round(Number(n) * 1e8);
 
-/** Junction41 has its payment. It stays 'approved' until that payment has its blocks. */
-const isPaid = (e) => e.status === 'paid' || Boolean(e.agentTxid);
-const onlyFeePaid = (e) => !isPaid(e) && Boolean(e.feeTxid);
+/** An extension that is over and was not bought. A 'closed' one keeps the ids of its payment, which died. */
+const OVER = new Set(['rejected', 'expired', 'closed']);
+/**
+ * Which part of an extension's payment Junction41 has: 'all', 'seller', 'fee' or null. It stays 'approved' until that
+ * payment has its blocks, and is 'unpaid' while a payment that was settled has lost them.
+ */
+function paidPart(e, feeDue) {
+  if (e.status === 'paid' || e.status === 'unpaid') return 'all';
+  if (e.status !== 'approved') return null;
+  if (e.agentTxid) return e.feeTxid || !feeDue ? 'all' : 'seller';
+  return e.feeTxid ? 'fee' : null;
+}
 const FEE_PAID = feeAlreadyPaid('extension');
+const overText = (e) => `The extension is ${e.status}: it cannot be paid. Nothing was paid.`;
 
 /** The buyer's own request of this amount that is still to be paid, if there is one. */
 const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status === 'pending' || e.status === 'approved')
@@ -162,6 +172,15 @@ async function runBuyerExtend({
     return refuse('EXTEND_FAILED', 'This client cannot pay an extension.');
   }
 
+  const partOf = (ext) => paidPart(ext, Boolean(job.payment && job.payment.platformFeeAddress));
+  /** A payment begun on the website, of one part only: the other part is paid there too. null when there is none. */
+  const halfPaid = (ext) => {
+    const part = partOf(ext);
+    if (part === 'fee') return refuse(FEE_PAID.code, FEE_PAID.message, ext);
+    if (part !== 'seller') return null;
+    return refuse('PAY_ALREADY_SENT', `The seller's part of extension ${ext.id} is paid (transaction ${ext.agentTxid}), but not the platform fee: pay that on the website. Nothing was sent now.`, ext, { txid: ext.agentTxid });
+  };
+
   /** What one extension's payment needs. Throws when the job names no address to pay. */
   const partsOf = (ext, outputs) => {
     const command = `j41-dispatcher extend ${buyerAgentId} ${job.id} --amount ${Number(ext.amount)}`;
@@ -170,7 +189,8 @@ async function runBuyerExtend({
       platformTxid: ext.agentTxid || null,
       askPlatform: async () => {
         const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id) || {};
-        if (onlyFeePaid(fresh)) throw new Error(`${FEE_PAID.code}: ${FEE_PAID.message}`);
+        if (OVER.has(fresh.status)) throw new Error(`EXTEND_REJECTED: ${overText(fresh)}`);
+        if (partOf(fresh) === 'fee') throw new Error(`${FEE_PAID.code}: ${FEE_PAID.message}`);
         return fresh.agentTxid || null;
       },
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
@@ -217,14 +237,22 @@ async function runBuyerExtend({
     }
     // A payment this machine already started is finished first, whatever state the job is in by now.
     const note = openPayments(notesDir)[0];
-    if (note) {
-      const started = list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount };
+    const started = note && (list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount });
+    const over = Boolean(started) && OVER.has(started.status);
+    if (over && payAgain) {
+      told(started)(); // nobody takes a payment for it any more: a new one is asked for below
+    } else if (over && started.agentTxid) {
+      return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${started.agentTxid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
+        started, { txid: started.agentTxid, status: started.status }), told: told(started) };
+    } else if (note) {
       try {
         const outputs = note.outputs || extensionOutputs(job, Number(started.amount));
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
         if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }));
-        if (!(payAgain && r.mayPayAgain)) return refuse(r.code, r.message, started, { txid: r.txid, retryable: r.retryable });
+        if (!(payAgain && r.mayPayAgain)) {
+          return refuse(r.code, `${r.message}${over ? ` That extension is ${started.status}. To buy a new one anyway, add --pay-again.` : ''}`, started, { txid: r.txid, retryable: r.retryable });
+        }
       } catch (e) {
         return refuseThrown(refuse, e, started);
       }
@@ -233,8 +261,9 @@ async function runBuyerExtend({
     } else {
       const asked = openRequest(notesDir);
       const mine = asked && list.find((e) => e.id === asked);
-      if (mine && isPaid(mine)) return earlier(paidElsewhere(mine));
-      if (mine && onlyFeePaid(mine)) return refuse(FEE_PAID.code, FEE_PAID.message, mine);
+      const half = mine && halfPaid(mine);
+      if (half) return half;
+      if (mine && partOf(mine) === 'all') return earlier(paidElsewhere(mine));
       if (foundTxid) return refuse('EXTEND_FAILED', 'No extension of this job is waiting for a transaction on this machine.');
     }
   }
@@ -267,16 +296,16 @@ async function runBuyerExtend({
   keepRequest(notesDir, ext.id);
 
   const deadline = now() + (wait ? waitMs : Math.min(waitMs, APPROVAL_MS));
-  while (ext.status !== 'approved') {
-    if (ext.status === 'paid') return paidElsewhere(ext);
-    if (ext.status && ext.status !== 'pending') { // an answer without a status is one that is still pending
-      return refuse('EXTEND_REJECTED', `The extension is ${ext.status}: it cannot be paid. Nothing was paid.`, ext, { status: ext.status });
-    }
+  for (;;) {
+    const half = halfPaid(ext);
+    if (half) return half;
+    if (partOf(ext) === 'all') return paidElsewhere(ext);
+    if (ext.status === 'approved') break;
+    if (ext.status && ext.status !== 'pending') return refuse('EXTEND_REJECTED', overText(ext), ext, { status: ext.status }); // an answer without a status is one that is still pending
     try {
       const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id);
       if (fresh) ext = { ...ext, ...fresh, amount: fresh.amount ?? ext.amount };
     } catch { /* asked again below, until the time is up */ }
-    if (ext.status === 'approved') break;
     if (ext.status && ext.status !== 'pending') continue;
     if (now() >= deadline) {
       return refuse('EXTEND_NOT_APPROVED', 'The seller has not approved the extension yet. Nothing was paid. Run the same command again later: '
@@ -284,7 +313,6 @@ async function runBuyerExtend({
     }
     await sleep(pollMs);
   }
-  if (ext.agentTxid) return paidElsewhere(ext);
   const wrong = otherAmount(ext);
   if (wrong) return wrong;
 
@@ -309,8 +337,8 @@ async function runBuyerExtend({
 
 function refuseThrown(refuse, e, ext) {
   const text = (e && e.message) || String(e);
-  const m = /^([A-Z][A-Z0-9_]+):/.exec(text);
-  return refuse(m ? m[1] : 'EXTEND_FAILED', text, ext);
+  const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
+  return refuse(m ? m[1] : 'EXTEND_FAILED', m ? m[2] : text, ext);
 }
 
 /** The spend gate, for a run nobody confirms. null = go ahead. */

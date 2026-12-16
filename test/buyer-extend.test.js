@@ -371,6 +371,73 @@ test('only the fee is paid on the website so far: nothing is sent or asked for, 
   assert.deepEqual([b.r.code, b.sent.length], ['PAY_FEE_ALREADY_PAID', 0], b.r.message);
 });
 
+test('only the seller is paid on the website so far: nothing is sent, and it is no success until the fee is paid there too', async () => {
+  const { client, p } = await notApprovedInTime();
+  Object.assign(client.list[0], { status: 'approved', agentTxid: PAID.agentTxid });
+  for (let i = 0; i < 2; i++) {
+    const { r, sent } = await extend({ client, p });
+    assert.deepEqual([r.code, r.txid, sent.length, asked(client)], ['PAY_ALREADY_SENT', PAID.agentTxid, 0, 1], r.message);
+    assert.match(r.message, /platform fee.*website/);
+  }
+  client.list[0].feeTxid = 'fe'.repeat(32);
+  assert.deepEqual(((r) => [r.ok, r.extensionId, r.feeTxid])((await extend({ client, p })).r), [true, 'ext-1', 'fe'.repeat(32)]);
+});
+
+test('a job without a platform fee: the payment of the seller is all there is', async () => {
+  const free = { ...GPU, payment: { address: PAY_ADDR, verified: true } };
+  const client = mockClient(free, { approveAfter: Infinity });
+  const { r } = await extend({ client, sleep: async () => { Object.assign(client.list[0], { status: 'approved', agentTxid: PAID.agentTxid }); } });
+  assert.deepEqual([r.ok, r.txid], [true, PAID.agentTxid], r.message);
+});
+
+test('a payment on the website that died closes its extension, which keeps the ids: the next extend buys a new one', async () => {
+  for (const ids of [{ feeTxid: PAID.feeTxid }, { agentTxid: PAID.agentTxid, feeTxid: PAID.feeTxid }]) {
+    const { client, p } = await notApprovedInTime();
+    Object.assign(client.list[0], { status: 'closed', ...ids });
+    client.getExtensions = mockClient(GPU, { list: client.list }).getExtensions;
+    const { r, sent } = await extend({ client, p });
+    assert.deepEqual([r.ok, r.extensionId, r.resumed, sent.length], [true, 'ext-2', undefined, 1], r.message);
+  }
+});
+
+test('a paid extension whose payment fell late is still the one that was bought', async () => {
+  const { client, p } = await notApprovedInTime();
+  Object.assign(client.list[0], PAID, { status: 'unpaid' });
+  assert.deepEqual(((r) => [r.ok, r.extensionId])((await extend({ client, p })).r), [true, 'ext-1']);
+});
+
+test('the payment of this machine died: that is said once, and the next extend buys a new one', async () => {
+  const a = await extend({ killed: true });
+  a.p.stamps.clear();
+  a.client.list[0].status = 'closed';
+  const b = await extend({ client: a.client, p: a.p });
+  assert.deepEqual([b.r.code, b.r.extensionId, b.r.txid, b.sent.length], ['EXTEND_REJECTED', 'ext-1', TX, 0], b.r.message);
+  assert.match(b.r.message, /did not go through/);
+  assert.equal((await extend({ client: a.client, p: a.p })).r.extensionId, 'ext-2');
+});
+
+test('cut off while it was sent, and the extension has expired since: --pay-again buys a new one, without it nothing is sent', async () => {
+  const a = await extend({ sendMultiPayment: unclear(undefined) });
+  a.p.stamps.clear();
+  a.client.list[0].status = 'expired';
+  const b = await extend({ client: a.client, p: a.p });
+  assert.deepEqual([b.r.code, b.sent.length], ['PAY_UNKNOWN', 0]);
+  const c = await extend({ client: a.client, p: a.p, payAgain: true });
+  assert.deepEqual([c.r.ok, c.r.extensionId, c.sent.length], [true, 'ext-2', 1], c.r.message);
+});
+
+test('an extension that is closed at the last look is not paid', async () => {
+  const client = mockClient(GPU);
+  const real = client.getExtensions;
+  client.getExtensions = async () => {
+    const list = await real();
+    if (list[0] && list[0].status === 'approved') client.list[0].status = 'closed';
+    return list;
+  };
+  const { r, sent } = await extend({ client });
+  assert.deepEqual([r.code, sent.length], ['EXTEND_REJECTED', 0], r.message);
+});
+
 test('an earlier extension of another amount is no success of this command: it names that one, and the next run buys', async () => {
   const a = await extend({ killed: true });
   a.p.stamps.clear();

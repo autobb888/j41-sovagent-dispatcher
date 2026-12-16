@@ -72,7 +72,7 @@ function openPayments(dir) {
 function markTold(dir, id) {
   const file = noteFile(dir, id);
   const note = readNote(file);
-  if (note && note.reportedAt) writeNote(file, { ...note, toldAt: Date.now() });
+  if (note) writeNote(file, { ...note, toldAt: Date.now() });
 }
 
 const told = (p) => ({
@@ -193,9 +193,13 @@ async function adoptPayment(p) {
       const r = await resume(p, file);
       if (!r.mayPayAgain) return { result: r };
     }
-    const st = await seen(p.lookup, p.txid);
-    if (st !== 'seen') return { result: unknown(p, p.txid, st === 'gone' ? 'the network does not know it' : 'it could not be looked up right now', { mayPayAgain: false }) };
     const base = note && !note.broken ? note : { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, txid: null };
+    const keepName = () => { if (!note || note.state === 'named') writeNote(file, { ...base, txid: p.txid, state: 'named', at: Date.now() }); };
+    const st = await seen(p.lookup, p.txid);
+    if (st !== 'seen') {
+      keepName();
+      return { result: unknown(p, p.txid, st === 'gone' ? 'the network does not know it' : 'it could not be looked up right now', { mayPayAgain: false }) };
+    }
     const kept = { ...await withTx(p, base, p.txid), state: 'sent', at: Date.now() };
     try {
       await p.report(p.txid);
@@ -203,7 +207,7 @@ async function adoptPayment(p) {
       const why = (e && e.message) || String(e);
       const no = { ok: false, code: 'PAY_NOT_REPORTED', txid: p.txid, mayPayAgain: false };
       if (NOT_THIS.has(e && e.code)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
-      if (!note || note.state === 'named') writeNote(file, { ...kept, state: 'named' });
+      keepName();
       return { result: { ...no, message: `Junction41 did not take the report of transaction ${p.txid}: ${why}. Nothing was sent. If the id is right, do not pay again: run the same command again later. If it is wrong, run it with the right one.` } };
     }
     return { result: await done(p, file, kept, true) };

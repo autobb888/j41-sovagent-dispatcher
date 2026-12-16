@@ -231,6 +231,22 @@ test('extend for another amount than the one that was cut off: refused once with
   assert.notEqual((await run(other)).out.extensionId, 'ext-1');
 });
 
+test('pay-jobs.js: paid on the website after the script read the job: nothing is sent', async (t) => {
+  const { s, script } = await scene(t, { paidMeanwhile: 'cd'.repeat(32) });
+  assert.match(await script(), /PAY_ALREADY_SENT/);
+  assert.equal(s.broadcasts.length, 0);
+});
+
+test('extend for another amount, and nobody read that answer either: the first command again still gives its own', async (t) => {
+  const { s, run } = await scene(t);
+  s.job.status = 'in_progress';
+  await run(['extend', 'agent-1', JOB, '--amount', '1'], { deaf: true });
+  s.known = true;
+  await run(['extend', 'agent-1', JOB, '--amount', '0.5'], { deaf: true });
+  const { out } = await run(['extend', 'agent-1', JOB, '--amount', '1']);
+  assert.deepEqual([out.ok, out.resumed, out.extensionId, s.broadcasts.length, s.extensions.length], [true, true, 'ext-1', 1, 1], JSON.stringify(out));
+});
+
 test('pay: paid on the website after the command read the job: nothing is sent', async (t) => {
   const { s, run } = await scene(t, { paidMeanwhile: 'cd'.repeat(32) });
   const r = await run(['pay', 'agent-1', JOB]);

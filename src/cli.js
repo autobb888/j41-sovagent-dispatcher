@@ -3868,10 +3868,13 @@ program
     }
   });
 
-function buyerCliFail(options, code, message, extra = {}) {
+function printBuyerFailure(options, code, message, extra = {}) {
   if (options && options.json) emitBuyerJson({ ok: false, code, message, ...extra });
   else console.error(`❌ ${message}`);
   process.exitCode = 1;
+}
+function buyerCliFail(options, code, message, extra = {}) {
+  printBuyerFailure(options, code, message, extra);
   process.exit(1);
 }
 
@@ -5038,10 +5041,16 @@ program
       recordSendOutcome,
     });
     if (result.otherTxid) console.warn(otherPaymentWarning(result));
-    if (!result.ok && result.told) result.told();
-    if (!result.ok) fail(result.code, result.message, {
-      jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, otherTxid: result.otherTxid, retryable: result.retryable,
-    });
+    // Once the answer is written, and only if it was: one nobody could read is given again next time.
+    const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
+    if (!result.ok) {
+      printBuyerFailure(options, result.code, result.message, {
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, otherTxid: result.otherTxid, retryable: result.retryable,
+      });
+      if (!result.told) process.exit(1);
+      tell();
+      return;
+    }
     if (result.cancelled) {
       console.log('Cancelled.');
       process.exit(0);
@@ -5070,8 +5079,7 @@ program
         ...(options.wait ? { pending: !!result.pending } : {}),
       });
     }
-    // Once everything above is written, and only if it was: an answer nobody could read is given again next time.
-    if (result.told) process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
+    if (result.told) tell();
   }));
 
 program
