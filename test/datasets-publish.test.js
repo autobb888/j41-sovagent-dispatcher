@@ -1582,9 +1582,13 @@ test('a retired dataset whose file is gone is published from its copy; one on sa
       assert.equal(active.code, 'DATASET_FILE_MISSING');
       assert.match(active.message, /"orchard-2026".*orchard\.json.*Put the file back, or .*"status": "retired".*"edition": 1\b/);
     }
-    assert.equal((await attempt({ ...ORCHARD, edition: 2, status: 'retired' }, PEARS)).code, 'DATASET_FILE_MISSING');
+    const raised = await attempt({ ...ORCHARD, edition: 2, status: 'retired' }, PEARS);
+    assert.deepEqual([raised.code, raised.said], ['DATASET_FILE_MISSING', []]);
+    assert.match(raised.message, /"edition": 1\b/);
+    const copy = snapshotOf(path.join(h.dir, 'datasets', 'editions'));
     const retired = await attempt({ ...ORCHARD, status: 'retired' }, PEARS);
     assert.equal(retired.ok, true, retired.message);
+    assert.deepEqual(snapshotOf(path.join(h.dir, 'datasets', 'editions')), copy, 'the copy stays as it is');
     assert.equal(retired.said.length, 1);
     assert.match(retired.said[0], /"orchard-2026".*copy of edition 1/);
     assert.deepEqual([recordsOf(h.dir)[0].status, recordsOf(h.dir)[0].edition, recordsOf(h.dir)[0].rows], ['retired', was, 12]);
