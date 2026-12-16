@@ -103,6 +103,39 @@ test('the runtime publishes its intake binding at start and answers a request en
   assert.equal(onDisk.counters.calls, 9, 'stop flushes what is pending (R16)');
 });
 
+test('W3: the runtime compares its own node\'s height with Junction41\'s: well behind with a payment stuck, nobody\'s contract is taken and the owner\'s view says why', async () => {
+  const { ownerRoutes } = require('../src/harness-owner');
+  const sellerKey = testKey();
+  const buyerKey = testKey();
+  const client = fakeClient({ sellerKey, buyerKey });
+  let t = NOW;
+  let height = 1360000 - 12;
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
+    keystore: { isUnlocked: () => false }, client, chainvue: { ...kc.j41Source(client), getHeight: async () => height }, now: () => t,
+  });
+  await rt.first;
+  const TX = '4'.repeat(64);
+  rt.store.create('5'.repeat(64), { role: 'seller', id: 'c-old', state: 'ended', buyer: FEE, listing: 'svc-1', unconfirmed: [TX], unconfirmedAt: { [TX]: { since: NOW - 601, told: true } } });
+  const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
+  const ask = async () => {
+    const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-1',
+      termsHash: termsHash(TERMS), pay: sellerKey.address, feePay: FEE, ts: t });
+    client.records.set(req.record.id, req.record);
+    return (await rt.onContractEvent('contract.requested', req.record.id)).action;
+  };
+  const route = ownerRoutes({ registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, now: () => t * 1000, sellerRuntimes: () => new Map([['a1', rt]]) })
+    .find((r) => r.method === 'GET' && r.path === '/v1/owner/seller/contracts');
+  const old = async () => (await route.handler({})).body.data.find((c) => c.id === 'c-old').unconfirmed;
+  assert.equal(await ask(), 'full');
+  assert.match((await old()).text, /12 blocks behind/);
+  height = 1360000;
+  t += 60;
+  assert.equal(await ask(), 'accepted', 'the node has caught up');
+  assert.equal((await old()).closed, 'buyer');
+  rt.stop();
+});
+
 test('the runtime retires an old intake epoch only once its successor is 2 hours old', async () => {
   const sellerKey = testKey();
   const client = fakeClient({ sellerKey, buyerKey: testKey() });

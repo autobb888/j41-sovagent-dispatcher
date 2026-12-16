@@ -62,11 +62,11 @@ const TELL_AFTER_S = 230;
 /** Nothing more is accepted from the buyer whose payment it is. */
 const CLOSE_AFTER_S = 600;
 /**
- * Payments of this many different buyers stuck, and none confirmed since: this seller's node is the likely cause, so
- * nothing is accepted from anyone (closedTo). One buyer's are no reason to turn the others away: a payment that never
- * confirms costs its buyer next to nothing (fix round 1).
+ * Fix round 3: this seller's node is the cause when it is this many blocks (about ten minutes) behind Junction41's: then
+ * nothing is accepted from anyone, until it has caught up. Stuck payments alone are no reason to turn the other buyers away,
+ * however many there are: a payment that never confirms costs its buyer next to nothing.
  */
-const CLOSE_ALL_BUYERS = 3;
+const WELL_BEHIND = 10;
 /** The contract is ended when nothing else pays for its calls: the buyer is not held to a term it cannot use. */
 const END_AFTER_S = 3600;
 /**
@@ -100,34 +100,31 @@ function creditOf(rec, { held = 0n, unitPriceSats = null } = {}) {
 }
 
 /** Since when (seconds) a payment of this contract has not been confirmed by the seller's node, or null: none waits. */
-function unconfirmedSince(rec, { acked = true, after = -Infinity } = {}) {
-  const at = (rec.unconfirmed || []).map((t) => (rec.unconfirmedAt || {})[t]).filter((x) => x && (acked || !x.ack) && x.since > after).map((x) => x.since);
+function unconfirmedSince(rec, { acked = true } = {}) {
+  const at = (rec.unconfirmed || []).map((t) => (rec.unconfirmedAt || {})[t]).filter((x) => x && (acked || !x.ack)).map((x) => x.since);
   return at.length ? Math.min(...at) : null;
 }
 
-/**
- * The buyers with a payment stuck for over CLOSE_AFTER_S that the owner has not answered for, each with a contract it is
- * for. `after`: only of payments reported later than that.
- */
-function stuckBuyers(records, at, after = -Infinity) {
+/** The buyers with a payment stuck for over CLOSE_AFTER_S that the owner has not answered for, each with a contract it is for. */
+function stuckBuyers(records, at) {
   const out = new Map();
   for (const r of records) {
     if (r.role !== 'seller' || out.has(r.buyer)) continue;
-    const since = unconfirmedSince(r, { acked: false, after });
+    const since = unconfirmedSince(r, { acked: false });
     if (since !== null && at - since > CLOSE_AFTER_S) out.set(r.buyer, r);
   }
   return out;
 }
 
 /**
- * How many buyers' stuck payments keep this seller from accepting anyone's contract; 0: none do. Fix round 2: a node that
- * has confirmed a contract's payment (nodeShowedAt) was not the cause of what was already waiting then, so only payments
- * reported since count: three buyers naming payments that nobody made do not close a seller whose node works.
+ * How many blocks behind Junction41's node this seller's is, when that keeps it from accepting anyone's contract: payments
+ * are stuck, and it is well behind. 0: it does not (also when one of the two gives no height: it is not known to be why).
+ * `nodeLag`: createNodeLag (contract-tx-check.js), asked only while a payment is stuck.
  */
-function closedTo(records, at) {
-  const showed = records.reduce((last, r) => (r.role === 'seller' && r.nodeShowedAt > last ? r.nodeShowedAt : last), -Infinity);
-  const n = stuckBuyers(records, at, showed).size;
-  return n >= CLOSE_ALL_BUYERS ? n : 0;
+async function behindBy(records, at, nodeLag) {
+  if (!stuckBuyers(records, at).size) return 0;
+  const blocks = await nodeLag();
+  return blocks >= WELL_BEHIND ? blocks : 0;
 }
 
 const sha256Hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -165,6 +162,7 @@ function rebuildBuyerText(c) {
  * @param {null|((txid: string, want: {pay: string, amount: string, currency: string}) => Promise<boolean|null>)} o.txCheck -
  *   the seller's own node, when it has one (R3): a payment is credited only once it says the txid pays `want`; null is no
  *   answer (contract-tx-check.js)
+ * @param {() => Promise<number|null>} [o.nodeLag] - how many blocks that node is behind Junction41's (createNodeLag)
  * @param {number} [o.tellAfterS] - how long the runtime's short looks at an unconfirmed payment last
  * @param {(contractId: string) => void} [o.onUncredited] - a payment Junction41 reports was not credited (txCheck): the
  *   runtime reads the contract again soon
@@ -177,7 +175,7 @@ function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
-  unservable = null, onUncredited = () => {}, tellAfterS = TELL_AFTER_S,
+  unservable = null, onUncredited = () => {}, tellAfterS = TELL_AFTER_S, nodeLag = async () => null,
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -191,6 +189,13 @@ function createSellerEngine({
     store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'refused', reason });
     log(`${tag(c.nonce)} refused: ${reason}`);
     return { ok: false, reason };
+  }
+
+  async function answerFull(c) {
+    const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
+    const answer = { fullText, signature: await signer.signMessage(fullText) };
+    store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'full_pending', answer });
+    return send(c, store.get(c.nonce), 'full');
   }
 
   async function send(c, rec, okState) {
@@ -271,6 +276,14 @@ function createSellerEngine({
     // 2.
     const text = rebuildBuyerText(c);
     if (text === null || text !== c.buyerText) return fail(c.nonce, 'text_mismatch');
+    // W3 (I1 b): while this seller's node is well behind and does not show payments it was told of, another payment would wait
+    // the same way: answered full, which a buyer may ask again; a renewal too. Before the key check: a node that far behind
+    // cannot make one.
+    const behind = await behindBy(store.list(), now(), nodeLag);
+    if (behind) {
+      log(`${tag(c.nonce)} answered full: this dispatcher's own Verus node is ${behind} blocks behind Junction41's, and payments wait for it (contracts sold says more)`);
+      return answerFull(c);
+    }
     // 3.
     const who = await keyChecker.checkIdentity(c.buyer);
     if (!who || who.ok !== true) return fail(c.nonce, (who && who.reason) || 'identity_unchecked');
@@ -324,23 +337,14 @@ function createSellerEngine({
     const dataset = c.datasetId ?? null;
     const sold = store.list().filter((r) => r.role === 'seller');
     const held = sold.filter((r) => r.listing === c.listingId && (r.datasetId ?? null) === dataset && LIVE.includes(r.state)).length;
-    // W3 (I1 b): while this seller's node does not show payments it was told of, from several buyers (the node is behind),
-    // another payment would wait the same way: answered full, which a buyer may ask again; a renewal too.
     const stuck = stuckBuyers(sold, now());
-    const closed = closedTo(sold, now());
-    if (closed) log(`${tag(c.nonce)} answered full: payments of ${closed} buyers are not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
-    else if (stuck.has(c.buyer)) {
-      // One buyer's payment holds up that buyer only. Not answered full: Junction41 then shows a model listing as full to
-      // every buyer for 15 minutes. The request is kept nowhere: each reconcile asks it again while it lives.
+    if (stuck.has(c.buyer)) {
+      // W3 (I1 b): a payment the node does not show holds up its own buyer. Not answered full: Junction41 then shows a model
+      // listing as full to every buyer for 15 minutes. The request is kept nowhere: each reconcile asks it again while it lives.
       log(`${tag(c.nonce)} the buyer's own payment for contract ${stuck.get(c.buyer).id} is not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
       return fail(c.nonce, UNPAID);
     }
-    if (closed || (!pred && held >= max)) {
-      const fullText = buildContractFullText({ nonce: c.nonce, listing: c.listingId, ts: now() });
-      const answer = { fullText, signature: await signer.signMessage(fullText) };
-      store.create(c.nonce, { role: 'seller', id: c.id, buyer: c.buyer, listing: c.listingId, state: 'full_pending', answer });
-      return send(c, store.get(c.nonce), 'full');
-    }
+    if (!pred && held >= max) return answerFull(c);
     // 8.
     const kGrant = await openIntake(c);
     if (!kGrant) return refuse(c, 'intake_unopenable');
@@ -423,7 +427,6 @@ function createSellerEngine({
       store.update(c.nonce, (r) => {
         r.ledger.creditedSats = fresh.reduce((sum, p) => sum + toSats(p.amount), BigInt(r.ledger.creditedSats || '0')).toString();
         r.ledger.creditedTxids = [...creditedOf(r), ...fresh.map((p) => p.txid)];
-        if (txCheck) r.nodeShowedAt = now(); // closedTo
       });
       store.flush();
     }
@@ -808,4 +811,4 @@ async function runContractsCommand(action, args = [], o = {}, io = console, opts
   }
 }
 
-module.exports = { createSellerEngine, rebuildBuyerText, toSats, creditOf, unconfirmedSince, closedTo, CLOSE_AFTER_S, LIVE, runContractsCommand, ACCEPT_NOTE };
+module.exports = { createSellerEngine, rebuildBuyerText, toSats, creditOf, unconfirmedSince, behindBy, CLOSE_AFTER_S, LIVE, runContractsCommand, ACCEPT_NOTE };

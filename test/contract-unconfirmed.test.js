@@ -22,7 +22,9 @@ async function paid({ over = {}, credited = [{ txid: TX1, kind: 'initial', amoun
   const t = { at: NOW };
   const node = { shows: false, only: null, asked: [] };
   const txCheck = async (txid) => { node.asked.push(txid); return node.only ? node.only.includes(txid) || node.shows : node.shows; };
-  let w = await world({ txCheck, maxContracts, now: () => t.at, dataTerms: data ? { unitPrice: '0.5' } : {} });
+  const lag = { blocks: 0, asked: 0 };
+  const nodeLag = async () => { lag.asked += 1; return lag.blocks; };
+  let w = await world({ txCheck, nodeLag, maxContracts, now: () => t.at, dataTerms: data ? { unitPrice: '0.5' } : {} });
   const req = await (data ? w.dataRequest(over) : w.request(over));
   const id = req.record.id;
   assert.equal((await w.engine.onContractRequested(id)).action, 'accepted');
@@ -30,13 +32,13 @@ async function paid({ over = {}, credited = [{ txid: TX1, kind: 'initial', amoun
   set({ state: 'active', credited });
   await w.engine.onContractEvent('contract.active', id);
   return {
-    get w() { return w; }, node, req, id, nonce: req.nonce, set,
+    get w() { return w; }, node, lag, req, id, nonce: req.nonce, set,
     later(s) { t.at = NOW + s; },
     at: () => t.at - NOW,
     /** A request of one buyer, on the model listing or on the dataset. */
-    async request({ by = BUYER, data: d = false, ...o } = {}) {
-      if (!w.buyers.has(by)) w.buyers.set(by, testKey());
-      return (d ? w.dataRequest : w.request)({ buyer: by, buyerKey: w.buyers.get(by), ...o });
+    async request({ by = BUYER, data: d = false, unchecked = false, ...o } = {}) {
+      if (!w.buyers.has(by) && !unchecked) w.buyers.set(by, testKey());
+      return (d ? w.dataRequest : w.request)({ buyer: by, buyerKey: w.buyers.get(by) || testKey(), ...o });
     },
     /** A contract that a buyer pays and the node does not show. */
     async buy(by) {
@@ -58,7 +60,7 @@ async function paid({ over = {}, credited = [{ txid: TX1, kind: 'initial', amoun
     async restart() {
       w.store.stop();
       const { records, ends } = w;
-      w = await world({ txCheck, maxContracts, now: () => t.at, storeDir: w.dir, keys: w, j41: records });
+      w = await world({ txCheck, nodeLag, maxContracts, now: () => t.at, storeDir: w.dir, keys: w, j41: records });
       w.ends.push(...ends);
     },
   };
@@ -125,61 +127,42 @@ test('(b) after 10 minutes nothing more is accepted from the buyer whose payment
   assert.equal(d.w.store.get(req.nonce).state, 'accepted', 'the same request, at the reconcile after');
 });
 
-test('(b) one buyer\'s stuck payments, or two buyers\', hold up nobody else on any listing; three buyers\' hold up everybody, until one is gone', async () => {
+test('(b) stuck payments hold up nobody but their buyers while this seller\'s node is level with Junction41\'s, however many buyers they are of', async () => {
   const c = await paid({ maxContracts: 100 });
-  const late = async (b) => { const r = await c.buy(b); c.later(c.at() + 11 * MIN); return r; };
-  await c.buy(BUYERS[0]);
-  await c.buy(BUYERS[0]);
+  for (const b of BUYERS.slice(0, 3)) { await c.buy(b); await c.buy(b); }
   c.later(11 * MIN);
-  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[1], data }), 'accepted', 'three payments, one buyer');
-  assert.ok(c.w.answers.every((a) => !a.body.fullText));
-  const two = await late(BUYERS[1]);
-  for (const data of [false, true]) {
-    assert.equal(await c.ask({ by: BUYERS[2], data }), 'accepted', 'two buyers');
-    assert.equal(await c.ask({ by: BUYERS[1], data }), 'payment_unconfirmed');
+  for (const blocks of [0, 9, null]) {
+    c.lag.blocks = blocks; // null: one of the two gave no height
+    for (const data of [false, true]) {
+      assert.equal(await c.ask({ by: BUYERS[3], data }), 'accepted', String(blocks));
+      for (const by of BUYERS.slice(0, 3)) assert.equal(await c.ask({ by, data }), 'payment_unconfirmed');
+    }
   }
-  const three = await c.buy(BUYERS[2]);
-  c.later(c.at() + 10 * MIN);
-  assert.equal(await c.ask({ by: BUYERS[3] }), 'accepted', 'the third is not over 10 minutes yet');
-  c.later(c.at() + 1);
-  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[3], data }), 'full', 'three buyers');
-  assert.match(c.w.answers.at(-1).body.fullText, /^J41-CONTRACT-FULL\|/);
-  assert.equal(await c.ask({ by: BUYERS[2], pred: three.nonce }), 'full', 'a renewal too');
-  assert.ok(c.w.logs.some((l) => /full: payments of 3 buyers.*not confirmed/.test(l)), 'the log says why');
-  await c.restart();
-  assert.equal(await c.ask({ by: BUYERS[3] }), 'full', 'a restart does not reset it');
-  await c.w.engine.endSoldById(two.record.id); // the owner answers for one
-  assert.equal(await c.ask({ by: BUYERS[3] }), 'accepted');
-  assert.equal(await c.ask({ by: BUYERS[2] }), 'payment_unconfirmed');
+  assert.ok(c.w.answers.every((a) => !a.body.fullText));
 });
 
-test('(b) three buyers\' stuck payments hold up nobody else while the node confirms other payments: only those that came after the last one it confirmed count', async () => {
+test('(b) while this seller\'s node is well behind Junction41\'s and one payment is stuck, nothing is accepted from anybody; once it has caught up, it is', async () => {
   const c = await paid({ maxContracts: 100 });
-  // Three buyers that name payments nobody made, each from its first minute on; a fourth buyer's is real.
-  await c.buy(BUYERS[1]); await c.buy(BUYERS[2]);
-  c.later(5 * MIN);
-  const real = await c.request({ by: BUYERS[3] });
-  assert.equal((await c.w.engine.onContractRequested(real.record.id)).action, 'accepted');
-  c.set({ state: 'active', credited: [{ txid: TX2, kind: 'initial', amount: '5' }] }, real.record.id);
-  c.node.only = [TX2];
-  await c.w.engine.onContractEvent('contract.active', real.record.id);
-  assert.equal(c.w.store.get(real.nonce).ledger.creditedTxids.length, 1);
-  c.later(11 * MIN);
-  const open = async (why) => { for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[3], data }), 'accepted', why); };
-  await open('the node confirmed a payment since theirs');
-  assert.equal(await c.ask({ by: BUYERS[2] }), 'payment_unconfirmed', 'each of the three still waits for its own');
+  c.lag.blocks = 10;
+  const asked = c.lag.asked;
+  c.later(10 * MIN);
+  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[1], data }), 'accepted', 'no payment is stuck yet');
+  assert.equal(c.lag.asked, asked, 'and nothing is asked for that');
+  c.later(10 * MIN + 1);
+  // A node that far behind cannot check the buyer's keys either.
+  c.w.buyers.delete(BUYERS[1]);
+  for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[1], data, unchecked: true }), 'full');
+  assert.match(c.w.answers.at(-1).body.fullText, /^J41-CONTRACT-FULL\|/);
+  assert.equal(await c.ask({ pred: c.nonce }), 'full', 'a renewal too');
+  assert.ok(c.w.logs.some((l) => /full: .*own Verus node is 10 blocks behind/.test(l)), 'the log says why');
   await c.restart();
-  await open('also after a restart');
-  // From here on the node confirms nothing: two buyers' new payments are not enough, whatever is stuck from before.
-  c.later(12 * MIN);
-  const FRESH = ['iSnpbvt1EX7PTrz9CPBfq9fdqK4EXgUZdp', 'iCEMXWgTJ3zdjt4qUD5YgzUZoF69gNtXGP', 'iDJaidCodMAsaB9jH4xT8fB14VZRt4ZpPx'];
-  await c.buy(FRESH[0]); await c.buy(FRESH[1]);
-  c.later(23 * MIN);
-  await open('two since then');
-  await c.buy(FRESH[2]);
-  c.later(34 * MIN);
-  assert.equal(await c.ask({ by: BUYERS[3] }), 'full', 'three since then: the node is behind');
-  assert.ok(c.w.logs.some((l) => /full: payments of 3 buyers.*not confirmed/.test(l)), 'those three');
+  assert.equal(await c.ask({ by: BUYERS[1] }), 'full', 'a restart does not reset it');
+  c.lag.blocks = 2;
+  assert.equal(await c.ask({ by: BUYERS[1] }), 'accepted', 'the node has caught up');
+  assert.equal(await c.ask(), 'payment_unconfirmed', 'whose payment it still does not show');
+  c.lag.blocks = 500;
+  await c.w.engine.endSoldById(c.id); // the owner answers for the one that is stuck
+  assert.equal(await c.ask({ by: BUYERS[1] }), 'accepted', 'nothing waits for the node (its key checks have their own rule)');
 });
 
 test('(b) the payment of a contract that is over still holds up its buyer, and is still looked up, until the node shows it or the owner has answered for it', async () => {

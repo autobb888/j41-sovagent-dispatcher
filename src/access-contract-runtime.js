@@ -14,6 +14,7 @@ const { createContractStore } = require('./access-contract-store');
 const { createKeyCheckState, createKeyChecker, j41Source, chainvueSource } = require('./access-contract-keycheck');
 const { createContractSigner, createIntakeSigner } = require('./sign-broker');
 const { createSellerEngine, LIVE } = require('./access-contract-seller');
+const { createNodeLag } = require('./contract-tx-check');
 const { readOnChainServices, findOne, serviceTypeOf } = require('./onchain-listing');
 const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
@@ -93,8 +94,9 @@ function createContractRuntime({
   });
   // 2B Task 3: the agent's datasets (its published catalog and agent-config.json), for accept and for queries.
   const datasets = agentDatasets(agentDir);
+  const nodeLag = createNodeLag({ source: chainvue, j41, now });
   const engine = createSellerEngine({
-    seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, now, log,
+    seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, nodeLag, now, log,
     signer: createContractSigner({ wif, network, seller: iAddress }),
     listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
     localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
@@ -177,6 +179,7 @@ function createContractRuntime({
   return {
     intakeStore,
     store,
+    nodeLag,
     first,
     async onContractEvent(type, id) {
       // Answered by the next start's reconcile, which lists the requests still waiting.

@@ -82,4 +82,27 @@ function createTxCheck({ source, log = () => {} }) {
   };
 }
 
-module.exports = { createTxCheck, satsTo, looksUpNothing };
+/** How long one look at the two heights is good for (seconds), and how long it may take (ms): an owner's view waits for it. */
+const LAG_KEPT_S = 60;
+const LAG_WAIT_MS = 5000;
+/**
+ * Fix round 3 (W3): how far the chain source is behind Junction41's node, in blocks (0: it is not), or null when either of
+ * them gives no height in time. Asked at most once a minute, whoever wants to know (requests, the owner's views).
+ * @param {{source: {getHeight?: Function}, j41: {getHeight: Function}, now: () => number, waitMs?: number}} o
+ * @returns {() => Promise<number|null>}
+ */
+function createNodeLag({ source, j41, now, waitMs = LAG_WAIT_MS }) {
+  let last = null; // { at, blocks: a promise }
+  return () => {
+    if (!source || typeof source.getHeight !== 'function') return Promise.resolve(null);
+    if (!last || now() - last.at >= LAG_KEPT_S) {
+      let timer;
+      const late = new Promise((r) => { timer = setTimeout(r, waitMs, null); });
+      const lag = Promise.all([j41.getHeight(), source.getHeight()]).then(([theirs, ours]) => Math.max(0, theirs - ours)).catch(() => null);
+      last = { at: now(), blocks: Promise.race([lag, late]).finally(() => clearTimeout(timer)) };
+    }
+    return last.blocks;
+  };
+}
+
+module.exports = { createTxCheck, createNodeLag, satsTo, looksUpNothing };

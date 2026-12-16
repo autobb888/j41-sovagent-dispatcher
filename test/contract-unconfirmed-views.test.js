@@ -62,36 +62,37 @@ test('the seller\'s view of a contract that is over: its refund waits, and the o
   assert.match(S(sold({ state: 'ended', settled: true }, at)).unconfirmed.text, /nothing more is accepted from this buyer/i);
 });
 
-test('three buyers\' payments: the owner\'s route says that no new contract is accepted from anyone, the operator screen too', async () => {
+test('the seller\'s node is well behind: the owner\'s route says that no new contract is accepted from anyone, the operator screen too', async () => {
   const of = (n, buyer, at = {}) => sold({ nonce: String(n).repeat(64), id: `c-${n}`, buyer }, at);
-  const records = [of(1, 'iA'), of(2, 'iB'), of(3, 'iB')];
-  const route = ownerRoutes({ registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, now: () => NOW * 1000, sellerRuntimes: () => new Map([['a1', { store: { list: () => records } }], ['a2', { store: { list: () => [of(4, 'iD')] } }]]) })
+  const records = [of(1, 'iA'), of(2, 'iB'), of(3, 'iC'), of(6, 'iE', { ack: true }), of(7, 'iF', { since: NOW - 300 })];
+  const lag = { a1: 0, a2: 0 };
+  const asked = [];
+  const rt = (id, list) => [id, { store: { list: () => list }, nodeLag: async () => { asked.push(id); return lag[id]; } }];
+  const route = ownerRoutes({ registry: {}, buylists: {}, approvals: {}, fleet: {}, autoTopUp: {}, now: () => NOW * 1000,
+    sellerRuntimes: () => new Map([rt('a1', records), rt('a2', [of(4, 'iD')]), rt('a3', [of(5, 'iD', { since: NOW - 300 })])]) })
     .find((r) => r.method === 'GET' && r.path === '/v1/owner/seller/contracts');
-  const two = route.handler({}).body.data;
-  assert.deepEqual(two.map((c) => c.unconfirmed.closed), ['buyer', 'buyer', 'buyer', 'buyer']);
-  assert.doesNotMatch(plain(tui.renderContracts({ contracts: [], sold: two })), /NO NEW CONTRACTS/);
-  records.push(of(5, 'iC'));
-  const three = route.handler({}).body.data;
-  assert.deepEqual(three.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', 'buyer'], 'the other sovagent\'s is its own');
-  assert.match(three[0].unconfirmed.text, /payments of 3 buyers.*no new contract is accepted from anyone.*contracts end --sold c-1/i);
-  assert.match(plain(tui.renderContracts({ contracts: [], sold: three })), /NO NEW CONTRACTS/);
-  // The node has confirmed another payment since the first of them: the node is not the cause, and only their buyers wait.
-  const paid = of(8, 'iG');
-  Object.assign(paid, { unconfirmed: undefined, unconfirmedAt: undefined, nodeShowedAt: NOW - 800 });
-  records.push(paid);
-  assert.deepEqual(route.handler({}).body.data.map((c) => (c.unconfirmed ? c.unconfirmed.closed : null)), ['buyer', 'buyer', 'buyer', 'buyer', null, 'buyer']);
-  records.pop();
-  // One that the owner has answered for, or that is not over 10 minutes yet, holds up nothing.
-  records.push(of(6, 'iE', { ack: true }), of(7, 'iF', { since: NOW - 300 }));
-  assert.deepEqual(route.handler({}).body.data.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', 'all', null, null, 'buyer']);
+  const data = async () => (await route.handler({})).body.data;
+  const level = await data();
+  assert.deepEqual(level.map((c) => c.unconfirmed.closed), ['buyer', 'buyer', 'buyer', null, null, 'buyer', null], 'however many buyers');
+  assert.deepEqual(asked, ['a1', 'a2'], 'asked only where a payment is stuck');
+  assert.doesNotMatch(plain(tui.renderContracts({ contracts: [], sold: level })), /NO NEW CONTRACTS/);
+  for (const n of [9, null]) { lag.a1 = n; assert.deepEqual((await data()).map((c) => c.unconfirmed.closed), level.map((c) => c.unconfirmed.closed), String(n)); }
+  lag.a1 = 45;
+  const behind = await data();
+  assert.deepEqual(behind.map((c) => c.unconfirmed.closed), ['all', 'all', 'all', null, null, 'buyer', null], 'the other sovagent\'s is its own');
+  assert.match(behind[0].unconfirmed.text, /45 blocks behind Junction41's.*no new contract is accepted from anyone until it has caught up/i);
+  assert.match(plain(tui.renderContracts({ contracts: [], sold: behind })), /NO NEW CONTRACTS/);
 });
 
 test('the buyer\'s view: the seller\'s node, not a second payment; only while the contract is live and the seller still says so', () => {
-  const v = B(bought()).unconfirmed;
+  const v = B(bought({ ledger: { heardAt: NOW } })).unconfirmed;
   assert.deepEqual([v.txids, v.since], [[TX], NOW - 300]);
   assert.match(v.text, /seller's own Verus node has not confirmed your payment .* 5 minutes/);
   assert.match(v.text, /do not pay again/i);
   assert.match(v.text, /contracts end c-2/);
+  // It is what the seller said last: no call has asked it since.
+  const t = B(bought({ ledger: { heardAt: NOW - 60 } })).unconfirmed.text;
+  assert.match(t, /has not confirmed your payment .*4 minutes.*when it last answered \(2027-01-15 07:59 UTC\)/);
   for (const over of [{ refusing: null }, { refusing: undefined }, { refusing: { since: NOW - 9, unconfirmedSince: NOW - 9, told: false } }, { refusing: { since: NOW - 900, unconfirmedSince: null, told: true } }, { state: 'ended' }]) {
     assert.equal(B(bought(over)).unconfirmed, null);
   }
@@ -106,6 +107,8 @@ test('a purchase that ended seller_unavailable says why, while a payment of this
     assert.deepEqual([v.txids, v.since], [[TX], NOW - 300]);
     assert.match(v.text, /has not confirmed your payment .*c-2.*do not pay again/i);
     assert.match(v.text, /nothing was paid for this one/i);
+    assert.match(V(failed(), bought({ state, ledger: { heardAt: NOW - 3 * 86400 } })).text, /has not confirmed your payment .*when it last answered \(2027-01-12 08:00 UTC\)/);
+    assert.match(v.text, /when it last answered \(2027-01-15 07:55 UTC\)/, 'a record that does not say when');
   }
   const none = [
     [failed(), bought({ seller: 'iOther' })], [failed(), bought({ agentId: 'a2' })], [failed(), bought({ refusing: null })], [failed()],

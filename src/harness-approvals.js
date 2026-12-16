@@ -157,6 +157,16 @@ function verifyAuditLog(dir = DEFAULT_DIR()) {
 }
 
 /**
+ * Fix round 3 (W3): when the seller of a bought contract last answered on it ({at, in seconds, text}). What it said then is
+ * all that the buyer knows: nothing has asked it since.
+ */
+function lastAnswered(c) {
+  const heard = c.ledger && c.ledger.heardAt;
+  const at = Number.isInteger(heard) ? heard : c.refusing.unconfirmedSince;
+  return { at, text: `when it last answered (${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC)` };
+}
+
+/**
  * Fix round 2 (W3): a seller whose own Verus node does not show a payment of this buyer's leaves every new request of that
  * buyer unanswered (access-contract-seller.js), also once the contract the payment was for is over. `records`: one buyer's
  * contracts. What the owner is told of it: {txids, since, text}, or null when no payment to this seller stood unconfirmed
@@ -171,7 +181,7 @@ function unconfirmedWith(records, seller) {
   const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
   return {
     txids, since,
-    text: `The seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for contract ${c.id}. Until it does, that seller leaves your new requests unanswered, and they end seller_unavailable. `
+    text: `The seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for contract ${c.id}: so it was ${lastAnswered(c).text}. Until it does, that seller leaves your new requests unanswered, and they end seller_unavailable. `
       + 'Junction41 has that payment: do not pay again.',
   };
 }
@@ -948,5 +958,5 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
 
 module.exports = {
   defaultAlias, listingRefusal, datasetTerms,
-  createApprovals, unconfirmedWith, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
+  createApprovals, unconfirmedWith, lastAnswered, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

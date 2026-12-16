@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createTxCheck } = require('../src/contract-tx-check.js');
+const { createTxCheck, createNodeLag } = require('../src/contract-tx-check.js');
 const { chainSourceFromConfig } = require('../src/access-contract-keycheck.js');
 
 const TX = 'ab'.repeat(32);
@@ -80,4 +80,25 @@ test('the chain source reads a transaction with getrawtransaction, and null for 
     node.closeAllConnections();
     node.close();
   }
+});
+
+test('how far the node is behind Junction41\'s: in blocks, asked once a minute, and not known while either gives no height in time', async () => {
+  const h = { theirs: 1000, ours: 988 };
+  const asked = [];
+  let at = 5000;
+  const of = (who) => ({ getHeight: async () => { asked.push(who); if (h[who] instanceof Error) throw h[who]; return h[who]; } });
+  const lag = createNodeLag({ source: of('ours'), j41: of('theirs'), now: () => at, waitMs: 20 });
+  assert.deepEqual(await Promise.all([lag(), lag()]), [12, 12]);
+  h.ours = 1000;
+  at += 59;
+  assert.equal(await lag(), 12);
+  assert.deepEqual(asked, ['theirs', 'ours']);
+  at += 1;
+  assert.equal(await lag(), 0);
+  for (const [ours, theirs, want] of [[1005, 1000, 0], [new Error('x'), 1000, null], [900, new Error('x'), null], [new Promise(() => {}), 1000, null], [900, new Promise(() => {}), null], [900, 1000, 100]]) {
+    Object.assign(h, { ours, theirs });
+    at += 60;
+    assert.equal(await lag(), want);
+  }
+  assert.equal(await createNodeLag({ source: {}, j41: of('theirs'), now: () => at })(), null, 'a source without heights');
 });

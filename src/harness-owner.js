@@ -22,8 +22,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay } = require('./harness-buylist');
 const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
-const { unconfirmedWith } = require('./harness-approvals');
-const { unconfirmedSince, closedTo, CLOSE_AFTER_S } = require('./access-contract-seller');
+const { unconfirmedWith, lastAnswered } = require('./harness-approvals');
+const { unconfirmedSince, behindBy, CLOSE_AFTER_S } = require('./access-contract-seller');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const RETRY_MS = 5 * 60 * 1000;
@@ -315,13 +315,13 @@ function closingOf(c) {
 // operator screen, the web page). `at` is now, in seconds. null: nothing to say.
 const lasted = (s) => { const n = Math.max(1, Math.floor(s / 60)); return n < 120 ? `${n} minute${n === 1 ? '' : 's'}` : `${Math.floor(n / 60)} hours`; };
 /** The contract this dispatcher bought: what its seller answers (the engine's `refusing`), once the owner has been told. */
-function unconfirmedBought(c, at) {
+function unconfirmedBought(c) {
   const r = c.refusing;
   if (c.state !== 'active' || !r || !r.told || !Number.isInteger(r.unconfirmedSince)) return null;
   const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
   return {
     txids, since: r.unconfirmedSince,
-    text: `The seller answers no calls: the seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for ${lasted(at - r.unconfirmedSince)}. Junction41 has the payment: do not pay again. `
+    text: `The seller answers no calls: the seller's own Verus node has not confirmed your payment (${txids.join(', ')}): it had waited ${lasted(lastAnswered(c).at - r.unconfirmedSince)} for it ${lastAnswered(c).text}. Junction41 has the payment: do not pay again. `
       + `Calls work once that node shows it. An honest seller ends the contract after an hour, and Junction41 works out your refund; to end it yourself: contracts end ${c.id}`,
   };
 }
@@ -333,15 +333,15 @@ function leftUnanswered(c, records) {
 }
 /**
  * The contract this dispatcher sold: its payments that this dispatcher's node has not confirmed, once the short looks ran
- * out. `closed`: whose new contracts they hold up, 'buyer' (this buyer's), 'all' (`stuck` buyers' payments of the
- * same sovagent close it to everyone) or null. A settled contract that the owner has answered for has nothing left to say.
+ * out. `closed`: whose new contracts they hold up, 'buyer' (this buyer's), 'all' (the node is `behind` by so many blocks,
+ * which closes the sovagent to everyone) or null. A settled contract that the owner has answered for has nothing left to say.
  */
-function unconfirmedSold(c, at, stuck) {
+function unconfirmedSold(c, at, behind) {
   const held = Object.entries(c.unconfirmedAt || {}).filter(([, x]) => x.told || x.ack);
   const open = unconfirmedSince(c, { acked: false });
   if (!held.length || (c.settled && open === null)) return null;
   const since = Math.min(...held.map(([, x]) => x.since));
-  const closed = open === null || at - open <= CLOSE_AFTER_S ? null : stuck ? 'all' : 'buyer';
+  const closed = open === null || at - open <= CLOSE_AFTER_S ? null : behind ? 'all' : 'buyer';
   const live = ['active', 'paused', 'suspended'].includes(c.state);
   const txids = held.map(([t]) => t);
   return {
@@ -349,8 +349,8 @@ function unconfirmedSold(c, at, stuck) {
     text: `${live ? '' : 'This contract is over. '}Your own Verus node has not confirmed the payment that Junction41 reports (${txids.join(', ')}) for ${lasted(at - since)}. Check that it is running and in sync. `
       + (live ? 'Calls that only this payment would pay for are refused, and after an hour the contract is ended. ' : '')
       + 'A refund of money your node has not seen is held until it does, or until you approve it: refunds list'
-      + (closed ? `. ${closed === 'all' ? `Payments of ${stuck} buyers are not confirmed, so no new contract is accepted from anyone` : 'Nothing more is accepted from this buyer'} `
-        + `until your node shows the payment${closed === 'all' ? 's' : ''}, or until you ${live ? 'end this contract' : 'answer for it'}: contracts end --sold ${c.id}` : ''),
+      + (closed === 'all' ? `. Your node is ${behind} blocks behind Junction41's, so no new contract is accepted from anyone until it has caught up` : '')
+      + (closed === 'buyer' ? `. Nothing more is accepted from this buyer until your node shows the payment, or until you ${live ? 'end this contract' : 'answer for it'}: contracts end --sold ${c.id}` : ''),
   };
 }
 function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000), records = [] }) {
@@ -366,7 +366,7 @@ function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000)
     paymentUnknown: unknownPayments(c),
     // Wiring fix wave (audit 5): payments that went out and that Junction41 has not taken yet (they are being reported).
     paymentUnreported: unreportedPayments(c),
-    unconfirmed: unconfirmedBought(c, at) || leftUnanswered(c, records),
+    unconfirmed: unconfirmedBought(c) || leftUnanswered(c, records),
     // 1F: the end-of-contract review: the harness's rating, and whether it was sent.
     review: c.review ? { rating: c.review.rating ?? null, sent: c.review.sent === true, optedOut: c.review.optedOut === true } : null,
     // 1E: what the local record holds for the owner's contract table. null = not held (the page says "not reported").
@@ -384,13 +384,13 @@ function buyerView(c, { approvals, autoTopUp, at = Math.floor(Date.now() / 1000)
     dispute: c.dispute ? { id: c.dispute.id ?? null, state: c.dispute.state ?? null, how: c.dispute.how ?? null } : null,
   };
 }
-/** `stuck`: how many buyers' stuck payments close this sovagent to everyone (closedTo), or 0. */
-function sellerView(agentId, c, at = Math.floor(Date.now() / 1000), stuck = 0) {
+/** `behind`: by how many blocks the node is behind, when that closes this sovagent to everyone (behindBy), or 0. */
+function sellerView(agentId, c, at = Math.floor(Date.now() / 1000), behind = 0) {
   return {
     agentId, localId: c.nonce, id: c.id || null, state: c.state, listing: c.listing, kind: c.kind || 'model', datasetId: c.kind === 'data' ? c.datasetId || null : null,
     mode: c.mode, term: c.term ?? null, buyer: c.buyer || null,
     price: c.price || null, currency: c.currency || null, credited: ((c.ledger && c.ledger.creditedTxids) || []).length,
-    unconfirmed: unconfirmedSold(c, at, stuck),
+    unconfirmed: unconfirmedSold(c, at, behind),
     sovguard: typeof c.sovguard === 'boolean' ? c.sovguard : null,
     settlement: settlementOf(c),
     refundOwed: refundOwedOf(c, { buyer: false }), // what the seller must pay, once settled
@@ -401,15 +401,14 @@ function sellerView(agentId, c, at = Math.floor(Date.now() / 1000), stuck = 0) {
 /** The owner routes for harnesses, buy lists, buyer contracts, spend and the seller side. */
 function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now = Date.now }) {
   const harness = (id) => registry.get(id); // 404 when unknown
-  const sellers = () => {
-    const out = [];
-    for (const [agentId, rt] of sellerRuntimes() || new Map()) {
+  const sellers = async () => {
+    const all = await Promise.all([...(sellerRuntimes() || new Map())].map(async ([agentId, rt]) => {
       const records = (rt.store && rt.store.list()) || [];
       const at = Math.floor(now() / 1000);
-      const stuck = closedTo(records, at);
-      for (const c of records) if (c.role === 'seller') out.push(sellerView(agentId, c, at, stuck));
-    }
-    return out;
+      const behind = await behindBy(records, at, rt.nodeLag || (async () => null));
+      return records.filter((c) => c.role === 'seller').map((c) => sellerView(agentId, c, at, behind));
+    }));
+    return all.flat();
   };
   return [
     { method: 'GET', path: '/v1/owner/harnesses', handler: () => ({ status: 200, body: { data: registry.list() } }) },
@@ -469,7 +468,7 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
       }),
     },
     { method: 'GET', path: '/v1/owner/spend', handler: () => ({ status: 200, body: { data: spend() } }) },
-    { method: 'GET', path: '/v1/owner/seller/contracts', handler: () => ({ status: 200, body: { data: sellers() } }) },
+    { method: 'GET', path: '/v1/owner/seller/contracts', handler: guard(async () => ({ status: 200, body: { data: await sellers() } })) },
     // 1F Task 8: the seller's open contract disputes, and the owner's answer (nothing answers on its own).
     {
       method: 'GET', path: '/v1/owner/seller/disputes', handler: () => {

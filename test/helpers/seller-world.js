@@ -39,7 +39,7 @@ function dataRecordOf(terms, over = {}) {
     catalogState: 'verified', ...over };
 }
 
-async function world({ maxContracts = 2, listingOver = {}, txCheck = null, storeDir = null, dataTerms = {}, keys = null, now = () => NOW, j41 = null } = {}) {
+async function world({ maxContracts = 2, listingOver = {}, txCheck = null, nodeLag = null, storeDir = null, dataTerms = {}, keys = null, now = () => NOW, j41 = null } = {}) {
   // `keys`: another world's keys, for a restart over the same store (storeDir).
   const sellerKey = keys ? keys.sellerKey : testKey();
   const buyerKey = keys ? keys.buyerKey : testKey();
@@ -122,7 +122,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, store
     signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
     localDataset: (id) => datasets.local.get(id) || null, payAddresses: [PAY],
-    now, log: (l) => logs.push(l), txCheck, emit: (type, data) => events.push({ type, data }),
+    now, log: (l) => logs.push(l), txCheck, ...(nodeLag ? { nodeLag } : {}), emit: (type, data) => events.push({ type, data }),
     // As the runtime's (unservableReason over what resolve finds): an id that is no declared dataset is unservable too, so
     // a model contract (no dataset) asked about by mistake is not excused here.
     unservable: (id) => datasets.unservable.get(id) || (datasets.local.has(id) ? null : 'dataset_undeclared'),
