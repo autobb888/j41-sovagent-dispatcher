@@ -281,9 +281,9 @@ for (const word of Object.keys(WOKEN)) {
   });
 }
 
-test('2: a contract read active, active before too, has not just woken', async (t) => {
+test('2: a contract that has just begun, or is read active once more, has not just woken', async (t) => {
   for (const word of Object.keys(WOKEN)) {
-    const w = await active(t);
+    const w = await wiredActive(t); // its first minute
     await w.engine.onContractEvent('contract.active', w.id);
     always(w, 409, word);
     for (let i = 1; i <= 2; i += 1) { assert.equal(await said(w), word); assert.deepEqual(counts(w), [i, i], word); }
@@ -644,6 +644,7 @@ test('minor 3: a pass has no credit to hold; a call that never reached the selle
   assert.deepEqual(counts(w), [2, 1]);
   const u = await active(t);
   await u.call();
+  u.store.update(u.localId, (r) => { r.ledger.cp.at = u.clock; }); // no checkpoint is due: the call itself goes out
   u.server.rules.relay = () => E(502, 'SELLER_UNREACHABLE');
   await assert.rejects(u.call());
   u.server.rules.relay = null;
