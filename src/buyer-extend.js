@@ -186,7 +186,7 @@ async function runBuyerExtend({
     const command = `j41-dispatcher extend ${buyerAgentId} ${job.id} --amount ${Number(ext.amount)}`;
     return {
       dir: notesDir, jobId: ext.id, buyer: buyerAgentId, amount: Number(ext.amount), outputs, kind: 'extension', stamps, force,
-      platformTxid: ext.agentTxid || null,
+      platformTxid: OVER.has(ext.status) ? null : ext.agentTxid || null, // one that died says nothing about ours
       askPlatform: async () => {
         const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id) || {};
         if (OVER.has(fresh.status)) throw new Error(`EXTEND_REJECTED: ${overText(fresh)}`);
@@ -241,7 +241,7 @@ async function runBuyerExtend({
     const over = Boolean(started) && OVER.has(started.status);
     if (over && payAgain) {
       told(started)(); // nobody takes a payment for it any more: a new one is asked for below
-    } else if (over && started.agentTxid) {
+    } else if (over && started.agentTxid && started.agentTxid === note.txid) {
       return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${started.agentTxid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
         started, { txid: started.agentTxid, status: started.status }), told: told(started) };
     } else if (note) {
@@ -319,7 +319,7 @@ async function runBuyerExtend({
   try {
     const outputs = extensionOutputs(job, amt);
     if (autonomous) {
-      const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attempts: replaces ? attemptsOf(notesDir, ext.id) : 0 });
+      const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
       if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
     }
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: () => send(outputs) });
@@ -342,7 +342,7 @@ function refuseThrown(refuse, e, ext) {
 }
 
 /** The spend gate, for a run nobody confirms. null = go ahead. */
-async function spendDenied({ client, job, ext, outputs, list, gate, attempts }) {
+async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn }) {
   const sellerId = job.sellerVerusId || job.seller;
   let payInfo = null;
   if (typeof client.getAgentPaymentAddress === 'function') {
@@ -356,10 +356,11 @@ async function spendDenied({ client, job, ext, outputs, list, gate, attempts }) 
   if (!expected.length) return { code: 'RECIPIENT_UNRESOLVED', message: 'No on-chain address for the seller.' };
   const amount = Number(ext.amount);
   // The ledger counts every payment of the job: the hire and settled extensions (in job.amount), those still on their way,
-  // and a payment of this one that may have gone out.
+  // and what this machine sent for this one, or for one that is over: that may have gone out too.
   const underway = list.filter((e) => e.id !== ext.id && e.status === 'approved' && e.agentTxid).reduce((n, e) => n + Number(e.amount), 0);
+  const sentBefore = list.filter((e) => e.id !== ext.id && OVER.has(e.status)).reduce((n, e) => n + Number(e.amount) * attemptsOn(e), 0);
   const g = gate({
-    jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount, jobPrice: (Number(job.amount) || 0) + underway + amount * (1 + attempts),
+    jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount, jobPrice: (Number(job.amount) || 0) + underway + sentBefore + amount * (1 + attemptsOn(ext)),
     kind: 'payment', expectedRecipients: expected,
   });
   return g.allowed ? null : { code: 'SPEND_DENIED', message: g.reason, retryable: Boolean(g.retryable) };

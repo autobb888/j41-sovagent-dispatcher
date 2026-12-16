@@ -416,6 +416,34 @@ test('the payment of this machine died: that is said once, and the next extend b
   assert.equal((await extend({ client: a.client, p: a.p })).r.extensionId, 'ext-2');
 });
 
+test('another payment for the extension died, and this machine sent one too: that one may have gone out, so nothing is sent without --pay-again', async () => {
+  for (const ours of [undefined, 'ab'.repeat(32)]) {
+    const a = await extend({ sendMultiPayment: unclear(ours) });
+    a.p.stamps.clear();
+    Object.assign(a.client.list[0], PAID, { status: 'closed', agentTxid: 'cd'.repeat(32) });
+    a.client.payExtension = async () => { throw Object.assign(new Error('Extension is closed'), { code: 'EXTENSION_NOT_PAYABLE', statusCode: 400 }); };
+    for (let i = 0; i < 2; i++) {
+      const { r, sent } = await extend({ client: a.client, p: a.p });
+      assert.deepEqual([r.ok, r.extensionId, r.txid, sent.length], [false, 'ext-1', ours || null, 0], r.message);
+      assert.match(r.message, /is closed.*--pay-again/);
+    }
+  }
+});
+
+test('a headless extension in place of one whose payment died has its own room in the spend limit', async () => {
+  const seen = [];
+  const recorded = [];
+  const over = { autonomous: true, gateExternalSend: (g) => { seen.push(g.jobPrice); return { allowed: true }; }, recordSendOutcome: (x) => recorded.push(x.amount) };
+  const client = mockClient(GPU, { list: [{ id: 'theirs', amount: 3, status: 'closed', kind: 'extension', requester: GPU.buyerVerusId, agentTxid: 'cd'.repeat(32) }] });
+  client.getAgentPaymentAddress = async () => ({ address: PAY_ADDR });
+  const a = await extend({ client, ...over });
+  a.p.stamps.clear();
+  client.list[1].status = 'closed';
+  const b = await extend({ client, p: a.p, ...over });
+  assert.deepEqual([b.r.ok, b.r.extensionId, recorded], [true, 'ext-3', [5, 5]], b.r.message);
+  assert.deepEqual(seen, [GPU.amount + 5, GPU.amount + 5 + 5], 'not for one that was paid elsewhere');
+});
+
 test('cut off while it was sent, and the extension has expired since: --pay-again buys a new one, without it nothing is sent', async () => {
   const a = await extend({ sendMultiPayment: unclear(undefined) });
   a.p.stamps.clear();
