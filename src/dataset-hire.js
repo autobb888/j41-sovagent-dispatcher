@@ -185,7 +185,7 @@ function checkDatasetHirePrice({ plan, amount, currency, description } = {}) {
     return {
       ok: false,
       code: 'DATASET_HIRE_TOO_LARGE',
-      message: `One hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')} rows of a dataset; ${amount} buys ${rows.toLocaleString('en-US')} at ${pricing.amount} ${pricing.currency} a row. Narrow the filter or split the purchase.`,
+      message: `One hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')} rows of a dataset; ${amount} buys ${rows.toLocaleString('en-US')} at ${pricing.amount} ${pricing.currency} a row. Narrow the filter. For more rows, hire again with a different filter: the same one buys the same rows.`,
     };
   }
   if (descriptionLeaksV2Terms(description, { terms: plan.terms, canonical: plan.built.canonical, hash: plan.built.hash })) {

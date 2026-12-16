@@ -629,6 +629,7 @@ test('I-1(d): a catalog hire buying more than 20,000 rows is refused before sign
   assert.equal(checkDatasetHirePrice({ plan, amount: '2', currency: 'VRSCTEST', description: 'Dataset hire' }).ok, true);
   const big = checkDatasetHirePrice({ plan, amount: '2.0001', currency: 'VRSCTEST', description: 'Dataset hire' });
   assert.equal(big.code, 'DATASET_HIRE_TOO_LARGE');
+  assert.match(big.message, /the same one buys the same rows/, 'every hire starts at the first matching row');
   assert.match(big.message, /20,000/);
   // `default` keeps the listing's 10x ceiling (Junction41's), not this bound.
   const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, color: 'red' });
