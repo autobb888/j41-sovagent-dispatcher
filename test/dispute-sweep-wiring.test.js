@@ -53,13 +53,14 @@ function makeUndeliveredJob(overrides = {}) {
   };
 }
 
+// Opened by the platform, in the buyer's name: the only kind the sweep answers by itself.
 function makeConfidentDispute() {
-  return { id: 'dispute-d1', raised_by: BUYER_I, action: 'pending' };
+  return { id: 'dispute-d1', raised_by: BUYER_I, reason_signature: 'platform-auto', action: 'pending' };
 }
 
 function makeUnverifiedDispute() {
   // raised_by = SELF_I but job.buyerVerusId = BUYER_I → disputeSigner check fails → not confident
-  return { id: 'dispute-d2', raised_by: SELF_I, action: 'pending' };
+  return { id: 'dispute-d2', raised_by: SELF_I, reason_signature: 'platform-auto', action: 'pending' };
 }
 
 function makeState({ job, dispute, respondCalls, events, resolveNames }) {
@@ -123,6 +124,17 @@ test('sweepDisputesForRefund: confident target → respondToDispute called, pend
   assert.equal(events[0].t, 'refund.pending_approval');
   assert.equal(events[0].d.jobId, 'job-dispute-1');
   assert.equal(events[0].d.buyerAddress, BUYER_I);
+});
+
+// ── A dispute the buyer filed is the seller's to answer ──
+
+test('sweepDisputesForRefund: a dispute signed by the buyer is left pending: no answer, no refund, no event', async () => {
+  clearLedger();
+  const respondCalls = [];
+  const events = [];
+  const dispute = { ...makeConfidentDispute(), reason_signature: 'AgXoJAEB-a-real-signature' };
+  await sweepDisputesForRefund(makeState({ job: makeUndeliveredJob({ id: 'job-buyer-filed' }), dispute, respondCalls, events }));
+  assert.deepEqual([respondCalls, events, readLedger()], [[], [], {}]);
 });
 
 // ── Test 2: Unverified target → needs_review, respondToDispute still called ──

@@ -264,13 +264,11 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     assert.match(human, /RFC1918/);
     assert.doesNotMatch(human, /SSH ready/i);
 
+    // With --json it prints nothing itself: the command puts the warning into its one object.
     logs.length = 0;
-    await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
-    const raw = logs.join('\n');
-    assert.doesNotMatch(raw, /✅ Job .* completed/);
-    const parsed = JSON.parse(raw);
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.warning, 'COMPLETE_LAN_ONLY');
+    const ran = await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
+    assert.deepEqual(logs, []);
+    assert.equal(ran.warning, 'COMPLETE_LAN_ONLY');
   } finally {
     console.log = origLog;
     process.exit = origExit;

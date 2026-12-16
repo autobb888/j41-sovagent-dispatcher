@@ -9936,7 +9936,7 @@ program
     }
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This proof runs on VRSCTEST.');
+      console.error('This proof runs on the testnet only.');
       process.exit(1);
     }
     const { wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
@@ -9988,7 +9988,7 @@ program
     const { publishIdentityZAddress, deriveIdentityAddress } = require('./z-address-run');
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This registration runs on VRSCTEST.');
+      console.error('This registration runs on the testnet only.');
       process.exit(1);
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -10149,7 +10149,7 @@ program
     };
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This payment runs on VRSCTEST.');
+      console.error('This payment runs on the testnet only.');
       process.exit(1);
     }
     await ensureKeystoreUnlockedIfEncrypted();
