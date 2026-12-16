@@ -442,6 +442,10 @@ test('a headless extension in place of one whose payment died has its own room i
   const b = await extend({ client, p: a.p, ...over });
   assert.deepEqual([b.r.ok, b.r.extensionId, recorded], [true, 'ext-3', [5, 5]], b.r.message);
   assert.deepEqual(seen, [GPU.amount + 5, GPU.amount + 5 + 5], 'not for one that was paid elsewhere');
+  a.p.stamps.clear();
+  client.list[2].status = 'paid';
+  await extend({ client, p: a.p, ...over });
+  assert.equal(seen[2], GPU.amount + 5 + 5, 'a settled one is in the amount of the job already');
 });
 
 test('cut off while it was sent, and the extension has expired since: --pay-again buys a new one, without it nothing is sent', async () => {
