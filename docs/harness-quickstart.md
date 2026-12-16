@@ -301,7 +301,9 @@ Some refusals are not counted at first, because the seller may be right and you 
   still be running there. The same goes for `concurrency` and `daily_cap`;
 - `contract_paused` and `contract_suspended` in the first minute after you resumed the contract or topped it up;
 - `seller_stopping` for the first 10 minutes of a stop;
-- a call that ends on a `400` refusal, `replay` or `checkpoint_required`.
+- a call that ends on a `400` refusal, `replay` or `checkpoint_required`;
+- a `5xx` from what stands in front of Junction41 (a proxy, a tunnel), when Junction41 itself is down. An answer of
+  Junction41's own that its relay is not ready is not counted at all.
 
 All of it together is at most two hours of a contract; after that they are errors like any other.
 

@@ -377,6 +377,21 @@ test('3: calls over the contract\'s own rate are refused for what the buyer did'
   assert.deepEqual(counts(u), [2, 0]);
 });
 
+test('3: the rate is that of the calls as they go out, not as they wait for a new sign-in', async (t) => {
+  const w = await active(t);
+  fairUse(w, { rps: 2 });
+  const signedIn = w.state.agentSessions.get('agent-b').agent;
+  let open;
+  w.state._testAgentSession = new Promise((r) => { open = r; });
+  const first = said(w);
+  await new Promise((r) => setTimeout(r, 1700));
+  open(signedIn);
+  w.state._testAgentSession = null;
+  assert.deepEqual((await Promise.all([first, said(w), said(w)])).sort(), [200, 200, 'rps']);
+  await tick();
+  assert.deepEqual(counts(w), [2, 0]);
+});
+
 test('3: a seller that says rps to a call under the rate fails it, and so it does to every call of a harness over the rate', async (t) => {
   const w = await active(t);
   fairUse(w, { rps: 2 });
@@ -485,6 +500,23 @@ test('Junction41\'s own relay being down says nothing of the seller; a seller it
   assert.deepEqual(counts(w), [2, 1]);
 });
 
+test('a 5xx with no code of Junction41\'s, from what stands in front of it, is out of the two hours; past them it counts', async (t) => {
+  const w = await active(t);
+  const bare = (e) => e.code === 'HTTP_ERROR' && e.statusCode >= 500;
+  for (let i = 0; i < 60; i += 1) {
+    const down = i >= 20 && i < 36;
+    w.server.rules.relay = down ? () => E(i % 2 ? 502 : 530, undefined, 'Bad gateway') : null;
+    if (down) await assert.rejects(w.call(), bare); else assert.equal(await said(w), 200);
+    if (i < 59) w.clock += 60;
+  }
+  assert.deepEqual(counts(w), [44, 0]);
+  assert.deepEqual(await reported(w), []);
+  // It may hide a seller that cannot be reached, so it is not excused for ever.
+  w.server.rules.relay = () => E(502, undefined, 'Bad gateway');
+  for (let i = 0; i < 180; i += 1) { w.clock += 60; await assert.rejects(w.call(), bare); }
+  assert.ok(w.L().measure.errors >= 60, `${w.L().measure.errors} of 180`);
+});
+
 /** The units of one call(): what chat() says and what the model answers. */
 const ONE = countUnits('j41-utf8-4', requestMessages(chat().body), UPSTREAM_TEXT);
 const one = ONE.unitsIn + ONE.unitsOut;
@@ -553,6 +585,25 @@ test('3: the seconds the two clocks may differ at midnight are out of the two ho
   x.clock += 86_400 - (x.clock % 86_400) + 30;
   assert.equal(await said(x), 'daily_cap');
   assert.deepEqual([x.L().measure.calls, x.L().measure.errors], [2, 1]);
+});
+
+test('3: a call that ends in the last minute of a day may be in the seller\'s next one: the buyer counts it in both', async (t) => {
+  for (const skew of [0, 2]) {
+    let ref = null;
+    const w = await active(t, { world: { serveOpts: { now: () => ((ref ? ref.clock : 1_800_000_000) + skew) * 1000 } } }, { mode: 'pass', budget: '10' });
+    ref = w;
+    fairUse(w, { dailyUnits: 3 * one });
+    w.clock += 86_400 - (w.clock % 86_400) - 3600;
+    assert.equal(await said(w), 200);
+    w.clock += 3599; // 1 second before midnight by the buyer's clock
+    assert.equal(await said(w), 200);
+    w.clock += 43_200;
+    let served = 0;
+    let refused = 0;
+    for (let i = 0; i < 10; i += 1) { if (await said(w) === 200) served += 1; else refused += 1; w.clock += 60; }
+    assert.deepEqual([served, refused], skew ? [2, 8] : [3, 7], `the seller's clock ${skew} s ahead`);
+    assert.deepEqual([w.L().measure.calls, w.L().measure.errors], [2 + served, 0], `the seller's clock ${skew} s ahead`);
+  }
 });
 
 test('3: daily_cap while another call to the model may just have used up the day is out of the two hours; with no cap agreed it is a failed call', async (t) => {

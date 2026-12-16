@@ -116,6 +116,12 @@ const relaySaysTooFast = (e) => Boolean(e) && e.statusCode === 429 && e.code ===
 const RELAY_SAYS_DOWN = new Set(['RELAY_NOT_READY', 'RELAY_UNAVAILABLE']);
 const relaySaysDown = (e) => Boolean(e) && e.statusCode === 503 && RELAY_SAYS_DOWN.has(e.code);
 /**
+ * A 5xx before the relay's 200, with no code of Junction41's: what stands in front of it answered (its proxy, its tunnel).
+ * Most likely Junction41 is down; but that proxy may also put its own page in place of the relay's SELLER_UNREACHABLE, so it
+ * is out of the contract's two hours (notReady), not excused for ever.
+ */
+const relayGone = (e) => Boolean(e) && e.code === 'HTTP_ERROR' && e.statusCode >= 500;
+/**
  * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
  * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
  */
@@ -191,14 +197,18 @@ const failedAs = (status) => (status === 504 || status === 408 ? 'timeout' : 'er
 const unitsSoFar = (L) => Math.max(L.own.units + L.unreceipted, L.acc.units, L.balanceAt ?? 0);
 /**
  * Fix round 3: the day (UTC) the seller's daily cap counts in, kept with the record: L.today = { day, from, was }, the units
- * so far when the day began (a call's units fall on the day it was settled), and what the day before came to.
+ * so far when the day began (a call's units fall on the day it was settled), and what the day before came to. What was
+ * settled in a day's last minute may be in the next one by the seller's clock: it counts in both (`eve`: the units so far as
+ * that minute began).
  */
 function turnDay(L, at) {
   const day = Math.floor(at / DAY_S);
   const units = unitsSoFar(L);
   const t = L.today;
-  if (!t || t.day !== day) L.today = { day, from: units, was: t && t.day === day - 1 ? units - t.from : 0 };
+  const last = Boolean(t) && t.day === day - 1;
+  if (!t || t.day !== day) L.today = { day, from: last ? Math.min(t.eve ?? units, units) : units, was: last ? units - t.from : 0 };
   else if (units < t.from) L.today = { ...t, from: units }; // the owner took a lower count of the seller's
+  if (at % DAY_S >= DAY_S - MIDNIGHT_S && L.today.eve === undefined) L.today = { ...L.today, eve: units };
 }
 /** W3 (I1 a): the owner is told once payment_unconfirmed has been the answer this long (the seller's short looks). */
 const UNCONFIRMED_TELL_S = 230;
@@ -1518,6 +1528,7 @@ function createBuyerEngine({
       const wires = frames.map(encodeFrame);
       if (progress.onSend) progress.onSend();
       progress.handed = true;
+      if (progress.onHanded) progress.onHanded();
       for await (const item of link.relayFrames(r.id, ch.token, wires)) {
         progress.reached = true; // the relay answers 200 only to a request it forwards
         if (item.outcome !== undefined) {
@@ -1811,6 +1822,8 @@ function createBuyerEngine({
       // record written holds every count settled until then too, so a hard kill (no 10-second flush, no stop) leaves
       // own + unreceipted + out at no less than the queries sent. One that cannot be written stops the query, unsent.
       const progress = { sent: false, reached: false, refused: false };
+      // The seller's rate counts a call as it comes, not while it waited here (a new sign-in, sealing).
+      if (out) progress.onHanded = () => { out.at = nowMs(); };
       if (data) {
         progress.onSend = () => {
           edit(nonce, (L) => { L.out += 1; });
@@ -1850,6 +1863,7 @@ function createBuyerEngine({
         // a certificate it refuses, or that Junction41 refused itself (the contract is over, the buyer's rate, its relay is
         // down), says nothing of the seller: not in the hour's errors, not in the review's measure.
         if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e) || relaySaysTooFast(e) || relaySaysDown(e))))) e.notSeller = true;
+        else if (!progress.reached && relayGone(e) && notReady(nonce, 'relay_gone', true)) e.notSeller = true;
       } finally {
         if (progress.sent) {
           // Not unreceipted: its receipt is settled below, the seller refused it, it never went out (the relay's own
