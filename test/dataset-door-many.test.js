@@ -179,7 +179,7 @@ test('catalog.json serves the exact published bytes', async () => {
   // Junction41 accepts it, and the hash on chain is over THESE bytes: the door must never re-serialize them.
   const text = `{\n  "v": 1,\n  "datasets": [ {"datasetId":"orchard-2026","title":"Pomme \\u00e9t\u00e9 \u{1F34E}","description":"",
     "kind": "rows", "rows": 12, "bytes": 0, "fields": [], "pricing": {"currency":"VRSCTEST","amount":"0.0001"},
-    "edition": {"number": 1, "date": "2026-12-16", "sha256": "${'ab'.repeat(32)}"}, "status":"active"} ]\n}\n`;
+    "edition": {"number": 1, "date": "2026-12-16", "sha256": "${'ab'.repeat(32)}", "rowsRoot": "${'cd'.repeat(32)}"}, "status":"active"} ]\n}\n`;
   const catalogBytes = Buffer.from(text, 'utf8');
   assert.equal(require('../src/dataset-catalog').validateCatalog(catalogBytes).ok, true, 'the fixture is a valid catalog');
   const f = await fixture({}, { catalogA: { catalogBytes } });

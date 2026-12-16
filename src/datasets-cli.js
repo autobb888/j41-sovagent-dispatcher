@@ -137,7 +137,10 @@ const summaryOf = (d, copy) => ({
 });
 
 /** A dataset's record as far as it is known before there is a copy: whatever its content, the rest must be right. */
-const recordBefore = (d, size) => recordOf(d, { rows: d.kind === 'file' ? 0 : 1, bytes: d.kind === 'file' ? size : 1, date: '2026-01-01', sha256: '0'.repeat(64) });
+const recordBefore = (d, size) => recordOf(d, {
+  date: '2026-01-01', sha256: '0'.repeat(64),
+  ...(d.kind === 'file' ? { rows: 0, bytes: size } : { rows: 1, bytes: 1, rowsRoot: '0'.repeat(64) }),
+});
 
 /** From this size on, making a copy takes long enough to be announced. */
 const LARGE_FILE = 20 * 1024 * 1024;

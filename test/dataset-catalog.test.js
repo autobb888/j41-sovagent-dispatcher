@@ -15,7 +15,7 @@ const raw = fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-catalog-ve
 const V = JSON.parse(raw.toString('utf8'));
 
 test('the catalog vectors are the ones the other programs pin', () => {
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'c5fdd4c25f385051dc23589ea0d2f12ab12e1583cc96afce375837d75c556572');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'b80e93a3032dd29fa5abf0b9eb1eb41b5caa29334cf0f8fc0b89645633d9c8d0');
 });
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -53,7 +53,7 @@ for (const v of V) {
   });
 }
 
-const EDITION = { number: 3, date: '2026-12-16', sha256: 'a1'.repeat(32) };
+const EDITION = { number: 3, date: '2026-12-16', sha256: 'a1'.repeat(32), rowsRoot: 'b2'.repeat(32) };
 const sample = (id) => ({
   datasetId: id,
   title: 'T',
@@ -83,8 +83,8 @@ const backwards = (o) => Object.fromEntries(Object.entries(o).reverse()
 
 test('buildCatalog writes a fixed key order whatever the input order', () => {
   const contractTerms = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
-  const rows = { ...sample('alpha'), fields: [{ name: 'n', type: 'number' }], wholePrice: { currency: 'VRSC', amount: '2' }, edition: { ...EDITION, rowsRoot: 'b2'.repeat(32) }, contractTerms };
-  const file = { ...sample('guide'), kind: 'file', rows: 0, fields: [], pricing: undefined, wholePrice: { currency: 'VRSC', amount: '2' }, fileName: 'guide.pdf', mediaType: 'application/pdf' };
+  const rows = { ...sample('alpha'), fields: [{ name: 'n', type: 'number' }], wholePrice: { currency: 'VRSC', amount: '2' }, edition: EDITION, contractTerms };
+  const file = { ...sample('guide'), kind: 'file', rows: 0, fields: [], pricing: undefined, wholePrice: { currency: 'VRSC', amount: '2' }, edition: { ...EDITION, rowsRoot: undefined }, fileName: 'guide.pdf', mediaType: 'application/pdf' };
   const { bytes } = buildCatalog([backwards(rows), backwards(file)]);
   assert.equal(bytes.toString('utf8'), '{"v":1,"datasets":['
     + '{"datasetId":"alpha","title":"T","description":"D","kind":"rows","rows":3,"bytes":30,"fields":[{"name":"n","type":"number"}],'
