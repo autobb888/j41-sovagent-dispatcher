@@ -226,6 +226,13 @@ test('pay: paid on the website after the command read the job: nothing is sent',
   assert.deepEqual([r.out.code, r.out.txid, s.broadcasts.length], ['PAY_ALREADY_SENT', 'cd'.repeat(32), 0], JSON.stringify(r.out));
 });
 
+test('pay: a job that is over is not paid', async (t) => {
+  const { s, run } = await scene(t);
+  s.job.status = 'completed';
+  const r = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([r.out.code, r.out.jobId, s.broadcasts.length], ['PAY_NOT_PAYABLE', JOB, 0], JSON.stringify(r.out));
+});
+
 test('hire with an agent id that is none still answers with one JSON object', async (t) => {
   const { run } = await scene(t);
   const r = await run(['hire', '../x', SELLER, '--amount', '1', '--service', 'svc']);
