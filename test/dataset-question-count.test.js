@@ -349,6 +349,24 @@ test('free counts are made one at a time, 3 more wait, and what is paid for has 
   assert.equal((await price(port, { ...ROWS, limit: 5 })).json.rows, 5, 'busy was not remembered');
 });
 
+test('"too slow" is remembered for an hour, "too many rows" for good', async (t) => {
+  let step = 0;
+  let time = 0;
+  const { gate, port } = await serve(t, { agentA: { lines: rowsTo(20001) }, priceClock: () => { time += step; return time; } });
+  const said = async (question) => (await price(port, question)).json.error ?? 'answered';
+  const few = { ...ROWS, q: 'row 19' };
+  assert.equal(await said(ROWS), 'DATASET_SALE_TOO_LARGE');
+  step = 60_001;
+  assert.equal(await said(few), 'DATASET_QUESTION_TOO_SLOW');
+  step = 0;
+  time += 3_599_999;
+  assert.deepEqual([await said(few), gate.asked], ['DATASET_QUESTION_TOO_SLOW', 2]);
+  time += 1;
+  assert.deepEqual([await said(few), gate.asked], ['answered', 3]);
+  time += 1e12;
+  assert.deepEqual([await said(few), await said(ROWS), gate.asked], ['answered', 'DATASET_SALE_TOO_LARGE', 3]);
+});
+
 test('the wait for a place is not the question\'s time', async (t) => {
   let time = 0;
   const { gate, port } = await serve(t, { priceWaitMs: 50, priceClock: () => time });
