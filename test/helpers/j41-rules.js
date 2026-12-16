@@ -87,6 +87,8 @@ async function junction41(world, rules = {}) {
   });
   const sockets = new Set();
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  // On a busy machine the client would send on a connection that this end had just closed for being idle.
+  server.keepAliveTimeout = 0;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`, hits: inner.hits, rules: r, refunds, relays,

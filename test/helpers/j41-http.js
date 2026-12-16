@@ -80,6 +80,8 @@ async function serveJunction41(api, o = {}) {
     }
   });
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  // On a busy machine the client would send on a connection that this end had just closed for being idle.
+  server.keepAliveTimeout = 0;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`, hits, opts: o,
