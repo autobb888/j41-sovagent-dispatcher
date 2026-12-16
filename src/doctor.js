@@ -57,21 +57,22 @@ function nodeWarning(version) {
     + `Fixed in ${Object.entries(NODE_FIXED).map(([line, at]) => [line, ...at].join('.')).join(', ')}.`;
 }
 
-/**
- * The files that nobody can make again, beside each sovagent's keys.json: the key of the row salts (a published
- * edition's rows can be proved with it only) and the seed of the keys made for each job.
- */
-const BACKUP_FILES = ['datasets/row-salt.key', 'seal-seed.json'];
+/** The files that nobody can make again, beside each sovagent's keys.json, and what it means to lose each. */
+const BACKUP_FILES = {
+  'datasets/row-salt.key': 'the rows of your published editions can no longer be proved, and sales of them that are not delivered yet fail',
+  'datasets/editions.json': 'this computer no longer knows which "edition" numbers are used up, and Junction41 names them only when a publish uses one again',
+  'seal-seed.json': 'a job key that is lost too cannot be made again, and what was sealed to it stays closed',
+};
 
 function backupCheck(identities, agentsDir, fileSystem) {
-  const named = BACKUP_FILES.map((file) => {
+  const named = Object.entries(BACKUP_FILES).map(([file, lost]) => {
     const ids = identities.map((r) => r.id).filter((id) => fileSystem.existsSync(path.join(agentsDir, id, ...file.split('/'))));
     const shown = ids.slice(0, 3).map((id) => id.slice(0, 40)).join(', ');
-    return ids.length && `${file} (${shown}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''})`;
+    return ids.length && `${file} (${shown}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}): without it ${lost}`;
   }).filter(Boolean);
-  return named.length
-    ? mkCheck('backup', 'Backup', 'pass', `beside keys.json, also save: ${named.join(', ')}. They cannot be made again. In ${agentsDir}/<id>/`)
-    : mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
+  if (named.length === 0) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
+  // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
+  return { ...mkCheck('backup', 'Backup', 'pass'), detail: `beside keys.json, also save these, which cannot be made again. In ${agentsDir}/<id>/: ${named.join('; ')}.` };
 }
 
 function nodeMajor(version) {

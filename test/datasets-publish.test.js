@@ -20,7 +20,7 @@ const P = require('verus-typescript-primitives');
 const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
 const { SERVICES_KEY, planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
-const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, entryPricingFor } = require('../src/datasets-cli');
+const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, askJunction41, entryPricingFor } = require('../src/datasets-cli');
 const { catalogPathFor } = require('../src/data-setup');
 const { validateCatalog } = require('../src/dataset-catalog');
 const { createOrchardDoor, createScanGate } = require('../src/dataset-door');
@@ -117,7 +117,7 @@ const PEARS = { id: 'pears', file: 'data/pears.jsonl', title: 'Pears', descripti
 function harness(services, { datasets = [ORCHARD, PEARS], files = { 'orchard.json': apples(12), 'pears.jsonl': apples(30) }, privateaddress = randomZAddress() } = {}) {
   const key = testKey();
   const dir = agentDirWith(datasets, { files });
-  const state = { chain: realIdentityData(cmmWith(services), key, { privateaddress }), hex: null, hexes: [] };
+  const state = { chain: realIdentityData(cmmWith(services), key, { privateaddress }), hex: null, hexes: [], checks: [], check: null };
   const original = identityOfScript(state.chain.prevOutput.scriptHex);
   const calls = [];
   const client = {
@@ -127,6 +127,8 @@ function harness(services, { datasets = [ORCHARD, PEARS], files = { 'orchard.jso
     broadcast: async (h) => { calls.push('broadcast'); state.hex = h; state.hexes.push(h); return { txid: `${String(state.hexes.length).padStart(2, '0')}`.repeat(32) }; },
     refreshAgent: async (id) => { calls.push(`refresh:${id}`); return { ok: true }; },
     getMyDatasetCatalog: async () => { calls.push('getMyDatasetCatalog'); return state.j41 || null; },
+    // Asked before the identity is read. Not among `calls`, which are about the chain.
+    checkMyDatasetCatalog: async (bytes, opts) => { state.checks.push({ bytes, opts, calls: calls.length }); return state.check ? state.check(bytes) : { ok: true }; },
   };
   const run = (opts = {}) => runDatasetsPublish({
     client, wif: key.wif, network: 'verustest', verusId: 'iTesterAAAAAAAAAAAAAAAAAAAAAAAAAAA', agentDir: dir,
@@ -1721,5 +1723,151 @@ test('a full disk before anything is sent: nothing is published, and the catalog
     }
   } finally {
     h.done();
+  }
+});
+
+// ── Junction41's word before anything goes on chain ─────────────────────────
+
+const FAULTS = [
+  { code: 'EDITION_LOWERED', datasetId: 'orchard-2026', edition: 1, useEdition: 6, message: 'dataset orchard-2026 has edition 1, edition 5 was published before; use edition 6' },
+  { code: 'EDITION_CHANGED', datasetId: 'pears', edition: 1, useEdition: 2, message: 'dataset pears edition 1 was published before with different rowsRoot; use edition 2' },
+];
+
+test('a catalog that Junction41 would refuse: every dataset is named with its number, nothing is sent and no number is used up', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const warned = [];
+  const run = () => h.run({ warn: (line) => warned.push(line) });
+  const own = () => ['catalog.json', 'editions.json', 'published.json'].map((name) => { try { return fs.readFileSync(path.join(h.dir, 'datasets', name), 'utf8'); } catch { return null; } });
+  try {
+    h.state.check = () => ({ ok: false, refusals: FAULTS });
+    const r = await run();
+    assert.deepEqual([r.ok, r.code, r.refusals], [false, 'CATALOG_WOULD_BE_REFUSED', FAULTS]);
+    assert.match(r.message, /Nothing was sent.*agent-config\.json/s);
+    assert.match(r.message, /\n {2}"orchard-2026": set "edition": 6 \(.*edition 5 was published before.*\)\n {2}"pears": set "edition": 2 \(.*different rowsRoot.*\)\n/);
+    assert.match(r.message, /newer copy of .*datasets.*row-salt\.key.*editions\.json/);
+    assert.deepEqual([h.calls, warned, own()], [[], [], [null, null, null]]);
+
+    // The numbers it named, and the publish goes through. They weren't taken before.
+    h.state.check = null;
+    declare(h.dir, [{ ...ORCHARD, edition: 6 }, { ...PEARS, edition: 2 }]);
+    const done = await run();
+    assert.equal(done.ok, true, done.message);
+    const asked = h.state.checks.at(-1);
+    assert.ok(asked.bytes.equals(fs.readFileSync(catalogPathFor(h.dir))), 'it was asked about the very bytes that are served');
+    assert.equal(asked.calls, 0, 'before the identity was read');
+    assert.ok(asked.opts.timeoutMs > 0 && asked.opts.timeoutMs <= 30_000);
+    h.confirm();
+
+    // A refusal of a later one leaves what is published as it is.
+    const before = own();
+    writeApples(h.dir, 13);
+    declare(h.dir, [{ ...ORCHARD, edition: 7 }, { ...PEARS, edition: 2 }]);
+    h.state.check = () => ({ ok: false, refusals: FAULTS });
+    h.calls.length = 0;
+    assert.equal((await run()).code, 'CATALOG_WOULD_BE_REFUSED');
+    assert.deepEqual([own(), h.calls, warned], [before, [], []]);
+  } finally {
+    h.done();
+  }
+});
+
+test('refusals that name no dataset or no number are said too, and their text cannot write to the terminal', async () => {
+  const ask = async (refusals) => (await askJunction41({ bytes: Buffer.from('{}'), signIn: async () => ({ checkMyDatasetCatalog: async () => ({ ok: false, refusals }) }) })).refused.message;
+  const last = await ask([{ code: 'EDITION_CHANGED', datasetId: 'a', edition: 2147483647, message: 'publish it under another dataset id' }]);
+  assert.match(last, /\n {2}"a": publish it under another dataset id\n/);
+  const other = await ask([{ code: 'BAD_RECORD', message: 'datasets[0] title\u001b[2J' }]);
+  assert.match(other, /\n {2}BAD_RECORD: datasets\[0\] title\?\[2J$/);
+  assert.doesNotMatch(other, /row-salt/, 'another folder would not help');
+  assert.doesNotMatch(await ask([{ code: 'X', datasetId: 'a\u001b', useEdition: '6\u001b', message: '\u001b' }]), /\u001b/);
+  assert.doesNotMatch(await ask([{ code: 'X\u001b', message: '' }]), /\u001b/);
+  for (const none of [[], undefined, 'x', [null, 7]]) assert.match(await ask(none), /gave no reason/, JSON.stringify(none));
+});
+
+test('without an answer the publish goes on as before, and one line says that nobody checked', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const refuse = (message, over) => () => { throw Object.assign(new Error(message), over); };
+  const cases = [
+    ['an older Junction41', refuse('Endpoint not found', { statusCode: 404 }), /this Junction41 has no such check yet/],
+    ['away', refuse('fetch failed\u001b'), /fetch failed\?/],
+    ['too many requests', refuse('Too many requests, please slow down', { statusCode: 429 }), /Too many requests/],
+    ['an answer that says nothing', () => ({ status: 'fine' }), /could not be read/],
+    ['no answer at all', () => new Promise(() => {}), /no answer within 0\.05 s/],
+  ];
+  try {
+    for (const [i, [label, check, why]] of cases.entries()) {
+      writeApples(h.dir, 12 + i);
+      declare(h.dir, [{ ...ORCHARD, edition: i + 1 }]);
+      h.state.check = check;
+      const warned = [];
+      h.calls.length = 0;
+      const r = await h.run({ warn: (line) => { warned.push(line); assert.deepEqual(h.calls, [], `${label}: said before anything is sent`); }, checkTimeoutMs: 50 });
+      assert.equal(r.ok, true, `${label}: ${r.message}`);
+      assert.equal(warned.length, 1, label);
+      assert.match(warned[0], why, label);
+      assert.doesNotMatch(warned[0], /[\n\u001b]/, label);
+      h.confirm();
+    }
+  } finally {
+    h.done();
+  }
+});
+
+test('the preview asks as well, as it is typed: refused, not registered, no answer, accepted', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'datasets-home-'));
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'orchard-1');
+  // The real command. Junction41 is a stand-in that answers what is in answer.json; for "never", its sign-in never ends.
+  const stub = path.join(home, 'stub.js');
+  const answer = path.join(home, 'answer.json');
+  fs.writeFileSync(stub, `
+    const fs = require('node:fs');
+    const Module = require('node:module');
+    const load = Module._load;
+    const said = () => JSON.parse(fs.readFileSync(${JSON.stringify(answer)}, 'utf8'));
+    const J41Agent = class {
+      async authenticate() { if (said() === 'never') await new Promise(() => { setInterval(() => {}, 1000); }); }
+      stop() {}
+      client = { checkMyDatasetCatalog: async (bytes) => ({ ...said(), bytes: bytes.length }), getIdentityRaw: async () => { throw new Error('the chain was asked'); } };
+    };
+    Module._load = function stubbed(name, ...rest) {
+      const real = load.call(this, name, ...rest);
+      if (name === './datasets-cli') return { ...real, askJunction41: (o) => real.askJunction41({ timeoutMs: 200, ...o }) };
+      return name === '@junction41/sovagent-sdk/dist/index.js' ? { ...real, J41Agent } : real;
+    };
+  `);
+  const { NODE_ENV: _testEnv, ...env } = process.env;
+  const run = (say, ...args) => {
+    fs.writeFileSync(answer, JSON.stringify(say));
+    const r = spawnSync(process.execPath, ['-r', stub, path.join(__dirname, '..', 'src', 'cli.js'), 'datasets', 'publish', 'orchard-1', ...args], { env: { ...env, HOME: home, J41_API_URL: 'http://127.0.0.1:9' }, encoding: 'utf8', timeout: 45000 });
+    return { status: r.status, text: `${r.stdout}${r.stderr}` };
+  };
+  try {
+    const made = agentDirWith([ORCHARD], { files: { 'orchard.json': apples(12) } });
+    fs.cpSync(made, dir, { recursive: true });
+    fs.rmSync(made, { recursive: true });
+    const nobody = run({ ok: true });
+    assert.equal(nobody.status, 0, nobody.text);
+    assert.match(nobody.text, /catalog sha256 [0-9a-f]{64}/);
+    assert.match(nobody.text, /could not check.*not registered/);
+
+    const key = testKey();
+    fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: key.wif, address: key.address, identity: 'orchard.agentplatform@', iAddress: SELLER, kind: 'data' }), { mode: 0o600 });
+    const fine = run({ ok: true });
+    assert.equal(fine.status, 0, fine.text);
+    assert.match(fine.text, /Junction41 would accept it/);
+    assert.doesNotMatch(fine.text, /could not check/);
+    for (const args of [[], ['--yes']]) {
+      const refused = run({ ok: false, refusals: FAULTS.slice(0, 1) }, ...args);
+      assert.equal(refused.status, 1, refused.text);
+      assert.match(refused.text, /CATALOG_WOULD_BE_REFUSED.*"orchard-2026": set "edition": 6/s);
+      assert.doesNotMatch(refused.text, /the chain was asked/);
+    }
+    const never = run('never');
+    assert.equal(never.status, 0, never.text);
+    assert.match(never.text, /could not check.*no answer within 0\.2 s/);
+    // A publish says it as well, and goes on.
+    const unread = run({ ok: 'maybe' }, '--yes');
+    assert.match(unread.text, /could not check.*could not be read.*the chain was asked/s);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

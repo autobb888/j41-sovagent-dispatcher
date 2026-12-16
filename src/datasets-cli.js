@@ -8,7 +8,8 @@
  * planCatalogWrite (one identity update: read, merge, write; every other entry and key carried). The transaction is
  * decoded before the broadcast and must name this hash in that entry. Then J41 is asked to re-read the identity; it
  * fetches the catalog from the door and checks the hash. One bad record refuses the whole catalog, so everything is
- * checked before the identity is read. A publish of the same agent's datasets that runs already is waited for.
+ * checked before the identity is read, at last by J41 itself (askJunction41). A publish of the same agent's datasets that
+ * runs already is waited for.
  *
  * Order and failure (the chain wins): the door must serve bytes whose hash the chain names. The new catalog is
  * written before the identity update, so it is served the moment the update lands. A failure before the broadcast
@@ -40,6 +41,7 @@ const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, identityInTx } = re
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
 const { NOT_SOLD, unsoldModes, soldText } = require('./contract-modes');
+const { printableText } = require('./hire');
 
 const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -329,6 +331,50 @@ function entryPricingFor(datasets, override = null) {
   return { from, ...per, amount: primary.amount, currency: primary.currency, pricing };
 }
 
+/** How long Junction41 may take to say what it thinks of a catalog. */
+const CHECK_TIMEOUT_MS = 30_000;
+
+/** What `work` gives, or an error when that takes longer. */
+async function within(ms, work) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} s`)), ms); });
+  try { return await Promise.race([work(), late]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * What Junction41 says of this catalog before its hash goes on chain. It remembers every edition that it ever accepted,
+ * and this computer may not: a lost or an old `datasets` folder, or only the key put back on a new one. One wrong number
+ * in a catalog on chain takes all of the seller's datasets off sale until the next update.
+ * It only saves the seller a useless update, so without an answer the publish goes on as if nobody had been asked.
+ * @param {{client?: object, signIn?: () => Promise<object>, bytes: Buffer, timeoutMs?: number}} o - the client, or how to get one
+ * @returns {Promise<{refused?: {ok: false, code, message, refusals}, unasked?: string}>} `unasked` is the line to say
+ */
+async function askJunction41({ client = null, signIn = async () => client, bytes, timeoutMs = CHECK_TIMEOUT_MS }) {
+  let answer;
+  let why = 'its answer could not be read';
+  try {
+    answer = await within(timeoutMs, async () => (await signIn()).checkMyDatasetCatalog(bytes, { timeoutMs }));
+  } catch (e) {
+    why = e && e.statusCode === 404 ? 'this Junction41 has no such check yet' : printableText((e && e.message) || e, 200);
+  }
+  if (answer && answer.ok === true) return {};
+  if (!answer || answer.ok !== false) {
+    return { unasked: `Junction41 could not check this catalog beforehand: ${why}. If it refuses the published one, datasets list says why.` };
+  }
+  const refusals = (Array.isArray(answer.refusals) ? answer.refusals : []).filter((f) => f && typeof f === 'object');
+  const lines = refusals.map((f) => {
+    const text = printableText(f.message, 400);
+    if (typeof f.datasetId !== 'string') return `${printableText(f.code, 40)}: ${text}`;
+    return `"${printableText(f.datasetId, 48)}": ${Number.isSafeInteger(f.useEdition) ? `set "edition": ${f.useEdition} (${text})` : text}`;
+  });
+  const isForgotten = refusals.some((f) => typeof f.datasetId === 'string');
+  return { refused: fail('CATALOG_WOULD_BE_REFUSED', [
+    'Junction41 would refuse this catalog, and then none of its datasets would be for sale. Nothing was sent and nothing was published. Change in agent-config.json:',
+    ...(lines.length ? lines : ['Junction41 gave no reason.']).map((line) => `  ${line}`),
+    ...(isForgotten ? ['If there is a newer copy of the datasets folder, with row-salt.key and editions.json, put that back first: the numbers may then be right as they are.'] : []),
+  ].join('\n'), { refusals }) };
+}
+
 /**
  * Publish the agent's dataset catalog (see the file comment). `entryName` names the dataset entry (default: the
  * identity's one dataset entry, else a new one named DEFAULT_ENTRY_NAME). A new entry is priced by entryPricingFor;
@@ -336,6 +382,7 @@ function entryPricingFor(datasets, override = null) {
  * `listingType` is 'dataset' only for an agent known to be a data agent: J41 reads an entry that states no type as the
  * listing's type, and the old SDK serializer wrote no type, so on any other agent an untyped entry is a labour (or
  * other) service and is never taken for the dataset entry. `newRowKey`: a lost row-salt.key is replaced by a new one.
+ * `warn` is told, before anything is sent, when Junction41 could not be asked about the catalog.
  */
 async function runDatasetsPublish(options) {
   const { agentDir, agentConfig = null, lockTimeoutMs = DEFAULT_TIMEOUT_MS } = options;
@@ -347,10 +394,13 @@ async function runDatasetsPublish(options) {
 async function publishDatasets({
   client, wif, network, verusId, agentDir, datasets,
   entryName = null, entryPrice = null, listingType = null, newRowKey = false,
-  buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, now = () => new Date(), say = () => {},
+  buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, now = () => new Date(), say = () => {}, warn = () => {}, checkTimeoutMs,
 }) {
   const local = await copiesAndCatalog({ agentDir, datasets, now, say, newRowKey });
   if (!local.ok) return local;
+  const { refused, unasked } = await askJunction41({ client, bytes: local.bytes, timeoutMs: checkTimeoutMs });
+  if (refused) return refused;
+  if (unasked) warn(unasked);
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
   const catalogPath = catalogPathFor(agentDir);
   // The catalog first: with the numbers behind it, one that is on sale could be given to another content.
@@ -599,6 +649,6 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
 }
 
 module.exports = {
-  buildLocalCatalog, runDatasetsPublish, runDatasetsList, datasetsListLines, datasetLine, entryInTx, publishedRecordPath, entryPricingFor,
+  buildLocalCatalog, askJunction41, runDatasetsPublish, runDatasetsList, datasetsListLines, datasetLine, entryInTx, publishedRecordPath, entryPricingFor,
   DEFAULT_ENTRY_NAME,
 };

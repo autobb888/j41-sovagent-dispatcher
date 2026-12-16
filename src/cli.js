@@ -623,11 +623,15 @@ function loadAgentKeys(agentId) {
 // stored encrypted (not silently plaintext) and an existing encrypted key is
 // not downgraded. Interactive prompt if a TTY, else env/systemd-cred, else
 // fail closed. No-op on a plaintext (default) install.
-async function ensureKeystoreUnlockedIfEncrypted() {
+async function unlockKeystoreIfEncrypted() {
   if (!fs.existsSync(MASTER_KEY_PATH) || keystore.isUnlocked()) return;
+  const pass = await keystore.resolvePassphrase({ promptFn: () => keystore.promptHidden('🔐 Key pool is encrypted — unlock passphrase: ') });
+  keystore.unlock(pass, MASTER_KEY_PATH);
+}
+
+async function ensureKeystoreUnlockedIfEncrypted() {
   try {
-    const pass = await keystore.resolvePassphrase({ promptFn: () => keystore.promptHidden('🔐 Key pool is encrypted — unlock passphrase: ') });
-    keystore.unlock(pass, MASTER_KEY_PATH);
+    await unlockKeystoreIfEncrypted();
   } catch (e) {
     console.error(`\n❌ The key pool is encrypted; unlock required for this operation: ${e.message}`);
     process.exit(1);
@@ -7000,14 +7004,14 @@ const datasetsCmd = program
   .description('A data agent\'s datasets: publish the catalog of those in its agent-config.json, or list what is published.');
 datasetsCmd
   .command('publish <agent-id>')
-  .description('Copy each edition of the datasets in agent-config.json, build the catalog from the copies, serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash. Raise a dataset\'s "edition" number whenever its file changes: buyers are served the copy of the published edition, not the file.')
+  .description('Copy each edition of the datasets in agent-config.json, build the catalog from the copies, serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash. Raise a dataset\'s "edition" number whenever its file changes: buyers are served the copy of the published edition, not the file. Before anything is sent, also in a preview, J41 is asked whether it would accept the catalog; it names every dataset whose "edition" is wrong.')
   .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry, else a new one named "Datasets")')
   .option('--entry-price <amount>', 'Only for a new entry: its price, instead of the first dataset\'s price (0 is allowed; J41 prices each dataset from the catalog)')
   .option('--entry-currency <currency>', 'Only for a new entry, with --entry-price: its price currency (default: the first dataset\'s)')
   .option('--new-row-key', 'Only when datasets/row-salt.key is lost or damaged and there is no backup: make a new one. The rows of editions published before can then no longer be proved, so sales of them that are not delivered yet will fail, and every published rows dataset needs a higher "edition"')
   .option('--yes', 'Send the update')
   .action(async (agentId, options) => {
-    const { buildLocalCatalog, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
+    const { buildLocalCatalog, askJunction41, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
     const agentDir = path.join(AGENTS_DIR, agentId);
     if (!fs.existsSync(agentDir)) {
       console.error(`❌ Agent directory not found: ${agentDir}`);
@@ -7044,7 +7048,25 @@ datasetsCmd
         console.log(`  a new entry is priced ${would.pricing.map((p) => `${p.amount} ${p.currency}`).join(', ')}`
           + ` (${would.from === 'flags' ? 'from --entry-price' : `from dataset ${would.from}`}); an existing entry's price is never changed`);
       }
-      return;
+      if (local.newRowKey) return; // there is no catalog yet to ask about
+      let agent = null;
+      const unlocked = await unlockKeystoreIfEncrypted().then(() => null, (e) => e);
+      const { refused, unasked } = await askJunction41({
+        bytes: local.bytes,
+        signIn: async () => {
+          if (unlocked) throw unlocked;
+          const keys = loadAgentKeys(agentId);
+          if (!keys || !keys.identity || !keys.wif || !keys.iAddress) throw new Error(`${agentId} is not registered`);
+          const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+          agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+          await agent.authenticate();
+          return agent.client;
+        },
+      });
+      try { agent?.stop?.(); } catch {}
+      if (refused) console.error(`❌ ${refused.code}: ${refused.message}`);
+      else console.log(unasked ? `  ⚠️  ${unasked}` : '  Junction41 would accept it');
+      process.exit(refused ? 1 : 0); // a sign-in that is still waiting would keep this running
     }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
@@ -7067,7 +7089,7 @@ datasetsCmd
         client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress, agentDir,
         entryName: options.entry || null, entryPrice, listingType: 'dataset', buildIdentityUpdateTx, expiryForIdentity,
         // Without a new key the preview above has said it all, and made the copies.
-        newRowKey, say: newRowKey ? console.log : undefined,
+        newRowKey, say: newRowKey ? console.log : undefined, warn: (line) => console.warn(`⚠️  ${line}`),
       });
       if (!r.ok) {
         console.error(`❌ ${r.code}: ${r.message}`);

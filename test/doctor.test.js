@@ -142,7 +142,7 @@ test('a Node version that one crafted JSON text can stop (CVE-2026-21717) is a w
   assert.equal((await runDoctor(baseOpts({ nodeVersion: 'v22.16.0' }))).ok, true, 'a warning refuses nothing');
 });
 
-test('the files that cannot be made again are named for a backup: the key of the row salts and the seed of the job keys', async () => {
+test('the files that cannot be made again are named for a backup, each with what losing it means', async () => {
   const home = tmpHome();
   const agents = path.join(home, '.j41', 'dispatcher', 'agents');
   const backup = async () => check(await runDoctor(baseOpts({ homedir: home })), 'backup');
@@ -152,11 +152,16 @@ test('the files that cannot be made again are named for a backup: the key of the
 
   fs.mkdirSync(path.join(agents, 'orchard-1', 'datasets'));
   fs.writeFileSync(path.join(agents, 'orchard-1', 'datasets', 'row-salt.key'), 'secret-salt-bytes');
+  const keyOnly = (await backup()).detail;
+  assert.match(keyOnly, /row-salt\.key/);
+  assert.doesNotMatch(keyOnly, /editions\.json|seal-seed/, 'only what is there');
+  fs.writeFileSync(path.join(agents, 'orchard-1', 'datasets', 'editions.json'), '{"secret-orchard":{"number":3}}');
   for (const id of ['orchard-1', 'scribe-1']) fs.writeFileSync(path.join(agents, id, 'seal-seed.json'), '{"seedHex":"secret-seed"}');
   const named = await backup();
   assert.equal(named.status, 'pass');
-  assert.match(named.detail, /datasets\/row-salt\.key \(orchard-1\)/);
-  assert.match(named.detail, /seal-seed\.json \(orchard-1, scribe-1\)/);
+  assert.match(named.detail, /datasets\/row-salt\.key \(orchard-1\): without it .*rows .*proved/);
+  assert.match(named.detail, /datasets\/editions\.json \(orchard-1\): without it .*"edition" numbers/);
+  assert.match(named.detail, /seal-seed\.json \(orchard-1, scribe-1\): without it .*sealed/);
   assert.ok(named.detail.includes(agents), named.detail);
   assert.doesNotMatch(named.detail, /secret/);
 
@@ -167,7 +172,7 @@ test('the files that cannot be made again are named for a backup: the key of the
   }
   const many = (await backup()).detail;
   assert.match(many, /seal-seed\.json \(orchard-1, scribe-1, scribe-number-0 and 39 more\)/);
-  assert.ok(many.length < 400, many);
+  assert.match(many, /sealed to it [^;]*\.$/, 'to its end');
 });
 
 test('Ubuntu 24.04, node 18.19.1: node fail, ok false', async () => {
