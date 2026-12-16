@@ -13,7 +13,7 @@ const { spawn } = require('node:child_process');
 const DISP = process.env.DISP || path.join(__dirname, '..', '..', '..');
 const F = require('./fj41.js')(DISP);
 const { testKey } = require(path.join(DISP, 'test/helpers/real-identity.js'));
-const { buildCatalog, validateCatalog } = require(path.join(DISP, 'src/dataset-catalog.js'));
+const { buildLocalCatalog } = require(path.join(DISP, 'src/datasets-cli.js'));
 const I = { model: 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH', buyer: 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km', data: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // W3 (M8): a port is one rig's until it closes, in every run on this machine: a file named after it is made first (made
@@ -49,10 +49,11 @@ const DATA_TERMS = { modes: ['per_request', 'metered_term', 'pass'], unit: 'quer
 const MODES = 'per_request,metered_term,pass';
 const ROWS = [{ id: 1, color: 'red' }, { id: 2, color: 'green' }, { id: 3, color: 'red' }];
 
-function writeCatalog(agentDir, d, contractTerms, status) {
-  const cat = buildCatalog([{ datasetId: d.datasetId, title: d.title, description: d.description, rows: d.rows,
-    bytes: fs.statSync(path.join(agentDir, 'rows.json')).size, fields: d.fields, pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms, status }]);
-  fs.writeFileSync(path.join(agentDir, 'datasets', 'catalog.json'), cat.bytes);
+/** The agent's datasets as `datasets publish` leaves them: the copies of their editions, and the catalog that names them. */
+async function publishData(agentDir) {
+  const built = await buildLocalCatalog({ agentDir });
+  if (!built.ok) throw new Error(`${built.code}: ${built.message}`);
+  fs.writeFileSync(path.join(agentDir, 'datasets', 'catalog.json'), built.bytes);
 }
 
 async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, drainMin = 1, tune = () => {}, join = null, env = {}, allowStatus = false } = {}) {
@@ -94,9 +95,8 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
     if (a.w === 'model') fs.writeFileSync(path.join(ad, 'agent-config.json'), JSON.stringify({ apiEndpointUrl: j.modelUrl, publicUrl: endpoint, modelPricing: [{ model: 'm', inputTokenRate: 0.0001, outputTokenRate: 0.0001 }] }));
     if (a.w === 'data') {
       fs.writeFileSync(path.join(ad, 'rows.json'), JSON.stringify({ items: ROWS }));
-      fs.writeFileSync(path.join(ad, 'agent-config.json'), JSON.stringify({ website: 'https://fruit.example.com', datasets: [{ id: 'apples', file: 'rows.json', title: 'Apples', fields: datasets[0].fields, price: { currency: 'VRSCTEST', amount: '0.0001' }, contract_terms: DATA_TERMS }] }));
-      fs.mkdirSync(path.join(ad, 'datasets'));
-      writeCatalog(ad, datasets[0], dt, 'active');
+      fs.writeFileSync(path.join(ad, 'agent-config.json'), JSON.stringify({ website: 'https://fruit.example.com', datasets: [{ id: 'apples', file: 'rows.json', title: 'Apples', edition: 1, fields: datasets[0].fields, price: { currency: 'VRSCTEST', amount: '0.0001' }, contract_terms: DATA_TERMS }] }));
+      await publishData(ad);
     }
   }
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local', drainTimeoutMin: drainMin }));
@@ -137,13 +137,13 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   r.req = async (id) => (await r.call('GET', `/v1/harness/requests/${id}`, r.token)).body.data;
   r.settled = (id, ms = 30000) => r.until(async () => { const q = await r.req(id); return q && !['in_progress', 'pending_approval'].includes(q.state) ? q : null; }, ms, `request ${id}`);
   /** The data agent's one dataset, retired in its config and its published catalog (as `datasets retire` leaves them). */
-  r.retireData = () => {
+  r.retireData = async () => {
     const ad = path.join(dir, 'agents', 'agent-data');
     const cfg = path.join(ad, 'agent-config.json');
     const c = JSON.parse(fs.readFileSync(cfg, 'utf8'));
     for (const d of c.datasets) d.status = 'retired';
     fs.writeFileSync(cfg, JSON.stringify(c));
-    writeCatalog(ad, datasets[0], datasets[0].contractTerms, 'retired');
+    await publishData(ad);
   };
   r.chat = (alias = 'm1') => r.call('POST', `/v1/harness/models/${alias}/v1/chat/completions`, r.token, { model: 'm', messages: [{ role: 'user', content: 'hi there' }] });
   r.query = (nonce, where = [{ field: 'color', op: 'eq', value: 'red' }]) => r.call('POST', `/v1/harness/contracts/${nonce}/query`, r.token, { where });

@@ -2,6 +2,8 @@
 // Which sellers answer contract calls, as `j41-dispatcher start` wires them (wiring fix wave, items 1, 4, 6, 7).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { rig, sleep, I, F } = require('./lib/rig.js');
 
 const RULES = (r) => [r.rule('model'), r.rule('data')];
@@ -20,6 +22,8 @@ test('a dispatcher whose only agent sells data answers a paid query, and the con
   await b.harness(RULES(b)); await sleep(1000);
   const { request, contract } = await b.bought('data', { alias: 'd1' });
   assert.equal(request.state, 'active', JSON.stringify(request));
+  // The seller is at work on the next edition: the published one answers.
+  fs.writeFileSync(path.join(s.dir, 'agents', 'agent-data', 'rows.json'), '{"items": [{"id": 9, "color": "red"}');
   const q = await b.query(contract.nonce);
   assert.equal(q.status, 200, `${JSON.stringify(q.body)} relay ${JSON.stringify(j.relays.slice(-1))}`);
   assert.deepEqual(q.body.data.rows, [{ id: 1, color: 'red' }, { id: 3, color: 'red' }]);
@@ -65,7 +69,7 @@ test('a data seller that retired every dataset ends its live contract after a re
   const { contract } = await b.bought('data', { alias: 'd1' });
   assert.equal(contract.state, 'active');
   await s.kill('SIGTERM');
-  s.retireData();
+  await s.retireData();
   await s.start();
   await s.until(() => contract.state === 'ended', 30000, 'the seller\'s end');
   assert.equal(contract.endReason, 'seller_revoked');
