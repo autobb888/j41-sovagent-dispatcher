@@ -18,7 +18,7 @@ const P = require('verus-typescript-primitives');
 const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
 const { SERVICES_KEY, planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
-const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog } = require('../src/datasets-cli');
+const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, entryPricingFor } = require('../src/datasets-cli');
 const { catalogPathFor } = require('../src/data-setup');
 const { validateCatalog } = require('../src/dataset-catalog');
 const idUpdate = require('../src/identity-update');
@@ -101,12 +101,14 @@ function agentDirWith(datasets, { files = {} } = {}) {
   for (const [name, rows] of Object.entries(files)) {
     fs.writeFileSync(path.join(dir, 'data', name), name.endsWith('.jsonl') ? `${rows.map((r) => JSON.stringify(r)).join('\n')}\n` : JSON.stringify({ items: rows }));
   }
-  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ kind: 'data', datasets }, null, 2));
+  declare(dir, datasets);
   return dir;
 }
 
-const ORCHARD = { id: 'orchard-2026', file: 'data/orchard.json', title: 'Orchard 2026', description: 'Apples of 2026.', fields: FIELDS, price: { currency: 'VRSCTEST', amount: '0.0001' } };
-const PEARS = { id: 'pears', file: 'data/pears.jsonl', title: 'Pears', description: 'Pears, one per line.', fields: FIELDS, price: { currency: 'VRSCTEST', amount: 0.0002 } };
+const declare = (dir, datasets) => fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ kind: 'data', datasets }, null, 2));
+
+const ORCHARD = { id: 'orchard-2026', file: 'data/orchard.json', title: 'Orchard 2026', description: 'Apples of 2026.', edition: 1, fields: FIELDS, price: { currency: 'VRSCTEST', amount: '0.0001' } };
+const PEARS = { id: 'pears', file: 'data/pears.jsonl', title: 'Pears', description: 'Pears, one per line.', edition: 1, fields: FIELDS, price: { currency: 'VRSCTEST', amount: 0.0002 } };
 
 function harness(services, { datasets = [ORCHARD, PEARS], files = { 'orchard.json': apples(12), 'pears.jsonl': apples(30) }, privateaddress = randomZAddress() } = {}) {
   const key = testKey();
@@ -154,9 +156,10 @@ test('a second publish with a changed catalog replaces the chain\'s old hash, ot
     for (const k of [K.displayName, K.status, REVIEW_KEY]) assert.deepEqual(after1.contentmultimap[k], h.original.contentmultimap[k], k);
     assert.equal(after1.privateaddress, h.privateaddress);
 
-    // The chain now names hash 1. The seller adds rows: a new catalog, a new hash.
+    // The chain now names hash 1. The seller adds rows, as edition 2: a new catalog, a new hash.
     h.confirm();
     fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(20) }));
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
     h.calls.length = 0;
     const r2 = await h.run();
     assert.equal(r2.ok, true, r2.message);
@@ -218,7 +221,7 @@ test('creates the entry when absent', async () => {
 // Coordinator ruling (2026-12-15): an absent dataset entry is created without flags. Its price and currency are the
 // FIRST catalog dataset's per-row price; its accepted currencies are the distinct currencies the catalog's datasets use
 // (each at the first such dataset's price). --entry-price / --entry-currency override the price; --entry names it.
-const PLUMS = { id: 'plums', file: 'data/plums.json', title: 'Plums', description: 'Plums, sold in VRSC.', fields: FIELDS, price: { currency: 'VRSC', amount: '0.0003' } };
+const PLUMS = { id: 'plums', file: 'data/plums.json', title: 'Plums', description: 'Plums, sold in VRSC.', edition: 1, fields: FIELDS, price: { currency: 'VRSC', amount: '0.0003' } };
 const THREE_FILES = { 'orchard.json': apples(12), 'pears.jsonl': apples(30), 'plums.json': apples(4) };
 const THREE = { datasets: [ORCHARD, PEARS, PLUMS], files: THREE_FILES };
 const newEntry = (name, hash, pricing) => ({ name, serviceType: 'dataset', catalog: hash, status: 'active', pricing });
@@ -232,7 +235,7 @@ test('with no dataset entry and no flags, publish creates one priced from the fi
     assert.equal(r.entryName, 'Datasets', 'the default name when --entry is not given');
     const pricing = [{ currency: 'VRSCTEST', amount: '0.0001' }, { currency: 'VRSC', amount: '0.0003' }];
     assert.deepEqual(servicesOfTx(h.state.hex), [LABOUR, newEntry('Datasets', r.hash, pricing)]);
-    assert.deepEqual(r.entryPricing, { from: 'orchard-2026', amount: '0.0001', currency: 'VRSCTEST', pricing });
+    assert.deepEqual(r.entryPricing, { from: 'orchard-2026', per: 'row', amount: '0.0001', currency: 'VRSCTEST', pricing });
     const after = identityOfTx(h.state.hex);
     for (const k of [K.displayName, K.status, REVIEW_KEY]) assert.deepEqual(after.contentmultimap[k], h.original.contentmultimap[k], k);
   } finally {
@@ -328,29 +331,33 @@ test('refuses a dataset whose file is missing', async () => {
   }
 });
 
-test('2B final fix wave (I1): a dataset sold by contract is at most 32 MB; publish refuses a larger one before anything is read or written', async () => {
+test('2B final fix wave (I1): a dataset sold by contract is at most 32 MB, by the size of its copy; a larger one is refused before anything is sent', async () => {
   const { MAX_DATASET_BYTES } = require('../src/dataset-door');
   const TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
   const big = { ...PEARS, contract_terms: TERMS };
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD, big] });
   try {
-    // A sparse file one byte over the cap (nothing is read: the size refuses it).
-    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES + 1);
+    // 128 rows of 262,144 bytes with their line breaks are the limit exactly; the space around a line is not in the copy.
+    const line = `{"t":"${'x'.repeat(MAX_DATASET_BYTES / 128 - 9)}"}`;
+    const pears = path.join(h.dir, 'data', 'pears.jsonl');
+    const at = (...datasets) => buildLocalCatalog({ agentDir: h.dir, agentConfig: { kind: 'data', datasets } });
+    fs.writeFileSync(pears, `${line}   \n`.repeat(128));
+    const said = [];
+    const fits = await buildLocalCatalog({ agentDir: h.dir, agentConfig: { kind: 'data', datasets: [ORCHARD, big].reverse() }, say: (line) => said.push(line) });
+    assert.equal(fits.ok, true, fits.message);
+    assert.deepEqual(said, ['Reading the dataset "pears" (32 MB). This can take a minute.'], 'a large file is announced, a small one is not');
+    assert.equal(fits.datasets[0].bytes, MAX_DATASET_BYTES);
+    fs.appendFileSync(pears, '{}\n');
+    for (const over of [big, { ...big, status: 'retired' }]) {
+      const refused = await at(over);
+      assert.equal(refused.code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
+      assert.match(refused.message, /"pears".*contract_terms/);
+    }
     const r = await h.run();
-    assert.equal(r.ok, false);
     assert.equal(r.code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
-    assert.match(r.message, /pears/);
-    assert.match(r.message, /contract_terms/);
     assert.deepEqual(h.calls, [], 'the identity is not even read');
     assert.equal(fs.existsSync(catalogPathFor(h.dir)), false);
-    // At the cap it is sold by contract; retired, or without contract_terms, a larger file is not refused for size.
-    const at = (datasets) => buildLocalCatalog({ agentDir: h.dir, agentConfig: { kind: 'data', datasets } });
-    fs.writeFileSync(path.join(h.dir, 'data', 'pears.jsonl'), `${JSON.stringify(apples(1)[0])}\n`);
-    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES);
-    assert.equal((await at([big])).ok, true, 'at the cap');
-    fs.truncateSync(path.join(h.dir, 'data', 'pears.jsonl'), MAX_DATASET_BYTES + 1);
-    assert.equal((await at([{ ...big, status: 'retired' }])).ok, true, 'retired');
-    assert.equal((await at([PEARS])).ok, true, 'no contract_terms: one-off hire only');
+    assert.equal((await at(PEARS)).ok, true, 'no contract_terms: not sold by contract');
   } finally {
     h.done();
   }
@@ -372,6 +379,7 @@ test('a catalog refused by validateCatalog is never published', async () => {
       assert.equal(r.ok, false, label);
       assert.equal(r.code, 'CATALOG_INVALID', label);
       assert.match(r.message, /BAD_RECORD/, label);
+      assert.match(r.message, /"orchard-2026"/, `${label}: the dataset is named`);
       assert.deepEqual(h.calls, [], `${label}: nothing is read or broadcast`);
       assert.deepEqual(fs.readFileSync(catalogPathFor(h.dir)), previous, `${label}: the served catalog is untouched`);
     } finally {
@@ -569,11 +577,26 @@ test('datasets list: the local datasets, the published hash, the chain\'s and Ju
     assert.match(text, /verified/);
     assert.doesNotMatch(text, /not yet published|differs/i);
 
-    // Edited since: the local catalog differs from what the chain names.
+    // Edited since: the published edition is still what is served, and the file needs the next number.
+    const editions = path.join(h.dir, 'datasets', 'editions');
+    const before = fs.readdirSync(editions, { recursive: true }).sort();
     fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
-    const edited = datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
-    assert.match(edited, /differs/i);
+    const lines = async () => datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+    const edited = await lines();
+    assert.match(edited, /orchard-2026 .*edition 1.*12 rows/);
+    assert.match(edited, /orchard-2026: .*changed since edition 1 was published.*"edition": 2/);
     assert.match(edited, /datasets publish golden/);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    const raised = await lines();
+    assert.match(raised, /orchard-2026: edition 2 is not published yet/);
+    assert.match(raised, /datasets publish golden/);
+    assert.deepEqual(fs.readdirSync(editions, { recursive: true }).sort(), before, 'a list makes no copy');
+
+    // A config that the catalog would refuse is said as well.
+    for (const fields of [[null], [{ name: 'when', type: 'date' }]]) {
+      declare(h.dir, [{ ...ORCHARD, fields }, PEARS]);
+      assert.match(await lines(), /CATALOG_INVALID.*"orchard-2026"\.fields\[0\]/);
+    }
 
     // J41 unreachable: said, not thrown.
     h.client.getMyDatasetCatalog = async () => { throw new Error('ECONNREFUSED'); };
@@ -595,7 +618,7 @@ test('cli.js registers datasets publish|list and serves every data agent through
   assert.match(src, /runDatasetsList\(/);
   assert.match(src, /--entry-price <amount>/);
   const publish = src.slice(src.indexOf(".command('publish <agent-id>')"), src.indexOf(".command('list <agent-id>')"));
-  assert.match(publish, /entry price set from dataset \$\{[^}]+\}: \$\{[^}]+\} \$\{[^}]+\} per row/, 'the chosen price is said');
+  assert.match(publish, /entry price set from dataset \$\{[^}]+\}: \$\{[^}]+\} \$\{[^}]+\} \$\{p\.per/, 'the chosen price is said, and what it is for');
   assert.match(publish, /Junction41 prices each dataset from the catalog; this price shows on listing pages/);
   assert.doesNotMatch(publish, /go together/, 'no flag is required to create the entry');
   const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('}));', src.indexOf('createOrchardDoor({')));
@@ -715,4 +738,297 @@ test('a services value over the chain\'s 5,000-byte limit is refused before anyt
   }
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'onchain-listing.js'), 'utf8');
   assert.doesNotMatch(src, /:\s*\(\)\s*=>\s*\{\s*\}/, 'no fail-open stand-in for the size check');
+});
+
+// ── stage 3 plan 2 Task 5: editions ─────────────────────────────────────────
+
+const GUIDE = { id: 'guide', kind: 'file', file: 'data/guide.pdf', title: 'A guide', edition: 1, whole_price: { currency: 'VRSCTEST', amount: '5.00' }, file_name: 'Apple guide.pdf', media_type: 'application/pdf' };
+const recordsOf = (dir) => validateCatalog(fs.readFileSync(catalogPathFor(dir))).datasets;
+const contentOf = (dir, id, number) => fs.readFileSync(path.join(dir, 'datasets', 'editions', id, String(number), id === 'guide' ? 'file.bin' : 'rows.jsonl'));
+const snapshots = (dir) => { try { return fs.readdirSync(path.join(dir, 'snapshots')); } catch { return []; } };
+const jsonl = (rows) => rows.map((r) => `${JSON.stringify(r)}\n`).join('');
+
+test('what is published names its copy: number, day, hash, root, rows and size', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    const r = await h.run({ now: () => new Date('2026-12-16T23:59:00Z') });
+    assert.equal(r.ok, true, r.message);
+    const [orchard, pears] = recordsOf(h.dir);
+    const copy = contentOf(h.dir, 'orchard-2026', 1);
+    assert.equal(copy.toString('utf8'), jsonl(apples(12)));
+    assert.deepEqual([orchard.kind, orchard.rows, orchard.bytes], ['rows', 12, copy.length]);
+    assert.deepEqual(orchard.edition, { number: 1, date: '2026-12-16', sha256: sha256(copy), rowsRoot: orchard.edition.rowsRoot });
+    assert.match(orchard.edition.rowsRoot, /^[0-9a-f]{64}$/);
+    assert.notEqual(orchard.edition.rowsRoot, pears.edition.rowsRoot);
+    assert.deepEqual(r.datasets.map((d) => [d.id, d.edition, d.date, d.rows]), [['orchard-2026', 1, '2026-12-16', 12], ['pears', 1, '2026-12-16', 30]]);
+  } finally {
+    h.done();
+  }
+});
+
+test('publishing again without a change writes nothing, and the days stay', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run({ now: () => new Date('2026-12-16T12:00:00Z') })).ok, true);
+    h.confirm();
+    const files = () => fs.readdirSync(path.join(h.dir, 'datasets'), { recursive: true }).sort()
+      .map((f) => { const st = fs.statSync(path.join(h.dir, 'datasets', f)); return [f, st.ino, st.isFile() ? st.mtimeMs : 0]; });
+    const before = files();
+    const again = await h.run({ now: () => new Date('2026-12-18T12:00:00Z') });
+    assert.equal(again.unchanged, true, again.message);
+    assert.deepEqual(files(), before);
+    // A new edition of one dataset: the other keeps its copy and its day.
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    assert.equal((await h.run({ now: () => new Date('2026-12-18T12:00:00Z') })).unchanged, false);
+    assert.deepEqual(recordsOf(h.dir).map((d) => [d.edition.number, d.edition.date]), [[2, '2026-12-18'], [1, '2026-12-16']]);
+  } finally {
+    h.done();
+  }
+});
+
+test('an edited file, other fields or a lower number under a published edition: refused before the identity is read', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [{ ...ORCHARD, edition: 2 }, PEARS] });
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    const catalog = fs.readFileSync(catalogPathFor(h.dir));
+    const copy = contentOf(h.dir, 'orchard-2026', 2);
+    const was = snapshots(h.dir);
+    const live = path.join(h.dir, 'data', 'orchard.json');
+    const original = fs.readFileSync(live);
+    for (const [what, config, content, code] of [
+      ['the file', { edition: 2 }, JSON.stringify({ items: [...apples(11), { id: 11, color: 'red' }] }), 'DATASET_EDITION_CHANGED_FILE'],
+      ['the fields', { edition: 2, fields: FIELDS.slice(1) }, original, 'DATASET_EDITION_CHANGED_FILE'],
+      ['the number', { edition: 1 }, original, 'DATASET_EDITION_LOWER'],
+      ['no number', { edition: undefined }, original, 'DATASET_EDITION_REQUIRED'],
+    ]) {
+      fs.writeFileSync(live, content);
+      declare(h.dir, [{ ...ORCHARD, ...config }, PEARS]);
+      h.calls.length = 0;
+      const r = await h.run();
+      assert.deepEqual([r.ok, r.code], [false, code], what);
+      assert.match(r.message, /"orchard-2026"/, what);
+      assert.deepEqual(h.calls, [], what);
+      assert.deepEqual(snapshots(h.dir), was, `${what}: no snapshot`);
+      assert.deepEqual(fs.readFileSync(catalogPathFor(h.dir)), catalog, what);
+      assert.deepEqual(contentOf(h.dir, 'orchard-2026', 2), copy, what);
+    }
+  } finally {
+    h.done();
+  }
+});
+
+test('a dataset that is taken off and listed again keeps its numbers', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [{ ...ORCHARD, edition: 2 }, PEARS] });
+  const publish = async (...datasets) => { declare(h.dir, datasets); const r = await h.run(); if (r.ok) h.confirm(); return r; };
+  try {
+    assert.equal((await h.run({ now: () => new Date('2026-12-16T12:00:00Z') })).ok, true);
+    h.confirm();
+    assert.equal((await publish(PEARS)).ok, true);
+    assert.deepEqual(recordsOf(h.dir).map((d) => d.datasetId), ['pears']);
+    assert.equal((await publish({ ...ORCHARD, edition: 1 }, PEARS)).code, 'DATASET_EDITION_LOWER');
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
+    assert.equal((await publish({ ...ORCHARD, edition: 2 }, PEARS)).code, 'DATASET_EDITION_CHANGED_FILE');
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(12) }));
+    assert.equal((await publish({ ...ORCHARD, edition: 2, fields: [] }, PEARS)).code, 'DATASET_EDITION_CHANGED_FILE');
+    const back = await publish({ ...ORCHARD, edition: 2 }, PEARS);
+    assert.equal(back.ok, true, back.message);
+    assert.equal(recordsOf(h.dir)[0].edition.date, '2026-12-16');
+  } finally {
+    h.done();
+  }
+});
+
+test('a line that is no row: its number in the seller\'s file is said, and nothing is published', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    const lines = jsonl(apples(9)).split('\n');
+    lines[6] = '{"id": 6, "color": red}';
+    fs.writeFileSync(path.join(h.dir, 'data', 'pears.jsonl'), lines.join('\n'));
+    const r = await h.run();
+    assert.equal(r.code, 'DATASET_LINE_UNREADABLE');
+    assert.match(r.message, /"pears": line 7 of .*pears\.jsonl/);
+    assert.deepEqual(h.calls, []);
+    assert.equal(fs.existsSync(catalogPathFor(h.dir)), false);
+  } finally {
+    h.done();
+  }
+});
+
+test('a publish that stops while it makes a copy: the old edition is still the published one, and the next publish works', async (t) => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    const catalog = fs.readFileSync(catalogPathFor(h.dir));
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    const editions = path.join(h.dir, 'datasets', 'editions');
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => { if (to === path.join(editions, 'orchard-2026', '2')) throw new Error('killed'); return rename(from, to); });
+    h.calls.length = 0;
+    const r = await h.run();
+    t.mock.restoreAll();
+    assert.equal(r.ok, false);
+    assert.match(r.message, /"orchard-2026".*killed/);
+    assert.deepEqual(h.calls, []);
+    assert.deepEqual(fs.readFileSync(catalogPathFor(h.dir)), catalog);
+    assert.equal(contentOf(h.dir, 'orchard-2026', 1).toString('utf8'), jsonl(apples(12)));
+    // What a killed program leaves, since it cannot clean up after itself.
+    fs.mkdirSync(path.join(editions, '.tmp-orchard-2026-2-1-abcd'));
+    fs.writeFileSync(path.join(editions, '.tmp-orchard-2026-2-1-abcd', 'rows.jsonl'), '{"id":');
+    const next = await h.run();
+    assert.equal(next.ok, true, next.message);
+    assert.equal(contentOf(h.dir, 'orchard-2026', 2).toString('utf8'), jsonl(apples(13)));
+    assert.deepEqual(fs.readdirSync(editions).sort(), ['orchard-2026', 'pears']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a dataset that is a file: no fields, a price for the whole, and the entry priced from it', async () => {
+  const h = harness([LABOUR], { datasets: [GUIDE], files: {} });
+  try {
+    const content = crypto.randomBytes(5000);
+    fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), content);
+    const r = await h.run();
+    assert.equal(r.ok, true, r.message);
+    const [guide] = recordsOf(h.dir);
+    assert.deepEqual(guide, {
+      datasetId: 'guide', title: 'A guide', description: '', kind: 'file', rows: 0, bytes: 5000, fields: [], wholePrice: { currency: 'VRSCTEST', amount: '5' },
+      edition: { number: 1, date: guide.edition.date, sha256: sha256(content) }, fileName: 'Apple guide.pdf', mediaType: 'application/pdf', status: 'active',
+    });
+    assert.deepEqual(contentOf(h.dir, 'guide', 1), content);
+    const pricing = [{ currency: 'VRSCTEST', amount: '5' }];
+    assert.deepEqual(r.entryPricing, { from: 'guide', per: 'whole', amount: '5', currency: 'VRSCTEST', pricing });
+    assert.deepEqual(servicesOfTx(h.state.hex)[1], newEntry('Datasets', r.hash, pricing));
+  } finally {
+    h.done();
+  }
+});
+
+test('the entry\'s price: a dataset\'s price per row first, its whole price when it has no other', () => {
+  const V = (amount, currency = 'VRSC') => ({ currency, amount });
+  const pricing = (...datasets) => entryPricingFor(datasets);
+  assert.deepEqual(pricing({ id: 'a', price: V('0.001'), wholePrice: V('25') }), { from: 'a', per: 'row', amount: '0.001', currency: 'VRSC', pricing: [V('0.001')] });
+  assert.deepEqual(pricing({ id: 'a', wholePrice: V('25') }), { from: 'a', per: 'whole', amount: '25', currency: 'VRSC', pricing: [V('25')] });
+  assert.deepEqual(pricing({ id: 'a', wholePrice: V('25') }, { id: 'b', price: V('1', 'tBTC.vETH') }).pricing, [V('25'), V('1', 'tBTC.vETH')]);
+  assert.equal(pricing(), null);
+});
+
+test('prices go into the catalog in their one form', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [{ ...ORCHARD, price: { currency: 'VRSC', amount: '0.0010' }, whole_price: { currency: 'VRSC', amount: '2.00' } }] });
+  try {
+    const r = await h.run();
+    assert.equal(r.ok, true, r.message);
+    const [d] = recordsOf(h.dir);
+    assert.deepEqual([d.pricing.amount, d.wholePrice.amount], ['0.001', '2']);
+  } finally {
+    h.done();
+  }
+});
+
+test('the catalog\'s own rules are checked before a copy is made, and said with the dataset\'s name and the seller\'s own keys', async () => {
+  const file = (over) => ({ ...GUIDE, ...over });
+  for (const [what, datasets, said] of [
+    ['a name that ends otherwise', [ORCHARD, file({ file_name: 'guide.exe' })], /"guide" file_name must end in \.pdf/],
+    ['no name', [file({ file_name: undefined })], /"guide" file_name must be 1 to 120 characters/],
+    ['a price per row for a file', [file({ price: { currency: 'VRSCTEST', amount: '1' } })], /"guide" is a file, and a file has no price\b/],
+    ['an empty file', [file({ file: 'data/empty.pdf' })], /"guide" whole_price is for 1 to 104857600 bytes/],
+    ['a file over 100 MB', [file({ file: 'data/huge.pdf' })], /"guide" whole_price is for 1 to 104857600 bytes/],
+    ['two currencies', [ORCHARD, { ...PEARS, whole_price: { currency: 'VRSC', amount: '1' } }], /"pears" price and whole_price must be in one currency/],
+    ['a name for rows', [{ ...ORCHARD, file_name: 'a.txt' }], /"orchard-2026" is not a file, and only a file has a file_name and a media_type/],
+    ['a field declared twice', [ORCHARD, { ...PEARS, fields: [FIELDS[1], FIELDS[1]] }], /"pears"\.fields\[1\] name "variety" is declared twice/],
+  ]) {
+    const h = harness([LABOUR, DATA_ENTRY], { datasets });
+    try {
+      fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
+      fs.writeFileSync(path.join(h.dir, 'data', 'empty.pdf'), '');
+      fs.writeFileSync(path.join(h.dir, 'data', 'huge.pdf'), '');
+      fs.truncateSync(path.join(h.dir, 'data', 'huge.pdf'), 104857601);
+      const r = await h.run();
+      assert.deepEqual([r.ok, r.code], [false, 'CATALOG_INVALID'], what);
+      assert.match(r.message, said, what);
+      assert.deepEqual(h.calls, [], what);
+      assert.equal(fs.existsSync(path.join(h.dir, 'datasets', 'editions')), false, `${what}: no copy`);
+    } finally {
+      h.done();
+    }
+  }
+  // What only the copy shows is refused after it, as early as before: rows without a single one cannot be sold whole.
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [{ ...ORCHARD, whole_price: { currency: 'VRSCTEST', amount: '1' } }], files: { 'orchard.json': [] } });
+  try {
+    const r = await h.run();
+    assert.equal(r.code, 'CATALOG_INVALID');
+    assert.match(r.message, /"orchard-2026" whole_price is for 1/);
+    assert.deepEqual(h.calls, []);
+  } finally {
+    h.done();
+  }
+});
+
+test('a publish that fails before the broadcast leaves the number free for another file', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    const getUtxos = h.client.getUtxos;
+    h.client.getUtxos = async () => ({ utxos: [] });
+    assert.equal((await h.run()).code, 'NO_UTXOS');
+    h.client.getUtxos = getUtxos;
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
+    const r = await h.run();
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual([recordsOf(h.dir)[0].edition.number, recordsOf(h.dir)[0].rows], [1, 13]);
+  } finally {
+    h.done();
+  }
+});
+
+test('after a publish the editions nobody needs are deleted: the one before stays for a day', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort();
+  const publish = async (n, iso) => {
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(10 + n) }));
+    declare(h.dir, [{ ...ORCHARD, edition: n }]);
+    const r = await h.run({ now: () => new Date(iso) });
+    assert.equal(r.ok, true, r.message);
+    h.confirm();
+  };
+  try {
+    await publish(1, '2026-12-16T12:00:00Z');
+    // A preview of a number that is then passed over was never published: it is not "the one before".
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(5) }));
+    assert.equal((await buildLocalCatalog({ agentDir: h.dir, agentConfig: { datasets: [{ ...ORCHARD, edition: 2 }] } })).ok, true);
+    assert.deepEqual(numbers(), ['1', '2']);
+    await publish(3, '2026-12-20T12:00:00Z');
+    assert.deepEqual(numbers(), ['1', '3']);
+    await publish(4, '2026-12-20T13:00:00Z');
+    assert.deepEqual(numbers(), ['3', '4']);
+    const again = await h.run({ now: () => new Date('2026-12-21T12:59:00Z') });
+    assert.equal(again.unchanged, true);
+    assert.deepEqual(numbers(), ['3', '4']);
+    await h.run({ now: () => new Date('2026-12-21T13:00:00Z') });
+    assert.deepEqual(numbers(), ['4']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a catalog from before editions: the list says what to do, and publishing with numbers replaces it', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [{ ...ORCHARD, edition: undefined }] });
+  try {
+    fs.mkdirSync(path.dirname(catalogPathFor(h.dir)), { recursive: true });
+    fs.writeFileSync(catalogPathFor(h.dir), JSON.stringify({ v: 1, datasets: [{
+      datasetId: 'orchard-2026', title: 'Orchard 2026', description: '', rows: 12, bytes: 800, fields: FIELDS, pricing: { currency: 'VRSCTEST', amount: '0.0001' }, status: 'active' }] }));
+    const lines = async () => datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+    const old = await lines();
+    assert.match(old, new RegExp(`before editions.*"edition" number.*j41-dispatcher datasets publish ${path.basename(h.dir)} --yes`));
+    assert.match(old, /DATASET_EDITION_REQUIRED.*"orchard-2026"/);
+    declare(h.dir, [ORCHARD]);
+    const r = await h.run();
+    assert.equal(r.ok, true, r.message);
+    assert.doesNotMatch(await lines(), /before editions|EDITION_REQUIRED/);
+  } finally {
+    h.done();
+  }
 });

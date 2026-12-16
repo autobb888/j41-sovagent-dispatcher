@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const goldens = require('./fixtures/dataset-terms-goldens.json');
+const goldens = require('./fixtures/dataset-terms-goldens-before-sales.json');
 const {
   parseWhereFlags, planDatasetHire, checkDatasetHirePrice, createDatasetHire, termsUseFlagsMessage,
 } = require('../src/dataset-hire');

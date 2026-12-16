@@ -39,7 +39,7 @@ test('dataset token round-trips and rejects a tampered hash', () => {
 });
 
 // ── Stage 2A Task 8: v2 terms, built here, pinned by the backend's goldens (copied byte for byte) ─────────────
-const goldens = require('./fixtures/dataset-terms-goldens.json');
+const goldens = require('./fixtures/dataset-terms-goldens-before-sales.json');
 const crypto = require('node:crypto');
 const { datasetTermsV2, hireTerms } = require('../src/dataset-terms');
 

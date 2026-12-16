@@ -1,8 +1,12 @@
 'use strict';
 /**
  * Stage 2A Task 7 fix round 1 (I3, M1): the dispatcher's v2 terms check agrees with Junction41's, pinned by the
- * backend's own goldens (wt-j41-contracts test/fixtures/dataset-terms-goldens.json, copied byte for byte). Every
- * accepted case gives the same canonical text and hash; every refused case the same code. Task 8 reuses the fixture.
+ * backend's own goldens, byte for byte. Every accepted case gives the same canonical text and hash; every refused case
+ * the same code.
+ *
+ * These are the goldens from before the sale of sealed files (stage 3): the v2 terms that this program still posts,
+ * with no edition. dataset-terms-goldens.json has the terms of such a sale (test/sovdata-hashes.test.js), and refuses
+ * these. The v1 terms are the same in both.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { checkV2Terms } = require('../src/dataset-filter');
 
-const FIXTURE = path.join(__dirname, 'fixtures', 'dataset-terms-goldens.json');
+const FIXTURE = path.join(__dirname, 'fixtures', 'dataset-terms-goldens-before-sales.json');
 const FIXTURE_SHA256 = '42482d99f7dd47d83aceefecaa888c21d60d2f7fc247fb205f268fb44b96f13c';
 const bytes = fs.readFileSync(FIXTURE);
 const goldens = JSON.parse(bytes.toString('utf8'));
@@ -19,6 +23,12 @@ const goldens = JSON.parse(bytes.toString('utf8'));
 test('the fixture is the backend\'s, byte for byte', () => {
   assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), FIXTURE_SHA256);
   assert.ok(goldens.v2.length >= 10 && goldens.v2Refused.length >= 35);
+});
+
+test('the v1 terms are the same in the newer goldens', () => {
+  const newer = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-terms-goldens.json'), 'utf8'));
+  assert.equal(newer.v1.length, 5);
+  assert.deepEqual(newer.v1, goldens.v1);
 });
 
 test('every accepted v2 case: accepted, with the backend\'s canonical text and hash', () => {

@@ -1,0 +1,578 @@
+'use strict';
+/**
+ * The editions of a seller's datasets. `datasets publish` makes a copy of each dataset's file, and everything that serves
+ * a dataset reads the copy of the published edition. So the seller may edit the file at any time, and a buyer gets what
+ * the catalog names.
+ *
+ *   <agentDir>/datasets/editions/<datasetId>/<number>/
+ *     rows.jsonl   one row a line, or file.bin, the file as it is
+ *     tree.bin     the tree over the rows (sovdata mmr: every layer, the rows' own first); not for 0 rows or over 2,000,000
+ *     meta.json    what was copied, from where, and the hashes
+ *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
+ *                                      can prove a row of an edition that was published with it.
+ *
+ * Which editions are published is said by the catalog beside them, not by these folders.
+ */
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { promisify } = require('node:util');
+const { parseRow, rowLeaf, layerSizes, hashPair, treeRoot, toHex, MAX_ROW_BYTES, MAX_ROOT_ROWS } = require('@junction41/sovagent-sdk/sovdata');
+const { hashes, treeHashes } = require('./sovdata-hashes');
+const { validateCatalog } = require('./dataset-catalog');
+const { catalogPathFor, DATASET_ID_RE, RESERVED_DATASET_IDS } = require('./data-setup');
+
+const HASH_BYTES = 32;
+/** A JSON document is read whole, so it has a limit. A file of lines has none. */
+const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
+/** With the space around it, a seller's line is given up here: one without an end would fill the memory. */
+const MAX_LINE_BYTES = 2 * MAX_ROW_BYTES;
+const PIECE = 1024 * 1024;
+const DAY_MS = 24 * 3600 * 1000;
+const NEWLINE = 0x0a;
+
+const refuse = (code, message) => { throw Object.assign(new Error(`${message} Nothing was published.`), { code }); };
+const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isNumber = (n) => Number.isSafeInteger(n) && n >= 1;
+const isDatasetId = (id) => typeof id === 'string' && DATASET_ID_RE.test(id) && !RESERVED_DATASET_IDS.has(id);
+
+const editionsDir = (agentDir) => path.join(agentDir, 'datasets', 'editions');
+const editionDir = (agentDir, datasetId, number) => path.join(editionsDir(agentDir), datasetId, String(number));
+const publishedRecordPath = (agentDir) => path.join(agentDir, 'datasets', 'published.json');
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+/** The fields as they count: their keys may be in any order. */
+function fieldsHash(fields) {
+  return toHex(hashes.sha256(Buffer.from(JSON.stringify(fields.map((f) => [f.name, f.type, f.values ?? null])))));
+}
+
+// ── the salts ───────────────────────────────────────────────────────────────
+
+const saltKeyPath = (agentDir) => path.join(agentDir, 'datasets', 'row-salt.key');
+
+function readSaltKey(agentDir) {
+  const file = saltKeyPath(agentDir);
+  const key = fs.readFileSync(file);
+  if (key.length !== HASH_BYTES) throw new Error(`${file} is damaged: restore it from a backup.`);
+  return key;
+}
+
+/** Only called while the publish lock is held, so two programs never make one each. */
+function makeSaltKey(agentDir) {
+  const file = saltKeyPath(agentDir);
+  if (fs.existsSync(file)) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${file}.tmp`, crypto.randomBytes(HASH_BYTES), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+const salt = (key, datasetId, number, index) => crypto.createHmac('sha256', key).update(`${datasetId}|${number}|${index}`).digest();
+
+/** The salt of a row, which goes to whoever buys that row. `index` counts from 0. */
+const rowSalt = (agentDir, datasetId, number, index) => salt(readSaltKey(agentDir), datasetId, number, index);
+
+// ── reading ─────────────────────────────────────────────────────────────────
+
+const read = promisify(fs.read);
+
+/** An open file from its start, a piece at a time. It stays open. */
+async function* piecesOf(fd) {
+  for (let at = 0; ;) {
+    const { bytesRead, buffer } = await read(fd, Buffer.allocUnsafe(256 * 1024), 0, 256 * 1024, at);
+    if (bytesRead === 0) return;
+    at += bytesRead;
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
+/** That many bytes, or fewer if the file ends before. */
+function readAt(fd, length, position) {
+  const bytes = Buffer.alloc(length);
+  let done = 0;
+  for (let n = -1; n !== 0 && done < length; done += n) n = fs.readSync(fd, bytes, done, length - done, position + done);
+  return bytes.subarray(0, done);
+}
+
+/**
+ * The lines of an open file, as bytes, without their line breaks. They are cut only at \n, as in every program that
+ * reads an edition; readline also cuts at \r and at U+2028. The reading ends with a line that is over MAX_LINE_BYTES.
+ */
+async function* linesIn(fd) {
+  let start = [];
+  let length = 0;
+  for await (const piece of piecesOf(fd)) {
+    let from = 0;
+    for (let end = piece.indexOf(NEWLINE); end !== -1; end = piece.indexOf(NEWLINE, from)) {
+      const rest = piece.subarray(from, end);
+      yield length === 0 ? rest : Buffer.concat([...start, rest]);
+      start = [];
+      length = 0;
+      from = end + 1;
+    }
+    if (from === piece.length) continue;
+    start.push(piece.subarray(from));
+    length += piece.length - from;
+    if (length > MAX_LINE_BYTES) break;
+  }
+  if (length > 0) yield Buffer.concat(start);
+}
+
+async function* linesOf(file) {
+  const fd = fs.openSync(file, 'r');
+  try { yield* linesIn(fd); } finally { fs.closeSync(fd); }
+}
+
+const isSpace = (byte) => byte === 0x20 || byte === 0x09 || byte === 0x0d;
+
+function trimmed(line) {
+  let from = 0;
+  let to = line.length;
+  while (from < to && isSpace(line[from])) from++;
+  while (to > from && isSpace(line[to - 1])) to--;
+  return line.subarray(from, to);
+}
+
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const withoutBom = (bytes) => (bytes.subarray(0, 3).equals(BOM) ? bytes.subarray(3) : bytes);
+
+/** One JSON object a line: by the file's name, or because its first two lines are that. */
+function isLineFile(file, fd) {
+  if (/\.(jsonl|ndjson)$/i.test(file)) return true;
+  const text = withoutBom(readAt(fd, PIECE, 0)).toString('latin1');
+  const lines = text.split('\n').map((l) => trimmed(Buffer.from(l, 'latin1'))).filter((l) => l.length > 0);
+  return lines.length >= 2 && lines.slice(0, 2).every((l) => parseRow(l) !== null);
+}
+
+/** @yields {{at: string, line: Buffer}} the seller's rows as bytes, and where each is in the file */
+async function* sellersRows({ id, file, fd, size }) {
+  if (isLineFile(file, fd)) {
+    let n = 0;
+    for await (const raw of linesIn(fd)) {
+      n++;
+      const line = raw.length > MAX_LINE_BYTES ? raw : trimmed(n === 1 ? withoutBom(raw) : raw);
+      if (line.length > 0) yield { at: `line ${n}`, line };
+    }
+    return;
+  }
+  if (size > MAX_DOCUMENT_BYTES) {
+    refuse('DATASET_FILE_UNREADABLE', `The dataset "${id}" (${file}) is one JSON document of ${size} bytes, and one may have ${MAX_DOCUMENT_BYTES}. `
+      + 'A file of one JSON object per line can be larger.');
+  }
+  let doc;
+  try {
+    doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readAt(fd, size, 0)));
+  } catch {
+    refuse('DATASET_FILE_UNREADABLE', `The dataset "${id}" (${file}) is not JSON in UTF-8. A file of one JSON object per line is named .jsonl.`);
+  }
+  const items = Array.isArray(doc) ? doc : doc && doc.items;
+  if (!Array.isArray(items)) {
+    refuse('DATASET_FILE_UNREADABLE', `The dataset "${id}" (${file}) holds neither a list nor {"items": [...]}.`);
+  }
+  for (const [i, item] of items.entries()) yield { at: `item ${i + 1}`, line: Buffer.from(JSON.stringify(item), 'utf8') };
+}
+
+// ── writing a copy ──────────────────────────────────────────────────────────
+
+/** A new file, written a piece at a time. */
+function writer(file) {
+  const fd = fs.openSync(file, 'wx', 0o600);
+  let waiting = [];
+  let length = 0;
+  const flush = () => {
+    if (length > 0) fs.writeFileSync(fd, Buffer.concat(waiting));
+    waiting = [];
+    length = 0;
+  };
+  return {
+    add(bytes) {
+      waiting.push(bytes);
+      length += bytes.length;
+      if (length >= PIECE) flush();
+    },
+    close() {
+      try { flush(); } finally { fs.closeSync(fd); }
+    },
+  };
+}
+
+/**
+ * The layers above the rows' leaves, which are in the file. The shared buildTree makes the same bytes, but holds the
+ * leaves twice: 192 MB for 2,000,000 rows.
+ */
+function addLayers(file, rows, h) {
+  const fd = fs.openSync(file, 'r+');
+  const pair = 2 * HASH_BYTES;
+  try {
+    let below = 0;
+    let next = rows * HASH_BYTES;
+    for (const size of layerSizes(rows).slice(1)) {
+      const start = next;
+      for (let done = 0; done < size;) {
+        const bytes = readAt(fd, Math.min(size - done, PIECE / pair) * pair, below + done * pair);
+        const nodes = [];
+        for (let i = 0; i < bytes.length; i += pair) nodes.push(hashPair(bytes.subarray(i, i + HASH_BYTES), bytes.subarray(i + HASH_BYTES, i + pair), h));
+        next += fs.writeSync(fd, Buffer.concat(nodes), 0, nodes.length * HASH_BYTES, next);
+        done += nodes.length;
+      }
+      below = start;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The seller's rows into `dir`. The leaves go into tree.bin at once: how many there are is known only at the end. */
+async function copyRows({ source, dir, number, key, h }) {
+  const rowsFile = writer(path.join(dir, 'rows.jsonl'));
+  const tree = writer(path.join(dir, 'tree.bin'));
+  const sha = crypto.createHash('sha256');
+  let rows = 0;
+  let bytes = 0;
+  try {
+    for await (const { at, line } of sellersRows(source)) {
+      if (parseRow(line) === null) {
+        refuse('DATASET_LINE_UNREADABLE', `The dataset "${source.id}": ${at} of ${source.file} ${line.length > MAX_ROW_BYTES
+          ? `is ${line.length > MAX_LINE_BYTES ? `over ${MAX_LINE_BYTES}` : line.length} bytes; a row is at most ${MAX_ROW_BYTES}. A longer text can be sold as a file.`
+          : 'is not one JSON object in UTF-8.'}`);
+      }
+      const ended = Buffer.concat([line, Buffer.from('\n')]);
+      rowsFile.add(ended);
+      sha.update(ended);
+      bytes += ended.length;
+      if (rows < MAX_ROOT_ROWS) tree.add(rowLeaf(line, salt(key, source.id, number, rows), h));
+      rows++;
+    }
+  } finally {
+    rowsFile.close();
+    tree.close();
+  }
+  return { rows, bytes, sha256: sha.digest('hex') };
+}
+
+async function copyFile({ source, dir }) {
+  const out = writer(path.join(dir, 'file.bin'));
+  const sha = crypto.createHash('sha256');
+  let bytes = 0;
+  try {
+    for await (const piece of piecesOf(source.fd)) {
+      out.add(piece);
+      sha.update(piece);
+      bytes += piece.length;
+    }
+  } finally {
+    out.close();
+  }
+  return { rows: 0, bytes, sha256: sha.digest('hex') };
+}
+
+async function hashFile(file) {
+  const sha = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try { for await (const piece of piecesOf(fd)) sha.update(piece); } finally { fs.closeSync(fd); }
+  return sha.digest('hex');
+}
+
+const writeMeta = (dir, meta) => {
+  const file = path.join(dir, 'meta.json');
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(meta, null, 2), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+};
+
+/** Into its place in one step. What was there, a damaged copy or one that was never published, goes. */
+function putInPlace(temp, dir) {
+  const old = `${temp}-old`;
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+  if (fs.existsSync(dir)) fs.renameSync(dir, old);
+  fs.renameSync(temp, dir);
+  fs.rmSync(old, { recursive: true, force: true });
+}
+
+/** What a stopped publish left. Only called while the publish lock is held. */
+function removeTemporary(agentDir) {
+  let names;
+  try { names = fs.readdirSync(editionsDir(agentDir)); } catch { return; }
+  for (const name of names) if (name.startsWith('.tmp-')) fs.rmSync(path.join(editionsDir(agentDir), name), { recursive: true, force: true });
+}
+
+// ── what is published ───────────────────────────────────────────────────────
+
+/** What was logged already: a door asks again for each request. */
+const said = new Set();
+
+function sayOnce(key, text, log) {
+  if (said.has(key)) return;
+  said.add(key);
+  log(`[Datasets] ${text}`);
+}
+
+/** Why none of a catalog's datasets can be served, and what to do, or null. `v` is the validator's verdict on it. */
+function catalogTrouble(agentDir, bytes, v = validateCatalog(bytes)) {
+  if (v.ok) return null;
+  let doc;
+  try { doc = JSON.parse(bytes.toString('utf8')); } catch { doc = null; }
+  const name = path.basename(agentDir);
+  const isOld = isObject(doc) && Array.isArray(doc.datasets) && doc.datasets.some((d) => isObject(d) && d.edition === undefined);
+  return `${isOld ? `The catalog of ${name} is from before editions` : `The catalog of ${name} is refused (${v.code}: ${v.detail})`}, so none of its datasets is served. `
+    + `${isOld ? 'Give every dataset in agent-config.json an "edition" number, starting with 1, and publish again' : 'Publish it again'}: j41-dispatcher datasets publish ${name} --yes`;
+}
+
+const recordsOf = (v) => new Map(v.datasets.map((d) => [d.datasetId, d]));
+
+/** The records in the bytes of a published catalog, by id. Null when it is refused, which is said once. */
+function catalogRecords(agentDir, bytes, { log = console.error } = {}) {
+  const v = validateCatalog(bytes);
+  if (v.ok) return recordsOf(v);
+  sayOnce(`${agentDir}|${toHex(hashes.sha256(bytes))}`, catalogTrouble(agentDir, bytes, v), log);
+  return null;
+}
+
+/** The records of the catalog that the door serves, by id. Null when there is none that can be read. */
+function publishedRecords(agentDir) {
+  let bytes;
+  try { bytes = fs.readFileSync(catalogPathFor(agentDir)); } catch { return null; }
+  const v = validateCatalog(bytes);
+  return v.ok ? recordsOf(v) : null;
+}
+
+/** What published.json remembers of the editions, also of datasets that the catalog no longer has. */
+function rememberedEditions(agentDir) {
+  const saved = readJson(publishedRecordPath(agentDir));
+  const entries = saved && isObject(saved.editions) ? Object.entries(saved.editions) : [];
+  return new Map(entries.filter(([id, e]) => isDatasetId(id) && isObject(e) && isNumber(e.number)));
+}
+
+const editionOf = (record) => ({
+  number: record.edition.number, date: record.edition.date, kind: record.kind, sha256: record.edition.sha256,
+  rowsRoot: record.edition.rowsRoot, fieldsSha256: fieldsHash(record.fields),
+});
+
+/** The last published edition of each dataset, by id: what its number stands for from then on. */
+function publishedEditions(agentDir) {
+  const out = rememberedEditions(agentDir);
+  for (const [id, record] of publishedRecords(agentDir) || []) {
+    if (!out.has(id) || out.get(id).number <= record.edition.number) out.set(id, editionOf(record));
+  }
+  return out;
+}
+
+/** What published.json remembers once this catalog is the published one. */
+function editionsToRemember(agentDir, records, now) {
+  const before = rememberedEditions(agentDir);
+  const at = now().toISOString();
+  for (const e of before.values()) e.goneAt = e.goneAt || at;
+  for (const record of records) {
+    const was = before.get(record.datasetId);
+    if (was && was.number === record.edition.number) delete was.goneAt;
+    else before.set(record.datasetId, { ...editionOf(record), at, before: was ? was.number : null });
+  }
+  return Object.fromEntries(before);
+}
+
+// ── reading a copy ──────────────────────────────────────────────────────────
+
+const sizeOf = (file) => {
+  try {
+    const st = fs.statSync(file);
+    return st.isFile() ? st.size : -1;
+  } catch {
+    return -1;
+  }
+};
+
+/**
+ * The copy of an edition, or null when it is missing or clearly damaged. Only names and sizes are looked at: this runs
+ * for each question to the door.
+ * @returns {null|{v, datasetId, number, date, kind, sha256, rowsRoot?, treeSha256?, rows, bytes, fields, source, at, dir,
+ *   rowsFile?, file?, tree?}} `rowsFile` and `tree` for rows, `file` for a file
+ */
+function readEdition(agentDir, datasetId, number) {
+  if (!isDatasetId(datasetId) || !isNumber(number)) return null;
+  const dir = editionDir(agentDir, datasetId, number);
+  const meta = readJson(path.join(dir, 'meta.json'));
+  if (!isObject(meta) || meta.v !== 1 || meta.datasetId !== datasetId || meta.number !== number || !Array.isArray(meta.fields)) return null;
+  if (meta.kind === 'file') {
+    const file = path.join(dir, 'file.bin');
+    return sizeOf(file) === meta.bytes ? { ...meta, dir, file } : null;
+  }
+  const rowsFile = path.join(dir, 'rows.jsonl');
+  if (meta.kind !== 'rows' || sizeOf(rowsFile) !== meta.bytes) return null;
+  if (meta.rowsRoot === undefined) return { ...meta, dir, rowsFile };
+  if (!isNumber(meta.rows) || meta.rows > MAX_ROOT_ROWS) return null;
+  const tree = path.join(dir, 'tree.bin');
+  return sizeOf(tree) === layerSizes(meta.rows).reduce((a, b) => a + b) * HASH_BYTES ? { ...meta, dir, rowsFile, tree } : null;
+}
+
+const isSame = (copy, published) => ['number', 'kind', 'sha256', 'rowsRoot'].every((k) => copy[k] === published[k]);
+
+/**
+ * The copy of what a record of the published catalog names, or null. A copy that is missing or not that edition's is
+ * said once, with the command that repairs it.
+ */
+function publishedCopy(agentDir, record, { log = console.error } = {}) {
+  const { number } = record.edition;
+  const copy = readEdition(agentDir, record.datasetId, number);
+  const key = `${agentDir}|${record.datasetId}|${number}`;
+  if (copy && isSame(copy, { ...record.edition, kind: record.kind }) && copy.bytes === record.bytes) {
+    said.delete(key);
+    return copy;
+  }
+  sayOnce(key, `The copy of the dataset "${record.datasetId}", edition ${number}, is missing or damaged, so it is not served. `
+    + `Repair it: j41-dispatcher datasets publish ${path.basename(agentDir)} --yes`, log);
+  return null;
+}
+
+/** Every byte of a copy against its hashes, and the key against its first row. */
+async function isWhole(copy, key) {
+  if (await hashFile(copy.rowsFile || copy.file) !== copy.sha256) return false;
+  if (!copy.tree) return true;
+  if (await hashFile(copy.tree) !== copy.treeSha256) return false;
+  for await (const line of linesOf(copy.rowsFile)) {
+    const fd = fs.openSync(copy.tree, 'r');
+    try {
+      return readAt(fd, HASH_BYTES, 0).equals(rowLeaf(line, salt(key, copy.datasetId, copy.number, 0), hashes));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return false;
+}
+
+// ── making an edition ───────────────────────────────────────────────────────
+
+const sourceOf = (file, st) => ({ path: file, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino });
+const sameSource = (a, b) => isObject(a) && ['path', 'size', 'mtimeMs', 'ino'].every((k) => a[k] === b[k]);
+
+/**
+ * The copy of `dataset.edition`, made from the seller's file, or the one that is there if the file hasn't changed. A
+ * published number stands for one content and one set of fields: another is refused before anything is replaced. The date
+ * is the day the number was first published; one that isn't published yet is dated today.
+ *
+ * Run it while holding the publish lock, and never in the process that serves: 1,000,000 rows keep it busy for
+ * 10 to 30 s.
+ * @param {object} o
+ * @param {{id: string, kind: string, edition: number, fields: object[]}} o.dataset - from readDatasetsConfig
+ * @param {Map} [o.published] - publishedEditions(agentDir), when many are made
+ * @returns {Promise<object>} what readEdition gives
+ * @throws {Error} with .code: DATASET_FILE_MISSING, _FILE_UNREADABLE, _FILE_CHANGED, _LINE_UNREADABLE, _EDITION_LOWER,
+ *   _EDITION_CHANGED_FILE, _ROW_KEY
+ */
+async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir) }) {
+  const { id, kind, edition: number, fields } = dataset;
+  const last = published.get(id);
+  if (last && number < last.number) {
+    refuse('DATASET_EDITION_LOWER', `The dataset "${id}" has edition ${number} in agent-config.json, but edition ${last.number} is published already. `
+      + `Keep ${last.number} for the same file, or use ${last.number + 1} for another.`);
+  }
+  const same = last && last.number === number ? last : null;
+  const useNext = `A number stands for one content: set "edition": ${number + 1} in agent-config.json and publish again.`;
+  if (same && (same.kind !== kind || same.fieldsSha256 !== fieldsHash(fields))) {
+    refuse('DATASET_EDITION_CHANGED_FILE', `The ${same.kind !== kind ? 'kind' : 'fields'} of "${id}" changed since edition ${number} was published. ${useNext}`);
+  }
+  const at = now().toISOString();
+  const finished = { fields, date: same ? same.date : at.slice(0, 10) };
+
+  let fd;
+  try { fd = fs.openSync(sourceFile, 'r'); } catch { fd = null; }
+  let temp = null;
+  try {
+    const st = fd === null ? null : fs.fstatSync(fd);
+    if (!st || !st.isFile()) refuse('DATASET_FILE_MISSING', `The dataset "${id}" names the file ${sourceFile}, which does not exist or cannot be read.`);
+    const source = sourceOf(sourceFile, st);
+    makeSaltKey(agentDir);
+    const key = readSaltKey(agentDir);
+
+    /** The copy that is there, if it is whole and what was published: with today's facts about it. */
+    const there = readEdition(agentDir, id, number);
+    const usable = there && there.kind === kind && (!same || isSame(there, same)) && await isWhole(there, key);
+    const use = () => {
+      const { dir, rowsFile, file, tree, ...meta } = there;
+      const next = { ...meta, ...finished, source, at: same ? meta.at : at };
+      if (JSON.stringify({ ...next, at: meta.at }) !== JSON.stringify(meta)) writeMeta(dir, next);
+      return readEdition(agentDir, id, number);
+    };
+    if (usable && sameSource(there.source, source)) return use();
+
+    temp = path.join(editionsDir(agentDir), `.tmp-${id}-${number}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+    fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
+    const h = await treeHashes();
+    const copied = kind === 'file'
+      ? await copyFile({ source: { fd }, dir: temp })
+      : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h });
+    if (!sameSource(sourceOf(sourceFile, fs.fstatSync(fd)), source)) {
+      refuse('DATASET_FILE_CHANGED', `The file of "${id}" (${sourceFile}) changed while it was read. Publish again when it is finished.`);
+    }
+    if (same && copied.sha256 !== same.sha256) {
+      refuse('DATASET_EDITION_CHANGED_FILE', `The file of "${id}" (${sourceFile}) changed since edition ${number} was published. ${useNext}`);
+    }
+    if (usable && copied.sha256 === there.sha256) return use();
+
+    const treeFile = path.join(temp, 'tree.bin');
+    if (kind === 'rows' && copied.rows >= 1 && copied.rows <= MAX_ROOT_ROWS) {
+      addLayers(treeFile, copied.rows, h);
+      const tree = fs.readFileSync(treeFile);
+      copied.rowsRoot = toHex(treeRoot(tree, copied.rows, h));
+      copied.treeSha256 = toHex(h.sha256(tree));
+    } else {
+      fs.rmSync(treeFile, { force: true });
+    }
+    if (same && copied.rowsRoot !== same.rowsRoot) {
+      refuse('DATASET_ROW_KEY', `${saltKeyPath(agentDir)} is not the key that edition ${number} of "${id}" was published with, so its rows can no longer be proved. `
+        + `Put the key back from a backup and publish again. If it is lost, set "edition": ${number + 1} in agent-config.json.`);
+    }
+    writeMeta(temp, { v: 1, datasetId: id, number, kind, ...copied, ...finished, source, at });
+    putInPlace(temp, editionDir(agentDir, id, number));
+    return readEdition(agentDir, id, number);
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+    if (temp) fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+// ── pruning ─────────────────────────────────────────────────────────────────
+
+/** The edition published before the current one, and since when it is no longer the published one. */
+function editionBefore(agentDir, id, numbers, record, remembered) {
+  if (!record) return remembered ? { number: remembered.number, since: remembered.goneAt } : {};
+  const { number } = record.edition;
+  if (remembered && remembered.number === number) return { number: remembered.before, since: remembered.at };
+  const copy = readEdition(agentDir, id, number);
+  return { number: remembered ? remembered.number : Math.max(...numbers.filter((n) => n < number)), since: copy ? copy.at : undefined };
+}
+
+/**
+ * Delete the editions that nobody needs: all but the published one, the one before it for 24 hours, and those in `keep`.
+ * Without a catalog that can be read, nothing is known to be unneeded. Run it while holding the publish lock.
+ * @param {{keep?: {datasetId: string, number: number}[], now?: () => Date}} [o]
+ * @returns {{datasetId: string, number: number}[]} what was deleted
+ */
+function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
+  const records = publishedRecords(agentDir);
+  if (!records) return [];
+  const remembered = rememberedEditions(agentDir);
+  const folders = (dir) => {
+    try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
+  };
+  const gone = [];
+  for (const id of folders(editionsDir(agentDir)).filter(isDatasetId)) {
+    const numbers = folders(path.join(editionsDir(agentDir), id)).filter((n) => /^[1-9]\d*$/.test(n)).map(Number).filter(isNumber);
+    const record = records.get(id);
+    const before = editionBefore(agentDir, id, numbers, record, remembered.get(id));
+    const isRecent = !(now().getTime() - Date.parse(before.since) >= DAY_MS);
+    for (const number of numbers.sort((a, b) => a - b)) {
+      if (record && record.edition.number === number) continue;
+      if (before.number === number && isRecent) continue;
+      if (keep.some((k) => k.datasetId === id && k.number === number)) continue;
+      fs.rmSync(editionDir(agentDir, id, number), { recursive: true, force: true });
+      gone.push({ datasetId: id, number });
+    }
+  }
+  return gone;
+}
+
+module.exports = {
+  buildEdition, readEdition, publishedCopy, publishedEditions, editionsToRemember, rowSalt, pruneEditions, removeTemporary,
+  linesOf, sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, publishedRecordPath, saltKeyPath,
+};

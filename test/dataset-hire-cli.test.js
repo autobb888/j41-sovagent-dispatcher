@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
-const goldens = require('./fixtures/dataset-terms-goldens.json');
+const goldens = require('./fixtures/dataset-terms-goldens-before-sales.json');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');

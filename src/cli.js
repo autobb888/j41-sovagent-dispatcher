@@ -7000,13 +7000,13 @@ const datasetsCmd = program
   .description('A data agent\'s datasets: publish the catalog of those in its agent-config.json, or list what is published.');
 datasetsCmd
   .command('publish <agent-id>')
-  .description('Build the catalog from agent-config.json "datasets" (every file counted), serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash.')
+  .description('Copy each edition of the datasets in agent-config.json, build the catalog from the copies, serve it at /j41/datasets/<i-address>/catalog.json, snapshot the identity, and write the catalog\'s sha256 into its dataset entry (one identity update, fee 0.0001; every other listing and key is kept). J41 then fetches the catalog and checks the hash. Raise a dataset\'s "edition" number whenever its file changes: buyers are served the copy of the published edition, not the file.')
   .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry, else a new one named "Datasets")')
-  .option('--entry-price <amount>', 'Only for a new entry: its price, instead of the first dataset\'s per-row price (0 is allowed; J41 prices each dataset from the catalog)')
+  .option('--entry-price <amount>', 'Only for a new entry: its price, instead of the first dataset\'s price (0 is allowed; J41 prices each dataset from the catalog)')
   .option('--entry-currency <currency>', 'Only for a new entry, with --entry-price: its price currency (default: the first dataset\'s)')
   .option('--yes', 'Send the update')
   .action(async (agentId, options) => {
-    const { buildLocalCatalog, runDatasetsPublish, entryPricingFor, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
+    const { buildLocalCatalog, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
     const agentDir = path.join(AGENTS_DIR, agentId);
     if (!fs.existsSync(agentDir)) {
       console.error(`❌ Agent directory not found: ${agentDir}`);
@@ -7026,14 +7026,14 @@ datasetsCmd
       }
       entryPrice = { amount: parsed.text, ...(options.entryCurrency != null ? { currency: String(options.entryCurrency) } : {}) };
     }
-    const local = await buildLocalCatalog({ agentDir, forPublish: true });
+    const local = await buildLocalCatalog({ agentDir, forPublish: true, say: console.log });
     if (!local.ok) {
       console.error(`❌ ${local.code}: ${local.message}`);
       process.exit(1);
     }
     if (!options.yes) {
       console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee 0.0001):`);
-      for (const d of local.datasets) console.log(`  ${d.id}  ${d.rows} rows, ${d.bytes} bytes  ${d.status}`);
+      for (const d of local.datasets) console.log(`  ${datasetLine(d)}`);
       console.log(`  catalog sha256 ${local.hash}`);
       console.log(`  entry: ${options.entry ? `"${options.entry}"` : `the identity's one dataset entry (else a new one, "${DEFAULT_ENTRY_NAME}")`}`);
       const would = entryPricingFor(local.datasets, entryPrice);
@@ -7073,7 +7073,7 @@ datasetsCmd
         if (r.entryPricing) {
           const p = r.entryPricing;
           if (p.from === 'flags') console.log(`   entry price set from --entry-price: ${p.amount} ${p.currency}`);
-          else console.log(`   entry price set from dataset ${p.from}: ${p.amount} ${p.currency} per row — Junction41 prices each dataset from the catalog; this price shows on listing pages`);
+          else console.log(`   entry price set from dataset ${p.from}: ${p.amount} ${p.currency} ${p.per === 'row' ? 'per row' : 'for the whole'} — Junction41 prices each dataset from the catalog; this price shows on listing pages`);
           if (p.pricing.length > 1) console.log(`   accepted currencies: ${p.pricing.map((x) => x.currency).join(', ')}`);
         }
         if (r.entryPriceIgnored) console.log(`   --entry-price/--entry-currency ignored: the entry exists ("${r.entryName}"); publish never changes its price`);
@@ -7096,7 +7096,7 @@ datasetsCmd
   });
 datasetsCmd
   .command('list <agent-id>')
-  .description('The datasets in agent-config.json and their catalog hash, the catalog the door serves, the last publish, the hash on chain, and whether Junction41 has verified it.')
+  .description('The datasets in agent-config.json, whether each is published as it is now, the catalog the door serves, the last publish, the hash on chain, and whether Junction41 has verified it.')
   .action(async (agentId) => {
     const { runDatasetsList, datasetsListLines } = require('./datasets-cli');
     const agentDir = path.join(AGENTS_DIR, agentId);

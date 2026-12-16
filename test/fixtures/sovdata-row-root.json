@@ -1,0 +1,103 @@
+{
+  "about": "What a Verus testnet node (1.3.0-1) answered on 2026-12-16 to signdata [{\"mmrdata\": [{\"message\": <row>}, ...]}], once for 7 rows and once for 15. Without an identity nothing is signed. The node made the salts; a salt is datadescriptors[i].salt, and the root is mmrroot.objectdata.",
+  "answers": [
+    {
+      "rows": [
+        {
+          "message": "{\"id\":1,\"kind\":\"fuji\"}",
+          "salt": "c791a08e14ab0f9a9d16886f7a7e3bd6a763d14799d6d8a74657844e3bf47898"
+        },
+        {
+          "message": "{\"id\":2,\"kind\":\"gala\"}",
+          "salt": "1d7ddc8a0dca0748db65ec033e0c281c80f8b496d8f78cc1d63cda510541a8a7"
+        },
+        {
+          "message": "{\"id\":3,\"kind\":\"crème\"}",
+          "salt": "4e91f8166188f57400e93a2b45956176b8fdfcd9334598933b7c41f037328d9f"
+        },
+        {
+          "message": "{\"id\":4,\"kind\":\"🍏\"}",
+          "salt": "b9e962a6fd589787a4ca4b2ebef8fb390204feb96f858186fe28c26227a04817"
+        },
+        {
+          "message": "{ \"id\": 5, \"kind\": \"odd spacing\" }",
+          "salt": "b20a1e6e2b0fc46b206c74c03d0eb2166ba58ec83cb2730b2097302178e6e6ec"
+        },
+        {
+          "message": "{\"id\":12345678901234567890}",
+          "salt": "8b232b619d719cd4854391882b7ebf0dca9e94f13c8f6405de617a77f25a7eea"
+        },
+        {
+          "message": "{\"id\":7}",
+          "salt": "c43394759967748563a6991782d7051668d1c4f308f3b15c2a05007993edf39d"
+        }
+      ],
+      "root": "92150490da306bc625ee6c72f0e30e94efaf9275dae0f5783e57dc46ca7062f0"
+    },
+    {
+      "rows": [
+        {
+          "message": "{\"id\":1,\"of\":15}",
+          "salt": "c17b87931e5d1e7c458feac80c0253bceeb13eabcc016636cc22bc0616d8b7e5"
+        },
+        {
+          "message": "{\"id\":2,\"of\":15}",
+          "salt": "2949d7e3c3e1783edcb47ca57ce9a57f3c891c850ffab3b380a5f4f70241b5d1"
+        },
+        {
+          "message": "{\"id\":3,\"of\":15}",
+          "salt": "76e163e8e2be331c34973cdc128d14325a6cc80cc7b694678b751708eb6ac921"
+        },
+        {
+          "message": "{\"id\":4,\"of\":15}",
+          "salt": "b45486c8dd8e361ec75f98b4adbeda80cc7a969d4135863872847c937a20e712"
+        },
+        {
+          "message": "{\"id\":5,\"of\":15}",
+          "salt": "7bbef72c27aeb28b78f65c0009b12b28a6dc7246d706574d07f81afb2076b462"
+        },
+        {
+          "message": "{\"id\":6,\"of\":15}",
+          "salt": "a1b6f8f5a8b34c3a78806a3140a546ef368df38ca9841ed09ae01718ad7f5791"
+        },
+        {
+          "message": "{\"id\":7,\"of\":15}",
+          "salt": "c841d3757f2a2ed64340383fa6481f18b6730eb7e9c89bf517fbe3f41d8c151c"
+        },
+        {
+          "message": "{\"id\":8,\"of\":15}",
+          "salt": "4f345b07d0fbebbd69e1441ad2e51aa2a98126912795860c7d749fca270f72a4"
+        },
+        {
+          "message": "{\"id\":9,\"of\":15}",
+          "salt": "087f47d580469698230b123dca4e7799303fa49a03d1840120516fda61ad68c2"
+        },
+        {
+          "message": "{\"id\":10,\"of\":15}",
+          "salt": "e3fc84cdfcedcb1ce8344bf5f20f74c35cb40a8b106dacd3d0638980a1943461"
+        },
+        {
+          "message": "{\"id\":11,\"of\":15}",
+          "salt": "07d372b3fdd6145b58fe81a379381f3c6eda68e1f146bc9183331bb8a25dd303"
+        },
+        {
+          "message": "{\"id\":12,\"of\":15}",
+          "salt": "35601828b179c4109476458307ba38dbb57ac15aa406479a8355f4eee3d5bcf1"
+        },
+        {
+          "message": "{\"id\":13,\"of\":15}",
+          "salt": "eb154ab21f99fa27da86bd20ec0f9747aebfb31847fe485488f8fb7d8bba34a6"
+        },
+        {
+          "message": "{\"id\":14,\"of\":15}",
+          "salt": "ef42780184d6b7fee9ae8516546944a80a29d5af46e13f9153a53499b8db3a31"
+        },
+        {
+          "message": "{\"id\":15,\"of\":15}",
+          "salt": "2f99c7c09871d12b8f2d7696dab46231d0ac8fd1169158adf1399cf94a2b440e"
+        }
+      ],
+      "root": "dcb9194fb3febd90e80202d7023c2a3891b046936892436aabeb8bc65f49cd17"
+    }
+  ]
+}

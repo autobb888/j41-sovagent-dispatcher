@@ -121,7 +121,7 @@ const { unitPrice: _price, ...DATA_PASS } = { ...DATA_MIXED, modes: ['pass'] };
 function dataAgent(...terms) {
   const dir = tmp('data');
   fs.writeFileSync(path.join(dir, 'rows.json'), JSON.stringify({ items: [{ id: 1 }, { id: 2 }] }));
-  const datasets = terms.map(([contract_terms, over], i) => ({ id: `set-${i}`, file: 'rows.json', title: `Set ${i}`, fields: [{ name: 'id', type: 'number' }],
+  const datasets = terms.map(([contract_terms, over], i) => ({ id: `set-${i}`, file: 'rows.json', title: `Set ${i}`, edition: 1, fields: [{ name: 'id', type: 'number' }],
     price: { currency: 'VRSCTEST', amount: '0.0001' }, contract_terms, ...over }));
   fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ kind: 'data', datasets }));
   return dir;

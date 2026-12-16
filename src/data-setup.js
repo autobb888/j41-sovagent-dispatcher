@@ -7,15 +7,20 @@
 const path = require('path');
 const { parseListingKind, kindFromIdentityName } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
+const { MEDIA_TYPES } = require('@junction41/sovagent-sdk/sovdata');
 const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptions } = require('./listing-description');
 
-// ── the agent's datasets (stage 2A Task 7, design 2026-12-15 §3.5) ────────────
+// ── the agent's datasets (stage 2A Task 7, design 2026-12-15 §3.5; editions: stage 3) ─────────────────────────────
 //
 // A data agent declares its datasets in its own agent-config.json (the file data-setup writes), as `datasets`:
-//   [{ id, file, title, description, fields: [{name, type, values?}], price: {currency, amount} (per row),
-//      contract_terms? , status? ('active' | 'retired', default active) }]
-// `file` is a JSON document ({"items": [...]} or a list) or one JSON object per line, relative to the agent's
-// directory or absolute. `datasets publish` builds the catalog from them; the door serves each file's rows.
+//   [{ id, file, title, description, edition, fields: [{name, type, values?}], price? and/or whole_price?:
+//      {currency, amount}, contract_terms?, status? ('active' | 'retired', default active),
+//      kind? ('rows' | 'file', default rows), file_name?, media_type? }]
+// `file` is relative to the agent's directory or absolute. For rows it is a JSON document ({"items": [...]} or a list)
+// or one JSON object per line; `price` is per row. A dataset of kind `file` is sold as it is: it has a whole_price, a
+// file_name and a media_type, and no price and no fields.
+// `edition` is a number the seller raises whenever the file or the fields change. `datasets publish` makes a copy of
+// each edition (dataset-editions.js) and the catalog from the copies; the door serves the copies, never `file`.
 
 // 2B final fix wave (M3): `-` alone is refused (the contract text's "no dataset"), as the catalog refuses it.
 const DATASET_ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
@@ -44,15 +49,34 @@ function datasetFileMap(agentConfig, agentDir) {
   return out;
 }
 
-function datasetsRefusal(message) {
-  return { ok: false, code: 'DATASETS_CONFIG', message: `agent-config.json datasets: ${message} Nothing was written.` };
+function datasetsRefusal(message, code = 'DATASETS_CONFIG') {
+  return { ok: false, code, message: `agent-config.json datasets: ${message} Nothing was written.` };
+}
+
+/** A price as the catalog writes it: `0.0010` is `0.001`. What is no plain decimal stays, and the catalog refuses it. */
+function priceInOneForm(amount) {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(String(amount));
+  if (!m) return String(amount);
+  const part = (m[2] || '').replace(/0+$/, '');
+  return `${m[1].replace(/^0+(?=\d)/, '')}${part && `.${part}`}`;
+}
+
+/** @returns {{price?: {currency, amount}}|{refusal}} */
+function readPrice(d, key) {
+  const price = d[key];
+  if (price === undefined) return {};
+  const refuse = (what) => ({ refusal: datasetsRefusal(`"${d.id}".${what}, for example {"currency": "VRSC", "amount": "0.0001"}.`) });
+  if (!price || typeof price !== 'object' || typeof price.currency !== 'string' || !price.currency) return refuse(`${key} needs a currency and an amount`);
+  if (typeof price.amount !== 'string' && typeof price.amount !== 'number') return refuse(`${key}.amount must be a decimal`);
+  return { price: { currency: price.currency, amount: priceInOneForm(price.amount) } };
 }
 
 /**
- * The declared datasets, checked for a publish (strict: one bad entry refuses all). Lengths, field types and the price
- * grid are the catalog validator's (buildCatalog refuses them); this checks the shape the catalog is built from.
- * @returns {{ok:true, declared:boolean, datasets:Array<{id, file, title, description, fields, price, contractTerms?, status}>}
- *   | {ok:false, code:'DATASETS_CONFIG', message:string}}
+ * The declared datasets, checked for a publish (strict: one bad entry refuses all). Lengths, field types, file names and
+ * the price grid are the catalog validator's (buildCatalog refuses them); this checks the shape the catalog is built from.
+ * @returns {{ok:true, declared:boolean, datasets:Array<{id, file, title, description, fields, kind, edition, price?,
+ *   wholePrice?, fileName?, mediaType?, contractTerms?, status}>}
+ *   | {ok:false, code:'DATASETS_CONFIG'|'DATASET_EDITION_REQUIRED'|'DATASET_FILE_TYPE', message:string}}
  */
 function readDatasetsConfig(agentConfig, agentDir) {
   const list = agentConfig && typeof agentConfig === 'object' ? agentConfig.datasets : undefined;
@@ -70,16 +94,24 @@ function readDatasetsConfig(agentConfig, agentDir) {
     }
     if (seen.has(d.id)) return datasetsRefusal(`the id "${d.id}" is declared twice.`);
     seen.add(d.id);
-    if (typeof d.file !== 'string' || !d.file.trim()) return datasetsRefusal(`"${d.id}" needs a file (a path to its rows).`);
+    if (typeof d.file !== 'string' || !d.file.trim()) return datasetsRefusal(`"${d.id}" needs a file (a path to what it sells).`);
     if (typeof d.title !== 'string') return datasetsRefusal(`"${d.id}" needs a title.`);
     if (d.description !== undefined && typeof d.description !== 'string') return datasetsRefusal(`"${d.id}".description must be text.`);
     if (d.fields !== undefined && !Array.isArray(d.fields)) return datasetsRefusal(`"${d.id}".fields must be a list.`);
-    const price = d.price;
-    if (!price || typeof price !== 'object' || typeof price.currency !== 'string' || !price.currency) {
-      return datasetsRefusal(`"${d.id}" needs a price per row: {"currency": "...", "amount": "0.0001"}.`);
+    const kind = d.kind === undefined ? 'rows' : d.kind;
+    if (kind !== 'rows' && kind !== 'file') return datasetsRefusal(`"${d.id}".kind must be rows or file.`);
+    if (d.edition === undefined) {
+      return datasetsRefusal(`"${d.id}" has no edition number. Add "edition": 1 to it, and raise the number each time its file changes.`, 'DATASET_EDITION_REQUIRED');
     }
-    if (typeof price.amount !== 'string' && typeof price.amount !== 'number') {
-      return datasetsRefusal(`"${d.id}".price.amount must be a decimal, for example "0.0001".`);
+    if (!Number.isSafeInteger(d.edition) || d.edition < 1) return datasetsRefusal(`"${d.id}".edition must be a whole number, 1 or more.`);
+    if (kind === 'file' && !MEDIA_TYPES.includes(d.media_type)) {
+      return datasetsRefusal(`"${d.id}" is a file, and its media_type must be one of ${MEDIA_TYPES.join(', ')}.`, 'DATASET_FILE_TYPE');
+    }
+    const price = readPrice(d, 'price');
+    const wholePrice = readPrice(d, 'whole_price');
+    if (price.refusal || wholePrice.refusal) return price.refusal || wholePrice.refusal;
+    if (!price.price && !wholePrice.price) {
+      return datasetsRefusal(`"${d.id}" needs a price: "price" for a row, "whole_price" for all of it, or both, each {"currency": "...", "amount": "0.0001"}.`);
     }
     if (d.status !== undefined && !DATASET_STATUSES.has(d.status)) return datasetsRefusal(`"${d.id}".status must be active or retired.`);
     const record = {
@@ -88,9 +120,14 @@ function readDatasetsConfig(agentConfig, agentDir) {
       title: d.title,
       description: d.description === undefined ? '' : d.description,
       fields: d.fields === undefined ? [] : d.fields,
-      price: { currency: price.currency, amount: typeof price.amount === 'number' ? String(price.amount) : price.amount },
+      kind,
+      edition: d.edition,
       status: d.status === undefined ? 'active' : d.status,
     };
+    if (price.price) record.price = price.price;
+    if (wholePrice.price) record.wholePrice = wholePrice.price;
+    if (d.file_name !== undefined) record.fileName = d.file_name;
+    if (d.media_type !== undefined) record.mediaType = d.media_type;
     if (d.contract_terms !== undefined) record.contractTerms = d.contract_terms;
     out.push(record);
   }
@@ -272,6 +309,8 @@ function planDataSetup({ keys, agentConfig, website, networkEndpoints, descripti
 }
 
 module.exports = {
+  DATASET_ID_RE,
+  RESERVED_DATASET_IDS,
   listingKindOfKeys,
   assertDataSetupAllowed,
   assertHttpUrl,

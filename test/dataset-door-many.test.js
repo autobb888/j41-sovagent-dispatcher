@@ -44,7 +44,7 @@ function apples(n) {
 }
 
 function record(id, { title = `Dataset ${id}`, amount = '0.0001', currency = 'VRSCTEST', rows = 0, fields = FIELDS, status = 'active' } = {}) {
-  return { datasetId: id, title, description: `About ${id}.`, rows, bytes: 0, fields, pricing: { currency, amount }, status };
+  return { datasetId: id, title, description: `About ${id}.`, kind: 'rows', rows, bytes: 0, fields, pricing: { currency, amount }, edition: { number: 1, date: '2026-12-16', sha256: 'ab'.repeat(32) }, status };
 }
 
 /**
@@ -163,7 +163,8 @@ test('catalog.json serves the exact published bytes', async () => {
   // A catalog written by another tool: pretty-printed, escaped and unescaped non-ASCII, a trailing newline. Valid, so
   // Junction41 accepts it, and the hash on chain is over THESE bytes: the door must never re-serialize them.
   const text = `{\n  "v": 1,\n  "datasets": [ {"datasetId":"orchard-2026","title":"Pomme \\u00e9t\u00e9 \u{1F34E}","description":"",
-    "rows": 12, "bytes": 0, "fields": [], "pricing": {"currency":"VRSCTEST","amount":"0.0001"}, "status":"active"} ]\n}\n`;
+    "kind": "rows", "rows": 12, "bytes": 0, "fields": [], "pricing": {"currency":"VRSCTEST","amount":"0.0001"},
+    "edition": {"number": 1, "date": "2026-12-16", "sha256": "${'ab'.repeat(32)}"}, "status":"active"} ]\n}\n`;
   const catalogBytes = Buffer.from(text, 'utf8');
   assert.equal(require('../src/dataset-catalog').validateCatalog(catalogBytes).ok, true, 'the fixture is a valid catalog');
   const f = fixture({}, { catalogA: { catalogBytes } });

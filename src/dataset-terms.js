@@ -44,7 +44,7 @@ function datasetDeliveryHash(job) {
 // A catalog dataset's terms: {"v":2,"dataset":id,"where":[{field,op,value}],"q":text}, q omitted when empty. The buyer
 // posts these terms as they are (v included); the hash is sha256 of their JCS text, built here only (the rules that
 // accept them are dataset-filter.js checkV2Terms, which calls this builder). Pinned by the backend's goldens
-// (test/fixtures/dataset-terms-goldens.json). The v1 bytes above do not change.
+// (test/fixtures/dataset-terms-goldens-before-sales.json). The v1 bytes above do not change.
 const DATASET_TERMS_V2 = 2;
 
 /**

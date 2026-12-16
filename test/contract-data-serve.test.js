@@ -581,8 +581,8 @@ function agentDir({ records, local }) {
   return dir;
 }
 const RAW_DATA_TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 30, passPrice: '1' }], fairUse: { rps: 1000, dailyUnits: 10 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
-const catalogRecord = (over = {}) => ({ datasetId: DATASET, title: 'Apples', description: '', rows: 2, bytes: 10, fields: FIELDS,
-  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, contractTerms: RAW_DATA_TERMS, status: 'active', ...over });
+const catalogRecord = (over = {}) => ({ datasetId: DATASET, title: 'Apples', description: '', kind: 'rows', rows: 2, bytes: 10, fields: FIELDS,
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, edition: { number: 1, date: '2026-12-16', sha256: 'ab'.repeat(32) }, contractTerms: RAW_DATA_TERMS, status: 'active', ...over });
 const localEntry = (over = {}) => ({ id: DATASET, file: 'apples.json', title: 'Apples', fields: FIELDS, price: { currency: 'VRSCTEST', amount: '0.0001' }, ...over });
 
 test('agentDatasets: the published catalog gives the fields and status, agent-config.json the file; a change is read without a restart', () => {

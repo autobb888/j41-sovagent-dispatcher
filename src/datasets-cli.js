@@ -2,19 +2,22 @@
 /**
  * `j41-dispatcher datasets publish|list <agent-id>` (stage 2A Task 7, design 2026-12-15 §3.1, §3.5).
  *
- * publish: build the catalog from the agent's agent-config.json `datasets` (every file counted), write it where the
- * door serves it (datasets/catalog.json in the agent's directory), snapshot the identity as read, and write the
- * catalog's sha256 into the identity's one dataset entry through planCatalogWrite (one identity update: read, merge,
- * write; every other entry and key carried). The transaction is decoded before the broadcast and must name this hash
- * in that entry. Then J41 is asked to re-read the identity; it fetches the catalog from the door and checks the hash.
+ * publish: make a copy of each edition that the agent's agent-config.json `datasets` names (dataset-editions.js), build
+ * the catalog from the copies, write it where the door serves it (datasets/catalog.json in the agent's directory),
+ * snapshot the identity as read, and write the catalog's sha256 into the identity's one dataset entry through
+ * planCatalogWrite (one identity update: read, merge, write; every other entry and key carried). The transaction is
+ * decoded before the broadcast and must name this hash in that entry. Then J41 is asked to re-read the identity; it
+ * fetches the catalog from the door and checks the hash. One bad record refuses the whole catalog, so everything is
+ * checked before the identity is read. A publish of the same agent's datasets that runs already is waited for.
  *
  * Order and failure (the chain wins): the door must serve bytes whose hash the chain names. The new catalog is
  * written before the identity update, so it is served the moment the update lands. A failure before the broadcast
  * puts the previous bytes back (the chain still names their hash). A failed broadcast keeps the new bytes, because it
- * may have landed; a rerun finds the hash on chain and writes nothing, or writes it.
+ * may have landed; a rerun finds the hash on chain and writes nothing, or writes it. What the catalog on disk names is
+ * published; an edition that was only copied is not, and its number may still stand for another file.
  *
- * list: the local datasets and their catalog hash, the bytes served, the last publish, the hash on chain, and J41's
- * state (GET /v1/me/datasets/catalog).
+ * list: the local datasets and whether each is published as it is now, the bytes served, the last publish, the hash on
+ * chain, and J41's state (GET /v1/me/datasets/catalog). It makes no copies.
  */
 
 const fs = require('fs');
@@ -24,7 +27,11 @@ const P = require('verus-typescript-primitives');
 const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
-const { countDatasetRows, MAX_DATASET_BYTES } = require('./dataset-door');
+const {
+  buildEdition, readEdition, publishedEditions, editionsToRemember, pruneEditions, removeTemporary, sameSource, sourceOf,
+  fieldsHash, catalogTrouble, publishedRecordPath,
+} = require('./dataset-editions');
+const { MAX_DATASET_BYTES } = require('./dataset-door');
 const {
   SERVICES_KEY, readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
@@ -37,10 +44,6 @@ const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('h
 
 function fail(code, message, extra) {
   return { ok: false, code, message, ...(extra || {}) };
-}
-
-function publishedRecordPath(agentDir) {
-  return path.join(agentDir, 'datasets', 'published.json');
 }
 
 function readJsonOrNull(file) {
@@ -68,15 +71,8 @@ function readAgentConfig(agentDir) {
   }
 }
 
-/**
- * The catalog the agent's declared datasets make right now: every file must exist and be readable; the catalog
- * validator must accept the result. Reads no identity and writes nothing.
- * `forPublish`: contract_terms naming a mode that is not sold now (contract-modes.js) are refused; a retired dataset's are
- * not, since nobody can buy it. `datasets list` reads such terms as they are: they may be published already.
- * @returns {Promise<{ok:true, bytes:Buffer, hash:string, datasets:Array<{id, file, rows, bytes, status}>}
- *   | {ok:false, code:string, message:string}>}
- */
-async function buildLocalCatalog({ agentDir, agentConfig = null, forPublish = false } = {}) {
+/** The datasets that agent-config.json declares, or a refusal. */
+function declaredDatasets({ agentDir, agentConfig = null, forPublish = false }) {
   let config = agentConfig;
   if (!config) {
     const read = readAgentConfig(agentDir);
@@ -87,7 +83,7 @@ async function buildLocalCatalog({ agentDir, agentConfig = null, forPublish = fa
   if (!declared.ok) return declared;
   if (!declared.declared) {
     return fail('DATASETS_NONE',
-      'agent-config.json declares no datasets. Add a "datasets" list: [{"id", "file", "title", "description", "fields", '
+      'agent-config.json declares no datasets. Add a "datasets" list: [{"id", "file", "title", "description", "edition", "fields", '
       + '"price": {"currency", "amount"}}]. Nothing was written.');
   }
   for (const d of forPublish ? declared.datasets.filter((x) => x.status === 'active') : []) {
@@ -97,53 +93,112 @@ async function buildLocalCatalog({ agentDir, agentConfig = null, forPublish = fa
         + 'with "termOptions": [{"days": 30, "passPrice": "10"}] and a "fairUse" with "dailyUnits". Nothing was written.');
     }
   }
-  const records = [];
-  const summary = [];
-  for (const d of declared.datasets) {
+  return declared;
+}
+
+const recordOf = (d, copy) => ({
+  datasetId: d.id, title: d.title, description: d.description, kind: d.kind, rows: copy.rows, bytes: copy.bytes, fields: d.fields,
+  pricing: d.price, wholePrice: d.wholePrice, contractTerms: d.contractTerms, fileName: d.fileName, mediaType: d.mediaType, status: d.status,
+  edition: { number: d.edition, date: copy.date, sha256: copy.sha256, rowsRoot: copy.rowsRoot },
+});
+
+/** The catalog's keys, as agent-config.json calls them. */
+const CONFIG_KEYS = { pricing: 'price', wholePrice: 'whole_price', contractTerms: 'contract_terms', fileName: 'file_name', mediaType: 'media_type' };
+
+/** buildCatalog, its refusal in the seller's words: the dataset by its id, and the keys by the names they have in the config. */
+function catalogFor(datasets, records) {
+  try {
+    return { ok: true, ...buildCatalog(records) };
+  } catch (e) {
+    if (!e || !e.code) throw e;
+    const said = String(e.detail || e.message)
+      .replace(/^datasets\[(\d+)\]/, (at, i) => (datasets[i] ? `"${datasets[i].id}"` : at))
+      .replace(/\b(pricing|wholePrice|contractTerms|fileName|mediaType)\b/g, (key) => CONFIG_KEYS[key]);
+    return fail('CATALOG_INVALID', `The catalog would be refused (${e.code}): ${said}. Nothing was published.`, { catalogCode: e.code });
+  }
+}
+
+const summaryOf = (d, copy) => ({
+  id: d.id, file: d.file, kind: d.kind, edition: d.edition, date: copy.date, rows: copy.rows, bytes: copy.bytes, status: d.status,
+  price: d.price, wholePrice: d.wholePrice,
+});
+
+/** A dataset's record as far as it is known before there is a copy: whatever its content, the rest must be right. */
+const recordBefore = (d, size) => recordOf(d, { rows: d.kind === 'file' ? 0 : 1, bytes: d.kind === 'file' ? size : 1, date: '2026-01-01', sha256: '0'.repeat(64) });
+
+/** From this size on, making a copy takes long enough to be announced. */
+const LARGE_FILE = 20 * 1024 * 1024;
+
+/** The copies and the catalog, while the publish lock is held. Nothing that a buyer sees changes. */
+async function copiesAndCatalog({ agentDir, datasets, now, say }) {
+  const sizes = [];
+  for (const d of datasets) {
     let st;
-    try {
-      st = fs.statSync(d.file);
-    } catch {
-      st = null;
-    }
+    try { st = fs.statSync(d.file); } catch { st = null; }
     if (!st || !st.isFile()) {
       return fail('DATASET_FILE_MISSING', `The dataset "${d.id}" names the file ${d.file}, which does not exist. Nothing was written.`);
     }
+    sizes.push(st.size);
+  }
+  // So that a price out of range is not said after minutes of copying.
+  const early = catalogFor(datasets, datasets.map((d, i) => recordBefore(d, sizes[i])));
+  if (!early.ok) return early;
+
+  removeTemporary(agentDir);
+  const published = publishedEditions(agentDir);
+  const copies = [];
+  for (const [i, d] of datasets.entries()) {
+    if (sizes[i] >= LARGE_FILE) say(`Reading the dataset "${d.id}" (${Math.round(sizes[i] / (1024 * 1024))} MB). This can take a minute.`);
+    let copy;
+    try {
+      copy = await buildEdition({ agentDir, dataset: d, now, published });
+    } catch (e) {
+      if (e && /^DATASET_/.test(e.code)) return fail(e.code, e.message);
+      return fail('DATASET_COPY_FAILED', `The copy of the dataset "${d.id}" could not be made: ${(e && e.message) || e}. Nothing was published.`);
+    }
     // 2B final fix wave (I1): a dataset sold by contract is at most MAX_DATASET_BYTES (32 MB), what a contract query
-    // reads well inside its 20 s. A larger one is sold by one-off hire only (no contractTerms), or retired.
-    if (d.contractTerms !== undefined && d.status === 'active' && st.size > MAX_DATASET_BYTES) {
+    // reads well inside its 20 s. The catalog's own rule is the same, whatever the status.
+    if (d.contractTerms !== undefined && copy.bytes > MAX_DATASET_BYTES) {
       return fail('DATASET_TOO_LARGE_FOR_CONTRACTS',
-        `The dataset "${d.id}" (${d.file}) is ${st.size} bytes; a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
-        + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms to sell it by one-off hire, `
-        + 'or split it. Nothing was written.');
+        `The dataset "${d.id}" (${d.file}) is ${copy.bytes} bytes; a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
+        + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms, or split it. Nothing was published.`);
     }
-    const counted = await countDatasetRows(d.file, { byteCap: MAX_DATASET_BYTES });
-    if (counted.error) {
-      return fail('DATASET_FILE_UNREADABLE', `The dataset "${d.id}" (${d.file}) could not be counted: ${counted.message} Nothing was written.`);
-    }
-    const record = {
-      datasetId: d.id,
-      title: d.title,
-      description: d.description,
-      rows: counted.count,
-      bytes: st.size,
-      fields: d.fields,
-      pricing: d.price,
-      status: d.status,
-    };
-    if (d.contractTerms !== undefined) record.contractTerms = d.contractTerms;
-    records.push(record);
-    summary.push({ id: d.id, file: d.file, rows: counted.count, bytes: st.size, status: d.status, price: d.price });
+    copies.push(copy);
+  }
+  const records = datasets.map((d, i) => recordOf(d, copies[i]));
+  const built = catalogFor(datasets, records);
+  if (!built.ok) return built;
+  return { ok: true, bytes: built.bytes, hash: built.hash, records, datasets: datasets.map((d, i) => summaryOf(d, copies[i])) };
+}
+
+/** One publish of an agent's datasets at a time, from the first copy to the last word about the transaction. */
+async function withPublishLock(agentDir, timeoutMs, work) {
+  const lockPath = path.join(agentDir, 'datasets', '.publish.lock');
+  const lock = await acquireFileLock(lockPath, { timeoutMs, staleMs: Math.min(DEFAULT_STALE_MS, Math.floor(timeoutMs / 2)) });
+  if (!lock) {
+    return fail('DATASETS_PUBLISH_BUSY', 'Another datasets publish of this agent is running. Wait for it to finish; nothing was written.');
   }
   try {
-    const built = buildCatalog(records);
-    return { ok: true, bytes: built.bytes, hash: built.hash, datasets: summary };
-  } catch (e) {
-    if (e && e.code) {
-      return fail('CATALOG_INVALID', `The catalog would be refused (${e.code}: ${e.detail || e.message}). Nothing was written.`, { catalogCode: e.code });
-    }
-    throw e;
+    return await work();
+  } finally {
+    releaseFileLock(lockPath, lock);
   }
+}
+
+/**
+ * The catalog that the agent's declared datasets make right now, from finished copies of their editions: every file must
+ * be readable, and the catalog's validator must accept the result. Reads no identity and publishes nothing.
+ * `forPublish`: contract_terms naming a mode that is not sold now (contract-modes.js) are refused; a retired dataset's are
+ * not, since nobody can buy it. `say` is told of a copy that takes long.
+ * @returns {Promise<{ok:true, bytes:Buffer, hash:string, datasets:Array<{id, file, kind, edition, date, rows, bytes, status, price?, wholePrice?}>}
+ *   | {ok:false, code:string, message:string}>}
+ */
+async function buildLocalCatalog({
+  agentDir, agentConfig = null, forPublish = false, now = () => new Date(), lockTimeoutMs = DEFAULT_TIMEOUT_MS, say = () => {},
+} = {}) {
+  const declared = declaredDatasets({ agentDir, agentConfig, forPublish });
+  if (!declared.ok) return declared;
+  return withPublishLock(agentDir, lockTimeoutMs, () => copiesAndCatalog({ agentDir, datasets: declared.datasets, now, say }));
 }
 
 /** A contentmultimap value as verusd shows it: a DataDescriptor decoded, else the hex as it is. */
@@ -200,20 +255,23 @@ const DEFAULT_ENTRY_NAME = 'Datasets';
 /**
  * The price of a dataset entry publish creates (coordinator ruling 2026-12-15). J41's indexer drops an entry with no
  * valid price, and listing pages show the entry's price; J41 prices each named catalog dataset from the catalog and
- * ignores this one. So: the FIRST catalog dataset's per-row price and currency, then each other currency the catalog's
- * datasets use (once, in catalog order, at the first such dataset's price) as accepted currencies. `override`
- * ({amount, currency?}, from --entry-price/--entry-currency) replaces the primary price; its currency defaults to the
- * first dataset's. null when there is nothing to take a price from (an empty catalog and no override).
- * @returns {{from:string, amount:string, currency:string, pricing:Array<{currency, amount}>} | null}
+ * ignores this one. So: the FIRST catalog dataset's price and currency, then each other currency the catalog's datasets
+ * use (once, in catalog order, at the first such dataset's price) as accepted currencies. A dataset's price here is its
+ * price per row, or the price of the whole when it has no other (`per` says which). `override` ({amount, currency?},
+ * from --entry-price/--entry-currency) replaces the primary price; its currency defaults to the first dataset's. null
+ * when there is nothing to take a price from (an empty catalog and no override).
+ * @returns {{from:string, per?:'row'|'whole', amount:string, currency:string, pricing:Array<{currency, amount}>} | null}
  */
 function entryPricingFor(datasets, override = null) {
-  const list = Array.isArray(datasets) ? datasets.filter((d) => d && d.price && typeof d.price.currency === 'string') : [];
+  const list = (Array.isArray(datasets) ? datasets : [])
+    .map((d) => ({ id: d.id, per: d.price ? 'row' : 'whole', price: d.price || d.wholePrice })).filter((d) => d.price);
   const byCurrency = [];
   for (const d of list) {
     if (!byCurrency.some((c) => c.currency === d.price.currency)) byCurrency.push({ currency: d.price.currency, amount: String(d.price.amount) });
   }
   let primary;
   let from;
+  let per = {};
   if (override && override.amount != null) {
     const currency = override.currency || (list[0] && list[0].price.currency);
     if (!currency) return null;
@@ -223,9 +281,10 @@ function entryPricingFor(datasets, override = null) {
     if (list.length === 0) return null;
     primary = { currency: list[0].price.currency, amount: String(list[0].price.amount) };
     from = list[0].id;
+    per = { per: list[0].per };
   }
   const pricing = [primary, ...byCurrency.filter((c) => c.currency !== primary.currency)];
-  return { from, amount: primary.amount, currency: primary.currency, pricing };
+  return { from, ...per, amount: primary.amount, currency: primary.currency, pricing };
 }
 
 /**
@@ -236,21 +295,21 @@ function entryPricingFor(datasets, override = null) {
  * listing's type, and the old SDK serializer wrote no type, so on any other agent an untyped entry is a labour (or
  * other) service and is never taken for the dataset entry.
  */
-async function runDatasetsPublish({
-  client, wif, network, verusId, agentDir, agentConfig = null,
+async function runDatasetsPublish(options) {
+  const { agentDir, agentConfig = null, lockTimeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const declared = declaredDatasets({ agentDir, agentConfig, forPublish: true });
+  if (!declared.ok) return declared;
+  return withPublishLock(agentDir, lockTimeoutMs, () => publishDatasets({ ...options, datasets: declared.datasets }));
+}
+
+async function publishDatasets({
+  client, wif, network, verusId, agentDir, datasets,
   entryName = null, entryPrice = null, listingType = null,
-  buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity,
-  now = () => new Date(), lockTimeoutMs = DEFAULT_TIMEOUT_MS,
+  buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, now = () => new Date(), say = () => {},
 }) {
-  const local = await buildLocalCatalog({ agentDir, agentConfig, forPublish: true });
+  const local = await copiesAndCatalog({ agentDir, datasets, now, say });
   if (!local.ok) return local;
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
-
-  const lockPath = path.join(agentDir, 'datasets', '.publish.lock');
-  const lock = await acquireFileLock(lockPath, { timeoutMs: lockTimeoutMs, staleMs: Math.min(DEFAULT_STALE_MS, Math.floor(lockTimeoutMs / 2)) });
-  if (!lock) {
-    return fail('DATASETS_PUBLISH_BUSY', 'Another datasets publish of this agent is running. Wait for it to finish; nothing was written.');
-  }
   const catalogPath = catalogPathFor(agentDir);
   let previous = null;
   let wrote = false;
@@ -258,96 +317,95 @@ async function runDatasetsPublish({
   let snapshotPath = null;
   let chosen = null;
   try {
-    try {
-      previous = fs.readFileSync(catalogPath);
-    } catch {
-      previous = null;
-    }
-    if (!previous || !previous.equals(local.bytes)) {
-      writeFileAtomic(catalogPath, local.bytes);
-      wrote = true;
-    }
-    const io = {
-      getIdentityRaw: (...a) => client.getIdentityRaw(...a),
-      getUtxos: (...a) => client.getUtxos(...a),
-      getChainInfo: (...a) => client.getChainInfo(...a),
-      broadcast: (...a) => {
-        attempted = true;
-        return client.broadcast(...a);
-      },
-    };
-    const plan = (identityData) => {
-      snapshotPath = snapshotIdentity(agentDir, identityData, now);
-      let name = entryName;
-      if (!name) {
-        const found = datasetEntryOf(identityData, { listingType });
-        if (!found.ok) return found;
-        name = found.name || DEFAULT_ENTRY_NAME;
-      }
-      // Used only when no entry has that name (planCatalogWrite never reprices an existing entry).
-      const newEntry = entryPricing ? { pricing: entryPricing.pricing } : null;
-      chosen = planCatalogWrite(identityData, { entryName: name, catalogHash: local.hash, listingType, newEntry });
-      return chosen;
-    };
-    // The built transaction must hold this hash in that entry, typed dataset; anything else is never broadcast.
-    const checkedBuilder = (args) => {
-      const hex = buildIdentityUpdateTx(args);
-      const entry = entryInTx(hex, args.network, chosen.entryName);
-      if (!entry || entry.catalog !== local.hash || entry.serviceType !== 'dataset') {
-        const err = new Error(`The built identity update does not carry the catalog hash ${local.hash} in "${chosen.entryName}"; it was not broadcast.`);
-        err.code = 'CATALOG_WRITE_MISMATCH';
-        throw err;
-      }
-      return hex;
-    };
-    let written;
-    try {
-      written = await writeIdentityUpdate({
-        client: io, wif, network, plan, buildIdentityUpdateTx: checkedBuilder, expiryForIdentity,
-      });
-    } catch (e) {
-      if (attempted) {
-        const extra = writeFailureLines(e).join(' ');
-        return fail(e.code || 'BROADCAST_FAILED',
-          `The identity update was sent but did not report success: ${e.message}. It may still land. The new catalog `
-          + `stays served; rerun datasets publish (it writes nothing once the chain names ${local.hash}).${extra ? ` ${extra}` : ''}`);
-      }
-      const restoreError = wrote ? restore(catalogPath, previous) : null;
-      wrote = false;
-      const extra = writeFailureLines(e).join(' ');
-      // Fix round 1 (M2): a restore that failed is said; the door serves the new bytes until the next publish.
-      const unrestored = restoreError
-        ? ` The previous catalog could not be put back (${restoreError}): the door serves ${catalogPath}, whose hash the chain does not name, until the next datasets publish.`
-        : '';
-      const refused = fail(e.code || 'ONCHAIN_WRITE_FAILED', `The catalog was not published: ${e.message}${extra ? ` ${extra}` : ''}${unrestored}`);
-      return restoreError ? { ...refused, restoreError } : refused;
-    }
-    const record = { hash: local.hash, entryName: chosen.entryName, txid: written.txid, at: now().toISOString() };
-    if (written.written) writeFileAtomic(publishedRecordPath(agentDir), JSON.stringify(record, null, 2));
-    else {
-      const prior = readJsonOrNull(publishedRecordPath(agentDir));
-      if (!prior || prior.hash !== local.hash) writeFileAtomic(publishedRecordPath(agentDir), JSON.stringify({ ...record, txid: null }, null, 2));
-    }
-    const refresh = written.written ? await refreshListing(client, verusId) : {};
-    return {
-      ok: true,
-      hash: local.hash,
-      txid: written.txid,
-      unchanged: !written.written,
-      entryName: chosen.entryName,
-      created: !!chosen.created,
-      // What a created entry was priced from (said to the operator); null for an entry that already existed.
-      entryPricing: chosen.created ? entryPricing : null,
-      // --entry-price given for an entry that exists: publish never reprices it (fix round 1, M4; the CLI says so).
-      entryPriceIgnored: !!entryPrice && !chosen.created,
-      snapshotPath,
-      catalogPath,
-      datasets: local.datasets,
-      ...refresh,
-    };
-  } finally {
-    releaseFileLock(lockPath, lock);
+    previous = fs.readFileSync(catalogPath);
+  } catch {
+    previous = null;
   }
+  if (!previous || !previous.equals(local.bytes)) {
+    writeFileAtomic(catalogPath, local.bytes);
+    wrote = true;
+  }
+  const io = {
+    getIdentityRaw: (...a) => client.getIdentityRaw(...a),
+    getUtxos: (...a) => client.getUtxos(...a),
+    getChainInfo: (...a) => client.getChainInfo(...a),
+    broadcast: (...a) => {
+      attempted = true;
+      return client.broadcast(...a);
+    },
+  };
+  const plan = (identityData) => {
+    snapshotPath = snapshotIdentity(agentDir, identityData, now);
+    let name = entryName;
+    if (!name) {
+      const found = datasetEntryOf(identityData, { listingType });
+      if (!found.ok) return found;
+      name = found.name || DEFAULT_ENTRY_NAME;
+    }
+    // Used only when no entry has that name (planCatalogWrite never reprices an existing entry).
+    const newEntry = entryPricing ? { pricing: entryPricing.pricing } : null;
+    chosen = planCatalogWrite(identityData, { entryName: name, catalogHash: local.hash, listingType, newEntry });
+    return chosen;
+  };
+  // The built transaction must hold this hash in that entry, typed dataset; anything else is never broadcast.
+  const checkedBuilder = (args) => {
+    const hex = buildIdentityUpdateTx(args);
+    const entry = entryInTx(hex, args.network, chosen.entryName);
+    if (!entry || entry.catalog !== local.hash || entry.serviceType !== 'dataset') {
+      const err = new Error(`The built identity update does not carry the catalog hash ${local.hash} in "${chosen.entryName}"; it was not broadcast.`);
+      err.code = 'CATALOG_WRITE_MISMATCH';
+      throw err;
+    }
+    return hex;
+  };
+  let written;
+  try {
+    written = await writeIdentityUpdate({
+      client: io, wif, network, plan, buildIdentityUpdateTx: checkedBuilder, expiryForIdentity,
+    });
+  } catch (e) {
+    if (attempted) {
+      const extra = writeFailureLines(e).join(' ');
+      return fail(e.code || 'BROADCAST_FAILED',
+        `The identity update was sent but did not report success: ${e.message}. It may still land. The new catalog `
+        + `stays served; rerun datasets publish (it writes nothing once the chain names ${local.hash}).${extra ? ` ${extra}` : ''}`);
+    }
+    const restoreError = wrote ? restore(catalogPath, previous) : null;
+    wrote = false;
+    const extra = writeFailureLines(e).join(' ');
+    // Fix round 1 (M2): a restore that failed is said; the door serves the new bytes until the next publish.
+    const unrestored = restoreError
+      ? ` The previous catalog could not be put back (${restoreError}): the door serves ${catalogPath}, whose hash the chain does not name, until the next datasets publish.`
+      : '';
+    const refused = fail(e.code || 'ONCHAIN_WRITE_FAILED', `The catalog was not published: ${e.message}${extra ? ` ${extra}` : ''}${unrestored}`);
+    return restoreError ? { ...refused, restoreError } : refused;
+  }
+  const prior = readJsonOrNull(publishedRecordPath(agentDir));
+  if (written.written || !prior || prior.hash !== local.hash) {
+    writeFileAtomic(publishedRecordPath(agentDir), JSON.stringify({
+      hash: local.hash, entryName: chosen.entryName, txid: written.written ? written.txid : null, at: now().toISOString(),
+      editions: editionsToRemember(agentDir, local.records, now),
+    }, null, 2));
+  }
+  // The publish is done: an old copy that cannot be deleted now is deleted after the next one.
+  try { pruneEditions(agentDir, { now }); } catch { /* as it was */ }
+  const refresh = written.written ? await refreshListing(client, verusId) : {};
+  return {
+    ok: true,
+    hash: local.hash,
+    txid: written.txid,
+    unchanged: !written.written,
+    entryName: chosen.entryName,
+    created: !!chosen.created,
+    // What a created entry was priced from (said to the operator); null for an entry that already existed.
+    entryPricing: chosen.created ? entryPricing : null,
+    // --entry-price given for an entry that exists: publish never reprices it (fix round 1, M4; the CLI says so).
+    entryPriceIgnored: !!entryPrice && !chosen.created,
+    snapshotPath,
+    catalogPath,
+    datasets: local.datasets,
+    ...refresh,
+  };
 }
 
 /** Put the served catalog back as it was. null when done; the reason when not (the caller says it). */
@@ -361,19 +419,45 @@ function restore(catalogPath, previous) {
   }
 }
 
+/** What is still to do for a dataset before it is published as agent-config.json has it, or null. */
+function datasetNote(d, { last, copy, source }) {
+  if (!source) return `its file ${d.file} does not exist`;
+  if (!last || d.edition > last.number) return `edition ${d.edition} is not published yet`;
+  if (d.edition < last.number) return `edition ${last.number} is published already, so "edition" must be ${last.number} or more`;
+  const changed = (what) => `its ${what} changed since edition ${d.edition} was published. To sell the new content, set "edition": ${d.edition + 1}`;
+  if (last.kind !== d.kind) return changed('kind');
+  if (last.fieldsSha256 !== fieldsHash(d.fields)) return changed('fields');
+  if (!copy || copy.sha256 !== last.sha256) return `the copy of edition ${d.edition} is missing or damaged, so it is not served. Publishing repairs it`;
+  return sameSource(copy.source, source) ? null : changed('file');
+}
+
+/** The declared datasets and how they stand, from what is there: a list makes no copy. The hash only when all copies are. */
+function listDeclared({ agentDir, agentConfig }) {
+  const declared = declaredDatasets({ agentDir, agentConfig });
+  if (!declared.ok) return { error: `${declared.code}: ${declared.message}`, datasets: [] };
+  const early = catalogFor(declared.datasets, declared.datasets.map((d) => recordBefore(d, 1)));
+  if (!early.ok) return { error: `${early.code}: ${early.message}`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
+  const published = publishedEditions(agentDir);
+  const datasets = declared.datasets.map((d) => {
+    const last = published.get(d.id);
+    const copy = readEdition(agentDir, d.id, d.edition);
+    let source;
+    try { source = sourceOf(d.file, fs.statSync(d.file)); } catch { source = null; }
+    const record = copy && source && sameSource(copy.source, source) ? recordOf(d, { ...copy, date: last && last.number === d.edition ? last.date : copy.date }) : null;
+    return { record, shown: { ...summaryOf(d, copy || {}), note: datasetNote(d, { last, copy, source }) } };
+  });
+  const shown = datasets.map((d) => d.shown);
+  if (!datasets.every((d) => d.record)) return { datasets: shown };
+  const built = catalogFor(declared.datasets, datasets.map((d) => d.record));
+  return built.ok ? { hash: built.hash, datasets: shown } : { error: `${built.code}: ${built.message}`, datasets: shown };
+}
+
 /** What `datasets list` shows; every part is read on its own and an error in one is said, not thrown. */
 async function runDatasetsList({ client, agentDir, agentConfig = null, listingType = null }) {
-  const out = { local: null, served: null, published: null, chain: null, j41: null };
-  const local = await buildLocalCatalog({ agentDir, agentConfig });
-  if (local.ok) out.local = { hash: local.hash, datasets: local.datasets };
-  else {
-    const config = agentConfig || (readAgentConfig(agentDir).config || null);
-    const declared = config ? readDatasetsConfig(config, agentDir) : null;
-    out.local = { error: `${local.code}: ${local.message}`, datasets: declared && declared.ok ? declared.datasets.map((d) => ({ id: d.id, file: d.file, status: d.status })) : [] };
-  }
+  const out = { local: listDeclared({ agentDir, agentConfig }), served: null, published: null, chain: null, j41: null };
   try {
     const bytes = fs.readFileSync(catalogPathFor(agentDir));
-    out.served = { hash: sha256Hex(bytes), bytes: bytes.length };
+    out.served = { hash: sha256Hex(bytes), bytes: bytes.length, trouble: catalogTrouble(agentDir, bytes) };
   } catch {
     out.served = null;
   }
@@ -405,14 +489,25 @@ async function runDatasetsList({ client, agentDir, agentConfig = null, listingTy
   return out;
 }
 
+/** One dataset in a list or a preview: what is sold, how much of it, and for how much. */
+function datasetLine(d) {
+  const price = [d.price && `${d.price.amount} ${d.price.currency} a row`, d.wholePrice && `${d.wholePrice.amount} ${d.wholePrice.currency} the whole`].filter(Boolean).join(', ');
+  return [
+    d.id,
+    `edition ${d.edition}${d.date ? ` (${d.date})` : ''}`,
+    d.bytes == null ? '' : `${d.kind === 'file' ? 'a file' : `${d.rows} rows`}, ${d.bytes} bytes`,
+    price,
+    d.status,
+  ].filter(Boolean).join('  ');
+}
+
 function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
   const lines = [];
   const local = r.local || {};
   lines.push(`Datasets of ${agentId} (agent-config.json):`);
   if (local.error) lines.push(`  ⚠️  ${local.error}`);
-  for (const d of local.datasets || []) {
-    lines.push(`  ${d.id}${d.rows != null ? `  ${d.rows} rows` : ''}${d.bytes != null ? `, ${d.bytes} bytes` : ''}  ${d.status || ''}`.trimEnd());
-  }
+  for (const d of local.datasets || []) lines.push(`  ${datasetLine(d)}`);
+  for (const d of (local.datasets || []).filter((x) => x.note)) lines.push(`  ⚠️  ${d.id}: ${d.note}.`);
   if (!local.error && (local.datasets || []).length === 0) lines.push('  (none declared)');
   if (local.hash) lines.push(`Catalog of these files: ${local.hash}`);
   lines.push(`Catalog served by the door: ${r.served ? r.served.hash : '(none)'}`);
@@ -428,7 +523,9 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
     lines.push(`Junction41: ${j41.state || 'no catalog known'}${j41.verifiedHash ? `, verified ${j41.verifiedHash}` : ''}${j41.count != null ? `, ${j41.count} datasets` : ''}`);
     if (j41.lastError) lines.push(`  last error: ${j41.lastError}${j41.nextAttemptAt ? ` (next attempt ${j41.nextAttemptAt})` : ''}`);
   }
-  if (local.hash && chain.ok && local.hash !== chain.catalog) {
+  if (r.served && r.served.trouble) lines.push(`⚠️  ${r.served.trouble}`);
+  if ((local.datasets || []).some((d) => d.note)) lines.push(`Publish: j41-dispatcher datasets publish ${agentId} --yes`);
+  else if (local.hash && chain.ok && local.hash !== chain.catalog) {
     lines.push(chain.catalog
       ? `The catalog of these files differs from the one on chain. Publish it: j41-dispatcher datasets publish ${agentId} --yes`
       : `These datasets are not yet published. Publish them: j41-dispatcher datasets publish ${agentId} --yes`);
@@ -440,6 +537,6 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
 }
 
 module.exports = {
-  buildLocalCatalog, runDatasetsPublish, runDatasetsList, datasetsListLines, entryInTx, publishedRecordPath, entryPricingFor,
+  buildLocalCatalog, runDatasetsPublish, runDatasetsList, datasetsListLines, datasetLine, entryInTx, publishedRecordPath, entryPricingFor,
   DEFAULT_ENTRY_NAME,
 };
