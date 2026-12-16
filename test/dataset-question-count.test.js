@@ -16,6 +16,7 @@ const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
 const { createOrchardDoor, createScanGate, createCountCache } = require('../src/dataset-door');
 const { catalogPathFor } = require('../src/data-setup');
 const { createQuestionCounts } = require('../src/dataset-question-count');
+const { createDataHandler } = require('../src/contract-data-handler');
 const { buildLocalCatalog } = require('../src/datasets-cli');
 
 const IA = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
@@ -49,7 +50,7 @@ async function makeAgent(root, name, { id = 'apples', fields = FIELDS, lines = r
   return { dir, publish, copyOf: (number) => path.join(dir, 'datasets', 'editions', id, String(number)) };
 }
 
-/** A gate that counts who asked for a place, and can be held shut. */
+/** A gate that counts who asked for a place. Who gets one while `hold` is set does nothing with it until then. */
 function watchedGate(gate = createScanGate()) {
   const watched = {
     asked: 0,
@@ -71,7 +72,7 @@ async function serve(t, { agentA, hooks = { a: SECRET.a, b: SECRET.b }, ...optio
   const gate = watchedGate(options.gate);
   const countCache = createCountCache();
   setOrchardDoor(createOrchardDoor({
-    secret: 'x', getJob: async () => null, scanGate: gate, countCache, priceWaitMs: options.priceWaitMs,
+    secret: 'x', getJob: async () => null, scanGate: gate, countCache, priceWaitMs: options.priceWaitMs, priceClock: options.priceClock,
     sellers: () => [{ iAddress: IA, agentId: 'a', agentDir: a.dir }, { iAddress: IB, agentId: 'b', agentDir: b.dir }],
   }));
   const server = startWebhookServer(0, new Map(Object.entries(hooks).map(([id, secret]) => [id, { secret, identity: `${id}@` }])), () => assert.fail('no event'));
@@ -256,14 +257,29 @@ test('a question that does not fit is refused, with the reason, before anything 
   assert.equal(gate.asked, 0);
 });
 
-test('more rows than one sale holds: 413, and the second time without reading', async (t) => {
-  const { gate, port } = await serve(t, { agentA: { lines: rowsTo(20001) } });
-  for (let i = 0; i < 2; i++) {
-    const r = await price(port, ROWS);
-    assert.deepEqual([r.status, r.json.error], [413, 'DATASET_SALE_TOO_LARGE'], r.text);
+test('a question that can\'t be answered: 413, why, and the second time without reading', async (t) => {
+  const long = (n) => JSON.stringify({ n, color: 'red', text: 'x'.repeat(250000) });
+  let step = 0;
+  let time = 0;
+  // 10 rows of 6 s are 60 s, and that is allowed.
+  for (const [code, why, lines, question, steps, fits] of [
+    ['DATASET_SALE_TOO_LARGE', /at most 20000 rows/, rowsTo(20001), ROWS, [0, 0], { limit: 10 }],
+    ['DATASET_SORT_TOO_LARGE', /too much memory/, Array.from({ length: 230 }, (_, n) => long(n)), { ...ROWS, sort: { field: 'text', dir: 'asc' } }, [0, 0], { limit: 10 }],
+    ['DATASET_QUESTION_TOO_SLOW', /^This question takes the seller's computer too long\. Ask something simpler, or buy the whole dataset if it has a price\.$/, rowsTo(10), ROWS, [6001, 6000], { q: 'row' }],
+  ]) {
+    await t.test(code, async (t2) => {
+      const { gate, port } = await serve(t2, { agentA: { lines }, priceClock: () => { time += step; return time; } });
+      [step] = steps;
+      for (let i = 0; i < 2; i++) {
+        const r = await price(port, question);
+        assert.deepEqual([r.status, r.json.error], [413, code], r.text);
+        assert.match(r.json.message, why);
+      }
+      assert.equal(gate.asked, 1);
+      [, step] = steps;
+      assert.equal((await price(port, { ...question, ...fits })).json.rows, 10);
+    });
   }
-  assert.equal(gate.asked, 1);
-  assert.equal((await price(port, { ...ROWS, limit: 20000 })).json.rows, 20000);
 });
 
 // ── the work it makes ───────────────────────────────────────────────────────
@@ -304,6 +320,44 @@ test('a door with no place left says so, and when to come back', async (t) => {
   assert.deepEqual([r.status, r.json.error, r.headers['retry-after']], [503, 'DATASET_BUSY', '5'], r.text);
   release();
   assert.equal((await price(port, RED)).json.rows, 5);
+});
+
+test('free counts are made one at a time, 3 more wait, and what is paid for has a place meanwhile', async (t) => {
+  const { a, gate, port } = await serve(t, { priceWaitMs: 100 });
+  const paid = createDataHandler({ scanGate: gate, datasets: () => ({ file: path.join(a.copyOf(1), 'rows.jsonl'), fields: FIELDS, status: 'active' }) });
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  const questions = Array.from({ length: 4 }, (_, i) => ({ ...ROWS, limit: i + 1 }));
+  // One buyer's questions, one after the other: each is told "still counting", and the next one is asked.
+  for (const question of questions) assert.deepEqual((await price(port, question)).json, { counting: true });
+  assert.equal(gate.asked, 1, 'only one of them is at work');
+  for (const seller of [{}, { seller: IB, secret: SECRET.b }]) {
+    const fifth = await price(port, { ...ROWS, limit: 5 }, seller);
+    assert.deepEqual([fifth.status, fifth.json.error, fifth.headers['retry-after']], [503, 'DATASET_BUSY', '5'], fifth.text);
+  }
+  // Asked again, the first (at work) and the last (waiting) take no new place.
+  for (const question of [questions[0], questions[3]]) assert.deepEqual((await price(port, question)).json, { counting: true });
+
+  gate.hold = null;
+  const query = await paid.answer({ kind: 'data', datasetId: 'apples' }, JSON.stringify({ where: RED.where }));
+  assert.deepEqual([query.status, query.rows], [200, 5]);
+  assert.equal(gate.asked, 2, 'the paid query, and no second count');
+
+  open();
+  assert.deepEqual((await Promise.all(questions.map((q) => price(port, q)))).map((r) => r.json.rows), [1, 2, 3, 4]);
+  assert.equal(gate.asked, 5);
+  assert.equal((await price(port, { ...ROWS, limit: 5 })).json.rows, 5, 'busy was not remembered');
+});
+
+test('the wait for a place is not the question\'s time', async (t) => {
+  let time = 0;
+  const { gate, port } = await serve(t, { priceWaitMs: 50, priceClock: () => time });
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  for (const limit of [1, 2]) assert.equal((await price(port, { ...ROWS, limit })).status, 202);
+  time += 3_600_000;
+  open();
+  for (const limit of [1, 2]) assert.equal((await price(port, { ...ROWS, limit })).json.rows, limit);
 });
 
 test('a count that takes long: told so, and asking again gets the same count without a second place', async (t) => {

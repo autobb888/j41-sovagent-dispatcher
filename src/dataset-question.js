@@ -17,14 +17,26 @@ const TURN_MS = 10;
 const MAX_SORT_TEXT = MAX_SALE_BYTES / 2;
 const READ_BYTES = 256 * 1024;
 
-const tooLarge = (what) => Object.assign(new Error(what), { code: 'DATASET_SALE_TOO_LARGE' });
+const refusal = (code, message) => Object.assign(new Error(message), { code });
+const tooManyRows = () => refusal('DATASET_SALE_TOO_LARGE', `One sale holds at most ${MAX_SALE_ROWS} rows, and more fit this question.`);
+const sortTooLarge = () => refusal('DATASET_SORT_TOO_LARGE', 'Sorting by this column takes too much memory on the seller\'s computer. Sort by another column, or narrow the question down.');
+const tooSlow = () => refusal('DATASET_QUESTION_TOO_SLOW', 'This question takes the seller\'s computer too long. Ask something simpler, or buy the whole dataset if it has a price.');
 
-/** @returns {() => null|Promise<void>} null, or a promise to wait for when other work has waited long enough */
-function turns() {
-  let last = performance.now();
+/**
+ * `maxMs` is about the question and not about what else runs, so the turns that other work gets here aren't counted. The
+ * time until the disk answers is, with whatever runs meanwhile.
+ * @returns {() => null|Promise<void>} null, or a promise to wait for when other work has waited long enough. It throws
+ *   when the question has had more than `maxMs`.
+ */
+function turns(clock, maxMs) {
+  let last = clock();
+  let worked = 0;
   return () => {
-    if (performance.now() - last < TURN_MS) return null;
-    return yieldToLoop().then(() => { last = performance.now(); });
+    const slice = clock() - last;
+    if (slice < TURN_MS) return null;
+    worked += slice;
+    if (worked > maxMs) throw tooSlow();
+    return yieldToLoop().then(() => { last = clock(); });
   };
 }
 
@@ -56,15 +68,29 @@ function siftUp(heap, i, compare) {
 /**
  * The first rows in the question's order: at most `limit` of them, and never more than MAX_SALE_ROWS. They are a heap
  * with the last one on top, so that a better row takes its place.
+ *
+ * When the texts they are sorted by get longer than `maxText`, the last rows go, and with them every later row that
+ * comes after one of those: what stays is the start of the answer. So a row of the answer only goes if the answer's own
+ * texts are too long, and then there are fewer rows than `limit` in the end.
  */
-function firstRows({ sort, limit }, compare) {
+function firstRows({ sort, limit }, compare, maxText) {
   const kept = [];
   let text = 0;
+  let gone = null; // the first, in the question's order, of the rows that went for their text
   const weigh = (entry) => (typeof entry.row[sort.field] === 'string' ? entry.row[sort.field].length : 0);
+  function dropLast() {
+    gone = kept[0];
+    text -= weigh(gone);
+    const entry = kept.pop();
+    if (kept.length === 0) return;
+    kept[0] = entry;
+    siftDown(kept, 0, kept.length, compare);
+  }
   return {
     add(entry) {
+      if (gone && compare(entry, gone) > 0) return;
       if (kept.length < (limit ?? Infinity)) {
-        if (kept.length === MAX_SALE_ROWS) throw tooLarge(`more than ${MAX_SALE_ROWS} rows fit the question`);
+        if (kept.length === MAX_SALE_ROWS) throw tooManyRows();
         kept.push(entry);
         siftUp(kept, kept.length - 1, compare);
       } else {
@@ -74,10 +100,12 @@ function firstRows({ sort, limit }, compare) {
         siftDown(kept, 0, kept.length, compare);
       }
       text += weigh(entry);
-      if (text > MAX_SORT_TEXT) throw tooLarge('the texts that the rows are sorted by are too long for this many rows');
+      if (text > maxText && limit === undefined) throw sortTooLarge();
+      while (text > maxText) dropLast();
     },
     /** In order, and the heap is gone. One long sort of long texts would hold everything else up. */
     async inOrder(turn) {
+      if (gone && kept.length < limit) throw sortTooLarge();
       for (let last = kept.length - 1; last > 0; last--) {
         [kept[0], kept[last]] = [kept[last], kept[0]];
         siftDown(kept, 0, last, compare);
@@ -91,19 +119,23 @@ function firstRows({ sort, limit }, compare) {
 /**
  * The answer to a question: how many rows, how many bytes they are with a line break after each, and where in the copy
  * each is, in the answer's order. The same rows as `pickRows` of the shared rules.
- * @param {{edition: object, question: object, fields: object[], fileSystem?: object, log?: (line: string) => void}} o
- *   `edition` is what `readEdition` gives, and `question` what `checkQuestion` gives.
+ * @param {{edition: object, question: object, fields: object[], fileSystem?: object, log?: (line: string) => void,
+ *   maxMs?: number, clock?: () => number, maxSortText?: number}} o `edition` is what `readEdition` gives, and `question`
+ *   what `checkQuestion` gives. `maxMs` is how long it may work, by `clock`; without it, as long as it takes.
  * @returns {Promise<{rows: number, bytes: number, picks: {index: number, offset: number, length: number}[]}>} for the
  *   whole, the edition's own counts and no picks
- * @throws with .code DATASET_SALE_TOO_LARGE for more rows than one sale holds, or DATASET_COPY_DAMAGED. How many bytes
- *   are too many is for the caller to say: it has the number.
+ * @throws with .code DATASET_SALE_TOO_LARGE for more rows than one sale holds, DATASET_SORT_TOO_LARGE when the texts that
+ *   the answer is sorted by are too long to keep, DATASET_QUESTION_TOO_SLOW after `maxMs`, or DATASET_COPY_DAMAGED. How
+ *   many bytes are too many is for the caller to say: it has the number.
  */
-async function runQuestion({ edition, question, fields, fileSystem = fs, log }) {
+async function runQuestion({
+  edition, question, fields, fileSystem = fs, log, maxMs = Infinity, clock = () => performance.now(), maxSortText = MAX_SORT_TEXT,
+}) {
   const fits = rowTest(question, fields);
   if (question.buy === 'whole') return { rows: edition.rows, bytes: edition.bytes, picks: [] };
   const { sort, limit } = question;
-  const first = sort ? firstRows(question, compareRows(question, fields)) : null;
-  const turn = turns();
+  const first = sort ? firstRows(question, compareRows(question, fields), maxSortText) : null;
+  const turn = turns(clock, maxMs);
   let picks = [];
   let index = 0;
   let offset = 0;
@@ -117,7 +149,7 @@ async function runQuestion({ edition, question, fields, fileSystem = fs, log }) 
           if (first) {
             first.add({ ...pick, row: sortedBy(row, sort.field) });
           } else {
-            if (picks.length === MAX_SALE_ROWS) throw tooLarge(`more than ${MAX_SALE_ROWS} rows fit the question`);
+            if (picks.length === MAX_SALE_ROWS) throw tooManyRows();
             picks.push(pick);
             if (picks.length === limit) break reading;
           }

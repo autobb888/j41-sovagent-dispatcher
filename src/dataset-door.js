@@ -459,7 +459,7 @@ function createOrchardDoor({
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
   // count in the same bounded LRU (its keys start 'contract-query|', never a file path, so neither reads the other's).
-  scanGate = createScanGate(), countCache = createCountCache(), priceWaitMs,
+  scanGate = createScanGate(), countCache = createCountCache(), priceWaitMs, priceClock,
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -612,8 +612,8 @@ function createOrchardDoor({
   const countKeyOf = (copy, rec, termsHash) => ['rows', copy.sha256, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
 
   /** Every scan of a dataset file (quote or paid page, catalog or legacy) holds one slot of the gate; full is busy. */
-  async function gated(scan) {
-    const slot = scanGate.acquire();
+  async function gated(scan, gate = scanGate) {
+    const slot = gate.acquire();
     if (!slot) return { error: 'DATASET_BUSY', retryAfter: SCAN_BUSY_RETRY_AFTER_S, message: 'The door is reading other requests. Try again shortly.' };
     const release = await slot;
     try {
@@ -623,9 +623,11 @@ function createOrchardDoor({
     }
   }
 
-  // Junction41's questions wait for a place in the gate as every scan does, and have no limit per client: the calls are
-  // signed (webhook-server.js), and Junction41 has limits of its own.
-  const sizeOfQuestion = createQuestionCounts({ gated, countCache, waitMs: priceWaitMs });
+  // Junction41's questions have no limit per client: the calls are signed (webhook-server.js), and Junction41 has limits
+  // of its own. But a price is free, so it never stands in the way of what is paid for: one count at a time asks for a
+  // place in the shared gate, which leaves the other place alone, and 3 more wait here.
+  const priceGate = createScanGate({ max: 1, queue: 3 });
+  const sizeOfQuestion = createQuestionCounts({ gated: (count) => gated(() => gated(count), priceGate), countCache, waitMs: priceWaitMs, clock: priceClock });
 
   /** A quote's count: from the kept counts, or one gated scan that this client's minute allows. */
   async function limitedCount(key, clientIp, count) {

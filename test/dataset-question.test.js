@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const v8 = require('node:v8');
+const vm = require('node:vm');
 const { checkQuestion, parseRow, pickRows, MAX_SALE_ROWS } = require('@junction41/sovagent-sdk/sovdata');
 const { buildEdition } = require('../src/dataset-editions');
 const { runQuestion, linesOfPicks } = require('../src/dataset-question');
@@ -126,16 +128,94 @@ test('too many rows are refused before the rest is read', async (t) => {
   for (const sort of [undefined, { field: 'n', dir: 'asc' }]) assert.equal((await refusal(ask(edition, { sort }))).code, 'DATASET_SALE_TOO_LARGE');
 });
 
-test('a sort that would keep too much text in memory is refused', async (t) => {
+test('a sort is refused for the text it has to keep, and that is the text of the answer', async (t) => {
   const text = 'x'.repeat(250000);
-  const edition = plainCopy(t, `${rowsTo(230, () => ({ text })).join('\n')}\n`);
-  const e = await refusal(ask(edition, { sort: { field: 'text', dir: 'asc' } }));
-  assert.equal(e.code, 'DATASET_SALE_TOO_LARGE');
-  // Only what is kept counts: these rows pass one by one.
-  assert.deepEqual(indexes(await ask(edition, { sort: { field: 'text', dir: 'asc' }, limit: 2 })), [0, 1]);
+  const lines = rowsTo(230, () => ({ text }));
+  const edition = plainCopy(t, `${lines.join('\n')}\n`);
+  const sort = { field: 'text', dir: 'asc' };
+  for (const limit of [210, 230, undefined]) {
+    const e = await refusal(ask(edition, { sort, limit }));
+    assert.equal(e.code, 'DATASET_SORT_TOO_LARGE', `limit ${limit}`);
+    assert.match(e.message, /sort(ing)? .*too much memory.*another column.*narrow/i);
+  }
+  // 209 texts of 250,000 fit into 52,428,800.
+  assert.equal((await ask(edition, { sort, limit: 209 })).rows, 209);
   assert.equal((await ask(edition, { sort: { field: 'n', dir: 'asc' } })).rows, 230);
-  const better = plainCopy(t, `${rowsTo(230, (n) => ({ text: String(n).padStart(3, '0') + text })).join('\n')}\n`);
-  assert.deepEqual(indexes(await ask(better, { sort: { field: 'text', dir: 'desc' }, limit: 2 })), [229, 228], 'each took the place of one before it');
+  // Without a limit every text has to be kept, so the rest isn't read: its last line is no row.
+  const damagedLater = plainCopy(t, `${lines.join('\n')}\nno row\n`);
+  assert.equal((await refusal(ask(damagedLater, { sort }))).code, 'DATASET_SORT_TOO_LARGE');
+});
+
+test('300 long rows before 300 short ones that sort before them: the answer is the short ones', async (t) => {
+  const lines = rowsTo(600, (n) => ({ text: n < 300 ? `z${'x'.repeat(200000)}` : `a${n}` }));
+  const answer = await ask(plainCopy(t, `${lines.join('\n')}\n`), { sort: { field: 'text', dir: 'asc' }, limit: 300 });
+  assert.deepEqual(indexes(answer), Array.from({ length: 300 }, (_, i) => 300 + i));
+});
+
+test('with any limit on the text: the rows of pickRows, or a refusal if their own text is more', async (t) => {
+  let seed = 7;
+  const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const said = { answered: 0, refused: 0 };
+  for (let round = 0; round < 150; round++) {
+    const texts = Array.from({ length: 1 + random(40) }, () => (random(8) === 0 ? null : String.fromCharCode(97 + random(4)).repeat(random(2) ? random(60) : random(6))));
+    const lines = texts.map((text, n) => JSON.stringify({ n, ...(text === null ? {} : { text }) }));
+    const edition = plainCopy(t, `${lines.join('\n')}\n`);
+    const question = { buy: 'rows', where: [], sort: { field: 'text', dir: random(2) ? 'asc' : 'desc' }, limit: 1 + random(30) };
+    const expected = pickRows(lines.map((l) => Buffer.from(l)), question, FIELDS).map((p) => p.index);
+    const own = expected.reduce((sum, i) => sum + (texts[i] || '').length, 0);
+    for (const maxSortText of [own, Math.max(own - 1, 0), random(400)]) {
+      const answer = await ask(edition, question, { maxSortText }).catch((e) => e.code);
+      const outcome = own <= maxSortText ? 'answered' : 'refused';
+      assert.deepEqual(outcome === 'answered' ? indexes(answer) : answer, outcome === 'answered' ? expected : 'DATASET_SORT_TOO_LARGE', `${JSON.stringify({ lines, question, maxSortText })}`);
+      said[outcome]++;
+    }
+  }
+  assert.ok(said.answered > 100 && said.refused > 100, JSON.stringify(said));
+});
+
+test('long rows that come after short ones are not kept beyond the limit either, while the rest is read', async (t) => {
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  const edition = plainCopy(t, `${rowsTo(200, (n) => ({ text: n < 100 ? 'a' : `z${'x'.repeat(200000)}` })).join('\n')}\n`);
+  await new Promise((resolve) => setImmediate(resolve));
+  gc();
+  const before = process.memoryUsage().heapUsed;
+  let more = 0;
+  // The file is closed after the last row, with all that is kept still there.
+  const fileSystem = { ...fs, closeSync: (fd) => { fs.closeSync(fd); gc(); more = process.memoryUsage().heapUsed - before; } };
+  const question = { sort: { field: 'text', dir: 'desc' }, limit: 100 };
+  assert.equal((await refusal(ask(edition, question, { fileSystem, maxSortText: 2_000_000 }))).code, 'DATASET_SORT_TOO_LARGE');
+  t.diagnostic(`${Math.round(more / 1e6)} MB for at most 2 MB of text`);
+  assert.ok(more < 6_000_000, `${more} bytes`);
+});
+
+/** A clock that goes on by `step` ms each time it is looked at. */
+const stepping = (step) => { let time = 0; return () => { time += step; return time; }; };
+
+test('a question with a time limit stops after that much work; 6 rows of 10 s are 60 s', async (t) => {
+  const edition = plainCopy(t, `${rowsTo(6).join('\n')}\n`);
+  const slow = (question, maxMs, step = 10000) => ask(edition, question, { maxMs, clock: stepping(step) });
+  assert.equal((await slow({}, 60000)).rows, 6);
+  const e = await refusal(slow({}, 59999));
+  assert.equal(e.code, 'DATASET_QUESTION_TOO_SLOW');
+  assert.equal(e.message, 'This question takes the seller\'s computer too long. Ask something simpler, or buy the whole dataset if it has a price.');
+  // Putting them in order takes time as well, and who asks for no limit has none.
+  assert.equal((await refusal(slow({ sort: { field: 'n', dir: 'desc' } }, 60000))).code, 'DATASET_QUESTION_TOO_SLOW');
+  assert.equal((await slow({ sort: { field: 'n', dir: 'desc' } }, undefined)).rows, 6);
+});
+
+test('the time that other work takes in its turns is not the question\'s', async (t) => {
+  const edition = plainCopy(t, `${rowsTo(50).join('\n')}\n`);
+  let time = 0;
+  let running = true;
+  const others = () => { time += 1_000_000; if (running) setImmediate(others); };
+  setImmediate(others);
+  // The disk answers at once, so nothing else runs while it is read.
+  const fileSystem = withRead(([fd, buffer, offset, length, position, done]) => { const n = fs.readSync(fd, buffer, offset, length, position); process.nextTick(() => done(null, n, buffer)); });
+  const answer = await ask(edition, {}, { fileSystem, maxMs: 1000, clock: () => { time += 20; return time; } });
+  running = false;
+  assert.equal(answer.rows, 50);
+  assert.ok(time > 10_000_000, `${time}`);
 });
 
 test('a copy with a line that is no row gives no answer, and the seller is told once', async (t) => {
@@ -165,6 +245,7 @@ test('the file is closed, also when the answer is an error or nobody wants more 
   const { picks } = await ask(edition, {}, { fileSystem });
   await ask(edition, { limit: 1 }, { fileSystem });
   for await (const line of linesOfPicks(edition, picks, { fileSystem })) { assert.ok(line); break; }
+  await refusal(ask(edition, {}, { fileSystem, maxMs: 20, clock: stepping(15) }));
   fs.appendFileSync(edition.rowsFile, 'no row\n');
   await refusal(ask(edition, {}, { fileSystem }));
   assert.deepEqual([...open], []);

@@ -11,24 +11,28 @@ const { runQuestion } = require('./dataset-question');
 
 /** Counting 2,000,000 rows takes longer than Junction41 waits for an answer, and others may be counted first. */
 const PRICE_WAIT_MS = 4000;
+/** How long one count may work. Its place is for the other questions then. */
+const COUNT_MAX_MS = 60_000;
+/** What is true of a question on one edition for good, or for this computer: asking again would only cost the same again. */
+const CANNOT_BE_ANSWERED = new Set(['DATASET_SALE_TOO_LARGE', 'DATASET_SORT_TOO_LARGE', 'DATASET_QUESTION_TOO_SLOW']);
 
 /**
- * @param {{gated: Function, countCache: {get: Function, set: Function}, waitMs?: number}} o `gated` runs a scan in one
- *   place of the dispatcher's scan gate, or returns an error when there is none
+ * @param {{gated: Function, countCache: {get: Function, set: Function}, waitMs?: number, clock?: () => number}} o
+ *   `gated` runs a count when it is its turn, or returns an error when too many wait. `clock` is for COUNT_MAX_MS.
  * @returns {(copy: object, question: object) => Promise<object>} of a copy and a checked question: {rows, bytes},
  *   {counting: true} after `waitMs`, or {error, message}
  */
-function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS }) {
+function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock }) {
   const running = new Map();
 
-  /** Goes on when nobody waits any more. What is true of this edition for good is kept. */
+  /** Goes on when nobody waits any more. */
   async function count(key, copy, question) {
     const answer = await gated(async () => {
       try {
-        const { rows, bytes } = await runQuestion({ edition: copy, question, fields: copy.fields });
+        const { rows, bytes } = await runQuestion({ edition: copy, question, fields: copy.fields, maxMs: COUNT_MAX_MS, clock });
         return { rows, bytes };
       } catch (e) {
-        if (e.code === 'DATASET_SALE_TOO_LARGE') return { error: e.code, message: `One sale can't hold this: ${e.message}.` };
+        if (CANNOT_BE_ANSWERED.has(e.code)) return { error: e.code, message: e.message };
         throw e;
       }
     });
