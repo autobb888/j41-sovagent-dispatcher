@@ -56,6 +56,8 @@ const { countUnits } = require('@junction41/sovagent-sdk/dist/contracts/units.js
 const { parseContractTerms, termsHash: termsHashOf } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { pieces, responseText, requestMessages, declaredOutUnits, OUTCOME_OF } = require('./access-contract-serve');
 const { DATA_QUERY_PATH } = require('./contract-data-handler');
+const { limitsOf } = require('./access-contract-admission');
+const { createOwnCalls } = require('./contract-own-calls');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
@@ -108,6 +110,8 @@ function neverConnected(e) {
  */
 const RELAY_SAYS_OVER = new Set(['CONTRACT_GONE', 'CLOSING_RATE', 'CONTRACT_NOT_ACTIVE']);
 const relaySaysOver = (e) => Boolean(e) && Number.isInteger(e.statusCode) && RELAY_SAYS_OVER.has(e.code);
+/** Fix round 3: Junction41's relay stops a call above twice the contract's own rate itself: the seller never saw it. */
+const relaySaysTooFast = (e) => Boolean(e) && e.statusCode === 429 && e.code === 'RATE_LIMITED';
 /**
  * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
  * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
@@ -146,22 +150,53 @@ const EXCUSED_MAX_S = 2 * 3600;
 /** How long one stop of the seller's dispatcher is believed. */
 const STOPPING_MAX_S = 600;
 /**
- * Fix round 2: every refusal of a content call counts as failed, whatever its status, unless it can be this buyer's own
- * doing. These are all of those, in one place:
- *  - the seller could not read the request (400), or the two have to be brought level first (key_confirm, replay,
- *    checkpoint_required);
- *  - no_credit, when the buyer's own count is out of credit as well (creditLeft; never on a pass, which is paid once);
- *  - contract_<state>, when the buyer's own record is not active either (stillActive).
- * A seller that is not ready (NOT_READY), or that does not count a top-up yet, is excused by notReady for a while, not here.
+ * Fix rounds 2 and 3: a content call counts once, by how it ended (countCall). One that ended on the seller's refusal
+ * counts as failed, whatever its status and its words, but for these (countRefused):
+ *  - in neither count, when the buyer's own record shows that the buyer caused it: no_credit with its own count out of
+ *    credit as well (creditLeft; never on a pass, which is paid once); rps, concurrency and daily_cap with its own calls, or
+ *    its own units of the day, at the limit it agreed to; contract_<state> with its own record not active either
+ *    (stillActive);
+ *  - in neither count while the contract's two hours last (notReady), when it may be so for a while and the buyer cannot
+ *    see whether it is: a seller not ready (NOT_READY); a top-up it does not count yet; one it has not heard of, or a resume
+ *    (WOKE_S); a lost call that it may still be running (LOST_S); a request it could not read (400), or that it wanted put
+ *    right first (PUT_RIGHT) when that did not help.
+ * What the same call puts right on its way is nothing: the call goes again, and counts by how it ends.
  */
-const BUYERS_OWN = new Set(['key_confirm', 'replay', 'checkpoint_required']);
-function buyersOwnDoing({ status, reason }, { credit, active }) {
-  if (status === 400 || BUYERS_OWN.has(reason)) return true;
-  if (reason === 'no_credit') return credit === 'out';
-  return reason.startsWith('contract_') && !active;
-}
+const PUT_RIGHT = new Set(['key_confirm', 'replay', 'checkpoint_required']);
 /** How often Junction41 is asked whether a contract is active while its seller says that it is not. */
 const ASK_STATE_S = 60;
+/** Fix round 3: how long a seller may still say paused, or suspended, after the buyer saw the contract active again. */
+const WOKE_S = 60;
+const WOKEN_FROM = new Set(['paused', 'suspended']);
+/** Fix round 3: how long the seller may still run a call whose connection was lost (it holds its credit and its slot). */
+const LOST_S = 600;
+/** Fix round 3: how far the two sides' clocks may be apart at midnight, where a pass's units of the day start again. */
+const MIDNIGHT_S = 60;
+const DAY_S = 86_400;
+/** Fix round 3: these refusals come once the seller has taken the call (a place in its pool, its model, its file). */
+const REFUSED_WHEN_TAKEN = new Set(['busy', 'upstream_unavailable', 'dataset_busy', 'dataset_unavailable']);
+/**
+ * A sealed answer that is the seller failing: its model's error, its limit, or (fix round 3) a 401, 402 or 403, which is
+ * about the seller's own account there: a buyer sends none. Review focus 5: so is a dataset retired under a live contract
+ * (410). Any other 4xx answers what the buyer asked.
+ */
+const answerFailed = (status, data) => status >= 500 || status === 429 || (status >= 401 && status <= 403) || (data && status === 410);
+/** What a failed call is in the review's measure, by its status. */
+const failedAs = (status) => (status === 504 || status === 408 ? 'timeout' : 'error');
+
+/** Every unit the seller may have counted on a contract so far: by the buyer's own count, or the furthest receipt's. */
+const unitsSoFar = (L) => Math.max(L.own.units + L.unreceipted, L.acc.units, L.balanceAt ?? 0);
+/**
+ * Fix round 3: the day (UTC) the seller's daily cap counts in, kept with the record: L.today = { day, from, was }, the units
+ * so far when the day began (a call's units fall on the day it was settled), and what the day before came to.
+ */
+function turnDay(L, at) {
+  const day = Math.floor(at / DAY_S);
+  const units = unitsSoFar(L);
+  const t = L.today;
+  if (!t || t.day !== day) L.today = { day, from: units, was: t && t.day === day - 1 ? units - t.from : 0 };
+  else if (units < t.from) L.today = { ...t, from: units }; // the owner took a lower count of the seller's
+}
 /** W3 (I1 a): the owner is told once payment_unconfirmed has been the answer this long (the seller's short looks). */
 const UNCONFIRMED_TELL_S = 230;
 
@@ -566,7 +601,8 @@ function createBuyerEngine({
     }
     if (!c || !STATES.has(c.state) || rec.state === c.state) return;
     const at = Math.floor(Date.parse(String(c.endedAt || '')) / 1000);
-    save(nonce, c.state === 'ended' ? { state: c.state, endedAt: Number.isFinite(at) ? Math.min(now(), at) : now() } : { state: c.state });
+    save(nonce, c.state === 'ended' ? { state: c.state, endedAt: Number.isFinite(at) ? Math.min(now(), at) : now() }
+      : { state: c.state, ...(c.state === 'active' && WOKEN_FROM.has(rec.state) ? { wokeAt: now() } : {}) });
     if (c.state === 'ended') dropEvidence(nonce); // owner round: no dispute can be opened once it has ended
     if (c.state === 'ended' && rec.step === 'done' && rec.outcome === 'active' && !store.get(nonce).settledAt) closeOut(nonce);
     const reason = c.state === 'refused' ? c.refuseReason : c.state === 'ended' ? c.endReason : c.state === 'suspended' ? c.suspendReason : null;
@@ -643,6 +679,7 @@ function createBuyerEngine({
     dropEvidence(nonce);
     chans.delete(nonce);
     askedState.delete(nonce);
+    ownCalls.forget(nonce);
   }
 
   function finish(nonce, outcome, reason = null) {
@@ -1217,6 +1254,7 @@ function createBuyerEngine({
   function edit(nonce, fn) {
     store.update(nonce, (r) => {
       r.ledger = { ...freshLedger(), ...(r.ledger || {}) };
+      turnDay(r.ledger, now()); // before the change: what it adds is the new day's
       fn(r.ledger, r);
     });
   }
@@ -1306,31 +1344,8 @@ function createBuyerEngine({
     const all = sent.reduce((sum, tu) => sum + toSats(String(tu.amount)), price + BigInt(r.carriedSats || '0'));
     return out(all) ? 'out' : 'topup';
   }
-  /**
-   * The content calls in flight on a contract, for creditLeft: the seller holds each one's worst case until it settles, so
-   * one of them can be refused no_credit for what the others hold. Each keeps the most the others held while it was out;
-   * a call that is alone costs nothing here.
-   */
-  const airborne = new Map();
-  function takeOff(nonce, request) {
-    let held = null;
-    const call = { beside: 0n, reserve: () => (held ??= reserveOf(store.get(nonce), request)) };
-    if (!airborne.has(nonce)) airborne.set(nonce, new Set());
-    const set = airborne.get(nonce);
-    if (set.size) {
-      let all = call.reserve();
-      for (const c of set) all += c.reserve();
-      set.add(call);
-      for (const c of set) if (all - c.reserve() > c.beside) c.beside = all - c.reserve();
-    } else {
-      set.add(call);
-    }
-    return call;
-  }
-  function land(nonce, call) {
-    const set = airborne.get(nonce);
-    if (set && set.delete(call) && !set.size) airborne.delete(nonce);
-  }
+  /** The content calls in flight on each contract, and those just ended, as the seller counts them (contract-own-calls.js). */
+  const ownCalls = createOwnCalls({ nowMs });
   /** What the seller reserves for a call (access-contract-serve.js): one query, or the input and the most output it declares. */
   function reserveOf(r, request) {
     const { tokenizer, unitPriceSats } = termsOf(r);
@@ -1341,31 +1356,37 @@ function createBuyerEngine({
   }
   /**
    * The seller says that the contract is not active. The buyer's record decides; one that says active may be behind, so it
-   * is read again from Junction41 (once in ASK_STATE_S: a seller that says so to every call costs no more than that).
+   * is read again from Junction41 (once in ASK_STATE_S: a seller that says so to every call costs no more than that). Calls
+   * refused while that question is on its way wait for the same answer.
    */
-  const askedState = new Map();
+  const askedState = new Map(); // nonce -> { at, answer: a promise while Junction41 has not answered }
   async function stillActive(nonce) {
     const active = () => { const r = store.get(nonce); return r.state === 'active' && !r.paused; };
-    if (active() && now() - (askedState.get(nonce) ?? -Infinity) >= ASK_STATE_S) {
-      askedState.set(nonce, now());
-      try { await reread(nonce); } catch (e) { log(`[contract] ${nonce.slice(0, 12)}… the seller says it is not active, and it was not read from Junction41: ${e && e.message}`); }
+    let asked = askedState.get(nonce);
+    if (active() && !(asked && now() - asked.at < ASK_STATE_S)) {
+      asked = { at: now(), answer: null };
+      askedState.set(nonce, asked);
+      asked.answer = reread(nonce).catch((e) => {
+        log(`[contract] ${nonce.slice(0, 12)}… the seller says it is not active, and it was not read from Junction41: ${e && e.message}`);
+      }).finally(() => { asked.answer = null; });
     }
+    if (asked && asked.answer) await asked.answer;
     return active();
   }
   /**
    * The seller's answer to a content call (`reason`: its refusal's, null when it served it). True for a refusal that is not
-   * the seller failing (NOT_READY; `topup`: no_credit while a top-up waits to be counted). The run of them is kept, so a
+   * the seller failing (NOT_READY; `maybe`: another that can be so for a while, countRefused). The run of them is kept, so a
    * restart neither forgets it nor tells the owner twice.
    *
    * Fix round 1: what is excused comes out of one allowance per contract (L.excusedS), which no answer gives back. A
    * refusal costs the time since the seller last said anything; the first of a run, right after an answer, at least a
    * second and at most one stop's time, so refusing every other call is not free.
    */
-  function notReady(nonce, reason, topup = false) {
+  function notReady(nonce, reason, maybe = false) {
     const r = store.get(nonce);
     const was = r.refusing || null;
     const L = { excusedS: 0, heardAt: null, ...(r.ledger || {}) };
-    if (!topup && !NOT_READY.has(reason)) {
+    if (!maybe && !NOT_READY.has(reason)) {
       // In memory: the write that follows the receipt holds the call's counts too, and a write here would be without them.
       edit(nonce, (l, x) => { l.heardAt = now(); if (was) x.refusing = null; });
       return false;
@@ -1374,7 +1395,7 @@ function createBuyerEngine({
       unconfirmedSince: reason !== 'payment_unconfirmed' ? null : (was && was.unconfirmedSince) ?? now(),
       stoppingSince: (was && was.stoppingSince) ?? (reason === 'seller_stopping' ? now() : null), told: Boolean(was && was.told),
     };
-    const mayBeSo = reason === 'seller_stopping' ? now() - run.stoppingSince < STOPPING_MAX_S : topup || paymentMayWait(r);
+    const mayBeSo = reason === 'seller_stopping' ? now() - run.stoppingSince < STOPPING_MAX_S : maybe || paymentMayWait(r);
     let cost = L.heardAt === null ? 0 : Math.max(0, now() - L.heardAt);
     if (!was && L.heardAt !== null) cost = Math.min(STOPPING_MAX_S, Math.max(1, cost));
     const used = mayBeSo ? Math.min(EXCUSED_MAX_S, L.excusedS + cost) : L.excusedS;
@@ -1388,6 +1409,68 @@ function createBuyerEngine({
       emit('contract.payment_unconfirmed', { localId: nonce, contractId: r.id, side: 'buyer', txids, since: run.unconfirmedSince });
     }
     return mayBeSo && used < EXCUSED_MAX_S;
+  }
+
+  /**
+   * Fix round 3: one content call in both counts, the hour's (Junction41's failure report) and the review's measure, once,
+   * by how it ended: 'ok', 'error' or 'timeout'; null: in neither.
+   */
+  function countCall(nonce, probe, outcome) {
+    if (probe.counted) return;
+    probe.counted = true;
+    if (outcome === null) return;
+    countHour(nonce, outcome !== 'ok');
+    edit(nonce, (L) => {
+      const m = L.measure ? { ...L.measure, hist: [...L.measure.hist] } : freshMeasure();
+      L.measure = measureCall(m, { outcome, firstByteMs: probe.firstByte });
+    });
+  }
+  /** The units of the day by the buyer's own count, against a pass's daily cap: 'reached', 'near' (it may be so), or null. */
+  function dayLeft(nonce, call, cap) {
+    if (cap === null) return null;
+    const r = store.get(nonce);
+    const L = ledgerOf(nonce);
+    turnDay(L, now());
+    // A query holds its unit from when the seller takes it; what a call to a model costs is known when it ends.
+    if (unitsSoFar(L) - L.today.from + (kindOf(r) === 'data' ? call.most : 0) >= cap) return 'reached';
+    return call.most > 0 || (now() % DAY_S < MIDNIGHT_S && L.today.was >= cap) ? 'near' : null;
+  }
+  /**
+   * A content call that ended on the seller's refusal (the rule: PUT_RIGHT, above). `call` is what the seller refused, just
+   * landed: no await between. A refusal for the contract's rate or concurrency is counted when the calls that were out
+   * beside it have shown whose doing it was (ownCalls.overLimit), so it can be a later hour's.
+   */
+  async function countRefused(nonce, probe, refusal, call) {
+    const { status, reason } = refusal;
+    const r = store.get(nonce);
+    const within = (at, s) => at != null && now() - at < s;
+    const lost = within((r.ledger || {}).lostAt, LOST_S);
+    const limits = limitsOf({ mode: r.mode, fairUse: (r.terms || {}).fairUse });
+    let own = false;
+    let maybe = status === 400 || PUT_RIGHT.has(reason);
+    let over = null;
+    if (reason === 'no_credit') {
+      const credit = creditLeft(nonce, call.beside);
+      own = credit === 'out';
+      maybe ||= credit === 'topup' || (lost && r.mode !== 'pass');
+    } else if (reason === 'daily_cap') {
+      const day = dayLeft(nonce, call, limits.cap);
+      own = day === 'reached';
+      maybe ||= lost || day === 'near';
+    } else if (reason === 'rps' || reason === 'concurrency') {
+      over = ownCalls.overLimit(nonce, call, reason, limits);
+      maybe ||= reason === 'concurrency' && lost;
+    } else if (reason === 'contract_paused' || reason === 'contract_suspended') {
+      maybe ||= within(r.wokeAt, WOKE_S);
+    }
+    if (notReady(nonce, reason, maybe && !own) || own) return countCall(nonce, probe, null);
+    if (over) {
+      probe.later = true;
+      over.then((buyers) => { if (!stopped) countCall(nonce, probe, buyers ? null : failedAs(status)); });
+      return undefined;
+    }
+    if (reason.startsWith('contract_') && !NOT_READY.has(reason) && !(await stillActive(nonce))) return countCall(nonce, probe, null);
+    return countCall(nonce, probe, failedAs(status));
   }
   function fault(nonce, why) {
     edit(nonce, (L) => { L.faults += 1; });
@@ -1665,24 +1748,23 @@ function createBuyerEngine({
   }
 
   /** The call itself, with the retries a refusal before any content allows (each once). */
-  /** 1F: every content call is measured once, whatever happened to it (its retries inside are one call). */
+  /**
+   * 1F: every content call is counted once, whatever happened to it (its retries inside are one call): as callAttempts finds
+   * that it ended, or here when it threw, or its reader went away with the answer begun.
+   */
   async function* callEvents(nonce, request) {
     if (String(request.path || '').startsWith('/j41/')) { yield* callAttempts(nonce, request, null); return; }
-    const probe = { t0: nowMs(), firstByte: null, outcome: 'ok', excused: false };
-    let stopped = false;
+    const probe = { t0: nowMs(), firstByte: null, left: null, counted: false, later: false };
+    let end;
     try {
       yield* callAttempts(nonce, request, probe);
     } catch (e) {
       // Fix round 3: a call the buyer stops for its own pause, or the contract's end, is not measured against the seller.
       // Wiring fix wave: nor is one that failed on the buyer's own side (notSeller).
-      stopped = Boolean(e && (e.stopped || e.notSeller));
-      probe.outcome = isTimeout(e) ? 'timeout' : 'error';
+      end = e && (e.stopped || e.notSeller) ? null : isTimeout(e) ? 'timeout' : 'error';
       throw e;
     } finally {
-      if (!stopped && !probe.excused) edit(nonce, (L) => {
-        const m = L.measure ? { ...L.measure, hist: [...L.measure.hist] } : freshMeasure();
-        L.measure = measureCall(m, { outcome: probe.outcome, firstByteMs: probe.firstByte });
-      });
+      if (!probe.later) countCall(nonce, probe, end === undefined ? probe.left : end);
     }
   }
 
@@ -1697,10 +1779,9 @@ function createBuyerEngine({
       try {
         await openSession(nonce);
       } catch (e) {
-        if (e && typeof e === 'object' && !e.notSeller && !e.stopped) countHour(nonce, true);
         throw await overOr(nonce, e);
       }
-      if (probe) probe.t0 = nowMs(); // the seller's time is the call's, not the resync's
+      probe.t0 = nowMs(); // the seller's time is the call's, not the resync's
     }
     for (;;) {
       let refusal = null;
@@ -1717,7 +1798,7 @@ function createBuyerEngine({
         if (cur.paused) throw codeErr('contract_paused', `The contract is paused (${cur.paused.reason})`, { stopped: true });
         if (!LIVE.includes(cur.state)) throw codeErr('not_active', 'The contract is not active', { stopped: true });
       }) : null;
-      const out = content ? takeOff(nonce, request) : null;
+      const out = content ? ownCalls.takeOff(nonce, () => reserveOf(store.get(nonce), request)) : null;
       // 2B final fix wave (I3): a query is marked sent as it goes out, and when it ends without its receipt and without
       // the seller's refusal it stays counted (unreceipted). 2B fix wave 2 (N3): the mark is on disk before the send. The
       // record written holds every count settled until then too, so a hard kill (no 10-second flush, no stop) leaves
@@ -1741,14 +1822,18 @@ function createBuyerEngine({
         for await (const ev of attempt(nonce, request, progress)) {
           if (ev.type === 'refusal') refusal = ev.msg;
           else if (ev.type === 'head') {
-            if (probe && probe.firstByte === null) probe.firstByte = nowMs() - probe.t0;
             head = ev;
+            if (probe) {
+              if (probe.firstByte === null) probe.firstByte = nowMs() - probe.t0;
+              probe.left = answerFailed(ev.status, data) ? failedAs(ev.status) : 'ok';
+            }
             yield ev;
           }
           else if (ev.type === 'chunk') { text += ev.text; yield ev; }
           else if (ev.type === 'receipt') receipt = ev;
-          // Review focus 5: a dataset retired under a live contract (410) is the seller not serving it.
-          else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || (head ? head.status >= 500 || head.status === 429 || (data && head.status === 410) : refusal && (refusal.status >= 500 || refusal.status === 429));
+          // Fix round 3: an end with nothing before it (a stream dropped before a word of the seller's) is a failed call too,
+          // and so is an answer with no receipt.
+          else if (ev.type === 'outcome') failed = ev.outcome !== ev.expected || !head || !receipt || answerFailed(head.status, data);
         }
         complete = true;
       } catch (e) {
@@ -1757,8 +1842,7 @@ function createBuyerEngine({
         // Wiring fix wave (concern 2): a call that failed here (signing in, the keystore, sealing), that met no connection or
         // a certificate it refuses, or that Junction41 refused because the contract is over, says nothing of the seller: not
         // in the hour's errors, not in the review's measure.
-        if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e))))) e.notSeller = true;
-        if (content && !(e && e.notSeller)) countHour(nonce, true);
+        if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e) || relaySaysTooFast(e))))) e.notSeller = true;
       } finally {
         if (progress.sent) {
           // Not unreceipted: its receipt is settled below, the seller refused it, it never went out (the relay's own
@@ -1770,26 +1854,26 @@ function createBuyerEngine({
         // No await from here to the settlement below: a concurrent call cannot see this one counted out but unsettled.
         // Fix round 2: nor can a barrier woken here, which runs only at this generator's next await or yield.
         if (flight) bar.leave(nonce, flight);
-        if (out) land(nonce, out);
+        if (out) {
+          // Fix round 3: the seller took it, unless it said otherwise or the request never got there. One that it took and
+          // that ended here without its last word may still be running there.
+          const took = refusal ? REFUSED_WHEN_TAKEN.has(refusal.reason) : Boolean(progress.handed) && !(!progress.reached && refusedBeforeSend(thrown));
+          if (took && !refusal && !receipt) edit(nonce, (L) => { L.lostAt = now(); });
+          ownCalls.land(nonce, out, took);
+        }
       }
       if (thrown) throw content ? await overOr(nonce, thrown) : thrown;
       // Every data receipt is checked, whatever the status: one with no resultHash, or another one, is a mismatch.
       const hashBad = Boolean(data && head && receipt && ((receipt.receipt || {}).resultHash !== sha256Hex(Buffer.from(text, 'utf8'))));
       if (hashBad) failed = true;
-      // An answer that is none (cut before a line of the seller's) says nothing of the seller's readiness.
-      const said = refusal && !head ? refusal.reason : null;
-      const credit = content && said === 'no_credit' ? creditLeft(nonce, out.beside) : null;
-      const excused = content && Boolean(refusal || head) && notReady(nonce, said, credit === 'topup');
-      if (content && !excused && said !== null) {
-        // Whatever its status: it should have served the call. A refusal has no receipt, so nothing waits to be settled here.
-        const active = said.startsWith('contract_') && !NOT_READY.has(said) ? await stillActive(nonce) : null;
-        if (NOT_READY.has(said) || !buyersOwnDoing(refusal, { credit, active })) failed = true;
-      }
-      if (content && !excused) countHour(nonce, failed);
-      if (probe) {
-        probe.excused = excused;
-        const st = head ? head.status : refusal ? refusal.status : null;
-        probe.outcome = !failed ? 'ok' : st === 504 || st === 408 ? 'timeout' : 'error';
+      // Fix round 3: a refusal that this call may put right (below) is not its end: it is counted there if it stays that.
+      const again = content && Boolean(refusal) && PUT_RIGHT.has(refusal.reason) && !tried.has(refusal.reason);
+      if (content && !refusal) {
+        // An answer that is none (cut before a line of the seller's) says nothing of the seller's readiness.
+        if (head) notReady(nonce, null);
+        countCall(nonce, probe, failed ? failedAs(head && head.status) : 'ok');
+      } else if (content && !again) {
+        await countRefused(nonce, probe, refusal, out); // a refusal has no receipt: nothing waits to be settled here
       }
       // The pause this call's receipt caused, as recorded (a concurrent call may have recorded its own first).
       let paused = null;
@@ -1858,6 +1942,7 @@ function createBuyerEngine({
         const cosign = unlessPaused(() => cosignNow(nonce, refusal.checkpoint));
         await (content ? bar.joinAny(nonce, 'cosign', cosign) : cosign());
       }
+      if (again) await countRefused(nonce, probe, refusal, out);
       yield { type: 'refused', status: refusal.status, reason: why, msg: refusal };
       return;
     }
@@ -2178,7 +2263,13 @@ function createBuyerEngine({
     if (typeof request.path !== 'string' || !request.path.startsWith('/') || request.path.startsWith('/j41/')) throw codeErr('bad_request', 'A call names a model path');
     if (request.body !== undefined && typeof request.body !== 'string') throw codeErr('bad_request', 'A call body is a string');
     if (request.body && pieces(request.body).length > MAX_REQUEST_FRAMES) throw codeErr('request_too_large', `A request is at most ${MAX_REQUEST_FRAMES} frames`);
-    await dueCheckpoint(nonce);
+    try {
+      await dueCheckpoint(nonce);
+    } catch (e) {
+      // Fix round 3: it stops the call, which failed as the checkpoint did: a seller that is down is not one that is not called.
+      if (!(e && (e.stopped || e.notSeller))) countCall(nonce, { firstByte: null }, isTimeout(e) ? 'timeout' : 'error');
+      throw e;
+    }
     if (store.get(nonce).paused) throw codeErr('contract_paused', 'The contract is paused');
     return callEvents(nonce, request);
   }
@@ -2889,6 +2980,8 @@ function createBuyerEngine({
         if (!mine(r)) continue;
         // 2B final fix wave (I3): queries that were out when the last run ended were sent, and their receipts are lost.
         if (!started && r.ledger && r.ledger.out > 0) edit(r.nonce, (L) => { L.unreceipted += L.out; L.out = 0; });
+        // Fix round 3: a run that was killed may have left calls at the seller, as a lost connection does.
+        if (!started && r.ledger && r.ledger.open) edit(r.nonce, (L) => { L.lostAt = now(); });
         if (STEPS[r.step]) launch(r.nonce);
         resumeTopups(r);
         if (r.state === 'ended' && r.step === 'done' && r.outcome === 'active' && !r.settledAt) closeOut(r.nonce);

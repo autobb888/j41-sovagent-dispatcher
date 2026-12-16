@@ -254,6 +254,15 @@ function sweepJobHolds(activeJobIds) {
 
 const utcDay = (ms) => Math.floor(ms / 86_400_000);
 
+/** The limits a contract's terms set, as both sides read them (the buyer checks a refusal that names one: contract-own-calls.js). */
+function limitsOf({ mode, fairUse }) {
+  const fu = fairUse || {};
+  return {
+    rps: Math.max(0.001, Number(fu.rps) || 1), concurrent: Math.max(1, Number(fu.concurrent) || 1),
+    cap: mode === 'pass' && Number.isInteger(fu.dailyUnits) ? fu.dailyUnits : null,
+  };
+}
+
 /**
  * A contract's own limits, before the pool: its fair-use rps (a bucket of rps tokens) and concurrency, and for a pass
  * its daily unit cap (UTC days). admit() → {ok, done()} or {reject: 429, retryAfterSec, reason}; charge(units) counts.
@@ -261,10 +270,7 @@ const utcDay = (ms) => Math.floor(ms / 86_400_000);
  * concurrent queries cannot pass the cap); the caller charges what it used before done().
  */
 function perContractLimits(contract, { now = Date.now, usedToday = 0 } = {}) {
-  const fu = contract.fairUse || {};
-  const rps = Math.max(0.001, Number(fu.rps) || 1);
-  const concurrent = Math.max(1, Number(fu.concurrent) || 1);
-  const cap = contract.mode === 'pass' && Number.isInteger(fu.dailyUnits) ? fu.dailyUnits : null;
+  const { rps, concurrent, cap } = limitsOf(contract);
   const burst = Math.max(1, rps);
   const bucket = { tokens: burst, lastRefill: now() };
   let inFlight = 0;
@@ -314,6 +320,6 @@ function _resetPools() {
 }
 
 module.exports = {
-  createPool, poolFor, dataPoolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, perContractLimits, poolStats, _resetPools,
+  createPool, poolFor, dataPoolFor, upstreamIdOf, admitCall, holdJob, releaseJob, sweepJobHolds, limitsOf, perContractLimits, poolStats, _resetPools,
   DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_BOUND, QUEUE_WAIT_MS,
 };

@@ -590,8 +590,9 @@ test('fix round 3: a call behind a checkpoint_required or co-signature barrier d
     assert.equal(t.relays.length, sent, `${scenario}: nothing goes out after the pause: no checkpoint, no call`);
     assert.equal(t.checkpoints.length, before, `${scenario}: nothing signed`);
     assert.equal(rec(t).paused.reason, 'receipt_units');
-    // A call the buyer stopped for its own pause is not measured against the seller (B refused 402 by the seller is).
-    assert.equal(rec(t).ledger.measure.calls, scenario === 'required' ? 4 : 5, scenario);
+    // A call the buyer stopped for its own pause is not measured (W3 fix round 3: nor is B, refused 402 with the buyer's own
+    // count out of credit too).
+    assert.equal(rec(t).ledger.measure.calls, 4, scenario);
     t.engine.stop();
   }
 });
