@@ -559,6 +559,9 @@ async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000 } = {}
 
 const OVERSIZE_NOTICE = 'Delivery is over 25MB and was not uploaded.';
 
+/** The job takes no delivery: it ended or is paused. The upload says JOB_CLOSED, the delivery itself INVALID_STATUS. */
+const takesNoDelivery = (e) => e.code === 'JOB_CLOSED' || e.code === 'INVALID_STATUS' || /Cannot deliver job in status/.test(e.message || '');
+
 async function dropReplacedPackages(agent, jobId, filename, uploaded) {
   if (typeof agent.listFiles !== 'function' || typeof agent.deleteFile !== 'function') return;
   const { packageIdsToReplace } = require('./delivery-package');
@@ -1154,10 +1157,10 @@ async function main() {
       } catch { /* the platform upload line is the buyer-visible proof */ }
     }
   } catch (e) {
-    // Safety net (defense-in-depth): a paused / otherwise non-deliverable job
-    // returns INVALID_STATUS. NEVER fatal-crash on it — tear down and exit
-    // cleanly; the dispatcher's pause/TTL lifecycle owns the eventual outcome.
-    if (e.code === 'INVALID_STATUS' || /Cannot deliver job in status/.test(e.message || '')) {
+    // Safety net (defense-in-depth): NEVER fatal-crash on a job that is paused or
+    // over — tear down and exit cleanly; the dispatcher's pause/TTL lifecycle owns
+    // the eventual outcome.
+    if (takesNoDelivery(e)) {
       log.warn('Job not in a deliverable state at delivery — exiting cleanly without delivering', { jobId: JOB_ID, error: e.message });
       try { clearInterval(_ipcPoller); } catch {}
       clearInterval(_msgPoll);
@@ -2846,5 +2849,5 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS };
+  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery };
 }

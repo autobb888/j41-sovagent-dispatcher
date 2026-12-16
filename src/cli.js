@@ -296,7 +296,7 @@ const JOB_TIMEOUT_MS = (_cfg.jobTimeoutMin || 60) * 60 * 1000;
 const MAX_RETRIES = 2;
 const SEEN_JOBS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 // Job statuses that are permanently done — never re-run (H1: terminal-status check on retry).
-const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'resolved', 'resolved_rejected'];
+const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed'];
 
 /**
  * Return an agent to the available pool, at most once.
