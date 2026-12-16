@@ -167,11 +167,12 @@ test('GPU path calls requestExtension then payExtension', async () => {
 
 const OTHER = { txid: 'cd'.repeat(32), at: 1, kind: 'sweep' };
 /** One `extend` run; `client` and `p` are kept for the next run on the same job. */
-async function extend({ client = mockClient({ ...GPU, status: 'delivered' }), p = payer({ stamp: OTHER }), sent = [], ...over } = {}) {
+async function extend({ client = mockClient({ ...GPU, status: 'delivered' }), p = payer({ stamp: OTHER }), sent = [], killed = false, ...over } = {}) {
   const r = await runBuyerExtend({
     ...p, client, keys: BUYER, jobId: GPU.id, amount: 5, pay: true, yes: true,
     sendMultiPayment: async (outputs) => { sent.push(outputs); return TX; }, ...over,
   });
+  if (r.told && !killed) r.told(); // the command does this once its answer is printed
   return { r, client, p, sent };
 }
 const asked = (client) => client.calls.filter((c) => c.fn === 'requestExtension').length;
@@ -285,6 +286,57 @@ test('only an unpaid request of the buyer itself with the same amount is picked 
   assert.equal(asked(client), 0);
 });
 
+test('the amount the owner typed is paid, or nothing: another amount from Junction41 or in an earlier note is refused', async () => {
+  const client = mockClient(GPU);
+  const real = client.requestExtension;
+  client.requestExtension = async (...a) => { const r = await real(...a); delete client.list[0].amount; return { ...r, amount: 400 }; };
+  const a = await extend({ client });
+  assert.equal(a.r.code, 'EXTEND_AMOUNT');
+  assert.equal(a.sent.length, 0);
+  const listOnly = mockClient(GPU);
+  const real2 = listOnly.requestExtension;
+  listOnly.requestExtension = async (...x) => { const r = await real2(...x); listOnly.list[0].amount = 400; return r; };
+  const b = await extend({ client: listOnly });
+  assert.deepEqual([b.r.code, b.sent.length], ['EXTEND_AMOUNT', 0]);
+  // An unfinished payment of 5 is not replaced by a command that says 1.
+  const c = await extend({ sendMultiPayment: unclear(undefined) });
+  const note = path.join(c.p.notesDir, 'ext-1.json');
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  const d = await extend({ client: c.client, p: c.p, amount: 1, payAgain: true });
+  assert.deepEqual([d.r.code, d.sent.length], ['EXTEND_AMOUNT', 0]);
+  assert.match(d.r.message, /--amount 5/);
+});
+
+test('paid on the website after it was approved: nothing is sent', async () => {
+  const client = mockClient(GPU);
+  const real = client.getExtensions;
+  client.getExtensions = async () => {
+    const list = await real();
+    if (list[0] && list[0].status === 'approved') client.list[0].agentTxid = 'ef'.repeat(32);
+    return list;
+  };
+  const { r, sent } = await extend({ client });
+  assert.deepEqual([r.code, r.txid, sent.length], ['PAY_ALREADY_SENT', 'ef'.repeat(32), 0], r.message);
+});
+
+test('stopped after paying and before its answer was read: the next extend gives that answer and buys nothing', async () => {
+  const a = await extend({ killed: true });
+  a.p.stamps.clear();
+  const b = await extend({ client: a.client, p: a.p });
+  assert.deepEqual([b.r.ok, b.r.extensionId, b.r.txid, b.r.resumed], [true, 'ext-1', TX, true], b.r.message);
+  assert.deepEqual([asked(a.client), reports(a.client).length, b.sent.length], [1, 1, 0]);
+  const c = await extend({ client: a.client, p: a.p });
+  assert.equal(c.r.extensionId, 'ext-2', 'told: the next one is a new one');
+});
+
+test('an extension without a status is waited for like a pending one, and the wait ends', async () => {
+  let t = 1e12;
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  client.requestExtension = async () => ({ id: 'ext-x' });
+  const { r } = await extend({ client, now: () => t, sleep: async (ms) => { t += ms; }, pollMs: 5000, waitMs: 20_000 });
+  assert.equal(r.code, 'EXTEND_NOT_APPROVED');
+});
+
 test('a second extension after a paid one is a new one', async () => {
   const a = await extend();
   assert.equal(a.r.ok, true, a.r.message);
@@ -328,6 +380,7 @@ test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async (
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'PAY_PENDING');
+  assert.equal(r.jobId, GPU.id);
   assert.equal(client.calls.length, 0);
 });
 

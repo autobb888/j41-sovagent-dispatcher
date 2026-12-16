@@ -3396,7 +3396,7 @@ program
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway (same as wallet --force)')
   .option('--yes', 'Skip the interactive confirmation (--pay on mainnet still requires a TTY retype)')
   .option('--json', 'Emit the result as one JSON object on stdout. Non-interactive, so it requires --yes.')
-  .action(async (buyerAgentId, seller, options) => {
+  .action(buyerAction('HIRE_FAILED', async (at, buyerAgentId, seller, options) => {
     // The machine-driven path. Every exit emits exactly one JSON object on stdout carrying a
     // stable `code`, so a caller branches on the code instead of pattern-matching prose — and the
     // FULL txid is reported, which the human line truncates to 16 chars and therefore loses.
@@ -3441,7 +3441,7 @@ program
       iAddress: keys.iAddress,
     });
 
-    const at = {}; // the job, once there is one: a failure after that names it
+    // `at` holds the job, once there is one: a failure after that names it.
     try {
       await agent.authenticate();
       const listing = await agent.client.getAgent(seller);
@@ -3707,7 +3707,10 @@ program
         } catch (e) {
           fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${e.message || e}. Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
         }
-        if (!paid.ok) fail(paid.code, paid.message, { jobId: job.id, txid: paid.txid });
+        if (!paid.ok) {
+          const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
+          fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, ...(paid.retryable ? { retryable: true } : {}) });
+        }
         txid = paid.txid;
         say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
         if (options.wait) {
@@ -3756,7 +3759,7 @@ program
       if (m) fail(m[1], m[2], at);
       fail('HIRE_FAILED', e.message, at);
     }
-  });
+  }));
 
 program
   .command('buyers')
@@ -3941,7 +3944,8 @@ program
     const earlier = options.txid ? await adoptPayment({ ...parts, txid: options.txid }) : await resumeJobPayment(parts);
     if (earlier && earlier.ok) {
       say(`✅ This job's payment had already gone out (${earlier.txid.substring(0, 16)}…). It is reported; nothing new was sent.`);
-      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true });
+      if (earlier.otherTxid) console.warn(otherPaymentWarning(earlier));
+      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...(earlier.otherTxid ? { otherTxid: earlier.otherTxid } : {}) });
       return;
     }
     const replaces = Boolean(earlier && options.payAgain && earlier.mayPayAgain);
@@ -4009,7 +4013,9 @@ program
     }
     if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid });
     const { txid } = sent;
-    say(`✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
+    say(sent.resumed ? `✅ This job's payment had already gone out (${String(txid).substring(0, 16)}…). It is reported; nothing new was sent.`
+      : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
+    if (sent.otherTxid) console.warn(otherPaymentWarning(sent));
     let stillPending = false;
     if (options.wait) {
       const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -4029,6 +4035,8 @@ program
         jobId: job.id,
         txid,
         outputs,
+        ...(sent.resumed ? { resumed: true } : {}),
+        ...(sent.otherTxid ? { otherTxid: sent.otherTxid } : {}),
         ...(options.wait ? { pending: stillPending } : {}),
       });
     }
@@ -5038,7 +5046,8 @@ program
       console.log('Cancelled.');
       process.exit(0);
     }
-    if (result.resumed) say('An earlier extension payment had already gone out. It is reported now; nothing new was requested or sent.');
+    if (result.resumed) say('An earlier extension payment had already gone out. It is reported; nothing new was requested or sent.');
+    if (result.otherTxid) console.warn(otherPaymentWarning(result));
     say(`✅ Extension ${result.extensionId} on job ${result.jobId}${result.paid ? ' paid' : ' requested (unpaid)'}`);
     if (result.txid) say(`   tx ${String(result.txid).substring(0, 16)}…`);
     if (pay && options.wait && result.pending) {
@@ -5058,9 +5067,11 @@ program
         outputs: result.outputs,
         gpu: !!result.gpu,
         ...(result.resumed ? { resumed: true } : {}),
+        ...(result.otherTxid ? { otherTxid: result.otherTxid } : {}),
         ...(options.wait ? { pending: !!result.pending } : {}),
       });
     }
+    if (result.told) result.told();
   }));
 
 program
@@ -19135,6 +19146,9 @@ function walletStamps(agentId) {
   };
 }
 
+/** Two payments for one thing: Junction41 has one, this machine sent another. */
+const otherPaymentWarning = (r) => `⚠️  This machine also sent transaction ${r.otherTxid}, and Junction41 has ${r.txid}. Check both in your wallet. If both went out, show support the two ids.`;
+
 /** What payJobOnce and resumeJobPayment need from this machine for one job. */
 function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) {
   return {
@@ -19144,6 +19158,7 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
     amount,
     platformTxid: (job.payment && job.payment.txid) || null,
     stamps: walletStamps(agentId),
+    askPlatform: async () => { const j = await client.getJob(job.id); return (j && j.payment && j.payment.txid) || null; },
     lookup: (txid) => client.getTxStatus(txid),
     report: (txid) => client.recordPaymentCombined(job.id, txid),
     recordSend: (txid) => {

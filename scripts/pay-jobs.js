@@ -103,6 +103,7 @@ async function main() {
       const parts = {
         dir: PAYMENT_NOTES, jobId, buyer: IDENTITY, platformTxid: job.payment?.txid || null,
         stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
+        askPlatform: async () => (await agent.client.getJob(jobId)).payment?.txid || null,
         lookup: (txid) => agent.client.getTxStatus(txid),
         report: (txid) => agent.client.recordPaymentCombined(jobId, txid),
         hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(PAYMENT_NOTES, `${jobId}.json`)} and run this script again` },
@@ -110,7 +111,7 @@ async function main() {
       // Finished before the spend gate, which would refuse a second payment for the job.
       const earlier = await resumeJobPayment(parts);
       if (earlier) {
-        if (earlier.ok) console.log(`  ${jobId.slice(0, 8)}: ✅ ${earlier.txid} (sent earlier, reported again)`);
+        if (earlier.ok) console.log(`  ${jobId.slice(0, 8)}: ✅ ${earlier.txid} (sent earlier, reported again)${earlier.otherTxid ? `; this machine also sent ${earlier.otherTxid}: check both` : ''}`);
         else console.error(`  ${jobId.slice(0, 8)}: ❌ ${earlier.code}: ${earlier.message}`);
         continue;
       }
@@ -131,8 +132,8 @@ async function main() {
       });
       if (!gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: gate denied — ${gate.reason}`); continue; }
 
-      // Exact decimal strings to the wire — never a float.
-      const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amount }));
+      // The SDK takes a number and rounds it to satoshis: the nearest number to whole satoshis comes back as exactly those.
+      const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amountSats / 1e8 }));
       console.log(`  ${jobId.slice(0, 8)}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
       const paid = await payJobOnce({
         ...parts, outputs, amount: totalVrsc,

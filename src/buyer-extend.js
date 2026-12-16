@@ -5,7 +5,7 @@
  * grows the lease; the buyer does not need the seller process online.
  */
 const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
@@ -94,8 +94,10 @@ async function waitOldPending({ stamps, wait, force, resolvePending, clock, paus
     await resolvePending(stamps.load());
   }
   const p = plan();
-  return p.ok ? null : fail(p.code, p.reason);
+  return p.ok ? null : p;
 }
+
+const sats = (n) => Math.round(Number(n) * 1e8);
 
 /** The buyer's own request of this amount that is still to be paid, if there is one. */
 const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status === 'pending' || e.status === 'approved')
@@ -105,6 +107,8 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * Request an extension and pay it. Each extension has one payment note in `notesDir` (this job's own folder), so a
  * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
  * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
+ * What is paid is the amount asked for here, whatever an answer says. Call the result's `told()` once it has been
+ * printed: until then the next run gives the same result instead of buying again.
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
@@ -144,6 +148,7 @@ async function runBuyerExtend({
     return {
       dir: notesDir, jobId: ext.id, buyer: buyerAgentId, amount: Number(ext.amount), outputs, kind: 'extension', stamps, force,
       platformTxid: ext.agentTxid || null,
+      askPlatform: async () => (((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id) || {}).agentTxid || null,
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
       report: (id) => {
@@ -160,8 +165,12 @@ async function runBuyerExtend({
   const outputsOf = (ext) => paymentOutputs({ payment: pickExtensionPayment(ext, job) }, Number(ext.amount));
   const paidResult = (ext, outputs, txid, extra) => {
     const legs = dualPayTxids(outputs, txid);
-    return result(ext, { paid: true, txid, outputs, agentTxid: legs.agentTxid, feeTxid: legs.feeTxid || null, ...extra });
+    return result(ext, {
+      paid: true, txid, outputs, agentTxid: legs.agentTxid, feeTxid: legs.feeTxid || null, ...extra, told: () => markTold(notesDir, ext.id),
+    });
   };
+  const otherAmount = (e) => (sats(e.amount) === sats(amt) ? null
+    : refuse('EXTEND_AMOUNT', `Extension ${e.id} is for ${e.amount}, not for ${amt}. Nothing was sent. To pay that one, use --amount ${e.amount}`, e));
 
   let list = [];
   let ext = null;
@@ -180,7 +189,7 @@ async function runBuyerExtend({
         const outputs = note.outputs || outputsOf(started);
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
-        if (r.ok) return paidResult(started, outputs, r.txid, { resumed: true });
+        if (r.ok) return paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) });
         if (!(payAgain && r.mayPayAgain)) return refuse(r.code, r.message, started, { txid: r.txid, retryable: r.retryable });
       } catch (e) {
         return refuseThrown(refuse, e, started);
@@ -198,7 +207,7 @@ async function runBuyerExtend({
   // Before the request: an extension nobody can pay yet is of no use.
   if (pay && !replaces) {
     const held = await waitOldPending({ stamps, wait, force: Boolean(force), resolvePending, clock: now, pause: sleep, waitMs, pollMs });
-    if (held) return held;
+    if (held) return refuse(held.code, held.reason, null, { retryable: true });
   }
   if (!yes && typeof confirm === 'function') {
     const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay) });
@@ -214,26 +223,29 @@ async function runBuyerExtend({
       return refuse('EXTEND_FAILED', e.message || String(e));
     }
     if (!ext || !ext.id) return refuse('EXTEND_FAILED', 'Platform did not return an extension id.');
-    ext = { amount: amt, ...ext };
+    ext = { ...ext, amount: ext.amount ?? amt };
   }
   if (!pay) return result(ext);
 
   const deadline = now() + (wait ? waitMs : Math.min(waitMs, APPROVAL_MS));
   while (ext.status !== 'approved') {
-    if (ext.status && ext.status !== 'pending') {
+    if (ext.status && ext.status !== 'pending') { // an answer without a status is one that is still pending
       return refuse('EXTEND_REJECTED', `The extension is ${ext.status}: it cannot be paid. Nothing was paid.`, ext, { status: ext.status });
     }
     try {
       const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id);
-      if (fresh) ext = { ...ext, ...fresh };
+      if (fresh) ext = { ...ext, ...fresh, amount: fresh.amount ?? ext.amount };
     } catch { /* asked again below, until the time is up */ }
     if (ext.status === 'approved') break;
-    if (ext.status === 'pending' && now() >= deadline) {
+    if (ext.status && ext.status !== 'pending') continue;
+    if (now() >= deadline) {
       return refuse('EXTEND_NOT_APPROVED', 'The seller has not approved the extension yet. Nothing was paid. Run the same command again later: '
         + 'it pays this request and asks for no second one.', ext, { retryable: true });
     }
-    if (ext.status === 'pending') await sleep(pollMs);
+    await sleep(pollMs);
   }
+  const wrong = otherAmount(ext);
+  if (wrong) return wrong;
 
   try {
     const outputs = outputsOf(ext);
@@ -243,7 +255,7 @@ async function runBuyerExtend({
     }
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: () => send(outputs) });
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable });
-    const done = paidResult(ext, outputs, sent.txid);
+    const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {
       const waited = await waitUnlink({ intervalMs: pollMs, timeoutMs: waitMs });
       done.pending = !waited || !waited.cleared;

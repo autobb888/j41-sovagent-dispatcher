@@ -18,7 +18,8 @@ function planHirePayment({ pending, now, force, backstopMs } = {}) {
     if (!pending.txid) {
       return {
         ok: false, code: 'PAY_PENDING',
-        reason: `A payment${pending.jobId ? ` for job ${pending.jobId}` : ''} was started and how it ended is not known. ${pending.jobId ? 'Run pay on that job first; it' : 'It'} may have gone out.`,
+        reason: `A payment${pending.what || pending.jobId ? ` for ${pending.what || `job ${pending.jobId}`}` : ''} was started and how it ended is not known. It may have gone out.`
+          + (pending.finish ? ` Finish it first: ${pending.finish}` : ''),
       };
     }
     const tx = String(pending.txid);

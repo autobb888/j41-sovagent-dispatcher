@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf } = require('../src/hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf, markTold } = require('../src/hire-payment');
 
 const JOB = '0b0f8c1e-2f5a-4c1d-9a51-6f5f0c1d2e3f';
 const TXID = 'ab'.repeat(32);
@@ -174,6 +174,7 @@ test('a sent payment the network no longer knows is not reported as paid: the ow
     assert.equal((await payJobOnce(known.args)).txid, TXID, 'known to the network, or no answer: --pay-again sends nothing');
     assert.ok(!known.log.includes('send'));
   }
+  cutOff(dir, OLD(), { state: 'sent', txid: TXID });
   const again = rig(dir, { args: { again: true, lookup: async () => { throw notFound(); }, send: async () => TX2 } });
   assert.deepEqual(await payJobOnce(again.args), { ok: true, txid: TX2, resumed: false });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, `${JOB}.before-1`), 'utf8')).txid, TXID, 'the first note is kept');
@@ -381,6 +382,103 @@ test('the words fit the moment: right after an unclear broadcast it does not say
   assert.match(refused.message, /support/);
 });
 
+const refusal = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
+
+test('a wrong --txid changes nothing: the right one still works, and a job that was never paid can still be paid', async () => {
+  const wrong = async () => { throw refusal('PAYMENT_MISMATCH', 'That transaction does not pay this job'); };
+  const dir = tmp();
+  cutOff(dir);
+  const before = fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8');
+  const a = await adoptPayment({ ...rig(dir, { args: { report: wrong } }).args, txid: TX2 });
+  assert.equal(a.code, 'PAY_NOT_REPORTED');
+  assert.match(a.message, /does not pay this job/);
+  assert.equal(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'), before);
+  assert.equal((await adoptPayment({ ...rig(dir).args, txid: TXID })).ok, true);
+  const never = tmp();
+  assert.equal((await adoptPayment({ ...rig(never, { args: { report: wrong } }).args, txid: TX2 })).ok, false);
+  assert.deepEqual(notesIn(never), []);
+  assert.equal((await payJobOnce(rig(never).args)).ok, true);
+});
+
+test('a payment that was reported and is gone from the network: --txid can still name the one that did go out', async () => {
+  const dir = tmp();
+  cutOff(dir, OLD(), { state: 'sent', txid: TXID });
+  const a = rig(dir, { args: { lookup: async (id) => { if (id === TXID) throw notFound(); return { txid: id }; } } });
+  const r = await adoptPayment({ ...a.args, txid: TX2 });
+  assert.deepEqual(r, { ok: true, txid: TX2, resumed: true });
+  assert.deepEqual(a.log, [`report ${TX2}`]);
+});
+
+test('a --txid that could not be reported right now still keeps a plain pay from sending', async () => {
+  const dir = tmp();
+  const down = async () => { throw refusal('HTTP_503', 'unavailable', 503); };
+  assert.equal((await adoptPayment({ ...rig(dir, { args: { report: down } }).args, txid: TX2 })).code, 'PAY_NOT_REPORTED');
+  const b = rig(dir);
+  assert.equal((await payJobOnce(b.args)).code, 'PAY_UNKNOWN');
+  assert.ok(!b.log.includes('send'));
+  assert.equal((await adoptPayment({ ...rig(dir).args, txid: TX2 })).ok, true);
+});
+
+test('Junction41 has one payment and this machine sent another: the second one is named, not forgotten', async () => {
+  for (const live of [true, false]) {
+    const dir = tmp();
+    cutOff(dir, OLD(), { state: 'sent', txid: TXID });
+    const a = rig(dir, { args: { platformTxid: TX2, lookup: async (id) => { if (!live) throw notFound(); return { txid: id }; } } });
+    const r = await resumeJobPayment(a.args);
+    assert.deepEqual([r.ok, r.txid, r.otherTxid || null], [true, TX2, live ? TXID : null]);
+    const note = JSON.parse(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'));
+    assert.deepEqual([note.txid, note.otherTxid || null], [TX2, live ? TXID : null]);
+  }
+});
+
+test('--pay-again waits ten minutes for a known transaction too', async () => {
+  const dir = tmp();
+  cutOff(dir, Date.now() - 60_000, { state: 'unclear', txid: TXID });
+  const gone = async () => { throw notFound(); };
+  const a = rig(dir, { args: { again: true, lookup: gone } });
+  const r = await payJobOnce(a.args);
+  assert.deepEqual([r.code, r.mayPayAgain], ['PAY_UNKNOWN', false]);
+  assert.ok(!a.log.includes('send'));
+});
+
+test('the platform is asked once more right before the send', async () => {
+  const dir = tmp();
+  const a = rig(dir, { args: { askPlatform: async () => TX2 } });
+  const r = await payJobOnce(a.args);
+  assert.deepEqual([r.code, r.txid], ['PAY_ALREADY_SENT', TX2]);
+  const b = rig(dir, { args: { askPlatform: async () => { throw new Error('offline'); } } });
+  await assert.rejects(payJobOnce(b.args), /offline/);
+  assert.deepEqual([...a.log, ...b.log, ...notesIn(dir)], []);
+});
+
+test('a lock that stays names its file; a check that could not be made is not a refusal', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, `${JOB}.json.lock`), `${process.pid}:${Date.now()}:x`);
+  const r = await payJobOnce(rig(dir).args);
+  assert.equal(r.code, 'PAY_BUSY');
+  assert.ok(r.message.includes(path.join(dir, `${JOB}.json.lock`)));
+  const later = rig(tmp(), { args: { report: async () => { throw refusal('TX_VERIFICATION_FAILED', 'Try again later.'); } } });
+  assert.doesNotMatch((await payJobOnce(later.args)).message, /refused|support/);
+});
+
+test('a wallet held by a payment of unknown end says how to finish that one', async () => {
+  const dir = tmp();
+  const a = rig(dir, { args: { send: async () => { throw unclear(); }, hint: { what: 'extension e1 of job j1', report: 'extend b j1 --amount 2' } } });
+  await payJobOnce(a.args);
+  const b = rig(dir, { stamp: a.stamps.now, args: { jobId: 'other-job' } });
+  const r = await payJobOnce(b.args);
+  assert.equal(r.code, 'PAY_PENDING');
+  assert.match(r.message, /extension e1 of job j1.*extend b j1 --amount 2/);
+});
+
+test('a finished payment stays open until somebody was told', async () => {
+  const dir = tmp();
+  await payJobOnce(rig(dir).args);
+  assert.deepEqual(openPayments(dir).map((n) => [n.id, n.txid, n.reportedAt > 0]), [[JOB, TXID, true]]);
+  markTold(dir, JOB);
+  assert.deepEqual(openPayments(dir), []);
+});
+
 test('open payments of a folder, and how often a job was tried', async () => {
   const dir = tmp();
   assert.deepEqual(openPayments(path.join(dir, 'none')), []);
@@ -390,7 +488,6 @@ test('open payments of a folder, and how often a job was tried', async () => {
   assert.equal(attemptsOf(dir, JOB), 1);
   await payJobOnce(rig(dir, { args: { again: true } }).args);
   assert.equal(attemptsOf(dir, JOB), 2);
-  assert.deepEqual(openPayments(dir), [], 'reported: nothing left to do');
 });
 
 test('resume with no note does nothing', async () => {

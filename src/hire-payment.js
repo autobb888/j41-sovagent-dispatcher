@@ -59,13 +59,20 @@ const retired = (dir, id) => {
 /** How many times a payment of this job was started here. */
 const attemptsOf = (dir, id) => retired(dir, id).length + (readNote(noteFile(dir, id)) ? 1 : 0);
 
-/** The notes of a folder that are not finished: [{ id, ...note }], a broken one with broken: true. */
+/** The notes of a folder nobody was told the end of: [{ id, ...note }], a broken one with broken: true. */
 function openPayments(dir) {
   let names;
   try { names = fs.readdirSync(dir); } catch { return []; }
   return names.filter((f) => /^[A-Za-z0-9-]+\.json$/.test(f))
     .map((f) => ({ id: f.slice(0, -5), ...readNote(path.join(dir, f)) }))
-    .filter((n) => !n.reportedAt);
+    .filter((n) => !n.toldAt);
+}
+
+/** The command printed how this payment ended. Until then the next run gives the answer again. */
+function markTold(dir, id) {
+  const file = noteFile(dir, id);
+  const note = readNote(file);
+  if (note && note.reportedAt) writeNote(file, { ...note, toldAt: Date.now() });
 }
 
 const told = (p) => ({
@@ -90,11 +97,18 @@ async function locked(lockPath, lockMs, fn) {
   if (!token) return null;
   try { return await fn(); } finally { releaseFileLock(lockPath, token); }
 }
-const busy = (p, what) => ({ ok: false, code: 'PAY_BUSY', txid: null, retryable: true, message: `${what} Nothing was sent now; try again in a minute.` });
+const busy = (what, lockPath) => ({
+  ok: false, code: 'PAY_BUSY', txid: null, retryable: true,
+  message: `${what} Nothing was sent now; try again in a minute. If it stays like this and no other dispatcher command is running, delete ${lockPath}`,
+});
 const ofJob = (p, fn) => {
   const file = noteFile(p.dir, p.jobId);
-  return locked(`${file}.lock`, p.lockMs || 2000, () => fn(file)).then((r) => (r === null ? busy(p, `Another process is paying ${told(p).what} right now.`) : r.result));
+  return locked(`${file}.lock`, p.lockMs || 2000, () => fn(file)).then((r) => (r === null ? busy(`Another process is paying ${told(p).what} right now.`, `${file}.lock`) : r.result));
 };
+
+/** Junction41 looked at the transaction and said no, as opposed to: it could not look at it now. */
+const refusedFor = (e) => Boolean(e) && e.statusCode >= 400 && e.statusCode < 500 && ![404, 408, 425, 429].includes(e.statusCode)
+  && !['TX_NOT_FOUND', 'TX_VERIFICATION_FAILED'].includes(e.code);
 
 async function reported(p, file, note, resumed) {
   const t = told(p);
@@ -102,19 +116,25 @@ async function reported(p, file, note, resumed) {
     await p.report(note.txid);
   } catch (e) {
     const why = (e && e.message) || String(e);
-    const final = e && e.statusCode >= 400 && e.statusCode < 500 && ![404, 408, 425, 429].includes(e.statusCode) && e.code !== 'TX_NOT_FOUND';
+    const final = refusedFor(e);
     return {
       ok: false, code: 'PAY_NOT_REPORTED', txid: note.txid, mayPayAgain: false,
       message: `The payment went out (transaction ${note.txid}), but Junction41 ${final ? 'refused' : 'did not take'} the report: ${why}. `
         + `Do not pay again. Run: ${t.report}. It reports the same payment and sends nothing.${final ? ' If it is refused again, show support this transaction.' : ''}`,
     };
   }
+  return done(p, file, note, resumed);
+}
+
+/** Junction41 has the report. */
+function done(p, file, note, resumed) {
   try { writeNote(file, { ...note, state: 'sent', reportedAt: Date.now() }); } catch { /* the next call reports it again */ }
   // The wallet was held for a payment with no known transaction: now it has one, and is freed when that is seen.
   const held = p.stamps ? p.stamps.load() : null;
   if (held && held.jobId === p.jobId && !held.txid) { try { p.stamps.save({ ...held, txid: note.txid }); } catch { /* it ends by itself */ } }
-  return { ok: true, txid: note.txid, resumed };
+  return settledNote(note, resumed);
 }
+const settledNote = (note, resumed = true) => ({ ok: true, txid: note.txid, resumed, ...(note.otherTxid ? { otherTxid: note.otherTxid } : {}) });
 
 /** 'seen', 'gone' (the network does not know it, or its block was dropped), or 'no answer'. */
 async function seen(lookup, txid) {
@@ -126,24 +146,30 @@ async function seen(lookup, txid) {
   }
 }
 
+/** The note with this transaction as the payment. Another one this machine sent, and that did go out, stays in it. */
+async function withTx(p, note, txid) {
+  if (note.txid === txid) return note;
+  const ours = note.txid && await seen(p.lookup, note.txid) !== 'gone' ? { otherTxid: note.txid } : {};
+  return { ...note, txid, reportedAt: undefined, toldAt: undefined, ...ours };
+}
+
 async function resume(p, file) {
-  let note = readNote(file);
+  const note = readNote(file);
   if (p.platformTxid) {
     if (!note || note.broken) {
       return { ok: false, code: 'PAY_ALREADY_SENT', txid: p.platformTxid, mayPayAgain: false,
         message: `Junction41 already has a payment for ${told(p).what} (transaction ${p.platformTxid}). Nothing was sent now.` };
     }
-    // It found the payment before we could report it.
-    if (note.txid !== p.platformTxid) note = { ...note, txid: p.platformTxid };
-    return reported(p, file, note, true);
+    const now = await withTx(p, note, p.platformTxid);
+    return now.reportedAt ? settledNote(now) : reported(p, file, now, true);
   }
   if (!note) return null;
   const settled = Date.now() - note.at >= SETTLE_MS;
-  const soon = settled ? '' : ' (Junction41 may still find it: wait ten minutes)';
+  const soon = settled ? '' : '; Junction41 may still find it, so wait ten minutes';
   if (note.broken) return unknown(p, null, `its note ${file} cannot be read${soon}`, { mayPayAgain: settled });
   if (!note.txid) return unknown(p, null, `it was cut off while it was being sent${soon}`, { mayPayAgain: settled });
   const st = await seen(p.lookup, note.txid);
-  if (st === 'gone') return unknown(p, note.txid, 'the network does not know it (yet, or any more)');
+  if (st === 'gone') return unknown(p, note.txid, `the network does not know it (yet, or any more)${soon}`, { mayPayAgain: settled });
   if (st === 'no answer' && note.state !== 'sent') return unknown(p, note.txid, 'it could not be looked up right now', { mayPayAgain: false });
   return reported(p, file, note, true);
 }
@@ -152,17 +178,32 @@ async function resume(p, file) {
 const resumeJobPayment = (p) => (fs.existsSync(noteFile(p.dir, p.jobId)) || p.platformTxid
   ? ofJob(p, async (file) => ({ result: await resume(p, file) })) : Promise.resolve(null));
 
-/** The owner found the payment's transaction: look it up, keep it, report it. Sends nothing. */
+/**
+ * The owner found the payment's transaction: look it up, report it, and keep it when Junction41 takes it. One it refuses
+ * is not this payment, and changes nothing here. Sends nothing.
+ */
 async function adoptPayment(p) {
   if (!HEX64.test(String(p.txid || ''))) throw new Error('Not a transaction id');
   return ofJob(p, async (file) => {
     const note = readNote(file);
-    if (note && note.state === 'sent' && note.txid) return { result: await resume(p, file) };
+    if (p.platformTxid || (note && note.state === 'sent' && note.txid)) {
+      const r = await resume(p, file);
+      if (!r.mayPayAgain) return { result: r };
+    }
     const st = await seen(p.lookup, p.txid);
     if (st !== 'seen') return { result: unknown(p, p.txid, st === 'gone' ? 'the network does not know it' : 'it could not be looked up right now', { mayPayAgain: false }) };
-    const kept = { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: (note && note.outputs) || null, amount: p.amount, state: 'sent', txid: p.txid, at: Date.now() };
-    writeNote(file, kept);
-    return { result: await reported(p, file, kept, true) };
+    const kept = await withTx(p, { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, txid: null, ...(note && !note.broken ? note : {}), state: 'sent', at: Date.now() }, p.txid);
+    try {
+      await p.report(p.txid);
+    } catch (e) {
+      const why = (e && e.message) || String(e);
+      const no = { ok: false, code: 'PAY_NOT_REPORTED', txid: p.txid, mayPayAgain: false };
+      if (refusedFor(e)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
+      // It may well be this payment: a plain pay waits for the owner from now on.
+      if (!note) writeNote(file, { ...kept, state: 'unclear', txid: null });
+      return { result: { ...no, message: `Junction41 did not take the report of transaction ${p.txid}: ${why}. Nothing was sent. Do not pay again; run the same command again later.` } };
+    }
+    return { result: await done(p, file, kept, true) };
   });
 }
 
@@ -170,14 +211,18 @@ async function adoptPayment(p) {
  * Pay a job. Throws only when nothing was sent. `stamps` is the agent's wallet stamp { load, save, clear, lockPath }: it
  * keeps every other spend of this wallet waiting. `recordSend(txid | null)` writes the spend ledger; null is a payment
  * that may be live. `again` sends a new payment in place of one whose end is not known; `force` ignores the stamp.
+ * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
  */
 async function payJobOnce(p) {
   return ofJob(p, async (file) => {
     const earlier = await resume(p, file);
     if (earlier && !(p.again && earlier.mayPayAgain)) return { result: earlier };
-    const inWallet = () => send(p, file, Boolean(earlier));
+    const inWallet = async () => {
+      const paidElsewhere = p.askPlatform ? await p.askPlatform() : null;
+      return paidElsewhere ? { refused: await resume({ ...p, platformTxid: paidElsewhere }, file) } : send(p, file, Boolean(earlier));
+    };
     const r = p.stamps.lockPath ? await locked(p.stamps.lockPath, p.lockMs || 2000, inWallet) : await inWallet();
-    if (r === null) return { result: busy(p, 'Another payment is leaving this wallet right now.') };
+    if (r === null) return { result: busy('Another payment is leaving this wallet right now.', p.stamps.lockPath) };
     return { result: r.refused || (r.unclear ? r.unclear : await reported(p, file, r.note, false)) };
   });
 }
@@ -195,7 +240,7 @@ async function send(p, file, replaces) {
   if (old) fs.linkSync(file, old);
   const putBack = () => { if (old) fs.renameSync(old, file); else fs.rmSync(file, { force: true }); };
   try { writeNote(file, note, { first: !old }); } catch (e) { if (old) fs.rmSync(old, { force: true }); throw e; }
-  const stamp = (txid) => stamps.save({ txid, at: Date.now(), kind, amount: p.amount, jobId });
+  const stamp = (txid) => stamps.save({ txid, at: Date.now(), kind, amount: p.amount, jobId, what: told(p).what, finish: told(p).report });
   const undo = () => {
     putBack();
     const now = stamps.load();
@@ -225,4 +270,4 @@ async function send(p, file, replaces) {
   return { note: after };
 }
 
-module.exports = { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf, extensionNotes };
+module.exports = { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf, extensionNotes };
