@@ -31,9 +31,10 @@ const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
   buildEdition, readEdition, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
-  saltKeyPath, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
+  saltKeyPath, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
+const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const {
   SERVICES_KEY, readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
@@ -144,6 +145,21 @@ const recordBefore = (d, size) => recordOf(d, {
   ...(d.kind === 'file' ? { rows: 0, bytes: size } : { rows: 1, bytes: 1, rowsRoot: '0'.repeat(64) }),
 });
 
+/**
+ * The most bytes that a dataset may have in a copy, and what is said of one with more. Null when there is no limit. 2B
+ * final fix wave (I1): one sold by contract has at most MAX_DATASET_BYTES (32 MB), what a contract query reads well inside
+ * its 20 s. Both are the catalog's own rules too, whatever the status.
+ */
+function limitOf(d) {
+  if (d.contractTerms !== undefined) {
+    return { maxBytes: MAX_DATASET_BYTES, refusal: () => fail('DATASET_TOO_LARGE_FOR_CONTRACTS',
+      `The dataset "${d.id}" (${d.file}) is too large: a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
+      + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms, or split it. Nothing was published.`) };
+  }
+  if (d.wholePrice === undefined) return null;
+  return { maxBytes: MAX_SALE_BYTES, refusal: () => catalogFor([d], [{ ...recordBefore(d, 1), bytes: MAX_SALE_BYTES + 1 }]) };
+}
+
 /** From this size on, making a copy takes long enough to be announced. */
 const LARGE_FILE = 20 * 1024 * 1024;
 
@@ -153,23 +169,27 @@ const LARGE_FILE = 20 * 1024 * 1024;
  */
 async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, isPreview = false }) {
   const published = publishedEditions(agentDir);
-  const sizes = [];
-  for (const d of datasets) {
-    let st;
-    try { st = fs.statSync(d.file); } catch { st = null; }
-    if (st && st.isFile()) {
-      sizes.push(st.size);
-      continue;
+  const files = datasets.map((d) => {
+    try {
+      const st = fs.statSync(d.file);
+      return st.isFile() ? st : null;
+    } catch {
+      return null;
     }
-    sizes.push(copyWithoutFile(agentDir, d, published.get(d.id), d.file).bytes);
+  });
+  // First: without its file, a dataset that needs a new key can only be taken out.
+  if (newRowKey) checkNewSaltKey(agentDir, published, datasets.map((d, i) => ({ ...d, isGone: files[i] === null })));
+  const sizes = datasets.map((d, i) => {
+    if (files[i]) return files[i].size;
+    const { bytes } = copyWithoutFile(agentDir, d, published.get(d.id), d.file);
     say(`The file of the retired dataset "${d.id}" is gone: its copy of edition ${d.edition} is published as it is.`);
-  }
+    return bytes;
+  });
   // So that a price out of range is not said after minutes of copying.
   const early = catalogFor(datasets, datasets.map((d, i) => recordBefore(d, sizes[i])));
   if (!early.ok) return early;
 
   if (newRowKey) {
-    checkNewSaltKey(agentDir, published, datasets);
     if (isPreview) return { ok: true, newRowKey: saltKeyPath(agentDir), datasets: datasets.map((d) => summaryOf(d, {})) };
     const kept = makeSaltKey(agentDir);
     say(`Made a new ${saltKeyPath(agentDir)}. Save a copy of it beside keys.json.${kept ? ` What was there is kept as ${kept}.` : ''}`);
@@ -179,20 +199,17 @@ async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, is
   const copies = [];
   for (const [i, d] of datasets.entries()) {
     if (sizes[i] >= LARGE_FILE) say(`Reading the dataset "${d.id}" (${Math.round(sizes[i] / (1024 * 1024))} MB). This can take a minute.`);
+    const limit = limitOf(d);
     let copy;
     try {
-      copy = await buildEdition({ agentDir, dataset: d, now, published });
+      copy = await buildEdition({ agentDir, dataset: d, now, published, maxBytes: limit ? limit.maxBytes : undefined });
     } catch (e) {
+      if (e && e.code === 'DATASET_COPY_LIMIT') return limit.refusal();
       if (e && /^DATASET_/.test(e.code)) throw e;
       return fail('DATASET_COPY_FAILED', `The copy of the dataset "${d.id}" could not be made: ${(e && e.message) || e}. Nothing was published.`);
     }
-    // 2B final fix wave (I1): a dataset sold by contract is at most MAX_DATASET_BYTES (32 MB), what a contract query
-    // reads well inside its 20 s. The catalog's own rule is the same, whatever the status.
-    if (d.contractTerms !== undefined && copy.bytes > MAX_DATASET_BYTES) {
-      return fail('DATASET_TOO_LARGE_FOR_CONTRACTS',
-        `The dataset "${d.id}" (${d.file}) is ${copy.bytes} bytes; a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
-        + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms, or split it. Nothing was published.`);
-    }
+    // One that was there already may be from before the dataset had this limit.
+    if (limit && copy.bytes > limit.maxBytes) return limit.refusal();
     copies.push(copy);
   }
   const records = datasets.map((d, i) => recordOf(d, copies[i]));
@@ -369,7 +386,7 @@ async function askJunction41({ client = null, signIn = async () => client, bytes
   });
   const isForgotten = refusals.some((f) => typeof f.datasetId === 'string');
   return { refused: fail('CATALOG_WOULD_BE_REFUSED', [
-    'Junction41 would refuse this catalog, and then none of its datasets would be for sale. Nothing was sent and nothing was published. Change in agent-config.json:',
+    `Junction41 would refuse this catalog, and then none of its datasets would be for sale. Nothing was sent and nothing was published.${isForgotten ? ' Change in agent-config.json:' : ''}`,
     ...(lines.length ? lines : ['Junction41 gave no reason.']).map((line) => `  ${line}`),
     ...(isForgotten ? ['If there is a newer copy of the datasets folder, with row-salt.key and editions.json, put that back first: the numbers may then be right as they are.'] : []),
   ].join('\n'), { refusals }) };
@@ -533,7 +550,7 @@ function datasetNote(d, { last, copy, source }) {
   if (!source && !isKept) return `its file ${d.file} does not exist`;
   if (!last || d.edition > last.number) return `edition ${d.edition} is not published yet`;
   if (d.edition < last.number) return `edition ${last.number} is published already, so "edition" must be ${last.number} or more`;
-  const changed = (what) => `its ${what} changed since edition ${d.edition} was published. To sell the new content, set "edition": ${d.edition + 1}`;
+  const changed = (what) => `its ${what} changed since edition ${d.edition} was published. To sell the new content, ${toNext(d.edition)}`;
   if (last.kind !== d.kind) return changed('kind');
   if (last.fieldsSha256 !== fieldsHash(d.fields)) return changed('fields');
   if (!copy || copy.sha256 !== last.sha256) return `the copy of edition ${d.edition} is missing or damaged, so it is not served. Publishing repairs it`;

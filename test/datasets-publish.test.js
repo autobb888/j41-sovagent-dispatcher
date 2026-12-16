@@ -357,13 +357,48 @@ test('2B final fix wave (I1): a dataset sold by contract is at most 32 MB, by th
     for (const over of [big, { ...big, status: 'retired' }]) {
       const refused = await at(over);
       assert.equal(refused.code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
-      assert.match(refused.message, /"pears".*contract_terms/);
+      assert.match(refused.message, /"pears".*contract_terms is at most 33554432 bytes \(32 MB\)/);
     }
     const r = await h.run();
     assert.equal(r.code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
     assert.deepEqual(h.calls, [], 'the identity is not even read');
     assert.equal(fs.existsSync(catalogPathFor(h.dir)), false);
     assert.equal((await at(PEARS)).ok, true, 'no contract_terms: not sold by contract');
+    // Its copy is there now, and terms that come later meet the limit too.
+    assert.equal((await at(big)).code, 'DATASET_TOO_LARGE_FOR_CONTRACTS');
+  } finally {
+    h.done();
+  }
+});
+
+test('a copy stops at the limit of its dataset: the end of a file that is too large is never read', async () => {
+  const { MAX_DATASET_BYTES } = require('../src/dataset-door');
+  const whole = { ...PEARS, whole_price: { currency: 'VRSCTEST', amount: '2' } };
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const pears = path.join(h.dir, 'data', 'pears.jsonl');
+  const line = `{"t":"${'x'.repeat(MAX_DATASET_BYTES / 128 - 9)}"}\n`; // 256 KB, so 400 of them are 100 MB
+  const at = async (...datasets) => {
+    const r = await buildLocalCatalog({ agentDir: h.dir, agentConfig: { kind: 'data', datasets } });
+    return r.ok ? `${r.datasets.at(-1).bytes}` : `${r.code}: ${r.message}`;
+  };
+  try {
+    // What comes after the limit can't be a row: if it were read, it would be said.
+    const write = (rows, last) => {
+      const fd = fs.openSync(pears, 'w');
+      for (let i = 0; i < rows; i++) fs.writeSync(fd, line);
+      fs.writeSync(fd, last);
+      fs.closeSync(fd);
+    };
+    write(128, '{}\nno row\n');
+    assert.match(await at(ORCHARD, { ...BY_CONTRACT, id: 'pears', file: 'data/pears.jsonl' }), /^DATASET_TOO_LARGE_FOR_CONTRACTS: The dataset "pears"/);
+    assert.match(await at(ORCHARD, whole), /^DATASET_LINE_UNREADABLE: .*line 130 of/, '32 MB is no limit for this one');
+    write(400, '');
+    assert.equal(await at(ORCHARD, whole), '104857600');
+    write(400, '{}\nno row\n');
+    assert.match(await at(ORCHARD, { ...whole, edition: 2 }), /^CATALOG_INVALID: .*"pears" whole_price is for 1 to 104857600 bytes/);
+    assert.match(await at({ ...whole, edition: 2, contract_terms: CONTRACT_TERMS }), /^DATASET_TOO_LARGE_FOR_CONTRACTS/, 'both: the lower limit');
+    assert.match(await at({ ...PEARS, edition: 2 }), /^DATASET_LINE_UNREADABLE: .*line 402 of/, 'sold by the row it has no limit');
+    assert.deepEqual(fs.readdirSync(path.join(h.dir, 'datasets', 'editions')).filter((name) => name.startsWith('.tmp')), []);
   } finally {
     h.done();
   }
@@ -1480,6 +1515,48 @@ test('--new-row-key: only for a key that is gone or damaged, and only when every
   }
 });
 
+test('--new-row-key names what works for each dataset: a higher number, another id after the last number, or out when its file is gone', async () => {
+  const last = 2147483647;
+  const FIGS = { ...PEARS, id: 'figs', file: 'data/figs.jsonl' };
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD, { ...PEARS, edition: last }, FIGS, GUIDE], files: { 'orchard.json': apples(12), 'pears.jsonl': apples(3), 'figs.jsonl': apples(3) } });
+  fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
+  const attempt = async (...datasets) => {
+    declare(h.dir, datasets);
+    const [r, preview] = [await h.run({ newRowKey: true }), await buildLocalCatalog({ agentDir: h.dir, forPublish: true, newRowKey: true })];
+    assert.deepEqual([preview.ok, preview.code, preview.message], [r.ok, r.code, r.message], 'a preview says the same');
+    return r;
+  };
+  const retired = (d) => ({ ...d, status: 'retired' });
+  try {
+    const first = await h.run();
+    assert.equal(first.ok, true, first.message);
+    h.confirm();
+    declare(h.dir, [{ ...PEARS, edition: last, fields: [] }]);
+    const listed = datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+    assert.match(listed, /its fields changed since edition 2147483647 was published. To sell the new content, publish it under another id/);
+    h.calls.length = 0;
+    fs.rmSync(keyFile(h.dir));
+    for (const name of ['figs.jsonl', 'guide.pdf']) fs.rmSync(path.join(h.dir, 'data', name));
+    const all = await attempt(ORCHARD, { ...PEARS, edition: last }, retired(FIGS), retired(GUIDE));
+    assert.equal(all.code, 'DATASET_ROW_KEY');
+    assert.match(all.message, /"orchard-2026" to "edition": 2, or take it out; publish "pears" under another id.*2147483647 is the highest.*; take "figs" out.*its file is gone/);
+    assert.doesNotMatch(all.message, /guide|2147483648/, 'a file needs no key, and no number is beyond the last');
+    // Whatever number the one without a file has, only one thing works, and then the rest goes through.
+    for (const edition of [1, 2]) {
+      const gone = await attempt({ ...ORCHARD, edition: 2 }, retired({ ...FIGS, edition }), retired(GUIDE));
+      assert.equal(gone.code, 'DATASET_ROW_KEY');
+      assert.match(gone.message, /take "figs" out/);
+      assert.doesNotMatch(gone.message, /"edition"|Put the file back|orchard/);
+    }
+    assert.deepEqual([h.calls, fs.existsSync(keyFile(h.dir))], [[], false]);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, retired(GUIDE), { ...PEARS, id: 'pears-2' }]);
+    const r = await h.run({ newRowKey: true });
+    assert.equal(r.ok, true, r.message);
+  } finally {
+    h.done();
+  }
+});
+
 test('--new-row-key puts a link to nothing aside, and what it points to stays as it is', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const key = keyFile(h.dir);
@@ -1787,7 +1864,7 @@ test('refusals that name no dataset or no number are said too, and their text ca
   const last = await ask([{ code: 'EDITION_CHANGED', datasetId: 'a', edition: 2147483647, message: 'publish it under another dataset id' }]);
   assert.match(last, /\n {2}"a": publish it under another dataset id\n/);
   const other = await ask([{ code: 'BAD_RECORD', message: 'datasets[0] title\u001b[2J' }]);
-  assert.match(other, /\n {2}BAD_RECORD: datasets\[0\] title\?\[2J$/);
+  assert.match(other, /nothing was published\.\n {2}BAD_RECORD: datasets\[0\] title\?\[2J$/, 'nothing is said of agent-config.json: it need not be there');
   assert.doesNotMatch(other, /row-salt/, 'another folder would not help');
   assert.doesNotMatch(await ask([{ code: 'X', datasetId: 'a\u001b', useEdition: '6\u001b', message: '\u001b' }]), /\u001b/);
   assert.doesNotMatch(await ask([{ code: 'X\u001b', message: '' }]), /\u001b/);

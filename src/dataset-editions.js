@@ -33,11 +33,17 @@ const PIECE = 1024 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
 const SCAN_YIELD_ROWS = 5000;
 const NEWLINE = 0x0a;
+/** The highest number that a catalog can name. */
+const LAST_EDITION = 2147483647;
 
 const refuse = (code, message) => { throw Object.assign(new Error(`${message} Nothing was published.`), { code }); };
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isNumber = (n) => Number.isSafeInteger(n) && n >= 1;
 const isDatasetId = (id) => typeof id === 'string' && DATASET_ID_RE.test(id) && !RESERVED_DATASET_IDS.has(id);
+
+/** How to publish other content than edition `number`, after the words "in agent-config.json". */
+const toNext = (number, dataset = 'it') => (number < LAST_EDITION ? `set "edition": ${number + 1}`
+  : `publish ${dataset} under another id, because ${LAST_EDITION} is the highest number there is`);
 
 const editionsDir = (agentDir) => path.join(agentDir, 'datasets', 'editions');
 const editionDir = (agentDir, datasetId, number) => path.join(editionsDir(agentDir), datasetId, String(number));
@@ -117,17 +123,22 @@ function saltKeyFor(agentDir, published) {
 
 /**
  * Refuses unless a new key may take the place of this one: the old one is missing or damaged, and no declared dataset
- * would keep the number of an edition whose rows only the old one proves.
+ * would keep the number of an edition whose rows only the old one proves. One whose file is gone (`isGone`) can't have a
+ * higher number, so it can only be taken out.
  * @throws {Error} with .code DATASET_ROW_KEY_PRESENT, DATASET_ROW_KEY_UNREADABLE or DATASET_ROW_KEY
  */
 function checkNewSaltKey(agentDir, published, datasets) {
   const { key, code, message } = lookForSaltKey(agentDir);
   if (key) refuse('DATASET_ROW_KEY_PRESENT', `${saltKeyPath(agentDir)} is there and whole, so no new one is made. Publish without --new-row-key.`);
   if (code === 'DATASET_ROW_KEY_UNREADABLE') refuse(code, message);
-  const kept = datasets.map((d) => ({ ...d, last: published.get(d.id) })).filter(({ last, edition }) => last && last.rowsRoot !== undefined && edition <= last.number);
+  const kept = datasets.map((d) => ({ ...d, last: published.get(d.id) }))
+    .filter(({ last, edition, isGone }) => last && last.rowsRoot !== undefined && (isGone || edition <= last.number));
   if (kept.length > 0) {
-    refuse('DATASET_ROW_KEY', 'A new row-salt.key cannot prove the rows of an edition that is published already. In agent-config.json, first raise the number of '
-      + `${kept.map(({ id, last }) => `"${id}" (to "edition": ${last.number + 1})`).join(', ')}, or take the dataset out.`);
+    const ways = kept.map(({ id, last, isGone }) => {
+      if (isGone) return `take "${id}" out, because its file is gone`;
+      return last.number < LAST_EDITION ? `raise "${id}" to "edition": ${last.number + 1}, or take it out` : toNext(last.number, `"${id}"`);
+    });
+    refuse('DATASET_ROW_KEY', `A new row-salt.key cannot prove the rows of an edition that is published already. First, in agent-config.json: ${ways.join('; ')}.`);
   }
 }
 
@@ -242,11 +253,12 @@ async function* sellersRows({ id, file, fd, size }) {
 
 // ── writing a copy ──────────────────────────────────────────────────────────
 
-/** A new file, written a piece at a time. */
-function writer(file) {
+/** A new file, written a piece at a time. One byte over `maxBytes` throws, with .code DATASET_COPY_LIMIT. */
+function writer(file, maxBytes = Infinity) {
   const fd = fs.openSync(file, 'wx', 0o600);
   let waiting = [];
   let length = 0;
+  let total = 0;
   const flush = () => {
     if (length > 0) fs.writeFileSync(fd, Buffer.concat(waiting));
     waiting = [];
@@ -254,6 +266,8 @@ function writer(file) {
   };
   return {
     add(bytes) {
+      total += bytes.length;
+      if (total > maxBytes) throw Object.assign(new Error(`The copy would have more than ${maxBytes} bytes.`), { code: 'DATASET_COPY_LIMIT' });
       waiting.push(bytes);
       length += bytes.length;
       if (length >= PIECE) flush();
@@ -291,8 +305,8 @@ function addLayers(file, rows, h) {
 }
 
 /** The seller's rows into `dir`. The leaves go into tree.bin at once: how many there are is known only at the end. */
-async function copyRows({ source, dir, number, key, h }) {
-  const rowsFile = writer(path.join(dir, 'rows.jsonl'));
+async function copyRows({ source, dir, number, key, h, maxBytes }) {
+  const rowsFile = writer(path.join(dir, 'rows.jsonl'), maxBytes);
   const tree = writer(path.join(dir, 'tree.bin'));
   const sha = crypto.createHash('sha256');
   let rows = 0;
@@ -318,8 +332,8 @@ async function copyRows({ source, dir, number, key, h }) {
   return { rows, bytes, sha256: sha.digest('hex') };
 }
 
-async function copyFile({ source, dir }) {
-  const out = writer(path.join(dir, 'file.bin'));
+async function copyFile({ source, dir, maxBytes }) {
+  const out = writer(path.join(dir, 'file.bin'), maxBytes);
   const sha = crypto.createHash('sha256');
   let bytes = 0;
   try {
@@ -577,19 +591,20 @@ function copyWithoutFile(agentDir, { id, edition, status }, last, file) {
  * @param {object} o
  * @param {{id: string, kind: string, edition: number, fields: object[]}} o.dataset - from readDatasetsConfig
  * @param {Map} [o.published] - publishedEditions(agentDir), when many are made
+ * @param {number} [o.maxBytes] - a copy with more stops there, with .code DATASET_COPY_LIMIT; one that is there already is returned
  * @returns {Promise<object>} what readEdition gives
  * @throws {Error} with .code: DATASET_FILE_MISSING, _FILE_UNREADABLE, _FILE_CHANGED, _LINE_UNREADABLE, _EDITION_LOWER,
  *   _EDITION_CHANGED_FILE, and those of saltKeyFor
  */
-async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir) }) {
+async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir), maxBytes }) {
   const { id, kind, edition: number, fields } = dataset;
   const last = published.get(id);
   if (last && number < last.number) {
     refuse('DATASET_EDITION_LOWER', `The dataset "${id}" has edition ${number} in agent-config.json, but edition ${last.number} is published already. `
-      + `Keep ${last.number} for the same file, or use ${last.number + 1} for another.`);
+      + `For the same file, set "edition": ${last.number}. For another, ${toNext(last.number)}.`);
   }
   const same = last && last.number === number ? last : null;
-  const useNext = `A number stands for one content: set "edition": ${number + 1} in agent-config.json and publish again.`;
+  const useNext = `A number stands for one content: in agent-config.json, ${toNext(number)}.`;
   if (same && (same.kind !== kind || same.fieldsSha256 !== fieldsHash(fields))) {
     refuse('DATASET_EDITION_CHANGED_FILE', `The ${same.kind !== kind ? 'kind' : 'fields'} of "${id}" changed since edition ${number} was published. ${useNext}`);
   }
@@ -624,8 +639,8 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
     const h = await treeHashes();
     const copied = kind === 'file'
-      ? await copyFile({ source: { fd }, dir: temp })
-      : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h });
+      ? await copyFile({ source: { fd }, dir: temp, maxBytes })
+      : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h, maxBytes });
     if (!sameSource(sourceOf(sourceFile, fs.fstatSync(fd)), source)) {
       refuse('DATASET_FILE_CHANGED', `The file of "${id}" (${sourceFile}) changed while it was read. Publish again when it is finished.`);
     }
@@ -645,7 +660,7 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     }
     if (same && copied.rowsRoot !== same.rowsRoot) {
       refuse('DATASET_ROW_KEY', `${saltKeyPath(agentDir)} is not the key that edition ${number} of "${id}" was published with, so its rows can no longer be proved. `
-        + `Put the key back from a backup and publish again. If it is lost, set "edition": ${number + 1} in agent-config.json.`);
+        + `Put the key back from a backup and publish again. If it is lost: in agent-config.json, ${toNext(number)}.`);
     }
     writeMeta(temp, { v: 1, datasetId: id, number, kind, ...copied, ...finished, source, at });
     putInPlace(temp, editionDir(agentDir, id, number));
@@ -690,6 +705,6 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 
 module.exports = {
   buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath,
-  rowSalt, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
+  toNext, rowSalt, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble,
 };

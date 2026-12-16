@@ -295,6 +295,40 @@ test('other fields or another kind under a published number are refused; a lower
   assert.match(lower.message, /"apples".*edition 2.*edition 3/);
 });
 
+test('a copy has at most the bytes it is given, rows and files alike, and one over it leaves nothing', async (t) => {
+  const agentDir = agent(t);
+  for (const [name, over] of [['a.jsonl', {}], ['a.txt', { id: 'guide', kind: 'file', fields: [] }]]) {
+    const source = put(agentDir, name, '{"n":1}\n');
+    const limited = (maxBytes) => buildEdition({ agentDir, dataset: dataset(over), sourceFile: source, now: NOON, maxBytes });
+    assert.equal((await refusal(limited(7))).code, 'DATASET_COPY_LIMIT', name);
+    assert.deepEqual(everyFile(path.join(agentDir, 'datasets')).filter((f) => f.includes(name === 'a.txt' ? 'guide' : 'apples')), [], name);
+    assert.equal((await limited(8)).bytes, 8, name);
+    assert.equal((await limited(7)).bytes, 8, 'one that is there is returned, and who asked decides');
+  }
+});
+
+test('after the highest number there is no next one: the content needs another id', async (t) => {
+  const agentDir = agent(t);
+  const last = 2147483647;
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  publish(agentDir, await build(agentDir, source, { edition: last - 1 }));
+  fs.writeFileSync(source, '{"n":2}\n');
+  assert.match((await refusal(build(agentDir, source, { edition: last - 1 }))).message, /set "edition": 2147483647\./);
+  publish(agentDir, await build(agentDir, source, { edition: last }));
+  const said = [await refusal(build(agentDir, source, { edition: last, fields: [] })), await refusal(build(agentDir, source, { edition: 3 }))];
+  fs.writeFileSync(source, '{"n":3}\n');
+  said.push(await refusal(build(agentDir, source, { edition: last })));
+  fs.writeFileSync(source, '{"n":2}\n');
+  fs.rmSync(path.join(agentDir, 'datasets', 'row-salt.key'));
+  makeSaltKey(agentDir);
+  said.push(await refusal(build(agentDir, source, { edition: last })));
+  assert.deepEqual(said.map((e) => e.code), ['DATASET_EDITION_CHANGED_FILE', 'DATASET_EDITION_LOWER', 'DATASET_EDITION_CHANGED_FILE', 'DATASET_ROW_KEY']);
+  for (const e of said) {
+    assert.match(e.message, /publish it under another id/);
+    assert.doesNotMatch(e.message, /2147483648/);
+  }
+});
+
 test('a number that was only previewed may still change, and is dated the day it is published', async (t) => {
   const agentDir = agent(t);
   const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
