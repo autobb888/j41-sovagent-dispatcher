@@ -112,6 +112,9 @@ const RELAY_SAYS_OVER = new Set(['CONTRACT_GONE', 'CLOSING_RATE', 'CONTRACT_NOT_
 const relaySaysOver = (e) => Boolean(e) && Number.isInteger(e.statusCode) && RELAY_SAYS_OVER.has(e.code);
 /** Fix round 3: Junction41's relay stops a call above twice the contract's own rate itself: the seller never saw it. */
 const relaySaysTooFast = (e) => Boolean(e) && e.statusCode === 429 && e.code === 'RATE_LIMITED';
+/** Junction41's relay is starting, or could not look the seller up (relay.ts): its own fault, and the seller never saw the call. */
+const RELAY_SAYS_DOWN = new Set(['RELAY_NOT_READY', 'RELAY_UNAVAILABLE']);
+const relaySaysDown = (e) => Boolean(e) && e.statusCode === 503 && RELAY_SAYS_DOWN.has(e.code);
 /**
  * The most a data contract's buyer signs at a checkpoint: its own count, and the queries it sent that ended without a
  * receipt (the seller may have served and billed each; a lost receipt is not the seller's loss).
@@ -1844,9 +1847,9 @@ function createBuyerEngine({
         thrown = e;
         if (e && e.code === 'bad_response') fault(nonce, e.message);
         // Wiring fix wave (concern 2): a call that failed here (signing in, the keystore, sealing), that met no connection or
-        // a certificate it refuses, or that Junction41 refused because the contract is over, says nothing of the seller: not
-        // in the hour's errors, not in the review's measure.
-        if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e) || relaySaysTooFast(e))))) e.notSeller = true;
+        // a certificate it refuses, or that Junction41 refused itself (the contract is over, the buyer's rate, its relay is
+        // down), says nothing of the seller: not in the hour's errors, not in the review's measure.
+        if (e && typeof e === 'object' && (!progress.handed || (!progress.reached && (neverConnected(e) || relaySaysOver(e) || relaySaysTooFast(e) || relaySaysDown(e))))) e.notSeller = true;
       } finally {
         if (progress.sent) {
           // Not unreceipted: its receipt is settled below, the seller refused it, it never went out (the relay's own

@@ -472,6 +472,19 @@ test('3: a call that Junction41\'s relay refuses for the buyer\'s rate says noth
   assert.deepEqual(counts(w), [2, 1], 'the seller has too many calls open: that is its own');
 });
 
+test('Junction41\'s own relay being down says nothing of the seller; a seller it cannot reach does', async (t) => {
+  const w = await active(t);
+  await w.call();
+  for (const code of ['RELAY_NOT_READY', 'RELAY_UNAVAILABLE']) {
+    w.server.rules.relay = () => E(503, code);
+    await assert.rejects(w.call(), (e) => e.code === code);
+    assert.deepEqual(counts(w), [1, 0], code);
+  }
+  w.server.rules.relay = () => E(502, 'SELLER_UNREACHABLE');
+  await assert.rejects(w.call(), (e) => e.code === 'SELLER_UNREACHABLE');
+  assert.deepEqual(counts(w), [2, 1]);
+});
+
 /** The units of one call(): what chat() says and what the model answers. */
 const ONE = countUnits('j41-utf8-4', requestMessages(chat().body), UPSTREAM_TEXT);
 const one = ONE.unitsIn + ONE.unitsOut;
