@@ -52,9 +52,9 @@ test('the root of 7 and of 15 rows is the one a Verus node worked out', async ()
 // The vendored SDK build still gives the terms of a sale as the other programs have them. The sale itself is plan 3's.
 test('the terms of a sale: every golden the four programs share', () => {
   const raw = fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-terms-goldens.json'));
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), '93e92a804e19ebc12550b2ae2f5cf9f4349f9ae1cb5f1dd0910bc3840e9106a2');
+  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'a33491763ec09b92e695df97d2ed2ba73fb23fb191b54d3473e896ca5f610722');
   const V = JSON.parse(raw.toString('utf8'));
-  assert.deepEqual([V.v2.length, V.v2Refused.length], [37, 119]);
+  assert.deepEqual([V.v2.length, V.v2Refused.length], [38, 121]);
   for (const g of V.v2) {
     const r = saleTerms(g.input, V.records[g.record], hashes);
     assert.deepEqual([r.ok, r.canonical, r.hash], [true, g.canonical, g.hash], g.name);
