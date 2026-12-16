@@ -11,9 +11,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { buildTree, treeRoot, rowLeaf, toHex, MAX_ROW_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const { hashes } = require('../src/sovdata-hashes');
-const { buildCatalog } = require('../src/dataset-catalog');
+const { buildCatalog, validateCatalog } = require('../src/dataset-catalog');
 const { catalogPathFor } = require('../src/data-setup');
-const { buildEdition, readEdition, publishedCopy, rowSalt, pruneEditions, linesOf } = require('../src/dataset-editions');
+const {
+  buildEdition, readEdition, publishedCopy, rowSalt, makeSaltKey, editionsToRemember, editionsRecordPath, pruneEditions, linesOf, scanRows,
+} = require('../src/dataset-editions');
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const DAY = '2026-12-16';
@@ -38,14 +40,18 @@ const refusal = async (promise) => {
   assert.equal(typeof e.code, 'string', e.stack);
   return e;
 };
-/** The catalog that names these copies, where the door reads it. */
+/** The catalog that names these copies, where the door reads it, and the numbers, as a publish writes them. */
 function publish(agentDir, ...metas) {
+  publishAt(NOON, agentDir, ...metas);
+}
+function publishAt(now, agentDir, ...metas) {
   const { bytes } = buildCatalog(metas.map((m) => ({
     datasetId: m.datasetId, title: 'T', description: '', kind: m.kind, rows: m.rows, bytes: m.bytes, fields: m.fields, status: 'active',
     ...(m.kind === 'file' ? { wholePrice: { currency: 'VRSC', amount: '1' }, fileName: 'a.txt', mediaType: 'text/plain' } : { pricing: { currency: 'VRSC', amount: '0.0001' } }),
     edition: { number: m.number, date: m.date, sha256: m.sha256, ...(m.rowsRoot ? { rowsRoot: m.rowsRoot } : {}) },
   })));
   fs.mkdirSync(path.dirname(catalogPathFor(agentDir)), { recursive: true });
+  fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify(editionsToRemember(agentDir, validateCatalog(bytes).datasets, now)));
   fs.writeFileSync(catalogPathFor(agentDir), bytes);
 }
 const everyFile = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -183,10 +189,31 @@ test('a row\'s salt is the key\'s HMAC of dataset, edition and row number, so no
   const all = [['apples', 1, 0], ['apples', 1, 1], ['apples', 2, 0], ['pears', 1, 0], ['apples', 11, 0], ['apples', 1, 10]].map((a) => salt(...a));
   assert.equal(new Set(all).size, all.length);
   const other = agent(t);
-  assert.throws(() => rowSalt(other, 'apples', 1, 0), /row-salt\.key/, 'a key is never made while reading');
+  const named = (code) => (e) => e.code === code && /row-salt\.key.*backup/.test(e.message) && !/\.\./.test(e.message);
+  assert.throws(() => rowSalt(other, 'apples', 1, 0), named('DATASET_ROW_KEY_MISSING'), 'a key is never made while reading');
   assert.equal(fs.existsSync(path.join(other, 'datasets')), false);
   fs.writeFileSync(path.join(agentDir, 'datasets', 'row-salt.key'), 'short');
-  assert.throws(() => rowSalt(agentDir, 'apples', 1, 0), /row-salt\.key/);
+  assert.throws(() => rowSalt(agentDir, 'apples', 1, 0), named('DATASET_ROW_KEY_DAMAGED'));
+});
+
+test('the key is on the disk, and its name too, before a copy is made with it', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  const key = path.join(agentDir, 'datasets', 'row-salt.key');
+  const steps = [];
+  const open = new Map();
+  const spy = (name, note) => {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => { const out = real(...args); note(out, ...args); return out; });
+  };
+  spy('openSync', (fd, file) => open.set(fd, path.relative(agentDir, String(file))));
+  spy('fsyncSync', (_, fd) => steps.push(`flush ${open.get(fd)}`));
+  spy('renameSync', (_, from, to) => steps.push(`to ${path.relative(agentDir, to)}`));
+  spy('mkdirSync', (_, dir) => { if (path.basename(dir).startsWith('.tmp-')) steps.push('copy'); });
+  await build(agentDir, source);
+  t.mock.restoreAll();
+  assert.deepEqual(steps.slice(0, 5), ['flush datasets/row-salt.key.tmp', 'to datasets/row-salt.key', 'flush datasets', 'flush ', 'copy']);
+  assert.equal(fs.statSync(key).size, 32);
 });
 
 test('the tree is the shared one, to the byte, for 1 to 70 rows', async (t) => {
@@ -362,6 +389,9 @@ test('without the key it was published with, an edition is not published again: 
   const key = path.join(agentDir, 'datasets', 'row-salt.key');
   const bytes = fs.readFileSync(key);
   fs.rmSync(key);
+  assert.equal((await refusal(build(agentDir, source))).code, 'DATASET_ROW_KEY_MISSING');
+  assert.equal(fs.existsSync(key), false);
+  makeSaltKey(agentDir);
   const e = await refusal(build(agentDir, source));
   assert.equal(e.code, 'DATASET_ROW_KEY');
   assert.match(e.message, /row-salt\.key.*backup.*"edition": 2/s);
@@ -397,25 +427,42 @@ test('a stop between the temporary folder and its place: the old edition stays, 
 const HOUR = 3600000;
 const later = (hours) => () => new Date(Date.parse(`${DAY}T12:00:00.000Z`) + hours * HOUR);
 
-test('pruning keeps the published edition, the one before it for a day, and what it is told to keep', async (t) => {
+test('pruning keeps the edition on sale, the one that was on sale before it for a day, and what it is told to keep', async (t) => {
   const agentDir = agent(t);
   const numbers = () => fs.readdirSync(path.join(editionsDir(agentDir), 'apples')).sort();
   const source = put(agentDir, 'a.jsonl', '{"n":0}\n');
   const metas = [];
-  for (let n = 1; n <= 4; n++) {
+  for (let n = 1; n <= 5; n++) {
     fs.writeFileSync(source, `{"n":${n}}\n`);
     metas.push(await build(agentDir, source, { edition: n }));
   }
   // Nothing is known to be published, so nothing goes.
   assert.deepEqual(pruneEditions(agentDir, { now: later(100) }), []);
-  publish(agentDir, metas[2]);
+  // Edition 3 was only previewed, so 2 is the one before 4.
+  publishAt(later(-50), agentDir, metas[1]);
+  publishAt(later(0), agentDir, metas[3]);
   const gone = pruneEditions(agentDir, { now: later(23), keep: [{ datasetId: 'apples', number: 1 }] });
-  assert.deepEqual(gone, [{ datasetId: 'apples', number: 4 }]);
-  assert.deepEqual(numbers(), ['1', '2', '3']);
+  assert.deepEqual(gone, [{ datasetId: 'apples', number: 3 }, { datasetId: 'apples', number: 5 }]);
+  assert.deepEqual(numbers(), ['1', '2', '4']);
   assert.deepEqual(pruneEditions(agentDir, { now: later(23) }), [{ datasetId: 'apples', number: 1 }]);
-  assert.deepEqual(pruneEditions(agentDir, { now: later(25) }), [{ datasetId: 'apples', number: 2 }]);
-  assert.deepEqual(numbers(), ['3']);
+  assert.deepEqual(pruneEditions(agentDir, { now: later(24) }), [{ datasetId: 'apples', number: 2 }]);
+  assert.deepEqual(numbers(), ['4']);
   assert.deepEqual(pruneEditions(agentDir, { now: later(1000) }), []);
+});
+
+test('without editions.json the catalog still says what its numbers stand for, also when an old one was put back', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  publish(agentDir, await build(agentDir, source));
+  const old = fs.readFileSync(editionsRecordPath(agentDir));
+  fs.writeFileSync(source, '{"n":2}\n');
+  publish(agentDir, await build(agentDir, source, { edition: 2 }));
+  fs.writeFileSync(source, '{"n":3}\n');
+  for (const lose of [() => fs.writeFileSync(editionsRecordPath(agentDir), old), () => fs.writeFileSync(editionsRecordPath(agentDir), 'null'), () => fs.rmSync(editionsRecordPath(agentDir))]) {
+    lose();
+    assert.equal((await refusal(build(agentDir, source, { edition: 2 }))).code, 'DATASET_EDITION_CHANGED_FILE');
+    assert.equal((await refusal(build(agentDir, source, { edition: 1 }))).code, 'DATASET_EDITION_LOWER');
+  }
 });
 
 test('pruning leaves alone whatever is not the folder of an edition, and follows no link', async (t) => {
@@ -461,4 +508,22 @@ test('lines are cut only at the line break, wherever the file\'s pieces end', as
   const none = [];
   for await (const line of linesOf(put(agentDir, 'none', ''))) none.push(line);
   assert.deepEqual(none, []);
+});
+
+test('a copy that cannot be read to its end is thrown; only a damaged one is said, with the command that repairs it', async (t) => {
+  const agentDir = agent(t);
+  const { rowsFile, dir } = await build(agentDir, put(agentDir, 'a.jsonl', '{"n":1}\n{"n":2}\n'));
+  const said = [];
+  const scan = () => scanRows(rowsFile, () => true, () => {}, { log: (line) => said.push(line) });
+  await scan();
+  fs.writeFileSync(rowsFile, '{"n":1}\n{"n":2\n');
+  for (let i = 0; i < 2; i++) await assert.rejects(scan(), { code: 'DATASET_COPY_DAMAGED' });
+  assert.equal(said.length, 1);
+  assert.match(said[0], new RegExp(`damaged \\(row 2 .*j41-dispatcher datasets publish ${path.basename(agentDir)} --yes$`));
+  // It went off sale, and was deleted, while the question waited for its turn.
+  const two = await build(agentDir, put(agentDir, 'b.jsonl', '{"n":1}\n'), { edition: 2 });
+  fs.rmSync(two.dir, { recursive: true });
+  await assert.rejects(scanRows(two.rowsFile, () => true, () => {}, { log: (line) => said.push(line) }), { code: 'DATASET_COPY_DAMAGED' });
+  assert.equal(said.length, 1);
+  assert.ok(fs.existsSync(dir));
 });

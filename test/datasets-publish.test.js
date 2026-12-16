@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { canonicalize } = require('json-canonicalize');
 const P = require('verus-typescript-primitives');
 const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
@@ -580,14 +581,17 @@ test('datasets list: the local datasets, the published hash, the chain\'s and Ju
     assert.match(text, /verified/);
     assert.doesNotMatch(text, /not yet published|differs/i);
 
-    // Edited since: the published edition is still what is served, and the file needs the next number.
+    // Written again since: the published edition is still what is served. Whether its content changed is found by publishing.
     const editions = path.join(h.dir, 'datasets', 'editions');
     const before = fs.readdirSync(editions, { recursive: true }).sort();
     fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(13) }));
     const lines = async () => datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
     const edited = await lines();
     assert.match(edited, /orchard-2026 .*edition 1.*12 rows/);
-    assert.match(edited, /orchard-2026: .*changed since edition 1 was published.*"edition": 2/);
+    assert.match(edited, /orchard-2026: its file was written again since edition 1 was copied\. Publishing checks whether its content changed/);
+    assert.doesNotMatch(edited, /"edition": 2/);
+    declare(h.dir, [{ ...ORCHARD, file: 'data/pears.jsonl' }, PEARS]);
+    assert.match(await lines(), /orchard-2026: .*names another file than edition 1 was copied from\. Publishing checks whether its content changed/);
     assert.match(edited, /datasets publish golden/);
     declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
     const raised = await lines();
@@ -1130,7 +1134,7 @@ test('a copy that is missing or damaged: not quoted, not served, not contracted,
       const said = log.mock.calls.map((c) => c.arguments.join(' '));
       log.mock.restore();
       assert.equal(said.length, 1, `${what}: ${said.join('\n')}`);
-      assert.match(said[0], /orchard-2026.*j41-dispatcher datasets publish .* --yes/);
+      assert.match(said[0], new RegExp(`orchard-2026.*j41-dispatcher datasets publish ${path.basename(h.dir)} --yes`));
       assert.equal((await s.quote('pears')).matchCount, 10);
       assert.equal((await s.paid('pears')).count, 10);
       assert.equal((await s.ask('pears')).total, 10);
@@ -1211,6 +1215,467 @@ test('which rows fit is decided by the SDK\'s shared rules, at the door and in a
     ]) {
       assert.equal((await s.quote('orchard-2026', where, q)).matchCount, ids.length, JSON.stringify([where, q]));
       assert.deepEqual(idsOf(await s.ask('orchard-2026', where, q)), ids, JSON.stringify([where, q]));
+    }
+  } finally {
+    h.done();
+  }
+});
+
+// ── editions, fix round 1 ───────────────────────────────────────────────────
+
+const editionsIn = (dir, id = 'orchard-2026') => { try { return fs.readdirSync(path.join(dir, 'datasets', 'editions', id)).sort(); } catch { return []; } };
+const keyFile = (dir) => path.join(dir, 'datasets', 'row-salt.key');
+const at = (iso) => () => new Date(iso);
+const writeApples = (dir, n) => fs.writeFileSync(path.join(dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(n) }));
+/** Everything in a folder, with its content, so that "nothing changed" is one comparison. */
+const snapshotOf = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((name) => {
+  const st = fs.lstatSync(path.join(dir, name));
+  return [name, st.ino, st.isFile() ? sha256(fs.readFileSync(path.join(dir, name))) : '', st.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name)) : ''];
+});
+
+test('the edition that was on sale stays for a day, also when the answer about its broadcast was lost', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const broadcast = h.client.broadcast;
+  const publish = (n, iso, { answerIsLost = false } = {}) => {
+    writeApples(h.dir, 10 + n);
+    declare(h.dir, [{ ...ORCHARD, edition: n }]);
+    h.client.broadcast = async (hex) => { const r = await broadcast(hex); if (answerIsLost) throw new Error('socket hang up'); return r; };
+    return h.run({ now: at(iso) });
+  };
+  try {
+    assert.equal((await publish(1, '2026-12-16T12:00:00Z')).ok, true);
+    h.confirm();
+    assert.match((await publish(2, '2026-12-17T12:00:00Z', { answerIsLost: true })).message, /socket hang up/);
+    h.confirm();
+    const s = await sellerAt(h.dir);
+    assert.equal((await s.quote('orchard-2026')).matchCount, 4, 'the door sells edition 2, of 12 apples');
+    assert.equal((await publish(3, '2026-12-17T18:00:00Z')).ok, true);
+    h.confirm();
+    assert.deepEqual(editionsIn(h.dir), ['2', '3']);
+    assert.equal((await h.run({ now: at('2026-12-18T17:59:00Z') })).unchanged, true);
+    assert.deepEqual(editionsIn(h.dir), ['2', '3']);
+    await h.run({ now: at('2026-12-18T18:00:00Z') });
+    assert.deepEqual(editionsIn(h.dir), ['3']);
+
+    // The answer is lost again, and the same publish is run once more: the day counts from when 3 went off sale.
+    await publish(4, '2026-12-20T12:00:00Z', { answerIsLost: true });
+    h.confirm();
+    assert.equal((await publish(4, '2026-12-21T11:59:00Z')).unchanged, true);
+    assert.deepEqual(editionsIn(h.dir), ['3', '4']);
+    await publish(4, '2026-12-21T12:00:00Z');
+    assert.deepEqual(editionsIn(h.dir), ['4']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a publish that was killed before its catalog was in place: the edition on sale until the next one still stays for a day', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  try {
+    assert.equal((await h.run({ now: at('2026-12-16T12:00:00Z') })).ok, true);
+    h.confirm();
+    const catalog = fs.readFileSync(catalogPathFor(h.dir));
+    writeApples(h.dir, 13);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }]);
+    assert.equal((await h.run({ now: at('2026-12-17T12:00:00Z') })).ok, true);
+    fs.writeFileSync(catalogPathFor(h.dir), catalog);
+    assert.equal((await h.run({ now: at('2026-12-20T12:00:00Z') })).ok, true);
+    assert.deepEqual(editionsIn(h.dir), ['1', '2']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a number stays taken when the dataset was listed and taken off, and both answers were lost', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [PEARS] });
+  const broadcast = h.client.broadcast;
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    h.client.broadcast = async (hex) => { await broadcast(hex); throw new Error('socket hang up'); };
+    for (const datasets of [[ORCHARD, PEARS], [PEARS]]) {
+      declare(h.dir, datasets);
+      assert.match((await h.run()).message, /socket hang up/);
+      h.confirm();
+    }
+    writeApples(h.dir, 13);
+    declare(h.dir, [ORCHARD, PEARS]);
+    assert.equal((await h.run()).code, 'DATASET_EDITION_CHANGED_FILE');
+  } finally {
+    h.done();
+  }
+});
+
+test('the last copy of a dataset that was taken off is deleted after a day, and the dataset can come back', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run({ now: at('2026-12-16T12:00:00Z') })).ok, true);
+    h.confirm();
+    declare(h.dir, [PEARS]);
+    assert.equal((await h.run({ now: at('2026-12-20T12:00:00Z') })).ok, true);
+    h.confirm();
+    await h.run({ now: at('2026-12-21T11:59:00Z') });
+    assert.deepEqual(editionsIn(h.dir), ['1']);
+    await h.run({ now: at('2026-12-21T12:00:00Z') });
+    assert.deepEqual(editionsIn(h.dir), []);
+    assert.deepEqual(editionsIn(h.dir, 'pears'), ['1']);
+    declare(h.dir, [ORCHARD, PEARS]);
+    const back = await h.run({ now: at('2026-12-22T12:00:00Z') });
+    assert.equal(back.ok, true, back.message);
+    assert.equal(recordsOf(h.dir)[0].edition.date, '2026-12-16');
+    // It is on sale again until the next publish, so its day counts from that one.
+    h.confirm();
+    writeApples(h.dir, 13);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    assert.equal((await h.run({ now: at('2026-12-25T12:00:00Z') })).ok, true);
+    assert.deepEqual(editionsIn(h.dir), ['1', '2']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a lost row-salt.key: nothing is copied, no key is made and no link touched; the way back and the way on are named', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD, GUIDE], files: { 'orchard.json': apples(12) } });
+  fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
+  const key = keyFile(h.dir);
+  const refused = async (code, how) => {
+    const before = snapshotOf(path.join(h.dir, 'datasets'));
+    h.calls.length = 0;
+    for (const r of [await h.run(), await buildLocalCatalog({ agentDir: h.dir, forPublish: true })]) {
+      assert.deepEqual([r.ok, r.code], [false, code], how);
+      assert.ok(r.message.includes(key), how);
+      assert.match(r.message, new RegExp(`backup.*higher "edition".*j41-dispatcher datasets publish ${path.basename(h.dir)} --new-row-key --yes.*sales .* will fail`), how);
+      assert.doesNotMatch(r.message, /\.\./, how);
+    }
+    assert.deepEqual(h.calls, [], how);
+    assert.deepEqual(snapshotOf(path.join(h.dir, 'datasets')), before, how);
+  };
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    const bytes = fs.readFileSync(key);
+    const damaged = async () => { fs.writeFileSync(key, 'short'); await refused('DATASET_ROW_KEY_DAMAGED', 'too short'); fs.rmSync(key); };
+    await damaged();
+    await refused('DATASET_ROW_KEY_MISSING', 'gone');
+    fs.symlinkSync(path.join(h.dir, 'not-mounted', 'row-salt.key'), key);
+    await refused('DATASET_ROW_KEY_MISSING', 'a link to nothing');
+    fs.rmSync(key);
+    // A raised number alone doesn't replace it.
+    writeApples(h.dir, 13);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, GUIDE]);
+    await refused('DATASET_ROW_KEY_MISSING', 'another edition');
+    // Nor is it forgotten when the rows are taken off: sales of them may still be open.
+    fs.writeFileSync(key, bytes);
+    declare(h.dir, [GUIDE]);
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    fs.rmSync(key);
+    await refused('DATASET_ROW_KEY_MISSING', 'only a file is listed now');
+    fs.writeFileSync(key, bytes);
+    assert.equal((await h.run()).unchanged, true);
+    assert.ok(fs.readFileSync(key).equals(bytes));
+  } finally {
+    h.done();
+  }
+});
+
+test('a seller who published no rows yet gets a key without being asked', async () => {
+  const h = harness([LABOUR], { datasets: [GUIDE], files: {} });
+  fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    fs.rmSync(keyFile(h.dir));
+    assert.equal((await h.run()).ok, true);
+    assert.equal(fs.readFileSync(keyFile(h.dir)).length, 32);
+  } finally {
+    h.done();
+  }
+});
+
+test('--new-row-key: only for a key that is gone or damaged, and only when every published rows dataset has a higher number', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const key = keyFile(h.dir);
+  const keys = () => fs.readdirSync(path.dirname(key)).filter((name) => name.startsWith('row-salt')).sort();
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    const first = fs.readFileSync(key);
+    const roots = recordsOf(h.dir).map((d) => d.edition.rowsRoot);
+    const present = await h.run({ newRowKey: true });
+    assert.equal(present.code, 'DATASET_ROW_KEY_PRESENT');
+    assert.match(present.message, /row-salt\.key.*without --new-row-key/);
+    assert.ok(fs.readFileSync(key).equals(first));
+
+    fs.writeFileSync(key, 'short');
+    writeApples(h.dir, 13);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    h.calls.length = 0;
+    const tooSoon = await h.run({ newRowKey: true });
+    assert.equal(tooSoon.code, 'DATASET_ROW_KEY');
+    assert.match(tooSoon.message, /"pears".*"edition": 2/);
+    assert.doesNotMatch(tooSoon.message, /"orchard-2026"/);
+    assert.deepEqual([fs.readFileSync(key, 'utf8'), keys().length, h.calls], ['short', 1, []], 'no key is made');
+
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, { ...PEARS, edition: 2 }]);
+    const before = snapshotOf(path.join(h.dir, 'datasets'));
+    const preview = await buildLocalCatalog({ agentDir: h.dir, forPublish: true, newRowKey: true });
+    assert.equal(preview.ok, true, preview.message);
+    assert.deepEqual([preview.hash, preview.newRowKey, preview.datasets.map((d) => [d.id, d.edition])], [undefined, key, [['orchard-2026', 2], ['pears', 2]]]);
+    assert.deepEqual(snapshotOf(path.join(h.dir, 'datasets')), before, 'a preview only says what would be done');
+
+    const said = [];
+    const r = await h.run({ newRowKey: true, say: (line) => said.push(line) });
+    assert.equal(r.ok, true, r.message);
+    h.confirm();
+    const made = fs.readFileSync(key);
+    assert.deepEqual([made.length, fs.statSync(key).mode & 0o777], [32, 0o600]);
+    assert.equal(keys().length, 2);
+    const kept = keys().find((name) => name !== 'row-salt.key');
+    assert.equal(fs.readFileSync(path.join(path.dirname(key), kept), 'utf8'), 'short', 'the damaged one is kept');
+    assert.equal(said.length, 1);
+    assert.ok(said[0].includes(key) && said[0].includes(kept), said[0]);
+    assert.match(said[0], /Save a copy/);
+    for (const d of recordsOf(h.dir)) assert.ok(!roots.includes(d.edition.rowsRoot));
+    assert.equal((await (await sellerAt(h.dir)).paid('pears')).count, 10);
+
+    // Once it is there it is the key, also after a publish that went wrong further on.
+    assert.equal((await h.run({ newRowKey: true })).code, 'DATASET_ROW_KEY_PRESENT');
+    assert.equal((await h.run()).unchanged, true);
+    assert.ok(fs.readFileSync(key).equals(made));
+  } finally {
+    h.done();
+  }
+});
+
+test('--new-row-key puts a link to nothing aside, and what it points to stays as it is', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const key = keyFile(h.dir);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    fs.rmSync(key);
+    const target = path.join(h.dir, 'usb-stick.key');
+    fs.symlinkSync(target, key);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }]);
+    assert.equal((await h.run({ newRowKey: true })).ok, true);
+    assert.equal(fs.lstatSync(key).isFile(), true);
+    assert.equal(fs.existsSync(target), false);
+    const kept = fs.readdirSync(path.dirname(key)).filter((name) => /^row-salt\.key\../.test(name));
+    assert.deepEqual(kept.map((name) => fs.readlinkSync(path.join(path.dirname(key), name))), [target]);
+  } finally {
+    h.done();
+  }
+});
+
+test('a key that is there but cannot be read is never replaced: it may be good', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const key = keyFile(h.dir);
+  try {
+    fs.mkdirSync(key, { recursive: true });
+    for (const newRowKey of [false, true]) {
+      const r = await h.run({ newRowKey });
+      assert.equal(r.code, 'DATASET_ROW_KEY_UNREADABLE');
+      assert.ok(r.message.includes(key));
+      assert.doesNotMatch(r.message, /\.\.|--new-row-key/);
+    }
+    assert.deepEqual(fs.readdirSync(path.dirname(key)).filter((name) => name.startsWith('row-salt')), ['row-salt.key']);
+  } finally {
+    h.done();
+  }
+});
+
+test('datasets publish --new-row-key without --yes, as it is typed: says what would be done and changes nothing', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'datasets-home-'));
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'orchard-1');
+  const { NODE_ENV: _testEnv, ...env } = process.env;
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'datasets', 'publish', 'orchard-1', ...args], { env: { ...env, HOME: home }, encoding: 'utf8', timeout: 45000 });
+    return { status: r.status, text: `${r.stdout}${r.stderr}` };
+  };
+  try {
+    const made = agentDirWith([ORCHARD], { files: { 'orchard.json': apples(12) } });
+    fs.cpSync(made, dir, { recursive: true });
+    fs.rmSync(made, { recursive: true });
+    const first = run();
+    assert.equal(first.status, 0, first.text);
+    assert.match(first.text, /catalog sha256 [0-9a-f]{64}/);
+    const present = run('--new-row-key');
+    assert.equal(present.status, 1);
+    assert.match(present.text, /DATASET_ROW_KEY_PRESENT/);
+    fs.writeFileSync(keyFile(dir), 'short');
+    const before = snapshotOf(path.join(dir, 'datasets'));
+    const preview = run('--new-row-key');
+    assert.equal(preview.status, 0, preview.text);
+    assert.match(preview.text, /orchard-2026 .*edition 1/);
+    assert.match(preview.text, /would make a new .*row-salt\.key/);
+    assert.doesNotMatch(preview.text, /undefined|null/);
+    assert.deepEqual(snapshotOf(path.join(dir, 'datasets')), before);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a retired dataset whose file is gone is published from its copy; one on sale is refused, with the two ways on', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const orchard = path.join(h.dir, 'data', 'orchard.json');
+  const attempt = async (...datasets) => {
+    declare(h.dir, datasets);
+    const said = [];
+    const r = await h.run({ say: (line) => said.push(line) });
+    if (r.ok) h.confirm();
+    return { ...r, said };
+  };
+  const note = async () => datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+  try {
+    // Never published: there is no copy to fall back on.
+    const content = fs.readFileSync(orchard);
+    fs.rmSync(orchard);
+    const first = await attempt({ ...ORCHARD, status: 'retired' }, PEARS);
+    assert.equal(first.code, 'DATASET_FILE_MISSING');
+    assert.match(first.message, /"orchard-2026".*Put the file back, or take the dataset out of agent-config\.json/);
+    fs.writeFileSync(orchard, content);
+    assert.equal((await attempt(ORCHARD, PEARS)).ok, true);
+    const was = recordsOf(h.dir)[0].edition;
+
+    fs.rmSync(orchard);
+    for (const edition of [1, 2]) {
+      const active = await attempt({ ...ORCHARD, edition }, PEARS);
+      assert.equal(active.code, 'DATASET_FILE_MISSING');
+      assert.match(active.message, /"orchard-2026".*orchard\.json.*Put the file back, or .*"status": "retired".*"edition": 1\b/);
+    }
+    assert.equal((await attempt({ ...ORCHARD, edition: 2, status: 'retired' }, PEARS)).code, 'DATASET_FILE_MISSING');
+    const retired = await attempt({ ...ORCHARD, status: 'retired' }, PEARS);
+    assert.equal(retired.ok, true, retired.message);
+    assert.equal(retired.said.length, 1);
+    assert.match(retired.said[0], /"orchard-2026".*copy of edition 1/);
+    assert.deepEqual([recordsOf(h.dir)[0].status, recordsOf(h.dir)[0].edition, recordsOf(h.dir)[0].rows], ['retired', was, 12]);
+    const listed = await note();
+    assert.doesNotMatch(listed, /orchard-2026: /);
+    assert.match(listed, /Catalog of these files/);
+    assert.equal((await attempt({ ...ORCHARD, status: 'retired', fields: [] }, PEARS)).code, 'DATASET_EDITION_CHANGED_FILE');
+
+    // Another dataset's next edition is not held up by it.
+    fs.writeFileSync(path.join(h.dir, 'data', 'pears.jsonl'), jsonl(apples(31)));
+    assert.equal((await attempt({ ...ORCHARD, status: 'retired' }, { ...PEARS, edition: 2 })).ok, true);
+
+    // A copy that isn't whole is not published, also when only its content says so.
+    const rows = path.join(h.dir, 'datasets', 'editions', 'orchard-2026', '1', 'rows.jsonl');
+    const good = fs.readFileSync(rows);
+    for (const bad of [Buffer.from(good).fill('x', 5, 6), good.subarray(1)]) {
+      fs.writeFileSync(rows, bad);
+      const r = await attempt({ ...ORCHARD, status: 'retired' }, { ...PEARS, edition: 2 });
+      assert.equal(r.code, 'DATASET_FILE_MISSING');
+      assert.match(r.message, /Put the file back, or take the dataset out of agent-config\.json/);
+    }
+    assert.match(await note(), /orchard-2026: its file .* does not exist/);
+  } finally {
+    h.done();
+  }
+});
+
+test('a lock that a stopped publish left can be found: its file is named, with whose it is and when to delete it', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const lock = path.join(h.dir, 'datasets', '.publish.lock');
+  try {
+    // After a restart of the computer the number in it belongs to another program, here this one.
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, `${process.pid}:${Date.now() - 86400000}:abcd`);
+    const r = await h.run({ lockTimeoutMs: 100 });
+    assert.equal(r.code, 'DATASETS_PUBLISH_BUSY');
+    assert.ok(r.message.includes(lock));
+    assert.match(r.message, new RegExp(`process ${process.pid}\\b.*no other datasets publish.*delete`, 'i'));
+    fs.rmSync(lock);
+    assert.equal((await h.run()).ok, true);
+  } finally {
+    h.done();
+  }
+});
+
+test('a preview waits for a publish that runs, and many previews at once all come out', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const getIdentityRaw = h.client.getIdentityRaw;
+    let reading;
+    const reads = new Promise((r) => { reading = r; });
+    h.client.getIdentityRaw = async () => { reading(); await gate; return getIdentityRaw(); };
+    const publishing = h.run();
+    await reads;
+    const early = await buildLocalCatalog({ agentDir: h.dir, lockTimeoutMs: 100 });
+    assert.equal(early.code, 'DATASETS_PUBLISH_BUSY');
+    const waiting = buildLocalCatalog({ agentDir: h.dir, lockTimeoutMs: 30000 });
+    release();
+    const published = await publishing;
+    assert.equal(published.ok, true, published.message);
+    assert.equal((await waiting).hash, published.hash);
+    fs.rmSync(path.join(h.dir, 'datasets', 'editions'), { recursive: true });
+    const many = await Promise.all(Array.from({ length: 6 }, () => buildLocalCatalog({ agentDir: h.dir, lockTimeoutMs: 30000 })));
+    assert.deepEqual(many.map((r) => r.hash || r.message), Array(6).fill(published.hash));
+  } finally {
+    h.done();
+  }
+});
+
+/** No space for a file whose path has this in it. */
+function fullDiskFor(t, name) {
+  const write = fs.writeFileSync;
+  return t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (typeof file === 'string' && file.includes(name)) { write(file, ''); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); }
+    return write(file, ...rest);
+  });
+}
+
+test('a full disk after the update was sent: the txid is said, what could not be written, and what repairs it', async (t) => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const record = path.join(h.dir, 'datasets', 'published.json');
+  try {
+    const full = fullDiskFor(t, 'published.json');
+    const r = await h.run();
+    const txid = '01'.repeat(32);
+    assert.deepEqual([r.ok, r.txid], [false, txid]);
+    assert.notEqual(r.code, 'ENOSPC');
+    assert.ok(r.message.includes(txid) && r.message.includes(record), r.message);
+    assert.match(r.message, /was sent.*no space left.*again/);
+    assert.doesNotMatch(r.message, /not published|nothing was/i);
+    assert.equal(h.calls.at(-1), `refresh:${SELLER}`, 'Junction41 is told all the same');
+    h.confirm();
+    const again = await h.run();
+    assert.equal(again.ok, false);
+    assert.doesNotMatch(again.message, /was sent/);
+    assert.match(again.message, /the chain names this catalog.*no space left/i);
+    full.mock.restore();
+    assert.equal((await h.run()).unchanged, true);
+    assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).hash, r.hash);
+    assert.deepEqual(fs.readdirSync(path.dirname(record)).filter((name) => name.endsWith('.tmp')), []);
+  } finally {
+    h.done();
+  }
+});
+
+test('a full disk before anything is sent: nothing is published, and the catalog and the numbers are as before', async (t) => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const records = () => snapshotOf(path.join(h.dir, 'datasets')).filter(([name]) => !name.startsWith('editions/')).map(([name, , hash]) => [name, hash]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    for (const name of ['catalog.json', 'editions.json']) {
+      writeApples(h.dir, 13);
+      declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+      assert.equal((await buildLocalCatalog({ agentDir: h.dir })).ok, true);
+      const before = records();
+      const full = fullDiskFor(t, name);
+      h.calls.length = 0;
+      const r = await h.run();
+      full.mock.restore();
+      assert.equal(r.ok, false);
+      assert.match(r.message, /no space left.*Nothing was published/, name);
+      assert.deepEqual(h.calls, [], name);
+      assert.deepEqual(records(), before, name);
+      // The number is still free for another file.
+      writeApples(h.dir, 14);
+      assert.equal((await buildLocalCatalog({ agentDir: h.dir })).ok, true, name);
     }
   } finally {
     h.done();

@@ -7004,6 +7004,7 @@ datasetsCmd
   .option('--entry <name>', 'The dataset entry to carry the catalog (default: the identity\'s one dataset entry, else a new one named "Datasets")')
   .option('--entry-price <amount>', 'Only for a new entry: its price, instead of the first dataset\'s price (0 is allowed; J41 prices each dataset from the catalog)')
   .option('--entry-currency <currency>', 'Only for a new entry, with --entry-price: its price currency (default: the first dataset\'s)')
+  .option('--new-row-key', 'Only when datasets/row-salt.key is lost or damaged and there is no backup: make a new one. The rows of editions published before can then no longer be proved, so sales of them that are not delivered yet will fail, and every published rows dataset needs a higher "edition"')
   .option('--yes', 'Send the update')
   .action(async (agentId, options) => {
     const { buildLocalCatalog, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
@@ -7026,7 +7027,8 @@ datasetsCmd
       }
       entryPrice = { amount: parsed.text, ...(options.entryCurrency != null ? { currency: String(options.entryCurrency) } : {}) };
     }
-    const local = await buildLocalCatalog({ agentDir, forPublish: true, say: console.log });
+    const newRowKey = !!options.newRowKey;
+    const local = await buildLocalCatalog({ agentDir, forPublish: true, newRowKey, say: console.log });
     if (!local.ok) {
       console.error(`❌ ${local.code}: ${local.message}`);
       process.exit(1);
@@ -7034,7 +7036,8 @@ datasetsCmd
     if (!options.yes) {
       console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee 0.0001):`);
       for (const d of local.datasets) console.log(`  ${datasetLine(d)}`);
-      console.log(`  catalog sha256 ${local.hash}`);
+      if (local.newRowKey) console.log(`  it would make a new ${local.newRowKey} and keep a damaged one beside it; the catalog's hash is known after that`);
+      else console.log(`  catalog sha256 ${local.hash}`);
       console.log(`  entry: ${options.entry ? `"${options.entry}"` : `the identity's one dataset entry (else a new one, "${DEFAULT_ENTRY_NAME}")`}`);
       const would = entryPricingFor(local.datasets, entryPrice);
       if (would) {
@@ -7063,6 +7066,8 @@ datasetsCmd
       const r = await runDatasetsPublish({
         client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress, agentDir,
         entryName: options.entry || null, entryPrice, listingType: 'dataset', buildIdentityUpdateTx, expiryForIdentity,
+        // Without a new key the preview above has said it all, and made the copies.
+        newRowKey, say: newRowKey ? console.log : undefined,
       });
       if (!r.ok) {
         console.error(`❌ ${r.code}: ${r.message}`);

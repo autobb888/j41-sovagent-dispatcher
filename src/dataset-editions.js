@@ -10,8 +10,10 @@
  *     meta.json    what was copied, from where, and the hashes
  *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
  *                                      can prove a row of an edition that was published with it.
+ *   <agentDir>/datasets/editions.json  of every dataset that was ever published: what its last number stands for, and the
+ *                                      edition that went off sale last. Written just before the catalog.
  *
- * Which editions are published is said by the catalog beside them, not by these folders.
+ * Which editions are on sale is said by the catalog beside them, not by these folders.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -39,7 +41,7 @@ const isDatasetId = (id) => typeof id === 'string' && DATASET_ID_RE.test(id) && 
 
 const editionsDir = (agentDir) => path.join(agentDir, 'datasets', 'editions');
 const editionDir = (agentDir, datasetId, number) => path.join(editionsDir(agentDir), datasetId, String(number));
-const publishedRecordPath = (agentDir) => path.join(agentDir, 'datasets', 'published.json');
+const editionsRecordPath = (agentDir) => path.join(agentDir, 'datasets', 'editions.json');
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -54,26 +56,89 @@ function fieldsHash(fields) {
 
 const saltKeyPath = (agentDir) => path.join(agentDir, 'datasets', 'row-salt.key');
 
-function readSaltKey(agentDir) {
+/**
+ * The key, or what is wrong with it. A link to nothing counts as missing. One that cannot be read may be good, so nothing
+ * is said of making another.
+ * @returns {{key: Buffer} | {code: string, message: string}}
+ */
+function lookForSaltKey(agentDir) {
   const file = saltKeyPath(agentDir);
-  const key = fs.readFileSync(file);
-  if (key.length !== HASH_BYTES) throw new Error(`${file} is damaged: restore it from a backup.`);
-  return key;
+  const ways = 'Restore it from a backup. If there is none, set a higher "edition" in agent-config.json for every rows dataset that is published, '
+    + `and run j41-dispatcher datasets publish ${path.basename(agentDir)} --new-row-key --yes. The rows of the editions before can then no longer be proved, `
+    + 'so sales of them that are not delivered yet will fail.';
+  let key;
+  try {
+    key = fs.readFileSync(file);
+  } catch (e) {
+    if (e.code === 'ENOENT') return { code: 'DATASET_ROW_KEY_MISSING', message: `${file} is missing. ${ways}` };
+    return { code: 'DATASET_ROW_KEY_UNREADABLE', message: `${file} cannot be read (${e.message}).` };
+  }
+  return key.length === HASH_BYTES ? { key } : { code: 'DATASET_ROW_KEY_DAMAGED', message: `${file} is damaged: it has ${key.length} bytes, not ${HASH_BYTES}. ${ways}` };
 }
 
-/** Only called while the publish lock is held, so two programs never make one each. */
+/** To the disk itself: a file's content, or the names in a folder. */
+function flush(file) {
+  const fd = fs.openSync(file, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+/**
+ * A new key. What was in its place, a damaged key or a link to nothing, is kept beside it. It is on the disk before
+ * anything is made with it. Only called while the publish lock is held, so two programs never make one each.
+ * @returns {string|null} the name of what was kept
+ */
 function makeSaltKey(agentDir) {
   const file = saltKeyPath(agentDir);
-  if (fs.existsSync(file)) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(`${file}.tmp`, crypto.randomBytes(HASH_BYTES), { mode: 0o600 });
+  flush(`${file}.tmp`);
+  const kept = fs.lstatSync(file, { throwIfNoEntry: false }) ? `${file}.old-${new Date().toISOString().replace(/[:.]/g, '-')}` : null;
+  if (kept) fs.renameSync(file, kept);
   fs.renameSync(`${file}.tmp`, file);
+  flush(dir);
+  flush(path.dirname(dir));
+  return kept && path.basename(kept);
+}
+
+/**
+ * The key to publish with; asked before anything is copied. A first one is made without a word only while no edition with
+ * a root was published: the rows of one that was can be proved with no other key.
+ * @param {Map} published - publishedEditions(agentDir)
+ * @throws {Error} with .code DATASET_ROW_KEY_MISSING, _DAMAGED or _UNREADABLE
+ */
+function saltKeyFor(agentDir, published) {
+  const { key, code, message } = lookForSaltKey(agentDir);
+  if (key) return key;
+  if (code !== 'DATASET_ROW_KEY_MISSING' || [...published.values()].some((e) => e.rowsRoot !== undefined)) refuse(code, message);
+  makeSaltKey(agentDir);
+  return lookForSaltKey(agentDir).key;
+}
+
+/**
+ * Refuses unless a new key may take the place of this one: the old one is missing or damaged, and no declared dataset
+ * would keep the number of an edition whose rows only the old one proves.
+ * @throws {Error} with .code DATASET_ROW_KEY_PRESENT, DATASET_ROW_KEY_UNREADABLE or DATASET_ROW_KEY
+ */
+function checkNewSaltKey(agentDir, published, datasets) {
+  const { key, code, message } = lookForSaltKey(agentDir);
+  if (key) refuse('DATASET_ROW_KEY_PRESENT', `${saltKeyPath(agentDir)} is there and whole, so no new one is made. Publish without --new-row-key.`);
+  if (code === 'DATASET_ROW_KEY_UNREADABLE') refuse(code, message);
+  const kept = datasets.map((d) => ({ ...d, last: published.get(d.id) })).filter(({ last, edition }) => last && last.rowsRoot !== undefined && edition <= last.number);
+  if (kept.length > 0) {
+    refuse('DATASET_ROW_KEY', 'A new row-salt.key cannot prove the rows of an edition that is published already. In agent-config.json, first raise the number of '
+      + `${kept.map(({ id, last }) => `"${id}" (to "edition": ${last.number + 1})`).join(', ')}, or take the dataset out.`);
+  }
 }
 
 const salt = (key, datasetId, number, index) => crypto.createHmac('sha256', key).update(`${datasetId}|${number}|${index}`).digest();
 
-/** The salt of a row, which goes to whoever buys that row. `index` counts from 0. */
-const rowSalt = (agentDir, datasetId, number, index) => salt(readSaltKey(agentDir), datasetId, number, index);
+/** The salt of a row, which goes to whoever buys that row. `index` counts from 0. Throws with .code DATASET_ROW_KEY_… */
+function rowSalt(agentDir, datasetId, number, index) {
+  const { key, code, message } = lookForSaltKey(agentDir);
+  if (!key) throw Object.assign(new Error(message), { code });
+  return salt(key, datasetId, number, index);
+}
 
 // ── reading ─────────────────────────────────────────────────────────────────
 
@@ -338,10 +403,10 @@ function publishedRecords(agentDir) {
   return v.ok ? recordsOf(v) : null;
 }
 
-/** What published.json remembers of the editions, also of datasets that the catalog no longer has. */
+/** What editions.json says, also of datasets that the catalog no longer has. */
 function rememberedEditions(agentDir) {
-  const saved = readJson(publishedRecordPath(agentDir));
-  const entries = saved && isObject(saved.editions) ? Object.entries(saved.editions) : [];
+  const saved = readJson(editionsRecordPath(agentDir));
+  const entries = isObject(saved) ? Object.entries(saved) : [];
   return new Map(entries.filter(([id, e]) => isDatasetId(id) && isObject(e) && isNumber(e.number)));
 }
 
@@ -350,26 +415,33 @@ const editionOf = (record) => ({
   rowsRoot: record.edition.rowsRoot, fieldsSha256: fieldsHash(record.fields),
 });
 
-/** The last published edition of each dataset, by id: what its number stands for from then on. */
+/**
+ * The last published edition of each dataset, by id: what its number stands for from then on. editions.json is never
+ * behind the catalog, unless somebody deleted it or put an old one back.
+ */
 function publishedEditions(agentDir) {
   const out = rememberedEditions(agentDir);
   for (const [id, record] of publishedRecords(agentDir) || []) {
-    if (!out.has(id) || out.get(id).number <= record.edition.number) out.set(id, editionOf(record));
+    if (!out.has(id) || out.get(id).number < record.edition.number) out.set(id, editionOf(record));
   }
   return out;
 }
 
-/** What published.json remembers once this catalog is the published one. */
+/**
+ * What editions.json says once these records are the catalog. Ask while the catalog before is still in its place: what
+ * that one names and the new one doesn't was on sale until now, and is each dataset's `offSale`.
+ */
 function editionsToRemember(agentDir, records, now) {
-  const before = rememberedEditions(agentDir);
-  const at = now().toISOString();
-  for (const e of before.values()) e.goneAt = e.goneAt || at;
+  const out = publishedEditions(agentDir);
   for (const record of records) {
-    const was = before.get(record.datasetId);
-    if (was && was.number === record.edition.number) delete was.goneAt;
-    else before.set(record.datasetId, { ...editionOf(record), at, before: was ? was.number : null });
+    const was = out.get(record.datasetId);
+    if (!was || was.number !== record.edition.number) out.set(record.datasetId, { ...editionOf(record), offSale: was && was.offSale });
   }
-  return Object.fromEntries(before);
+  for (const [id, { edition: { number } }] of publishedRecords(agentDir) || []) {
+    const isOnSale = records.some((r) => r.datasetId === id && r.edition.number === number);
+    if (!isOnSale) out.get(id).offSale = { number, since: now().toISOString() };
+  }
+  return Object.fromEntries(out);
 }
 
 // ── reading a copy ──────────────────────────────────────────────────────────
@@ -408,6 +480,8 @@ function readEdition(agentDir, datasetId, number) {
 
 const isSame = (copy, published) => ['number', 'kind', 'sha256', 'rowsRoot'].every((k) => copy[k] === published[k]);
 
+const toRepair = (agentDir) => `so it is not served. Repair it: j41-dispatcher datasets publish ${path.basename(agentDir)} --yes`;
+
 /**
  * The copy of what a record of the published catalog names, or null. A copy that is missing or not that edition's is
  * said once, with the command that repairs it.
@@ -420,8 +494,7 @@ function publishedCopy(agentDir, record, { log = console.error } = {}) {
     said.delete(key);
     return copy;
   }
-  sayOnce(key, `The copy of the dataset "${record.datasetId}", edition ${number}, is missing or damaged, so it is not served. `
-    + `Repair it: j41-dispatcher datasets publish ${path.basename(agentDir)} --yes`, log);
+  sayOnce(key, `The copy of the dataset "${record.datasetId}", edition ${number}, is missing or damaged, ${toRepair(agentDir)}`, log);
   return null;
 }
 
@@ -430,7 +503,8 @@ const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 /**
  * One pass over the rows of a copy, in their order: visit(row) for each that matches, until it returns false. The event
  * loop gets a turn every SCAN_YIELD_ROWS rows. A copy that cannot be read to its end is said once and thrown, with .code
- * DATASET_COPY_DAMAGED: part of an answer would be a wrong answer.
+ * DATASET_COPY_DAMAGED: part of an answer would be a wrong answer. One that is gone is thrown and not said: it was there
+ * when the question came, and went off sale while the question waited. If it is still on sale, the next question says it.
  */
 async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
   let n = 0;
@@ -444,8 +518,9 @@ async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
     }
   } catch (e) {
     if (!e || !(e.syscall || e.code === 'DATASET_COPY_DAMAGED')) throw e;
-    sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), so it is not served. Repair it: j41-dispatcher datasets publish <agent-id> --yes`, log);
-    throw Object.assign(new Error('the copy is damaged'), { code: 'DATASET_COPY_DAMAGED' });
+    // <agentDir>/datasets/editions/<id>/<number>/rows.jsonl
+    if (e.code !== 'ENOENT') sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), ${toRepair(path.resolve(rowsFile, '../../../../..'))}`, log);
+    throw Object.assign(new Error('the copy is damaged or gone'), { code: 'DATASET_COPY_DAMAGED' });
   }
 }
 
@@ -471,9 +546,24 @@ const sourceOf = (file, st) => ({ path: file, size: st.size, mtimeMs: st.mtimeMs
 const sameSource = (a, b) => isObject(a) && ['path', 'size', 'mtimeMs', 'ino'].every((k) => a[k] === b[k]);
 
 /**
+ * The published copy of a retired dataset, which can do without its file: nobody buys it any more. For any other dataset
+ * without its file this refuses, and says what the seller can do.
+ * @param {object|undefined} last - what publishedEditions has of it
+ */
+function copyWithoutFile(agentDir, { id, edition, status }, last, file) {
+  const copy = last ? readEdition(agentDir, id, last.number) : null;
+  const isThere = copy !== null && isSame(copy, last);
+  if (isThere && status === 'retired' && edition === last.number) return copy;
+  return refuse('DATASET_FILE_MISSING', `The dataset "${id}" names the file ${file}, which does not exist or cannot be read. Put the file back, or ${isThere
+    ? `take the dataset off sale with "status": "retired" and "edition": ${last.number}: its copy is then published as it is.`
+    : 'take the dataset out of agent-config.json.'}`);
+}
+
+/**
  * The copy of `dataset.edition`, made from the seller's file, or the one that is there if the file hasn't changed. A
  * published number stands for one content and one set of fields: another is refused before anything is replaced. The date
- * is the day the number was first published; one that isn't published yet is dated today.
+ * is the day the number was first published; one that isn't published yet is dated today. A retired dataset whose file is
+ * gone keeps its published copy.
  *
  * Run it while holding the publish lock, and never in the process that serves: 1,000,000 rows keep it busy for
  * 10 to 30 s.
@@ -482,7 +572,7 @@ const sameSource = (a, b) => isObject(a) && ['path', 'size', 'mtimeMs', 'ino'].e
  * @param {Map} [o.published] - publishedEditions(agentDir), when many are made
  * @returns {Promise<object>} what readEdition gives
  * @throws {Error} with .code: DATASET_FILE_MISSING, _FILE_UNREADABLE, _FILE_CHANGED, _LINE_UNREADABLE, _EDITION_LOWER,
- *   _EDITION_CHANGED_FILE, _ROW_KEY
+ *   _EDITION_CHANGED_FILE, and those of saltKeyFor
  */
 async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir) }) {
   const { id, kind, edition: number, fields } = dataset;
@@ -504,21 +594,24 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
   let temp = null;
   try {
     const st = fd === null ? null : fs.fstatSync(fd);
-    if (!st || !st.isFile()) refuse('DATASET_FILE_MISSING', `The dataset "${id}" names the file ${sourceFile}, which does not exist or cannot be read.`);
-    const source = sourceOf(sourceFile, st);
-    makeSaltKey(agentDir);
-    const key = readSaltKey(agentDir);
+    const source = st && st.isFile() ? sourceOf(sourceFile, st) : null;
+    if (!source) copyWithoutFile(agentDir, dataset, last, sourceFile);
+    const key = saltKeyFor(agentDir, published);
 
     /** The copy that is there, if it is whole and what was published: with today's facts about it. */
     const there = readEdition(agentDir, id, number);
     const usable = there && there.kind === kind && (!same || isSame(there, same)) && await isWhole(there, key);
     const use = () => {
       const { dir, rowsFile, file, tree, ...meta } = there;
-      const next = { ...meta, ...finished, source, at: same ? meta.at : at };
+      const next = { ...meta, ...finished, source: source || meta.source, at: same ? meta.at : at };
       if (JSON.stringify({ ...next, at: meta.at }) !== JSON.stringify(meta)) writeMeta(dir, next);
       return readEdition(agentDir, id, number);
     };
-    if (usable && sameSource(there.source, source)) return use();
+    if (usable && (!source || sameSource(there.source, source))) return use();
+    if (!source) {
+      refuse('DATASET_FILE_MISSING', `The file of the retired dataset "${id}" (${sourceFile}) is gone, and its copy of edition ${number} is damaged or was made with another row-salt.key. `
+        + 'Put the file back, or take the dataset out of agent-config.json.');
+    }
 
     temp = path.join(editionsDir(agentDir), `.tmp-${id}-${number}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
     fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
@@ -558,17 +651,9 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
 
 // ── pruning ─────────────────────────────────────────────────────────────────
 
-/** The edition published before the current one, and since when it is no longer the published one. */
-function editionBefore(agentDir, id, numbers, record, remembered) {
-  if (!record) return remembered ? { number: remembered.number, since: remembered.goneAt } : {};
-  const { number } = record.edition;
-  if (remembered && remembered.number === number) return { number: remembered.before, since: remembered.at };
-  const copy = readEdition(agentDir, id, number);
-  return { number: remembered ? remembered.number : Math.max(...numbers.filter((n) => n < number)), since: copy ? copy.at : undefined };
-}
-
 /**
- * Delete the editions that nobody needs: all but the published one, the one before it for 24 hours, and those in `keep`.
+ * Delete the editions that nobody needs: all but the one on sale, the one that was on sale before it for 24 hours more,
+ * and those in `keep`.
  * Without a catalog that can be read, nothing is known to be unneeded. Run it while holding the publish lock.
  * @param {{keep?: {datasetId: string, number: number}[], now?: () => Date}} [o]
  * @returns {{datasetId: string, number: number}[]} what was deleted
@@ -584,11 +669,11 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
   for (const id of folders(editionsDir(agentDir)).filter(isDatasetId)) {
     const numbers = folders(path.join(editionsDir(agentDir), id)).filter((n) => /^[1-9]\d*$/.test(n)).map(Number).filter(isNumber);
     const record = records.get(id);
-    const before = editionBefore(agentDir, id, numbers, record, remembered.get(id));
-    const isRecent = !(now().getTime() - Date.parse(before.since) >= DAY_MS);
+    const { offSale } = remembered.get(id) || {};
+    const isRecent = offSale && !(now().getTime() - Date.parse(offSale.since) >= DAY_MS);
     for (const number of numbers.sort((a, b) => a - b)) {
       if (record && record.edition.number === number) continue;
-      if (before.number === number && isRecent) continue;
+      if (isRecent && offSale.number === number) continue;
       if (keep.some((k) => k.datasetId === id && k.number === number)) continue;
       fs.rmSync(editionDir(agentDir, id, number), { recursive: true, force: true });
       gone.push({ datasetId: id, number });
@@ -598,6 +683,7 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 }
 
 module.exports = {
-  buildEdition, readEdition, publishedCopy, publishedEditions, editionsToRemember, rowSalt, pruneEditions, removeTemporary,
-  linesOf, scanRows, SCAN_YIELD_ROWS, sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, publishedRecordPath, saltKeyPath,
+  buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath,
+  rowSalt, saltKeyFor, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
+  sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble,
 };

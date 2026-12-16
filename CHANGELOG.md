@@ -10,7 +10,12 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   its day, its size and its hashes. Quotes, paid rows and data contracts are answered from that copy: editing the file
   changes nothing until the next publish. A published number stands for one content, so a changed file or other
   `fields` need the next number (`DATASET_EDITION_CHANGED_FILE`), and a lower one is refused (`DATASET_EDITION_LOWER`).
-  The edition before the published one is kept for 24 hours after a publish; older ones go at the next publish.
+  The edition that a publish takes off sale is kept for 24 hours more; older ones go at the next publish.
+- A retired dataset whose file is gone is published from its copy. Any other one without its file stops the publish, as
+  before, and the message says what to do (`DATASET_FILE_MISSING`).
+- A lost or damaged `datasets/row-salt.key` stops a publish (`DATASET_ROW_KEY_MISSING`, `_DAMAGED`), since only that key
+  proves the rows already sold. Put it back from a backup. If there is none, `datasets publish <sovagent> --new-row-key`
+  makes another, once every published rows dataset has a higher `edition`.
 - The file is one JSON object a line (any size), or one JSON document of at most 32 MB. A line that is not one JSON object
   is now refused with its number (`DATASET_LINE_UNREADABLE`); it used to be left out.
 - A dataset may have a price for the whole, `whole_price`, beside `price` or instead of it. It may also be a file
