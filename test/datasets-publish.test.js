@@ -1334,6 +1334,25 @@ test('the last copy of a dataset that was taken off is deleted after a day, and 
   }
 });
 
+test('a dataset that is taken off and comes back with the next number within the day: the edition from before keeps its day', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const publish = async (iso, ...datasets) => { declare(h.dir, datasets); const r = await h.run({ now: at(iso) }); assert.equal(r.ok, true, r.message); h.confirm(); };
+  try {
+    await publish('2026-12-16T12:00:00Z', ORCHARD, PEARS);
+    await publish('2026-12-20T12:00:00Z', PEARS);
+    writeApples(h.dir, 13);
+    const next = [{ ...ORCHARD, edition: 2 }, PEARS];
+    await publish('2026-12-20T13:00:00Z', ...next);
+    assert.deepEqual(editionsIn(h.dir), ['1', '2']);
+    await publish('2026-12-21T11:59:00Z', ...next);
+    assert.deepEqual(editionsIn(h.dir), ['1', '2']);
+    await publish('2026-12-21T12:00:00Z', ...next);
+    assert.deepEqual(editionsIn(h.dir), ['2']);
+  } finally {
+    h.done();
+  }
+});
+
 test('a lost row-salt.key: nothing is copied, no key is made and no link touched; the way back and the way on are named', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD, GUIDE], files: { 'orchard.json': apples(12) } });
   fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
