@@ -64,7 +64,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
 }
-const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf, extensionNotes } = require('./hire-payment');
 const rq = require('./reactivation-queue.js');
 const {
@@ -5037,15 +5037,16 @@ program
       gateExternalSend,
       recordSendOutcome,
     });
+    if (result.otherTxid) console.warn(otherPaymentWarning(result));
+    if (!result.ok && result.told) result.told();
     if (!result.ok) fail(result.code, result.message, {
-      jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, retryable: result.retryable,
+      jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, otherTxid: result.otherTxid, retryable: result.retryable,
     });
     if (result.cancelled) {
       console.log('Cancelled.');
       process.exit(0);
     }
     if (result.resumed) say('An earlier extension payment had already gone out. It is reported; nothing new was requested or sent.');
-    if (result.otherTxid) console.warn(otherPaymentWarning(result));
     say(`✅ Extension ${result.extensionId} on job ${result.jobId}${result.paid ? ' paid' : ' requested (unpaid)'}`);
     if (result.txid) say(`   tx ${String(result.txid).substring(0, 16)}…`);
     if (pay && options.wait && result.pending) {
@@ -19157,7 +19158,7 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
     amount,
     platformTxid: (job.payment && job.payment.txid) || null,
     stamps: walletStamps(agentId),
-    askPlatform: async () => { const j = await client.getJob(job.id); return (j && j.payment && j.payment.txid) || null; },
+    askPlatform: () => paidByNow(client, job.id),
     lookup: (txid) => client.getTxStatus(txid),
     report: (txid) => client.recordPaymentCombined(job.id, txid),
     recordSend: (txid) => {

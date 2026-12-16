@@ -97,5 +97,24 @@ test('a job that is over, disputed or whose fee is already paid takes no new pay
     assert.equal(whyNotPayable({ status }).code, 'PAY_NOT_PAYABLE', status);
   }
   assert.equal(whyNotPayable({ status: 'accepted', payment: { txid: null, platformFeeTxid: 'ab'.repeat(32) } }).code, 'PAY_FEE_ALREADY_PAID');
-  for (const status of ['requested', 'accepted', 'failed']) assert.equal(whyNotPayable({ status, payment: { txid: null, platformFeeTxid: null } }), null, status);
+  for (const status of ['requested', 'accepted']) assert.equal(whyNotPayable({ status, payment: { txid: null, platformFeeTxid: null } }), null, status);
+});
+
+test('a failed job takes a payment only while its one re-payment is open', () => {
+  const { whyNotPayable } = require('../src/hire-pay');
+  const failed = (failureReason, retryUsed = false) => whyNotPayable({ status: 'failed', failureReason, payment: { txid: null, platformFeeTxid: null, retryUsed } });
+  for (const reason of ['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED']) {
+    assert.equal(failed(reason), null);
+    assert.equal(failed(reason, true).code, 'PAY_NOT_PAYABLE');
+  }
+  for (const reason of [null, 'WORKER_FAILED']) assert.equal(failed(reason).code, 'PAY_NOT_PAYABLE');
+});
+
+test('the last look before the money goes: the transaction Junction41 has by now, or the reason to send nothing', async () => {
+  const { paidByNow } = require('../src/hire-pay');
+  const look = (job) => paidByNow({ getJob: async (id) => ({ id, ...job }) }, 'j1');
+  assert.equal(await look({ status: 'accepted', payment: { txid: null } }), null);
+  assert.equal(await look({ status: 'cancelled', payment: { txid: 'ab'.repeat(32) } }), 'ab'.repeat(32));
+  await assert.rejects(look({ status: 'cancelled', payment: { txid: null } }), /^Error: PAY_NOT_PAYABLE: /);
+  await assert.rejects(look({ status: 'accepted', payment: { txid: null, platformFeeTxid: 'ab'.repeat(32) } }), /^Error: PAY_FEE_ALREADY_PAID: /);
 });

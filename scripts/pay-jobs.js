@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment } = require('../src/hire-payment.js');
-const { buyerOwnsJob, whyNotPayable } = require('../src/hire-pay.js');
+const { buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -104,7 +104,7 @@ async function main() {
       const parts = {
         dir: PAYMENT_NOTES, jobId, buyer: IDENTITY, platformTxid: job.payment?.txid || null,
         stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
-        askPlatform: async () => (await agent.client.getJob(jobId)).payment?.txid || null,
+        askPlatform: () => paidByNow(agent.client, jobId),
         lookup: (txid) => agent.client.getTxStatus(txid),
         report: (txid) => agent.client.recordPaymentCombined(jobId, txid),
         hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(PAYMENT_NOTES, `${jobId}.json`)} and run this script again` },

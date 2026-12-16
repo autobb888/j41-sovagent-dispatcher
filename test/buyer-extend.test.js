@@ -325,17 +325,63 @@ test('paid on the website while the command waits for the seller: that is the an
   assert.equal((await extend({ client: Object.assign(client, { getExtensions: mockClient(GPU, { list: client.list }).getExtensions }), p })).r.extensionId, 'ext-2');
 });
 
-test('not approved in time, then paid on the website: the same command says so once and buys nothing', async () => {
+// Junction41 records the payment at once; the extension stays approved until it has its blocks.
+const WAITING_FOR_A_BLOCK = { ...PAID, status: 'approved' };
+/** A request of this machine that the seller had not approved in time. */
+async function notApprovedInTime() {
   let t = 1e12;
   const client = mockClient(GPU, { approveAfter: Infinity });
   const p = payer({ stamp: OTHER });
-  const a = await extend({ client, p, now: () => t, sleep: async (ms) => { t += ms || 1000; }, waitMs: 10_000 });
-  assert.equal(a.r.code, 'EXTEND_NOT_APPROVED');
-  Object.assign(client.list[0], PAID);
-  const b = await extend({ client, p });
-  assert.deepEqual([b.r.ok, b.r.extensionId, b.r.txid, b.sent.length, asked(client)], [true, 'ext-1', PAID.agentTxid, 0, 1], b.r.message);
-  client.getExtensions = mockClient(GPU, { list: client.list }).getExtensions;
-  assert.equal((await extend({ client, p })).r.extensionId, 'ext-2');
+  const { r } = await extend({ client, p, now: () => t, sleep: async (ms) => { t += ms || 1000; }, waitMs: 10_000 });
+  assert.equal(r.code, 'EXTEND_NOT_APPROVED');
+  return { client, p };
+}
+
+test('not approved in time, then paid on the website: the same command says so once and buys nothing', async () => {
+  for (const state of [PAID, WAITING_FOR_A_BLOCK]) {
+    const { client, p } = await notApprovedInTime();
+    Object.assign(client.list[0], state);
+    const b = await extend({ client, p });
+    assert.deepEqual([b.r.ok, b.r.extensionId, b.r.txid, b.sent.length, asked(client)], [true, 'ext-1', PAID.agentTxid, 0, 1], b.r.message);
+    client.getExtensions = mockClient(GPU, { list: client.list }).getExtensions;
+    assert.equal((await extend({ client, p })).r.extensionId, 'ext-2');
+  }
+});
+
+test('approved and paid on the website while the command waits for the seller: that is the answer', async () => {
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  const { r, sent } = await extend({ client, sleep: async () => { Object.assign(client.list[0], WAITING_FOR_A_BLOCK); } });
+  assert.deepEqual([r.ok, r.txid, r.resumed, sent.length], [true, PAID.agentTxid, true, 0], r.message);
+});
+
+test('only the fee is paid on the website so far: nothing is sent or asked for, before the send and at the last look', async () => {
+  const feeOnly = { status: 'approved', feeTxid: PAID.feeTxid };
+  const { client, p } = await notApprovedInTime();
+  Object.assign(client.list[0], feeOnly);
+  const a = await extend({ client, p });
+  assert.deepEqual([a.r.code, a.r.extensionId, a.sent.length, asked(client)], ['PAY_FEE_ALREADY_PAID', 'ext-1', 0, 1], a.r.message);
+  const late = mockClient(GPU);
+  const real = late.getExtensions;
+  late.getExtensions = async () => {
+    const list = await real();
+    if (list[0] && list[0].status === 'approved') late.list[0].feeTxid = PAID.feeTxid;
+    return list;
+  };
+  const b = await extend({ client: late });
+  assert.deepEqual([b.r.code, b.sent.length], ['PAY_FEE_ALREADY_PAID', 0], b.r.message);
+});
+
+test('an earlier extension of another amount is no success of this command: it names that one, and the next run buys', async () => {
+  const a = await extend({ killed: true });
+  a.p.stamps.clear();
+  const b = await extend({ client: a.client, p: a.p, amount: 7 });
+  assert.deepEqual([b.r.ok, b.r.code, b.r.extensionId, b.r.txid, b.sent.length, asked(a.client)], [false, 'EXTEND_AMOUNT', 'ext-1', TX, 0, 1], b.r.message);
+  assert.match(b.r.message, /ext-1.* 5 .*paid.*Nothing new was sent/);
+  const c = await extend({ client: a.client, p: a.p, amount: 7 });
+  assert.deepEqual([c.r.ok, c.r.extensionId, c.r.amount], [true, 'ext-2', 7], c.r.message);
+  const w = await notApprovedInTime();
+  Object.assign(w.client.list[0], PAID);
+  assert.equal((await extend({ ...w, amount: 7 })).r.code, 'EXTEND_AMOUNT');
 });
 
 test('a request made with --no-pay and paid on the website is finished: the next extend is a new one', async () => {

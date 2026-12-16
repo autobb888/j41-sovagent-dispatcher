@@ -423,6 +423,12 @@ test('a --txid that was no payment of this job does not block it for good, and i
   const no = { report: async () => { throw refusal('INVALID_PAYMENT', 'no output to the seller'); } };
   await adoptPayment({ ...rig(dir, { args: no }).args, txid: TX2 });
   assert.deepEqual(await adoptPayment({ ...rig(dir).args, txid: TXID }), { ok: true, txid: TXID, resumed: true });
+  const twice = tmp();
+  await adoptPayment({ ...rig(twice, { args: no }).args, txid: TX2 });
+  const busyNow = { report: async () => { throw refusal('HTTP_503', 'try again', 503); } };
+  const second = await adoptPayment({ ...rig(twice, { args: busyNow }).args, txid: TXID });
+  assert.match(second.message, /If the id is right, do not pay again/);
+  assert.deepEqual(await payJobOnce(rig(twice).args), { ok: true, txid: TXID, resumed: true }, 'the id named last counts');
   const late = tmp();
   cutOff(late, OLD(), { state: 'named', txid: TX2 });
   const b = rig(late, { args: { ...no, again: true } });

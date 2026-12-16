@@ -62,12 +62,27 @@ function jobAlreadyPaid(job) {
 /** Statuses in which a job takes no new payment: the backend's NOT_PAYABLE_JOB_STATUSES, and the two in which money is on its way back. */
 const NOT_PAYABLE = new Set(['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'refunded', 'disputed']);
 
+/** A hire that failed for one of these may be paid once more (the backend's payments/retry.ts). */
+const RETRY_REASONS = new Set(['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED']);
+
+const feeAlreadyPaid = (what) => ({ code: 'PAY_FEE_ALREADY_PAID', message: `The platform fee of this ${what} is already paid, and this command would pay it again. Pay the seller on the website.` });
+
 /** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. */
 function whyNotPayable(job) {
   const status = String(job.status || '');
-  if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
   const p = job.payment || {};
-  if (p.platformFeeTxid && !p.txid) return { code: 'PAY_FEE_ALREADY_PAID', message: 'The platform fee of this job is already paid, and this command would pay it again. Pay the seller on the website.' };
+  if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
+  if (status === 'failed' && (p.retryUsed || !RETRY_REASONS.has(job.failureReason))) return { code: 'PAY_NOT_PAYABLE', message: 'This job has failed and takes no payment any more.' };
+  if (p.platformFeeTxid && !p.txid) return feeAlreadyPaid('job');
+  return null;
+}
+
+/** The last look before the money goes: the transaction Junction41 has for the job by now, or null. Throws when the job takes no payment any more. */
+async function paidByNow(client, jobId) {
+  const job = await client.getJob(jobId);
+  if (job.payment && job.payment.txid) return job.payment.txid;
+  const no = whyNotPayable(job);
+  if (no) throw new Error(`${no.code}: ${no.message}`);
   return null;
 }
 
@@ -95,4 +110,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, dualPayTxids, sendOutcome };
+module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };

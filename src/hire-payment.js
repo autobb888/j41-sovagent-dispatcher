@@ -203,8 +203,8 @@ async function adoptPayment(p) {
       const why = (e && e.message) || String(e);
       const no = { ok: false, code: 'PAY_NOT_REPORTED', txid: p.txid, mayPayAgain: false };
       if (NOT_THIS.has(e && e.code)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
-      if (!note) writeNote(file, { ...kept, state: 'named' });
-      return { result: { ...no, message: `Junction41 did not take the report of transaction ${p.txid}: ${why}. Nothing was sent. Do not pay again; run the same command again later.` } };
+      if (!note || note.state === 'named') writeNote(file, { ...kept, state: 'named' });
+      return { result: { ...no, message: `Junction41 did not take the report of transaction ${p.txid}: ${why}. Nothing was sent. If the id is right, do not pay again: run the same command again later. If it is wrong, run it with the right one.` } };
     }
     return { result: await done(p, file, kept, true) };
   });

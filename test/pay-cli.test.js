@@ -220,6 +220,17 @@ test('extend: the answer could not be written anywhere: the next extend gives it
   assert.deepEqual([s.broadcasts.length, s.extensions.length], [1, 1]);
 });
 
+test('extend for another amount than the one that was cut off: refused once with the earlier transaction, then it goes ahead', async (t) => {
+  const { s, run } = await scene(t);
+  s.job.status = 'in_progress';
+  await run(['extend', 'agent-1', JOB, '--amount', '1'], { deaf: true });
+  s.known = true;
+  const other = ['extend', 'agent-1', JOB, '--amount', '0.5'];
+  const second = await run(other);
+  assert.deepEqual([second.status, second.out.ok, second.out.code, second.out.extensionId, second.out.txid], [1, false, 'EXTEND_AMOUNT', 'ext-1', s.txid], JSON.stringify(second.out));
+  assert.notEqual((await run(other)).out.extensionId, 'ext-1');
+});
+
 test('pay: paid on the website after the command read the job: nothing is sent', async (t) => {
   const { s, run } = await scene(t, { paidMeanwhile: 'cd'.repeat(32) });
   const r = await run(['pay', 'agent-1', JOB]);

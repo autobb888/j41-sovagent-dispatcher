@@ -6,7 +6,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 
@@ -114,6 +114,11 @@ async function waitOldPending({ stamps, wait, force, resolvePending, clock, paus
 
 const sats = (n) => Math.round(Number(n) * 1e8);
 
+/** Junction41 has its payment. It stays 'approved' until that payment has its blocks. */
+const isPaid = (e) => e.status === 'paid' || Boolean(e.agentTxid);
+const onlyFeePaid = (e) => !isPaid(e) && Boolean(e.feeTxid);
+const FEE_PAID = feeAlreadyPaid('extension');
+
 /** The buyer's own request of this amount that is still to be paid, if there is one. */
 const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status === 'pending' || e.status === 'approved')
   && (e.kind || 'extension') === 'extension' && e.requester === job.buyerVerusId && Number(e.amount) === amount && !e.agentTxid && !e.feeTxid);
@@ -163,7 +168,11 @@ async function runBuyerExtend({
     return {
       dir: notesDir, jobId: ext.id, buyer: buyerAgentId, amount: Number(ext.amount), outputs, kind: 'extension', stamps, force,
       platformTxid: ext.agentTxid || null,
-      askPlatform: async () => (((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id) || {}).agentTxid || null,
+      askPlatform: async () => {
+        const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id) || {};
+        if (onlyFeePaid(fresh)) throw new Error(`${FEE_PAID.code}: ${FEE_PAID.message}`);
+        return fresh.agentTxid || null;
+      },
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
       report: (id) => {
@@ -181,6 +190,12 @@ async function runBuyerExtend({
     markTold(notesDir, ext.id);
     if (openRequest(notesDir) === ext.id) fs.rmSync(requestFile(notesDir), { force: true });
   };
+  /** What an earlier run bought. For a command that names another amount that is no success: its own is not bought. */
+  const earlier = (r) => (sats(r.amount) === sats(amt) ? r : {
+    ...refuse('EXTEND_AMOUNT', `An earlier extension, ${r.extensionId} of ${r.amount} (not ${amt}), is paid: transaction ${r.txid}. Nothing new was sent. To buy one of ${amt} as well, run this command again.`,
+      { id: r.extensionId }, { txid: r.txid, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }),
+    told: r.told,
+  });
   const paidElsewhere = (ext) => result(ext, { paid: true, resumed: true, txid: ext.agentTxid, agentTxid: ext.agentTxid, feeTxid: ext.feeTxid || null, told: told(ext) });
   const paidResult = (ext, outputs, txid, extra) => {
     const legs = dualPayTxids(outputs, txid);
@@ -208,7 +223,7 @@ async function runBuyerExtend({
         const outputs = note.outputs || extensionOutputs(job, Number(started.amount));
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
-        if (r.ok) return paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) });
+        if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }));
         if (!(payAgain && r.mayPayAgain)) return refuse(r.code, r.message, started, { txid: r.txid, retryable: r.retryable });
       } catch (e) {
         return refuseThrown(refuse, e, started);
@@ -217,8 +232,9 @@ async function runBuyerExtend({
       replaces = true;
     } else {
       const asked = openRequest(notesDir);
-      const paid = asked && list.find((e) => e.id === asked && e.status === 'paid');
-      if (paid) return paidElsewhere(paid);
+      const mine = asked && list.find((e) => e.id === asked);
+      if (mine && isPaid(mine)) return earlier(paidElsewhere(mine));
+      if (mine && onlyFeePaid(mine)) return refuse(FEE_PAID.code, FEE_PAID.message, mine);
       if (foundTxid) return refuse('EXTEND_FAILED', 'No extension of this job is waiting for a transaction on this machine.');
     }
   }
@@ -268,6 +284,7 @@ async function runBuyerExtend({
     }
     await sleep(pollMs);
   }
+  if (ext.agentTxid) return paidElsewhere(ext);
   const wrong = otherAmount(ext);
   if (wrong) return wrong;
 
