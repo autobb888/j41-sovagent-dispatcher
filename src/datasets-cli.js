@@ -29,8 +29,8 @@ const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboardin
 const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
-  buildEdition, readEdition, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, saltKeyFor, checkNewSaltKey,
-  makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
+  buildEdition, readEdition, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
+  saltKeyPath, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const {
@@ -168,8 +168,6 @@ async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, is
     if (isPreview) return { ok: true, newRowKey: saltKeyPath(agentDir), datasets: datasets.map((d) => summaryOf(d, {})) };
     const kept = makeSaltKey(agentDir);
     say(`Made a new ${saltKeyPath(agentDir)}. Save a copy of it beside keys.json.${kept ? ` What was there is kept as ${kept}.` : ''}`);
-  } else {
-    saltKeyFor(agentDir, published);
   }
 
   removeTemporary(agentDir);
