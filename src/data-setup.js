@@ -38,17 +38,6 @@ function datasetFilePath(file, agentDir) {
   return path.isAbsolute(file) ? file : path.join(agentDir, file);
 }
 
-/** For the door: each declared dataset's file by id (lenient: an entry without a string id and file is skipped). */
-function datasetFileMap(agentConfig, agentDir) {
-  const out = new Map();
-  const list = agentConfig && Array.isArray(agentConfig.datasets) ? agentConfig.datasets : [];
-  for (const d of list) {
-    if (!d || typeof d !== 'object' || typeof d.id !== 'string' || typeof d.file !== 'string' || !d.file) continue;
-    if (!out.has(d.id)) out.set(d.id, datasetFilePath(d.file, agentDir));
-  }
-  return out;
-}
-
 function datasetsRefusal(message, code = 'DATASETS_CONFIG') {
   return { ok: false, code, message: `agent-config.json datasets: ${message} Nothing was written.` };
 }
@@ -324,6 +313,5 @@ module.exports = {
   dataSetupNextLines,
   planDataSetup,
   catalogPathFor,
-  datasetFileMap,
   readDatasetsConfig,
 };

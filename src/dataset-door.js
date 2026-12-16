@@ -10,8 +10,9 @@
  *
  * A catalog dataset is served from what the PUBLISHED catalog says of it (fields, per-row price): the bytes whose hash
  * the chain names and Junction41 verified, not the local agent-config.json (which may hold edits not yet published).
- * The rows come from the file agent-config.json names for that id. The door's caps hold per dataset: 100 rows a page,
- * a JSON document over 32 MB is not parsed, a file of one JSON object per line is streamed.
+ * The rows come from the copy that `datasets publish` made of that edition (dataset-editions.js), never from the seller's
+ * own file. Without a whole copy the dataset is not served. Which rows fit a question is decided by the SDK's shared
+ * rules; the legacy dataset keeps its own. A page holds at most 100 rows.
  */
 
 const fs = require('fs');
@@ -24,9 +25,10 @@ const {
   quoteDataset, quoteDatasetPrice, paymentCoversQuote, paidDatasetRows, sameCurrency, MAX_DATASET_ROWS_PER_HIRE,
 } = require('./dataset-price');
 const { formatVrsc } = require('./wallet');
-const { compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
-const { validateCatalog } = require('./dataset-catalog');
-const { catalogPathFor, datasetFileMap } = require('./data-setup');
+const { checkQuestion, rowTest } = require('@junction41/sovagent-sdk/sovdata');
+const { checkV2Terms, normalizeV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
+const { catalogRecords, publishedCopy, scanRows } = require('./dataset-editions');
+const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
 const { keysAnswerNames } = require('./hire');
 
@@ -109,12 +111,8 @@ function buyerMatches(job, ...buyers) {
 // One paid response returns at most this many rows. Further rows use ?offset=.
 const MAX_DATASET_ROWS = 100;
 
-// A JSON document above this is not parsed. A line-oriented file still pages.
+// The legacy dataset as a JSON document above this is not parsed, and a dataset sold by contract is at most this large.
 const MAX_DATASET_BYTES = 32 * 1024 * 1024;
-
-// Parsed catalog-dataset documents kept in memory across requests, at most this many bytes of files (least recently
-// used first out), so a door with many datasets does not hold every document.
-const DOC_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 
 // The v2 terms in a quote URL: base64url of canonical JSON that is at most 8 KiB (Junction41's CANONICAL_MAX_BYTES).
 const MAX_TERMS_PARAM_CHARS = 11000;
@@ -172,13 +170,6 @@ function lineIsObject(line) {
   } catch {
     return false;
   }
-}
-
-/** A file of one JSON object per line: by its name (.jsonl, .ndjson), or two object lines at its start. */
-function isLineFile(file, size) {
-  if (/\.(jsonl|ndjson)$/i.test(file)) return true;
-  const lines = sampleLines(file, size);
-  return lines.length >= 2 && lineIsObject(lines[0]) && lineIsObject(lines[1]);
 }
 
 function tooLarge(size, byteCap) {
@@ -243,11 +234,11 @@ async function countJsonl(file, match) {
 // A quote is anonymous and counts a whole dataset. The door's event loop also carries the money-path webhooks, so:
 //  - at most SCAN_MAX_IN_FLIGHT quote scans run at once, across every agent and dataset; SCAN_QUEUE_MAX wait; past
 //    that a quote is refused busy (503, Retry-After: 5);
-//  - a count is kept (QUOTE_COUNT_CACHE_MAX, least recently used first out) per file version, published fields and
+//  - a count is kept (QUOTE_COUNT_CACHE_MAX, least recently used first out) per content, published fields and
 //    terms hash, so a repeated quote, and Junction41's quote at hire time, cost no scan;
 //  - one client (its address) may make QUOTE_MISSES_PER_MINUTE quotes a minute that need a scan (429); a counted one
 //    is never refused;
-//  - a scan of a parsed JSON document yields to the event loop every SCAN_YIELD_ROWS rows.
+//  - a scan yields to the event loop every 5,000 rows (dataset-editions.js scanRows).
 const SCAN_MAX_IN_FLIGHT = 2;
 const SCAN_QUEUE_MAX = 32;
 const SCAN_BUSY_RETRY_AFTER_S = 5;
@@ -255,9 +246,6 @@ const QUOTE_COUNT_CACHE_MAX = 1024;
 const QUOTE_MISSES_PER_MINUTE = 60;
 const QUOTE_WINDOW_MS = 60_000;
 const QUOTE_CLIENTS_MAX = 10_000;
-const SCAN_YIELD_ROWS = 5000;
-
-const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 
 /** At most `max` holders at once and `queue` waiting. acquire() is a promise of a release function, or null when full. */
 function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {}) {
@@ -285,7 +273,7 @@ function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {
   };
 }
 
-/** The counts kept per file version, fields and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
+/** The counts kept per content, fields and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
 function createCountCache() {
   return createLru(QUOTE_COUNT_CACHE_MAX);
 }
@@ -329,110 +317,27 @@ function createMissLimit({ perWindow = QUOTE_MISSES_PER_MINUTE, windowMs = QUOTE
   };
 }
 
-// ── catalog dataset files ───────────────────────────────────────────────────
+// ── catalog datasets ────────────────────────────────────────────────────────
 
 const unavailable = (message) => ({ error: 'DATASET_UNAVAILABLE', message });
+// The seller's log says which copy it is and how to repair it.
+const NO_COPY = unavailable('The seller cannot serve this dataset at the moment. Try again later.');
+const NO_ROW_PRICE = { error: 'DATASET_UNIT_PRICE', message: 'This dataset has no price per row. Its card says what the whole of it costs.' };
 
-/** The rows of a catalog dataset's JSON document: {"items": [...]} or a list. */
-function itemsOf(doc) {
-  if (Array.isArray(doc)) return doc;
-  return doc && Array.isArray(doc.items) ? doc.items : [];
-}
-
-function createDocCache(maxBytes = DOC_CACHE_MAX_BYTES) {
-  const map = new Map();
-  let total = 0;
-  return {
-    get(key) {
-      const hit = map.get(key);
-      if (!hit) return undefined;
-      map.delete(key);
-      map.set(key, hit);
-      return hit.value;
-    },
-    set(key, value, size) {
-      if (map.has(key)) {
-        total -= map.get(key).size;
-        map.delete(key);
-      }
-      if (size > maxBytes) return;
-      map.set(key, { value, size });
-      total += size;
-      while (total > maxBytes && map.size > 0) {
-        const [oldest, entry] = map.entries().next().value;
-        map.delete(oldest);
-        total -= entry.size;
-      }
-    },
-  };
-}
-
-/**
- * How a catalog dataset's file is read right now: { mode: 'jsonl' }, { mode: 'json', items }, or an error. Re-read when
- * the file changes (size, mtime or inode), so a seller who updates a file does not restart the door.
- */
-function datasetSource(file, byteCap, docCache) {
-  let st;
-  try { st = fs.statSync(file); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-  if (!st.isFile()) return unavailable('This dataset\'s file is missing on the seller\'s side.');
-  const key = `${file}|${st.size}|${st.mtimeMs}|${st.ino}`;
-  const cache = docCache || createDocCache(0);
-  const hit = cache.get(key);
-  if (hit) return hit;
-  let out;
-  if (isLineFile(file, st.size)) out = { mode: 'jsonl' };
-  else if (st.size > byteCap) out = tooLarge(st.size, byteCap);
-  else {
-    try {
-      out = { mode: 'json', items: itemsOf(JSON.parse(fs.readFileSync(file, 'utf8'))) };
-    } catch {
-      out = unavailable('This dataset\'s file could not be read as JSON on the seller\'s side.');
-    }
-  }
-  cache.set(key, out, out.items ? st.size : 64);
-  return out;
-}
-
-/**
- * One pass over a dataset's rows in file order: visit(row) for each row that matches, until it returns false. A line
- * file is streamed; a JSON document's rows are read from the parsed copy.
- */
-async function scanMatches(file, src, match, visit) {
-  if (src.mode === 'jsonl') {
-    const stream = fs.createReadStream(file, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    try {
-      for await (const line of rl) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let row;
-        try { row = JSON.parse(trimmed); } catch { continue; }
-        if (match(row) && visit(row) === false) break;
-      }
-    } finally {
-      rl.close();
-      stream.destroy();
-    }
-    return;
-  }
-  const items = src.items;
-  for (let i = 0; i < items.length; i += 1) {
-    if (i > 0 && i % SCAN_YIELD_ROWS === 0) await yieldToLoop();
-    if (match(items[i]) && visit(items[i]) === false) return;
+/** A scan of a published copy. One that turns out to be damaged gives NO_COPY, not a part of the answer. */
+async function scanned(scan) {
+  try {
+    return await scan();
+  } catch (e) {
+    if (e && e.code === 'DATASET_COPY_DAMAGED') return NO_COPY;
+    throw e;
   }
 }
 
-async function countSource(file, match, byteCap, docCache) {
-  const src = datasetSource(file, byteCap, docCache);
-  if (src.error) return src;
-  let count = 0;
-  await scanMatches(file, src, match, () => { count += 1; });
-  return { count };
-}
-
-/** The rows of a dataset file, counted as the door counts them (for the catalog's `rows`). */
-async function countDatasetRows(file, { byteCap = MAX_DATASET_BYTES } = {}) {
-  return countSource(file, (row) => !!row && typeof row === 'object' && !Array.isArray(row), byteCap, null);
+/** Whether a row fits, by the rules of the SDK, or why the question doesn't fit these fields. */
+function matcherFor({ where, q }, fields) {
+  const checked = checkQuestion({ buy: 'rows', where, q }, fields);
+  return checked.ok ? { match: rowTest(checked.question, fields) } : { error: 'DATASET_TERMS', message: checked.message };
 }
 
 function decodeTermsParam(raw) {
@@ -549,11 +454,11 @@ function createJobReadLimit({ perWindow = JOB_READS_PER_MINUTE, windowMs = QUOTE
 
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
-  // 2B Task 3: the dispatcher makes ONE gate and one parsed-document cache and gives both to the door and to every data
-  // contract's handler (cli.js datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
+  // 2B Task 3: the dispatcher makes ONE gate and gives it to the door and to every data contract's handler (cli.js
+  // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
   // count in the same bounded LRU (its keys start 'contract-query|', never a file path, so neither reads the other's).
-  scanGate = createScanGate(), docCache = createDocCache(), countCache = createCountCache(),
+  scanGate = createScanGate(), countCache = createCountCache(),
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -699,11 +604,11 @@ function createOrchardDoor({
   const quoteMisses = createMissLimit({ now });
   const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
   const openBuyerLimit = createMissLimit({ perWindow: OPEN_PER_BUYER_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
-  // A paid job's served-row count, min(matching, bought), per file version, fields, terms and rows bought (I-1 c).
+  // A paid job's served-row count, min(matching, bought), per content, fields, terms and rows bought (I-1 c).
   const paidCounts = createLru(QUOTE_COUNT_CACHE_MAX);
 
-  /** The key of a catalog dataset's count: the file version, the published fields, the terms. */
-  const countKeyOf = (dataFile, st, rec, termsHash) => [dataFile, st.size, st.mtimeMs, st.ino, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
+  /** The key of a catalog dataset's count: the copy's content, the published fields, the terms. */
+  const countKeyOf = (copy, rec, termsHash) => ['rows', copy.sha256, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
 
   /** Every scan of a dataset file (quote or paid page, catalog or legacy) holds one slot of the gate; full is busy. */
   async function gated(scan) {
@@ -732,10 +637,12 @@ function createOrchardDoor({
     });
   }
 
-  async function quoteCount(dataFile, match, rec, termsHash, clientIp) {
-    let st;
-    try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-    return limitedCount(countKeyOf(dataFile, st, rec, termsHash), clientIp, () => countSource(dataFile, match, byteCap, docCache));
+  async function quoteCount(copy, match, rec, termsHash, clientIp) {
+    return limitedCount(countKeyOf(copy, rec, termsHash), clientIp, () => scanned(async () => {
+      let count = 0;
+      await scanRows(copy.rowsFile, match, () => { count += 1; });
+      return { count };
+    }));
   }
 
   /** The legacy quote's count (the door's one legacy file; a missing file throws, as before, and the route answers the card). */
@@ -769,30 +676,12 @@ function createOrchardDoor({
 
   /** The published catalog: its exact bytes, and its records by id when it validates. */
   function catalogOf(seller) {
-    return cachedFile(catalogPathFor(seller.agentDir), (bytes) => {
-      const v = validateCatalog(bytes);
-      return { bytes, records: v.ok ? new Map(v.datasets.map((d) => [d.datasetId, d])) : null };
-    });
+    return cachedFile(catalogPathFor(seller.agentDir), (bytes) => ({ bytes, records: catalogRecords(seller.agentDir, bytes) }));
   }
 
   function recordOf(seller, datasetId) {
     const cat = catalogOf(seller);
     return cat && cat.records ? cat.records.get(datasetId) || null : null;
-  }
-
-  function datasetFileOf(seller, datasetId) {
-    const files = cachedFile(path.join(seller.agentDir, 'agent-config.json'),
-      (bytes) => datasetFileMap(JSON.parse(bytes.toString('utf8')), seller.agentDir));
-    return files ? files.get(datasetId) || null : null;
-  }
-
-  function matcherFor(where, q, rec) {
-    try {
-      return { match: compileFilter({ where, q }, rec.fields) };
-    } catch (e) {
-      if (e instanceof FilterRefusal) return { error: 'DATASET_TERMS', message: e.message };
-      throw e;
-    }
   }
 
   return {
@@ -945,22 +834,23 @@ function createOrchardDoor({
     },
     /**
      * A count and a price for v2 terms (base64url of their canonical JSON), never a row. null when the agent or the
-     * dataset is unknown; { error } when the terms are refused or the file cannot be read.
+     * dataset is unknown; { error } when the terms are refused, it has no price per row, or its copy cannot be read.
      */
     async quoteDataset(iAddress, datasetId, termsParam, { clientIp } = {}) {
       const seller = sellerOf(iAddress);
       if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
       const rec = recordOf(seller, datasetId);
       if (!rec) return null;
+      if (!rec.pricing) return NO_ROW_PRICE;
       const decoded = decodeTermsParam(termsParam);
       if (!decoded.ok) return { error: 'DATASET_TERMS', message: decoded.message };
       const checked = checkV2Terms(decoded.value, { datasetId, fields: rec.fields });
       if (!checked.ok) return { error: 'DATASET_TERMS', message: checked.message };
-      const dataFile = datasetFileOf(seller, datasetId);
-      if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
-      const m = matcherFor(checked.terms.where, checked.terms.q, rec);
+      const m = matcherFor(checked.terms, rec.fields);
       if (m.error) return m;
-      const counted = await quoteCount(dataFile, m.match, rec, checked.hash, clientIp);
+      const copy = publishedCopy(seller.agentDir, rec);
+      if (!copy) return NO_COPY;
+      const counted = await quoteCount(copy, m.match, rec, checked.hash, clientIp);
       if (counted.error) return counted;
       // Final fix wave (I-1 d): one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows, so a larger question has no price.
       if (counted.count > MAX_DATASET_ROWS_PER_HIRE) {
@@ -1002,19 +892,21 @@ function createOrchardDoor({
       }
       const rec = recordOf(seller, datasetId);
       if (!rec) return unavailable('This dataset is not in the seller\'s published catalog.');
-      const dataFile = datasetFileOf(seller, datasetId);
-      if (!dataFile) return unavailable('This dataset has no file on the seller\'s side.');
-      const m = matcherFor(terms.where, terms.q, rec);
+      if (rec.kind !== 'rows') return unavailable('This dataset is a file and has no rows.');
+      const m = matcherFor(terms, rec.fields);
       if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
+      const copy = publishedCopy(seller.agentDir, rec);
+      if (!copy) return NO_COPY;
       // Fix round 1 (I2): the job bought floor(amount / per-row price) rows, in the dataset's currency. It is served the
       // first that many matching rows in file order, so rows the seller adds later never make a paid job short. The
       // price is the one the job was hired at (final fix wave, M-3), else the catalog's now (a job from before it was
       // recorded).
       const pricing = hiredPricing(paid.job) || rec.pricing;
-      if (!sameCurrency(paid.job.currency, pricing && pricing.currency)) {
+      if (!pricing) return NO_ROW_PRICE;
+      if (!sameCurrency(paid.job.currency, pricing.currency)) {
         return {
           error: 'DATASET_CURRENCY_MISMATCH',
-          message: `This dataset is priced in ${pricing && pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
+          message: `This dataset is priced in ${pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
         };
       }
       const bought = paidDatasetRows({ paid: paid.job.amount, pricing });
@@ -1027,48 +919,38 @@ function createOrchardDoor({
         };
       }
       // How many of the paid rows there are (min(matching, bought)): from the quote's count of these terms or a kept
-      // paid count, both per file version (final fix wave, I-1 c). Unknown, this page's pass counts them (it stops at the
+      // paid count, both per content (final fix wave, I-1 c). Unknown, this page's pass counts them (it stops at the
       // paid count) and keeps the number; known, the pass stops at this page's end, and a page past the paid rows reads
-      // nothing. Each pass holds one slot of the scan gate.
-      /** The paid count's key and the count kept for the file as it is now (quoted or paid), or an error. */
-      const version = () => {
-        let st;
-        try { st = fs.statSync(dataFile); } catch { return unavailable('This dataset\'s file is missing on the seller\'s side.'); }
-        const countKey = countKeyOf(dataFile, st, rec, terms.hash);
-        const paidKey = `${countKey}|${bought.rows}`;
+      // nothing. Each pass holds one slot of the scan gate. A page that waits while another edition is published is
+      // served from the one it began with: the rows and the count are of one copy.
+      const countKey = countKeyOf(copy, rec, terms.hash);
+      const paidKey = `${countKey}|${bought.rows}`;
+      const knownTotal = () => {
         const quoted = quoteCounts.get(countKey);
-        return { paidKey, total: quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey) };
+        return quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey);
       };
-      const before = version();
-      if (before.error) return before;
-      let total = before.total;
+      let total = knownTotal();
       const start = pageOffset(query);
       const items = [];
       if (total === undefined || start < total) {
         let served = 0;
-        const scanned = await gated(async () => {
-          // 2B final fix wave (M4): the file's version is read again under the gate. A file replaced while this page
-          // waited is served, and its count kept, as the new version: never its rows under the old version's count.
-          const now = version();
-          if (now.error) return now;
-          total = now.total;
+        const failed = await gated(() => scanned(async () => {
+          total = knownTotal(); // another page may have counted while this one waited
           if (total !== undefined && start >= total) return null;
           const stopAt = total === undefined ? bought.rows : Math.min(start + MAX_DATASET_ROWS, total);
           const end = Math.min(start + MAX_DATASET_ROWS, stopAt);
-          const src = datasetSource(dataFile, byteCap, docCache);
-          if (src.error) return src;
-          await scanMatches(dataFile, src, m.match, (row) => {
+          await scanRows(copy.rowsFile, m.match, (row) => {
             if (served >= start && served < end) items.push(row);
             served += 1;
             return served < stopAt;
           });
           if (total === undefined) {
             total = served;
-            paidCounts.set(now.paidKey, total);
+            paidCounts.set(paidKey, total);
           }
           return null;
-        });
-        if (scanned) return scanned;
+        }));
+        if (failed) return failed;
       }
       const offset = Math.min(start, total);
       const next = offset + items.length;
@@ -1095,14 +977,10 @@ module.exports = {
   unitPriceByAgent,
   primaryAddressesVia,
   createScanGate,
-  createDocCache,
   createCountCache,
-  datasetSource,
-  scanMatches,
   SCAN_BUSY_RETRY_AFTER_S,
   SCAN_MAX_IN_FLIGHT,
   SCAN_QUEUE_MAX,
-  SCAN_YIELD_ROWS,
   QUOTE_COUNT_CACHE_MAX,
   QUOTE_MISSES_PER_MINUTE,
   JOB_VIEW_TTL_MS,
@@ -1113,7 +991,6 @@ module.exports = {
   OPEN_TS_SKEW_S,
   DATA_OPEN_BODY_LIMIT,
   termsFromJob,
-  countDatasetRows,
   windowExpiresMs,
   MAX_DATASET_ROWS,
   MAX_DATASET_BYTES,

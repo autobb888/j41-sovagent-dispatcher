@@ -51,4 +51,13 @@ function buildCatalog(datasets) {
   return { bytes, hash: r.hash };
 }
 
-module.exports = { validateCatalog, buildCatalog };
+/**
+ * The currency of a dataset's record, also of one priced only as a whole: pricing and wholePrice are always in one
+ * currency. null when the record names none.
+ */
+function datasetCurrency(record) {
+  const price = record && (record.pricing || record.wholePrice);
+  return price && typeof price.currency === 'string' && price.currency ? price.currency : null;
+}
+
+module.exports = { validateCatalog, buildCatalog, datasetCurrency };

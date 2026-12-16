@@ -5,9 +5,9 @@
  * the receipt; this module only turns one query into one answer.
  *
  * The query is the sealed request POST /data/query, its body {"where":[…], "q": text, "offset": n}, at most 16 KB:
- *  - `where` and `q` follow the v2 dataset terms' rules (dataset-filter.js checkFilter: ops by field type, values of the
- *    declared type, no unsafe text, ≤ 8 conditions, ≤ 32 `in` values, q as Junction41 accepts it), checked against the
- *    dataset's PUBLISHED fields as they are now; `offset` is an integer ≥ 0 (absent: 0). Each field is optional;
+ *  - `where` and `q` follow the SDK's shared rules for a question (checkQuestion: ops by field type, values of the
+ *    declared type, no unsafe text, ≤ 8 conditions, ≤ 32 `in` values), checked against the dataset's PUBLISHED fields as
+ *    they are now; `offset` is an integer ≥ 0 (absent: 0). Each field is optional;
  *  - the dataset is the contract's, never the body's: a body naming one, or any other key, is refused.
  * The answer is the compact JSON {"rows":[…],"total":n,"nextOffset":n|null}: the matching rows from `offset` in file
  * order, at most 100 and at most 1 MB of answer bytes (a page that would pass 1 MB ends at the last row that fits, with
@@ -19,9 +19,10 @@
  * 500 row_too_large (one row alone passes 1 MB); 504 query_timeout (the filter ran past 20 s). Each is an answer, with
  * a receipt. A 410 also tells the runtime (onUnservable), which ends the contract by the seller (seller_revoked, I2):
  * a dataset that answers no more queries is not left sold.
- * The dataset's file is read through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate): when
+ * The rows are read from the copy that `datasets publish` made of the published edition (dataset-editions.js), never from
+ * the seller's own file, through the dispatcher's ONE scan gate, the door's (dataset-door.js createScanGate): when
  * it is full, or no slot comes within the pool's 30 s, the answer is { busy, retryAfter } and the engine refuses the
- * query 503 dataset_busy with Retry-After (a slot that comes later is handed straight back). A file that cannot be read
+ * query 503 dataset_busy with Retry-After (a slot that comes later is handed straight back). A copy that cannot be read
  * is { unavailable }, which the engine refuses 503 dataset_unavailable: a refusal, never an answer (fix round 1, M5). A
  * buyer gone by the time the gate is held ({ gone }) is not scanned for.
  *
@@ -33,11 +34,12 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { checkFilter, compileFilter, DATASET_ID_RE } = require('./dataset-filter');
-const { datasetSource, scanMatches, createCountCache, MAX_DATASET_BYTES, SCAN_BUSY_RETRY_AFTER_S } = require('./dataset-door');
+const { checkQuestion, rowTest } = require('@junction41/sovagent-sdk/sovdata');
+const { DATASET_ID_RE } = require('./dataset-filter');
+const { createCountCache, MAX_DATASET_BYTES, SCAN_BUSY_RETRY_AFTER_S } = require('./dataset-door');
+const { catalogRecords, publishedCopy, scanRows } = require('./dataset-editions');
 const { QUEUE_WAIT_MS } = require('./access-contract-admission');
-const { validateCatalog } = require('./dataset-catalog');
-const { catalogPathFor, datasetFileMap } = require('./data-setup');
+const { catalogPathFor } = require('./data-setup');
 
 /** The content path of a data contract (never a /j41/ path: those are control paths). */
 const DATA_QUERY_PATH = '/data/query';
@@ -57,11 +59,11 @@ const UNAVAILABLE = Object.freeze({ unavailable: true });
 const sha256Hex = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
 /**
- * The key of a query's count: the file version, the published fields and the filter as checked. It starts
- * 'contract-query|', and a door key starts with the file's path, so the two never read each other's counts.
+ * The key of a query's count: the file version, the published fields and the question as checked. It starts
+ * 'contract-query|', and no key of the door does, so the two never read each other's counts.
  */
-const countKeyOf = (file, st, fields, where, q) => ['contract-query', file, st.size, st.mtimeMs, st.ino,
-  sha256Hex(JSON.stringify(fields)), sha256Hex(JSON.stringify({ where, q }))].join('|');
+const countKeyOf = (file, st, fields, question) => ['contract-query', file, st.size, st.mtimeMs, st.ino,
+  sha256Hex(JSON.stringify(fields)), sha256Hex(JSON.stringify(question))].join('|');
 
 /** The gate's slot within ms, else null; a slot that comes after that is released at once. */
 function slotWithin(slot, ms) {
@@ -81,11 +83,11 @@ function slotWithin(slot, ms) {
 
 /**
  * 2B final fix wave (I1, I2): why a data contract's dataset can no longer be served, or null.
- *   dataset_undeclared  no longer in the published catalog or agent-config.json (resolve gave null);
+ *   dataset_undeclared  no longer in the published catalog or agent-config.json, or a file there (resolve gave null);
  *   dataset_retired     retired in either;
- *   dataset_too_large   its file is over the cap: MAX_DATASET_BYTES, 32 MB, which a query reads well inside its 20 s.
+ *   dataset_too_large   its copy is over the cap: MAX_DATASET_BYTES, 32 MB, which a query reads well inside its 20 s.
  * And 'dataset_unavailable', which is no reason to end (2B fix wave 2, N2): the config, the catalog or the dataset's
- * file could not be read right now (an owner's edit, a file being replaced), so nothing is known of the dataset. Its
+ * copy could not be read right now (an owner's edit, a damaged copy), so nothing is known of the dataset. Its
  * queries are refused 503 dataset_unavailable, uncharged; a pending end waits; a new contract is not answered yet.
  * @param {{file: string, status: string}|{unreadable: true}|null} ds - agentDatasets(agentDir).resolve(id)
  */
@@ -136,13 +138,12 @@ function answerSize(rowBytes, k, total, next) {
  * @param {(datasetId: string) => ({file: string, fields: Array, status: string}|null)} o.datasets - the dataset as this
  *   seller serves it now (agentDatasets(agentDir).resolve), null when it is no longer published or declared
  * @param {{acquire(): (Promise<Function>|null)}} o.scanGate - the dispatcher's one scan gate (the door's)
- * @param {object} [o.docCache] - the door's parsed-document cache, shared
  * @param {{get(key:string):number|undefined, set(key:string, n:number):void}} [o.countCache] - the dispatcher's count
  *   cache, shared with the door (none given: one of its own)
  * @param {(rec: object, why: string) => void} [o.onUnservable] - 2B final fix wave (I2): told when a query finds the
  *   contract's dataset unservable (unservableReason), so the runtime ends the contract; it must not throw
  */
-function createDataHandler({ datasets, scanGate, docCache = null, countCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS,
+function createDataHandler({ datasets, scanGate, countCache = null, now = Date.now, timeoutMs = QUERY_TIMEOUT_MS,
   gateWaitMs = GATE_WAIT_MS, byteCap = MAX_DATASET_BYTES, onUnservable = () => {} } = {}) {
   if (!scanGate || typeof scanGate.acquire !== 'function') throw new Error('A data handler reads through the dispatcher\'s scan gate; none was given');
   if (typeof datasets !== 'function') throw new Error('A data handler needs the agent\'s datasets');
@@ -159,7 +160,7 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
    * One scan: the page from `offset` within the bounds. With the total unknown it reads the whole file and counts it
    * (`counted`); known, it stops at the page's end. Throws TIMEOUT past the deadline.
    */
-  async function page(file, src, match, offset, known) {
+  async function page(file, match, offset, known) {
     const deadline = now() + timeoutMs;
     const timed = (row) => {
       stats.rowsRead += 1;
@@ -171,7 +172,7 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
     let kept = '{"rows":['.length;
     let full = false;
     let seen = 0;
-    await scanMatches(file, src, timed, (r) => {
+    await scanRows(file, timed, (r) => {
       if (seen >= offset && !full && rows.length < MAX_QUERY_ROWS) {
         const b = Buffer.byteLength(JSON.stringify(r), 'utf8');
         // Keep rows while they alone fit; the exact size, with the tail, is settled below.
@@ -219,9 +220,9 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
     const ds = DATASET_ID_RE.test(String(rec && rec.datasetId)) ? datasets(rec.datasetId) : null;
     if (ds && ds.unreadable) return UNAVAILABLE;
     if (!ds || ds.status !== 'active') return unservable(rec, unservableReason(ds, byteCap));
-    const checked = checkFilter({ where: query.where, q: query.q }, ds.fields);
+    const checked = checkQuestion({ buy: 'rows', where: query.where === undefined ? [] : query.where, q: query.q }, ds.fields);
     if (!checked.ok) return reply(400, 'bad_query', checked.message);
-    const match = compileFilter({ where: checked.where, q: checked.q }, ds.fields);
+    const match = rowTest(checked.question, ds.fields);
     /**
      * The count's key and the count kept for the file as it is now; null when the file cannot be read; TOO_LARGE when it
      * is over the cap (2B final fix wave, I1: never read, under the gate too).
@@ -230,7 +231,7 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
       let st;
       try { st = fs.statSync(ds.file); } catch { return null; }
       if (st.isFile() && st.size > byteCap) return TOO_LARGE;
-      const key = countKeyOf(ds.file, st, ds.fields, checked.where, checked.q);
+      const key = countKeyOf(ds.file, st, ds.fields, checked.question);
       return { key, known: counts.get(key) };
     };
     let v = version();
@@ -251,14 +252,13 @@ function createDataHandler({ datasets, scanGate, docCache = null, countCache = n
       if (v === TOO_LARGE) return unservable(rec, 'dataset_too_large');
       if (v.known !== undefined && query.offset >= v.known) return ok({ rows: [], total: v.known, nextOffset: null });
       const { key, known } = v;
-      const src = datasetSource(ds.file, byteCap, docCache);
-      if (src.error) return UNAVAILABLE;
       let p;
       try {
-        p = await page(ds.file, src, match, query.offset, known);
+        p = await page(ds.file, match, query.offset, known);
       } catch (e) {
         // 2B final fix wave (I1): the time is the file's to read, whatever the filter; a narrower one is no faster.
         if (e === TIMEOUT) return reply(504, 'query_timeout', `The seller could not read this dataset within ${Math.round(timeoutMs / 1000)} s. Ask again later; this query is not charged.`);
+        if (e && e.code === 'DATASET_COPY_DAMAGED') return UNAVAILABLE;
         throw e;
       }
       if (p.counted !== undefined) counts.set(key, p.counted);
@@ -297,46 +297,43 @@ function fileReader(parse) {
 }
 
 /** The published catalog's records by id (the exact bytes whose hash is on chain); throws when it does not validate. */
-const readCatalog = (bytes) => {
-  const v = validateCatalog(bytes);
-  if (!v.ok) throw new Error('the catalog does not validate');
-  return new Map(v.datasets.map((d) => [d.datasetId, d]));
+const readCatalog = (agentDir) => (bytes) => {
+  const records = catalogRecords(agentDir, bytes);
+  if (!records) throw new Error('the catalog does not validate');
+  return records;
 };
 
 /** What could not be read: neither there nor gone (2B fix wave 2, N2). */
 const UNREADABLE = Object.freeze({ unreadable: true });
 
 /**
- * agent-config.json's datasets by id: the file (as the door reads it) and the status (default active). Throws when the
- * list itself cannot be trusted to say what is absent: not an object, `datasets` not a list, or an entry with no id (a
- * typo: which dataset it is, is not known). An entry that is there but says neither what to serve nor that it is
- * retired is UNREADABLE. A config with no `datasets` declares none.
+ * agent-config.json's datasets by id: the status (default active). Throws when the list itself cannot be trusted to say
+ * what is absent: not an object, `datasets` not a list, or an entry with no id (a typo: which dataset it is, is not
+ * known). An entry with another status is UNREADABLE. A config with no `datasets` declares none.
  */
-const readLocal = (agentDir) => (bytes) => {
+const readLocal = (bytes) => {
   const cfg = JSON.parse(bytes.toString('utf8'));
   if (!isPlainObject(cfg) || (cfg.datasets !== undefined && !Array.isArray(cfg.datasets))) throw new Error('no datasets list');
-  const files = datasetFileMap(cfg, agentDir);
   const out = new Map();
   for (const d of cfg.datasets || []) {
     if (!d || typeof d.id !== 'string') throw new Error('a datasets entry with no id');
     if (out.has(d.id)) continue;
     const status = d.status === undefined ? 'active' : d.status;
-    if (status === 'retired') out.set(d.id, { id: d.id, file: files.get(d.id) || null, status });
-    else out.set(d.id, status === 'active' && files.has(d.id) ? { id: d.id, file: files.get(d.id), status } : UNREADABLE);
+    out.set(d.id, status === 'active' || status === 'retired' ? { id: d.id, status } : UNREADABLE);
   }
   return out;
 };
 
 /**
- * One data agent's datasets. local(id): its own agent-config.json entry ({id, file, status}) or null — what the seller
- * declares (accept checks it). resolve(id): what a query is served from — the PUBLISHED record's fields and status (as
- * the door serves a catalog dataset, design §3.5) with the file agent-config.json names; retired when either says so;
- * null when either no longer has it. Each is { unreadable: true } when the file it needs could not be read: the dataset
- * is then neither served nor taken as gone (2B fix wave 2, N2).
+ * One data agent's datasets. local(id): its own agent-config.json entry ({id, status}) or null — what the seller
+ * declares (accept checks it). resolve(id): what a query is served from — the PUBLISHED record's fields and status, and
+ * the copy of its edition (as the door serves a catalog dataset, design §3.5); retired when either says so, and then
+ * without a file; null when either no longer has it as rows. Each is { unreadable: true } when a file it needs could not be
+ * read, the copy too: the dataset is then neither served nor taken as gone (2B fix wave 2, N2).
  */
 function agentDatasets(agentDir) {
-  const catalog = fileReader(readCatalog);
-  const config = fileReader(readLocal(agentDir));
+  const catalog = fileReader(readCatalog(agentDir));
+  const config = fileReader(readLocal);
   const local = (id) => {
     const m = config(path.join(agentDir, 'agent-config.json'));
     return m ? m.get(id) || null : UNREADABLE;
@@ -352,8 +349,11 @@ function agentDatasets(agentDir) {
       const rec = published(id);
       const own = local(id);
       if ((rec && rec.unreadable) || (own && own.unreadable)) return UNREADABLE;
-      if (!rec || !own) return null;
-      return { file: own.file, fields: rec.fields, status: rec.status === 'active' && own.status === 'active' ? 'active' : 'retired' };
+      // Published as a file now: the rows that were sold are no longer there.
+      if (!rec || !own || rec.kind !== 'rows') return null;
+      if (rec.status !== 'active' || own.status !== 'active') return { file: null, fields: rec.fields, status: 'retired' };
+      const copy = publishedCopy(agentDir, rec);
+      return copy ? { file: copy.rowsFile, fields: rec.fields, status: 'active' } : UNREADABLE;
     },
   };
 }
@@ -361,7 +361,7 @@ function agentDatasets(agentDir) {
 /** True when the agent's published catalog has an active dataset with contract terms (it sells data by contract). */
 function sellsDataByContract(agentDir) {
   let records;
-  try { records = readCatalog(fs.readFileSync(catalogPathFor(agentDir))); } catch { return false; } // asked again at each profile sync
+  try { records = readCatalog(agentDir)(fs.readFileSync(catalogPathFor(agentDir))); } catch { return false; } // asked again at each profile sync
   return [...records.values()].some((d) => d.status === 'active' && d.contractTerms !== undefined);
 }
 

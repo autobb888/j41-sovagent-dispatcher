@@ -17,7 +17,7 @@ const CHECK_IDS = Object.freeze([
   'os', 'node', 'package',
   'docker.cli', 'docker.daemon', 'docker.sock', 'docker.group',
   'image.job-agent', 'image.gpu-jail',
-  'clock', 'runtime', 'llm', 'identity', 'fee-tank',
+  'clock', 'runtime', 'llm', 'identity', 'backup', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
   'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
@@ -40,6 +40,38 @@ function classifyDockerError(err) {
     return 'daemon-down';
   }
   return 'unknown';
+}
+
+/** The first version of each line without CVE-2026-21717. Lines 21 and 23 ended before the fix; 26 came after it. */
+const NODE_FIXED = { 20: [20, 2], 22: [22, 2], 24: [14, 1], 25: [8, 2] };
+
+/** What to say about a Node version that one crafted JSON text stops for many seconds, or null. */
+function nodeWarning(version) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
+  if (!m) return null;
+  const [major, minor, patch] = m.slice(1).map(Number);
+  if (major >= 26) return null;
+  const fix = NODE_FIXED[major];
+  if (fix && (minor > fix[0] || (minor === fix[0] && patch >= fix[1]))) return null;
+  return `Node ${version} has a known fault (CVE-2026-21717): one crafted JSON text sent to this dispatcher stops it for many seconds. `
+    + `Fixed in ${Object.entries(NODE_FIXED).map(([line, at]) => [line, ...at].join('.')).join(', ')}.`;
+}
+
+/**
+ * The files that nobody can make again, beside each sovagent's keys.json: the key of the row salts (a published
+ * edition's rows can be proved with it only) and the seed of the keys made for each job.
+ */
+const BACKUP_FILES = ['datasets/row-salt.key', 'seal-seed.json'];
+
+function backupCheck(identities, agentsDir, fileSystem) {
+  const named = BACKUP_FILES.map((file) => {
+    const ids = identities.map((r) => r.id).filter((id) => fileSystem.existsSync(path.join(agentsDir, id, ...file.split('/'))));
+    const shown = ids.slice(0, 3).map((id) => id.slice(0, 40)).join(', ');
+    return ids.length && `${file} (${shown}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''})`;
+  }).filter(Boolean);
+  return named.length
+    ? mkCheck('backup', 'Backup', 'pass', `beside keys.json, also save: ${named.join(', ')}. They cannot be made again. In ${agentsDir}/<id>/`)
+    : mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
 }
 
 function nodeMajor(version) {
@@ -551,7 +583,8 @@ async function runDoctor(opts = {}) {
       'nvm install 22',
       '# Do not: apt install nodejs\nnvm install 22\n# or official tarball → ~/.local/node  https://nodejs.org/dist/'));
   } else {
-    checks.push(mkCheck('node', 'Node.js', 'pass', `${deps.nodeVersion}`));
+    const warning = nodeWarning(deps.nodeVersion);
+    checks.push(warning ? mkCheck('node', 'Node.js', 'warn', warning, 'nvm install 22') : mkCheck('node', 'Node.js', 'pass', `${deps.nodeVersion}`));
   }
 
   // package
@@ -758,6 +791,8 @@ async function runDoctor(opts = {}) {
   } else {
     checks.push(mkCheck('identity', 'Identities', 'pass', formatIdentitySummary(identities)));
   }
+
+  checks.push(backupCheck(identities, agentsDir, deps.fs));
 
   // fee-tank
   const tanks = identities.map((r) => r.feeTank).filter(Boolean);
@@ -1032,6 +1067,7 @@ module.exports = {
   CLOCK_SKEW_MS,
   CANONICALIZE_PIN,
   nodeMajor,
+  nodeWarning,
   runDoctor,
   formatDoctorTable,
   formatIdentitySummary,

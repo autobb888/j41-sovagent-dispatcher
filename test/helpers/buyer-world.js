@@ -103,7 +103,7 @@ async function buyerWorld({
       if (!record.contractTerms || !record.contractTermsHash) throw err(400, 'terms_unavailable');
       terms = record.contractTerms;
       termsHash = srv.dataTermsHash || record.contractTermsHash;
-      currency = record.pricing.currency;
+      currency = (record.pricing || record.wholePrice).currency;
     }
     const price = f.mode === 'pass' ? terms.termOptions.find((o) => o.days === Number(f.term)).passPrice : String(f.price);
     const p = {

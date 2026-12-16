@@ -37,6 +37,7 @@ const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { intakeKeypair } = require('./access-contract-intake');
 const { modeSold } = require('./contract-modes');
+const { datasetCurrency } = require('./dataset-catalog');
 
 /** States that hold a capacity slot. */
 const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
@@ -244,7 +245,7 @@ function createSellerEngine({
     const terms = d.contractTerms === null || d.contractTerms === undefined ? null : parseContractTerms(d.contractTerms, 'data');
     // The contract's own hash is compared with this one in step 4, as a listing's is.
     if (!terms || termsHash(terms) !== d.contractTermsHash) return { refuse: 'terms_mismatch' };
-    if (!d.pricing || d.pricing.currency !== c.currency) return { refuse: 'currency_mismatch' };
+    if (datasetCurrency(d) !== c.currency) return { refuse: 'currency_mismatch' };
     return { view: { termsHash: d.contractTermsHash, terms, payAddresses: [...payAddresses], sovguard: false, sgEpoch: 0 } };
   }
 

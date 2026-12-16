@@ -28,8 +28,8 @@ async function wired(t, { data = false, rules = {}, world = {} } = {}) {
   const state = { agents: [AGENT], agentSessions: new Map([[AGENT.id, { agent: { client }, authedAt: Date.now() }]]) };
   let serveOpts = {};
   if (data) {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wired-')), 'rows.json');
-    fs.writeFileSync(file, JSON.stringify({ items: [{ id: 1, color: 'red' }, { id: 2, color: 'green' }, { id: 3, color: 'red' }] }));
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wired-')), 'rows.jsonl');
+    fs.writeFileSync(file, '{"id":1,"color":"red"}\n{"id":2,"color":"green"}\n{"id":3,"color":"red"}\n');
     const ds = { file, fields: [{ name: 'id', type: 'number' }, { name: 'color', type: 'string' }], status: 'active' };
     serveOpts = { data: createDataHandler({ datasets: (id) => (id === DATASET ? ds : null), scanGate: createScanGate() }) };
   }

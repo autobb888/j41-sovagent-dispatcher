@@ -1,11 +1,8 @@
 'use strict';
 /**
- * Stage 2A Task 7: the v2 dataset filter (design 2026-12-15 §3.4). The seller's door runs it over a catalog dataset's
- * rows for a quote and for a paid job's rows; plan 2B runs it for a contract query. Junction41 never runs a filter: it
- * checks and hashes the terms (wt-j41-contracts src/marketplace/dataset-terms.ts, acceptV2), and this module checks
- * them by the same rules, so a filter Junction41 would refuse matches nothing here.
- *
- * The rules (binding rulings of Task 5, pinned by the backend's refusal goldens):
+ * Stage 2A Task 7: the form of v2 dataset terms (design 2026-12-15 §3.4), checked by the buyer before it signs and by
+ * the seller's door before it counts. The rules are Junction41's (src/marketplace/dataset-terms.ts, acceptV2; binding
+ * rulings of Task 5, pinned by the backend's refusal goldens):
  *  - at most 8 conditions {field, op, value}; the field is one the dataset declares;
  *  - eq and in fit every type; gte and lte a number field only; contains a string field only (so an enum or a boolean
  *    field takes eq and in);
@@ -14,16 +11,8 @@
  *  - no string (in a value or in q) holds C0 (U+0000-U+001F), DEL, C1 (U+0080-U+009F), U+2028/U+2029 or a lone
  *    surrogate; q is a question as Junction41 accepts it (lower case, at most 200 characters).
  *
- * How a row matches (the seller's semantics; Junction41 does not evaluate):
- *  - every condition holds, and q when it is not empty;
- *  - a row is a JSON object; a condition reads the row's OWN property of that name (never a prototype member);
- *  - values are compared with the declared type and never coerced: the text "150" is not the number 150, "true" is not
- *    true; eq on a string is exact;
- *  - gte and lte are inclusive bounds on a finite number;
- *  - contains is a substring of a string value, any case (toLowerCase on both sides);
- *  - q is a substring, any case, of the row's declared string and enum values joined by a newline (an undeclared
- *    column is not searched; q cannot hold a newline, so it never spans two values).
- * A filter that breaks a rule is refused (FilterRefusal, code VALIDATION_ERROR): it never matches anything.
+ * Which rows fit is not decided here but by the SDK's shared rules (@junction41/sovagent-sdk/sovdata). The door asks
+ * them after these, and they may refuse more: their limits are not repeated here.
  */
 
 const { datasetTermsV2 } = require('./dataset-terms');
@@ -42,13 +31,6 @@ const V2_MAX_CANONICAL_BYTES = 8192;
 const Q_RE = /^[a-z0-9](?:[a-z0-9 _.,:;!?'"()-]{0,198}[a-z0-9?!])?$/;
 const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 const UNSAFE_TEXT_MESSAGE = 'holds a control character, a line or paragraph separator, or a lone surrogate.';
-
-class FilterRefusal extends Error {
-  constructor(message) {
-    super(message);
-    this.code = 'VALIDATION_ERROR';
-  }
-}
 
 const isPlainObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -137,55 +119,6 @@ function checkFilter(filter, fields) {
   return { ok: true, where: conditions, q };
 }
 
-function ownValue(row, name) {
-  return has(row, name) ? row[name] : undefined;
-}
-
-function conditionHolds(row, c, field) {
-  const v = ownValue(row, c.field);
-  switch (c.op) {
-    case 'eq': return v === c.value && typeof v === typeof c.value;
-    case 'in': return c.value.some((x) => v === x && typeof v === typeof x);
-    case 'gte': return typeof v === 'number' && Number.isFinite(v) && v >= c.value;
-    case 'lte': return typeof v === 'number' && Number.isFinite(v) && v <= c.value;
-    case 'contains': return field.type === 'string' && typeof v === 'string' && v.toLowerCase().includes(c.value.toLowerCase());
-    default: return false;
-  }
-}
-
-/**
- * The filter as a row predicate (for a stream of rows). Throws FilterRefusal when the filter breaks a rule.
- * @returns {(row:*) => boolean}
- */
-function compileFilter(filter, fields) {
-  const checked = checkFilter(filter, fields);
-  if (!checked.ok) throw new FilterRefusal(checked.message);
-  const declared = declaredFields(fields);
-  const textFields = [...declared.entries()].filter(([, f]) => f.type === 'string' || f.type === 'enum').map(([n]) => n);
-  const conditions = checked.where.map((c) => ({ c, field: declared.get(c.field) }));
-  const q = checked.q.toLowerCase();
-  return (row) => {
-    if (!isPlainObject(row)) return false;
-    for (const { c, field } of conditions) if (!conditionHolds(row, c, field)) return false;
-    if (q) {
-      const hay = textFields.map((n) => ownValue(row, n)).filter((v) => typeof v === 'string').join('\n').toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  };
-}
-
-/**
- * The rows that match the filter, in order (the same row objects). Throws FilterRefusal when the filter breaks a rule.
- * @param {Array} rows
- * @param {{where?: Array, q?: string}} filter
- * @param {Array} fields the dataset's declared fields
- */
-function applyFilter(rows, filter, fields) {
-  const match = compileFilter(filter, fields);
-  return (Array.isArray(rows) ? rows : []).filter(match);
-}
-
 /**
  * Accept v2 terms against the dataset they name, as Junction41's acceptV2 does: only v, dataset, where and q; v is 2;
  * the dataset is the record's; the filter fits its declared fields; the legacy `default` dataset needs a condition or
@@ -217,7 +150,7 @@ function checkV2Terms(input, record) {
 
 /**
  * A job's v2 terms read for serving: the shape only ({v:2, dataset, where[], q}), q '' when absent. The filter itself
- * is checked against the dataset's fields when it is compiled. null for anything else.
+ * is checked against the dataset's fields when the rows are read. null for anything else.
  */
 function normalizeV2Terms(input) {
   if (!isPlainObject(input) || input.v !== 2) return null;
@@ -228,12 +161,9 @@ function normalizeV2Terms(input) {
 }
 
 module.exports = {
-  applyFilter,
-  compileFilter,
   checkFilter,
   checkV2Terms,
   normalizeV2Terms,
-  FilterRefusal,
   DATASET_ID_RE,
   DEFAULT_DATASET_ID,
   V2_MAX_CONDITIONS,

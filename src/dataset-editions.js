@@ -29,6 +29,7 @@ const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 const MAX_LINE_BYTES = 2 * MAX_ROW_BYTES;
 const PIECE = 1024 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
+const SCAN_YIELD_ROWS = 5000;
 const NEWLINE = 0x0a;
 
 const refuse = (code, message) => { throw Object.assign(new Error(`${message} Nothing was published.`), { code }); };
@@ -424,6 +425,30 @@ function publishedCopy(agentDir, record, { log = console.error } = {}) {
   return null;
 }
 
+const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * One pass over the rows of a copy, in their order: visit(row) for each that matches, until it returns false. The event
+ * loop gets a turn every SCAN_YIELD_ROWS rows. A copy that cannot be read to its end is said once and thrown, with .code
+ * DATASET_COPY_DAMAGED: part of an answer would be a wrong answer.
+ */
+async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
+  let n = 0;
+  try {
+    for await (const line of linesOf(rowsFile)) {
+      if (n > 0 && n % SCAN_YIELD_ROWS === 0) await yieldToLoop();
+      n++;
+      const row = parseRow(line);
+      if (row === null) throw Object.assign(new Error(`row ${n} is not one JSON object`), { code: 'DATASET_COPY_DAMAGED' });
+      if (match(row) && visit(row) === false) return;
+    }
+  } catch (e) {
+    if (!e || !(e.syscall || e.code === 'DATASET_COPY_DAMAGED')) throw e;
+    sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), so it is not served. Repair it: j41-dispatcher datasets publish <agent-id> --yes`, log);
+    throw Object.assign(new Error('the copy is damaged'), { code: 'DATASET_COPY_DAMAGED' });
+  }
+}
+
 /** Every byte of a copy against its hashes, and the key against its first row. */
 async function isWhole(copy, key) {
   if (await hashFile(copy.rowsFile || copy.file) !== copy.sha256) return false;
@@ -574,5 +599,5 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 
 module.exports = {
   buildEdition, readEdition, publishedCopy, publishedEditions, editionsToRemember, rowSalt, pruneEditions, removeTemporary,
-  linesOf, sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, publishedRecordPath, saltKeyPath,
+  linesOf, scanRows, SCAN_YIELD_ROWS, sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, publishedRecordPath, saltKeyPath,
 };

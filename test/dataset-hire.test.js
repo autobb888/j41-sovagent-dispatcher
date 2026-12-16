@@ -260,6 +260,12 @@ test('a catalog dataset is priced by itself: its currency, at least its per-row 
   assert.equal(checkDatasetHirePrice({ plan: await priced, amount: '0.0009', currency: 'VRSCTEST', description: 'x' }).code, 'AMOUNT_BELOW_SERVICE_PRICE');
   assert.equal(checkDatasetHirePrice({ plan, amount: '0.0003', currency: 'VRSCTEST', description: 'variety=honeycrisp please' }).code, 'TERMS_IN_DESCRIPTION');
   assert.equal(checkDatasetHirePrice({ plan, amount: '0.0003', currency: 'VRSCTEST', description: 'honeycrisp' }).code, 'TERMS_IN_DESCRIPTION');
+  // Priced only as a whole: there is no price per row to hire at, whatever the amount and the currency.
+  const whole = await planDatasetHire({ client: fakeClient([record({ pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } })]), seller: SELLER, dataset: 'orchard-2026' });
+  const r = checkDatasetHirePrice({ plan: whole, amount: '0.5', currency: 'VRSCTEST', description: 'x' });
+  assert.equal(r.code, 'DATASET_UNIT_PRICE');
+  assert.match(r.message, /orchard-2026.*no price per row/);
+  assert.doesNotMatch(r.message, /undefined|null/);
   assert.equal(checkDatasetHirePrice({ plan, amount: '0.0003', currency: 'VRSCTEST', description: `x ${plan.built.hash}` }).code, 'TERMS_IN_DESCRIPTION');
   // `default` keeps today's checks (the listing's), none of these.
   const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, color: 'red' });

@@ -394,6 +394,8 @@ test('the harness catalog offers only the modes sold; the terms and their hash a
   const set = (modes) => datasetCatalogView(dataRecordOf(dataTermsOf({ modes })), listing);
   const d = set(['per_request', 'metered_term', 'pass']);
   assert.deepEqual([d.modes, d.available, d.terms.modes], [['pass'], true, ['per_request', 'metered_term', 'pass']]);
+  const whole = datasetCatalogView(dataRecordOf(dataTermsOf({ modes: ['pass'] }), { pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } }), listing);
+  assert.deepEqual([whole.available, whole.price, whole.currency], [true, null, 'VRSCTEST'], 'priced only as a whole');
   const dm = set(['per_request']);
   assert.deepEqual([dm.modes, dm.available, dm.reason], [[], false, 'mode_not_sold']);
   await withModes(ALL, () => {

@@ -13,7 +13,7 @@
 // inherit world-readable agent identity files.
 process.umask(0o077);
 
-const { nodeMajor } = require('./doctor');
+const { nodeMajor, nodeWarning } = require('./doctor');
 if (nodeMajor(process.version) < 20) {
   console.error(`${process.version} — need Node 20+ (22 recommended). Ubuntu apt nodejs is 18.`);
   process.exit(1);
@@ -7488,6 +7488,9 @@ program
       } catch { /* never block start */ }
     }
 
+    const oldNode = nodeWarning(process.version);
+    if (oldNode) console.warn(`⚠️  ${oldNode}`);
+
     // Spend-policy approval mode (P6): "always" is the only supported value — every
     // external send is owner-approved. There is deliberately no auto-approve path, so
     // any OTHER value is a misconfiguration that would silently promise automation we
@@ -8769,9 +8772,8 @@ program
       }
       const isDataAgent = (a) => a.kind === 'data' || String(a.identity || '').toLowerCase().startsWith('pippinapples');
       setOrchardDoor(createOrchardDoor({
-        // 2B Task 3: the dispatcher's one scan gate and document cache, shared with every data contract's queries.
+        // 2B Task 3: the dispatcher's one scan gate, shared with every data contract's queries.
         scanGate: datasetReadersOf(state).scanGate,
-        docCache: datasetReadersOf(state).docCache,
         countCache: datasetReadersOf(state).countCache,
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
@@ -14848,9 +14850,8 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // R3: a payment is credited once this dispatcher's own chain source shows it too, not on Junction41's word alone.
     txCheck: contractTxCheckOf(state),
     gate: state.contractGate,
-    // 2B Task 3: a data contract's queries read through the door's gate and cache (one per dispatcher).
+    // 2B Task 3: a data contract's queries read through the door's gate (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
-    docCache: datasetReadersOf(state).docCache,
     countCache: datasetReadersOf(state).countCache,
   });
   state.contractRuntimes.set(agentInfo.id, rt);
@@ -14918,14 +14919,14 @@ function mirrorsContractEvent(state, agentId, type, nonce) {
 }
 
 /**
- * 2B Task 3: the dispatcher's ONE dataset scan gate, parsed-document cache and count cache, made once and shared by the
- * dataset door and every data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1)
- * and the counts of every reader share one bound.
+ * 2B Task 3: the dispatcher's ONE dataset scan gate and count cache, made once and shared by the dataset door and every
+ * data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1) and the counts of every
+ * reader share one bound.
  */
 function datasetReadersOf(state) {
   if (!state.datasetReaders) {
-    const { createScanGate, createDocCache, createCountCache } = require('./dataset-door');
-    state.datasetReaders = { scanGate: createScanGate(), docCache: createDocCache(), countCache: createCountCache() };
+    const { createScanGate, createCountCache } = require('./dataset-door');
+    state.datasetReaders = { scanGate: createScanGate(), countCache: createCountCache() };
   }
   return state.datasetReaders;
 }

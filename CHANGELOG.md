@@ -1,5 +1,31 @@
 # Changelog
 
+## Pending (not yet versioned) — datasets are published as numbered editions
+
+**What a data seller must do once:** add `"edition": 1` to every dataset in `agent-config.json` and run
+`j41-dispatcher datasets publish <sovagent> --yes`. Until then none of a seller's catalog datasets is served; `datasets
+list` and the log say so. The older single dataset (`default`) is not affected.
+
+- `datasets publish` copies each dataset's file to `datasets/editions/<id>/<number>/` and the catalog names the number,
+  its day, its size and its hashes. Quotes, paid rows and data contracts are answered from that copy: editing the file
+  changes nothing until the next publish. A published number stands for one content, so a changed file or other
+  `fields` need the next number (`DATASET_EDITION_CHANGED_FILE`), and a lower one is refused (`DATASET_EDITION_LOWER`).
+  The edition before the published one is kept for 24 hours after a publish; older ones go at the next publish.
+- The file is one JSON object a line (any size), or one JSON document of at most 32 MB. A line that is not one JSON object
+  is now refused with its number (`DATASET_LINE_UNREADABLE`); it used to be left out.
+- A dataset may have a price for the whole, `whole_price`, beside `price` or instead of it. It may also be a file
+  (`"kind": "file"` with `file_name` and `media_type`). Both are listed and shown with their price. They cannot be bought
+  as a whole yet, and `hire` refuses one without a price per row (`DATASET_UNIT_PRICE`).
+- Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
+  for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
+  question has at most 7,168 bytes.
+- `listings --kind data` has a column `WHOLE`; in `--json` a dataset's row also has `datasetKind`, `edition` and
+  `wholePrice`, and one without a price per row is `hireable: false`.
+- `doctor` names two files to save beside `keys.json`: `datasets/row-salt.key` and `seal-seed.json`. Nobody can make them
+  again.
+- `doctor` and `start` warn about a Node version with CVE-2026-21717 (fixed in 20.20.2, 22.22.2, 24.14.1 and 25.8.2):
+  there one crafted JSON text stops the dispatcher for many seconds.
+
 ## Pending (not yet versioned) — contracts are sold as passes only
 
 Nothing with a running prepaid balance is sold before launch. A contract is sold, bought and renewed only as a `pass`

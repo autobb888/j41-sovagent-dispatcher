@@ -661,6 +661,18 @@ test('webhook mode starts HTTP plus a 60s pollForJobs; banner is honest', async 
     'webhook mode must fire exactly one pollForJobs at the 60s interval');
 });
 
+test('start warns about a Node version that one crafted JSON text can stop, and starts all the same', async (t) => {
+  const real = Object.getOwnPropertyDescriptor(process, 'version');
+  t.after(() => Object.defineProperty(process, 'version', real));
+  for (const [version, said] of [['v22.16.0', 1], ['v22.22.2', 0]]) {
+    Object.defineProperty(process, 'version', { ...real, value: version });
+    const r = await started({ agents: fleet(1) });
+    t.after(() => r.teardown());
+    assert.equal(r.output.filter((l) => l.includes('CVE-2026-21717') && l.includes(version)).length, said, version);
+    await r.teardown();
+  }
+});
+
 test('poll mode does not start a second 60s pollForJobs loop', async (t) => {
   const r = await started({ agents: fleet(1) });
   t.after(() => r.teardown());

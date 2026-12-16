@@ -27,6 +27,7 @@ const { KINDS } = require('./harness-buylist');
 const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
 const { listingRefusal, datasetTerms } = require('./harness-approvals');
+const { datasetCurrency } = require('./dataset-catalog');
 const { soldModes } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -144,7 +145,7 @@ function datasetCatalogView(d, listing) {
   return {
     listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
     kind: 'data', modes, terms, termsHash: d.contractTermsHash || null,
-    price: pricing.amount ?? null, currency: pricing.currency || null, unit: 'row', rows: d.rows ?? null,
+    price: pricing.amount ?? null, currency: datasetCurrency(d), unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
     available: reason === null,
     ...(reason === null ? {} : { reason }),

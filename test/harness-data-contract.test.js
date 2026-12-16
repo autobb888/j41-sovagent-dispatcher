@@ -46,8 +46,8 @@ function ageSends() {
  */
 async function dataDoor(opts = {}) {
   _reset();
-  const file = path.join(fs.mkdtempSync(path.join(TEST_HOME, 'rows-')), 'rows.json');
-  fs.writeFileSync(file, JSON.stringify({ items: ROWS }));
+  const file = path.join(fs.mkdtempSync(path.join(TEST_HOME, 'rows-')), 'rows.jsonl');
+  fs.writeFileSync(file, ROWS.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const ds = { file, fields: FIELDS, status: 'active' };
   const gate = createScanGate();
   const queries = [];
@@ -120,6 +120,24 @@ test('wiring: a data request through the owner\'s queue, approved, signed on its
     assert.deepEqual([bad.status, bad.body.code], [400, 'bad_query']);
     const L = m.t.store.get(localId).ledger;
     assert.deepEqual([L.own.units, L.acc.units], [1, 1], 'one query answered and counted');
+  } finally {
+    await m.close();
+  }
+});
+
+test('wiring: a dataset priced only as a whole is requested, approved, signed and queried in that price\'s currency', async () => {
+  const m = await dataDoor();
+  try {
+    const key = `${SELLER}/${DATASET}`;
+    m.t.w.datasets.records.set(key, { ...m.t.w.datasets.records.get(key), pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } });
+    const a = await bought(m, { rules: [], ask: { deposit: '0.01', budget: '0.1' } });
+    const q = (await m.call('GET', '/v1/owner/approvals', m.api.token)).body.data;
+    assert.equal(q[0].price.currency, 'VRSCTEST', 'the owner sees the currency');
+    assert.equal((await m.call('POST', `/v1/owner/approvals/${a.requestId}/approve`, m.api.token, {})).body.data.state, 'in_progress');
+    const { localId } = m.fd.approvals.get(a.requestId);
+    assert.equal(await m.t.engine.whenDone(localId), 'active');
+    assert.match(m.t.signed[0], /\|Currency:VRSCTEST\|/);
+    assert.equal((await queryOf(m, a, localId)).body.data.total, 2);
   } finally {
     await m.close();
   }

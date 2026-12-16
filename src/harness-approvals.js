@@ -40,6 +40,7 @@ const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harne
 const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap, KIND_OF_SERVICE } = require('./access-contract-buyer');
 const { CLOSE_AFTER_S } = require('./access-contract-seller');
 const { DATASET_ID_RE } = require('./dataset-filter');
+const { datasetCurrency } = require('./dataset-catalog');
 const { NOT_SOLD, soldModes, modeSold, soldText, modeNotSold } = require('./contract-modes');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
@@ -327,7 +328,7 @@ function createApprovals({
     const pay = listing.payAddress;
     return {
       offer: {
-        listing, terms, currency: (d.pricing && d.pricing.currency) || null,
+        listing, terms, currency: datasetCurrency(d),
         // The record's own terms hash (1C checks it against the terms), and the dataset it belongs to.
         binding: { termsHash: d.contractTermsHash, payAddress: typeof pay === 'string' && pay ? pay : null, datasetId: q.datasetId },
       },

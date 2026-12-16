@@ -33,8 +33,8 @@ const sats = (a) => { const [w, f = ''] = String(a).split('.'); return BigInt(w)
 const amt = (s) => { const f = (s % 100000000n).toString().padStart(8, '0').replace(/0+$/, ''); return `${s / 100000000n}${f ? `.${f}` : ''}`; };
 
 async function active({ deposit = amt(UNIT * 30n) } = {}) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unreceipted-')), 'rows.json');
-  fs.writeFileSync(file, JSON.stringify({ items: ROWS }));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unreceipted-')), 'rows.jsonl');
+  fs.writeFileSync(file, ROWS.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const ds = { file, fields: FIELDS, status: 'active' };
   const real = createScanGate();
   let t = null;

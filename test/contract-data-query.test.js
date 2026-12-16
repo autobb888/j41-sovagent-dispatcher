@@ -81,8 +81,8 @@ const DATA_TEXT_GOLDENS = [
 ];
 
 function writeRows(rows) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'data-query-')), 'rows.json');
-  fs.writeFileSync(file, JSON.stringify({ items: rows }));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'data-query-')), 'rows.jsonl');
+  fs.writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
   return file;
 }
 

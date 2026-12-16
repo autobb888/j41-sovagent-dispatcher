@@ -8,6 +8,7 @@
  */
 const { parseListingKind } = require('./listing-kind');
 const { DEFAULT_DATASET_ID } = require('./dataset-filter');
+const { datasetCurrency } = require('./dataset-catalog');
 
 function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
   const kind = parseListingKind(sellerKind);
@@ -326,24 +327,31 @@ function chooseDataset({ datasets, hasMore = false, catalogState = null } = {}) 
   return { ok: true, record: only };
 }
 
-/** A dataset for sale (GET /v1/datasets, DatasetView) as a listings row. Every such row can be hired. */
+/**
+ * A dataset for sale (GET /v1/datasets, DatasetView) as a listings row. A hire buys rows at a price each, so one with no
+ * price per row (only a price for the whole: every `file`, and a `rows` one that says so) is shown and cannot be hired.
+ */
 function listingRowFromDataset(d) {
   const pricing = d && d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
+  const byRow = pricing.amount != null;
   return {
-    hireable: true,
-    refuseCode: null,
-    next: 'hire',
+    hireable: byRow,
+    refuseCode: byRow ? null : 'DATASET_UNIT_PRICE',
+    next: byRow ? 'hire' : 'browse',
     kind: 'data',
     seller: d.seller || null,
     qualifiedName: d.sellerName || null,
     serviceId: d.serviceId || null,
     serviceType: 'dataset',
     datasetId: d.datasetId,
+    datasetKind: d.kind || 'rows',
+    edition: (d.edition && d.edition.number) ?? null,
     title: d.title || null,
     rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [],
     price: pricing.amount ?? null,
-    currency: pricing.currency || null,
+    wholePrice: (d.wholePrice && d.wholePrice.amount) ?? null,
+    currency: datasetCurrency(d),
     unit: 'row',
     name: d.title || null,
   };
@@ -443,18 +451,19 @@ function listingTableLine(r) {
   return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}`;
 }
 
-const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} TITLE`;
+const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;
 
 /** Text from a seller's catalog, made safe to print: control characters and line separators become '?'. */
 function printable(text, max) {
   return String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?').slice(0, max);
 }
 
-/** One row of the `listings --kind data` table: seller, dataset id, rows, price per row, title (and seller name). */
+/** One row of the `listings --kind data` table: seller, dataset id, rows, its prices (one it has not: -), title (and seller name). */
 function datasetTableLine(r) {
-  const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
+  const priceOf = (amount) => (amount == null ? '-' : `${amount} ${r.currency || ''}`.trim());
+  const rows = r.datasetKind === 'file' ? 'file' : r.rows ?? '';
   const name = r.qualifiedName ? `  (${printable(r.qualifiedName, 80)})` : '';
-  return `  ${printable(r.seller, 60).padEnd(38)} ${printable(r.datasetId, 48).padEnd(24)} ${String(r.rows ?? '').padEnd(10)} ${printable(price, 40).padEnd(22)} ${printable(r.title, 80)}${name}`;
+  return `  ${printable(r.seller, 60).padEnd(38)} ${printable(r.datasetId, 48).padEnd(24)} ${String(rows).padEnd(10)} ${printable(priceOf(r.price), 40).padEnd(22)} ${printable(priceOf(r.wholePrice), 40).padEnd(18)} ${printable(r.title, 80)}${name}`;
 }
 
 module.exports = {

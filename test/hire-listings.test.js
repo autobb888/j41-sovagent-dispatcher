@@ -133,6 +133,28 @@ test('the dataset table: seller, dataset id, rows, price per row and title, in t
   assert.doesNotMatch(datasetTableLine({ ...row, title: 'X\u001b[31mY\u0085\u2028' }), /[\u001b\u0085\u2028]/);
 });
 
+test('a dataset priced only as a whole, or a file: listed with its price for the whole, and not to be hired by the row', async () => {
+  const whole = { currency: 'VRSCTEST', amount: '0.5' };
+  const client = datasetsClient([
+    dataset({ kind: 'rows', wholePrice: whole, edition: { number: 3, date: '2026-12-16', sha256: 'ab'.repeat(32), rowsRoot: null } }),
+    dataset({ datasetId: 'set', kind: 'rows', pricing: null, wholePrice: whole }),
+    dataset({ datasetId: 'atlas', kind: 'file', rows: 0, pricing: null, wholePrice: whole, fileName: 'atlas.zip', mediaType: 'application/zip' }),
+  ]);
+  const { rows } = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', client });
+  assert.deepEqual(rows.map((r) => [r.datasetId, r.datasetKind, r.price, r.wholePrice, r.currency, r.hireable, r.refuseCode, r.next]), [
+    ['orchard-2026', 'rows', '0.0001', '0.5', 'VRSCTEST', true, null, 'hire'],
+    ['set', 'rows', null, '0.5', 'VRSCTEST', false, 'DATASET_UNIT_PRICE', 'browse'],
+    ['atlas', 'file', null, '0.5', 'VRSCTEST', false, 'DATASET_UNIT_PRICE', 'browse'],
+  ]);
+  assert.equal(rows[0].edition, 3);
+  assert.equal(rows[1].edition, null);
+  const [both, set, atlas] = rows.map(datasetTableLine);
+  assert.equal(both.indexOf('0.0001 VRSCTEST'), DATASET_TABLE_HEADER.indexOf('PRICE/ROW'));
+  for (const line of [both, set, atlas]) assert.equal(line.indexOf('0.5 VRSCTEST'), DATASET_TABLE_HEADER.indexOf('WHOLE'), line);
+  assert.match(set, / -  +0\.5 VRSCTEST/);
+  assert.equal(atlas.indexOf('file'), DATASET_TABLE_HEADER.indexOf('ROWS'));
+});
+
 /** The CLI against a fake Junction41 (no network, no keys): the wiring of `listings --kind data`. */
 function fakeJ41(datasets, { datasetsStatus = 200, services = [], nextCursor = null } = {}) {
   const hits = [];

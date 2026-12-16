@@ -64,7 +64,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, nodeL
     terms,
     termsHash: termsHash(terms),
     records: new Map([[`${SELLER}/${DATASET}`, dataRecordOf(terms)]]),
-    local: new Map([[DATASET, { id: DATASET, file: 'apples.json', status: 'active' }]]),
+    local: new Map([[DATASET, { id: DATASET, status: 'active' }]]),
     lookup: null,
     asked: [],
     // 2B final fix wave (I2): why a dataset can no longer be served (the runtime's unservableReason), by id; none: null.

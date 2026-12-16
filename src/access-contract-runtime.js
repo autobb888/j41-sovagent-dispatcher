@@ -70,7 +70,6 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {{getIdentityAt?: Function}} o.chainvue - chainvue, when configured (unconfigured: every key check fails closed)
  * @param {object} [o.scanGate] - 2B Task 3: the dispatcher's one dataset scan gate (the door's); none, no data contract
  *   is served (its queries are refused 503, never read through a second gate)
- * @param {object} [o.docCache] - 2B Task 3: the door's parsed-document cache, shared
  * @param {object} [o.gate] - the dispatcher's contract gate (contract-gate.js): calls are counted in and out of it, and
  *   content is refused once it is closed
  * @param {object} [o.countCache] - 2B Task 3 fix round 1 (M1): the dispatcher's count cache, shared with the door
@@ -84,7 +83,7 @@ function createContractRuntime({
   context = null,
   // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
   emit = () => {},
-  scanGate = null, docCache = null, countCache = null, gate = null,
+  scanGate = null, countCache = null, gate = null,
 }) {
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
@@ -164,7 +163,7 @@ function createContractRuntime({
     if (!rec || typeof rec.nonce !== 'string') return;
     engine.endSold(rec.nonce, why).catch((e) => log(`contracts: the seller end failed: ${String((e && e.message) || e).slice(0, 200)}`));
   };
-  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, docCache, countCache, onUnservable }) : null;
+  const data = scanGate ? createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate, countCache, onUnservable }) : null;
   const serving = createServeEngine({ seller: iAddress, store, client, upstreamConfig, upstream, data, log, gate, crediting: (n) => engine.crediting(n), onNotActive: readAgain });
   const timer = startIntakeTimer({ tick, log, setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn });
   const first = timer.first.then(reconcile);

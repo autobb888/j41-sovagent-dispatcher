@@ -67,7 +67,7 @@ const fakeDoor = (answer) => listen((req, res) => {
   send(res, 404, { error: 'not found' });
 });
 
-const fakeJ41 = (doorUrl) => listen((req, res) => {
+const fakeJ41 = (doorUrl, dataset) => listen((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
     send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
@@ -82,7 +82,7 @@ const fakeJ41 = (doorUrl) => listen((req, res) => {
     return;
   }
   if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/orchard-2026`) {
-    send(res, 200, { data: DATASET });
+    send(res, 200, { data: dataset });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/jobs/message/request') {
@@ -129,9 +129,9 @@ function runHire(args, { home, apiUrl, signLog }) {
 
 const signedLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-async function hireAgainst(answer, args) {
+async function hireAgainst(answer, args, dataset = DATASET) {
   const door = await fakeDoor(answer);
-  const j41 = await fakeJ41(door.url);
+  const j41 = await fakeJ41(door.url, dataset);
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   try {
@@ -189,6 +189,15 @@ test('a per-row price Junction41 does not list: no hire line signed, nothing pos
   assert.equal(run.r.status, 1);
   assert.equal(run.out.code, 'DATASET_QUOTE');
   assert.match(run.out.message, /Junction41 lists this dataset at 0\.0001/);
+  assertNothingSignedOrPosted(run);
+});
+
+test('a dataset priced only as a whole: no price per row to hire at; the seller is not asked, nothing signed or posted', async () => {
+  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { ...DATASET, pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } });
+  assert.equal(run.r.status, 1);
+  assert.equal(run.out.code, 'DATASET_UNIT_PRICE');
+  assert.match(run.out.message, /no price per row/);
+  assert.equal(run.doorHits.length, 0);
   assertNothingSignedOrPosted(run);
 });
 

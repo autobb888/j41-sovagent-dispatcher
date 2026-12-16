@@ -168,7 +168,10 @@ async function planDatasetHire(o = {}) {
  */
 function checkDatasetHirePrice({ plan, amount, currency, description } = {}) {
   if (!plan || plan.version !== 2) return { ok: true };
-  const pricing = (plan.record && plan.record.pricing) || {};
+  const pricing = plan.record && plan.record.pricing;
+  if (!pricing) {
+    return { ok: false, code: 'DATASET_UNIT_PRICE', message: `Dataset ${plan.datasetId} has no price per row: it is sold only as a whole. A hire buys rows.` };
+  }
   if (!sameCurrency(currency, pricing.currency)) {
     return { ok: false, code: 'CURRENCY_NOT_ACCEPTED', message: `Dataset ${plan.datasetId} is priced in ${pricing.currency}. Pass --currency ${pricing.currency}.` };
   }

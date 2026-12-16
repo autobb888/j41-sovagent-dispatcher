@@ -24,7 +24,7 @@
  *
  * 2B Task 4 (SovData standing query access, design 2026-12-15 §3.4): a request carries its kind, model or data. A data
  * request names one dataset of the seller's catalog (datasetId) and is checked against that dataset's record at
- * Junction41, not the listing's services row: the record's terms, termsHash and pricing currency are the contract's, and
+ * Junction41, not the listing's services row: the record's terms, termsHash and currency are the contract's, and
  * its text says Kind:data and Dataset:<id>. A data contract is queried (queryContract: the sealed POST /data/query), never
  * called; an answered query is one unit of the buyer's own count, and every data receipt must carry resultHash, the
  * sha256 of the answer received (its parts' text joined, as UTF-8), or the contract pauses receipt_result_hash. Fix
@@ -60,6 +60,7 @@ const { limitsOf } = require('./access-contract-admission');
 const { createOwnCalls } = require('./contract-own-calls');
 const { MODES, NOT_SOLD, modeSold, modeNotSold } = require('./contract-modes');
 const { DATASET_ID_RE } = require('./dataset-filter');
+const { datasetCurrency } = require('./dataset-catalog');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment, sendOutcome } = require('./hire-pay');
@@ -714,7 +715,7 @@ function createBuyerEngine({
     if (d.contractTerms === null || d.contractTerms === undefined || !d.contractTermsHash) return { refuse: ['kind_not_available', 'terms_unavailable'] };
     const terms = parseContractTerms(d.contractTerms, 'data');
     if (!terms || termsHashOf(terms) !== d.contractTermsHash) return { refuse: ['binding_mismatch', 'terms_hash'] };
-    return { offer: { currency: d.pricing && d.pricing.currency, termsHash: d.contractTermsHash, terms } };
+    return { offer: { currency: datasetCurrency(d), termsHash: d.contractTermsHash, terms } };
   }
 
   async function stepCheck(nonce, recIn) {

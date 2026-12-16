@@ -439,6 +439,21 @@ test('2B: a data contract on a dataset this agent does not declare (or has retir
   assert.equal(w.answers.length, 0);
 });
 
+test('a dataset priced only as a whole is contracted in that price\'s currency', async () => {
+  const w = await world();
+  const key = `${SELLER}/${DATASET}`;
+  w.datasets.records.set(key, { ...w.datasets.records.get(key), pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } });
+  const other = await w.dataRequest({ currency: 'VRSC' });
+  assert.equal((await w.engine.onContractRequested(other.record.id)).reason, 'currency_mismatch');
+  const req = await w.dataRequest();
+  await w.engine.onContractRequested(req.record.id);
+  assert.equal(w.answers.length, 1, w.logs.join('\n'));
+  // A record with no price at all says no currency: refused.
+  w.datasets.records.set(key, { ...w.datasets.records.get(key), wholePrice: null });
+  const none = await w.dataRequest();
+  assert.equal((await w.engine.onContractRequested(none.record.id)).reason, 'currency_mismatch');
+});
+
 test('2B: a data contract whose terms are not the published record\'s is refused; so is one in another currency, or a record not this dataset\'s', async () => {
   const w = await world();
   const other = await w.dataRequest({ termsHash: 'cd'.repeat(32) });

@@ -1,15 +1,14 @@
 'use strict';
 /**
- * Stage 2A Task 7: the v2 dataset filter the seller's door runs over a dataset's rows (and plan 2B's contract queries).
- * The rules mirror Junction41's acceptV2 (wt-j41-contracts src/marketplace/dataset-terms.ts, binding rulings of Task 5):
- * eq/in fit every type, gte/lte a number field only, contains a string field only; at most 8 conditions, an `in` list
- * of 1 to 32 values, a string value of at most 256 code points; C0, C1, DEL, lone surrogates and U+2028/U+2029 are
- * refused. A refused filter matches nothing: it throws, so no row is ever returned for it.
+ * Stage 2A Task 7: the form of v2 dataset terms, as Junction41's acceptV2 has it (src/marketplace/dataset-terms.ts,
+ * binding rulings of Task 5): eq/in fit every type, gte/lte a number field only, contains a string field only; at most 8
+ * conditions, an `in` list of 1 to 32 values, a string value of at most 256 code points; C0, C1, DEL, lone surrogates
+ * and U+2028/U+2029 are refused. Which rows fit is the SDK's to say and to test (sovdata, rowTest).
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  applyFilter, checkFilter, compileFilter, checkV2Terms, normalizeV2Terms, FilterRefusal,
+  checkFilter, checkV2Terms, normalizeV2Terms,
   V2_MAX_CONDITIONS, V2_MAX_IN_VALUES, V2_MAX_STRING_CHARS,
 } = require('../src/dataset-filter');
 
@@ -22,81 +21,21 @@ const FIELDS = [
 ];
 const RECORD = { datasetId: 'orchard-2026', fields: FIELDS };
 
-const ROWS = [
-  { id: 1, color: 'red', variety: 'Honeycrisp', weight_g: 180, organic: true },
-  { id: 2, color: 'green', variety: 'Granny Smith', weight_g: 150, organic: false },
-  { id: 3, color: 'yellow', variety: 'Golden Crisp', weight_g: 220.5, organic: true, note: 'tart' },
-  { id: 4, color: 'red', variety: 'Fuji', weight_g: 140, organic: false },
-  // Values of the wrong type never match a typed condition: "160" is not a number, "true" is not a boolean.
-  { id: 5, color: 'red', variety: 'Pink Lady® — 苹果', weight_g: '160', organic: 'true' },
-];
-
-const ids = (rows) => rows.map((r) => r.id);
-const run = (where, q) => ids(applyFilter(ROWS, { where, q }, FIELDS));
 const cond = (field, op, value) => ({ field, op, value });
 
-test('eq fits every type, and compares with the declared type (no coercion)', () => {
-  assert.deepEqual(run([cond('color', 'eq', 'red')]), [1, 4, 5], 'enum');
-  assert.deepEqual(run([cond('variety', 'eq', 'Fuji')]), [4], 'string');
-  assert.deepEqual(run([cond('variety', 'eq', 'fuji')]), [], 'eq on a string is exact');
-  assert.deepEqual(run([cond('weight_g', 'eq', 150)]), [2], 'number');
-  assert.deepEqual(run([cond('weight_g', 'eq', 160)]), [], 'the text "160" is not the number 160');
-  assert.deepEqual(run([cond('organic', 'eq', true)]), [1, 3], 'boolean ("true" text is not true)');
-  assert.deepEqual(run([cond('organic', 'eq', false)]), [2, 4]);
-  assert.deepEqual(run([cond('variety', 'eq', 'Pink Lady® — 苹果')]), [5], 'non-ASCII text');
-});
-
-test('in fits every type: any of 1 to 32 values', () => {
-  assert.deepEqual(run([cond('color', 'in', ['red', 'yellow'])]), [1, 3, 4, 5]);
-  assert.deepEqual(run([cond('variety', 'in', ['Fuji', 'Granny Smith'])]), [2, 4]);
-  assert.deepEqual(run([cond('weight_g', 'in', [150, 220.5])]), [2, 3]);
-  assert.deepEqual(run([cond('organic', 'in', [false])]), [2, 4]);
-});
-
-test('gte and lte take a number field: inclusive bounds, text values never match', () => {
-  assert.deepEqual(run([cond('weight_g', 'gte', 150)]), [1, 2, 3]);
-  assert.deepEqual(run([cond('weight_g', 'lte', 150)]), [2, 4]);
-  assert.deepEqual(run([cond('weight_g', 'gte', 145), cond('weight_g', 'lte', 200)]), [1, 2]);
-  assert.deepEqual(run([cond('weight_g', 'gte', -3)]), [1, 2, 3, 4]);
-});
-
-test('contains takes a string field: a substring, any case', () => {
-  assert.deepEqual(run([cond('variety', 'contains', 'crisp')]), [1, 3]);
-  assert.deepEqual(run([cond('variety', 'contains', 'CRISP')]), [1, 3]);
-  assert.deepEqual(run([cond('variety', 'contains', '苹果')]), [5]);
-});
-
-test('q is a substring of the declared string and enum fields, any case; undeclared columns are not searched', () => {
-  assert.deepEqual(run([], 'crisp'), [1, 3]);
-  assert.deepEqual(run([], 'red'), [1, 4, 5], 'enum values are searched');
-  assert.deepEqual(run([], 'tart'), [], 'the undeclared "note" column is not searched');
-  assert.deepEqual(run([], '180'), [], 'numbers are not text');
-  assert.deepEqual(run([], ''), [1, 2, 3, 4, 5], 'an empty q is no question');
-  assert.deepEqual(run([cond('color', 'eq', 'red')], 'fuji'), [4], 'q and the conditions all hold');
-});
-
-test('no conditions and no q is the whole dataset (a bulk pull); conditions are all required', () => {
-  assert.deepEqual(run([]), [1, 2, 3, 4, 5]);
-  assert.deepEqual(run(undefined), [1, 2, 3, 4, 5]);
-  assert.deepEqual(run([cond('color', 'eq', 'red'), cond('weight_g', 'gte', 150)]), [1]);
-});
-
-test('at most 8 conditions: 8 filter, 9 are refused', () => {
+test('at most 8 conditions: 8 pass, 9 are refused', () => {
   const eight = Array.from({ length: V2_MAX_CONDITIONS }, (_, i) => cond('weight_g', 'gte', i));
-  assert.deepEqual(run(eight), [1, 2, 3, 4]);
-  const nine = [...eight, cond('weight_g', 'gte', 8)];
-  assert.throws(() => run(nine), (e) => e instanceof FilterRefusal && e.code === 'VALIDATION_ERROR');
-  assert.equal(checkFilter({ where: nine }, FIELDS).ok, false);
+  assert.deepEqual(checkFilter({ where: eight }, FIELDS), { ok: true, where: eight, q: '' });
+  assert.equal(checkFilter({ where: [...eight, cond('weight_g', 'gte', 8)] }, FIELDS).code, 'VALIDATION_ERROR');
 });
 
-test('a field the dataset does not declare is refused, never matched', () => {
-  assert.throws(() => run([cond('note', 'eq', 'tart')]), (e) => e.code === 'VALIDATION_ERROR' && /declare/.test(e.message));
-  assert.throws(() => run([cond('size', 'eq', 'big')]), FilterRefusal);
-  // A declared name that is also an Object.prototype member matches only the row's own value.
-  const fields = [{ name: 'toString', type: 'string' }];
-  assert.deepEqual(applyFilter([{ id: 1 }, { id: 2, toString: 'x' }], { where: [cond('toString', 'eq', 'x')] }, fields).map((r) => r.id), [2]);
+test('a field the dataset does not declare is refused', () => {
+  const r = checkFilter({ where: [cond('note', 'eq', 'tart')] }, FIELDS);
+  assert.equal(r.code, 'VALIDATION_ERROR');
+  assert.match(r.message, /declare/);
+  assert.equal(checkFilter({ where: [cond('toString', 'eq', 'x')] }, FIELDS).ok, false, 'nor one that every object inherits');
   // No declared fields: every condition is refused (fail closed).
-  assert.throws(() => applyFilter(ROWS, { where: [cond('color', 'eq', 'red')] }), FilterRefusal);
+  assert.equal(checkFilter({ where: [cond('color', 'eq', 'red')] }).ok, false);
 });
 
 test('the op/type contract: gte and lte only on a number field, contains only on a string field', () => {
@@ -111,7 +50,6 @@ test('the op/type contract: gte and lte only on a number field, contains only on
     const r = checkFilter({ where: [c] }, FIELDS);
     assert.equal(r.ok, false, `${c.op} on ${c.field} is refused`);
     assert.equal(r.code, 'VALIDATION_ERROR');
-    assert.throws(() => run([c]), FilterRefusal);
   }
   for (const c of [cond('color', 'eq', 'red'), cond('color', 'in', ['red']), cond('organic', 'eq', true), cond('organic', 'in', [true]),
     cond('weight_g', 'eq', 1), cond('weight_g', 'in', [1]), cond('variety', 'eq', 'x'), cond('variety', 'in', ['x'])]) {
@@ -150,17 +88,6 @@ test('q is a question as Junction41 accepts it (lower case, up to 200 characters
   assert.equal(checkFilter({ q: 'Crisp' }, FIELDS).ok, false);
   assert.equal(checkFilter({ q: 'a'.repeat(201) }, FIELDS).ok, false);
   assert.equal(checkFilter({ q: 5 }, FIELDS).ok, false);
-});
-
-test('compileFilter is the same rule, one row at a time; applyFilter keeps order and never copies a row', () => {
-  const match = compileFilter({ where: [cond('color', 'eq', 'red')] }, FIELDS);
-  assert.deepEqual(ROWS.filter(match).map((r) => r.id), [1, 4, 5]);
-  assert.equal(match(null), false);
-  assert.equal(match(['red']), false);
-  assert.equal(match('red'), false);
-  const out = applyFilter(ROWS, { where: [] }, FIELDS);
-  assert.equal(out[0], ROWS[0]);
-  assert.notEqual(out, ROWS);
 });
 
 test('checkV2Terms gives Junction41\'s verdicts on the goldens\' cases', () => {

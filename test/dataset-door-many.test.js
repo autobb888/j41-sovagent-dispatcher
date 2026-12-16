@@ -20,7 +20,7 @@ const { canonicalize } = require('json-canonicalize');
 const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
 const { createOrchardDoor } = require('../src/dataset-door');
 const { catalogPathFor } = require('../src/data-setup');
-const { buildCatalog } = require('../src/dataset-catalog');
+const { buildLocalCatalog } = require('../src/datasets-cli');
 
 const TEMPLATE = path.join(__dirname, '../templates/orchard-apples.json');
 const SECRET = 'door-many-secret';
@@ -43,28 +43,43 @@ function apples(n) {
   }));
 }
 
-function record(id, { title = `Dataset ${id}`, amount = '0.0001', currency = 'VRSCTEST', rows = 0, fields = FIELDS, status = 'active' } = {}) {
-  return { datasetId: id, title, description: `About ${id}.`, kind: 'rows', rows, bytes: 0, fields, pricing: { currency, amount }, edition: { number: 1, date: '2026-12-16', sha256: 'ab'.repeat(32) }, status };
-}
+const jsonl = (rows) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
 
 /**
- * An agent directory as `datasets publish` leaves it: agent-config.json with its `datasets`, the data files, and the
- * published catalog at catalogPathFor(agentDir).
+ * An agent directory as `datasets publish` leaves it: agent-config.json with its `datasets`, the data files, the copies
+ * of their editions, and the published catalog at catalogPathFor(agentDir). publish() is the seller's next publish: the
+ * new rows or keys of some datasets, each as its next edition.
  */
-function makeAgent(root, name, datasets, { catalogBytes, records } = {}) {
+async function makeAgent(root, name, datasets, { catalogBytes, only } = {}) {
   const dir = path.join(root, name);
   fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
   const config = { datasets: [] };
+  const write = (file, rows) => fs.writeFileSync(path.join(dir, file), file.endsWith('.jsonl') ? jsonl(rows) : JSON.stringify({ items: rows }));
   for (const d of datasets) {
     const file = path.join('data', d.fileName || `${d.id}.json`);
-    if (d.rows) fs.writeFileSync(path.join(dir, file), d.jsonl ? `${d.rows.map((r) => JSON.stringify(r)).join('\n')}\n` : JSON.stringify({ items: d.rows }));
-    config.datasets.push({ id: d.id, file, title: `Dataset ${d.id}`, description: `About ${d.id}.`, fields: FIELDS, price: { currency: 'VRSCTEST', amount: d.amount || '0.0001' } });
+    write(file, d.rows);
+    config.datasets.push({ id: d.id, file, title: `Dataset ${d.id}`, description: `About ${d.id}.`, edition: 1, fields: FIELDS, price: { currency: 'VRSCTEST', amount: d.amount || '0.0001' } });
   }
-  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify(config));
-  const bytes = catalogBytes || buildCatalog(records || datasets.map((d) => record(d.id, { amount: d.amount || '0.0001', rows: d.rows ? d.rows.length : 0 }))).bytes;
-  fs.mkdirSync(path.dirname(catalogPathFor(dir)), { recursive: true });
-  fs.writeFileSync(catalogPathFor(dir), bytes);
-  return { dir, bytes };
+  async function publish(changes = {}) {
+    for (const d of config.datasets.filter((x) => changes[x.id])) {
+      const { rows, ...keys } = changes[d.id];
+      if (rows) write(d.file, rows);
+      Object.assign(d, { edition: d.edition + 1 }, keys);
+    }
+    fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify(config));
+    const built = await buildLocalCatalog({ agentDir: dir, agentConfig: only ? { datasets: config.datasets.filter((d) => only.includes(d.id)) } : config });
+    assert.equal(built.ok, true, built.message);
+    fs.mkdirSync(path.dirname(catalogPathFor(dir)), { recursive: true });
+    fs.writeFileSync(`${catalogPathFor(dir)}.new`, built.bytes);
+    fs.renameSync(`${catalogPathFor(dir)}.new`, catalogPathFor(dir));
+    return built.bytes;
+  }
+  let bytes = await publish();
+  if (catalogBytes) {
+    bytes = catalogBytes;
+    fs.writeFileSync(catalogPathFor(dir), bytes);
+  }
+  return { dir, bytes, publish };
 }
 
 function v2Job(id, { seller, dataset, where = [], q, amount, verified = true, buyer = BUYER, currency = 'VRSCTEST' }) {
@@ -122,14 +137,14 @@ const b64 = (text) => Buffer.from(text, 'utf8').toString('base64url');
 const quotePath = (seller, id, terms) => `/j41/datasets/${seller}/${id}?quote=1&terms=${b64(canonicalize(terms))}`;
 
 /** A door over two data agents, A (two datasets: a JSON document and a line-per-object file) and B (one). */
-function fixture(jobs, opts = {}) {
+async function fixture(jobs, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'door-many-'));
-  const a = makeAgent(root, 'agent-a', [
+  const a = await makeAgent(root, 'agent-a', [
     { id: 'orchard-2026', rows: apples(12), amount: '0.0001' },
     { id: 'pears', rows: apples(250), jsonl: true, fileName: 'pears.jsonl', amount: '0.0002' },
     ...(opts.extraA || []),
   ], opts.catalogA);
-  const b = makeAgent(root, 'agent-b', [{ id: 'orchard-2026', rows: apples(3), amount: '0.0005' }]);
+  const b = await makeAgent(root, 'agent-b', [{ id: 'orchard-2026', rows: apples(3), amount: '0.0005' }]);
   const getJobCalls = [];
   const keysCalls = [];
   const door = createOrchardDoor({
@@ -167,7 +182,7 @@ test('catalog.json serves the exact published bytes', async () => {
     "edition": {"number": 1, "date": "2026-12-16", "sha256": "${'ab'.repeat(32)}"}, "status":"active"} ]\n}\n`;
   const catalogBytes = Buffer.from(text, 'utf8');
   assert.equal(require('../src/dataset-catalog').validateCatalog(catalogBytes).ok, true, 'the fixture is a valid catalog');
-  const f = fixture({}, { catalogA: { catalogBytes } });
+  const f = await fixture({}, { catalogA: { catalogBytes } });
   const { port, close } = await serve(f.door);
   try {
     const r = await request(port, `/j41/datasets/${IA}/catalog.json`);
@@ -179,8 +194,7 @@ test('catalog.json serves the exact published bytes', async () => {
     assert.equal(Number(r.headers['content-length']), catalogBytes.length);
 
     // A publish replaces the file: the next request serves the new bytes (no stale copy in the door).
-    const next = buildCatalog([record('orchard-2026', { title: 'Renamed' })]).bytes;
-    fs.writeFileSync(catalogPathFor(f.a.dir), next);
+    const next = await f.a.publish({ 'orchard-2026': { title: 'Renamed' } });
     const r2 = await request(port, `/j41/datasets/${IA}/catalog.json`);
     assert.equal(Buffer.compare(r2.raw, next), 0);
 
@@ -198,7 +212,7 @@ test('quote and paid rows per dataset', async () => {
     'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '0.0004' }),
     'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }),
   };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     // Quotes: each dataset at its own per-row price, never a row.
@@ -266,7 +280,7 @@ test("a v2 job's terms filter the paid rows", async () => {
   assert.equal(golden.canonical, '{"dataset":"orchard-2026","v":2,"where":[{"field":"color","op":"eq","value":"red"}]}');
   assert.equal(golden.hash, 'b8d99c07c000ec67ccfcfb1956c2ded2d5150ea026afac3f6fe9b9230c507d28');
   let clock = Date.now();
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     const token = await open(port, 'job-f');
@@ -333,7 +347,7 @@ test('legacy door: the default dataset answers at orchard-apples.json exactly as
     // A catalog dataset's job is never served at the legacy path.
     'job-c': v2Job('job-c', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.01' }),
   };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     const LEGACY = '/j41/datasets/orchard-apples.json';
@@ -369,7 +383,7 @@ test('legacy door: a v2 job naming `default` is served by its question only, at 
     'job-where': v2Job('job-where', { seller: IA, dataset: 'default', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '1' }),
     'job-whole': v2Job('job-whole', { seller: IA, dataset: 'default', where: [], amount: '1' }),
   };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     const LEGACY = '/j41/datasets/orchard-apples.json';
@@ -417,7 +431,7 @@ test('two data agents on one door are told apart by i-address', async () => {
     'job-b': v2Job('job-b', { seller: IB, dataset: 'orchard-2026', where: [], amount: '0.0015' }),
   };
   let clock = Date.now();
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     const terms = { v: 2, dataset: 'orchard-2026', where: [] };
@@ -456,7 +470,7 @@ test('two data agents on one door are told apart by i-address', async () => {
   }
 });
 
-test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, line-per-object streaming, the price', async () => {
+test('the door caps hold per dataset: 100 rows a page, the price; a copy is streamed, whatever its size', async () => {
   const big = apples(101);
   const jobs = {
     'job-100': v2Job('job-100', { seller: IA, dataset: 'many', where: [], amount: '0.0101' }),
@@ -464,7 +478,7 @@ test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, l
     'job-short': v2Job('job-short', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0011' }),
     'job-lines': v2Job('job-lines', { seller: IA, dataset: 'pears', where: [{ field: 'color', op: 'eq', value: 'green' }], amount: '0.0168' }),
   };
-  const f = fixture(jobs, {
+  const f = await fixture(jobs, {
     maxBytes: 10000,
     extraA: [{ id: 'many', rows: big }, { id: 'big', rows: apples(200) }],
   });
@@ -480,14 +494,12 @@ test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, l
     assert.deepEqual(p2.json.items.map((r) => r.id), [100]);
     assert.equal(p2.json.nextOffset, null);
 
-    // A JSON document over the cap is refused, not parsed (the line-per-object file of the same agent still pages).
+    // The cap on one JSON document is the legacy dataset's: a copy has one row a line, and is read a piece at a time.
     const tBig = await open(port, 'job-big');
     const rBig = await request(port, `/j41/datasets/${IA}/big`, { headers: { Authorization: `Bearer ${tBig}` } });
-    assert.equal(rBig.status, 413);
-    assert.equal(rBig.json.error, 'DATASET_TOO_LARGE');
-    assert.equal(rBig.json.maxBytes, 10000);
+    assert.deepEqual([rBig.status, rBig.json.count], [200, 200], rBig.text);
     const qBig = await request(port, quotePath(IA, 'big', { v: 2, dataset: 'big', where: [] }));
-    assert.equal(qBig.status, 413);
+    assert.deepEqual([qBig.status, qBig.json.matchCount], [200, 200]);
 
     const tLines = await open(port, 'job-lines');
     const rLines = await request(port, `/j41/datasets/${IA}/pears?offset=50`, { headers: { Authorization: `Bearer ${tLines}` } });
@@ -509,23 +521,25 @@ test('the door caps hold per dataset: 100 rows a page, the 32 MB document cap, l
   }
 });
 
-test('a dataset the published catalog does not list, or whose file is gone, serves nothing', async () => {
+test('a dataset the published catalog does not list, or whose copy is gone, serves nothing', async (t) => {
   const jobs = { 'job-x': v2Job('job-x', { seller: IA, dataset: 'pears', where: [], amount: '1' }) };
-  const f = fixture(jobs, { catalogA: { records: [record('orchard-2026', { rows: 12 })] } });
+  const f = await fixture(jobs, { catalogA: { only: ['orchard-2026'] } });
   const { port, close } = await serve(f.door);
   try {
     // pears is in agent-config.json but not in the published catalog: not quoted, not served.
     assert.equal((await request(port, quotePath(IA, 'pears', { v: 2, dataset: 'pears', where: [] }))).status, 404);
     assert.equal((await request(port, `/j41/datasets/${IA}/pears`)).status, 404);
-    const t = await open(port, 'job-x');
-    const r = await request(port, `/j41/datasets/${IA}/pears`, { headers: { Authorization: `Bearer ${t}` } });
+    const token = await open(port, 'job-x');
+    const r = await request(port, `/j41/datasets/${IA}/pears`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(r.json && r.json.items, undefined);
 
-    // orchard-2026 is published but its file was removed: unavailable, never a guess.
-    fs.rmSync(path.join(f.a.dir, 'data', 'orchard-2026.json'));
+    // orchard-2026 is published but its copy was removed: unavailable, never a guess.
+    const log = t.mock.method(console, 'error', () => {});
+    fs.rmSync(path.join(f.a.dir, 'datasets', 'editions', 'orchard-2026'), { recursive: true });
     const q = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [] }));
     assert.equal(q.status, 404);
     assert.equal(q.json.error, 'DATASET_UNAVAILABLE');
+    assert.match(log.mock.calls[0].arguments[0], /"orchard-2026", edition 1, is missing or damaged/);
 
     // No catalog published: catalog.json is not found.
     fs.rmSync(catalogPathFor(f.a.dir));
@@ -540,7 +554,7 @@ test('a dataset the published catalog does not list, or whose file is gone, serv
 
 const bearer = (t) => ({ headers: { Authorization: `Bearer ${t}` } });
 
-test('paid rows are the first rows the payment covers, in file order, on every page, after the seller appends rows', async () => {
+test('paid rows are the first rows the payment covers, in file order, on every page, after the seller publishes more rows', async () => {
   const jobs = {
     // pears: 250 rows (one JSON object per line) at 0.0002 a row. Paid for all 250 at hire.
     'job-all': v2Job('job-all', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }),
@@ -549,18 +563,16 @@ test('paid rows are the first rows the payment covers, in file order, on every p
     // orchard-2026 (a JSON document, 0.0001 a row): the red rows, 4 at hire (ids 0, 3, 6, 9).
     'job-red': v2Job('job-red', { seller: IA, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }], amount: '0.0004' }),
   };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     const tAll = await open(port, 'job-all');
     const t150 = await open(port, 'job-150');
     const tRed = await open(port, 'job-red');
-    // The seller appends matching rows after the hire: 30 to the line file, 6 (2 red) to the JSON document.
-    const more = apples(280).slice(250);
-    fs.appendFileSync(path.join(f.a.dir, 'data', 'pears.jsonl'), `${more.map((r) => JSON.stringify(r)).join('\n')}\n`);
-    fs.writeFileSync(path.join(f.a.dir, 'data', 'orchard-2026.json'), JSON.stringify({ items: apples(18) }));
+    // The seller publishes more matching rows after the hire: 30 in the line file, 6 (2 red) in the JSON document.
+    await f.a.publish({ pears: { rows: apples(280) }, 'orchard-2026': { rows: apples(18) } });
 
-    // Every page of the 250 paid rows, and nothing past them (never 402 because the file grew).
+    // Every page of the 250 paid rows, and nothing past them (never 402 because the dataset grew).
     const ids = [];
     let offset = 0;
     for (let n = 0; n < 5 && offset != null; n += 1) {
@@ -612,7 +624,7 @@ test('paid rows: exact satoshi math, 402 only when the payment covers no row, an
     'job-vrsc': v2Job('job-vrsc', { seller: IA, dataset: 'orchard-2026', where: red, amount: '0.0004', currency: 'VRSC' }),
     'job-lower': v2Job('job-lower', { seller: IA, dataset: 'orchard-2026', where: red, amount: '0.0004', currency: 'vrsctest' }),
   };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     for (const id of ['job-3', 'job-3n']) {
@@ -650,8 +662,9 @@ test('paid rows: exact satoshi math, 402 only when the payment covers no row, an
 // ── fix round 1, I1: what quotes may cost the door ──────────────────────────
 
 const {
-  createScanGate, scanMatches, SCAN_MAX_IN_FLIGHT, SCAN_QUEUE_MAX, SCAN_YIELD_ROWS, QUOTE_COUNT_CACHE_MAX, QUOTE_MISSES_PER_MINUTE,
+  createScanGate, SCAN_MAX_IN_FLIGHT, SCAN_QUEUE_MAX, QUOTE_COUNT_CACHE_MAX, QUOTE_MISSES_PER_MINUTE,
 } = require('../src/dataset-door');
+const { scanRows, SCAN_YIELD_ROWS } = require('../src/dataset-editions');
 
 const termsB64 = (terms) => b64(canonicalize(terms));
 // apples(n) weighs 100 + i: weight >= 100 + n matches all but the first n rows.
@@ -687,7 +700,7 @@ test('the scan gate: at most max in flight, then a queue, then null; a release l
 });
 
 test('quotes beyond 2 scanning and 32 waiting are refused busy (503, Retry-After: 5); the rest are answered', async () => {
-  const f = fixture({});
+  const f = await fixture({});
   try {
     const calls = Array.from({ length: 35 }, (_, i) => f.door.quoteDataset(IA, 'pears', weightAtLeast('pears', i), { clientIp: `10.0.0.${i}` }));
     const out = await Promise.all(calls);
@@ -704,7 +717,7 @@ test('quotes beyond 2 scanning and 32 waiting are refused busy (503, Retry-After
 
 test('a client may make 60 quotes a minute that need a scan; a quote already counted costs nothing and is never refused', async () => {
   let clock = 1_000_000;
-  const f = fixture({}, { now: () => clock });
+  const f = await fixture({}, { now: () => clock });
   try {
     const q = (n, ip = 'ip-1') => f.door.quoteDataset(IA, 'orchard-2026', weightAtLeast('orchard-2026', n), { clientIp: ip });
     for (let n = 0; n < 60; n += 1) assert.equal((await q(n)).quote, true, `quote ${n}`);
@@ -724,64 +737,66 @@ test('a client may make 60 quotes a minute that need a scan; a quote already cou
   }
 });
 
-test('a count is kept per file version, published fields and terms: a changed file or catalog is counted again', async () => {
-  const f = fixture({});
+test('a count is kept per content, published fields and terms: another edition is counted again', async () => {
+  const f = await fixture({});
   try {
     const crisp = termsB64({ v: 2, dataset: 'orchard-2026', where: [], q: 'crisp' });
     assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 6);
-    fs.writeFileSync(path.join(f.a.dir, 'data', 'orchard-2026.json'), JSON.stringify({ items: apples(20) }));
-    assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 10, 'the file changed');
+    await f.a.publish({ 'orchard-2026': { rows: apples(20) } });
+    assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 10, 'the content changed');
     // Republished without `variety`: q searches declared string and enum fields only, so "crisp" matches nothing.
     const fields = FIELDS.filter((x) => x.name !== 'variety');
-    fs.writeFileSync(catalogPathFor(f.a.dir), buildCatalog([record('orchard-2026', { rows: 20, fields }), record('pears', { amount: '0.0002', rows: 250 })]).bytes);
+    await f.a.publish({ 'orchard-2026': { fields } });
     assert.equal((await f.door.quoteDataset(IA, 'orchard-2026', crisp, { clientIp: 'a' })).matchCount, 0, 'the fields changed');
   } finally {
     f.cleanup();
   }
 });
 
-test('a scan of a JSON document yields to the event loop every 5,000 rows (quote and paid rows)', async () => {
-  // The helper: a setImmediate queued before the scan runs after rows 5,000 and 10,000.
-  const items = apples(12000);
+/** How often the event loop turned while fn ran: a scan gives it a turn every 5,000 rows, beside its reads. */
+async function turnsDuring(fn) {
+  let turns = 0;
+  let on = true;
+  const turn = () => { if (!on) return; turns += 1; setImmediate(turn); };
+  setImmediate(turn);
+  try {
+    return { out: await fn(), turns };
+  } finally {
+    on = false;
+  }
+}
+
+test('a scan yields to the event loop every 5,000 rows (quote and paid rows)', async () => {
+  // 12,000 short rows are one read of the file: without a turn of its own, a scan would hold the loop for all of them.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'door-scan-'));
+  const file = path.join(root, 'rows.jsonl');
+  fs.writeFileSync(file, '{"n":1}\n'.repeat(12000));
   let visited = 0;
-  const atTick = [];
-  let live = true;
-  const spin = () => { if (!live) return; atTick.push(visited); setImmediate(spin); };
+  const atTurn = new Set();
+  let on = true;
+  const spin = () => { if (!on) return; atTurn.add(visited); setImmediate(spin); };
   setImmediate(spin);
   try {
-    await scanMatches('unused', { mode: 'json', items }, () => true, () => { visited += 1; });
+    await scanRows(file, () => true, () => { visited += 1; });
   } finally {
-    live = false;
+    on = false;
+    fs.rmSync(root, { recursive: true, force: true });
   }
-  assert.deepEqual(atTick, [5000, 10000]);
+  assert.deepEqual([...atTurn].filter((n) => n > 0 && n < 12000), [5000, 10000]);
 
-  // Through the door: the event loop turns during a quote and during a paid page of a 12,000-row document.
+  // Through the door: the event loop turns during a quote and during a paid page of a 12,000-row dataset.
   const jobs = { 'job-h': v2Job('job-h', { seller: IA, dataset: 'huge', where: [{ field: 'weight_g', op: 'gte', value: 11000 }], amount: '1' }) };
-  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: items }] });
+  const f = await fixture(jobs, { extraA: [{ id: 'huge', rows: apples(12000) }] });
   try {
-    f.door.datasetCard(IA, 'huge');
-    const ticksDuring = async (fn) => {
-      let ticks = 0;
-      let on = true;
-      const t = () => { if (!on) return; ticks += 1; setImmediate(t); };
-      setImmediate(t);
-      try {
-        return { out: await fn(), ticks };
-      } finally {
-        on = false;
-      }
-    };
-    // Warm the parsed copy first, so the ticks are the scan's.
-    await f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 0), { clientIp: 'w' });
-    const quoted = await ticksDuring(() => f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 5), { clientIp: 'w' }));
+    const quoted = await turnsDuring(() => f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 5), { clientIp: 'w' }));
     assert.equal(quoted.out.matchCount, 12000 - 5);
-    assert.ok(quoted.ticks >= 2, `quote: ${quoted.ticks} turns`);
+    assert.ok(quoted.turns >= 2, `quote: ${quoted.turns} turns`);
     const { port, close } = await serve(f.door);
     let token;
     try { token = await open(port, 'job-h'); } finally { await close(); }
-    const paid = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', token, new URLSearchParams()));
+    const paid = await turnsDuring(() => f.door.rowsForDataset(IA, 'huge', token, new URLSearchParams()));
     assert.equal(paid.out.count, 12000 - (11000 - 100));
-    assert.ok(paid.ticks >= 2, `paid rows: ${paid.ticks} turns`);
+    assert.ok(paid.turns >= 2, `paid rows: ${paid.turns} turns`);
   } finally {
     f.cleanup();
   }
@@ -816,7 +831,7 @@ test('the route answers busy 503 with Retry-After: 5, rate-limited 429 with its 
 
 test('POST /j41/datasets/open: a signature from a key that is not the buyer\'s is refused (403), the buyer\'s opens', async () => {
   const jobs = { 'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     const ts = nowTs();
@@ -859,7 +874,7 @@ test('paid scans take the scan gate: a catalog page and a legacy page each hold 
   };
   const jobs = { 'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }), 'job-1': LEGACY_V1 };
   const gate = recordingGate();
-  const f = fixture(jobs, { scanGate: gate });
+  const f = await fixture(jobs, { scanGate: gate });
   const { port, close } = await serve(f.door);
   try {
     const tP = await open(port, 'job-p');
@@ -893,7 +908,7 @@ test('paid scans take the scan gate: a catalog page and a legacy page each hold 
 
 test('the legacy quote: 60 counts a minute per client, a counted quote is never refused (429 with Retry-After)', async () => {
   let clock = 2_000_000;
-  const f = fixture({}, { now: () => clock });
+  const f = await fixture({}, { now: () => clock });
   try {
     const q = (n, ip = 'ip-1') => f.door.quote({ q: `q${n}` }, { clientIp: ip });
     for (let n = 0; n < 60; n += 1) assert.equal((await q(n)).quote, true, `quote ${n}`);
@@ -908,7 +923,7 @@ test('the legacy quote: 60 counts a minute per client, a counted quote is never 
     f.cleanup();
   }
   // Over HTTP: the route passes the client address, and answers 429 with Retry-After.
-  const g = fixture({});
+  const g = await fixture({});
   const { port, close } = await serve(g.door);
   try {
     for (let n = 0; n < 60; n += 1) assert.equal((await request(port, `/j41/datasets/orchard-apples.json?quote=1&q=x${n}`)).status, 200);
@@ -927,7 +942,7 @@ test('the legacy quote honours seller=<i-address>: that agent\'s price; unknown 
   const agents = [{ iAddress: IA, price: '0.0001' }, { iAddress: IB, price: '0.0005' }];
   const asked = [];
   const getUnitPrice = unitPriceByAgent({ dataAgents: () => agents, listedPrice: async (a) => { asked.push(a.iAddress); return a.price; } });
-  const f = fixture({}, { getUnitPrice });
+  const f = await fixture({}, { getUnitPrice });
   const { port, close } = await serve(f.door);
   try {
     const LEGACY = '/j41/datasets/orchard-apples.json?quote=1&color=red&taste=sweet';
@@ -989,7 +1004,7 @@ test('I-1(a): a paid job is read from Junction41 once in 30 s, however many open
   assert.equal(JOB_VIEW_TTL_MS, 30_000);
   let clock = Date.now();
   const jobs = { 'job-p': v2Job('job-p', { seller: IA, dataset: 'pears', where: [], amount: '0.05' }) };
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     const token = await open(port, 'job-p');
@@ -1016,23 +1031,22 @@ test('I-1(a): a paid job is read from Junction41 once in 30 s, however many open
   }
 });
 
-test('I-1(c): a page after the first reads the file only to its own end (the paid count is kept, or taken from the quote)', async () => {
+test('I-1(c): a page after the first reads the rows only to its own end (the paid count is kept, or taken from the quote)', async (t) => {
   const items = apples(12000);
   // No filter, 1 VRSCTEST at 0.0001 a row: 10,000 of the 12,000 rows are bought.
   const jobs = {
     'job-w': v2Job('job-w', { seller: IA, dataset: 'huge', where: [], amount: '1' }),
     'job-q': v2Job('job-q', { seller: IA, dataset: 'huge', where: [{ field: 'weight_g', op: 'gte', value: 100 }], amount: '1' }),
   };
-  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: items }] });
-  const ticksDuring = async (fn) => {
-    let ticks = 0;
-    let on = true;
-    const t = () => { if (!on) return; ticks += 1; setImmediate(t); };
-    setImmediate(t);
+  const f = await fixture(jobs, { extraA: [{ id: 'huge', rows: items }] });
+  /** How many rows were read: each is one JSON text. The token, the terms and the copy's record are a few more. */
+  const readsDuring = async (fn) => {
+    const parse = t.mock.method(JSON, 'parse');
     try {
-      return { out: await fn(), ticks };
+      const out = await fn();
+      return { out, reads: parse.mock.callCount() };
     } finally {
-      on = false;
+      parse.mock.restore();
     }
   };
   try {
@@ -1040,30 +1054,30 @@ test('I-1(c): a page after the first reads the file only to its own end (the pai
     let tw;
     let tq;
     try { tw = await open(port, 'job-w'); tq = await open(port, 'job-q'); } finally { await close(); }
-    const first = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams()));
+    const first = await readsDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams()));
     assert.equal(first.out.count, 10000);
-    assert.ok(first.ticks >= 1, `the first page counts the paid rows: ${first.ticks} turns`);
-    const second = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100')));
-    assert.equal(second.ticks, 0, 'the second page stops at row 200');
+    assert.ok(first.reads >= 10000, `the first page counts the paid rows: ${first.reads} reads`);
+    const second = await readsDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100')));
+    assert.ok(second.reads < 220, `the second page stops at row 200: ${second.reads} reads`);
     assert.deepEqual(second.out.items.map((r) => r.id), Array.from({ length: 100 }, (_, i) => 100 + i));
     assert.deepEqual([second.out.count, second.out.units, second.out.nextOffset, second.out.truncated, second.out.amount, second.out.paidRows],
       [10000, 10000, 200, true, '1.00000000', 10000]);
     const last = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=9950'));
     assert.deepEqual([last.items.length, last.items[0].id, last.nextOffset, last.truncated], [50, 9950, null, false]);
-    const past = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=10000')));
+    const past = await readsDuring(() => f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=10000')));
     assert.deepEqual([past.out.items, past.out.offset, past.out.nextOffset, past.out.count], [[], 10000, null, 10000]);
-    assert.equal(past.ticks, 0, 'past the paid rows: no read at all');
+    assert.ok(past.reads < 20, `past the paid rows: no row is read (${past.reads} reads)`);
 
     // The quote of the same terms counted them: the first page of that job reads to its own end too.
     const quoted = await f.door.quoteDataset(IA, 'huge', weightAtLeast('huge', 0), { clientIp: 'q' });
     assert.equal(quoted.error, undefined, JSON.stringify(quoted));
     assert.equal(quoted.matchCount, 12000);
-    const fromQuote = await ticksDuring(() => f.door.rowsForDataset(IA, 'huge', tq, new URLSearchParams()));
-    assert.equal(fromQuote.ticks, 0, 'the count comes from the quote');
+    const fromQuote = await readsDuring(() => f.door.rowsForDataset(IA, 'huge', tq, new URLSearchParams()));
+    assert.ok(fromQuote.reads < 120, `the count comes from the quote: ${fromQuote.reads} reads`);
     assert.deepEqual([fromQuote.out.count, fromQuote.out.items.length, fromQuote.out.nextOffset], [10000, 100, 100]);
 
-    // A changed file is counted again (the kept count is per file version).
-    fs.writeFileSync(path.join(f.a.dir, 'data', 'huge.json'), JSON.stringify({ items: apples(150) }));
+    // Another edition is counted again (the kept count is per content).
+    await f.a.publish({ huge: { rows: apples(150) } });
     const changed = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100'));
     assert.deepEqual([changed.count, changed.items.length, changed.nextOffset], [150, 50, null]);
   } finally {
@@ -1073,7 +1087,7 @@ test('I-1(c): a page after the first reads the file only to its own end (the pai
 
 test('I-1(d): the door quotes at most 20,000 rows; more is DATASET_QUOTE_TOO_LARGE with the count (413), never a price', async () => {
   assert.equal(MAX_DATASET_ROWS_PER_HIRE, 20000);
-  const f = fixture({}, { extraA: [{ id: 'vast', rows: apples(20001), jsonl: true, fileName: 'vast.jsonl' }] });
+  const f = await fixture({}, { extraA: [{ id: 'vast', rows: apples(20001), jsonl: true, fileName: 'vast.jsonl' }] });
   const { port, close } = await serve(f.door);
   try {
     const all = await request(port, quotePath(IA, 'vast', { v: 2, dataset: 'vast', where: [] }));
@@ -1107,7 +1121,7 @@ test('I-2: an open whose Ts is more than five minutes from the door\'s clock is 
   assert.equal(OPEN_TS_SKEW_S, 300);
   let clock = Date.now();
   const jobs = { 'job-o': v2Job('job-o', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   const t = Math.floor(clock / 1000);
   try {
     for (const ts of [t - 301, t + 301, 1, 'soon', '', null, t + 0.5]) {
@@ -1130,7 +1144,7 @@ test('I-2: a job not found or not paid is kept 60 s per route, so repeated opens
   assert.equal(JOB_MISS_TTL_MS, 60_000);
   let clock = Date.now();
   const jobs = { 'job-u': { ...v2Job('job-u', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }), payment: { verified: false } } };
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   try {
     // Four each: with the open inside the 60 s, nine, under the buyer's ten a minute (I-2 residual).
     for (let i = 0; i < 4; i += 1) assert.equal((await f.door.openGrant(openBody('job-none'))).error, 'DATA_NOT_PAID');
@@ -1153,7 +1167,7 @@ test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (4
   assert.equal(OPEN_PER_MINUTE, 30);
   assert.equal(DATA_OPEN_BODY_LIMIT, 4096);
   let clock = Date.now();
-  const f = fixture({}, { now: () => clock });
+  const f = await fixture({}, { now: () => clock });
   const calls = [];
   const door = { ...f.door, openGrant: async (b) => { calls.push(b && b.jobId); return f.door.openGrant(b); } };
   const { port, close } = await serve(door);
@@ -1195,7 +1209,7 @@ test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (4
 test('I-2: a miss is kept per route — a job asked for at another seller\'s path is still served at its own', async () => {
   let clock = Date.now();
   const jobs = { 'job-a': v2Job('job-a', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
-  const f = fixture(jobs, { now: () => clock, sellerAware: true });
+  const f = await fixture(jobs, { now: () => clock, sellerAware: true });
   try {
     const { token } = await f.door.openGrant(openBody('job-a'));
     assert.equal(typeof token, 'string');
@@ -1219,16 +1233,14 @@ test('M-3: a paid catalog job is served at its hired unit price and currency, no
     return j;
   };
   const jobs = { 'job-h': hired('job-h'), 'job-old': v2Job('job-old', { seller: IA, dataset: 'pears', where: [], amount: '0.03' }), 'job-bad': hired('job-bad', { unitPrice: 'cheap' }) };
-  const f = fixture(jobs);
+  const f = await fixture(jobs);
   const { port, close } = await serve(f.door);
   try {
     const th = await open(port, 'job-h');
     const told = await open(port, 'job-old');
     const tbad = await open(port, 'job-bad');
     // The seller republishes: pears now 0.0004 a row, priced in another currency.
-    fs.writeFileSync(catalogPathFor(f.a.dir), buildCatalog([
-      record('orchard-2026', { rows: 12 }), record('pears', { amount: '0.0004', currency: 'tBTC.vETH', rows: 250 }),
-    ]).bytes);
+    await f.a.publish({ pears: { price: { amount: '0.0004', currency: 'tBTC.vETH' } } });
     const r = await request(port, `/j41/datasets/${IA}/pears`, bearer(th));
     assert.equal(r.status, 200, r.text);
     assert.deepEqual([r.json.count, r.json.paidRows, r.json.unitPrice, r.json.currency, r.json.amount], [150, 150, '0.00020000', 'VRSCTEST', '0.03000000']);
@@ -1240,6 +1252,12 @@ test('M-3: a paid catalog job is served at its hired unit price and currency, no
     const b = await request(port, `/j41/datasets/${IA}/pears`, bearer(tbad));
     assert.equal(b.json.items, undefined);
     assert.equal(b.json.error, 'DATASET_UNIT_PRICE');
+    // Then priced only as a whole: the job hired at a price per row is served at it, the one without has none.
+    await f.a.publish({ pears: { price: undefined, whole_price: { amount: '5', currency: 'VRSCTEST' } } });
+    assert.equal((await request(port, `/j41/datasets/${IA}/pears`, bearer(th))).json.count, 150);
+    const w = await request(port, `/j41/datasets/${IA}/pears`, bearer(told));
+    assert.equal(w.json.error, 'DATASET_UNIT_PRICE');
+    assert.doesNotMatch(w.text, /undefined/);
   } finally {
     await close();
     f.cleanup();
@@ -1260,7 +1278,7 @@ const openAs = (buyer, address, jobId, ts = nowTs()) => ({
 test('I-2 residual: 30 opens a minute with made-up job ids from one self-made key read no job; the buyer still opens', async () => {
   let clock = Date.now();
   const jobs = { 'job-real': v2Job('job-real', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
-  const f = fixture(jobs, { now: () => clock });
+  const f = await fixture(jobs, { now: () => clock });
   const { port, close } = await serve(f.door);
   try {
     // The key signs correctly for itself, but it is no primary address of the identity it claims (a real buyer's, or
@@ -1294,7 +1312,7 @@ test('I-2 residual: 30 opens a minute with made-up job ids from one self-made ke
 
 test('I-2 residual: a key of another identity cannot open the buyer\'s job by naming itself (the job\'s buyer is checked too)', async () => {
   const jobs = { 'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }) };
-  const f = fixture(jobs, { buyerKeys: KEYS2 });
+  const f = await fixture(jobs, { buyerKeys: KEYS2 });
   try {
     // BUYER2 signs as itself and names the job's buyer's i-address: the claimed buyer's keys pass, the job's do not.
     const r = await f.door.openGrant({ ...openAs(BUYER2, 'Rbuyer2', 'job-1'), iAddress: BUYER });
@@ -1312,7 +1330,7 @@ test('I-2 residual: 10 opens a minute per buyer identity (429, Retry-After); a r
     'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
     'job-2': v2Job('job-2', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012', buyer: BUYER2 }),
   };
-  const f = fixture(jobs, { now: () => clock, buyerKeys: { ...KEYS2, 'RussetHire.AgentPlatform': ['Rbuyer'] } });
+  const f = await fixture(jobs, { now: () => clock, buyerKeys: { ...KEYS2, 'RussetHire.AgentPlatform': ['Rbuyer'] } });
   const { port, close } = await serve(f.door);
   const post = (body) => request(port, '/j41/datasets/open', { method: 'POST', body });
   try {
@@ -1347,7 +1365,7 @@ test('I-2 residual: 10 uncached job reads a minute per data agent, door-wide —
     'job-1': v2Job('job-1', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012' }),
     'job-2': v2Job('job-2', { seller: IA, dataset: 'orchard-2026', where: [], amount: '0.0012', buyer: BUYER2 }),
   };
-  const f = fixture(jobs, { now: () => clock, buyerKeys: KEYS2 });
+  const f = await fixture(jobs, { now: () => clock, buyerKeys: KEYS2 });
   const { port, close } = await serve(f.door);
   const post = (body) => request(port, '/j41/datasets/open', { method: 'POST', body });
   try {
@@ -1397,7 +1415,7 @@ test('I-2 residual: the read cap is per data agent — a page names its agent an
     reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
     datasetTerms: { v: 1, color: 'red', taste: 'sweet', canonical: '{"color":"red","taste":"sweet","v":1}', hash: '6c1c0f1cf3f0a8f2c1d3a1f2e0d4c5b6a7980f1e2d3c4b5a69788796a5b4c3d2' },
   };
-  const f = fixture(jobs, { now: () => clock, buyerKeys: KEYS2, sellerAware: true });
+  const f = await fixture(jobs, { now: () => clock, buyerKeys: KEYS2, sellerAware: true });
   const tokenOf = async (buyer, address, jobId) => {
     const r = await f.door.openGrant(openAs(buyer, address, jobId));
     assert.equal(typeof r.token, 'string', `${jobId}: ${JSON.stringify(r)}`);
@@ -1453,7 +1471,7 @@ test('I-2 residual: the read cap is per data agent — a page names its agent an
 
 test('2B Task 3 fix round 1 (M1): the door keeps its quote counts in the count cache it is given (the dispatcher\'s one, shared with data contracts)', async () => {
   const kept = new Map();
-  const f = fixture({}, { countCache: { get: (k) => kept.get(k), set: (k, v) => { kept.set(k, v); } } });
+  const f = await fixture({}, { countCache: { get: (k) => kept.get(k), set: (k, v) => { kept.set(k, v); } } });
   const { port, close } = await serve(f.door);
   try {
     const q = await request(port, quotePath(IA, 'orchard-2026', { v: 2, dataset: 'orchard-2026', where: [{ field: 'color', op: 'eq', value: 'red' }] }));
@@ -1466,29 +1484,28 @@ test('2B Task 3 fix round 1 (M1): the door keeps its quote counts in the count c
   }
 });
 
-// 2B final fix wave (M4): the file's version is read again once the scan gate is held. A file replaced while a page
-// waits for the gate is served with its own count: never the new rows under the old file's total and nextOffset.
-test('M4: a paid page waiting for the gate while the file is replaced is served the new file\'s count, not the old one', async () => {
+// 2B final fix wave (M4): the rows and the count of a page are of one copy, also when another edition is published while
+// the page waits for the scan gate: never the new rows under the old total and nextOffset, or the other way round.
+test('M4: a paid page waiting for the gate while another edition is published is served whole from the one it began with', async () => {
   const { createScanGate: gateOf } = require('../src/dataset-door');
   const gate = gateOf({ max: 1, queue: 8 });
   const jobs = { 'job-w': v2Job('job-w', { seller: IA, dataset: 'huge', where: [], amount: '1' }) };
-  const f = fixture(jobs, { extraA: [{ id: 'huge', rows: apples(300) }], scanGate: gate });
+  const f = await fixture(jobs, { extraA: [{ id: 'huge', rows: apples(300) }], scanGate: gate });
   try {
     const { port, close } = await serve(f.door);
     let tw;
     try { tw = await open(port, 'job-w'); } finally { await close(); }
     const first = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams());
-    assert.equal(first.count, 300, 'the paid count of the first file version is kept');
+    assert.equal(first.count, 300, 'the paid count of the first edition is kept');
     const hold = await gate.acquire();
     const pending = f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100'));
     await new Promise((r) => setImmediate(r));
-    // Replaced whole (a new inode and size), as a seller's atomic update does, while the page waits.
-    const file = path.join(f.a.dir, 'data', 'huge.json');
-    fs.writeFileSync(`${file}.new`, JSON.stringify({ items: apples(150) }));
-    fs.renameSync(`${file}.new`, file);
+    await f.a.publish({ huge: { rows: apples(150).reverse() } });
     hold();
     const page = await pending;
-    assert.deepEqual([page.count, page.items.length, page.items[0].id, page.nextOffset, page.truncated], [150, 50, 100, null, false]);
+    assert.deepEqual([page.count, page.items.length, page.items[0].id, page.nextOffset, page.truncated], [300, 100, 100, 200, true]);
+    const next = await f.door.rowsForDataset(IA, 'huge', tw, new URLSearchParams('offset=100'));
+    assert.deepEqual([next.count, next.items.length, next.items[0].id, next.nextOffset], [150, 50, 49, null], 'the next page: the new one');
   } finally {
     f.cleanup();
   }

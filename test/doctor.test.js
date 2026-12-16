@@ -13,6 +13,7 @@ const {
   CHECK_IDS,
   CLOCK_SKEW_MS,
   nodeMajor,
+  nodeWarning,
   runDoctor,
   formatDoctorTable,
   formatIdentitySummary,
@@ -86,7 +87,7 @@ function baseOpts(over = {}) {
     platform: 'linux',
     arch: 'x64',
     release: '6.8.0',
-    nodeVersion: 'v22.19.0',
+    nodeVersion: 'v22.22.2',
     packageVersion: '2.36.0',
     pathBinaryVersion: '2.36.0',
     env: {},
@@ -120,6 +121,53 @@ test('nodeMajor parses v-prefixed, bare, and garbage versions', () => {
   assert.equal(nodeMajor('nope'), 0);
   assert.ok(nodeMajor('v18.19.1') < 20);
   assert.equal(nodeMajor('v20.0.0') < 20, false);
+});
+
+test('a Node version that one crafted JSON text can stop (CVE-2026-21717) is a warning, also at start; a fixed one is not', async () => {
+  const old = ['v20.0.0', 'v20.19.5', 'v20.20.1', 'v21.7.3', 'v22.16.0', 'v22.22.1', 'v23.11.1', 'v24.0.0', 'v24.14.0', 'v25.8.1', 'v25.0.0'];
+  const fixed = ['v20.20.2', 'v20.21.0', 'v22.22.2', 'v22.23.0', 'v24.14.1', 'v24.15.0', 'v25.8.2', 'v25.10.0', 'v26.0.0', 'v30.1.2', '22.22.2'];
+  for (const v of old) {
+    const text = nodeWarning(v);
+    assert.ok(text && text.startsWith(`Node ${v} `), v);
+    for (const word of ['CVE-2026-21717', '20.20.2', '22.22.2', '24.14.1', '25.8.2']) assert.ok(text.includes(word), `${v}: ${word}`);
+  }
+  for (const v of [...fixed, '', undefined, 'nope']) assert.equal(nodeWarning(v), null, String(v));
+
+  const at = async (nodeVersion) => check(await runDoctor(baseOpts({ nodeVersion })), 'node');
+  const warned = await at('v22.16.0');
+  assert.equal(warned.status, 'warn');
+  assert.equal(warned.detail, nodeWarning('v22.16.0'), 'not cut short');
+  assert.equal(warned.nextCommand, 'nvm install 22');
+  assert.equal((await at('v22.22.2')).status, 'pass');
+  assert.equal((await runDoctor(baseOpts({ nodeVersion: 'v22.16.0' }))).ok, true, 'a warning refuses nothing');
+});
+
+test('the files that cannot be made again are named for a backup: the key of the row salts and the seed of the job keys', async () => {
+  const home = tmpHome();
+  const agents = path.join(home, '.j41', 'dispatcher', 'agents');
+  const backup = async () => check(await runDoctor(baseOpts({ homedir: home })), 'backup');
+  writeKeys(home, 'orchard-1', { identity: 'o.sovdata@', iAddress: 'iO', kind: 'data' });
+  writeKeys(home, 'scribe-1', { identity: 's.sovagent@', iAddress: 'iS', kind: 'agent' });
+  assert.equal((await backup()).status, 'skip', 'nothing to save yet');
+
+  fs.mkdirSync(path.join(agents, 'orchard-1', 'datasets'));
+  fs.writeFileSync(path.join(agents, 'orchard-1', 'datasets', 'row-salt.key'), 'secret-salt-bytes');
+  for (const id of ['orchard-1', 'scribe-1']) fs.writeFileSync(path.join(agents, id, 'seal-seed.json'), '{"seedHex":"secret-seed"}');
+  const named = await backup();
+  assert.equal(named.status, 'pass');
+  assert.match(named.detail, /datasets\/row-salt\.key \(orchard-1\)/);
+  assert.match(named.detail, /seal-seed\.json \(orchard-1, scribe-1\)/);
+  assert.ok(named.detail.includes(agents), named.detail);
+  assert.doesNotMatch(named.detail, /secret/);
+
+  // Many sovagents: the count stays, and the line is not cut.
+  for (let i = 0; i < 40; i++) {
+    writeKeys(home, `scribe-number-${i}`, { identity: `s${i}.sovagent@`, iAddress: `iS${i}`, kind: 'agent' });
+    fs.writeFileSync(path.join(agents, `scribe-number-${i}`, 'seal-seed.json'), '{}');
+  }
+  const many = (await backup()).detail;
+  assert.match(many, /seal-seed\.json \(orchard-1, scribe-1, scribe-number-0 and 39 more\)/);
+  assert.ok(many.length < 400, many);
 });
 
 test('Ubuntu 24.04, node 18.19.1: node fail, ok false', async () => {
