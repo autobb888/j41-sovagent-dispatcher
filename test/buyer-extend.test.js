@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   isGpuRentalJob,
@@ -51,20 +52,41 @@ function fakeClock(startMs = 1_000_000) {
   };
 }
 
-function mockClient(job, { extensionId = 'ext-1' } = {}) {
+/** Junction41 as the buyer sees it. `approveAfter`: how many looks until the seller has approved (its dispatcher does so in seconds). */
+function mockClient(job, { approveAfter = 1, answer = 'approved', list = [] } = {}) {
   const calls = [];
+  let looks = 0;
   return {
     calls,
+    list,
     getJob: async () => job,
     requestExtension: async (jobId, amount, reason) => {
       calls.push({ fn: 'requestExtension', jobId, amount, reason, at: calls.length });
-      return { id: extensionId, jobId, amount, reason, status: 'pending' };
+      const ext = { id: `ext-${list.length + 1}`, jobId, amount, reason, status: 'pending', kind: 'extension', requester: job.buyerVerusId, agentTxid: null, feeTxid: null };
+      list.push(ext);
+      return { id: ext.id, jobId, amount, reason, status: 'pending' };
+    },
+    getExtensions: async () => {
+      const waiting = list.find((e) => e.status === 'pending');
+      if (waiting && (looks += 1) >= approveAfter) waiting.status = answer;
+      return list.map((e) => ({ ...e }));
     },
     payExtension: async (jobId, extensionId, agentTxid, feeTxid) => {
       calls.push({ fn: 'payExtension', jobId, extensionId, agentTxid, feeTxid, at: calls.length });
+      const ext = list.find((e) => e.id === extensionId);
+      if (!['approved', 'paid'].includes(ext.status)) throw new Error('Extension must be approved first');
+      Object.assign(ext, { status: 'paid', agentTxid, feeTxid });
       return { id: extensionId, status: 'paid' };
     },
+    getTxStatus: async (txid) => ({ txid, confirmations: 0 }),
   };
+}
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'extend-'));
+/** The payer's side: its wallet stamp and the notes of this job's extensions. */
+function payer({ stamp = null, dir = tmp() } = {}) {
+  const stamps = { now: stamp, all: [], load: () => stamps.now, save: (r) => { stamps.now = r; stamps.all.push(r); }, clear: () => { stamps.now = null; stamps.all.push('cleared'); } };
+  return { stamps, notesDir: dir, buyerAgentId: 'buyer-1', pollMs: 0, waitMs: 1000, sleep: async () => {} };
 }
 
 test('labour delivered is EXTEND_NOT_OPEN and never calls requestExtension', async () => {
@@ -107,8 +129,9 @@ test('GPU Cat-1 delivered is open (payment extends the lease); labour delivered 
 test('GPU path calls requestExtension then payExtension', async () => {
   const client = mockClient({ ...GPU, status: 'delivered' });
   const sent = [];
-  const stamps = [];
+  const p = payer();
   const r = await runBuyerExtend({
+    ...p,
     client,
     keys: BUYER,
     jobId: GPU.id,
@@ -116,13 +139,10 @@ test('GPU path calls requestExtension then payExtension', async () => {
     reason: 'another hour',
     pay: true,
     yes: true,
-    pending: null,
-    now: 1_000_000,
     sendMultiPayment: async (outputs) => {
       sent.push(outputs);
       return TX;
     },
-    savePending: (rec) => { stamps.push(rec); },
   });
   assert.equal(r.ok, true, r.message);
   assert.equal(r.extensionId, 'ext-1');
@@ -141,44 +161,155 @@ test('GPU path calls requestExtension then payExtension', async () => {
   assert.equal(pay.feeTxid, TX);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].length, 2, 'dual outputs when feeAmount is present');
-  assert.deepEqual(stamps.map((x) => [x.kind, x.txid]), [['extension', null], ['extension', TX]], 'stamped before the send, then with its transaction');
+  assert.deepEqual(p.stamps.all.map((x) => [x.kind, x.txid]), [['extension', null], ['extension', TX]], 'stamped before the send, then with its transaction');
   assert.equal(JSON.stringify(r).includes(BUYER.wif), false, 'never print WIFs');
 });
 
-/** A paid extension with one part replaced. */
-async function extend(over) {
-  const client = mockClient({ ...GPU, status: 'delivered' });
-  const stamps = [{ txid: 'old', at: 1, kind: 'sweep' }];
+const OTHER = { txid: 'cd'.repeat(32), at: 1, kind: 'sweep' };
+/** One `extend` run; `client` and `p` are kept for the next run on the same job. */
+async function extend({ client = mockClient({ ...GPU, status: 'delivered' }), p = payer({ stamp: OTHER }), sent = [], ...over } = {}) {
   const r = await runBuyerExtend({
-    client, keys: BUYER, jobId: GPU.id, amount: 5, pay: true, yes: true, pending: null, now: 1_000_000,
-    sendMultiPayment: async () => TX, savePending: (rec) => { stamps.push(rec); }, clearPending: () => { stamps.push('cleared'); }, ...over(client),
+    ...p, client, keys: BUYER, jobId: GPU.id, amount: 5, pay: true, yes: true,
+    sendMultiPayment: async (outputs) => { sent.push(outputs); return TX; }, ...over,
   });
-  return { r, client, stamps };
+  return { r, client, p, sent };
 }
+const asked = (client) => client.calls.filter((c) => c.fn === 'requestExtension').length;
+const reports = (client) => client.calls.filter((c) => c.fn === 'payExtension');
+const unclear = (txid) => async () => { throw Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true, txid }); };
 
-test('an extension whose broadcast ended unclear keeps the wallet waiting and says so; it is not reported as paid', async () => {
+test('an extension whose broadcast ended unclear is not reported as paid, and the next extend neither pays nor asks for a second one', async () => {
   for (const txid of [TX, undefined]) {
-    const { r, client, stamps } = await extend(() => ({
-      sendMultiPayment: async () => { throw Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true, txid }); },
-    }));
-    assert.equal(r.code, 'PAY_UNKNOWN');
-    assert.equal(r.txid, txid || null);
-    assert.equal(stamps.at(-1).txid, txid || null);
-    assert.ok(!client.calls.some((c) => c.fn === 'payExtension'));
+    const a = await extend({ sendMultiPayment: unclear(txid) });
+    assert.equal(a.r.code, 'PAY_UNKNOWN');
+    assert.equal(a.r.txid, txid || null);
+    assert.equal(a.p.stamps.now.txid, txid || null);
+    assert.equal(reports(a.client).length, 0);
+    const b = await extend({ client: a.client, p: a.p, getTxStatus: null, force: true });
+    assert.equal(asked(a.client), 1, 'no second extension');
+    assert.equal(b.sent.length, 0);
+    // With an id the network knows it was paid: it is reported now. Without one the owner decides.
+    if (txid) {
+      assert.deepEqual([b.r.ok, b.r.paid, b.r.txid, b.r.resumed, b.r.extensionId], [true, true, TX, true, 'ext-1']);
+      assert.deepEqual([reports(a.client)[0].agentTxid, reports(a.client)[0].feeTxid], [TX, TX]);
+    } else {
+      assert.equal(b.r.code, 'PAY_UNKNOWN');
+      assert.equal(b.r.extensionId, 'ext-1');
+      assert.match(b.r.message, /extension ext-1/);
+      assert.match(b.r.message, new RegExp(`j41-dispatcher extend buyer-1 ${GPU.id} --amount 5 --pay-again`));
+    }
   }
 });
 
-test('an extension that failed before the broadcast takes its stamp away', async () => {
-  const { r, stamps } = await extend(() => ({ sendMultiPayment: async () => { throw new Error('No UTXOs available'); } }));
-  assert.equal(r.code, 'EXTEND_FAILED');
-  assert.equal(stamps.at(-1), 'cleared');
+test('--pay-again pays the same extension anew, once ten minutes are over', async () => {
+  const a = await extend({ sendMultiPayment: unclear(undefined) });
+  const note = path.join(a.p.notesDir, 'ext-1.json');
+  const soon = await extend({ client: a.client, p: a.p, payAgain: true });
+  assert.equal(soon.r.code, 'PAY_UNKNOWN');
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  const b = await extend({ client: a.client, p: a.p, payAgain: true });
+  assert.equal(b.r.ok, true, b.r.message);
+  assert.equal(b.r.extensionId, 'ext-1');
+  assert.equal(b.sent.length, 1);
+  assert.equal(asked(a.client), 1);
 });
 
-test('a sent extension that Junction41 did not take names its transaction', async () => {
-  const { r } = await extend((client) => ({ client: { ...client, payExtension: async () => { throw new Error('503'); } } }));
-  assert.equal(r.code, 'PAY_NOT_REPORTED');
-  assert.equal(r.txid, TX);
-  assert.ok(r.message.includes(TX));
+test('Junction41 found the payment of a cut-off extension by itself: that one is reported, --pay-again sends nothing', async () => {
+  const a = await extend({ sendMultiPayment: unclear(undefined) });
+  a.client.list[0].agentTxid = TX;
+  const b = await extend({ client: a.client, p: a.p, payAgain: true });
+  assert.deepEqual([b.r.ok, b.r.txid, b.r.resumed], [true, TX, true], b.r.message);
+  assert.equal(b.sent.length, 0);
+});
+
+test('an extension that failed before the broadcast leaves the wallet as it was; the next extend pays the same extension', async () => {
+  const a = await extend({ sendMultiPayment: async () => { throw new Error('No UTXOs available'); } });
+  assert.equal(a.r.code, 'EXTEND_FAILED');
+  assert.match(a.r.message, /No UTXOs/);
+  assert.deepEqual(a.p.stamps.now, OTHER, 'the stamp of the other payment is back');
+  const b = await extend({ client: a.client, p: a.p });
+  assert.equal(b.r.ok, true, b.r.message);
+  assert.equal(asked(a.client), 1);
+  assert.equal(b.sent.length, 1);
+});
+
+test('a sent extension that Junction41 did not take names its transaction; the next extend only reports it, even when the job has ended meanwhile', async () => {
+  const client = mockClient({ ...GPU, status: 'delivered' });
+  const real = client.payExtension;
+  client.payExtension = async () => { throw new Error('503'); };
+  const a = await extend({ client });
+  assert.equal(a.r.code, 'PAY_NOT_REPORTED');
+  assert.equal(a.r.txid, TX);
+  assert.ok(a.r.message.includes(TX));
+  client.payExtension = real;
+  client.getJob = async () => ({ ...GPU, status: 'completed' });
+  const b = await extend({ client, p: a.p });
+  assert.equal(b.r.ok, true, b.r.message);
+  assert.equal(b.r.txid, TX);
+  assert.equal(b.sent.length, 0);
+  assert.equal(asked(client), 1);
+});
+
+test('nothing is paid before the seller approved: it waits, and a later extend pays that same request', async () => {
+  const quick = await extend({ client: mockClient(GPU, { approveAfter: 3 }) });
+  assert.equal(quick.r.ok, true, quick.r.message);
+  let t = 1e12;
+  const clock = { now: () => t, sleep: async (ms) => { t += ms; }, pollMs: 5000, waitMs: 20_000 };
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  const a = await extend({ client, ...clock });
+  assert.equal(a.r.code, 'EXTEND_NOT_APPROVED');
+  assert.equal(a.r.retryable, true);
+  assert.match(a.r.message, /Nothing was paid/);
+  assert.equal(a.sent.length, 0);
+  assert.deepEqual(a.p.stamps.now, OTHER);
+  client.list[0].status = 'approved';
+  const b = await extend({ client, p: a.p });
+  assert.equal(b.r.ok, true, b.r.message);
+  assert.equal(b.r.extensionId, 'ext-1');
+  assert.equal(asked(client), 1);
+  const no = await extend({ client: mockClient(GPU, { answer: 'rejected' }) });
+  assert.equal(no.r.code, 'EXTEND_REJECTED');
+  assert.equal(no.sent.length, 0);
+});
+
+test('only an unpaid request of the buyer itself with the same amount is picked up again', async () => {
+  const base = { jobId: GPU.id, amount: 5, status: 'approved', kind: 'extension', requester: GPU.buyerVerusId, agentTxid: null, feeTxid: null };
+  for (const other of [{ amount: 4 }, { status: 'paid' }, { status: 'rejected' }, { kind: 'rework' }, { requester: GPU.sellerVerusId }, { agentTxid: TX }, { feeTxid: TX }]) {
+    const { r, client } = await extend({ client: mockClient(GPU, { list: [{ id: 'old', ...base, ...other }] }) });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.extensionId, 'ext-2', JSON.stringify(other));
+    assert.equal(asked(client), 1);
+  }
+  const { r, client } = await extend({ client: mockClient(GPU, { list: [{ id: 'old', ...base, amount: '5.00000000' }] }) });
+  assert.equal(r.extensionId, 'old');
+  assert.equal(asked(client), 0);
+});
+
+test('a second extension after a paid one is a new one', async () => {
+  const a = await extend();
+  assert.equal(a.r.ok, true, a.r.message);
+  assert.equal((await extend({ client: a.client, p: a.p })).r.code, 'PAY_PENDING', 'the first one still holds the wallet');
+  a.p.stamps.clear();
+  const b = await extend({ client: a.client, p: a.p });
+  assert.equal(b.r.extensionId, 'ext-2');
+  assert.deepEqual([asked(a.client), reports(a.client).length], [2, 2]);
+});
+
+test('a headless extension has room beside the hire and what is still on its way; a replaced payment has its own', async () => {
+  const seen = [];
+  const gateExternalSend = (g) => { seen.push(g.jobPrice); return { allowed: true }; };
+  const client = mockClient(GPU, { list: [{ id: 'old', amount: 2, status: 'approved', kind: 'extension', requester: GPU.buyerVerusId, agentTxid: TX, feeTxid: TX }] });
+  client.getAgentPaymentAddress = async () => ({ address: PAY_ADDR });
+  const recorded = [];
+  const a = await extend({ client, autonomous: true, gateExternalSend, recordSendOutcome: (x) => recorded.push(x), sendMultiPayment: unclear(undefined) });
+  assert.equal(a.r.code, 'PAY_UNKNOWN');
+  assert.deepEqual(seen, [GPU.amount + 2 + 5]);
+  assert.deepEqual(recorded.map((x) => [x.jobId, x.amount, x.txid]), [[GPU.id, 5, null]]);
+  const note = path.join(a.p.notesDir, 'ext-2.json');
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  const b = await extend({ client, p: a.p, autonomous: true, gateExternalSend, payAgain: true });
+  assert.equal(b.r.ok, true, b.r.message);
+  assert.deepEqual(seen, [12, 17]);
 });
 
 test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async () => {
@@ -191,8 +322,8 @@ test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async (
     pay: true,
     yes: true,
     force: false,
-    pending: { txid: 'old', at: 1_000_000, kind: 'hire-pay' },
-    now: 1_000_000 + 60_000,
+    ...payer({ stamp: { txid: 'old', at: 1_000_000, kind: 'hire-pay' } }),
+    now: () => 1_000_000 + 60_000,
     sendMultiPayment: async () => { throw new Error('must not pay'); },
   });
   assert.equal(r.ok, false);
@@ -300,6 +431,7 @@ test('--wait after broadcast polls waitUnlink; timeout is exit-0', async () => {
   const client = mockClient(GPU);
   const clock = fakeClock();
   const r = await runBuyerExtend({
+    ...payer(),
     client,
     keys: BUYER,
     jobId: GPU.id,
@@ -307,11 +439,9 @@ test('--wait after broadcast polls waitUnlink; timeout is exit-0', async () => {
     pay: true,
     wait: true,
     yes: true,
-    pending: null,
     now: clock.now,
     sleep: clock.sleep,
     sendMultiPayment: async () => TX,
-    savePending: () => {},
     waitUnlink: async () => ({ cleared: false, pending: { txid: TX, at: clock.now() } }),
   });
   assert.equal(r.ok, true);

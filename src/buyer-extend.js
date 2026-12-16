@@ -4,13 +4,16 @@
  * proven 400). GPU Cat-1 also extends delivered leases — payment is what
  * grows the lease; the buyer does not need the seller process online.
  */
-const { planHirePayment, buyerOwnsJob, dualPayTxids, sendOutcome } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
+const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
 const GPU_OPEN = new Set(['in_progress', 'paused', 'delivered']);
 const DEFAULT_WAIT_MS = 180000;
 const DEFAULT_POLL_MS = 5000;
+/** Without --wait: how long to wait for the seller's approval. A running dispatcher approves in seconds. */
+const APPROVAL_MS = 30000;
 
 function isGpuRentalJob(job) {
   if (!job || typeof job !== 'object') return false;
@@ -82,77 +85,37 @@ async function defaultSleep(ms) {
   await new Promise((r) => setTimeout(r, n));
 }
 
-function planNowFn(now) {
-  if (typeof now === 'function') return now;
-  if (Number.isFinite(Number(now))) return () => Number(now);
-  return Date.now;
+/** The wallet's stamp of an earlier payment: null when it lets a new one go, else the refusal. --wait polls it first. */
+async function waitOldPending({ stamps, wait, force, resolvePending, clock, pause, waitMs, pollMs }) {
+  const plan = () => planHirePayment({ pending: stamps.load(), now: clock(), force });
+  const deadline = clock() + waitMs;
+  while (wait && typeof resolvePending === 'function' && !plan().ok && clock() < deadline) {
+    await pause(pollMs);
+    await resolvePending(stamps.load());
+  }
+  const p = plan();
+  return p.ok ? null : fail(p.code, p.reason);
 }
 
-async function waitOldPending({
-  pay, wait, force, pending, now, loadPending, resolvePending, sleep, waitMs, pollMs,
-}) {
-  if (!pay) return { ok: true, pending: pending || null };
-  // Wait-loop clock must advance. A frozen `now` number is only for planHirePayment in tests.
-  const clock = typeof now === 'function' ? now : Date.now;
-  const planNow = planNowFn(now);
-  let stamp = pending;
-  if (typeof loadPending === 'function') {
-    try { stamp = loadPending(); } catch { stamp = pending; }
-  }
-  if (wait && !force && typeof resolvePending === 'function') {
-    const sleepFn = typeof sleep === 'function' ? sleep : defaultSleep;
-    const budget = Number.isFinite(Number(waitMs)) ? Number(waitMs) : DEFAULT_WAIT_MS;
-    const interval = Number.isFinite(Number(pollMs)) ? Number(pollMs) : DEFAULT_POLL_MS;
-    const deadline = clock() + budget;
-    while (clock() < deadline) {
-      const p = planHirePayment({ pending: stamp, now: clock(), force: false });
-      if (p.ok) break;
-      await sleepFn(interval);
-      stamp = await resolvePending(typeof loadPending === 'function' ? loadPending() : stamp);
-    }
-  }
-  if (typeof loadPending === 'function') {
-    try { stamp = loadPending(); } catch { /* keep last stamp */ }
-  }
-  const pendingPlan = planHirePayment({ pending: stamp, now: planNow(), force: !!force });
-  if (!pendingPlan.ok) return fail(pendingPlan.code, pendingPlan.reason);
-  return { ok: true, pending: stamp };
-}
+/** The buyer's own request of this amount that is still to be paid, if there is one. */
+const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status === 'pending' || e.status === 'approved')
+  && (e.kind || 'extension') === 'extension' && e.requester === job.buyerVerusId && Number(e.amount) === amount && !e.agentTxid && !e.feeTxid);
 
+/**
+ * Request an extension and pay it. Each extension has one payment note in `notesDir` (this job's own folder), so a
+ * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
+ * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
+ */
 async function runBuyerExtend({
-  client,
-  agent,
-  keys,
-  jobId,
-  amount,
-  reason,
-  pay = true,
-  wait = false,
-  force = false,
-  yes = false,
-  autonomous = false,
-  pending,
-  loadPending,
-  savePending,
-  clearPending,
-  resolvePending,
-  waitUnlink,
-  confirm,
-  sendMultiPayment,
-  now,
-  sleep,
-  waitMs = DEFAULT_WAIT_MS,
-  pollMs = DEFAULT_POLL_MS,
-  gateExternalSend,
-  recordSendOutcome,
+  client, agent, keys, jobId, amount, reason, buyerAgentId,
+  pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
+  notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
+  gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
   const amt = Number(amount);
-  if (!Number.isFinite(amt) || amt <= 0) {
-    return fail('BAD_AMOUNT', '--amount must be a positive number');
-  }
-  if (!client || typeof client.getJob !== 'function') {
-    return fail('EXTEND_FAILED', 'Authenticated client is required.');
-  }
+  if (!Number.isFinite(amt) || amt <= 0) return fail('BAD_AMOUNT', '--amount must be a positive number');
+  if (!client || typeof client.getJob !== 'function') return fail('EXTEND_FAILED', 'Authenticated client is required.');
 
   let job;
   try {
@@ -160,176 +123,165 @@ async function runBuyerExtend({
   } catch (e) {
     return fail('EXTEND_FAILED', e.message || String(e));
   }
-  if (!job || !job.id) {
-    return fail('EXTEND_NOT_OPEN', `Job ${jobId} not found.`);
-  }
-  if (!buyerOwnsJob(keys, job)) {
-    return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
-  }
+  if (!job || !job.id) return fail('EXTEND_NOT_OPEN', `Job ${jobId} not found.`);
+  if (!buyerOwnsJob(keys, job)) return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
 
   const gpu = await jobIsGpuRental(job, client);
-  const open = assertExtendOpen(job, { gpu });
-  if (!open.ok) {
-    return fail(open.code, open.message, { jobId: job.id, status: job.status, gpu: open.gpu });
+  const refuse = (code, message, ext, extra = {}) => fail(code, message, { jobId: job.id, ...(ext ? { extensionId: ext.id } : {}), ...extra });
+  const result = (ext, extra) => ({
+    ok: true, jobId: job.id, extensionId: ext.id, amount: Number(ext.amount), gpu, paid: false, txid: null, outputs: [], pending: false, ...extra,
+  });
+  const send = typeof sendMultiPayment === 'function' ? sendMultiPayment
+    : (agent && typeof agent.sendMultiPayment === 'function' ? (outputs) => agent.sendMultiPayment(outputs) : null);
+  if (pay && !send) return refuse('EXTEND_FAILED', 'No sendMultiPayment available to pay the extension.');
+  if (pay && (typeof client.getExtensions !== 'function' || typeof client.payExtension !== 'function')) {
+    return refuse('EXTEND_FAILED', 'This client cannot pay an extension.');
   }
 
-  // PAY_PENDING before requestExtension — an unpaid leftover extension is the
-  // same class of bug as hire minting a job then refusing the spend.
-  const pendingGate = await waitOldPending({
-    pay, wait, force, pending, now, loadPending, resolvePending, sleep, waitMs, pollMs,
-  });
-  if (!pendingGate.ok) return pendingGate;
+  /** What one extension's payment needs. Throws when the job names no address to pay. */
+  const partsOf = (ext, outputs) => {
+    const command = `j41-dispatcher extend ${buyerAgentId} ${job.id} --amount ${Number(ext.amount)}`;
+    return {
+      dir: notesDir, jobId: ext.id, buyer: buyerAgentId, amount: Number(ext.amount), outputs, kind: 'extension', stamps, force,
+      platformTxid: ext.agentTxid || null,
+      hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
+      lookup: (id) => client.getTxStatus(id),
+      report: (id) => {
+        const legs = dualPayTxids(outputs, id);
+        return client.payExtension(job.id, ext.id, legs.agentTxid, legs.feeTxid);
+      },
+      recordSend: (id) => {
+        if (autonomous && typeof recordSendOutcome === 'function') {
+          recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: Number(ext.amount), txid: id });
+        }
+      },
+    };
+  };
+  const outputsOf = (ext) => paymentOutputs({ payment: pickExtensionPayment(ext, job) }, Number(ext.amount));
+  const paidResult = (ext, outputs, txid, extra) => {
+    const legs = dualPayTxids(outputs, txid);
+    return result(ext, { paid: true, txid, outputs, agentTxid: legs.agentTxid, feeTxid: legs.feeTxid || null, ...extra });
+  };
 
+  let list = [];
+  let ext = null;
+  let replaces = false;
+  if (pay) {
+    try {
+      list = (await client.getExtensions(job.id)) || [];
+    } catch (e) {
+      return refuse('EXTEND_FAILED', `The job's extensions could not be read: ${e.message || e}. Nothing was paid.`);
+    }
+    // A payment this machine already started is finished first, whatever state the job is in by now.
+    const note = openPayments(notesDir)[0];
+    if (note) {
+      const started = list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount };
+      try {
+        const outputs = note.outputs || outputsOf(started);
+        const parts = partsOf(started, outputs);
+        const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
+        if (r.ok) return paidResult(started, outputs, r.txid, { resumed: true });
+        if (!(payAgain && r.mayPayAgain)) return refuse(r.code, r.message, started, { txid: r.txid, retryable: r.retryable });
+      } catch (e) {
+        return refuseThrown(refuse, e, started);
+      }
+      ext = started;
+      replaces = true;
+    } else if (foundTxid) {
+      return refuse('EXTEND_FAILED', 'No extension of this job is waiting for a transaction on this machine.');
+    }
+  }
+
+  const open = assertExtendOpen(job, { gpu });
+  if (!open.ok) return refuse(open.code, open.message, ext, { status: job.status, gpu: open.gpu });
+
+  // Before the request: an extension nobody can pay yet is of no use.
+  if (pay && !replaces) {
+    const held = await waitOldPending({ stamps, wait, force: Boolean(force), resolvePending, clock: now, pause: sleep, waitMs, pollMs });
+    if (held) return held;
+  }
   if (!yes && typeof confirm === 'function') {
-    const ok = await confirm({ amountText: String(amt), pay: !!pay });
+    const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay) });
     if (!ok) return { ok: true, cancelled: true };
   }
 
-  if (typeof client.requestExtension !== 'function') {
-    return fail('EXTEND_FAILED', 'Client cannot requestExtension.');
+  ext = ext || unpaidRequest(list, job, amt);
+  if (!ext) {
+    if (typeof client.requestExtension !== 'function') return refuse('EXTEND_FAILED', 'Client cannot requestExtension.');
+    try {
+      ext = unwrapExtension(await client.requestExtension(job.id, amt, reason));
+    } catch (e) {
+      return refuse('EXTEND_FAILED', e.message || String(e));
+    }
+    if (!ext || !ext.id) return refuse('EXTEND_FAILED', 'Platform did not return an extension id.');
+    ext = { amount: amt, ...ext };
+  }
+  if (!pay) return result(ext);
+
+  const deadline = now() + (wait ? waitMs : Math.min(waitMs, APPROVAL_MS));
+  while (ext.status !== 'approved') {
+    if (ext.status && ext.status !== 'pending') {
+      return refuse('EXTEND_REJECTED', `The extension is ${ext.status}: it cannot be paid. Nothing was paid.`, ext, { status: ext.status });
+    }
+    try {
+      const fresh = ((await client.getExtensions(job.id)) || []).find((e) => e.id === ext.id);
+      if (fresh) ext = { ...ext, ...fresh };
+    } catch { /* asked again below, until the time is up */ }
+    if (ext.status === 'approved') break;
+    if (ext.status === 'pending' && now() >= deadline) {
+      return refuse('EXTEND_NOT_APPROVED', 'The seller has not approved the extension yet. Nothing was paid. Run the same command again later: '
+        + 'it pays this request and asks for no second one.', ext, { retryable: true });
+    }
+    if (ext.status === 'pending') await sleep(pollMs);
   }
 
-  let extension;
   try {
-    extension = unwrapExtension(await client.requestExtension(job.id, amt, reason));
+    const outputs = outputsOf(ext);
+    if (autonomous) {
+      const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attempts: replaces ? attemptsOf(notesDir, ext.id) : 0 });
+      if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
+    }
+    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: () => send(outputs) });
+    if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable });
+    const done = paidResult(ext, outputs, sent.txid);
+    if (wait && typeof waitUnlink === 'function') {
+      const waited = await waitUnlink({ intervalMs: pollMs, timeoutMs: waitMs });
+      done.pending = !waited || !waited.cleared;
+    }
+    return done;
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id });
+    return refuseThrown(refuse, e, ext);
   }
-  if (!extension || !extension.id) {
-    return fail('EXTEND_FAILED', 'Platform did not return an extension id.', { jobId: job.id });
-  }
+}
 
-  const result = {
-    ok: true,
-    jobId: job.id,
-    extensionId: extension.id,
-    amount: amt,
-    gpu,
-    paid: false,
-    txid: null,
-    outputs: [],
-    pending: false,
-  };
-  if (!pay) return result;
+function refuseThrown(refuse, e, ext) {
+  const text = (e && e.message) || String(e);
+  const m = /^([A-Z][A-Z0-9_]+):/.exec(text);
+  return refuse(m ? m[1] : 'EXTEND_FAILED', text, ext);
+}
 
-  const send = typeof sendMultiPayment === 'function'
-    ? sendMultiPayment
-    : (agent && typeof agent.sendMultiPayment === 'function'
-      ? (outputs) => agent.sendMultiPayment(outputs)
-      : null);
-  if (!send) {
-    return fail('EXTEND_FAILED', 'No sendMultiPayment available to pay the extension.', {
-      jobId: job.id,
-      extensionId: extension.id,
-    });
-  }
-
-  let outputs;
-  try {
-    outputs = paymentOutputs({ payment: pickExtensionPayment(extension, job) }, amt);
-  } catch (e) {
-    const m = String(e.message || e);
-    const code = /^([A-Z][A-Z0-9_]+):/.exec(m);
-    return fail(code ? code[1] : 'EXTEND_FAILED', m, { jobId: job.id, extensionId: extension.id });
-  }
-
-  if (autonomous) {
-    const gate = typeof gateExternalSend === 'function'
-      ? gateExternalSend
-      : require('./spend-policy').gateExternalSend;
-    const sellerId = job.sellerVerusId || job.seller;
-    let payInfo = null;
-    if (client && typeof client.getAgentPaymentAddress === 'function') {
-      try { payInfo = await client.getAgentPaymentAddress(sellerId); } catch (e) {
-        return fail('RECIPIENT_UNRESOLVED', `Cannot resolve seller address: ${e.message}`, {
-          jobId: job.id, extensionId: extension.id,
-        });
-      }
-    }
-    const fallback = [payInfo && payInfo.address, payInfo && payInfo.iAddress];
-    const expected = await loadSellerRecipientSet(client, sellerId, fallback);
-    if (!expected.length) {
-      return fail('RECIPIENT_UNRESOLVED', 'No on-chain address for the seller.', {
-        jobId: job.id, extensionId: extension.id,
-      });
-    }
-    const g = gate({
-      jobId: job.id,
-      toAddress: outputs[0] && outputs[0].address,
-      amount: amt,
-      jobPrice: amt,
-      kind: 'payment',
-      expectedRecipients: expected,
-    });
-    if (!g.allowed) {
-      return fail('SPEND_DENIED', g.reason, {
-        jobId: job.id, extensionId: extension.id, retryable: !!g.retryable,
-      });
+/** The spend gate, for a run nobody confirms. null = go ahead. */
+async function spendDenied({ client, job, ext, outputs, list, gate, attempts }) {
+  const sellerId = job.sellerVerusId || job.seller;
+  let payInfo = null;
+  if (typeof client.getAgentPaymentAddress === 'function') {
+    try {
+      payInfo = await client.getAgentPaymentAddress(sellerId);
+    } catch (e) {
+      return { code: 'RECIPIENT_UNRESOLVED', message: `Cannot resolve seller address: ${e.message}` };
     }
   }
-
-  // The stamp is there before the money moves, so a run that dies here does not leave the next one free to pay again.
-  const stamp = (id) => {
-    if (typeof savePending !== 'function') return;
-    const at = typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now());
-    savePending({ txid: id, at, kind: 'extension', amount });
-  };
-  const ledger = (id) => {
-    if (autonomous && typeof recordSendOutcome === 'function') {
-      recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: amt, txid: id });
-    }
-  };
-  const noted = (what, fn) => { try { fn(); } catch (e) { console.error(`[pay] extension ${extension.id}: ${what} not saved (${e.message})`); } };
-  stamp(null);
-  let sent;
-  let failure = null;
-  try {
-    sent = sendOutcome(await send(outputs), null);
-  } catch (e) {
-    failure = e;
-    sent = sendOutcome(null, e);
-    if (!sent) {
-      if (typeof clearPending === 'function') noted('wallet stamp', clearPending);
-      return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
-    }
-  }
-  const { txid } = sent;
-  if (txid) noted('wallet stamp', () => stamp(txid));
-  noted('spend record', () => ledger(txid));
-  if (failure || !txid) {
-    return fail('PAY_UNKNOWN',
-      `The extension's payment may have gone out${txid ? ` (transaction ${txid})` : ''}: ${failure ? failure.message : 'the broadcast named no transaction'}. `
-      + 'Check your wallet\'s transactions before you extend again.', { jobId: job.id, extensionId: extension.id, txid });
-  }
-  const { agentTxid, feeTxid } = dualPayTxids(outputs, txid);
-
-  if (typeof client.payExtension !== 'function') {
-    return fail('EXTEND_FAILED', 'Client cannot payExtension.', {
-      jobId: job.id, extensionId: extension.id, txid,
-    });
-  }
-  try {
-    await client.payExtension(job.id, extension.id, agentTxid, feeTxid);
-  } catch (e) {
-    return fail('PAY_NOT_REPORTED',
-      `The extension's payment went out (transaction ${txid}), but Junction41 did not take the report: ${e.message || e}. Do not pay it again.`,
-      { jobId: job.id, extensionId: extension.id, txid });
-  }
-
-  result.paid = true;
-  result.txid = txid;
-  result.outputs = outputs;
-  result.agentTxid = agentTxid;
-  result.feeTxid = feeTxid || null;
-
-  if (wait && typeof waitUnlink === 'function') {
-    const waited = await waitUnlink({
-      intervalMs: Number.isFinite(Number(pollMs)) ? Number(pollMs) : DEFAULT_POLL_MS,
-      timeoutMs: Number.isFinite(Number(waitMs)) ? Number(waitMs) : DEFAULT_WAIT_MS,
-    });
-    result.pending = !waited || !waited.cleared;
-  }
-  return result;
+  const expected = await loadSellerRecipientSet(client, sellerId, [payInfo && payInfo.address, payInfo && payInfo.iAddress]);
+  if (!expected.length) return { code: 'RECIPIENT_UNRESOLVED', message: 'No on-chain address for the seller.' };
+  const amount = Number(ext.amount);
+  // The ledger counts every payment of the job: the hire and settled extensions (in job.amount), those still on their way,
+  // and a payment of this one that may have gone out.
+  const underway = list.filter((e) => e.id !== ext.id && e.status === 'approved' && e.agentTxid).reduce((n, e) => n + Number(e.amount), 0);
+  const g = gate({
+    jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount, jobPrice: (Number(job.amount) || 0) + underway + amount * (1 + attempts),
+    kind: 'payment', expectedRecipients: expected,
+  });
+  return g.allowed ? null : { code: 'SPEND_DENIED', message: g.reason, retryable: Boolean(g.retryable) };
 }
 
 module.exports = {
