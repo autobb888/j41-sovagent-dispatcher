@@ -424,6 +424,8 @@ test('cut off while it was sent, and the extension has expired since: --pay-agai
   assert.deepEqual([b.r.code, b.sent.length], ['PAY_UNKNOWN', 0]);
   const c = await extend({ client: a.client, p: a.p, payAgain: true });
   assert.deepEqual([c.r.ok, c.r.extensionId, c.sent.length], [true, 'ext-2', 1], c.r.message);
+  a.p.stamps.clear();
+  assert.equal((await extend({ client: a.client, p: a.p })).r.extensionId, 'ext-3', 'the old one is finished for good');
 });
 
 test('an extension that is closed at the last look is not paid', async () => {
