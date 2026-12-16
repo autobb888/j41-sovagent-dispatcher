@@ -450,6 +450,70 @@ test('pruning keeps the edition on sale, the one that was on sale before it for 
   assert.deepEqual(pruneEditions(agentDir, { now: later(1000) }), []);
 });
 
+test('each edition that went off sale stays for its own 24 hours, and then nothing is remembered of it', async (t) => {
+  const agentDir = agent(t);
+  const numbers = () => fs.readdirSync(path.join(editionsDir(agentDir), 'apples')).map(Number).sort((a, b) => a - b);
+  const offSale = (id = 'apples') => JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'))[id].offSale;
+  const source = put(agentDir, 'a.jsonl', '{"n":0}\n');
+  const pears = await build(agentDir, put(agentDir, 'p.jsonl', '{"n":0}\n'), { id: 'pears' });
+  const apples = [null];
+  for (let n = 1; n <= 5; n++) {
+    fs.writeFileSync(source, `{"n":${n}}\n`);
+    apples.push(await build(agentDir, source, { edition: n }));
+  }
+  // Four editions in three hours. One that is published at 0 o'clock goes off sale when the next one comes.
+  for (let n = 1; n <= 4; n++) publishAt(later(n - 1), agentDir, apples[n], pears);
+  fs.rmSync(path.join(editionsDir(agentDir), 'apples', '5'), { recursive: true });
+  assert.deepEqual(offSale(), [1, 2, 3].map((number) => ({ number, since: later(number)().toISOString() })));
+  assert.equal(offSale('pears'), undefined, 'on sale all the time');
+  for (const [hour, left] of [[24.9, [1, 2, 3, 4]], [25, [2, 3, 4]], [26, [3, 4]], [26.9, [3, 4]], [27, [4]]]) {
+    pruneEditions(agentDir, { now: later(hour) });
+    assert.deepEqual(numbers(), left, `hour ${hour}`);
+  }
+  // A dataset that was dropped and comes back with its number is on sale: no time runs for it until it goes again.
+  publishAt(later(30), agentDir, pears);
+  assert.deepEqual(offSale(), [{ number: 4, since: later(30)().toISOString() }], 'the three before are over');
+  publishAt(later(40), agentDir, apples[4], pears);
+  assert.equal(offSale(), undefined);
+  // A publish that was killed before its catalog was in place has said already that 4 is off sale. It wasn't.
+  const saved = JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'));
+  assert.deepEqual([saved.apples.number, saved.pears.number], [4, 1]);
+  fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ ...saved, apples: { ...saved.apples, offSale: [{ number: 4, since: later(45)().toISOString() }] } }));
+  publishAt(later(50), agentDir, pears);
+  assert.deepEqual(offSale(), [{ number: 4, since: later(50)().toISOString() }]);
+  pruneEditions(agentDir, { now: later(73.9) });
+  assert.deepEqual(numbers(), [4]);
+  pruneEditions(agentDir, { now: later(74) });
+  assert.deepEqual(numbers(), []);
+  // Over, and forgotten with the next catalog, also for a dataset that is in none.
+  publishAt(later(80), agentDir, pears, apples[4]);
+  publishAt(later(81), agentDir, apples[4]);
+  publishAt(later(200), agentDir, apples[4], pears);
+  assert.equal(offSale('pears'), undefined);
+  // The first catalog of a dataset is remembered at once, not only when the next one replaces it.
+  const other = agent(t);
+  publish(other, await build(other, put(other, 'a.jsonl', '{"n":1}\n')));
+  assert.equal(JSON.parse(fs.readFileSync(editionsRecordPath(other), 'utf8')).apples.number, 1);
+});
+
+test('what is no time of an edition in editions.json is passed over, and the catalog\'s edition stays', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  const first = await build(agentDir, source);
+  fs.writeFileSync(source, '{"n":2}\n');
+  const second = await build(agentDir, source, { edition: 2 });
+  publish(agentDir, second);
+  const saved = JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'));
+  for (const offSale of [{ number: 1, since: later(0)().toISOString() }, 'x', 7, null, [null, 1, 'x', {}, { number: '1', since: later(0)().toISOString() }, { number: 0 }]]) {
+    fs.mkdirSync(path.dirname(first.dir), { recursive: true });
+    fs.mkdirSync(first.dir, { recursive: true });
+    fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ apples: { ...saved.apples, offSale } }));
+    assert.deepEqual(pruneEditions(agentDir, { now: later(1) }), [{ datasetId: 'apples', number: 1 }], JSON.stringify(offSale));
+    publishAt(later(1), agentDir, second);
+    assert.equal(JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8')).apples.offSale, undefined, JSON.stringify(offSale));
+  }
+});
+
 test('without editions.json the catalog still says what its numbers stand for, also when an old one was put back', async (t) => {
   const agentDir = agent(t);
   const source = put(agentDir, 'a.jsonl', '{"n":1}\n');

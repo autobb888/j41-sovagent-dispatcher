@@ -11,7 +11,7 @@
  *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
  *                                      can prove a row of an edition that was published with it.
  *   <agentDir>/datasets/editions.json  of every dataset that was ever published: what its last number stands for, and the
- *                                      edition that went off sale last. Written just before the catalog.
+ *                                      editions that went off sale in the last 24 hours. Written just before the catalog.
  *
  * Which editions are on sale is said by the catalog beside them, not by these folders.
  */
@@ -427,19 +427,26 @@ function publishedEditions(agentDir) {
   return out;
 }
 
+/** Of a dataset in editions.json: the editions that went off sale and whose 24 hours aren't over, `{number, since}`. */
+const offSaleOf = (entry, now) => (entry && Array.isArray(entry.offSale) ? entry.offSale : [])
+  .filter((e) => isObject(e) && isNumber(e.number) && !(now().getTime() - Date.parse(e.since) >= DAY_MS));
+
 /**
  * What editions.json says once these records are the catalog. Ask while the catalog before is still in its place: what
- * that one names and the new one doesn't was on sale until now, and is each dataset's `offSale`.
+ * that one names and the new one doesn't was on sale until now, and joins its dataset's `offSale`.
  */
 function editionsToRemember(agentDir, records, now) {
   const out = publishedEditions(agentDir);
-  for (const record of records) {
-    const was = out.get(record.datasetId);
-    if (!was || was.number !== record.edition.number) out.set(record.datasetId, { ...editionOf(record), offSale: was && was.offSale });
-  }
-  for (const [id, { edition: { number } }] of publishedRecords(agentDir) || []) {
-    const isOnSale = records.some((r) => r.datasetId === id && r.edition.number === number);
-    if (!isOnSale) out.get(id).offSale = { number, since: now().toISOString() };
+  const onSale = new Map(records.map((r) => [r.datasetId, r]));
+  const before = publishedRecords(agentDir) || new Map();
+  for (const id of new Set([...out.keys(), ...onSale.keys()])) {
+    const record = onSale.get(id);
+    const was = before.has(id) ? before.get(id).edition.number : null;
+    const isOver = was !== null && !(record && record.edition.number === was);
+    // Neither a number that is on sale nor the one that was until now has an older time.
+    const offSale = offSaleOf(out.get(id), now).filter((e) => e.number !== was && !(record && e.number === record.edition.number));
+    if (isOver) offSale.push({ number: was, since: now().toISOString() });
+    out.set(id, { ...(record ? editionOf(record) : out.get(id)), offSale: offSale.length > 0 ? offSale : undefined });
   }
   return Object.fromEntries(out);
 }
@@ -652,8 +659,8 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
 // ── pruning ─────────────────────────────────────────────────────────────────
 
 /**
- * Delete the editions that nobody needs: all but the one on sale, the one that was on sale before it for 24 hours more,
- * and those in `keep`.
+ * Delete the editions that nobody needs: all but the one on sale, each that went off sale for 24 hours from then, and
+ * those in `keep`.
  * Without a catalog that can be read, nothing is known to be unneeded. Run it while holding the publish lock.
  * @param {{keep?: {datasetId: string, number: number}[], now?: () => Date}} [o]
  * @returns {{datasetId: string, number: number}[]} what was deleted
@@ -669,11 +676,10 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
   for (const id of folders(editionsDir(agentDir)).filter(isDatasetId)) {
     const numbers = folders(path.join(editionsDir(agentDir), id)).filter((n) => /^[1-9]\d*$/.test(n)).map(Number).filter(isNumber);
     const record = records.get(id);
-    const { offSale } = remembered.get(id) || {};
-    const isRecent = offSale && !(now().getTime() - Date.parse(offSale.since) >= DAY_MS);
+    const offSale = offSaleOf(remembered.get(id), now);
     for (const number of numbers.sort((a, b) => a - b)) {
       if (record && record.edition.number === number) continue;
-      if (isRecent && offSale.number === number) continue;
+      if (offSale.some((e) => e.number === number)) continue;
       if (keep.some((k) => k.datasetId === id && k.number === number)) continue;
       fs.rmSync(editionDir(agentDir, id, number), { recursive: true, force: true });
       gone.push({ datasetId: id, number });

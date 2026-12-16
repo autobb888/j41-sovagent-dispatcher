@@ -993,7 +993,7 @@ test('a publish that fails before the broadcast leaves the number free for anoth
   }
 });
 
-test('after a publish the editions nobody needs are deleted: the one before stays for a day', async () => {
+test('after a publish the editions nobody needs are deleted: one that was on sale stays for a day', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort();
   const publish = async (n, iso) => {
@@ -1012,7 +1012,7 @@ test('after a publish the editions nobody needs are deleted: the one before stay
     await publish(3, '2026-12-20T12:00:00Z');
     assert.deepEqual(numbers(), ['1', '3']);
     await publish(4, '2026-12-20T13:00:00Z');
-    assert.deepEqual(numbers(), ['3', '4']);
+    assert.deepEqual(numbers(), ['1', '3', '4'], 'sales of 1 were open an hour ago');
     const again = await h.run({ now: () => new Date('2026-12-21T12:59:00Z') });
     assert.equal(again.unchanged, true);
     assert.deepEqual(numbers(), ['3', '4']);
@@ -1235,7 +1235,7 @@ const snapshotOf = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map(
   return [name, st.ino, st.isFile() ? sha256(fs.readFileSync(path.join(dir, name))) : '', st.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name)) : ''];
 });
 
-test('the edition that was on sale stays for a day, also when the answer about its broadcast was lost', async () => {
+test('each edition that was on sale stays for a day, also when the answer about its broadcast was lost', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const broadcast = h.client.broadcast;
   const publish = (n, iso, { answerIsLost = false } = {}) => {
@@ -1253,7 +1253,7 @@ test('the edition that was on sale stays for a day, also when the answer about i
     assert.equal((await s.quote('orchard-2026')).matchCount, 4, 'the door sells edition 2, of 12 apples');
     assert.equal((await publish(3, '2026-12-17T18:00:00Z')).ok, true);
     h.confirm();
-    assert.deepEqual(editionsIn(h.dir), ['2', '3']);
+    assert.deepEqual(editionsIn(h.dir), ['1', '2', '3']);
     assert.equal((await h.run({ now: at('2026-12-18T17:59:00Z') })).unchanged, true);
     assert.deepEqual(editionsIn(h.dir), ['2', '3']);
     await h.run({ now: at('2026-12-18T18:00:00Z') });
@@ -1266,6 +1266,17 @@ test('the edition that was on sale stays for a day, also when the answer about i
     assert.deepEqual(editionsIn(h.dir), ['3', '4']);
     await publish(4, '2026-12-21T12:00:00Z');
     assert.deepEqual(editionsIn(h.dir), ['4']);
+
+    // Three in one afternoon: each keeps its own day.
+    for (const [n, hour] of [[5, 13], [6, 14], [7, 15]]) {
+      assert.equal((await publish(n, `2026-12-21T${hour}:00:00Z`)).ok, true);
+      h.confirm();
+    }
+    assert.deepEqual(editionsIn(h.dir), ['4', '5', '6', '7']);
+    for (const [iso, left] of [['2026-12-22T13:00:00Z', ['5', '6', '7']], ['2026-12-22T14:59:00Z', ['6', '7']], ['2026-12-22T15:00:00Z', ['7']]]) {
+      assert.equal((await publish(7, iso)).unchanged, true);
+      assert.deepEqual(editionsIn(h.dir), left, iso);
+    }
   } finally {
     h.done();
   }
