@@ -1227,6 +1227,44 @@
    ]
   },
   {
+   "name": "the longest text to look for, and the longest of any other value",
+   "record": "orchard-2026",
+   "input": {
+    "v": 2,
+    "dataset": "orchard-2026",
+    "edition": 3,
+    "editionSha256": "59987b2d911ba413e0cbaa49343383e6952f8026ab1a35c83d475a26afa09711",
+    "buy": "rows",
+    "where": [
+     {
+      "field": "variety",
+      "op": "contains",
+      "value": "🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎"
+     },
+     {
+      "field": "variety",
+      "op": "eq",
+      "value": "🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎"
+     }
+    ],
+    "rows": 100,
+    "price": "0.001",
+    "sale": 1734330000,
+    "sealTo": "ac6fbbb0b89bbeac50996ef370f7adb9df1ec45c9660ec6a4c7ce6baa3cd53bff4784271b4b93d0bc9b590"
+   },
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"orchard-2026\",\"edition\":3,\"editionSha256\":\"59987b2d911ba413e0cbaa49343383e6952f8026ab1a35c83d475a26afa09711\",\"price\":\"0.001\",\"rows\":100,\"sale\":1734330000,\"sealTo\":\"ac6fbbb0b89bbeac50996ef370f7adb9df1ec45c9660ec6a4c7ce6baa3cd53bff4784271b4b93d0bc9b590\",\"v\":2,\"where\":[{\"field\":\"variety\",\"op\":\"contains\",\"value\":\"🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎\"},{\"field\":\"variety\",\"op\":\"eq\",\"value\":\"🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎\"}]}",
+   "hash": "81ee1e89ecf1c584301028863ef6f44492b73d569a505157fe63a0f7170f433b",
+   "amount": "0.1",
+   "lines": [
+    "Dataset: orchard-2026",
+    "Edition: 3",
+    "Rows: 100",
+    "Price: 0.001 per row",
+    "Where: variety contains \"🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎\"",
+    "Where: variety eq \"🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎\""
+   ]
+  },
+  {
    "name": "a question with room in it",
    "record": "orchard-2026",
    "input": {
@@ -1866,6 +1904,52 @@
     "sealTo": "ac6fbbb0b89bbeac50996ef370f7adb9df1ec45c9660ec6a4c7ce6baa3cd53bff4784271b4b93d0bc9b590"
    },
    "message": "where[0].value is not a string this field accepts."
+  },
+  {
+   "name": "a 201-char text to look for",
+   "record": "orchard-2026",
+   "input": {
+    "v": 2,
+    "dataset": "orchard-2026",
+    "edition": 3,
+    "editionSha256": "59987b2d911ba413e0cbaa49343383e6952f8026ab1a35c83d475a26afa09711",
+    "buy": "rows",
+    "where": [
+     {
+      "field": "variety",
+      "op": "contains",
+      "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "rows": 100,
+    "price": "0.001",
+    "sale": 1734330000,
+    "sealTo": "ac6fbbb0b89bbeac50996ef370f7adb9df1ec45c9660ec6a4c7ce6baa3cd53bff4784271b4b93d0bc9b590"
+   },
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
+  },
+  {
+   "name": "101 emoji to look for",
+   "record": "orchard-2026",
+   "input": {
+    "v": 2,
+    "dataset": "orchard-2026",
+    "edition": 3,
+    "editionSha256": "59987b2d911ba413e0cbaa49343383e6952f8026ab1a35c83d475a26afa09711",
+    "buy": "rows",
+    "where": [
+     {
+      "field": "variety",
+      "op": "contains",
+      "value": "🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎🍎"
+     }
+    ],
+    "rows": 100,
+    "price": "0.001",
+    "sale": 1734330000,
+    "sealTo": "ac6fbbb0b89bbeac50996ef370f7adb9df1ec45c9660ec6a4c7ce6baa3cd53bff4784271b4b93d0bc9b590"
+   },
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
   },
   {
    "name": "an unknown key on a condition",
