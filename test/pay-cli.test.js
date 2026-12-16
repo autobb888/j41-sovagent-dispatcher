@@ -90,7 +90,7 @@ async function scene(t, over = {}) {
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way. */
-  const run = (args, { kill = false } = {}) => new Promise((resolve) => {
+  const run = (args, { kill = false, deaf = false } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
     const child = spawn(process.execPath, [CLI, ...args, '--json', '--yes'], {
       env: { ...parent, HOME: home, J41_API_URL: url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -100,12 +100,13 @@ async function scene(t, over = {}) {
     s.hanging = () => child.kill('SIGKILL');
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (c) => { stdout += c; });
+    if (deaf) child.stdout.destroy(); // whoever started it is gone
+    else child.stdout.on('data', (c) => { stdout += c; });
     child.stderr.on('data', (c) => { stderr += c; });
     const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
     child.on('close', (status) => {
       clearTimeout(timer);
-      if (kill) { s.onBroadcast = null; resolve({ status }); return; }
+      if (kill || deaf) { s.onBroadcast = null; resolve({ status }); return; }
       const line = stdout.trim();
       assert.ok(line.startsWith('{') && !line.includes('\n{'), `one JSON object on stdout, got ${line.slice(0, 300)}\n${stderr.slice(0, 600)}`);
       resolve({ status, out: JSON.parse(line) });
@@ -208,6 +209,17 @@ test('extend --wait: stopped after it paid, before it answered: the same command
   assert.equal(third.out.extensionId, 'ext-2', 'the answer was read: this one is a new one (the spend gate makes it wait)');
 });
 
+test('extend: the answer could not be written anywhere: the next extend gives it and buys nothing', async (t) => {
+  const { s, run } = await scene(t);
+  s.job.status = 'in_progress';
+  const extend = ['extend', 'agent-1', JOB, '--amount', '1'];
+  await run(extend, { deaf: true });
+  assert.deepEqual([s.broadcasts.length, s.reported.length], [1, 1]);
+  const second = await run(extend);
+  assert.deepEqual([second.out.ok, second.out.resumed, second.out.extensionId], [true, true, 'ext-1'], JSON.stringify(second.out));
+  assert.deepEqual([s.broadcasts.length, s.extensions.length], [1, 1]);
+});
+
 test('pay: paid on the website after the command read the job: nothing is sent', async (t) => {
   const { s, run } = await scene(t, { paidMeanwhile: 'cd'.repeat(32) });
   const r = await run(['pay', 'agent-1', JOB]);
@@ -228,4 +240,13 @@ test('scripts/pay-jobs.js pays once', async (t) => {
   s.known = true;
   assert.match(await script(), /reported again/);
   assert.equal(s.broadcasts.length, 1);
+});
+
+test('scripts/pay-jobs.js pays no finished job and no job of somebody else', async (t) => {
+  const { s, script } = await scene(t);
+  s.job.status = 'cancelled';
+  assert.match(await script(), /cancelled/);
+  s.job = { ...s.job, status: 'accepted', buyerVerusId: SELLER };
+  assert.match(await script(), /not the buyer/);
+  assert.equal(s.broadcasts.length, 0);
 });

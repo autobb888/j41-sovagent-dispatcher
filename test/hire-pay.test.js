@@ -90,3 +90,12 @@ test('extend pays through payJobOnce only', () => {
   assert.match(ext, /send: \(\) => send\(outputs\)/);
   assert.equal(ext.match(/\bsend\(/g).length, 1, 'one place sends: what payJobOnce is given');
 });
+
+test('a job that is over, disputed or whose fee is already paid takes no new payment', () => {
+  const { whyNotPayable } = require('../src/hire-pay');
+  for (const status of ['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'refunded', 'disputed']) {
+    assert.equal(whyNotPayable({ status }).code, 'PAY_NOT_PAYABLE', status);
+  }
+  assert.equal(whyNotPayable({ status: 'accepted', payment: { txid: null, platformFeeTxid: 'ab'.repeat(32) } }).code, 'PAY_FEE_ALREADY_PAID');
+  for (const status of ['requested', 'accepted', 'failed']) assert.equal(whyNotPayable({ status, payment: { txid: null, platformFeeTxid: null } }), null, status);
+});

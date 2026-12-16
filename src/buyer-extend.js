@@ -4,6 +4,8 @@
  * proven 400). GPU Cat-1 also extends delivered leases — payment is what
  * grows the lease; the buyer does not need the seller process online.
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
@@ -62,10 +64,23 @@ function assertExtendOpen(job, { gpu = isGpuRentalJob(job) } = {}) {
   };
 }
 
-function pickExtensionPayment(extension, job) {
-  if (extension && extension.payment) return extension.payment;
-  if (job && job.payment) return job.payment;
-  return null;
+/** The platform's share of an extension, as Junction41 works it out (PLATFORM_FEE_RATE in its routes/jobs.ts). */
+const extensionFee = (amount) => Number((amount * 0.05).toFixed(8));
+
+/** Seller and fee, to the job's addresses. The job's own feeAmount is the fee of the hire. */
+function extensionOutputs(job, amount) {
+  const p = job.payment || {};
+  return paymentOutputs({ payment: p.platformFeeAddress ? { ...p, feeAmount: extensionFee(amount) } : p }, amount);
+}
+
+/** The request this machine made for a job and nobody was told the end of: it may be paid on the website meanwhile. */
+const requestFile = (dir) => path.join(dir, 'requested');
+function openRequest(dir) {
+  try { return fs.readFileSync(requestFile(dir), 'utf8'); } catch { return null; }
+}
+function keepRequest(dir, id) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(requestFile(dir), id, { mode: 0o600 });
 }
 
 function unwrapExtension(raw) {
@@ -162,11 +177,15 @@ async function runBuyerExtend({
       },
     };
   };
-  const outputsOf = (ext) => paymentOutputs({ payment: pickExtensionPayment(ext, job) }, Number(ext.amount));
+  const told = (ext) => () => {
+    markTold(notesDir, ext.id);
+    if (openRequest(notesDir) === ext.id) fs.rmSync(requestFile(notesDir), { force: true });
+  };
+  const paidElsewhere = (ext) => result(ext, { paid: true, resumed: true, txid: ext.agentTxid, agentTxid: ext.agentTxid, feeTxid: ext.feeTxid || null, told: told(ext) });
   const paidResult = (ext, outputs, txid, extra) => {
     const legs = dualPayTxids(outputs, txid);
     return result(ext, {
-      paid: true, txid, outputs, agentTxid: legs.agentTxid, feeTxid: legs.feeTxid || null, ...extra, told: () => markTold(notesDir, ext.id),
+      paid: true, txid, outputs, agentTxid: legs.agentTxid, feeTxid: legs.feeTxid || null, ...extra, told: told(ext),
     });
   };
   const otherAmount = (e) => (sats(e.amount) === sats(amt) ? null
@@ -186,7 +205,7 @@ async function runBuyerExtend({
     if (note) {
       const started = list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount };
       try {
-        const outputs = note.outputs || outputsOf(started);
+        const outputs = note.outputs || extensionOutputs(job, Number(started.amount));
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
         if (r.ok) return paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) });
@@ -196,8 +215,11 @@ async function runBuyerExtend({
       }
       ext = started;
       replaces = true;
-    } else if (foundTxid) {
-      return refuse('EXTEND_FAILED', 'No extension of this job is waiting for a transaction on this machine.');
+    } else {
+      const asked = openRequest(notesDir);
+      const paid = asked && list.find((e) => e.id === asked && e.status === 'paid');
+      if (paid) return paidElsewhere(paid);
+      if (foundTxid) return refuse('EXTEND_FAILED', 'No extension of this job is waiting for a transaction on this machine.');
     }
   }
 
@@ -226,9 +248,11 @@ async function runBuyerExtend({
     ext = { ...ext, amount: ext.amount ?? amt };
   }
   if (!pay) return result(ext);
+  keepRequest(notesDir, ext.id);
 
   const deadline = now() + (wait ? waitMs : Math.min(waitMs, APPROVAL_MS));
   while (ext.status !== 'approved') {
+    if (ext.status === 'paid') return paidElsewhere(ext);
     if (ext.status && ext.status !== 'pending') { // an answer without a status is one that is still pending
       return refuse('EXTEND_REJECTED', `The extension is ${ext.status}: it cannot be paid. Nothing was paid.`, ext, { status: ext.status });
     }
@@ -248,7 +272,7 @@ async function runBuyerExtend({
   if (wrong) return wrong;
 
   try {
-    const outputs = outputsOf(ext);
+    const outputs = extensionOutputs(job, amt);
     if (autonomous) {
       const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attempts: replaces ? attemptsOf(notesDir, ext.id) : 0 });
       if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
@@ -300,7 +324,6 @@ module.exports = {
   isGpuRentalJob,
   jobIsGpuRental,
   assertExtendOpen,
-  pickExtensionPayment,
   runBuyerExtend,
   LABOUR_OPEN,
   GPU_OPEN,

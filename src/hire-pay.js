@@ -59,6 +59,18 @@ function jobAlreadyPaid(job) {
   return false;
 }
 
+/** Statuses in which a job takes no new payment: the backend's NOT_PAYABLE_JOB_STATUSES, and the two in which money is on its way back. */
+const NOT_PAYABLE = new Set(['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'refunded', 'disputed']);
+
+/** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. */
+function whyNotPayable(job) {
+  const status = String(job.status || '');
+  if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
+  const p = job.payment || {};
+  if (p.platformFeeTxid && !p.txid) return { code: 'PAY_FEE_ALREADY_PAID', message: 'The platform fee of this job is already paid, and this command would pay it again. Pay the seller on the website.' };
+  return null;
+}
+
 const HEX64 = /^[0-9a-f]{64}$/;
 /**
  * Review I1: what a wallet send left behind. A send that returned went out (its txid may be missing). The SDK marks a
@@ -83,4 +95,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, dualPayTxids, sendOutcome };
+module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, dualPayTxids, sendOutcome };

@@ -385,19 +385,49 @@ test('the words fit the moment: right after an unclear broadcast it does not say
 const refusal = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 
 test('a wrong --txid changes nothing: the right one still works, and a job that was never paid can still be paid', async () => {
-  const wrong = async () => { throw refusal('PAYMENT_MISMATCH', 'That transaction does not pay this job'); };
+  for (const code of ['SENDER_MISMATCH', 'TXID_ALREADY_USED', 'TX_PREDATES_JOB']) {
+    const wrong = async () => { throw refusal(code, 'That transaction is not for this job', 409); };
+    const dir = tmp();
+    cutOff(dir);
+    const before = fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8');
+    const a = await adoptPayment({ ...rig(dir, { args: { report: wrong } }).args, txid: TX2 });
+    assert.equal(a.code, 'PAY_NOT_REPORTED');
+    assert.match(a.message, /is not for this job/);
+    assert.equal(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'), before);
+    assert.equal((await adoptPayment({ ...rig(dir).args, txid: TXID })).ok, true);
+    const never = tmp();
+    assert.equal((await adoptPayment({ ...rig(never, { args: { report: wrong } }).args, txid: TX2 })).ok, false);
+    assert.deepEqual(notesIn(never), []);
+    assert.equal((await payJobOnce(rig(never).args)).ok, true);
+  }
+});
+
+test('a --txid that Junction41 does not take yet is kept: a plain pay reports it again, and sends nothing', async () => {
+  for (const [code, status] of [['HTTP_503', 503], ['UNCONFIRMED_CAP_EXCEEDED', 409], ['PAYMENT_NEEDS_CONFIRMATION', 409], ['UNAUTHORIZED', 401], ['INVALID_PAYMENT', 400]]) {
+    const dir = tmp();
+    const notYet = { report: async () => { throw refusal(code, 'try again once it is mined', status); } };
+    const a = await adoptPayment({ ...rig(dir, { args: notYet }).args, txid: TX2 });
+    assert.deepEqual([a.code, a.txid], ['PAY_NOT_REPORTED', TX2]);
+    const b = rig(dir, { args: { ...notYet, again: true } });
+    const r = await payJobOnce(b.args);
+    assert.deepEqual([r.code, r.txid, r.mayPayAgain], ['PAY_UNKNOWN', TX2, false], 'not even --pay-again in the first ten minutes');
+    assert.match(r.message, /once it is mined/);
+    const c = rig(dir);
+    assert.deepEqual(await payJobOnce(c.args), { ok: true, txid: TX2, resumed: true });
+    assert.ok(![...b.log, ...c.log].includes('send'));
+  }
+});
+
+test('a --txid that was no payment of this job does not block it for good, and is not called a transaction of this machine', async () => {
   const dir = tmp();
-  cutOff(dir);
-  const before = fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8');
-  const a = await adoptPayment({ ...rig(dir, { args: { report: wrong } }).args, txid: TX2 });
-  assert.equal(a.code, 'PAY_NOT_REPORTED');
-  assert.match(a.message, /does not pay this job/);
-  assert.equal(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'), before);
-  assert.equal((await adoptPayment({ ...rig(dir).args, txid: TXID })).ok, true);
-  const never = tmp();
-  assert.equal((await adoptPayment({ ...rig(never, { args: { report: wrong } }).args, txid: TX2 })).ok, false);
-  assert.deepEqual(notesIn(never), []);
-  assert.equal((await payJobOnce(rig(never).args)).ok, true);
+  const no = { report: async () => { throw refusal('INVALID_PAYMENT', 'no output to the seller'); } };
+  await adoptPayment({ ...rig(dir, { args: no }).args, txid: TX2 });
+  assert.deepEqual(await adoptPayment({ ...rig(dir).args, txid: TXID }), { ok: true, txid: TXID, resumed: true });
+  const late = tmp();
+  cutOff(late, OLD(), { state: 'named', txid: TX2 });
+  const b = rig(late, { args: { ...no, again: true } });
+  b.args.report = async (id) => { if (id === TX2) throw refusal('INVALID_PAYMENT', 'no output to the seller'); };
+  assert.deepEqual(await payJobOnce(b.args), { ok: true, txid: TXID, resumed: false });
 });
 
 test('a payment that was reported and is gone from the network: --txid can still name the one that did go out', async () => {
@@ -407,16 +437,6 @@ test('a payment that was reported and is gone from the network: --txid can still
   const r = await adoptPayment({ ...a.args, txid: TX2 });
   assert.deepEqual(r, { ok: true, txid: TX2, resumed: true });
   assert.deepEqual(a.log, [`report ${TX2}`]);
-});
-
-test('a --txid that could not be reported right now still keeps a plain pay from sending', async () => {
-  const dir = tmp();
-  const down = async () => { throw refusal('HTTP_503', 'unavailable', 503); };
-  assert.equal((await adoptPayment({ ...rig(dir, { args: { report: down } }).args, txid: TX2 })).code, 'PAY_NOT_REPORTED');
-  const b = rig(dir);
-  assert.equal((await payJobOnce(b.args)).code, 'PAY_UNKNOWN');
-  assert.ok(!b.log.includes('send'));
-  assert.equal((await adoptPayment({ ...rig(dir).args, txid: TX2 })).ok, true);
 });
 
 test('Junction41 has one payment and this machine sent another: the second one is named, not forgotten', async () => {

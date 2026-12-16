@@ -64,7 +64,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
 }
-const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf, extensionNotes } = require('./hire-payment');
 const rq = require('./reactivation-queue.js');
 const {
@@ -3954,10 +3954,8 @@ program
       fail(earlier.code, feeMissing ? `${earlier.message} Its platform fee is not recorded: pay that on the website.` : earlier.message,
         { jobId: job.id, txid: earlier.txid });
     }
-    const st = String(job.status || '');
-    if (['cancelled', 'refunded', 'disputed'].includes(st)) {
-      fail('PAY_NOT_PAYABLE', `Job status ${st} is not payable.`, { jobId: job.id, status: st });
-    }
+    const no = whyNotPayable(job);
+    if (no) fail(no.code, no.message, { jobId: job.id, status: job.status });
     // The stamp of the payment that --pay-again replaces does not hold it up; any other one does.
     const pendingNow = () => { const p = loadWalletPending(buyerAgentId); return replaces && p && p.jobId === job.id ? null : p; };
     if (options.wait && !options.force) {
@@ -5071,7 +5069,8 @@ program
         ...(options.wait ? { pending: !!result.pending } : {}),
       });
     }
-    if (result.told) result.told();
+    // Once everything above is written, and only if it was: an answer nobody could read is given again next time.
+    if (result.told) process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
   }));
 
 program

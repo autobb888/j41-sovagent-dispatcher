@@ -106,9 +106,10 @@ const ofJob = (p, fn) => {
   return locked(`${file}.lock`, p.lockMs || 2000, () => fn(file)).then((r) => (r === null ? busy(`Another process is paying ${told(p).what} right now.`, `${file}.lock`) : r.result));
 };
 
-/** Junction41 looked at the transaction and said no, as opposed to: it could not look at it now. */
-const refusedFor = (e) => Boolean(e) && e.statusCode >= 400 && e.statusCode < 500 && ![404, 408, 425, 429].includes(e.statusCode)
-  && !['TX_NOT_FOUND', 'TX_VERIFICATION_FAILED'].includes(e.code);
+/** Junction41's answers that say: this transaction is a payment of something else. */
+const NOT_THIS = new Set(['SENDER_MISMATCH', 'TXID_ALREADY_USED', 'TX_PREDATES_JOB']);
+/** And every other answer that stays the same when it is asked again: too little, or nothing to pay any more. */
+const REFUSED = new Set([...NOT_THIS, 'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'JOB_NOT_PAYABLE', 'EXTENSION_NOT_PAYABLE', 'LEG_ALREADY_RECORDED']);
 
 async function reported(p, file, note, resumed) {
   const t = told(p);
@@ -116,9 +117,9 @@ async function reported(p, file, note, resumed) {
     await p.report(note.txid);
   } catch (e) {
     const why = (e && e.message) || String(e);
-    const final = refusedFor(e);
+    const final = REFUSED.has(e && e.code);
     return {
-      ok: false, code: 'PAY_NOT_REPORTED', txid: note.txid, mayPayAgain: false,
+      ok: false, code: 'PAY_NOT_REPORTED', txid: note.txid, mayPayAgain: false, why,
       message: `The payment went out (transaction ${note.txid}), but Junction41 ${final ? 'refused' : 'did not take'} the report: ${why}. `
         + `Do not pay again. Run: ${t.report}. It reports the same payment and sends nothing.${final ? ' If it is refused again, show support this transaction.' : ''}`,
     };
@@ -146,10 +147,10 @@ async function seen(lookup, txid) {
   }
 }
 
-/** The note with this transaction as the payment. Another one this machine sent, and that did go out, stays in it. */
+/** The note with this transaction as the payment. Another one this machine sent, and that did go out, stays in it. A 'named' one the owner only gave us. */
 async function withTx(p, note, txid) {
   if (note.txid === txid) return note;
-  const ours = note.txid && await seen(p.lookup, note.txid) !== 'gone' ? { otherTxid: note.txid } : {};
+  const ours = note.txid && note.state !== 'named' && await seen(p.lookup, note.txid) !== 'gone' ? { otherTxid: note.txid } : {};
   return { ...note, txid, reportedAt: undefined, toldAt: undefined, ...ours };
 }
 
@@ -171,7 +172,8 @@ async function resume(p, file) {
   const st = await seen(p.lookup, note.txid);
   if (st === 'gone') return unknown(p, note.txid, `the network does not know it (yet, or any more)${soon}`, { mayPayAgain: settled });
   if (st === 'no answer' && note.state !== 'sent') return unknown(p, note.txid, 'it could not be looked up right now', { mayPayAgain: false });
-  return reported(p, file, note, true);
+  const r = await reported(p, file, note, true);
+  return r.ok || note.state !== 'named' ? r : unknown(p, note.txid, `you named this transaction, and Junction41 did not take it: ${r.why}${soon}`, { mayPayAgain: settled });
 }
 
 /** Finish a payment this machine already started for the job. null when there is none. */
@@ -179,8 +181,9 @@ const resumeJobPayment = (p) => (fs.existsSync(noteFile(p.dir, p.jobId)) || p.pl
   ? ofJob(p, async (file) => ({ result: await resume(p, file) })) : Promise.resolve(null));
 
 /**
- * The owner found the payment's transaction: look it up, report it, and keep it when Junction41 takes it. One it refuses
- * is not this payment, and changes nothing here. Sends nothing.
+ * The owner found the payment's transaction: look it up, report it, and keep it. One that Junction41 says belongs to
+ * something else changes nothing here. One it does not take for another reason is kept as 'named': a plain pay reports it
+ * again instead of paying, and --pay-again ends that. Sends nothing.
  */
 async function adoptPayment(p) {
   if (!HEX64.test(String(p.txid || ''))) throw new Error('Not a transaction id');
@@ -192,15 +195,15 @@ async function adoptPayment(p) {
     }
     const st = await seen(p.lookup, p.txid);
     if (st !== 'seen') return { result: unknown(p, p.txid, st === 'gone' ? 'the network does not know it' : 'it could not be looked up right now', { mayPayAgain: false }) };
-    const kept = await withTx(p, { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, txid: null, ...(note && !note.broken ? note : {}), state: 'sent', at: Date.now() }, p.txid);
+    const base = note && !note.broken ? note : { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, txid: null };
+    const kept = { ...await withTx(p, base, p.txid), state: 'sent', at: Date.now() };
     try {
       await p.report(p.txid);
     } catch (e) {
       const why = (e && e.message) || String(e);
       const no = { ok: false, code: 'PAY_NOT_REPORTED', txid: p.txid, mayPayAgain: false };
-      if (refusedFor(e)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
-      // It may well be this payment: a plain pay waits for the owner from now on.
-      if (!note) writeNote(file, { ...kept, state: 'unclear', txid: null });
+      if (NOT_THIS.has(e && e.code)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
+      if (!note) writeNote(file, { ...kept, state: 'named' });
       return { result: { ...no, message: `Junction41 did not take the report of transaction ${p.txid}: ${why}. Nothing was sent. Do not pay again; run the same command again later.` } };
     }
     return { result: await done(p, file, kept, true) };

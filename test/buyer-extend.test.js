@@ -307,6 +307,45 @@ test('the amount the owner typed is paid, or nothing: another amount from Juncti
   assert.match(d.r.message, /--amount 5/);
 });
 
+test('the platform fee is 5 % of the extension, not of the job', async () => {
+  for (const [amount, fee] of [[12, 0.6], [0.2, 0.01], [0.00012345, 0.00000617]]) {
+    const { r, sent } = await extend({ amount });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(sent, [[{ address: PAY_ADDR, amount }, { address: FEE_ADDR, amount: fee }]]);
+  }
+});
+
+const PAID = { status: 'paid', agentTxid: 'ef'.repeat(32), feeTxid: 'ef'.repeat(32) };
+
+test('paid on the website while the command waits for the seller: that is the answer, and nothing is sent', async () => {
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  const p = payer({ stamp: OTHER });
+  const a = await extend({ client, p, sleep: async () => { Object.assign(client.list[0], PAID); } });
+  assert.deepEqual([a.r.ok, a.r.paid, a.r.txid, a.r.resumed, a.sent.length], [true, true, PAID.agentTxid, true, 0], a.r.message);
+  assert.equal((await extend({ client: Object.assign(client, { getExtensions: mockClient(GPU, { list: client.list }).getExtensions }), p })).r.extensionId, 'ext-2');
+});
+
+test('not approved in time, then paid on the website: the same command says so once and buys nothing', async () => {
+  let t = 1e12;
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  const p = payer({ stamp: OTHER });
+  const a = await extend({ client, p, now: () => t, sleep: async (ms) => { t += ms || 1000; }, waitMs: 10_000 });
+  assert.equal(a.r.code, 'EXTEND_NOT_APPROVED');
+  Object.assign(client.list[0], PAID);
+  const b = await extend({ client, p });
+  assert.deepEqual([b.r.ok, b.r.extensionId, b.r.txid, b.sent.length, asked(client)], [true, 'ext-1', PAID.agentTxid, 0, 1], b.r.message);
+  client.getExtensions = mockClient(GPU, { list: client.list }).getExtensions;
+  assert.equal((await extend({ client, p })).r.extensionId, 'ext-2');
+});
+
+test('a request made with --no-pay and paid on the website is finished: the next extend is a new one', async () => {
+  const client = mockClient(GPU);
+  const p = payer({ stamp: OTHER });
+  await extend({ client, p, pay: false });
+  Object.assign(client.list[0], PAID);
+  assert.equal((await extend({ client, p })).r.extensionId, 'ext-2');
+});
+
 test('paid on the website after it was approved: nothing is sent', async () => {
   const client = mockClient(GPU);
   const real = client.getExtensions;

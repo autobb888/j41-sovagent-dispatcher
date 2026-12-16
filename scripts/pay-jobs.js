@@ -18,6 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment } = require('../src/hire-payment.js');
+const { buyerOwnsJob, whyNotPayable } = require('../src/hire-pay.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -115,6 +116,9 @@ async function main() {
         else console.error(`  ${jobId.slice(0, 8)}: ❌ ${earlier.code}: ${earlier.message}`);
         continue;
       }
+
+      const no = buyerOwnsJob({ identity: IDENTITY, iAddress: I_ADDRESS }, job) ? whyNotPayable(job) : { message: `${IDENTITY} is not the buyer` };
+      if (no) { console.error(`  ${jobId.slice(0, 8)}: refused — ${no.message}`); continue; }
 
       const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
       const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
