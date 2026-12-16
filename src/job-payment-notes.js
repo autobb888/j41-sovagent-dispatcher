@@ -9,7 +9,8 @@
  * not tell a seller the transaction that paid to wake a paused job, once the job is awake.)
  *
  * One file per month, <dispatcher dir>/job-payments/YYYY-MM.txt, with a line `<txid> <job id>`: only ever appended to, and
- * read only when a contract refund is checked, from the month before the contract on, and by the first note after a start.
+ * read only when a contract refund is checked, from the month before the contract on (all of them when no node can say when
+ * the payment was made), and by the first note after a start.
  *
  * Once a note could not be written, this process does not know which payments are missing: every contract refund is held
  * until it is started again and has read its jobs anew.
@@ -95,7 +96,7 @@ function noteJobPaymentsOf(client, { now = Date.now } = {}) {
 /**
  * One run's reads: (txid, since) → the job that the transaction paid for, or null. `since` (seconds): nothing noted more
  * than a month earlier is of interest (the month before it is read too: the two clocks can stand on either side of its
- * end). Throws when a file cannot be read, and once this process could not write a note.
+ * end); 0: every month is read. Throws when a file cannot be read, and once this process could not write a note.
  */
 function jobPaymentReader() {
   const months = new Map();

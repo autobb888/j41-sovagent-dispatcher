@@ -94,6 +94,7 @@ function createRefundCheck({ source }) {
   const asks = Boolean(source) && typeof source.getTransaction === 'function';
 
   return async function check(entry, books) {
+    let nodeless = !asks;
     const ownKey = STRANDED_PREFIX + entry.legId;
     const late = (LATE_RE.exec(entry.legId) || [])[1] || null;
     const entryAt = (key) => (key === ownKey ? entry : books.entries[key]);
@@ -134,10 +135,13 @@ function createRefundCheck({ source }) {
       return accepted ? Number(accepted[1]) - PREDATES_S : 0;
     }
 
-    /** Held when this dispatcher's job payments name this one (`rec`: the contract it is said to be for, if there is one). */
+    /**
+     * Held when this dispatcher's job payments name this one (`rec`: the contract it is said to be for, if there is one). Fix
+     * round 3: with no node to say when it was made (`nodeless`), a payment of any age is looked for.
+     */
     function notForAJob(txid, rec) {
       let job;
-      try { job = books.jobPaying(txid, earliest(rec)); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
+      try { job = books.jobPaying(txid, nodeless ? 0 : earliest(rec)); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
       if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
     }
 
@@ -222,9 +226,9 @@ function createRefundCheck({ source }) {
       return { got, gone, back, left: left > 0n ? left : 0n };
     }
 
-    try {
-      const named = late || String(entry.strandedTxid).toLowerCase();
-      const rec = books.byId.get(contractOfLegId(entry.legId));
+    const named = late || String(entry.strandedTxid).toLowerCase();
+    const rec = books.byId.get(contractOfLegId(entry.legId));
+    async function decide() {
       ownRecords(rec, named);
       if (!asks) return null;
       // Then the payment this refund names: a node that looks up nothing decides nothing, whatever else the records lack.
@@ -244,8 +248,16 @@ function createRefundCheck({ source }) {
           + `the refund asks for ${coins(asked)}, at most ${coins(h.left)} is left`);
       }
       return null;
+    }
+
+    try {
+      return await decide().catch((e) => {
+        if (e !== NO_LOOKUP) throw e;
+        nodeless = true;
+        ownRecords(rec, named);
+        return null;
+      });
     } catch (e) {
-      if (e === NO_LOOKUP) return null;
       if (e instanceof Held) return e.message;
       throw e;
     }

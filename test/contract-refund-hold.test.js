@@ -367,6 +367,28 @@ test('what this dispatcher\'s own records show to be wrong needs no node: held w
   }
 });
 
+test('fix 3: with no node to say when a payment was made, one made for a job is found however long before the contract it was', async () => {
+  const notes = path.join(dispDir, 'job-payments');
+  fs.rmSync(notes, { recursive: true, force: true });
+  fs.mkdirSync(notes, { recursive: true });
+  const old = T('f7');
+  for (const month of ['2024-02', '2026-05']) {
+    fs.writeFileSync(path.join(notes, `${month}.txt`), `\n${old} job-80`);
+    for (const node of NO_LOOKUP) {
+      await neverSent({ legs: [lateLeg(old)], node }, /f7.* was made for job job-80/);
+      await neverSent({ legs: [leg({ txid: old })], records: [sold({ ledger: { creditedTxids: [old] } })], node }, /f7.* was made for job job-80/);
+      await neverSent({ legs: [leg({ amount: 2, txid: TOPUP })], records: [sold({ pred: NONCE2, carry: 'all', ledger: { creditedTxids: [TOPUP], carriedSats: '100000000' } }),
+        sold({ id: CID2, nonce: NONCE2, ledger: { creditedTxids: [old] } })], node }, /f7.* was made for job job-80/);
+    }
+    // A node that says when it was made needs no more than the months that can hold a payment of the contract.
+    await neverSent({ legs: [lateLeg(old)], txs: [tx(old, 1, { blocktime: AT - 100 * 86400 })] }, /was made before the contract/);
+    fs.rmSync(path.join(notes, `${month}.txt`));
+  }
+  fs.mkdirSync(path.join(notes, '2024-02.txt'));
+  for (const node of NO_LOOKUP) await neverSent({ legs: [lateLeg(old)], node }, /job payments could not be read/);
+  fs.rmSync(notes, { recursive: true });
+});
+
 test('a refund to somebody who is not the contract\'s buyer, and one for a contract this dispatcher never sold', async () => {
   await neverSent({ legs: [leg({ payAddress: OTHER, buyerVerusId: OTHER })] }, /the contract's buyer is/);
   await neverSent({ records: [] }, /no record of this contract/);
