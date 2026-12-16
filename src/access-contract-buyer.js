@@ -1425,20 +1425,21 @@ function createBuyerEngine({
       L.measure = measureCall(m, { outcome, firstByteMs: probe.firstByte });
     });
   }
-  /** The units of the day by the buyer's own count, against a pass's daily cap: 'reached', 'near' (it may be so), or null. */
-  function dayLeft(nonce, call, cap) {
-    if (cap === null) return null;
-    const r = store.get(nonce);
+  /**
+   * A pass's day by the buyer's own count: { left: its units left, turning: the seller's clock may still have it in the day
+   * before, whose units were used up }. No daily cap: all are left.
+   */
+  function dayOf(nonce, cap) {
+    if (cap === null) return { left: Infinity, turning: false };
     const L = ledgerOf(nonce);
     turnDay(L, now());
-    // A query holds its unit from when the seller takes it; what a call to a model costs is known when it ends.
-    if (unitsSoFar(L) - L.today.from + (kindOf(r) === 'data' ? call.most : 0) >= cap) return 'reached';
-    return call.most > 0 || (now() % DAY_S < MIDNIGHT_S && L.today.was >= cap) ? 'near' : null;
+    return { left: cap - (unitsSoFar(L) - L.today.from), turning: now() % DAY_S < MIDNIGHT_S && L.today.was >= cap };
   }
   /**
    * A content call that ended on the seller's refusal (the rule: PUT_RIGHT, above). `call` is what the seller refused, just
-   * landed: no await between. A refusal for the contract's rate or concurrency is counted when the calls that were out
-   * beside it have shown whose doing it was (ownCalls.overLimit), so it can be a later hour's.
+   * landed: no await between. A refusal for the contract's rate or concurrency, or for units of the day that queries still
+   * out may hold, is counted when the calls that were out beside it have shown whose doing it was (ownCalls.overLimit), so
+   * it can be a later hour's.
    */
   async function countRefused(nonce, probe, refusal, call) {
     const { status, reason } = refusal;
@@ -1454,9 +1455,12 @@ function createBuyerEngine({
       own = credit === 'out';
       maybe ||= credit === 'topup' || (lost && r.mode !== 'pass');
     } else if (reason === 'daily_cap') {
-      const day = dayLeft(nonce, call, limits.cap);
-      own = day === 'reached';
-      maybe ||= lost || day === 'near';
+      const day = dayOf(nonce, limits.cap);
+      own = day.left <= 0;
+      maybe ||= lost || day.turning;
+      // A query holds its unit from when the seller takes it; what a call to a model costs is known when it ends.
+      if (kindOf(r) === 'data') over = ownCalls.overLimit(nonce, call, reason, { day: day.left });
+      else if (limits.cap !== null) maybe ||= call.most > 0;
     } else if (reason === 'rps' || reason === 'concurrency') {
       over = ownCalls.overLimit(nonce, call, reason, limits);
       maybe ||= reason === 'concurrency' && lost;

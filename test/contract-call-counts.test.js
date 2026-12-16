@@ -446,6 +446,21 @@ test('3: rps is judged by the calls that went out within the second, also those 
   assert.equal(await soon(e.judge(e.up(), 'rps', { rps: 2 })), false);
 });
 
+test('3: the units left of the day are judged by the queries still out, once they were taken', async () => {
+  const c = ownCallsAt();
+  const [a, b] = [c.up(), c.up()];
+  const judged = c.judge(c.up(), 'daily_cap', { day: 2 });
+  c.down(a, true);
+  assert.equal(await soon(judged), open);
+  c.down(b, true);
+  assert.equal(await soon(judged), true);
+  // One that has ended is in the day's units already.
+  const e = ownCallsAt();
+  const late = e.up();
+  e.down(e.up(), true);
+  assert.equal(await soon(e.judge(late, 'daily_cap', { day: 1 })), false);
+});
+
 test('3: a call that Junction41\'s relay refuses for the buyer\'s rate says nothing of the seller', async (t) => {
   const w = await active(t);
   await w.call();
@@ -527,6 +542,22 @@ test('3: the seconds the two clocks may differ at midnight are out of the two ho
   assert.deepEqual([x.L().measure.calls, x.L().measure.errors], [2, 1]);
 });
 
+test('3: daily_cap while another call to the model may just have used up the day is out of the two hours; with no cap agreed it is a failed call', async (t) => {
+  for (const [dailyUnits, failed] of [[2 * one, 0], [null, 1]]) {
+    const w = await active(t, {}, { mode: 'pass', budget: '10' });
+    fairUse(w, { dailyUnits });
+    await w.call();
+    const model = slowModel(w);
+    const held = said(w);
+    await model.at(1);
+    always(w, 429, 'daily_cap');
+    assert.equal(await said(w), 'daily_cap');
+    assert.deepEqual([counts(w), w.L().excusedS > 0], [[1 + failed, failed], !failed]);
+    model.go();
+    await held;
+  }
+});
+
 test('3: a data pass: queries still at the seller hold their unit of the day', async (t) => {
   const w = await active(t, { data: true }, { mode: 'pass', term: 30, deposit: undefined });
   fairUse(w, { dailyUnits: 2 });
@@ -544,10 +575,46 @@ test('3: a data pass: queries still at the seller hold their unit of the day', a
   let1();
   await held;
   await assert.rejects(w.call(), no('daily_cap'));
-  assert.deepEqual(counts(w), [2, 0]);
+  assert.deepEqual([counts(w), w.L().excusedS || 0], [[2, 0], 0], 'and nothing of the two hours is used');
   fairUse(w, { dailyUnits: 3 }, ['buyer']);
   await assert.rejects(w.call(), no('daily_cap'));
   assert.deepEqual(counts(w), [3, 1]);
+});
+
+test('3: a data pass: a seller that says daily_cap to every query of a harness that sends several at once holds none of them: all failed', async (t) => {
+  const w = await active(t, { data: true }, { mode: 'pass', term: 30, deposit: undefined });
+  fairUse(w, { dailyUnits: 2 });
+  await w.call();
+  always(w, 429, 'daily_cap');
+  await Promise.all([1, 2, 3].map(() => assert.rejects(w.call(), (e) => e.reason === 'daily_cap')));
+  await until(() => counts(w)[0] === 4, 'all are judged');
+  assert.deepEqual(counts(w), [4, 3]);
+});
+
+test('3: a data pass: a query that ends after midnight without its receipt is the new day\'s', async (t) => {
+  const w = await active(t, { data: true }, { mode: 'pass', term: 30, deposit: undefined });
+  fairUse(w, { dailyUnits: 1 }, ['buyer']);
+  w.clock += 86_400 - (w.clock % 86_400) - 10;
+  const noneDue = () => w.store.update(w.localId, (r) => { r.ledger.cp = { ...r.ledger.cp, at: w.clock }; }); // no checkpoint
+  await w.call();
+  noneDue();
+  let go = null;
+  w.server.rules.beforeAnswer = () => new Promise((r) => { go = r; });
+  w.dropMsg = (x) => x.receipt !== undefined;
+  const held = w.call().catch(() => null);
+  await until(() => go, 'it is served');
+  w.clock += 20;
+  go();
+  await held;
+  assert.equal(w.L().unreceipted, 1);
+  w.server.rules.beforeAnswer = null;
+  w.dropMsg = null;
+  always(w, 429, 'daily_cap');
+  w.clock += 700;
+  noneDue();
+  const before = { ...w.L().measure };
+  await assert.rejects(w.call(), (e) => e.reason === 'daily_cap');
+  assert.deepEqual(w.L().measure, before);
 });
 
 test('3: a pool of the seller\'s that is full is the seller\'s, whatever the buyer has out', async (t) => {

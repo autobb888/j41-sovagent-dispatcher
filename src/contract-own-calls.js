@@ -1,8 +1,8 @@
 'use strict';
 /**
  * W3: the buyer's own content calls on each contract, counted as the seller's side counts them, so that a refusal that
- * blames them can be checked: no_credit (what the other calls in flight hold), and the contract's own limits, `rps` and
- * `concurrency` (access-contract-admission.js, perContractLimits).
+ * blames them can be checked: no_credit (what the other calls in flight hold), and the contract's own limits, `rps`,
+ * `concurrency` and a data pass's `daily_cap` (access-contract-admission.js, perContractLimits).
  *
  * Fix round 3: a limit is reached by the calls that the seller *took* (it answered them, or refused them only once they were
  * past the limits), not by those that it refused as well: a seller that refuses everything a busy harness sends has reached
@@ -65,16 +65,18 @@ function createOwnCalls({ nowMs = Date.now } = {}) {
   /**
    * Did the buyer reach the limit that `call` was refused for? To be asked as it lands, with no await between. Resolves as
    * soon as it is certain: true once as many others were taken as the limit allows, false once too few can have been.
+   * `day`: the units left of the day, without the queries still out (each holds one; one that has ended is in the units).
    */
-  function overLimit(nonce, call, reason, { rps, concurrent }) {
+  function overLimit(nonce, call, reason, { rps, concurrent, day }) {
     const near = (at) => Math.abs(at - call.at) <= RATE_WINDOW_MS;
     const others = [...(flying.get(nonce) || [])];
     const rate = reason === 'rps';
-    const need = rate ? rps : concurrent;
+    const atOnce = reason === 'concurrency';
+    const need = rate ? rps : atOnce ? concurrent : day;
     const open = rate ? others.filter((c) => near(c.at)) : others;
-    let have = rate ? (taken.get(nonce) || []).filter(near).length : call.ran;
+    let have = rate ? (taken.get(nonce) || []).filter(near).length : atOnce ? call.ran : 0;
     let left = open.length;
-    if (!rate && call.most < need) return Promise.resolve(false);
+    if (atOnce && call.most < need) return Promise.resolve(false);
     return new Promise((resolve) => {
       const look = () => { if (have >= need) resolve(true); else if (have + left < need) resolve(false); };
       for (const c of open) c.told.push((took) => { left -= 1; if (took) have += 1; look(); });
