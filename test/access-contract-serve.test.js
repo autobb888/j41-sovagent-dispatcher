@@ -4,6 +4,7 @@
 // floor, the ledger and checkpoint bound, the upstream call, response frames, a content-free receipt and the outcome.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const crypto = require('node:crypto');
 
 const { createServeEngine, handleContractPost, OUTCOME_OF } = require('../src/access-contract-serve');

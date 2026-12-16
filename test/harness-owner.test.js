@@ -2,6 +2,7 @@
 // Stage 1D Task 5: the owner routes, the spend summary, auto top-up and the front door's wiring (I10, R11, map §3.5).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

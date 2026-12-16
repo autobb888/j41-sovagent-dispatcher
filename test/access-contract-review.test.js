@@ -4,6 +4,7 @@
 // payment is credited once however many events race (10).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const path = require('node:path');
 

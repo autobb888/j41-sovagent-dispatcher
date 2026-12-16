@@ -3,6 +3,7 @@
 // alias switched at the predecessor's term end (R10; review focus 5).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

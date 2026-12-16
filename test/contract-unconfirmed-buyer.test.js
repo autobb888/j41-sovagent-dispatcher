@@ -4,6 +4,7 @@
 // calls (M4), the seller's count a pause shows (M5), and the small races of M7.
 const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

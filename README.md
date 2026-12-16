@@ -539,6 +539,7 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_FEE_SWEEP_INTERVAL_MS` | Fee-tank check interval in **milliseconds** (default: 1800000 / 30 min). The CLI flag takes minutes |
 | `J41_HEADLESS_MAINNET_PAY` | `=1` authorises `hire --pay` on **mainnet** with no TTY. Deliberately separate from `--yes`, which is a general skip-the-prompt flag a script sets once and forgets — this one, and only this one, is what lets real money move unattended. Setting it also routes the send through the spend gate |
 | `J41_NO_STATUS_TOGGLE` | `=1` skips the startup activate-all and shutdown deactivate-all loops, leaving platform state as-is. **Env-only by design** — a per-run flag, deliberately not persistable in `config.toml`, since a persisted value would permanently stop a dispatcher from activating or deactivating its agents |
+| `J41_CONTRACT_MODES` | The contract modes this dispatcher sells, buys and renews: a comma list of `pass`, `metered_term` and `per_request` (default `pass`; unknown names are ignored, and a list naming none is `pass`). Only passes are sold before launch. Junction41 reads its own list and refuses the rest too. A contract already running is not affected. Env only |
 | `J41_CHAIN_RPC_URL` | `[chain] rpc_url`: the Verus node contract key checks compare with Junction41 — see [Chain source](#chain-source-for-contract-key-checks-chain) |
 | `J41_CHAIN_RPC_USER` / `J41_CHAIN_RPC_PASSWORD` | `[chain] rpc_user` / `rpc_password`: that node's RPC credentials (HTTP basic auth; never logged) |
 

@@ -2,6 +2,7 @@
 // Stage 1C Task 11: top-up, low credit, end, renew and not-served reports.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

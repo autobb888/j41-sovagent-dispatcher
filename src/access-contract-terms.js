@@ -7,7 +7,8 @@
  * object. The write reads the whole services set, changes this one entry and writes the set back (updateidentity
  * replaces it), through writeIdentityUpdate and its guard.
  *
- * Refused before anything is written: a listing the identity does not list; terms the SDK cannot parse; a model
+ * Refused before anything is written: terms naming a mode that is not sold now (contract-modes.js: passes only; terms
+ * already on chain are read as they are); a listing the identity does not list; terms the SDK cannot parse; a model
  * listing whose metered modes have no supported tokenizer (map §5 ruling 6: the parser would silently drop them); a
  * listing with SovGuard on (I8, sovguard_v2_unavailable); an entry past 5 KB (R14).
  */
@@ -22,6 +23,7 @@ const {
   refreshListing,
 } = require('./onchain-listing');
 const { writeFailureLines } = require('./listing-pause');
+const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { parseContractTerms, termsHash, SUPPORTED_TOKENIZERS } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { canonicalize } = require('json-canonicalize');
 
@@ -40,12 +42,22 @@ function sovguardOn(entry) {
   return entry.sovguard === true || entry.sovguard === 'true';
 }
 
+/** The refusal of terms naming a mode that is not sold now, or null. */
+function unsoldTerms(raw) {
+  const off = unsoldModes(raw && raw.modes);
+  if (!off.length) return null;
+  return fail(NOT_SOLD, `These terms name ${off.join(' and ')}. ${soldText()} Use --modes pass with --terms days:price (for example 30:10) `
+    + 'and --daily-units. Nothing was written.');
+}
+
 /**
  * Plan the terms write for the listing `name`. `raw` is the contractTerms object to write, as given.
  * @returns {{ok:true, vdxfAdditions:object|null, before?:object, after?:object, termsHash:string, terms:object}
  *   | {ok:false, code:string, message:string}}
  */
 function planTerms(identityData, { name, raw, listingType = null }) {
+  const unsold = unsoldTerms(raw);
+  if (unsold) return unsold;
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
   const found = findOne(read.present ? read.all : [], name);
@@ -93,8 +105,10 @@ const DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
 function termsFromFlags(o) {
   const bad = (m) => fail('TERMS_FLAGS', m);
   const raw = {};
-  if (typeof o.modes !== 'string' || !o.modes.trim()) return bad('--modes is required: per_request, metered_term and/or pass, comma separated.');
+  if (typeof o.modes !== 'string' || !o.modes.trim()) return bad(`--modes is required: ${soldModes().join(', ')}${soldModes().length > 1 ? ', comma separated' : ''}.`);
   raw.modes = o.modes.split(',').map((s) => s.trim()).filter(Boolean);
+  const unsold = unsoldTerms(raw);
+  if (unsold) return unsold;
   if (o.unit !== undefined) raw.unit = o.unit;
   if (o.price !== undefined) {
     if (!DECIMAL.test(o.price)) return bad('--price is a decimal amount.');

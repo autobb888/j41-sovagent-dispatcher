@@ -1,5 +1,23 @@
 # Changelog
 
+## Pending (not yet versioned) — contracts are sold as passes only
+
+Nothing with a running prepaid balance is sold before launch. A contract is sold, bought and renewed only as a `pass`
+(one set price for a number of days), for models and datasets alike. `per_request` and `metered_term` stay built and
+are switched off: `J41_CONTRACT_MODES`, a comma list that Junction41 reads too, names the modes sold (default `pass`).
+
+- `listing terms --modes …` and `datasets publish` refuse terms naming a mode that is not sold
+  (`CONTRACT_MODE_NOT_SOLD`), before anything is written. Terms already published keep their hash and go on selling
+  passes; a retired dataset's terms do not hold up a publish.
+- The seller's dispatcher refuses a contract request in such a mode, as a second check behind Junction41.
+- A harness that asks for one gets `400 CONTRACT_MODE_NOT_SOLD` and nothing is recorded. The catalog's `modes` lists only
+  what is sold, and an entry with none is `available: false` with the reason `mode_not_sold`. A request that was waiting
+  cannot be approved, only denied.
+- A buy-list rule naming such a mode still loads and allows nothing in that mode; `buylist show`, the owner's route
+  (`note`) and one log line at start say why. A new rule naming one is refused.
+- A contract already running in such a mode goes on as before (calls, top-ups, receipts, end, refund). It is not renewed:
+  `contract.expiring` carries the reason `mode_not_sold`.
+
 ## Pending (not yet versioned) — testnet SDK build with seal-v2 (stage 1C)
 
 The dispatcher now runs the SDK from `vendor/junction41-sovagent-sdk-2.18.0-contracts-1ef27a2.tgz`: the SDK's

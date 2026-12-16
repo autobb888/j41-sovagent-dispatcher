@@ -2,6 +2,7 @@
 // Stage 1D Task 6: the harness API — catalog, requests, the caller's own records (I10, R11, R16; review focus 1, 2).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

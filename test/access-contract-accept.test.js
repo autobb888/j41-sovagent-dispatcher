@@ -3,6 +3,7 @@
 // step 8), and keeps per-contract state that survives a restart.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');

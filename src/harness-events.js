@@ -64,7 +64,7 @@ const REASONS = new Set([
   // auto top-up
   'daily_cap', 'error', 'wallet', 'payment_unknown', 'payment_not_sent',
   // auto-renew (Task 9): why a contract is expiring without a renewal
-  'auto_renew_off', 'no_rule', 'request_expired',
+  'auto_renew_off', 'no_rule', 'request_expired', 'mode_not_sold',
   'other',
 ]);
 const FIELDS = ['id', 'type', 'requestId', 'contractId', 'state', 'reason', 'at'];

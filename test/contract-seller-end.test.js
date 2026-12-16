@@ -6,6 +6,7 @@
 // anything is sent, and a retry asks Junction41 first, so a restart or a lost answer never ends it twice.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

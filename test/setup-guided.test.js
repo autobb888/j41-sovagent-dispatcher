@@ -2,6 +2,7 @@
 // Stage 1E Task 3: the guided `setup` (no arguments) and the checks `doctor` re-runs for it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

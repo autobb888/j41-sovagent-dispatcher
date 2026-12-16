@@ -5,6 +5,7 @@
 // dropped on a passing error (5), a late first payment never refunded (6), a purchase ended by a brief outage (7).
 const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

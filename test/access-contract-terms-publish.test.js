@@ -4,6 +4,7 @@
 // (updateidentity replaces it); the entry is measured (R14); a SovGuard listing is refused (I8).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 
 const { SERVICES_KEY } = require('../src/onchain-listing');
 const { planTerms, termsFromFlags, TERMS_ENTRY_MAX_BYTES } = require('../src/access-contract-terms');

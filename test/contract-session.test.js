@@ -6,6 +6,7 @@
 // for ever (8); and fix-wave concern 2: the buyer's own failures counted against the seller.
 const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const net = require('node:net');
 const http = require('node:http');

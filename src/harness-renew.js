@@ -10,8 +10,9 @@
  *     and 1C buys it naming its predecessor, with the rule's carry-credit choice (metered only).
  *   - the renewal keeps the alias; the base_url switches to it at the predecessor's effective term end, and 1C ends
  *     the predecessor (its Final:1 checkpoint) once the calls in flight on it have finished (switchDue).
- *   - a contract that will not be renewed — the rule is off, no rule, a deny rule, or the renewal was refused, failed
- *     in 1C, denied by the owner or left to expire — sends `contract.expiring` with the reason, once (R10).
+ *   - a contract that will not be renewed — its mode is not sold now (contract-modes.js), the rule is off, no rule, a deny
+ *     rule, or the renewal was refused, failed in 1C, denied by the owner or left to expire — sends `contract.expiring`
+ *     with the reason, once (R10).
  *
  * State: renew.json (0600): per predecessor, the renewal asked (requestId), when, and the reason it was told.
  */
@@ -21,6 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { effectiveEnd } = require('./access-contract-buyer');
 const { ruleMatches } = require('./harness-buylist');
+const { modeSold, soldText } = require('./contract-modes');
 
 /** R10: a renewal is asked this long (seconds) before the effective term end. */
 const WINDOW_S = 24 * 3600;
@@ -77,6 +79,10 @@ function createAutoRenew({ dir = DEFAULT_DIR(), approvals, buylists, fleet, emit
   }
 
   async function ask(c, r, t) {
+    if (!modeSold(r.mode)) {
+      log(`[harness] contract ${c.nonce.slice(0, 12)}… is not renewed: it is ${r.mode}. ${soldText()}`);
+      return tell(c, r, 'mode_not_sold');
+    }
     const rule = ruleFor(r);
     if (!rule) return tell(c, r, 'no_rule');
     if (rule.effect !== 'allow') return tell(c, r, 'deny_rule');

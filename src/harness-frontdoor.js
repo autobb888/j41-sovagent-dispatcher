@@ -7,7 +7,7 @@
  */
 
 const { createHarnessRegistry } = require('./harness-registry');
-const { createBuyLists, createRuleSpend } = require('./harness-buylist');
+const { createBuyLists, createRuleSpend, ruleNote } = require('./harness-buylist');
 const { createApprovals, approvalRoutes } = require('./harness-approvals');
 const { createBuyerFleet } = require('./harness-fleet');
 const { ownerRoutes, createAutoTopUp, spendSummary } = require('./harness-owner');
@@ -78,6 +78,16 @@ function createFrontDoor({
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];
+  /** Each rule naming a mode that is not sold now, said once at start; a list that cannot be read stops nothing here. */
+  function sayUnsoldRules() {
+    try {
+      for (const h of registry.list().filter((x) => !x.revokedAt)) {
+        for (const note of buylists.get(h.id).map(ruleNote).filter(Boolean)) log(`[harness] buy list of ${h.id}: ${note}`);
+      }
+    } catch (e) {
+      log(`[harness] the buy lists were not read: ${e.message}`);
+    }
+  }
   return {
     registry, buylists, ruleSpend, fleet, approvals, autoTopUp, autoRenew, events, routes, agentIds,
     /** Start every agent's buyer engine (each resumes its processes), then the queue and the auto top-up timer. */
@@ -87,6 +97,7 @@ function createFrontDoor({
       autoTopUp.start();
       autoRenew.start();
       events.start();
+      sayUnsoldRules();
     },
     stop() {
       events.stop();

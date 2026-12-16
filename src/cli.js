@@ -24,7 +24,7 @@ if (nodeMajor(process.version) < 20) {
 // writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
 require('./identity-update.js').installIdentityWriteGuard();
 
-const { Command } = require('commander');
+const { Command, Option } = require('commander');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -6683,24 +6683,30 @@ program
   });
 
 
+// Which contract modes are sold now (src/contract-modes.js). The options that only a prepaid mode uses are left out of the
+// help while both are switched off; they still parse.
+const contractModes = require('./contract-modes');
+const contractModesHelp = `${contractModes.soldModes().join(', ')}${contractModes.soldModes().length > 1 ? ', comma separated' : ''}`;
+const prepaidOption = (flags, text) => new Option(flags, text).hideHelp(!['per_request', 'metered_term'].some(contractModes.modeSold));
+
 // Stage 1C Task 3: standing-access terms on a listing (written on chain inside the listing's entry).
 const listingCmd = program
   .command('listing')
   .description('Listing settings written on chain.');
 listingCmd
   .command('terms <agent-id> <listing>')
-  .description('Set a listing\'s standing-access contract terms, inside its on-chain services entry (one identity update; J41 re-reads it). Refused for a listing with SovGuard on, terms the SDK cannot parse, metered model modes without --tokenizer, or an entry past 5 KB.')
-  .requiredOption('--modes <list>', 'per_request, metered_term and/or pass, comma separated')
+  .description('Set a listing\'s standing-access contract terms, inside its on-chain services entry (one identity update; J41 re-reads it). Refused for a mode that is not sold now, a listing with SovGuard on, terms the SDK cannot parse, or an entry past 5 KB.')
+  .requiredOption('--modes <list>', `How it is sold: ${contractModesHelp}`)
   .requiredOption('--capacity <n/m>', 'maxContracts/maxConcurrent, e.g. 10/8')
   .option('--unit <unit>', 'token (model), query (data), cpu_second or gpu_minute (compute)')
-  .option('--price <amount>', 'Price per unit (metered modes)')
+  .addOption(prepaidOption('--price <amount>', 'Price per unit (metered modes)'))
   .option('--terms <list>', 'Term options as days:passPrice pairs, e.g. 1:0.5,5:2')
-  .option('--tokenizer <name>', 'How units are counted (model listings): j41-utf8-4')
+  .addOption(prepaidOption('--tokenizer <name>', 'How units are counted (model listings; the metered modes need it): j41-utf8-4'))
   .option('--rps <n>', 'Fair use: requests per second per contract (default 2)')
   .option('--concurrent <n>', 'Fair use: concurrent requests per contract (default 2)')
   .option('--daily-units <n>', 'Fair use: daily unit cap (required for passes)')
   .option('--uptime <percent>', 'Uptime target (default 95)')
-  .option('--min-deposit <amount>', 'Minimum deposit for metered contracts')
+  .addOption(prepaidOption('--min-deposit <amount>', 'Minimum deposit for metered contracts'))
   .option('--yes', 'Send the update')
   .action(async (agentId, listingName, options) => {
     const { termsFromFlags, runListingTerms } = require('./access-contract-terms');
@@ -6944,7 +6950,7 @@ datasetsCmd
       }
       entryPrice = { amount: parsed.text, ...(options.entryCurrency != null ? { currency: String(options.entryCurrency) } : {}) };
     }
-    const local = await buildLocalCatalog({ agentDir });
+    const local = await buildLocalCatalog({ agentDir, forPublish: true });
     if (!local.ok) {
       console.error(`❌ ${local.code}: ${local.message}`);
       process.exit(1);
@@ -19995,15 +20001,15 @@ program
   .option('--listing <id>', 'add: one listing (default any)')
   .option('--dataset <id>', 'add: one dataset (kind data, with --seller; default every dataset of the listing)')
   .option('--deny', 'add: a deny rule (matches kind, seller and listing)')
-  .option('--modes <list>', 'add: allowed modes, comma-separated: metered_term,pass,per_request')
-  .option('--max-unit-price <amount>', 'add: the largest price per unit')
+  .option('--modes <list>', `add: allowed modes: ${contractModesHelp}`)
+  .addOption(prepaidOption('--max-unit-price <amount>', 'add: the largest price per unit'))
   .option('--max-total <amount>', 'add: the largest total per contract, top-ups included')
   .option('--max-term <days>', 'add: the longest term in days')
   .option('--daily-cap <amount>', 'add: the most this rule may spend in a day (resets at local midnight)')
   .option('--auto-renew', 'add: renew contracts this rule bought')
-  .option('--carry-credit', 'add: a renewal carries the unused credit (metered only)')
-  .option('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)')
-  .option('--auto-topup-amount <amount>', 'add: the amount of each automatic top-up')
+  .addOption(prepaidOption('--carry-credit', 'add: a renewal carries the unused credit (metered only)'))
+  .addOption(prepaidOption('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)'))
+  .addOption(prepaidOption('--auto-topup-amount <amount>', 'add: the amount of each automatic top-up'))
   .option('--position <n>', 'add: the rule\'s place in the list (1 = first)')
   .action(async (action, args = [], options) => {
     ensureDirs();

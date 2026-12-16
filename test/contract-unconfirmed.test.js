@@ -4,6 +4,7 @@
 // looks have run out; after 10 minutes the seller takes no new contract; after an hour it ends this one.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const path = require('node:path');
 

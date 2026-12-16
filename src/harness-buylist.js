@@ -12,6 +12,11 @@
  * dataset of its listing (and seller), within its limits. "Approve and add rule" pins the rule it adds to the dataset
  * approved (harness-approvals.js).
  *
+ * A rule may name a mode that is not sold now (contract-modes.js), from when it was. It loads, keeps its place and allows
+ * no purchase or renewal in that mode; ruleNote says why, in one line. It is not skipped: a pass that it decides and does
+ * not allow still waits for the owner, as it did before, and never falls through to a later rule. A new rule naming such
+ * a mode is refused (put).
+ *
  * Amounts are decimal strings with at most 8 places, compared in satoshis.
  */
 
@@ -21,6 +26,7 @@ const path = require('path');
 const crypto = require('crypto');
 // A dataset id is the catalog's; never "-" (the contract text's "no dataset").
 const { DATASET_ID_RE } = require('./dataset-filter');
+const { soldModes, modeSold, unsoldModes, soldText, modeNotSold } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const KINDS = ['model', 'data', 'compute', 'agent'];
@@ -106,8 +112,17 @@ const ruleMatches = (rule, req) => rule.kind === req.kind
   && (rule.listing === 'any' || rule.listing === req.listingId)
   && (rule.dataset == null || rule.dataset === req.datasetId);
 
+/** What the owner is told of a rule naming a mode that is not sold now; null for any other rule. */
+function ruleNote(rule) {
+  const off = unsoldModes(rule.modes);
+  if (!off.length) return null;
+  const left = rule.modes.filter(modeSold);
+  return `Rule ${rule.id} allows no ${off.join(' or ')} purchase or renewal now${left.length ? ` (it still allows ${left.join(', ')})` : ', so it allows nothing new'}: ${soldText()}`;
+}
+
 /** Why an allow rule does not cover the request, or null. */
 function overLimit(rule, req, today) {
+  if (!modeSold(req.mode)) return 'mode_not_sold';
   if (!rule.modes.includes(req.mode)) return 'mode';
   // A unit price is checked for metered and per-request purchases; a pass is bounded by the total.
   if (req.mode !== 'pass' && rule.maxUnitPrice !== null) {
@@ -159,8 +174,14 @@ function createBuyLists({ dir = DEFAULT_DIR() } = {}) {
   };
   return {
     get: (harnessId) => read()[harnessId] || [],
+    /** Save a whole list. A rule naming a mode that is not sold now is refused, unless the rule of that id named it already. */
     put(harnessId, rules) {
       const checked = validateRules(rules);
+      const had = new Map((read()[harnessId] || []).map((r) => [r.id, r.modes || []]));
+      checked.forEach((r, i) => {
+        const off = unsoldModes(r.modes).filter((m) => !(had.get(r.id) || []).includes(m));
+        if (off.length) throw modeNotSold(`rule ${i + 1} names ${off.join(' and ')}. ${soldText()} Name ${soldModes().join(' or ')} instead.`);
+      });
       writeAtomic(dir, FILE, { v: 1, lists: { ...read(), [harnessId]: checked } });
       return checked;
     },
@@ -217,9 +238,13 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
     case 'show': {
       const rules = bl.get(harnessId);
       if (!rules.length) io.log(`No rules for ${harnessId}: every request goes to the approval queue.`);
-      rules.forEach((r, i) => io.log(r.effect === 'deny'
-        ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
-        : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`));
+      rules.forEach((r, i) => {
+        io.log(r.effect === 'deny'
+          ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
+          : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`);
+        const note = ruleNote(r);
+        if (note) io.log(`   ${note}`);
+      });
       return rules;
     }
     case 'add': {
@@ -251,6 +276,6 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
 }
 
 module.exports = {
-  matchRule, ruleMatches, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
+  matchRule, ruleMatches, ruleNote, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
   KINDS, MODES,
 };

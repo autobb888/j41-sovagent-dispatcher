@@ -31,6 +31,7 @@ const {
 const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, identityInTx } = require('./identity-update');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
+const { NOT_SOLD, unsoldModes, soldText } = require('./contract-modes');
 
 const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -70,10 +71,12 @@ function readAgentConfig(agentDir) {
 /**
  * The catalog the agent's declared datasets make right now: every file must exist and be readable; the catalog
  * validator must accept the result. Reads no identity and writes nothing.
+ * `forPublish`: contract_terms naming a mode that is not sold now (contract-modes.js) are refused; a retired dataset's are
+ * not, since nobody can buy it. `datasets list` reads such terms as they are: they may be published already.
  * @returns {Promise<{ok:true, bytes:Buffer, hash:string, datasets:Array<{id, file, rows, bytes, status}>}
  *   | {ok:false, code:string, message:string}>}
  */
-async function buildLocalCatalog({ agentDir, agentConfig = null } = {}) {
+async function buildLocalCatalog({ agentDir, agentConfig = null, forPublish = false } = {}) {
   let config = agentConfig;
   if (!config) {
     const read = readAgentConfig(agentDir);
@@ -86,6 +89,13 @@ async function buildLocalCatalog({ agentDir, agentConfig = null } = {}) {
     return fail('DATASETS_NONE',
       'agent-config.json declares no datasets. Add a "datasets" list: [{"id", "file", "title", "description", "fields", '
       + '"price": {"currency", "amount"}}]. Nothing was written.');
+  }
+  for (const d of forPublish ? declared.datasets.filter((x) => x.status === 'active') : []) {
+    const off = unsoldModes(d.contractTerms && d.contractTerms.modes);
+    if (off.length) {
+      return fail(NOT_SOLD, `The contract_terms of the dataset "${d.id}" name ${off.join(' and ')}. ${soldText()} Use "modes": ["pass"] `
+        + 'with "termOptions": [{"days": 30, "passPrice": "10"}] and a "fairUse" with "dailyUnits". Nothing was written.');
+    }
   }
   const records = [];
   const summary = [];
@@ -232,7 +242,7 @@ async function runDatasetsPublish({
   buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity,
   now = () => new Date(), lockTimeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
-  const local = await buildLocalCatalog({ agentDir, agentConfig });
+  const local = await buildLocalCatalog({ agentDir, agentConfig, forPublish: true });
   if (!local.ok) return local;
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
 

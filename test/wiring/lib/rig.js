@@ -45,6 +45,8 @@ const MODEL_TERMS = { modes: ['per_request', 'metered_term', 'pass'], termOption
   unitPrice: '0.0001', tokenizer: 'j41-utf8-4', fairUse: { rps: 100, concurrent: 64, dailyUnits: 100000000 } };
 const DATA_TERMS = { modes: ['per_request', 'metered_term', 'pass'], unit: 'query', unitPrice: '0.0001', minDeposit: '0', termOptions: [{ days: 30, passPrice: '1' }],
   fairUse: { rps: 100, concurrent: 64, dailyUnits: 1000 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
+// Every contract mode is sold in these runs: only passes are by default (src/contract-modes.js).
+const MODES = 'per_request,metered_term,pass';
 const ROWS = [{ id: 1, color: 'red' }, { id: 2, color: 'green' }, { id: 3, color: 'red' }];
 
 function writeCatalog(agentDir, d, contractTerms, status) {
@@ -104,7 +106,7 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   r.start = async ({ until = true } = {}) => {
     r.out = '';
     r.child = spawn(process.execPath, ['-r', path.join(__dirname, 'preload.js'), path.join(DISP, 'src/cli.js'), 'start', '--dev-unsafe', ...(webhook ? ['--webhook-url', endpoint, '--webhook-port', String(ports.webhook)] : [])], {
-      cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_EGRESS_PROXY_PORT: String(ports.egress), J41_SIGNING_BROKER: '0', ...(allowStatus ? {} : { J41_NO_STATUS_TOGGLE: '1' }), J41_ALLOW_INSECURE: '1', ...(r.env || {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+      cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_EGRESS_PROXY_PORT: String(ports.egress), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: MODES, ...(allowStatus ? {} : { J41_NO_STATUS_TOGGLE: '1' }), J41_ALLOW_INSECURE: '1', ...(r.env || {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
     const add = (c) => { r.out += c; };
     r.child.stdout.on('data', add); r.child.stderr.on('data', add);
     r.child.on('exit', (code, sig) => { r.exited = { code, sig, at: Date.now() }; });
@@ -115,7 +117,7 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   r.kill = async (sig = 'SIGKILL') => { if (!r.child || r.exited) return; r.child.kill(sig); await r.until(() => r.exited, 180000, 'exit'); };
   r.call = (method, p, token, body) => httpCall(ports.api, method, p, token, body);
   r.cli = (...args) => new Promise((resolve) => {
-    const c = spawn(process.execPath, ['-r', path.join(__dirname, 'preload.js'), path.join(DISP, 'src/cli.js'), ...args], { cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_ALLOW_INSECURE: '1', J41_SIGNING_BROKER: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawn(process.execPath, ['-r', path.join(__dirname, 'preload.js'), path.join(DISP, 'src/cli.js'), ...args], { cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_ALLOW_INSECURE: '1', J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: MODES }, stdio: ['ignore', 'pipe', 'pipe'] });
     let o = ''; c.stdout.on('data', (x) => { o += x; }); c.stderr.on('data', (x) => { o += x; });
     const t = setTimeout(() => c.kill('SIGKILL'), 25000);
     c.on('exit', (code) => { clearTimeout(t); resolve({ code, out: o }); });

@@ -2,6 +2,7 @@
 // Stage 1D Task 7: the harness event stream and signed callbacks (spec §5.2, R5; review focus 3).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

@@ -2,6 +2,7 @@
 // Stage 1D Task 4: the approval queue and the audit log (spec §5.3, map §3.5, I11, R4, I15, M9).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

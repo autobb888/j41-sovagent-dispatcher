@@ -3,6 +3,7 @@
 // replayed; the buyer's next call succeeds after one resync; the totals match the buyer's last receipt; nothing pauses.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/all-contract-modes'); // these contracts are metered
 const crypto = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');

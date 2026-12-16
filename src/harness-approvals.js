@@ -40,6 +40,7 @@ const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harne
 const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap, KIND_OF_SERVICE } = require('./access-contract-buyer');
 const { CLOSE_AFTER_S } = require('./access-contract-seller');
 const { DATASET_ID_RE } = require('./dataset-filter');
+const { NOT_SOLD, soldModes, modeSold, soldText, modeNotSold } = require('./contract-modes');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -359,7 +360,8 @@ function createApprovals({
     if (!KINDS.includes(b.kind)) bad(`kind is one of ${KINDS.join(', ')}`);
     if (!I_ADDR.test(String(b.seller || ''))) bad('seller is an i-address');
     if (typeof b.listingId !== 'string' || !b.listingId || b.listingId.length > 128) bad('listingId is required');
-    if (!MODES.includes(b.mode)) bad(`mode is one of ${MODES.join(', ')}`);
+    if (!MODES.includes(b.mode)) bad(`mode is one of ${soldModes().join(', ')}`);
+    if (!modeSold(b.mode)) throw modeNotSold();
     const term = b.mode === 'per_request' ? null : Number(b.term);
     if (term !== null && !(Number.isInteger(term) && term >= 1 && term <= 365)) bad('term is 1–365 days');
     if (!isAmount(String(b.budget ?? '')) || sats(String(b.budget)) <= 0n) bad('budget is a positive amount');
@@ -482,7 +484,7 @@ function createApprovals({
         binding: { termsHash: r.binding.termsHash, payAddress: r.binding.payAddress }, ...(r.pred ? { pred: r.pred, carry: r.carry } : {}),
       });
     } catch (e) {
-      const why = e && e.code === 'no_buyer_agent' ? 'no_buyer_agent' : e && /localId|requestContract:/.test(String(e.message)) ? 'invalid_request' : null;
+      const why = e && e.code === 'no_buyer_agent' ? 'no_buyer_agent' : e && e.code === NOT_SOLD ? 'mode_not_sold' : e && /localId|requestContract:/.test(String(e.message)) ? 'invalid_request' : null;
       if (why) {
         r = save(r, { state: 'refused', reason: why });
         audit({ action: 'outcome', by: 'dispatcher', requestId: r.id, harnessId: r.harnessId, decision: 'refuse', reason: why });
@@ -569,6 +571,8 @@ function createApprovals({
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
     let r = pendingOrConflict(id);
     if (harnessRevoked(r.harnessId)) throw httpErr(409, 'harness_revoked', 'The harness that asked is revoked: deny the request');
+    // It waited while its mode was switched off (contract-modes.js): nothing is recorded for a purchase 1C would refuse.
+    if (!modeSold(r.mode)) throw httpErr(409, NOT_SOLD, `This request asks for ${r.mode}. ${soldText()} Deny it, and have the harness ask again.`);
     aliasFree(r);
     let ruleId = '_owner';
     let added = null;

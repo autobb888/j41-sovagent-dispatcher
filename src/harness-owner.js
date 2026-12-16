@@ -20,7 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { sats, localDay } = require('./harness-buylist');
+const { sats, localDay, ruleNote } = require('./harness-buylist');
 const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
 const { unconfirmedWith, lastAnswered } = require('./harness-approvals');
 const { unconfirmedSince, behindBy, CLOSE_AFTER_S } = require('./access-contract-seller');
@@ -410,6 +410,8 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
     }));
     return all.flat();
   };
+  /** A buy list as shown: a rule naming a mode that is not sold now carries why, as `note` (saving the list drops it). */
+  const shown = (rules) => rules.map((r) => { const note = ruleNote(r); return note ? { ...r, note } : r; });
   return [
     { method: 'GET', path: '/v1/owner/harnesses', handler: () => ({ status: 200, body: { data: registry.list() } }) },
     {
@@ -423,11 +425,11 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
     },
     { method: 'POST', path: '/v1/owner/harnesses/:id/rotate', handler: guard(async ({ params }) => ({ status: 200, body: { data: await registry.rotateToken(params.id) } })) },
     { method: 'DELETE', path: '/v1/owner/harnesses/:id', handler: guard(({ params }) => ({ status: 200, body: { data: registry.revoke(params.id) } })) },
-    { method: 'GET', path: '/v1/owner/harnesses/:id/buylist', handler: guard(({ params }) => { harness(params.id); return { status: 200, body: { data: buylists.get(params.id) } }; }) },
+    { method: 'GET', path: '/v1/owner/harnesses/:id/buylist', handler: guard(({ params }) => { harness(params.id); return { status: 200, body: { data: shown(buylists.get(params.id)) } }; }) },
     {
       method: 'PUT', path: '/v1/owner/harnesses/:id/buylist', handler: guard(({ params, body }) => {
         harness(params.id);
-        return { status: 200, body: { data: buylists.put(params.id, body.rules) } };
+        return { status: 200, body: { data: shown(buylists.put(params.id, body.rules)) } };
       }),
     },
     { method: 'GET', path: '/v1/owner/contracts', handler: () => {

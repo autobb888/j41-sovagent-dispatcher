@@ -36,6 +36,7 @@ const {
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { intakeKeypair } = require('./access-contract-intake');
+const { modeSold } = require('./contract-modes');
 
 /** States that hold a capacity slot. */
 const LIVE = ['accepting', 'accepted', 'active', 'paused', 'suspended'];
@@ -291,6 +292,9 @@ function createSellerEngine({
       return fail(c.nonce, 'bad_signature');
     }
     // 4. From here the request is the buyer's own.
+    // The second check behind Junction41's: a mode that is not sold now (contract-modes.js), whatever the published terms
+    // name. A request accepted before is answered above, and a running contract never comes here.
+    if (!modeSold(c.mode)) return refuse(c, 'mode_not_sold');
     let buyerPub = null;
     try { buyerPub = decodeSealPublicKey(c.buyerKey); } catch { /* refused below */ }
     if (!buyerPub || hex(buyerPub.keyId) !== c.buyerKeyId) return refuse(c, 'buyer_key_mismatch');

@@ -58,6 +58,7 @@ const { pieces, responseText, requestMessages, declaredOutUnits, OUTCOME_OF } = 
 const { DATA_QUERY_PATH } = require('./contract-data-handler');
 const { limitsOf } = require('./access-contract-admission');
 const { createOwnCalls } = require('./contract-own-calls');
+const { MODES, NOT_SOLD, modeSold, modeNotSold } = require('./contract-modes');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
@@ -76,7 +77,6 @@ function sendOutcome(returned, err) {
   return { txid: HEX64.test(String(returned || '')) ? String(returned) : null };
 }
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
-const MODES = ['per_request', 'metered_term', 'pass'];
 /** The contract kind of each listing type, as Junction41 maps it (map §3.1). */
 const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', agent: 'agent' };
 /** 2B Task 4: the kinds a buyer contracts for (compute and agent wait). */
@@ -816,6 +816,8 @@ function createBuyerEngine({
         return undefined;
       }
     }
+    // Begun while this mode was sold, and not at Junction41: nothing is signed for it now.
+    if (!modeSold(rec.mode)) return finish(nonce, 'kind_not_available', 'mode_not_sold');
     // Wiring fix wave (audit 7): the same text again while its Ts is taken, so a first post that lands after all (its answer
     // timed out) is this one, and the seller's accept names it.
     const ts = rec.posting && Number.isInteger(rec.postTs) && now() - rec.postTs < REPOST_WITHIN_S ? rec.postTs : now();
@@ -834,6 +836,7 @@ function createBuyerEngine({
     } catch (e) {
       // 2B Task 4: the dataset withdrawn, or its terms gone, since the check. Junction41's answer is final, not a lapse
       // to try again for 15 minutes; anything else is (the step runs again).
+      if (e && e.code === NOT_SOLD) return finish(nonce, 'kind_not_available', 'mode_not_sold');
       if (dataset && e && e.code === 'DATASET_NOT_AVAILABLE') return finish(nonce, 'kind_not_available', 'dataset_not_for_sale');
       if (dataset && e && e.code === 'terms_unavailable') return finish(nonce, 'kind_not_available', 'terms_unavailable');
       throw e;
@@ -870,6 +873,8 @@ function createBuyerEngine({
       } else if (code === 'CONTRACT_TS_STALE') {
         save(nonce, { postTs: null });
         return undefined; // the next pass builds a fresh Ts
+      } else if (code === NOT_SOLD) {
+        return finish(nonce, 'kind_not_available', 'mode_not_sold');
       } else if (code === 'kind_not_available' || code === 'sovguard_v2_unavailable') {
         return finish(nonce, code);
       } else if (code === 'CONTRACT_TEXT_MISMATCH' || code === 'CONTRACT_KEY_MISMATCH' || code === 'CONTRACT_WRAP_MISMATCH') {
@@ -1175,6 +1180,8 @@ function createBuyerEngine({
     if (!I_ADDR.test(String(o.seller || ''))) throw new Error('requestContract: seller is an i-address');
     if (typeof o.listingId !== 'string' || !o.listingId) throw new Error('requestContract: listingId is required');
     if (!MODES.includes(o.mode)) throw new Error(`requestContract: mode is one of ${MODES.join(', ')}`);
+    // Only a new purchase or renewal is held to what is sold now (contract-modes.js): one already stored was found above.
+    if (!modeSold(o.mode)) throw modeNotSold();
     // 2B Task 4: the kind (default model) and, for data, the one dataset of the seller's catalog it is bought on.
     const kind = o.kind === undefined ? 'model' : o.kind;
     if (!BUYABLE_KINDS.includes(kind)) throw new Error('requestContract: kind is model or data');

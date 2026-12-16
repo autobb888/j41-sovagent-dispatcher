@@ -27,6 +27,7 @@ const { KINDS } = require('./harness-buylist');
 const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
 const { listingRefusal, datasetTerms } = require('./harness-approvals');
+const { soldModes } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const IDEM_KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -103,15 +104,22 @@ function harnessOf(auth) {
   return auth.harnessId;
 }
 
+/** The modes a harness can ask for now: those the terms name and contract-modes.js says are sold. The terms stay as published. */
+const offeredModes = (terms) => (terms && Array.isArray(terms.modes) ? terms.modes.filter((m) => soldModes().includes(m)) : []);
+
 function catalogView(s) {
   const terms = s.contractTerms && typeof s.contractTerms === 'object' ? s.contractTerms : null;
   const kind = KIND_OF_SERVICE[s.serviceType || 'agent'] || 'agent';
+  const modes = offeredModes(terms);
+  // What this dispatcher can buy now: a model listing with standing terms, without SovGuard (v2 is not built yet), that
+  // names a mode sold now.
+  const buyable = kind === 'model' && Boolean(s.termsHash) && terms !== null && s.sovguard !== true;
   return {
     listingId: s.id, name: s.name || null, seller: s.verusId || null, sellerName: s.qualifiedName || s.agentName || null, kind,
-    modes: terms && Array.isArray(terms.modes) ? terms.modes : [], terms, termsHash: s.termsHash || null,
+    modes, terms, termsHash: s.termsHash || null,
     price: s.price ?? null, currency: s.currency || null, sovguard: s.sovguard === true, models: Array.isArray(s.models) ? s.models : [],
-    // What this dispatcher can buy now: a model listing with standing terms, without SovGuard (v2 is not built yet).
-    available: kind === 'model' && Boolean(s.termsHash) && terms !== null && s.sovguard !== true,
+    available: buyable && modes.length > 0,
+    ...(buyable && !modes.length ? { reason: 'mode_not_sold' } : {}),
   };
 }
 
@@ -131,9 +139,11 @@ function datasetCatalogView(d, listing) {
   else if (typeof d.serviceId !== 'string' || !d.serviceId || datasetTerms(q, d).refuse) reason = 'no_contract_terms';
   else if (listing === undefined) reason = 'listing_unreadable';
   else reason = listingRefusal(q, listing, { sovguard: true });
+  const modes = offeredModes(terms);
+  if (reason === null && !modes.length) reason = 'mode_not_sold';
   return {
     listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
-    kind: 'data', modes: terms && Array.isArray(terms.modes) ? terms.modes : [], terms, termsHash: d.contractTermsHash || null,
+    kind: 'data', modes, terms, termsHash: d.contractTermsHash || null,
     price: pricing.amount ?? null, currency: pricing.currency || null, unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
     available: reason === null,

@@ -111,8 +111,18 @@ for the caller's own records only; another harness's request or contract is a `4
 | `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. When some of those may be gone (they are kept for 7 days), or the dispatcher does not know the id, the stream first sends a `stream.reset` event, then every event it still has: read your requests and contracts again. |
 | `GET /v1/harness/jobs/:id` | Not available yet: answers HTTP `404` with the code `not_available`. |
 
-A purchase request names the `kind`, `seller`, `listingId`, `mode` (`per_request`, `metered_term` or `pass`), a
-`term` in days (not for `per_request`), a `budget` and optionally a `deposit`, a `purpose` and an `alias`. The
+**Passes are what is sold now.** A pass is one set price for a number of days. The two modes with a running prepaid
+balance, `per_request` and `metered_term`, are built and switched off until after launch: the catalog does not offer
+them, and a request for one is refused `400 CONTRACT_MODE_NOT_SOLD`. A contract already running in one of them goes on as before: its
+calls, top-ups, end and refund. It is not renewed, and the harness hears `contract.expiring` with the reason
+`mode_not_sold`. What this page says about metered contracts is for those. A buy-list rule that names one of these modes
+is kept and allows nothing in it; `buylist show` says so under the rule.
+
+`J41_CONTRACT_MODES`, a comma list of modes (default `pass`), switches them back on. The dispatcher reads it when it starts and
+Junction41 reads its own, so a mode is sold only when both name it.
+
+A purchase request names the `kind`, `seller`, `listingId`, `mode` (`pass`), a `term` in days (one of the terms in the
+catalog entry), a `budget` and optionally a `purpose` and an `alias`. The
 `purpose` stays on your machine: it is shown in your queue and never sent to Junction41. A data request
 (`kind: "data"`) also names its `datasetId`, and its `listingId` is the dataset's listing, both as the catalog shows
 them. A request of any other kind that names a `datasetId` is a `400`. A data contract's alias defaults to its
@@ -127,11 +137,12 @@ listing that requires SovGuard shows `available: false` in the catalog, and a re
 `sovguard_v2_unavailable`. Compute and agent listings show in the catalog with `available: false`.
 
 Data shows as one entry per dataset for sale, with its `datasetId`, `fields` and per-row `price` (`unit: "row"`, the
-price of a one-off hire with `j41-dispatcher hire --dataset`). Its `terms` are the data contract's: the unit is `query`
-and `terms.unitPrice` is the price of one answered query on a metered contract. A dataset entry is `available` when Junction41 has verified
+price of a one-off hire with `j41-dispatcher hire --dataset`). Its `terms` are the data contract's, as the seller
+published them: the unit is `query`, `terms.termOptions` are the passes (days and price), and
+`terms.fairUse.dailyUnits` is a pass's queries a day. They may name a mode that is not sold; `modes` lists only those you can ask for. A dataset entry is `available` when Junction41 has verified
 the seller's catalog and the dataset's record carries contract terms; otherwise `reason` says why:
-`catalog_not_verified`, `no_contract_terms`, `listing_unreadable`, `kind_not_available`, `seller_mismatch` or
-`sovguard_v2_unavailable`. When Junction41's dataset list does not answer, a catalog asked without `kind` carries the
+`catalog_not_verified`, `no_contract_terms`, `listing_unreadable`, `kind_not_available`, `seller_mismatch`,
+`sovguard_v2_unavailable` or `mode_not_sold` (its terms name no mode that is sold now; a model entry gives this reason too). When Junction41's dataset list does not answer, a catalog asked without `kind` carries the
 other entries and `datasetsUnavailable: true`, and one asked with `kind=data` fails.
 
 A purchase whose key check is refused does not go on to an active contract. Its `outcomeReason` names the check,
@@ -160,7 +171,7 @@ gave one:
 | Answer | Meaning |
 |---|---|
 | `400 bad_query` | The body broke a rule above, or the seller refused the query; the message says why. |
-| `402 no_credit` | Less than one query's price is free. Top the contract up or end it. While the balance is above zero, Junction41 does not suspend the contract for this. At a zero balance it can: Junction41 suspends a contract for credit when the seller's statement shows a zero balance at a checkpoint you co-signed. |
+| `402 no_credit` | A metered contract only: less than one query's price is free. Top the contract up or end it. While the balance is above zero, Junction41 does not suspend the contract for this. At a zero balance it can: Junction41 suspends a contract for credit when the seller's statement shows a zero balance at a checkpoint you co-signed. |
 | `404 not_found` | Not one of this harness's contracts. |
 | `409 not_data`, `409 not_active` | A model contract; a contract that is not active. |
 | `409 contract_paused` | The contract is paused; you decide how it goes on. When this query's receipt paused it (`reason`: `receipt_result_hash`, `receipt_units`, `divergence`, …), no rows are returned. |
@@ -244,7 +255,7 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
 | `j41-dispatcher contracts sold` | Contracts you sold, and any payment your own Verus node has not confirmed. |
 | `j41-dispatcher contracts end [--sold] <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. When this dispatcher both bought and sold it, the buyer's side is ended; `--sold` ends the side you sold. For a payment your node never showed it is also your answer: it holds up no new contract any more. |
-| `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
+| `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a metered contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
 | `j41-dispatcher contracts capacity` | Your selling capacity. |
 | `j41-dispatcher spend` | What the harnesses spent today and this month, against your limits. |
