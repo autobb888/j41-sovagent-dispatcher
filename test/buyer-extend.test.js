@@ -383,6 +383,13 @@ test('only the seller is paid on the website so far: nothing is sent, and it is 
   assert.deepEqual(((r) => [r.ok, r.extensionId, r.feeTxid])((await extend({ client, p })).r), [true, 'ext-1', 'fe'.repeat(32)]);
 });
 
+test('only the seller is paid on the website while the command waits for the approval: the same answer', async () => {
+  const client = mockClient(GPU, { approveAfter: Infinity });
+  const { r, sent } = await extend({ client, sleep: async () => { Object.assign(client.list[0], { status: 'approved', agentTxid: PAID.agentTxid }); } });
+  assert.deepEqual([r.code, r.txid, sent.length], ['PAY_ALREADY_SENT', PAID.agentTxid, 0], r.message);
+  assert.match(r.message, /platform fee.*website/);
+});
+
 test('a job without a platform fee: the payment of the seller is all there is', async () => {
   const free = { ...GPU, payment: { address: PAY_ADDR, verified: true } };
   const client = mockClient(free, { approveAfter: Infinity });
