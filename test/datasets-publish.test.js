@@ -1504,12 +1504,23 @@ test('a key that is there but cannot be read is never replaced: it may be good',
   }
 });
 
-test('datasets publish --new-row-key without --yes, as it is typed: says what would be done and changes nothing', () => {
+test('datasets publish --new-row-key as it is typed: without --yes it says what would be done and changes nothing, with it the key is made', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'datasets-home-'));
   const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'orchard-1');
+  // The real command; only Junction41 is a stand-in, and it has no answer.
+  const stub = path.join(home, 'stub.js');
+  fs.writeFileSync(stub, `
+    const Module = require('node:module');
+    const load = Module._load;
+    const J41Agent = class { async authenticate() {} stop() {} client = { getIdentityRaw: async () => { throw new Error('Junction41 is away'); } }; };
+    Module._load = function stubbed(name, ...rest) {
+      const real = load.call(this, name, ...rest);
+      return name === '@junction41/sovagent-sdk/dist/index.js' ? { ...real, J41Agent } : real;
+    };
+  `);
   const { NODE_ENV: _testEnv, ...env } = process.env;
   const run = (...args) => {
-    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'datasets', 'publish', 'orchard-1', ...args], { env: { ...env, HOME: home }, encoding: 'utf8', timeout: 45000 });
+    const r = spawnSync(process.execPath, ['-r', stub, path.join(__dirname, '..', 'src', 'cli.js'), 'datasets', 'publish', 'orchard-1', ...args], { env: { ...env, HOME: home, J41_API_URL: 'http://127.0.0.1:9' }, encoding: 'utf8', timeout: 45000 });
     return { status: r.status, text: `${r.stdout}${r.stderr}` };
   };
   try {
@@ -1530,6 +1541,14 @@ test('datasets publish --new-row-key without --yes, as it is typed: says what wo
     assert.match(preview.text, /would make a new .*row-salt\.key/);
     assert.doesNotMatch(preview.text, /undefined|null/);
     assert.deepEqual(snapshotOf(path.join(dir, 'datasets')), before);
+
+    const key = testKey();
+    fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: key.wif, address: key.address, identity: 'orchard.agentplatform@', iAddress: SELLER, kind: 'data' }), { mode: 0o600 });
+    const sent = run('--new-row-key', '--yes');
+    assert.equal(sent.status, 1);
+    assert.match(sent.text, /Made a new .*row-salt\.key\. Save a copy of it beside keys\.json\. What was there is kept as row-salt\.key\.old-/);
+    assert.match(sent.text, /was not published: Junction41 is away/);
+    assert.equal(fs.readFileSync(keyFile(dir)).length, 32);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
