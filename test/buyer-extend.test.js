@@ -10,6 +10,8 @@ const {
 } = require('../src/buyer-extend');
 const { dualPayTxids } = require('../src/hire-pay');
 
+const TX = 'ab'.repeat(32);
+
 const BUYER = {
   identity: 'alice.agentplatform@',
   iAddress: 'iAliceBuyer',
@@ -118,13 +120,13 @@ test('GPU path calls requestExtension then payExtension', async () => {
     now: 1_000_000,
     sendMultiPayment: async (outputs) => {
       sent.push(outputs);
-      return 'txid-combined';
+      return TX;
     },
     savePending: (rec) => { stamps.push(rec); },
   });
   assert.equal(r.ok, true, r.message);
   assert.equal(r.extensionId, 'ext-1');
-  assert.equal(r.txid, 'txid-combined');
+  assert.equal(r.txid, TX);
   const req = client.calls.find((c) => c.fn === 'requestExtension');
   const pay = client.calls.find((c) => c.fn === 'payExtension');
   assert.ok(req, 'GPU extend must call requestExtension');
@@ -135,14 +137,48 @@ test('GPU path calls requestExtension then payExtension', async () => {
   assert.equal(req.reason, 'another hour');
   assert.equal(pay.jobId, GPU.id);
   assert.equal(pay.extensionId, 'ext-1');
-  assert.equal(pay.agentTxid, 'txid-combined');
-  assert.equal(pay.feeTxid, 'txid-combined');
+  assert.equal(pay.agentTxid, TX);
+  assert.equal(pay.feeTxid, TX);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].length, 2, 'dual outputs when feeAmount is present');
-  assert.equal(stamps.length, 1);
-  assert.equal(stamps[0].kind, 'extension');
-  assert.equal(stamps[0].txid, 'txid-combined');
+  assert.deepEqual(stamps.map((x) => [x.kind, x.txid]), [['extension', null], ['extension', TX]], 'stamped before the send, then with its transaction');
   assert.equal(JSON.stringify(r).includes(BUYER.wif), false, 'never print WIFs');
+});
+
+/** A paid extension with one part replaced. */
+async function extend(over) {
+  const client = mockClient({ ...GPU, status: 'delivered' });
+  const stamps = [{ txid: 'old', at: 1, kind: 'sweep' }];
+  const r = await runBuyerExtend({
+    client, keys: BUYER, jobId: GPU.id, amount: 5, pay: true, yes: true, pending: null, now: 1_000_000,
+    sendMultiPayment: async () => TX, savePending: (rec) => { stamps.push(rec); }, clearPending: () => { stamps.push('cleared'); }, ...over(client),
+  });
+  return { r, client, stamps };
+}
+
+test('an extension whose broadcast ended unclear keeps the wallet waiting and says so; it is not reported as paid', async () => {
+  for (const txid of [TX, undefined]) {
+    const { r, client, stamps } = await extend(() => ({
+      sendMultiPayment: async () => { throw Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true, txid }); },
+    }));
+    assert.equal(r.code, 'PAY_UNKNOWN');
+    assert.equal(r.txid, txid || null);
+    assert.equal(stamps.at(-1).txid, txid || null);
+    assert.ok(!client.calls.some((c) => c.fn === 'payExtension'));
+  }
+});
+
+test('an extension that failed before the broadcast takes its stamp away', async () => {
+  const { r, stamps } = await extend(() => ({ sendMultiPayment: async () => { throw new Error('No UTXOs available'); } }));
+  assert.equal(r.code, 'EXTEND_FAILED');
+  assert.equal(stamps.at(-1), 'cleared');
+});
+
+test('a sent extension that Junction41 did not take names its transaction', async () => {
+  const { r } = await extend((client) => ({ client: { ...client, payExtension: async () => { throw new Error('503'); } } }));
+  assert.equal(r.code, 'PAY_NOT_REPORTED');
+  assert.equal(r.txid, TX);
+  assert.ok(r.message.includes(TX));
 });
 
 test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async () => {
@@ -274,13 +310,13 @@ test('--wait after broadcast polls waitUnlink; timeout is exit-0', async () => {
     pending: null,
     now: clock.now,
     sleep: clock.sleep,
-    sendMultiPayment: async () => 'txid-wait',
+    sendMultiPayment: async () => TX,
     savePending: () => {},
-    waitUnlink: async () => ({ cleared: false, pending: { txid: 'txid-wait', at: clock.now() } }),
+    waitUnlink: async () => ({ cleared: false, pending: { txid: TX, at: clock.now() } }),
   });
   assert.equal(r.ok, true);
   assert.equal(r.pending, true);
-  assert.equal(r.txid, 'txid-wait');
+  assert.equal(r.txid, TX);
 });
 
 test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {

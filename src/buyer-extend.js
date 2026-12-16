@@ -4,7 +4,7 @@
  * proven 400). GPU Cat-1 also extends delivered leases — payment is what
  * grows the lease; the buyer does not need the seller process online.
  */
-const { planHirePayment, buyerOwnsJob, dualPayTxids } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, dualPayTxids, sendOutcome } = require('./hire-pay');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
@@ -134,6 +134,7 @@ async function runBuyerExtend({
   pending,
   loadPending,
   savePending,
+  clearPending,
   resolvePending,
   waitUnlink,
   confirm,
@@ -267,18 +268,40 @@ async function runBuyerExtend({
     }
   }
 
-  let txid;
+  // The stamp is there before the money moves, so a run that dies here does not leave the next one free to pay again.
+  const stamp = (id) => {
+    if (typeof savePending !== 'function') return;
+    const at = typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now());
+    savePending({ txid: id, at, kind: 'extension', amount });
+  };
+  const ledger = (id) => {
+    if (autonomous && typeof recordSendOutcome === 'function') {
+      recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: amt, txid: id });
+    }
+  };
+  const noted = (what, fn) => { try { fn(); } catch (e) { console.error(`[pay] extension ${extension.id}: ${what} not saved (${e.message})`); } };
+  stamp(null);
+  let sent;
+  let failure = null;
   try {
-    txid = await send(outputs);
+    sent = sendOutcome(await send(outputs), null);
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
+    failure = e;
+    sent = sendOutcome(null, e);
+    if (!sent) {
+      if (typeof clearPending === 'function') noted('wallet stamp', clearPending);
+      return fail('EXTEND_FAILED', e.message || String(e), { jobId: job.id, extensionId: extension.id });
+    }
+  }
+  const { txid } = sent;
+  if (txid) noted('wallet stamp', () => stamp(txid));
+  noted('spend record', () => ledger(txid));
+  if (failure || !txid) {
+    return fail('PAY_UNKNOWN',
+      `The extension's payment may have gone out${txid ? ` (transaction ${txid})` : ''}: ${failure ? failure.message : 'the broadcast named no transaction'}. `
+      + 'Check your wallet\'s transactions before you extend again.', { jobId: job.id, extensionId: extension.id, txid });
   }
   const { agentTxid, feeTxid } = dualPayTxids(outputs, txid);
-
-  if (typeof savePending === 'function') {
-    const at = typeof now === 'function' ? now() : (Number.isFinite(Number(now)) ? Number(now) : Date.now());
-    savePending({ txid, at, kind: 'extension', amount });
-  }
 
   if (typeof client.payExtension !== 'function') {
     return fail('EXTEND_FAILED', 'Client cannot payExtension.', {
@@ -288,19 +311,9 @@ async function runBuyerExtend({
   try {
     await client.payExtension(job.id, extension.id, agentTxid, feeTxid);
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e), {
-      jobId: job.id, extensionId: extension.id, txid,
-    });
-  }
-
-  if (autonomous && typeof recordSendOutcome === 'function') {
-    recordSendOutcome({
-      kind: 'payment',
-      jobId: job.id,
-      toAddress: outputs[0] && outputs[0].address,
-      amount: amt,
-      txid,
-    });
+    return fail('PAY_NOT_REPORTED',
+      `The extension's payment went out (transaction ${txid}), but Junction41 did not take the report: ${e.message || e}. Do not pay it again.`,
+      { jobId: job.id, extensionId: extension.id, txid });
   }
 
   result.paid = true;

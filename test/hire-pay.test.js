@@ -61,10 +61,10 @@ test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', (
   const start = cli.indexOf(".command('pay <buyer-agent-id> <job-id>')");
   const end = cli.indexOf(".command('complete <buyer-agent-id> <job-id>')", start);
   const paySrc = cli.slice(start, end);
-  const save = paySrc.indexOf('saveWalletPending(');
-  assert.ok(save > -1, 'pay must stamp wallet-pending.json after broadcast');
+  const save = paySrc.indexOf('payJobOnce('); // it sends and stamps wallet-pending.json (hire-payment.test.js)
+  assert.ok(save > -1, 'pay must send through payJobOnce');
   const waitAfter = paySrc.indexOf('waitWalletPendingUnlink(', save);
-  assert.ok(waitAfter > save, 'pay --wait must poll the NEW tx after saveWalletPending');
+  assert.ok(waitAfter > save, 'pay --wait must poll the NEW tx after payJobOnce');
   assert.match(paySrc.slice(waitAfter), /PAY_WAIT_TIMEOUT/);
   assert.match(paySrc.slice(waitAfter), /pending:\s*stillPending/);
 });
@@ -76,11 +76,11 @@ test('hire --pay --wait also waits after broadcast; planHirePayment stays before
   const hireSrc = cli.slice(start, end);
   const plan = hireSrc.indexOf('planHirePayment(');
   const create = hireSrc.indexOf('createJob(');
-  const save = hireSrc.indexOf('saveWalletPending(');
+  const save = hireSrc.indexOf('payJobOnce(');
   assert.ok(plan > -1 && plan < create, 'PAY_PENDING gate stays before createJob');
   assert.ok(save > create, 'stamp is after create+broadcast');
   const waitAfter = hireSrc.indexOf('waitWalletPendingUnlink(', save);
-  assert.ok(waitAfter > save, 'hire --pay --wait must poll the NEW tx after saveWalletPending');
+  assert.ok(waitAfter > save, 'hire --pay --wait must poll the NEW tx after payJobOnce');
   assert.match(hireSrc, /PAY_WAIT_TIMEOUT/);
 });
 

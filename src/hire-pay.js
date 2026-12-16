@@ -15,7 +15,13 @@ function planHirePayment({ pending, now, force, backstopMs } = {}) {
     };
   }
   if ((t - pending.at) < ms) {
-    const tx = pending.txid ? String(pending.txid) : '';
+    if (!pending.txid) {
+      return {
+        ok: false, code: 'PAY_PENDING',
+        reason: `A payment${pending.jobId ? ` for job ${pending.jobId}` : ''} was started and how it ended is not known. ${pending.jobId ? 'Run pay on that job first; it' : 'It'} may have gone out.`,
+      };
+    }
+    const tx = String(pending.txid);
     return {
       ok: false,
       code: 'PAY_PENDING',
@@ -52,6 +58,17 @@ function jobAlreadyPaid(job) {
   return false;
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+/**
+ * Review I1: what a wallet send left behind. A send that returned went out (its txid may be missing). The SDK marks a
+ * throw whose broadcast outcome is unknown (broadcastAmbiguous, with the txid when it has one); any other throw came
+ * before the broadcast. Returns null (not sent) or { txid } (may be live; txid null when not known).
+ */
+function sendOutcome(returned, err) {
+  if (err) return err.broadcastAmbiguous === true ? { txid: HEX64.test(String(err.txid || '')) ? String(err.txid) : null } : null;
+  return { txid: HEX64.test(String(returned || '')) ? String(returned) : null };
+}
+
 /**
  * sendMultiPayment is one combined tx. payExtension wants agent + fee txids;
  * when a fee output exists both share that txid (do not invent a second one).
@@ -65,4 +82,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, dualPayTxids };
+module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, dualPayTxids, sendOutcome };

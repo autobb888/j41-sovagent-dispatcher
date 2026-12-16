@@ -62,20 +62,11 @@ const { MODES, NOT_SOLD, modeSold, modeNotSold } = require('./contract-modes');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
-const { planHirePayment } = require('./hire-pay');
+const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { isFundingFailure } = require('./inbox-deadletter.js');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/**
- * Review I1: what a wallet send left behind. A send that returned went out (its txid may be missing). The SDK marks a
- * throw whose broadcast outcome is unknown (broadcastAmbiguous, with the txid when it has one); any other throw came
- * before the broadcast. Returns null (not sent) or { txid } (may be live; txid null when not known).
- */
-function sendOutcome(returned, err) {
-  if (err) return err.broadcastAmbiguous === true ? { txid: HEX64.test(String(err.txid || '')) ? String(err.txid) : null } : null;
-  return { txid: HEX64.test(String(returned || '')) ? String(returned) : null };
-}
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 /** The contract kind of each listing type, as Junction41 maps it (map §3.1). */
 const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', agent: 'agent' };

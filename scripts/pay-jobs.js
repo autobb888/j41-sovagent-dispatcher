@@ -14,7 +14,13 @@
  */
 'use strict';
 
+const os = require('node:os');
+const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
+const { payJobOnce } = require('../src/hire-payment.js');
+
+/** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
+const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
 
 /**
  * Pure planner — build the output set for one job and authorize it as a unit.
@@ -113,10 +119,16 @@ async function main() {
       // Exact decimal strings to the wire — never a float.
       const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amount }));
       console.log(`  ${jobId.slice(0, 8)}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
-      const txid = await agent.sendMultiPayment(outputs);
-      recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats, txid });
-      await agent.client.recordPaymentCombined(jobId, txid);
-      console.log(`  ${jobId.slice(0, 8)}: ✅ ${txid}`);
+      const paid = await payJobOnce({
+        dir: PAYMENT_NOTES, jobId, buyer: IDENTITY, outputs, amount: totalVrsc,
+        stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
+        send: () => agent.sendMultiPayment(outputs),
+        lookup: (txid) => agent.client.getTxStatus(txid),
+        report: (txid) => agent.client.recordPaymentCombined(jobId, txid),
+        recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats, txid }),
+      });
+      if (!paid.ok) { console.error(`  ${jobId.slice(0, 8)}: ❌ ${paid.code}: ${paid.message}`); continue; }
+      console.log(`  ${jobId.slice(0, 8)}: ✅ ${paid.txid}${paid.resumed ? ' (sent earlier, reported again)' : ''}`);
     } catch (e) {
       console.error(`  ${jobId.slice(0, 8)}: ❌ ${e.message}`);
     }

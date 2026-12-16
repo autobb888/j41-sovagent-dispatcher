@@ -65,6 +65,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid } = require('./hire-pay');
+const { payJobOnce, resumeJobPayment } = require('./hire-payment');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -3693,18 +3694,18 @@ program
         }
 
         assertPaysJobAddress(outputs, job);
-        txid = await agent.sendMultiPayment(outputs);
-        saveWalletPending(buyerAgentId, { txid, at: Date.now(), kind: 'hire-pay', amount });
-        await agent.client.recordPaymentCombined(job.id, txid);
-        if (autonomous) {
-          recordSendOutcome({
-            kind: 'payment',
-            jobId: job.id,
-            toAddress: job.payment && job.payment.address,
-            amount,
-            txid,
+        let paid;
+        try {
+          paid = await payJobOnce({
+            ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
+            outputs,
+            send: () => agent.sendMultiPayment(outputs),
           });
+        } catch (e) {
+          fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${e.message || e}. Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
         }
+        if (!paid.ok) fail(paid.code, paid.message, { jobId: job.id, txid: paid.txid });
+        txid = paid.txid;
         say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
         if (options.wait) {
           const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -3897,6 +3898,7 @@ program
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--pay-again', 'Send a new payment when an earlier one for this job never went out (check the wallet first)')
   .action(async (buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
@@ -3911,6 +3913,18 @@ program
     if (!job || !job.id) fail('PAY_NOT_PAYABLE', `Job ${jobId} not found.`);
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
     if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
+    // A payment this machine already started for the job is finished first: it is reported, never sent a second time.
+    // Before the status check: a hire cancelled meanwhile still takes the report, and Junction41 files it as owed back.
+    const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount);
+    const earlier = await resumeJobPayment(parts);
+    if (earlier && earlier.ok) {
+      say(`✅ This job's payment had already gone out (${earlier.txid.substring(0, 16)}…). It is reported again; nothing new was sent.`);
+      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true });
+      return;
+    }
+    if (earlier && !(options.payAgain && earlier.code === 'PAY_UNKNOWN' && earlier.checked)) {
+      fail(earlier.code, earlier.message, { jobId: job.id, txid: earlier.txid });
+    }
     const st = String(job.status || '');
     if (['cancelled', 'refunded', 'disputed'].includes(st)) {
       fail('PAY_NOT_PAYABLE', `Job status ${st} is not payable.`, { jobId: job.id, status: st });
@@ -3954,12 +3968,19 @@ program
     } catch (e) {
       fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
     }
-    const txid = await agent.sendMultiPayment(outputs);
-    saveWalletPending(buyerAgentId, { txid, at: Date.now(), kind: 'hire-pay', amount });
-    await agent.client.recordPaymentCombined(job.id, txid);
-    if (autonomous) {
-      recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });
+    let sent;
+    try {
+      sent = await payJobOnce({
+        ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
+        outputs,
+        send: () => agent.sendMultiPayment(outputs),
+        again: !!options.payAgain,
+      });
+    } catch (e) {
+      fail('PAY_FAILED', `Nothing was sent: ${e.message || e}`, { jobId: job.id });
     }
+    if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid });
+    const { txid } = sent;
     say(`✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
     let stillPending = false;
     if (options.wait) {
@@ -4966,6 +4987,7 @@ program
       autonomous: !!(options.json || headlessMainnetPay),
       loadPending: () => loadWalletPending(buyerAgentId),
       savePending: (rec) => saveWalletPending(buyerAgentId, rec),
+      clearPending: () => fs.rmSync(walletPendingPath(buyerAgentId), { force: true }),
       resolvePending: (stamp) => resolveWalletPending(agent.client, buyerAgentId, stamp),
       waitUnlink: (opts) => waitWalletPendingUnlink(agent.client, buyerAgentId, {
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
@@ -4977,7 +4999,7 @@ program
       recordSendOutcome,
     });
     if (!result.ok) fail(result.code, result.message, {
-      jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu,
+      jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid,
     });
     if (result.cancelled) {
       console.log('Cancelled.');
@@ -19064,6 +19086,26 @@ async function waitWalletPendingUnlink(client, agentId, {
     if (now() >= deadline) return { cleared: false, pending };
     await sleep(intervalMs);
   }
+}
+
+/** What payJobOnce and resumeJobPayment (src/hire-payment.js) need from this machine for one job. */
+function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) {
+  return {
+    dir: path.join(DISPATCHER_DIR, 'payments'),
+    jobId: job.id,
+    buyer: agentId,
+    amount,
+    stamps: {
+      load: () => loadWalletPending(agentId),
+      save: (rec) => saveWalletPending(agentId, rec),
+      clear: () => fs.rmSync(walletPendingPath(agentId), { force: true }),
+    },
+    lookup: (txid) => client.getTxStatus(txid),
+    report: (txid) => client.recordPaymentCombined(job.id, txid),
+    recordSend: (txid) => {
+      if (ledger) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });
+    },
+  };
 }
 
 /** Record a broadcast. Atomic rename so a reader never sees a half-written stamp. */
