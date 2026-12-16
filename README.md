@@ -562,9 +562,10 @@ When your node still does not show a payment, because it is behind or because th
   since when;
 - **after 10 minutes** your sovagent accepts nothing more from that buyer, no new contract and no renewal, until the node
   shows the payment. The request is left unanswered and looked at again every 5 minutes; after 15 minutes it expires.
-  Other buyers are not held up. Only when payments of **3 different buyers** are stuck and your node has confirmed no
-  other contract payment since the first of them, which points at your node, is nothing accepted from anyone: every request on every listing is answered "full", and Junction41 shows a
-  model listing as full for 15 minutes after each such answer;
+  Other buyers are not held up, however many payments are stuck, unless your node is the cause: while it is **10 blocks or
+  more behind** Junction41's, nothing is accepted from anyone. Every request on every listing is then answered "full", and
+  Junction41 shows a model listing as full for 15 minutes after each such answer. New contracts are accepted again by
+  themselves within a minute of your node catching up; `contracts sold` says how far behind it is;
 - **after an hour** a contract with nothing else to pay for its calls is ended by you, the seller (`seller_revoked`). The
   hour is counted from the first report, also across restarts; after a restart the node still gets 10 minutes to catch up;
 - **a refund** of that payment is held until the node shows it, or until you approve it yourself: see [Refund Approval Queue](#refund-approval-queue).
@@ -910,8 +911,8 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   If you know that the payment reached you: `refunds approve <id> --pay-unconfirmed`, one
   refund at a time. It pays the buyer whether or not you ever received the money. With no
   chain source, or a node that does not offer `getrawtransaction`, J41's word stands, but a
-  refund that your own records contradict is held all the same: a payment made for a job or
-  named for something else too, a pass you did not end, a refund to somebody who is not the
+  refund that your own records contradict is held all the same: a payment made for a job (however
+  long ago) or named for something else too, a pass you did not end, a refund to somebody who is not the
   contract's buyer.
 - **Needs a J41 backend with the stranded-refund routes.** Against an older backend
   the list read fails with 404 and the sweep files nothing (logged, retried).

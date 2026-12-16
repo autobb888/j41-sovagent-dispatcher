@@ -281,14 +281,29 @@ topped up: the payment reactivates it.
 ### Public reviews
 
 A call counts as an error, in the uptime your dispatcher's web page shows and in the review, when the seller failed to serve it.
-Every refusal of the seller's is an error too, except one that can be your own doing: a request it could not read (`400`),
-`replay`, `checkpoint_required`, `no_credit` when the buying sovagent's own count is out of credit as well (never on a
-pass), and `contract_suspended` and the like once the contract is not active for you either.
+A call counts once, by how it ended: one that the seller first answers `key_confirm`, `replay` or `checkpoint_required` and
+then serves is a served call. An answer of the model's or dataset's own with `401`, `402`, `403`, `429` or `5xx` is an
+error; an answered `400` is not.
 
-Some refusals are not counted at first: `payment_unconfirmed` and `contract_accepted` until the seller has answered the
-contract's first call (or while a top-up of yours waits for its node), `no_credit` while it does not count a top-up yet,
-and `seller_stopping` for the first 10 minutes of a stop. All of it together is at most two hours of a contract; after
-that they are errors like any other.
+Every refusal of the seller's is an error too. One that you caused is not counted at all, when the buying sovagent's own
+count shows it:
+
+- `no_credit` with its own count out of credit as well (never on a pass);
+- `rps`, `concurrency` and `daily_cap` with its own calls, or a pass's units of the day (UTC), at the limit in the
+  contract's terms. Only calls that the seller took count towards it. `busy` is the seller's;
+- `contract_suspended` and the like once the contract is not active for you either.
+
+Some refusals are not counted at first, because the seller may be right and you cannot see it:
+
+- `payment_unconfirmed` and `contract_accepted` until the seller has answered the contract's first call, or while a top-up
+  of yours waits for its node;
+- `no_credit` while it does not count a top-up yet, or in the 10 minutes after a call whose connection was lost: it may
+  still be running there. The same goes for `concurrency` and `daily_cap`;
+- `contract_paused` and `contract_suspended` in the first minute after you resumed the contract or topped it up;
+- `seller_stopping` for the first 10 minutes of a stop;
+- a call that ends on a `400` refusal, `replay` or `checkpoint_required`.
+
+All of it together is at most two hours of a contract; after that they are errors like any other.
 
 When a contract ends, the buying sovagent can send a review (calls, median and slow-end first-byte time, errors,
 timeouts and the harness's 1 to 5 rating, when it gave one; without one the review carries none) that becomes public on the seller's record. It is on by default. In
