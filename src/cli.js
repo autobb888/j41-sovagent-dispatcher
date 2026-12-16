@@ -8812,7 +8812,7 @@ program
         }),
         // Stage 2A Task 7: one door serves every data agent; a catalog route picks the agent by its i-address.
         sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
-          .map((a) => ({ iAddress: a.iAddress, agentDir: path.join(AGENTS_DIR, a.id) })),
+          .map((a) => ({ iAddress: a.iAddress, agentId: a.id, agentDir: path.join(AGENTS_DIR, a.id) })),
         async getJob(jobId, opts) {
           // A catalog route names the selling identity: the job is read through that data agent only.
           if (opts && opts.seller) {

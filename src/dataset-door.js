@@ -27,7 +27,8 @@ const {
 const { formatVrsc } = require('./wallet');
 const { checkQuestion, rowTest } = require('@junction41/sovagent-sdk/sovdata');
 const { checkV2Terms, normalizeV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
-const { catalogRecords, publishedCopy, scanRows } = require('./dataset-editions');
+const { catalogRecords, publishedCopy, readEdition, scanRows } = require('./dataset-editions');
+const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
 const { keysAnswerNames } = require('./hire');
@@ -458,7 +459,7 @@ function createOrchardDoor({
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
   // count in the same bounded LRU (its keys start 'contract-query|', never a file path, so neither reads the other's).
-  scanGate = createScanGate(), countCache = createCountCache(),
+  scanGate = createScanGate(), countCache = createCountCache(), priceWaitMs,
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -621,6 +622,10 @@ function createOrchardDoor({
       release();
     }
   }
+
+  // Junction41's questions wait for a place in the gate as every scan does, and have no limit per client: the calls are
+  // signed (webhook-server.js), and Junction41 has limits of its own.
+  const sizeOfQuestion = createQuestionCounts({ gated, countCache, waitMs: priceWaitMs });
 
   /** A quote's count: from the kept counts, or one gated scan that this client's minute allows. */
   async function limitedCount(key, clientIp, count) {
@@ -864,6 +869,32 @@ function createOrchardDoor({
       const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
       if (!quote.ok) return { error: quote.code, message: quote.message };
       return { quote: true, dataset: datasetId, unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, matchCount: quote.matchCount, units: quote.units, amount: quote.amount };
+    },
+    /** Whose webhook secret signs what Junction41 asks this seller, or null when no data agent here has that i-address. */
+    agentIdAt(iAddress) {
+      const seller = sellerOf(iAddress);
+      return (seller && seller.agentId) || null;
+    },
+    /**
+     * How many rows and bytes a question on one edition is. Only for a signed call of Junction41's. The edition is the
+     * one that is asked: for a while after a publish, Junction41 still sells the one before.
+     * @returns {Promise<{dataset, edition, editionSha256, rows, bytes} | {counting: true} | {error, message}>}
+     */
+    async priceQuestion(iAddress, datasetId, { edition, question }) {
+      const refused = (message) => ({ error: 'DATASET_QUESTION', message });
+      if (!Number.isSafeInteger(edition) || edition < 1) return refused('edition must be a whole number from 1.');
+      const seller = sellerOf(iAddress);
+      const rec = recordOf(seller, datasetId);
+      // publishedCopy tells the seller about a copy that is missing or damaged; one that went off sale may be gone.
+      const isOnSale = rec !== null && rec.edition.number === edition;
+      const copy = isOnSale ? publishedCopy(seller.agentDir, rec) : readEdition(seller.agentDir, datasetId, edition);
+      if (!copy) return isOnSale ? NO_COPY : { error: 'DATASET_EDITION_CHANGED', message: `Edition ${edition} of this dataset is not on sale any more.` };
+      const checked = checkQuestion(question, copy.fields);
+      if (!checked.ok) return refused(checked.message);
+      if (copy.kind === 'file' && checked.question.buy === 'rows') return refused('This dataset is sold as one file and has no rows.');
+      const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question));
+      if (size.error || size.counting) return size;
+      return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };
     },
     /**
      * The paid rows of a v2 job for this dataset of this seller: the bearer's job must be paid, in its review window,

@@ -1,0 +1,991 @@
+{
+ "_note": "Written by test/fixtures/make-question-vectors.py, a second implementation of the rules, not by the code it checks. \"table\" and \"question\" hold JSON text as it is sent. A line of the table can also be {\"hex\"}, its bytes, or {\"text\", \"bytes\"}: the text with as many spaces after its first character as it takes to make that many bytes. Row numbers start at 0.",
+ "dataset": "na-movies-2021",
+ "edition": 3,
+ "fields": [
+  {
+   "name": "rank",
+   "type": "number"
+  },
+  {
+   "name": "title",
+   "type": "string"
+  },
+  {
+   "name": "genre",
+   "type": "enum",
+   "values": [
+    "drama",
+    "comedy",
+    "Sci-Fi",
+    "剧情"
+   ]
+  },
+  {
+   "name": "seen",
+   "type": "boolean"
+  },
+  {
+   "name": "score",
+   "type": "number"
+  },
+  {
+   "name": "note",
+   "type": "string"
+  },
+  {
+   "name": "__proto__",
+   "type": "string"
+  },
+  {
+   "name": "constructor",
+   "type": "string"
+  }
+ ],
+ "table": [
+  "{\"rank\":1,\"title\":\"The Power of the Dog\",\"genre\":\"drama\",\"seen\":true,\"score\":7.5,\"note\":\"slow and sure\"}",
+  "{\"rank\":2,\"title\":\"Free Guy\",\"genre\":\"comedy\",\"seen\":false,\"score\":7.5}",
+  "{\"rank\":3,\"title\":\"Dune\",\"genre\":\"Sci-Fi\",\"seen\":true,\"score\":8}",
+  "\ufeff{\"rank\":100,\"title\":\"Dune, after a byte order mark\"}",
+  "",
+  "{\"rank\":4,\"title\":\"dune\",\"genre\":\"Sci-Fi\",\"seen\":false,\"score\":8.0,\"note\":\"in lower case\"}",
+  "{\"rank\":5,\"title\":\"DUNE\",\"genre\":\"Sci-Fi\",\"seen\":true,\"score\":80e-1,\"note\":null}",
+  "{\"rank\":100,\"title\":\"A hundred\",\"genre\":\"drama\",\"score\":1e2}",
+  "{\"rank\":1e2,\"title\":\"A hundred, as 1e2\",\"genre\":\"comedy\",\"score\":100}",
+  "{\"rank\":100.0,\"title\":\"A hundred, as 100.0\",\"score\":\"100\"}",
+  {
+   "hex": "7b2272616e6b223a3130302c227469746c65223a2244756e652c20776974682068616c662061206c657474657220c3227d"
+  },
+  "[1]",
+  {
+   "text": "{\"rank\":100,\"title\":\"Dune, one byte too long\"}",
+   "bytes": 262145
+  },
+  {
+   "text": "{\"rank\":101,\"title\":\"As long as a row may be\"}",
+   "bytes": 262144
+  },
+  "{\"rank\":\"100\",\"title\":\"A hundred, as text\",\"genre\":\"drama\",\"score\":true}",
+  "{\"rank\":null,\"title\":\"No rank at all\",\"score\":7.50}",
+  "{\"title\":\"The rank is missing\",\"genre\":\"comedy\",\"score\":null}",
+  "{}",
+  "{\"rank\":12345678901234567890,\"title\":\"Past 2^53\"}",
+  "{\"rank\":12345678901234567891,\"title\":\"Past 2^53, one more\"}",
+  "{\"rank\":12345678901234580000,\"title\":\"Past 2^53, another number\"}",
+  "{\"rank\":-12345678901234567890,\"title\":\"Far below zero\"}",
+  "{\"rank\":1e999,\"title\":\"Too large for a number\",\"score\":-1e999}",
+  "{\"rank\":-0,\"title\":\"Minus zero\"}",
+  "{\"rank\":0,\"title\":\"Zero\"}",
+  "{\"rank\":1,\"rank\":50,\"title\":\"Two ranks\"}",
+  "{\"rank\":50,\"title\":\"Two ranks, the last one text\",\"rank\":\"50\"}",
+  "{\"rank\":7,\"\\u0072ank\":50,\"title\":\"Two ranks, one key escaped\"}",
+  "{ \"rank\" :\t50 ,   \"title\":\"Odd   spacing\"  ,\"seen\" : false }",
+  "{\"rank\":60,\"title\":\"😀\"}",
+  "{\"rank\":60,\"title\":\"\\ud83d\\ude00\"}",
+  "{\"rank\":60,\"title\":\"～\"}",
+  "{\"rank\":60,\"title\":\"\\ud83d\"}",
+  "{\"rank\":61,\"title\":\"ΟΔΟΣ\"}",
+  "{\"rank\":61,\"title\":\"οδος\"}",
+  "{\"rank\":61,\"title\":\"οδοσ\"}",
+  "{\"rank\":62,\"title\":\"İstanbul\",\"note\":\"café\"}",
+  "{\"rank\":62,\"title\":\"300 K\",\"note\":\"café\"}",
+  "{\"rank\":[3],\"title\":[\"Dune\"],\"genre\":[\"drama\"],\"seen\":0}",
+  "{\"rank\":{\"n\":3},\"title\":{\"en\":\"Dune\"},\"genre\":\"horror\",\"seen\":1}",
+  "{\"rank\":-2.5,\"title\":\"\",\"genre\":\"DRAMA\",\"seen\":\"true\"}",
+  "{\"rank\":0.1,\"title\":\"One tenth\",\"genre\":\"剧情\",\"seen\":null}",
+  "{\"rank\":63,\"title\":\"Own names\",\"__proto__\":\"a column\",\"constructor\":\"another column\"}",
+  "{\"rank\":63,\"__proto__\":{\"title\":\"Dune\"},\"constructor\":7}",
+  "{\"rank\":64,\"title\":\"A column nobody declared\",\"secret\":\"hidden words\"}",
+  "{\"rank\":65,\"title\":\"A line separator:\u2028here\"}",
+  "{\"rank\":70,\"title\":\"GROẞ\"}",
+  "{\"rank\":70,\"title\":\"groß\"}",
+  "{\"rank\":70,\"title\":\"gross\"}",
+  "{\"rank\":71,\"title\":\"МОСКВА Ё\"}",
+  "{\"rank\":72,\"title\":\"ԱԲ ＡＢ ἈΔ Ǆ Ÿ\"}",
+  "{\"rank\":73,\"title\":\"ꟓ\"}",
+  "{\"rank\":73,\"title\":\"ა\"}",
+  "{\"rank\":73,\"title\":\"𐐨\"}"
+ ],
+ "cases": [
+  {
+   "name": "the whole dataset",
+   "question": "{\"buy\":\"whole\"}",
+   "rows": [0,1,2,5,6,7,8,9,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"whole\",\"dataset\":\"na-movies-2021\",\"edition\":3}",
+   "hash": "55fea4ecd5f8614a18ea81853d53db96621035f4b1808a32edf82b2093f1197c"
+  },
+  {
+   "name": "every row",
+   "question": "{\"buy\":\"rows\",\"where\":[]}",
+   "rows": [0,1,2,5,6,7,8,9,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[]}",
+   "hash": "446bd676fff7e3e4b7f08c4496ed4179cab63717f4ea47311867399072cb7bc8"
+  },
+  {
+   "name": "keys in another order, an empty q",
+   "question": "{\"q\":\"\",\"where\":[],\"buy\":\"rows\"}",
+   "rows": [0,1,2,5,6,7,8,9,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[]}",
+   "hash": "446bd676fff7e3e4b7f08c4496ed4179cab63717f4ea47311867399072cb7bc8"
+  },
+  {
+   "name": "eq, a number however it is written",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":100}]}",
+   "rows": [7,8,9],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":100}]}",
+   "hash": "bfd075cbe5ccf6d91d4a179001e0f93ac74b76cc6718e8872d642ce6e199f02d"
+  },
+  {
+   "name": "eq, 1e2 is 100",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":1e2}]}",
+   "rows": [7,8,9],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":100}]}",
+   "hash": "bfd075cbe5ccf6d91d4a179001e0f93ac74b76cc6718e8872d642ce6e199f02d"
+  },
+  {
+   "name": "eq, a number past 2^53 equals its neighbour",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":12345678901234567891}]}",
+   "rows": [18,19],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":12345678901234567000}]}",
+   "hash": "30768c0fd89067c04f7f6480117cbfbeea964871b1d46b3c1fc5521b71c04832"
+  },
+  {
+   "name": "eq, minus zero is zero",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":-0}]}",
+   "rows": [23,24],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":0}]}",
+   "hash": "ed9382bb300bfd88d4659028739b495336ee8a5edb9a4becf6c6d38f922f6ec6"
+  },
+  {
+   "name": "eq, the last of two keys counts",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":50}]}",
+   "rows": [25,27,28],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":50}]}",
+   "hash": "4f4ffd9192e903e7898e39d7fd6a5736ba084a33e6c2ecb0d164c46c86190d60"
+  },
+  {
+   "name": "eq, the first of two keys does not",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":7}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":7}]}",
+   "hash": "f6474ba12380ec5b10bf7a409d95bd6b7fade190629dba5a4147edce741c6db4"
+  },
+  {
+   "name": "eq, text is exact",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"Dune\"}]}",
+   "rows": [2],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"Dune\"}]}",
+   "hash": "f1ff2cc4feae7503f513dfe37279b0b58df6a42cef8a2f5bf4daa7fdacaf7102"
+  },
+  {
+   "name": "eq, empty text",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"\"}]}",
+   "rows": [40],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"\"}]}",
+   "hash": "68d50c56df4bfec83709c163a4e1bae035c94cf380a570207638cbbffb62e46f"
+  },
+  {
+   "name": "eq, 256 characters of two units each",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+   "hash": "e2526059515bc487ec5a009b665b2d86a010b9a69f3f907652218546eac775b2"
+  },
+  {
+   "name": "eq, an emoji raw or escaped",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"\\ud83d\\ude00\"}]}",
+   "rows": [29,30],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"😀\"}]}",
+   "hash": "894d96aa4b4fcab53041545054d70411a8ca453769682115cb2aaf07967b62e5"
+  },
+  {
+   "name": "eq, accents are not joined",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"note\",\"op\":\"eq\",\"value\":\"café\"}]}",
+   "rows": [36],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"note\",\"op\":\"eq\",\"value\":\"café\"}]}",
+   "hash": "4673799423a2472f15854cf15db7c34147c6076d072e5b97ca5a496b89692e5e"
+  },
+  {
+   "name": "eq, an enum value",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"eq\",\"value\":\"drama\"}]}",
+   "rows": [0,7,14],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"genre\",\"op\":\"eq\",\"value\":\"drama\"}]}",
+   "hash": "a04dd931ae26636901f6d7b8cb791a3748664ac657bd613b77a52d499635a92b"
+  },
+  {
+   "name": "eq, true",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}]}",
+   "rows": [0,2,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}]}",
+   "hash": "2560d55399da516521886a00bf5b2ca91368ee44f39877fa36da1c7c45f12b18"
+  },
+  {
+   "name": "eq, false",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":false}]}",
+   "rows": [1,5,28],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":false}]}",
+   "hash": "79db34f4e374839ebbc382586159dde17f0d4880ee4e5bdb1eb893f51cc1ef51"
+  },
+  {
+   "name": "eq, a column named __proto__",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"__proto__\",\"op\":\"eq\",\"value\":\"a column\"}]}",
+   "rows": [42],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"__proto__\",\"op\":\"eq\",\"value\":\"a column\"}]}",
+   "hash": "dd82dc9bf118bc98d1b904378bc326e928c036c5e06c3f70184927dc6d3ac4db"
+  },
+  {
+   "name": "eq, a column named constructor",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"constructor\",\"op\":\"eq\",\"value\":\"another column\"}]}",
+   "rows": [42],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"constructor\",\"op\":\"eq\",\"value\":\"another column\"}]}",
+   "hash": "9e9d6dc5e1cf33b0233f60fd59ec5539e11bb9e66ee0cebea063b11ce09bd5b5"
+  },
+  {
+   "name": "in, numbers",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[1,50,12345678901234567890,-2.5]}]}",
+   "rows": [0,18,19,25,27,28,40],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[1,50,12345678901234567000,-2.5]}]}",
+   "hash": "7ffe05e3afd5188b598870b011dde4f503fc916e1ee9a7ae2fd011d6fe05be40"
+  },
+  {
+   "name": "in, text",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"dune\",\"DUNE\",\"not there\"]}]}",
+   "rows": [5,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"dune\",\"DUNE\",\"not there\"]}]}",
+   "hash": "2fa7105288044bf11153e4755a1f2613fca1ca96ba81f04ba4c34bacdfe76bc3"
+  },
+  {
+   "name": "in, enum values",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"in\",\"value\":[\"comedy\",\"剧情\"]}]}",
+   "rows": [1,8,16,41],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"genre\",\"op\":\"in\",\"value\":[\"comedy\",\"剧情\"]}]}",
+   "hash": "8f55188eb4ca99d65f2fea0856f662c14d29d472d4b160f4309b91c85cf6c01e"
+  },
+  {
+   "name": "in, a boolean",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"seen\",\"op\":\"in\",\"value\":[false]}]}",
+   "rows": [1,5,28],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"seen\",\"op\":\"in\",\"value\":[false]}]}",
+   "hash": "e8e66625c79e0359e9db5c1765e54f3a18d6881e5093ed5cf5d017a9ebddefe3"
+  },
+  {
+   "name": "in, 32 values",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]}]}",
+   "rows": [0,1,2,5,6,23,24],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]}]}",
+   "hash": "b31ca56e48974b00abbca5b4a8051e60e02717a95c577a1f526c4557d78d28f6"
+  },
+  {
+   "name": "in, how numbers are written",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"score\",\"op\":\"in\",\"value\":[1e21,123456789012345678901,1e-6,0.0000001,5e-324,1.7976931348623157e308,0.10,-0.0,100.0,4.35]}]}",
+   "rows": [7,8],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"score\",\"op\":\"in\",\"value\":[1e+21,123456789012345680000,0.000001,1e-7,5e-324,1.7976931348623157e+308,0.1,0,100,4.35]}]}",
+   "hash": "d3138782a7e6fd4d70961ee6feefd375457d2e13dd0d36d9f07e1a6f380955fb"
+  },
+  {
+   "name": "gte includes the bound",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":100}]}",
+   "rows": [7,8,9,13,18,19,20],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":100}]}",
+   "hash": "f4f28bde3ea9b3613c410df6f05f9b5d24f43cddddf3ec1bef284660bce81e02"
+  },
+  {
+   "name": "lte includes the bound",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":2}]}",
+   "rows": [0,1,21,23,24,40,41],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":2}]}",
+   "hash": "f3bed37cc4f19d98dd70e39372cb5b8a803d5759fabe8ce22b84c8676c0f9da5"
+  },
+  {
+   "name": "gte, below every number",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":-1.7976931348623157e308}]}",
+   "rows": [0,1,2,5,6,7,8,9,13,18,19,20,21,23,24,25,27,28,29,30,31,32,33,34,35,36,37,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":-1.7976931348623157e+308}]}",
+   "hash": "774c4e26d00b60091aa9ee5075fa38a72d18cc0f9249168752b16a63ddaa8285"
+  },
+  {
+   "name": "lte, above every number",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":1.7976931348623157e308}]}",
+   "rows": [0,1,2,5,6,7,8,9,13,18,19,20,21,23,24,25,27,28,29,30,31,32,33,34,35,36,37,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":1.7976931348623157e+308}]}",
+   "hash": "e927b28c5a0084ac867952e5f94b9159220dad6709d3b4cf9622ff7a2e04d7f4"
+  },
+  {
+   "name": "gte and lte, a range",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":0},{\"field\":\"rank\",\"op\":\"lte\",\"value\":4}]}",
+   "rows": [0,1,2,5,23,24,41],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":0},{\"field\":\"rank\",\"op\":\"lte\",\"value\":4}]}",
+   "hash": "b3836c8a1cee04a0cc13a6a01a3239e05e3985d2a71e13f78dd7bf7fa582a0d9"
+  },
+  {
+   "name": "contains, any case",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"DUN\"}]}",
+   "rows": [2,5,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"DUN\"}]}",
+   "hash": "a1feb5efa149da8fa9b84431f7c70c45ec988473a2751b8cfd0fe63f12a5f111"
+  },
+  {
+   "name": "contains, empty text is any text",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"\"}]}",
+   "rows": [0,1,2,5,6,7,8,9,13,14,15,16,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,40,41,42,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"\"}]}",
+   "hash": "98e4ca8eadba88ff969f5352f54bd97acdf9e76a670a8ab6a4b6404147c7c06a"
+  },
+  {
+   "name": "contains, an emoji",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"😀\"}]}",
+   "rows": [29,30],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"😀\"}]}",
+   "hash": "72ace15d3432bdc97c37c4e192bbe5c5f9a02d54f346eec6a525615ea6af55ed"
+  },
+  {
+   "name": "contains, a capital sigma is a final one too",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"ΔΟΣ\"}]}",
+   "rows": [33,34,35],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"ΔΟΣ\"}]}",
+   "hash": "cc12e3fdcf9932bff8a7e39f9e6b5902dd6780a38a322562bf66efce66c6d3fa"
+  },
+  {
+   "name": "contains, a final sigma is a sigma",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"δος\"}]}",
+   "rows": [33,34,35],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"δος\"}]}",
+   "hash": "f981328ac9e7d3b3bfcdd7b2eefa3bca055294d95ca9e6e3108551b0ec27f1a4"
+  },
+  {
+   "name": "contains, a sigma is a final one",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"σ\"}]}",
+   "rows": [33,34,35],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"σ\"}]}",
+   "hash": "b37ef3f2d118e9a18ddbbca912892e6478e21b0450e06e4aa3ba20e3e83fcfe7"
+  },
+  {
+   "name": "contains, a capital sharp s is a small one",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"oẞ\"}]}",
+   "rows": [46,47],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"oẞ\"}]}",
+   "hash": "75f3b0b1a3e010960fbb82959aab7497a31ffebadf04fb01dd0c43b8b316f58d"
+  },
+  {
+   "name": "contains, a small sharp s is a capital one",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"Oß\"}]}",
+   "rows": [46,47],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"Oß\"}]}",
+   "hash": "b1cab2daac774e7f5c5a7fbf93edf7df179feab9f8fb77a2342148f30b4c0f18"
+  },
+  {
+   "name": "contains, a dotted capital I",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"İSTAN\"}]}",
+   "rows": [36],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"İSTAN\"}]}",
+   "hash": "8e6c6bbedf6815a71ba54adf4f98459e02834f40af3ba02904884de5c90eeb66"
+  },
+  {
+   "name": "contains, an i and a dot above",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"i̇stan\"}]}",
+   "rows": [36],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"i̇stan\"}]}",
+   "hash": "1ccaeb2d055fdb67b721715b95ebb2378ad30aab174bb0dd3238c9453e3326c0"
+  },
+  {
+   "name": "contains, a plain i is not a dotted one",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"istanbul\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"istanbul\"}]}",
+   "hash": "af57418901e201c84ebffae97ab0eb8d7404c341ab6215d211667743909a3214"
+  },
+  {
+   "name": "contains, Cyrillic",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"москва ё\"}]}",
+   "rows": [49],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"москва ё\"}]}",
+   "hash": "e2f95a844e7a0a766a9455692fd9d8b5de5e7f9bd53a7e05ef0f3633ffe698c4"
+  },
+  {
+   "name": "contains, Armenian, full width, old Greek and Latin",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"աբ ａｂ ἀδ ǆ ÿ\"}]}",
+   "rows": [50],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"աբ ａｂ ἀδ ǆ ÿ\"}]}",
+   "hash": "65f36859ac002be442a291da3a9a2c81b10c8ea472c9e68dc90314597affeea3"
+  },
+  {
+   "name": "contains, the Kelvin sign is not a k",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"300 k\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"300 k\"}]}",
+   "hash": "2c1446e8dc3526fd8fc074400894bd8db7ac8010555ccf47621a6adc124c9177"
+  },
+  {
+   "name": "contains, a capital that older programs do not know",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"꟒\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"꟒\"}]}",
+   "hash": "b691e7453f7391bae5241de0f17a95f9cbf590daf8dd8fa67a60ce3f0b01b8f2"
+  },
+  {
+   "name": "contains, a Georgian capital",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"Ა\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"Ა\"}]}",
+   "hash": "25aa9c854acbcd142784d6e517d364e3fefd8d6fe49e8b97dc45af2da6aaa32f"
+  },
+  {
+   "name": "contains, a Deseret capital",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"𐐀\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"𐐀\"}]}",
+   "hash": "4ea77a11f84ccf7ec823818c8b4db73c914a3436e354aafa8799aa1ca87f2f1d"
+  },
+  {
+   "name": "contains, a column that is only inherited",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"constructor\",\"op\":\"contains\",\"value\":\"\"}]}",
+   "rows": [42],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"constructor\",\"op\":\"contains\",\"value\":\"\"}]}",
+   "hash": "43e1188ac2af0c40c0242e0abef29510115b1064436d53af6fb37fc5384ef78b"
+  },
+  {
+   "name": "contains, 200 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+   "hash": "b5730b073066215155b0f1ff8eea03703497c274f0bf5a1ce423caec4f78801a"
+  },
+  {
+   "name": "contains, 100 characters of two units each",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+   "hash": "6080bc3ad5c51469308368236f694d955c0af91bcb71540975c07f88cb493ad0"
+  },
+  {
+   "name": "contains, 100 letters that take two units once case is ignored",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ\"}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ\"}]}",
+   "hash": "0e613624125c9caad4ecc70478a6a24c8d77c2ebf4718f78fd9428256efb7464"
+  },
+  {
+   "name": "eight conditions, all of them",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":-5},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-4},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-3},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-2},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":0},{\"field\":\"genre\",\"op\":\"eq\",\"value\":\"Sci-Fi\"},{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}]}",
+   "rows": [2,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":-5},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-4},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-3},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-2},{\"field\":\"rank\",\"op\":\"gte\",\"value\":-1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":0},{\"field\":\"genre\",\"op\":\"eq\",\"value\":\"Sci-Fi\"},{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}]}",
+   "hash": "c6d13dc8b3b6100e731deba8f84b18edb1889e802cce351e1d11eb7dfd01355a"
+  },
+  {
+   "name": "q in any text column, any case",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"sure\"}",
+   "rows": [0],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"sure\",\"where\":[]}",
+   "hash": "f5abd34bb72b1a9d4dcf96901d42942eb5b606ec776e1405c190a84878befad7"
+  },
+  {
+   "name": "q in an enum column, also a value nobody declared",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"dra\"}",
+   "rows": [0,7,14,40],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"dra\",\"where\":[]}",
+   "hash": "14c59d0548d72b599868c5e9e1156804f6a8223248e74cd7e1812acd9ee8852b"
+  },
+  {
+   "name": "q in horror",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"horror\"}",
+   "rows": [39],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"horror\",\"where\":[]}",
+   "hash": "195654952c501984b447659538501081a95c31c1e59327678df3af530c8eb35f"
+  },
+  {
+   "name": "q of one character",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"9\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"9\",\"where\":[]}",
+   "hash": "33e44e74bb109d70f1b044d096349625eff703f1dbadd8701996e525c28e954c"
+  },
+  {
+   "name": "q of 200 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"where\":[]}",
+   "hash": "89e36bb0c90a2864eaef91f8b40cb86db7b84491a34926508965a8d02c5abd17"
+  },
+  {
+   "name": "q with everything it may hold, ending on ?",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"0 _.,:;!?'\\\"()-z?\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"0 _.,:;!?'\\\"()-z?\",\"where\":[]}",
+   "hash": "4580d275f9d6bcf8f5906fc43cda4c0245d1313b17a6f9338d27501060b9112f"
+  },
+  {
+   "name": "q ending on !",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"dune!\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"dune!\",\"where\":[]}",
+   "hash": "48661da858742a3fe82f10caa6b2591567b6bff02411a2147122e8b880d0dcff"
+  },
+  {
+   "name": "q does not run over two columns",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"guycomedy\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"guycomedy\",\"where\":[]}",
+   "hash": "22e5ca6358f4533d23be106c609ab73c971385ceaa2962d985bacd2a57560460"
+  },
+  {
+   "name": "q does not search an undeclared column",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"hidden\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"hidden\",\"where\":[]}",
+   "hash": "75cd49d77707098fdcb75cf52388e6625d7826101fdcee1dcd05e2e41530ccca"
+  },
+  {
+   "name": "q does not search text in a number column",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"50\"}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"50\",\"where\":[]}",
+   "hash": "2131e9403d579792b5c22fefe27ddaae238ad4fb351f1a0281b114cdbb1fb95f"
+  },
+  {
+   "name": "q does not search a list or an object",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"dune\"}",
+   "rows": [2,5,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"dune\",\"where\":[]}",
+   "hash": "4ef45fae68b44c096d8fe8d10ddb27c664a4f4241ed4b7311e4c336dabdfdf13"
+  },
+  {
+   "name": "q and a condition",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}],\"q\":\"dune\"}",
+   "rows": [2,6],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"q\":\"dune\",\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":true}]}",
+   "hash": "dc771dc98b67830f8111ad9ff4658552888df10ad4263fc4d854e5e6433f0750"
+  },
+  {
+   "name": "sort a number up",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\",\"dir\":\"asc\"}}",
+   "rows": [21,40,23,24,41,0,1,2,5,6,25,27,28,29,30,31,32,33,34,35,36,37,42,43,44,45,46,47,48,49,50,51,52,53,7,8,9,13,18,19,20,14,15,16,17,22,26,38,39],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"asc\",\"field\":\"rank\"},\"where\":[]}",
+   "hash": "94953c83982819a4a0b6da7fea505a8425ed5845147754e45e59e1d9984cec6a"
+  },
+  {
+   "name": "sort a number down",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\",\"dir\":\"desc\"}}",
+   "rows": [20,18,19,13,7,8,9,51,52,53,50,49,46,47,48,45,44,42,43,36,37,33,34,35,29,30,31,32,25,27,28,6,5,2,1,0,41,23,24,40,21,14,15,16,17,22,26,38,39],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"desc\",\"field\":\"rank\"},\"where\":[]}",
+   "hash": "7e43e3fac08f25f6ada235f68a7f5aca4054b357d7afbf6e821022f10ff1255e"
+  },
+  {
+   "name": "sort text up, by UTF-16 code units",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"title\",\"dir\":\"asc\"}}",
+   "rows": [40,37,44,7,9,8,14,45,13,6,2,21,1,46,23,15,28,41,42,18,20,19,0,16,22,25,27,26,24,5,48,47,36,33,34,35,49,50,52,51,53,32,29,30,31,17,38,39,43],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"asc\",\"field\":\"title\"},\"where\":[]}",
+   "hash": "ee0ef88caf5e71cc3d4f9a092019083d80922a9b0ad9d9851c8a31a6653952ee"
+  },
+  {
+   "name": "sort text down",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"title\",\"dir\":\"desc\"}}",
+   "rows": [31,29,30,32,53,51,52,50,49,35,34,33,36,47,48,5,24,26,27,25,22,16,0,19,20,18,42,41,28,15,23,46,1,21,2,6,13,45,14,8,9,7,44,37,40,17,38,39,43],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"desc\",\"field\":\"title\"},\"where\":[]}",
+   "hash": "383285af57d20432798e585eca931f3c0b2a3e9e3dadd11d1dbd7758646b1c4f"
+  },
+  {
+   "name": "sort an enum up",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"genre\",\"dir\":\"asc\"}}",
+   "rows": [40,2,5,6,1,8,16,0,7,14,39,41,9,13,15,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"asc\",\"field\":\"genre\"},\"where\":[]}",
+   "hash": "b74ab038adcf0bd998b6fb0a5f27a4a17e1c1d0cc7875ec762150780a4e4f2c6"
+  },
+  {
+   "name": "sort an enum down",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"genre\",\"dir\":\"desc\"}}",
+   "rows": [41,39,0,7,14,1,8,16,2,5,6,40,9,13,15,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"sort\":{\"dir\":\"desc\",\"field\":\"genre\"},\"where\":[]}",
+   "hash": "d3f15f62ae9ff44efa02d7fcb7cf4137e99f9816483acccccea076e59558f5aa"
+  },
+  {
+   "name": "sort a column named __proto__",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"__proto__\",\"dir\":\"asc\"},\"limit\":3}",
+   "rows": [42,0,1],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":3,\"sort\":{\"dir\":\"asc\",\"field\":\"__proto__\"},\"where\":[]}",
+   "hash": "e64cb7791db0fcea0fe73d73f9ea36126b3ccc733741166d3a056327fe3f472a"
+  },
+  {
+   "name": "limit at a tie, up",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"score\",\"dir\":\"asc\"},\"limit\":2}",
+   "rows": [0,1],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":2,\"sort\":{\"dir\":\"asc\",\"field\":\"score\"},\"where\":[]}",
+   "hash": "c77f6c2dc98f1292ef1bdbc285e3e08973f9d8ecdaf59888a50221a95d82d5fe"
+  },
+  {
+   "name": "limit at a tie, down",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"score\",\"dir\":\"desc\"},\"limit\":4}",
+   "rows": [7,8,2,5],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":4,\"sort\":{\"dir\":\"desc\",\"field\":\"score\"},\"where\":[]}",
+   "hash": "22a55da64e3b41ab9b104dbcb36358d4637edb6c09b9bf4eb2fdbdbf44a2588e"
+  },
+  {
+   "name": "limit reaches the rows with no value",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"score\",\"dir\":\"desc\"},\"limit\":10}",
+   "rows": [7,8,2,5,6,0,1,15,9,13],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":10,\"sort\":{\"dir\":\"desc\",\"field\":\"score\"},\"where\":[]}",
+   "hash": "3226456b2b22867b46695f24eb1809e4a826a3a9cab12cafad0455dcd095f951"
+  },
+  {
+   "name": "limit 1",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\",\"dir\":\"desc\"},\"limit\":1}",
+   "rows": [20],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":1,\"sort\":{\"dir\":\"desc\",\"field\":\"rank\"},\"where\":[]}",
+   "hash": "937902ed8085415a44d472c7f5c6072a0b3282c00c92c2cd828685cf96f1f4ef"
+  },
+  {
+   "name": "limit with no sort",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":3}",
+   "rows": [0,1,2],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":3,\"where\":[]}",
+   "hash": "e8d9730e705e5f2e0f488170d9e98dc31ffded88458dd6d74ce3c6552a953a09"
+  },
+  {
+   "name": "limit past the last row, written 2e4",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":2e4}",
+   "rows": [0,1,2,5,6,7,8,9,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":20000,\"where\":[]}",
+   "hash": "4eba3ae6018c0c9b3b86277d42b978f36b51af2473db82b4bd7a6ec4d0bde086"
+  },
+  {
+   "name": "conditions, q, sort and limit together",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":1e2}],\"q\":\"a\",\"sort\":{\"field\":\"title\",\"dir\":\"desc\"},\"limit\":5}",
+   "rows": [36,5,27,25,0],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"limit\":5,\"q\":\"a\",\"sort\":{\"dir\":\"desc\",\"field\":\"title\"},\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":100}]}",
+   "hash": "9c85923aebf198ac3f1a81241a5cb377a783ba0c7e56797f5f630887db4c3af0"
+  },
+  {
+   "name": "7168 bytes of question",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}]}",
+   "rows": [],
+   "canonical": "{\"buy\":\"rows\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}]}",
+   "hash": "c6413acc33905c208aca269f94ca4c2111fe769b589daf06f860bd25908fb43e"
+  }
+ ],
+ "refused": [
+  {
+   "name": "not an object",
+   "question": "[]",
+   "message": "The question must be an object."
+  },
+  {
+   "name": "null",
+   "question": "null",
+   "message": "The question must be an object."
+  },
+  {
+   "name": "no buy",
+   "question": "{\"where\":[]}",
+   "message": "buy must be rows or whole."
+  },
+  {
+   "name": "another buy",
+   "question": "{\"buy\":\"all\",\"where\":[]}",
+   "message": "buy must be rows or whole."
+  },
+  {
+   "name": "whole with a condition list",
+   "question": "{\"buy\":\"whole\",\"where\":[]}",
+   "message": "where is not allowed when buying the whole dataset."
+  },
+  {
+   "name": "whole with a limit",
+   "question": "{\"buy\":\"whole\",\"limit\":5}",
+   "message": "limit is not allowed when buying the whole dataset."
+  },
+  {
+   "name": "an unknown key",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"price\":\"0.001\"}",
+   "message": "price is not a question field."
+  },
+  {
+   "name": "a __proto__ key",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"__proto__\":{\"limit\":1}}",
+   "message": "__proto__ is not a question field."
+  },
+  {
+   "name": "no where",
+   "question": "{\"buy\":\"rows\"}",
+   "message": "where must be a list of conditions."
+  },
+  {
+   "name": "where is not a list",
+   "question": "{\"buy\":\"rows\",\"where\":{\"field\":\"rank\"}}",
+   "message": "where must be a list of conditions."
+  },
+  {
+   "name": "9 conditions",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1},{\"field\":\"rank\",\"op\":\"gte\",\"value\":1}]}",
+   "message": "where has more than 8 conditions."
+  },
+  {
+   "name": "a condition that is not an object",
+   "question": "{\"buy\":\"rows\",\"where\":[\"rank\"]}",
+   "message": "where[0] must be {field, op, value}."
+  },
+  {
+   "name": "an unknown key in a condition",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":1,\"not\":true}]}",
+   "message": "where[0].not is not a condition field."
+  },
+  {
+   "name": "a field nobody declared",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"secret\",\"op\":\"eq\",\"value\":\"x\"}]}",
+   "message": "where[0].field is not a field this dataset declares."
+  },
+  {
+   "name": "an inherited name is not a field",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"toString\",\"op\":\"eq\",\"value\":\"x\"}]}",
+   "message": "where[0].field is not a field this dataset declares."
+  },
+  {
+   "name": "an op nobody knows",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"like\",\"value\":\"x\"}]}",
+   "message": "where[0].op must be one of eq, in, gte, lte, contains."
+  },
+  {
+   "name": "gte on a string",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"gte\",\"value\":\"a\"}]}",
+   "message": "where[0].op gte does not fit a string field (gte and lte take a number field, contains a string field)."
+  },
+  {
+   "name": "lte on an enum",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"lte\",\"value\":\"drama\"}]}",
+   "message": "where[0].op lte does not fit a enum field (gte and lte take a number field, contains a string field)."
+  },
+  {
+   "name": "contains on an enum",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"contains\",\"value\":\"dra\"}]}",
+   "message": "where[0].op contains does not fit a enum field (gte and lte take a number field, contains a string field)."
+  },
+  {
+   "name": "contains on a number",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"contains\",\"value\":1}]}",
+   "message": "where[0].op contains does not fit a number field (gte and lte take a number field, contains a string field)."
+  },
+  {
+   "name": "the second condition is named",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":1},{\"field\":\"seen\",\"op\":\"gte\",\"value\":true}]}",
+   "message": "where[1].op gte does not fit a boolean field (gte and lte take a number field, contains a string field)."
+  },
+  {
+   "name": "text for a number",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"gte\",\"value\":\"150\"}]}",
+   "message": "where[0].value is not a number this field accepts."
+  },
+  {
+   "name": "a number too large to be one",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"lte\",\"value\":1e999}]}",
+   "message": "where[0].value is not a number this field accepts."
+  },
+  {
+   "name": "null for text",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":null}]}",
+   "message": "where[0].value is not a string this field accepts."
+  },
+  {
+   "name": "text for a boolean",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"seen\",\"op\":\"eq\",\"value\":\"true\"}]}",
+   "message": "where[0].value is not a boolean this field accepts."
+  },
+  {
+   "name": "an enum value nobody declared",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"eq\",\"value\":\"horror\"}]}",
+   "message": "where[0].value is not a enum this field accepts."
+  },
+  {
+   "name": "257 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}",
+   "message": "where[0].value is not a string this field accepts."
+  },
+  {
+   "name": "contains, a number",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":1}]}",
+   "message": "where[0].value is not a string this field accepts."
+  },
+  {
+   "name": "contains, 201 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}",
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
+  },
+  {
+   "name": "contains, 257 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}",
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
+  },
+  {
+   "name": "contains, 101 characters of two units each",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
+  },
+  {
+   "name": "contains, 101 letters that take two units once case is ignored",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ\"}]}",
+   "message": "where[0].value is too long: contains takes at most 200 characters, where an emoji counts as two."
+  },
+  {
+   "name": "a control character",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"a\\u0000\"}]}",
+   "message": "where[0].value holds a control character, a line or paragraph separator, or a lone surrogate."
+  },
+  {
+   "name": "a C1 control character in a list",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"ok\",\"a\\u0085\"]}]}",
+   "message": "where[0].value holds a control character, a line or paragraph separator, or a lone surrogate."
+  },
+  {
+   "name": "a line separator",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"contains\",\"value\":\"a\\u2028b\"}]}",
+   "message": "where[0].value holds a control character, a line or paragraph separator, or a lone surrogate."
+  },
+  {
+   "name": "a lone surrogate",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"eq\",\"value\":\"a\\ud83d\"}]}",
+   "message": "where[0].value holds a control character, a line or paragraph separator, or a lone surrogate."
+  },
+  {
+   "name": "in without a list",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":1}]}",
+   "message": "where[0].value must be a list of 1 to 32 values."
+  },
+  {
+   "name": "in with an empty list",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[]}]}",
+   "message": "where[0].value must be a list of 1 to 32 values."
+  },
+  {
+   "name": "in with 33 values",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}]}",
+   "message": "where[0].value must be a list of 1 to 32 values."
+  },
+  {
+   "name": "in with one wrong value",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"in\",\"value\":[1,\"2\"]}]}",
+   "message": "where[0].value holds a value that is not a number this field accepts."
+  },
+  {
+   "name": "eq with a list",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"rank\",\"op\":\"eq\",\"value\":[1]}]}",
+   "message": "where[0].value is not a number this field accepts."
+  },
+  {
+   "name": "q with capitals",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"Dune\"}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "q of 201 characters",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "q ending on a full stop",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"dune.\"}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "q starting with a question mark",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"?dune\"}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "q with a sign it may not hold",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"a&b\"}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "q with a newline",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":\"dune\\n\"}",
+   "message": "q holds a control character, a line or paragraph separator, or a lone surrogate."
+  },
+  {
+   "name": "q is null",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"q\":null}",
+   "message": "q is not a valid question."
+  },
+  {
+   "name": "sort is not an object",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":\"rank\"}",
+   "message": "sort must be {field, dir}."
+  },
+  {
+   "name": "an unknown key in sort",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\",\"dir\":\"asc\",\"nulls\":\"first\"}}",
+   "message": "sort.nulls is not a sort field."
+  },
+  {
+   "name": "sort by a field nobody declared",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"secret\",\"dir\":\"asc\"}}",
+   "message": "sort.field is not a field this dataset declares."
+  },
+  {
+   "name": "sort by a boolean",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"seen\",\"dir\":\"asc\"}}",
+   "message": "sort.field is a boolean field, and only number, string and enum fields sort."
+  },
+  {
+   "name": "sort with no direction",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\"}}",
+   "message": "sort.dir must be asc or desc."
+  },
+  {
+   "name": "sort another way",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"sort\":{\"field\":\"rank\",\"dir\":\"ASC\"}}",
+   "message": "sort.dir must be asc or desc."
+  },
+  {
+   "name": "limit 0",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":0}",
+   "message": "limit must be a whole number from 1 to 20000."
+  },
+  {
+   "name": "limit 20001",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":20001}",
+   "message": "limit must be a whole number from 1 to 20000."
+  },
+  {
+   "name": "limit 1.5",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":1.5}",
+   "message": "limit must be a whole number from 1 to 20000."
+  },
+  {
+   "name": "limit as text",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":\"5\"}",
+   "message": "limit must be a whole number from 1 to 20000."
+  },
+  {
+   "name": "limit true",
+   "question": "{\"buy\":\"rows\",\"where\":[],\"limit\":true}",
+   "message": "limit must be a whole number from 1 to 20000."
+  },
+  {
+   "name": "7169 bytes of question",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}]}",
+   "message": "The question is too long."
+  },
+  {
+   "name": "more than 7168 bytes, but not characters",
+   "question": "{\"buy\":\"rows\",\"where\":[{\"field\":\"title\",\"op\":\"in\",\"value\":[\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\", \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}]}",
+   "message": "The question is too long."
+  }
+ ],
+ "characters": {
+  "_note": "Code points: each alone between two letters, in a text to look for.",
+  "refused": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,8232,8233,55296,56319,56320,57343],
+  "accepted": [32,126,160,8231,8234,55295,57344,65535,65536,1114111]
+ },
+ "ignoreCase": {
+  "_note": "sha256 over one line for each code point of these ranges, in order: the code point, a space, what it counts as (several code points with a space between), a newline; in hex, at least 4 digits. A program that gets another sum has other letters, and would pick other rows.",
+  "ranges": [
+   "0041-005a",
+   "00c0-00de",
+   "0100-024f",
+   "0370-03ff",
+   "0400-052f",
+   "0531-0556",
+   "1e00-1eff",
+   "1f00-1fff",
+   "ff21-ff3a"
+  ],
+  "sha256": "fce3350eb0b730659f3d40221ff0cb1dc6e7b9dc9fc3434ead43a109ca931060"
+ }
+}

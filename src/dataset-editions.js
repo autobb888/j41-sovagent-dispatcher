@@ -18,7 +18,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { promisify } = require('node:util');
 const { parseRow, rowLeaf, layerSizes, hashPair, treeRoot, toHex, MAX_ROW_BYTES, MAX_ROOT_ROWS } = require('@junction41/sovagent-sdk/sovdata');
 const { hashes, treeHashes } = require('./sovdata-hashes');
 const { validateCatalog } = require('./dataset-catalog');
@@ -30,6 +29,7 @@ const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 /** With the space around it, a seller's line is given up here: one without an end would fill the memory. */
 const MAX_LINE_BYTES = 2 * MAX_ROW_BYTES;
 const PIECE = 1024 * 1024;
+const READ_BYTES = 256 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
 const SCAN_YIELD_ROWS = 5000;
 const NEWLINE = 0x0a;
@@ -153,15 +153,21 @@ function rowSalt(agentDir, datasetId, number, index) {
 
 // ── reading ─────────────────────────────────────────────────────────────────
 
-const read = promisify(fs.read);
+/** Up to `length` bytes of an open file, from `position`. Nothing else waits for the disk. */
+function readPiece(fd, length, position, fileSystem = fs) {
+  const buffer = Buffer.allocUnsafe(length);
+  return new Promise((resolve, reject) => {
+    fileSystem.read(fd, buffer, 0, length, position, (e, n) => (e ? reject(e) : resolve(buffer.subarray(0, n))));
+  });
+}
 
 /** An open file from its start, a piece at a time. It stays open. */
-async function* piecesOf(fd) {
+async function* piecesOf(fd, fileSystem) {
   for (let at = 0; ;) {
-    const { bytesRead, buffer } = await read(fd, Buffer.allocUnsafe(256 * 1024), 0, 256 * 1024, at);
-    if (bytesRead === 0) return;
-    at += bytesRead;
-    yield buffer.subarray(0, bytesRead);
+    const piece = await readPiece(fd, READ_BYTES, at, fileSystem);
+    if (piece.length === 0) return;
+    at += piece.length;
+    yield piece;
   }
 }
 
@@ -174,32 +180,45 @@ function readAt(fd, length, position) {
 }
 
 /**
- * The lines of an open file, as bytes, without their line breaks. They are cut only at \n, as in every program that
- * reads an edition; readline also cuts at \r and at U+2028. The reading ends with a line that is over MAX_LINE_BYTES.
+ * The lines of an open file, as bytes, without their line breaks: a list of those that end in each piece that is read.
+ * They are cut only at \n, as in every program that reads an edition; readline also cuts at \r and at U+2028. The reading
+ * ends with a line that is over MAX_LINE_BYTES.
  */
-async function* linesIn(fd) {
+async function* lineListsIn(fd, fileSystem) {
   let start = [];
   let length = 0;
-  for await (const piece of piecesOf(fd)) {
+  for await (const piece of piecesOf(fd, fileSystem)) {
+    const lines = [];
     let from = 0;
     for (let end = piece.indexOf(NEWLINE); end !== -1; end = piece.indexOf(NEWLINE, from)) {
       const rest = piece.subarray(from, end);
-      yield length === 0 ? rest : Buffer.concat([...start, rest]);
+      lines.push(length === 0 ? rest : Buffer.concat([...start, rest]));
       start = [];
       length = 0;
       from = end + 1;
     }
+    yield lines;
     if (from === piece.length) continue;
     start.push(piece.subarray(from));
     length += piece.length - from;
     if (length > MAX_LINE_BYTES) break;
   }
-  if (length > 0) yield Buffer.concat(start);
+  if (length > 0) yield [Buffer.concat(start)];
+}
+
+async function* linesIn(fd) {
+  for await (const lines of lineListsIn(fd)) yield* lines;
 }
 
 async function* linesOf(file) {
   const fd = fs.openSync(file, 'r');
   try { yield* linesIn(fd); } finally { fs.closeSync(fd); }
+}
+
+/** The same in lists, which is twice as fast for a file of short lines: they don't each wait for the next turn. */
+async function* lineListsOf(file, fileSystem = fs) {
+  const fd = fileSystem.openSync(file, 'r');
+  try { yield* lineListsIn(fd, fileSystem); } finally { fileSystem.closeSync(fd); }
 }
 
 const isSpace = (byte) => byte === 0x20 || byte === 0x09 || byte === 0x0d;
@@ -521,11 +540,26 @@ function publishedCopy(agentDir, record, { log = console.error } = {}) {
 
 const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 
+const damaged = (what) => Object.assign(new Error(what), { code: 'DATASET_COPY_DAMAGED' });
+
+/**
+ * What to throw for an error that reading a copy gave. One that cannot be read to its end is said once and thrown, with
+ * .code DATASET_COPY_DAMAGED: part of an answer would be a wrong answer. One that is gone is thrown and not said: it was
+ * there when the question came, and went off sale while the question waited. If it is still on sale, the next question
+ * says it.
+ */
+function copyError(rowsFile, e, log = console.error) {
+  if (!e || !(e.syscall || e.code === 'DATASET_COPY_DAMAGED')) return e;
+  // <agentDir>/datasets/editions/<id>/<number>/rows.jsonl
+  if (e.code !== 'ENOENT') sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), ${toRepair(path.resolve(rowsFile, '../../../../..'))}`, log);
+  return damaged('the copy is damaged or gone');
+}
+
+const notARow = (number) => damaged(`row ${number} is not one JSON object`);
+
 /**
  * One pass over the rows of a copy, in their order: visit(row) for each that matches, until it returns false. The event
- * loop gets a turn every SCAN_YIELD_ROWS rows. A copy that cannot be read to its end is said once and thrown, with .code
- * DATASET_COPY_DAMAGED: part of an answer would be a wrong answer. One that is gone is thrown and not said: it was there
- * when the question came, and went off sale while the question waited. If it is still on sale, the next question says it.
+ * loop gets a turn every SCAN_YIELD_ROWS rows. Throws what `copyError` gives.
  */
 async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
   let n = 0;
@@ -534,14 +568,11 @@ async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
       if (n > 0 && n % SCAN_YIELD_ROWS === 0) await yieldToLoop();
       n++;
       const row = parseRow(line);
-      if (row === null) throw Object.assign(new Error(`row ${n} is not one JSON object`), { code: 'DATASET_COPY_DAMAGED' });
+      if (row === null) throw notARow(n);
       if (match(row) && visit(row) === false) return;
     }
   } catch (e) {
-    if (!e || !(e.syscall || e.code === 'DATASET_COPY_DAMAGED')) throw e;
-    // <agentDir>/datasets/editions/<id>/<number>/rows.jsonl
-    if (e.code !== 'ENOENT') sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), ${toRepair(path.resolve(rowsFile, '../../../../..'))}`, log);
-    throw Object.assign(new Error('the copy is damaged or gone'), { code: 'DATASET_COPY_DAMAGED' });
+    throw copyError(rowsFile, e, log);
   }
 }
 
@@ -706,5 +737,5 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 module.exports = {
   buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath,
   toNext, rowSalt, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
-  sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble,
+  sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

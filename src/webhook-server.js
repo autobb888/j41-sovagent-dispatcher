@@ -19,7 +19,12 @@ function setOrchardDoor(door) {
 const DATASET_AGENT_ROUTE = /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)$/;
 const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
 
+/** A question is at most 7 KB (the SDK's checkQuestion), and the rest of the call a few hundred bytes. */
+const DATASET_PRICE_BODY_LIMIT = 16 * 1024;
+
 const DATASET_ERROR_STATUS = {
+  DATASET_SALE_TOO_LARGE: 413,
+  DATASET_EDITION_CHANGED: 409,
   DATASET_TOO_LARGE: 413,
   DATASET_QUOTE_TOO_LARGE: 413,
   PAYMENT_SHORT: 402,
@@ -125,6 +130,35 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
     }
     sendDatasetJson(res, 200, card);
   } catch {
+    sendDatasetJson(res, 503, { error: 'DATASET_DOOR_ERROR' });
+  }
+}
+
+/**
+ * POST /j41/datasets/<i-address>/<datasetId>/price {seller, dataset, edition, question}: Junction41 asks how many rows
+ * and bytes a question is. Signed as its webhooks are, with the secret of that seller's webhook; the time is in the
+ * signature, so a call can't be used again later. Whoever else asks gets one answer, whatever was wrong: it doesn't say
+ * which sellers are here. 202 {counting: true} means: ask again.
+ */
+async function serveDatasetPrice(req, res, iAddress, datasetId, agentWebhooks) {
+  const raw = await readBody(req, res, DATASET_PRICE_BODY_LIMIT);
+  if (raw === null) return; // readBody answered 413
+  const door = orchardDoor;
+  const webhook = door && typeof door.agentIdAt === 'function' ? agentWebhooks.get(door.agentIdAt(iAddress)) : null;
+  let asked = null;
+  if (webhook && verifyInboundWebhook(raw, req.headers, webhook.secret, { requireTimestamped: true })) {
+    try { asked = JSON.parse(raw); } catch { asked = null; }
+  }
+  if (!asked || asked.seller !== iAddress || asked.dataset !== datasetId) {
+    sendDatasetJson(res, 403, { error: 'DATASET_NOT_SIGNED', message: 'Only Junction41 asks here, with a fresh signature for this seller and dataset.' });
+    return;
+  }
+  try {
+    const answer = await door.priceQuestion(iAddress, datasetId, asked);
+    if (answer.error) sendCatalogDatasetError(res, answer);
+    else sendDatasetJson(res, answer.counting ? 202 : 200, answer);
+  } catch (e) {
+    console.error(`[Datasets] The price of a question failed: ${e.message}`);
     sendDatasetJson(res, 503, { error: 'DATASET_DOOR_ERROR' });
   }
 }
@@ -311,6 +345,12 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
     const datasetAgentRoute = req.method === 'GET' ? DATASET_AGENT_ROUTE.exec(datasetPath) : null;
     if (datasetAgentRoute) {
       await serveDatasetAgentRoute(req, res, datasetAgentRoute[1], datasetAgentRoute[2]);
+      return;
+    }
+
+    const pricePath = req.method === 'POST' && /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)\/price$/.exec(datasetPath);
+    if (pricePath) {
+      await serveDatasetPrice(req, res, pricePath[1], pricePath[2], agentWebhooks);
       return;
     }
 

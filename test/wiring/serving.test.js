@@ -2,6 +2,7 @@
 // Which sellers answer contract calls, as `j41-dispatcher start` wires them (wiring fix wave, items 1, 4, 6, 7).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { rig, sleep, I, F } = require('./lib/rig.js');
@@ -30,6 +31,26 @@ test('a dispatcher whose only agent sells data answers a paid query, and the con
   assert.equal((await b.end(contract.nonce)).status, 200);
   await b.until(() => j.checkpoints.some((c) => /\|Final:1\|/.test(c.text)), 20000, 'the closing checkpoint');
   assert.match(j.checkpoints.pop().text, /\|Units:1\|Price:0\.0001\|Final:1\|/);
+});
+
+test('a dispatcher whose only agent sells data tells Junction41 what a question is, signed with that agent\'s webhook', async (t) => {
+  const r = await rig('price', { who: ['data'] });
+  t.after(() => r.close());
+  await r.start();
+  const hook = r.j.hooks.find((h) => h.owner === I.data);
+  const ask = async (secret) => {
+    const body = JSON.stringify({ seller: I.data, dataset: 'apples', edition: 1, question: { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] } });
+    const ts = Math.floor(Date.now() / 1000);
+    const res = await fetch(`${r.endpoint}/j41/datasets/${I.data}/apples/price`, {
+      method: 'POST', body, headers: { 'X-Webhook-Timestamp': String(ts), 'X-Webhook-Signature-Timestamped': `sha256=${crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` },
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const { status, body: { editionSha256, ...answer } } = await ask(hook.secret);
+  assert.equal(status, 200, JSON.stringify(answer));
+  assert.deepEqual(answer, { dataset: 'apples', edition: 1, rows: 2, bytes: 46 });
+  assert.match(editionSha256, /^[0-9a-f]{64}$/);
+  assert.equal((await ask('another secret')).status, 403);
 });
 
 test('a model seller whose capability read failed once at boot answers its contract calls', async (t) => {

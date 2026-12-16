@@ -1,0 +1,63 @@
+{
+  "_note": "The call Junction41 makes to a seller for the price of a question, byte for byte, and the seller's answer. The same file is in both repos: junction41 test/fixtures/ and j41-sovagent-dispatcher test/fixtures/. Both build or check it with their real code.",
+  "seller": "iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x",
+  "dataset": "na-movies-2021",
+  "edition": 3,
+  "fields": [
+    {
+      "name": "title",
+      "type": "string"
+    },
+    {
+      "name": "genre",
+      "type": "enum",
+      "values": [
+        "drama",
+        "Sci-Fi",
+        "剧情"
+      ]
+    },
+    {
+      "name": "rank",
+      "type": "number"
+    }
+  ],
+  "lines": [
+    "{\"title\":\"Dune\",\"genre\":\"Sci-Fi\",\"rank\":3}",
+    "{\"title\":\"Das Boot\",\"genre\":\"drama\",\"rank\":1}",
+    "{\"title\":\"剧情片 😀\",\"genre\":\"剧情\",\"rank\":2}",
+    "{\"title\":\"Free Guy\",\"rank\":null}"
+  ],
+  "editionSha256": "f295189c7f9627cde120ad33668a3822e7c7187456bdda4601351631b0fd688b",
+  "secret": "an example secret, 0123456789abcdef",
+  "ts": 1797429600,
+  "question": {
+    "buy": "rows",
+    "where": [
+      {
+        "field": "genre",
+        "op": "in",
+        "value": [
+          "Sci-Fi",
+          "剧情"
+        ]
+      }
+    ],
+    "sort": {
+      "field": "rank",
+      "dir": "asc"
+    },
+    "limit": 100
+  },
+  "call": {
+    "method": "POST",
+    "path": "/j41/datasets/iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x/na-movies-2021/price",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Webhook-Timestamp": "1797429600",
+      "X-Webhook-Signature-Timestamped": "sha256=7187a7780cfec9729ea17323fcdb78977a7357994da4ebf57efe60c1164e2555"
+    },
+    "body": "{\"seller\":\"iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x\",\"dataset\":\"na-movies-2021\",\"edition\":3,\"question\":{\"buy\":\"rows\",\"where\":[{\"field\":\"genre\",\"op\":\"in\",\"value\":[\"Sci-Fi\",\"剧情\"]}],\"sort\":{\"field\":\"rank\",\"dir\":\"asc\"},\"limit\":100}}"
+  },
+  "answer": "{\"dataset\":\"na-movies-2021\",\"edition\":3,\"editionSha256\":\"f295189c7f9627cde120ad33668a3822e7c7187456bdda4601351631b0fd688b\",\"rows\":2,\"bytes\":96}"
+}

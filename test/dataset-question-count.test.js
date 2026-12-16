@@ -1,0 +1,358 @@
+'use strict';
+/**
+ * Part 3 of SovData sales, Task 2: POST /j41/datasets/<i-address>/<datasetId>/price. Junction41 asks a seller's program
+ * how many rows and bytes a question is, in a call signed as its webhooks are. Real HTTP and real copies on disk.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHash, createHmac } = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
+const { createOrchardDoor, createScanGate, createCountCache } = require('../src/dataset-door');
+const { catalogPathFor } = require('../src/data-setup');
+const { createQuestionCounts } = require('../src/dataset-question-count');
+const { buildLocalCatalog } = require('../src/datasets-cli');
+
+const IA = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
+const IB = 'iBramSe11erBBBBBBBBBBBBBBBBBBBBBB';
+const SECRET = { a: 'secret of agent a', b: 'secret of agent b' };
+const FIELDS = [{ name: 'n', type: 'number' }, { name: 'color', type: 'enum', values: ['red', 'green'] }, { name: 'text', type: 'string' }];
+const V = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'dataset-price-call.json'), 'utf8'));
+
+const rowsTo = (count) => Array.from({ length: count }, (_, n) => JSON.stringify({ n, color: n % 2 ? 'red' : 'green', text: `row ${n}` }));
+const sizeOf = (lines) => ({ rows: lines.length, bytes: lines.reduce((sum, l) => sum + Buffer.byteLength(l) + 1, 0) });
+
+/** An agent's folder as `datasets publish` leaves it. publish(lines) is the next edition of its one dataset of rows. */
+async function makeAgent(root, name, { id = 'apples', fields = FIELDS, lines = rowsTo(10), edition = 1 } = {}) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(path.join(dir, 'datasets'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'book.txt'), 'A whole text.');
+  const price = { currency: 'VRSCTEST', amount: '0.0001' };
+  const config = { datasets: [
+    { id, file: 'rows.jsonl', title: 'T', description: '', edition: edition - 1, fields, price },
+    { id: 'book', file: 'book.txt', kind: 'file', title: 'T', description: '', edition: 1, whole_price: price, file_name: 'book.txt', media_type: 'text/plain' },
+  ] };
+  async function publish(next) {
+    fs.writeFileSync(path.join(dir, 'rows.jsonl'), next.map((l) => `${l}\n`).join(''));
+    config.datasets[0].edition += 1;
+    const built = await buildLocalCatalog({ agentDir: dir, agentConfig: config });
+    assert.equal(built.ok, true, built.message);
+    fs.writeFileSync(catalogPathFor(dir), built.bytes);
+    return built;
+  }
+  await publish(lines);
+  return { dir, publish, copyOf: (number) => path.join(dir, 'datasets', 'editions', id, String(number)) };
+}
+
+/** A gate that counts who asked for a place, and can be held shut. */
+function watchedGate(gate = createScanGate()) {
+  const watched = {
+    asked: 0,
+    hold: null,
+    acquire() {
+      watched.asked += 1;
+      const place = gate.acquire();
+      const { hold } = watched;
+      return place && hold ? place.then((release) => hold.then(() => release)) : place;
+    },
+  };
+  return watched;
+}
+
+async function serve(t, { agentA, hooks = { a: SECRET.a, b: SECRET.b }, ...options } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'price-'));
+  const a = await makeAgent(root, 'a', agentA);
+  const b = await makeAgent(root, 'b');
+  const gate = watchedGate(options.gate);
+  const countCache = createCountCache();
+  setOrchardDoor(createOrchardDoor({
+    secret: 'x', getJob: async () => null, scanGate: gate, countCache, priceWaitMs: options.priceWaitMs,
+    sellers: () => [{ iAddress: IA, agentId: 'a', agentDir: a.dir }, { iAddress: IB, agentId: 'b', agentDir: b.dir }],
+  }));
+  const server = startWebhookServer(0, new Map(Object.entries(hooks).map(([id, secret]) => [id, { secret, identity: `${id}@` }])), () => assert.fail('no event'));
+  await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    setOrchardDoor(null);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { a, b, gate, port: server.address().port };
+}
+
+function post(port, p, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', agent: false, headers: { 'Content-Type': 'application/json', ...headers } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        const { date, ...rest } = res.headers;
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, headers: rest, text, json });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+const now = () => Math.floor(Date.now() / 1000);
+const signed = (body, secret, ts = now()) => ({
+  'X-Webhook-Timestamp': String(ts), 'X-Webhook-Signature-Timestamped': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}`,
+});
+const pathOf = (seller, dataset) => `/j41/datasets/${seller}/${dataset}/price`;
+/** As Junction41 asks agent a about its apples, edition 1, unless something else is said. */
+function price(port, question, { seller = IA, dataset = 'apples', edition = 1, secret = SECRET.a } = {}) {
+  const body = JSON.stringify({ seller, dataset, edition, question });
+  return post(port, pathOf(seller, dataset), body, signed(body, secret));
+}
+const ROWS = { buy: 'rows', where: [] };
+const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
+
+// ── the call and its answer ─────────────────────────────────────────────────
+
+test('the call that Junction41 makes, byte for byte, gets the answer it expects, byte for byte', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'price-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const a = await makeAgent(root, 'a', { id: V.dataset, fields: V.fields, lines: V.lines, edition: V.edition });
+  setOrchardDoor(createOrchardDoor({ secret: 'x', getJob: async () => null, sellers: () => [{ iAddress: V.seller, agentId: 'a', agentDir: a.dir }] }));
+  const server = startWebhookServer(0, new Map([['a', { secret: V.secret, identity: 'a@' }]]), () => {});
+  t.after(() => { server.closeAllConnections(); server.close(); setOrchardDoor(null); });
+  await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+  t.mock.timers.enable({ apis: ['Date'], now: V.ts * 1000 });
+  const r = await post(server.address().port, V.call.path, V.call.body, V.call.headers);
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.text, V.answer);
+});
+
+test('rows, bytes and the edition they are of, for any question; no price', async (t) => {
+  const { a, port } = await serve(t);
+  const lines = rowsTo(10);
+  const sha = JSON.parse(fs.readFileSync(path.join(a.copyOf(1), 'meta.json'), 'utf8')).sha256;
+  const red = lines.filter((_, n) => n % 2);
+  for (const [question, expected] of [
+    [ROWS, lines], [RED, red], [{ buy: 'whole' }, lines], [{ ...RED, limit: 2 }, red.slice(0, 2)], [{ ...ROWS, q: 'nothing like it' }, []],
+    [{ ...ROWS, sort: { field: 'n', dir: 'desc' }, limit: 1 }, lines.slice(-1)],
+  ]) {
+    const r = await price(port, question);
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { dataset: 'apples', edition: 1, editionSha256: sha, ...sizeOf(expected) }, JSON.stringify(question));
+    assert.match(r.headers['cache-control'], /no-store/);
+  }
+});
+
+// ── who may ask ─────────────────────────────────────────────────────────────
+
+test('whatever is wrong with the signature or the seller, the answer is one and the same 403, and nothing is counted', async (t) => {
+  const { gate, port } = await serve(t, { hooks: { a: SECRET.a } });
+  const body = JSON.stringify({ seller: IA, dataset: 'apples', edition: 1, question: RED });
+  const naming = (over) => JSON.stringify({ ...JSON.parse(body), ...over });
+  const to = (iAddress, dataset, text, headers) => post(port, pathOf(iAddress, dataset), text, headers);
+  const unknown = 'iUnknownAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const good = signed(body, SECRET.a);
+  const bodyOnly = `sha256=${createHmac('sha256', SECRET.a).update(body).digest('hex')}`;
+  const refused = {
+    unsigned: await to(IA, 'apples', body, {}),
+    'the signature without its time': await to(IA, 'apples', body, { 'X-Webhook-Signature-Timestamped': good['X-Webhook-Signature-Timestamped'] }),
+    'only the old kind of signature': await to(IA, 'apples', body, { 'X-Webhook-Signature': bodyOnly }),
+    old: await to(IA, 'apples', body, signed(body, SECRET.a, now() - 302)),
+    'from the future': await to(IA, 'apples', body, signed(body, SECRET.a, now() + 302)),
+    'another time than the one that is signed': await to(IA, 'apples', body, { ...good, 'X-Webhook-Timestamp': String(now() - 5) }),
+    'another seller\'s secret': await to(IA, 'apples', body, signed(body, SECRET.b)),
+    'another body': await to(IA, 'apples', naming({ edition: 2 }), good),
+    'signed for another dataset': await to(IA, 'book', body, good),
+    'signed for another seller': await to(IA, 'apples', naming({ seller: IB }), signed(naming({ seller: IB }), SECRET.a)),
+    'a seller who is not here': await to(unknown, 'apples', naming({ seller: unknown }), signed(naming({ seller: unknown }), SECRET.a)),
+    'a seller without a webhook': await to(IB, 'apples', naming({ seller: IB }), signed(naming({ seller: IB }), SECRET.b)),
+    'not JSON': await to(IA, 'apples', 'no', signed('no', SECRET.a)),
+    null: await to(IA, 'apples', 'null', signed('null', SECRET.a)),
+  };
+  const first = refused.unsigned;
+  assert.equal(first.status, 403);
+  assert.deepEqual(Object.keys(first.json), ['error', 'message']);
+  for (const [why, r] of Object.entries(refused)) assert.deepEqual(r, first, why);
+  assert.equal(gate.asked, 0);
+  // Almost too old is not too old, and an agent's webhook may come later than its dataset.
+  assert.equal((await to(IA, 'apples', body, signed(body, SECRET.a, now() - 290))).status, 200);
+});
+
+test('each seller\'s call is answered from that seller\'s own copy', async (t) => {
+  const { port } = await serve(t, { agentA: { lines: rowsTo(4) } });
+  assert.equal((await price(port, ROWS)).json.rows, 4);
+  assert.equal((await price(port, ROWS, { seller: IB, secret: SECRET.b })).json.rows, 10);
+});
+
+test('a body that is far too long is not read to its end', async (t) => {
+  const { gate, port } = await serve(t);
+  const body = JSON.stringify({ seller: IA, dataset: 'apples', edition: 1, question: RED, more: 'x'.repeat(64 * 1024) });
+  const r = await post(port, pathOf(IA, 'apples'), body, signed(body, SECRET.a)).catch(() => ({ status: 413 }));
+  assert.equal(r.status, 413);
+  assert.equal(gate.asked, 0);
+});
+
+// ── which edition ───────────────────────────────────────────────────────────
+
+test('a question about the edition that Junction41 still sells is answered after the next one is published', async (t) => {
+  const { a, port } = await serve(t);
+  await a.publish(rowsTo(30));
+  for (const [edition, rows] of [[1, 10], [2, 30]]) {
+    const content = rowsTo(rows).map((l) => `${l}\n`).join('');
+    const r = await price(port, ROWS, { edition });
+    assert.deepEqual(r.json, { dataset: 'apples', edition, editionSha256: createHash('sha256').update(content).digest('hex'), rows, bytes: Buffer.byteLength(content) });
+  }
+});
+
+test('an edition without a copy: changed when another one is on sale, and the seller\'s trouble when it is still this one', async (t) => {
+  const { a, gate, port } = await serve(t);
+  await a.publish(rowsTo(30));
+  const said = [];
+  t.mock.method(console, 'error', (line) => said.push(line));
+  for (const edition of [3, 1]) {
+    if (edition === 1) fs.rmSync(a.copyOf(1), { recursive: true });
+    const r = await price(port, ROWS, { edition });
+    assert.deepEqual([r.status, r.json.error], [409, 'DATASET_EDITION_CHANGED'], r.text);
+  }
+  assert.deepEqual([(await price(port, ROWS, { dataset: 'pears' })).status, said], [409, []]);
+  fs.truncateSync(path.join(a.copyOf(2), 'rows.jsonl'), 5);
+  const r = await price(port, ROWS, { edition: 2 });
+  assert.deepEqual([r.status, r.json.error], [404, 'DATASET_UNAVAILABLE'], r.text);
+  assert.match(said.join('\n'), /"apples", edition 2, is missing or damaged/);
+  assert.equal(gate.asked, 0);
+});
+
+test('a copy that turns out to be damaged gives no number, and none is kept', async (t) => {
+  const { a, gate, port } = await serve(t);
+  t.mock.method(console, 'error', () => {});
+  const file = path.join(a.copyOf(1), 'rows.jsonl');
+  const whole = fs.readFileSync(file);
+  fs.writeFileSync(file, Buffer.concat([Buffer.from('x'), whole.subarray(1)]));
+  const r = await price(port, ROWS);
+  assert.deepEqual([r.status, r.json.error], [404, 'DATASET_UNAVAILABLE'], r.text);
+  fs.writeFileSync(file, whole);
+  assert.equal((await price(port, ROWS)).json.rows, 10);
+  assert.equal(gate.asked, 2);
+});
+
+// ── what can be asked ───────────────────────────────────────────────────────
+
+test('a question that does not fit is refused, with the reason, before anything is read', async (t) => {
+  const { gate, port } = await serve(t);
+  for (const [question, why, over] of [
+    [{ buy: 'rows', where: [{ field: 'price', op: 'eq', value: 1 }] }, /where\[0\]\.field is not a field/], [{ ...ROWS, limit: 20001 }, /limit/], [undefined, /must be an object/],
+    [ROWS, /sold as one file/, { dataset: 'book' }], [ROWS, /edition/, { edition: '1' }], [ROWS, /edition/, { edition: 0 }],
+  ]) {
+    const r = await price(port, question, over);
+    assert.deepEqual([r.status, r.json && r.json.error], [400, 'DATASET_QUESTION'], r.text);
+    assert.match(r.json.message, why);
+  }
+  assert.deepEqual((await price(port, { buy: 'whole' }, { dataset: 'book' })).json.bytes, 'A whole text.'.length);
+  assert.equal(gate.asked, 0);
+});
+
+test('more rows than one sale holds: 413, and the second time without reading', async (t) => {
+  const { gate, port } = await serve(t, { agentA: { lines: rowsTo(20001) } });
+  for (let i = 0; i < 2; i++) {
+    const r = await price(port, ROWS);
+    assert.deepEqual([r.status, r.json.error], [413, 'DATASET_SALE_TOO_LARGE'], r.text);
+  }
+  assert.equal(gate.asked, 1);
+  assert.equal((await price(port, { ...ROWS, limit: 20000 })).json.rows, 20000);
+});
+
+// ── the work it makes ───────────────────────────────────────────────────────
+
+test('a counted question is not counted again, however it is written; another question or edition is', async (t) => {
+  const { a, gate, port } = await serve(t);
+  await price(port, RED);
+  assert.equal((await price(port, { q: '', where: [{ value: 'red', op: 'eq', field: 'color' }], buy: 'rows' })).json.rows, 5);
+  assert.equal(gate.asked, 1);
+  await price(port, { ...RED, limit: 1 });
+  assert.equal(gate.asked, 2);
+  await a.publish(rowsTo(30));
+  assert.equal((await price(port, RED, { edition: 2 })).json.rows, 15);
+  assert.equal(gate.asked, 3);
+});
+
+test('two sellers with the same file and other fields don\'t share a count', async (t) => {
+  // q looks only in the text columns that the seller declares.
+  const { gate, port } = await serve(t, { agentA: { fields: [FIELDS[0]] } });
+  assert.equal((await price(port, { ...ROWS, q: 'row 3' })).json.rows, 0);
+  assert.equal((await price(port, { ...ROWS, q: 'row 3' }, { seller: IB, secret: SECRET.b })).json.rows, 1);
+  assert.equal(gate.asked, 2);
+});
+
+test('Junction41\'s calls have no limit per address, and the same question at the same time is counted once', async (t) => {
+  const { gate, port } = await serve(t);
+  const same = await Promise.all(Array.from({ length: 5 }, () => price(port, RED)));
+  assert.deepEqual(same.map((r) => r.json.rows), [5, 5, 5, 5, 5]);
+  assert.equal(gate.asked, 1);
+  for (let n = 0; n < 70; n++) assert.equal((await price(port, { ...ROWS, where: [{ field: 'n', op: 'lte', value: n }] })).status, 200);
+});
+
+test('a door with no place left says so, and when to come back', async (t) => {
+  const inner = createScanGate({ max: 1, queue: 0 });
+  const { port } = await serve(t, { gate: inner });
+  const release = await inner.acquire();
+  const r = await price(port, RED);
+  assert.deepEqual([r.status, r.json.error, r.headers['retry-after']], [503, 'DATASET_BUSY', '5'], r.text);
+  release();
+  assert.equal((await price(port, RED)).json.rows, 5);
+});
+
+test('a count that takes long: told so, and asking again gets the same count without a second place', async (t) => {
+  const { gate, port } = await serve(t, { priceWaitMs: 150 });
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  for (let i = 0; i < 2; i++) {
+    const r = await price(port, RED);
+    assert.deepEqual([r.status, r.json], [202, { counting: true }]);
+  }
+  const third = price(port, RED);
+  setTimeout(open, 30);
+  assert.equal((await third).json.rows, 5);
+  assert.equal(gate.asked, 1);
+});
+
+test('the wait is 4 seconds, and ends with the count', async (t) => {
+  const { gate, port } = await serve(t);
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  const started = performance.now();
+  assert.equal((await price(port, RED)).status, 202);
+  const waited = performance.now() - started;
+  assert.ok(waited > 3900 && waited < 6000, `${waited} ms`);
+  open();
+  assert.equal((await price(port, RED)).json.rows, 5);
+});
+
+test('a count that is done leaves no timer behind', async (t) => {
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const before = timers();
+  const sizeOf = createQuestionCounts({ gated: async () => ({ rows: 1, bytes: 2 }), countCache: createCountCache(), waitMs: 60_000 });
+  assert.deepEqual(await sizeOf({ datasetId: 'd', number: 1, sha256: 'a'.repeat(64), fields: [] }, ROWS), { rows: 1, bytes: 2 });
+  assert.equal(timers(), before);
+});
+
+test('a caller who hangs up: the count goes on, and its answer is kept', async (t) => {
+  const { gate, port } = await serve(t);
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  const body = JSON.stringify({ seller: IA, dataset: 'apples', edition: 1, question: RED });
+  const req = http.request({ host: '127.0.0.1', port, path: pathOf(IA, 'apples'), method: 'POST', agent: false, headers: signed(body, SECRET.a) });
+  req.on('error', () => {});
+  req.end(body);
+  while (gate.asked === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  req.destroy();
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  gate.hold = null;
+  assert.equal((await price(port, RED)).json.rows, 5);
+  assert.equal(gate.asked, 1);
+});
