@@ -173,7 +173,7 @@ test('the secret is on the disk itself before a key is made of it, and one that 
   const { fsyncSync } = fs;
   t.mock.method(fs, 'fsyncSync', (fd) => { flushed.push(fs.fstatSync(fd).isDirectory() ? 'folder' : 'file'); fsyncSync(fd); });
   ensureSeed(path.join(dir, 'a', 'new', 'one'));
-  assert.deepEqual(flushed, ['folder', 'file', 'folder']);
+  assert.deepEqual(flushed, ['folder', 'folder', 'folder', 'file', 'folder'], 'each of the three new folders has its name');
   fs.chmodSync(dir, 0o500);
   try { assert.throws(() => ensureSeed(dir), { code: 'EACCES' }); } finally { fs.chmodSync(dir, 0o700); }
 });

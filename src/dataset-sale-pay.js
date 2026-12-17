@@ -5,9 +5,10 @@
  *
  * Before any money moves, and before a payment that was cut off is sent again, everything is looked at anew (`check`): the
  * order stands, this computer can open its data, what the seller stored is what was ordered and the seller signed for it,
- * and Junction41 asks for no more than what was agreed to, for an address of the seller. What was ordered and agreed to is
- * in the purchase's own file (dataset-sale-buyer.js), and is never taken from an answer. The payment is payJobOnce's
- * (hire-payment.js): both parts in one transaction. The purchase's file gets these steps:
+ * and Junction41 asks for no more than what was agreed to, for an address of the seller. Who the seller is, this computer's
+ * own chain source says. What was ordered and agreed to is in the purchase's own file (dataset-sale-buyer.js). Neither is
+ * ever taken from an answer of Junction41. The payment is payJobOnce's (hire-payment.js): both parts in one transaction.
+ * The purchase's file gets these steps:
  *
  *   paying     a payment may have gone out
  *   paid       Junction41 has it on record
@@ -21,10 +22,11 @@ const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
 } = require('./dataset-sale-buyer');
 const { sameCurrency } = require('./dataset-price');
-const { loadSellerRecipientSet, printableText } = require('./hire');
+const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, othersOf } = require('./hire-payment');
 const { mustOpen } = require('./sale-key');
+const { payableAddresses } = require('./seller-address');
 const { hashes } = require('./sovdata-hashes');
 const { networkCurrency } = require('./wallet');
 
@@ -51,36 +53,48 @@ async function ask(call) {
 
 // ── before money moves ──────────────────────────────────────────────────────
 
-/** What the seller stored is what was ordered here, by its manifest, and the seller signed for that one. */
+/** How many changes of an identity are looked at for an older key. What a seller offers is in there too, so each change of that counts. */
+const EARLIER_STATES = 10;
+
+/** What the seller stored is what was ordered here, by its manifest, and the seller signed for that one. Gives the seller's identity as it is now. */
 async function checkDelivery(o) {
   const { state: { jobId, seller, jobHash, terms, termsHash, price }, client, checker, network } = o;
+  const endsOn = minute(Date.parse(o.payBy) + DAY_MS);
   const wrong = (what) => no('PAY_MANIFEST_WRONG', `What the seller stored isn't what you ordered: ${what}.`,
-    `Nothing was paid. Don't pay for this order in another way either: it ends by itself on ${minute(Date.parse(o.payBy) + DAY_MS)}. Tell support, and order from another seller.`);
+    `Nothing was paid. Don't pay for this order in another way either: it ends by itself on ${endsOn}. Tell support, and order from another seller.`);
+  const notChecked = (reason) => Object.assign(no('PAY_NOT_CHECKED', `Whether the seller signed for what is stored couldn't be checked, because the Verus node that this computer asks didn't give a usable answer (${reason}).`,
+    `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}. If it stays like this, look at rpc_url under [chain] in config.toml.`), { passes: true });
   const { manifest, signature, signedAt, parts } = await ask(() => client.getSealedDelivery(jobId));
   const checked = checkManifest(manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
   if (!checked.ok) throw wrong(checked.message.replace(/\.$/, ''));
   const promised = checked.manifest.parts;
   if (parts.length !== promised.length || parts.some((p, i) => p.bytes !== promised[i].bytes || p.sha256 !== promised[i].sha256)) throw wrong('the parts that Junction41 has aren\'t those that the seller signed for');
   const who = await ask(() => checker.checkIdentity(seller));
-  if (!who.ok && who.reason !== 'revoked') {
-    throw Object.assign(no('PAY_NOT_CHECKED', `Whether the seller signed for what is stored couldn't be checked, because the Verus node that this computer asks didn't give a usable answer (${who.reason}).`,
-      `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}. If it stays like this, look at rpc_url under [chain] in config.toml.`), { passes: true });
-  }
+  if (!who.ok && who.reason !== 'revoked') throw notChecked(who.reason);
   const text = buildDeliverMessage({ jobHash, deliveryHash: manifestHash(checked.manifest, hashes), timestamp: signedAt });
-  let isSigned = false;
-  try { isSigned = who.ok && verifyIdentitySig(who.state, text, signature, 'signmessage', { signerIAddress: seller, network }); } catch { /* what can't be read is no signature */ }
-  if (!isSigned) throw wrong(who.ok ? 'it isn\'t signed by the seller' : 'the seller\'s identity is revoked');
+  const isSignedBy = (state) => {
+    try { return verifyIdentitySig(state, text, signature, 'signmessage', { signerIAddress: seller, network }); } catch { return false; /* what can't be read is no signature */ }
+  };
+  let was = who.state;
+  for (let i = 0; was && !isSignedBy(was); i++) {
+    try { was = i < EARLIER_STATES ? await checker.stateBefore(seller, was.height) : null; } catch (e) { throw notChecked(e.code); }
+  }
+  if (!was) throw wrong('it isn\'t signed by the seller');
+  // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
+  if (!who.ok) throw no('PAY_SELLER_CHANGED', 'The seller has revoked their identity since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
+  if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and a new one works.`);
+  return who.state;
 }
 
 /** One part of the payment is on record, and the other is missing. This program only sends both at once. */
 function partMissing(o, { payment }) {
   const [there, missing] = payment.txid ? ['your payment to the seller', 'its own fee'] : ['its fee', 'the payment to the seller'];
-  return no('PAY_PART_MISSING', `Junction41 has ${there} for this order on record, but not ${missing}.`,
-    `${o.reportSaid ? `${o.reportSaid} ` : ''}Nothing was sent now. Pay the missing part on the website: this command pays both parts at once, and would pay the other one twice.`);
+  return Object.assign(no('PAY_PART_MISSING', `Junction41 has ${there} for this order on record, but not ${missing}.`,
+    `${o.reportSaid ? `${o.reportSaid} ` : ''}Nothing was sent now. Pay the missing part on the website: this command pays both parts at once, and would pay the other one twice.`), { isForPayers: true });
 }
 
-/** Junction41 asks for what was agreed to, and for an address of the seller. */
-async function checkInvoice(o, job) {
+/** Junction41 asks for what was agreed to, and for an address of the seller, whose identity this is. */
+async function checkInvoice(o, job, identity) {
   const { state: { seller, price }, client } = o;
   let invoice;
   try { invoice = await ask(() => client.getPaymentQr(job.id, 'combined')); } catch (e) {
@@ -91,23 +105,27 @@ async function checkInvoice(o, job) {
   const { agentPayment: toSeller, feePayment: fee, currency } = invoice;
   const asksForMore = coins(toSeller?.amount) !== exact(costOf(o.state).amount) || !(coins(fee?.amount) > 0n) || coins(fee.amount) > exact(price.fee) || !sameCurrency(currency, price.currency);
   if (asksForMore) throw no('PAY_INVOICE_DIFFERS', 'Junction41 asks for something else than what you agreed to when you ordered.', 'Nothing was paid. Don\'t pay it in another way either, and tell support.');
-  const shown = await ask(() => client.getAgentPaymentAddress(seller));
-  const recipients = await loadSellerRecipientSet(client, seller, [shown?.address, shown?.iAddress]);
-  if (!recipients.includes(toSeller.address) || toSeller.address !== job.payment.address || fee.address !== job.payment.platformFeeAddress) {
-    throw no('PAY_ADDRESS_MISMATCH', 'The address to pay to isn\'t one of the seller\'s, or the one for the fee isn\'t Junction41\'s.', 'Nothing was paid. Don\'t pay there in another way either, and tell support.');
-  }
+  const recipients = payableAddresses(seller, identity);
+  const dontPay = (why) => no('PAY_ADDRESS_MISMATCH', why, 'Nothing was paid. Don\'t pay there in another way either, and ask support.');
+  if (!recipients.includes(toSeller.address)) throw dontPay('The address that Junction41 names isn\'t the seller\'s.');
+  if (toSeller.address !== job.payment.address || fee.address !== job.payment.platformFeeAddress) throw dontPay('Junction41 names two addresses for the same payment.');
   return { recipients, outputs: [toSeller, fee].map(({ address, amount }) => ({ address, amount })) };
 }
 
-/** The last look before money moves: {txid} if Junction41 has a payment by now, else what to pay. */
-async function check(o) {
+/** The job, if it has a payment by now or takes one. */
+async function openJob(o) {
   const job = await ask(() => jobById(o, o.state.jobId));
-  if (job.payment.txid) return { txid: job.payment.txid };
-  const why = whyNotPayable(job);
+  const why = job.payment.txid ? null : whyNotPayable(job);
   if (why) throw no(why.code, why.message, `Nothing was paid now. ${why.then}`);
+  return job;
+}
+
+/** Everything that must be right before money moves: {txid} if Junction41 has a payment by now, else what to pay. */
+async function check(o) {
+  const job = await openJob(o);
+  if (job.payment.txid) return { txid: job.payment.txid };
   await mustOpen(o.agentDir, o.keys.iAddress, o.state);
-  await checkDelivery(o);
-  return checkInvoice(o, job);
+  return checkInvoice(o, job, await checkDelivery(o));
 }
 
 // ── the payment ─────────────────────────────────────────────────────────────
@@ -122,7 +140,13 @@ function partsFor(o, job) {
 }
 
 /** A payment from before: the owner's, if they name one, or one that was begun here. Null if there is none. */
-const finishEarlier = (o, job) => locked(o, () => (o.txid ? adoptPayment({ ...partsFor(o, job), txid: o.txid }) : resumeJobPayment(partsFor(o, job))));
+const finishEarlier = (o, job) => locked(o, () => {
+  const parts = partsFor(o, job);
+  const state = readPurchase(purchaseFile(o.agentDir, o.state)) ?? o.state;
+  // A run that was stopped after the payment's note had no time for the purchase's step.
+  if (['hired', 'sealed'].includes(state.step) && attemptsOf(parts.dir, job.id) > 0) save(o, { ...state, step: 'paying' });
+  return o.txid ? adoptPayment({ ...parts, txid: o.txid }) : resumeJobPayment(parts);
+});
 
 /** A new payment, as payJobOnce ends it. Throws only when nothing was sent. */
 function payNow(o, job) {
@@ -131,11 +155,12 @@ function payNow(o, job) {
     const before = o.state;
     await o.freeWallet();
     const parts = partsFor(o, job);
-    let found;
+    const found = await check(o); // it may take long, and other payments may leave the wallet meanwhile
+    if (found.txid) return {};
     try {
       return await payJobOnce({
         ...parts, again: o.payAgain, force: o.force,
-        askPlatform: async () => { found = await check(o); return found.txid; },
+        askPlatform: async () => (await openJob(o)).payment.txid,
         send: (onBuilt) => {
           const [{ address, amount }] = found.outputs;
           // The ledger counts a payment that may have gone out; the one that replaces it needs room beside it.
@@ -160,8 +185,8 @@ function moneyBack({ payment, currency }) {
   return [
     payment.sellerRefund && owed(payment.sellerRefund),
     payment.platformFeeReturnNote,
-    ...payment.paidTwice.map((p) => `You paid twice (transaction ${p.txid}). ${p.part === 'seller' ? owed(p) : `${p.amount} ${currency} of it are Junction41's fee. ${p.message}`}`),
-    ...payment.overpaid.map((p) => p.message),
+    ...(payment.paidTwice ?? []).map((p) => `You paid twice (transaction ${p.txid}). ${p.part === 'seller' ? owed(p) : `${p.amount} ${currency} of it are Junction41's fee. ${p.message}`}`),
+    ...(payment.overpaid ?? []).map((p) => p.message),
   ].filter(Boolean);
 }
 
@@ -176,6 +201,8 @@ async function ended(o, job, why) {
 
 async function isYours(o, job) {
   if (['hired', 'sealed', 'paying', 'paid'].includes(o.state.step)) await keep(o, { step: 'released' });
+  const settled = await settlePayment(partsFor(o, job)).catch(() => null); // the data is theirs, whatever the disk says
+  if (settled?.ok) o.sent = { ...o.sent, otherTxid: undefined, openTxid: undefined, ...othersOf(settled) };
   const next = `j41-dispatcher data-open ${o.buyerId} ${job.id}`;
   return { ok: true, code: 'PAID', message: ['It is paid for, and the data is yours.', ...moneyBack(job), `Open it with: ${next}`].join(' '), next, txid: job.payment.txid };
 }
@@ -223,8 +250,8 @@ async function goOn(o, tell) {
   if (earlier?.ok) return null;
   if (why) return ended(o, job, why);
   if (hasBegun(o.state) && !earlier && !o.payAgain) {
-    throw no('PAY_UNKNOWN', 'A payment for this order was begun here, and the note about it is gone, so nobody can say what became of it.',
-      `Nothing was sent now. Look at your wallet's transactions. If it is there: ${payAgainWith(o)} --txid <id>. If it never went out: ${payAgainWith(o)} --pay-again`);
+    throw Object.assign(no('PAY_UNKNOWN', 'A payment for this order was begun here, and the note about it is gone, so nobody can say what became of it.',
+      `Nothing was sent now. Look at your wallet's transactions. If it is there: ${payAgainWith(o)} --txid <id>. If it never went out: ${payAgainWith(o)} --pay-again`), { isForPayers: true });
   }
   if (!sameCurrency(networkCurrency(o.network), o.state.price.currency)) {
     throw no('PAY_CURRENCY', `This data is priced in ${o.state.price.currency}, and this program only pays in ${networkCurrency(o.network)}.`, 'Nothing was paid. Pay for it on the website, with your wallet.');
@@ -288,10 +315,10 @@ async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { se
   const o = { ...options, now, sleep, lockWaitMs, start: now() };
   const end = ({ ok, code, message, txid, next }) => ({
     ok, code, message: printableText(message, 1500), ...factsOf(o.state), ...(txid && { txid }), ...(next && { next }),
-    ...(o.sent?.resumed && { resumed: true }), ...(o.sent?.otherTxid && { otherTxid: o.sent.otherTxid }),
+    ...(o.sent?.resumed && { resumed: true }), ...othersOf(o.sent),
   });
   let told = null;
-  const tell = (line) => { if (line !== told) o.say(`  ${line}`); told = line; };
+  const tell = (line) => { if (line !== told) o.say(`  ${printableText(line, 1500)}`); told = line; };
   try {
     o.state = await purchaseOf(o);
     Object.assign(o, { asked: o.state.asked, payBy: o.state.payBy });
@@ -301,14 +328,17 @@ async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { se
         if (done) return end(done);
       } catch (e) {
         if (!e.passes || !(o.now() + nap <= waitsUntil(o))) throw e;
-        tell(`${printableText(reasonOf(e), 500)} It is tried again.`);
+        tell(`${reasonOf(e)} It is tried again.`);
       }
       await o.sleep(nap);
     }
   } catch (e) {
     const goOnWith = o.state ? ` Go on with: ${payAgainWith(o)}` : '';
-    const words = hasBegun(o.state ?? {}) ? `${reasonOf(e)} A payment for this order may be on its way, so don't pay in another way.${goOnWith}` : `Nothing was sent now. ${reasonOf(e)}${goOnWith}`;
-    return end({ ok: false, code: e.code || 'PAY_FAILED', message: e.why ? e.message : words });
+    let { message } = e;
+    // A refusal is for somebody who hasn't paid, unless it says otherwise.
+    if (hasBegun(o.state ?? {}) && !e.isForPayers) message = `${reasonOf(e)} A payment for this order may be on its way, so don't pay in another way.${goOnWith}`;
+    else if (!e.why) message = `Nothing was sent now. ${reasonOf(e)}${goOnWith}`;
+    return end({ ok: false, code: e.code || 'PAY_FAILED', message });
   }
 }
 

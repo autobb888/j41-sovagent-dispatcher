@@ -330,7 +330,10 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     return result;
   }
 
-  return { checkIdentity, checkSellerIntake };
+  /** The identity before the change at `height`, by this computer's own chain source alone. Null if it had none. Throws when that doesn't answer. */
+  const stateBefore = async (iaddr, height) => (height > 1 ? chainvue.getIdentityAt(iaddr, height - 1) : null);
+
+  return { checkIdentity, stateBefore, checkSellerIntake };
 }
 
 module.exports = {

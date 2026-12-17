@@ -59,13 +59,15 @@ async function listen(handle) {
 
 /** The identities of the world and the height of its chain, as both sources give them. `lie` changes what the chain source says. */
 function createIdentities() {
-  const all = new Map();
+  const all = new Map(); // each with what it was, and since which height
+  const historyOf = (iAddress, height = Infinity) => (all.get(iAddress) || []).filter((e) => e.height <= height);
   return {
     height: CHAIN.blocks,
-    add: ({ iAddress, address }, over = {}) => all.set(iAddress, {
+    add: ({ iAddress, address }, over = {}, height = 900) => all.set(iAddress, [...historyOf(iAddress, height - 1), { height, identity: {
       identityaddress: iAddress, primaryaddresses: [address], minimumsignatures: 1, revocationauthority: iAddress, recoveryauthority: iAddress, flags: 0, ...over,
-    }),
-    get: (iAddress) => all.get(iAddress),
+    } }]),
+    get: (iAddress) => historyOf(iAddress).at(-1)?.identity,
+    historyOf,
   };
 }
 
@@ -77,7 +79,11 @@ async function serveChain(identities) {
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result, error: null })); };
     if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
     else if (method === 'getblockcount') answer(identities.height);
-    else answer({ identity: chain.lie(identities.get(params[0])), blockheight: 900, status: 'active' });
+    else {
+      const was = identities.historyOf(...params).at(-1);
+      if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active' });
+      else { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result: null, error: { code: -5, message: 'Identity not found' } })); }
+    }
   });
   return Object.assign(chain, server);
 }
@@ -99,7 +105,7 @@ function createSaleRoutes(identities) {
   const refusal = (status, code, more) => ({ status, code, ...more });
   const routes = [
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
-    ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id) => ({ data: { history: [{ height: 900, identity: identities.get(id) }] } })],
+    ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'part', putPart],
     ['DELETE', /^\/v1\/jobs\/([^/]+)\/sealed\/1$/, 'clear', clear],
