@@ -67,10 +67,8 @@ test('an order is answered when the webhook says it, when the program starts, an
     assert.equal(r.events('job.accepted').filter(({ jobId }) => jobId === job.view.id).length, 1);
   }
   r.nothingStarted();
-  // Where a refund may go, for as long as the sale can be complained about.
-  const allowed = JSON.parse(fs.readFileSync(path.join(r.home, '.j41', 'financial-allowlist.json'))).active_jobs;
-  assert.deepEqual(allowed.map(({ jobId, address }) => [jobId, address]), [first, second].map(({ view }) => [view.id, view.buyerVerusId]));
-  for (const { until } of allowed) assert.ok(Date.parse(until) > Date.now() + 8 * 86400e3 && Date.parse(until) < Date.now() + 9 * 86400e3, until);
+  // A sale allows no address for refunds: the owner's approval of one does.
+  assert.equal(fs.existsSync(path.join(r.home, '.j41', 'financial-allowlist.json')), false);
 
   // Paid: said once, by the webhook and by every poll after it, and by a program that starts later.
   await r.release(second);
