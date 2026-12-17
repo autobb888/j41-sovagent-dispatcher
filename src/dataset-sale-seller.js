@@ -6,6 +6,8 @@
  *
  *   <agentDir>/datasets/sales/<jobId>.json   how far the sale is. Written before each step that others can see.
  *   <agentDir>/datasets/sales/<jobId>/       its parts, named 1, 2, 3. The folder is there as long as the sale is open.
+ *   <agentDir>/datasets/sales/<jobId>.lock   a program is at work on it. Not while the sale waits.
+ *   <agentDir>/datasets/sales/<jobHash>      a link to the file of the sale that this hire was signed for.
  *
  *   step       what has happened                              what a program does that finds it after a restart
  *   offered    nothing yet, or it waits                       the checks
@@ -19,16 +21,21 @@
  * Junction41 isn't trusted with the address, the price or the question: they count as the buyer signed them, and whose
  * signature it is says the dispatcher's own chain source.
  *
+ * Only what is read and wrong, or isn't there, is a reason to decline. What can't be read, and what Junction41 or the
+ * chain don't say, may be different in an hour: the sale waits.
+ *
  * Checks, sealing and uploads each have a lane, one sale at a time. So an upload that lasts holds up other uploads, part
- * by part, and no sale's checks or sealing. A sale that waits is in no lane.
+ * by part, and no sale's checks or sealing. A sale that waits is in no lane, and neither is one whose buyer's signature is
+ * being checked: how long that takes is up to others.
  */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { saleTerms, saleAmount, checkQuestion, manifestHash, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { recordsOnSale, publishedCopy, publishedEditions, editionDir } = require('./dataset-editions');
+const { recordsOnSale, publishedCopy, publishedEditions, editionDir, isThere, ifThere } = require('./dataset-editions');
 const { sameCurrency } = require('./dataset-price');
 const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
@@ -42,6 +49,8 @@ const SEAL_NETWORK = 'verustest';
 const DELIVERY = 1;
 const STEPS = ['offered', 'checked', 'sealed', 'uploaded', 'declining'];
 const DONE = ['posted', 'declined', 'over'];
+/** The steps whose parts on the disk are needed, since their manifest is written down. */
+const WITH_PARTS = ['sealed', 'uploaded'];
 /** How long a sale waits for its seller. Then Junction41 ends it. */
 const SALE_MS = 24 * 3600 * 1000;
 const FIRST_WAIT_MS = 2000;
@@ -51,6 +60,11 @@ const MAX_PATIENCE_S = 900;
 const TELL_AGAIN_MS = 3600 * 1000;
 /** A part that Junction41 lost right after it had looked is "there" for a minute more. */
 const LOST_PART_S = 60;
+/** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
+const SIGNATURE_BLOCKS = 4;
+const BLOCK_S = 60;
+/** The times in a lock and in /proc are only so exact. */
+const CLOCK_SLACK_MS = 2000;
 const COUNT_MAX_MS = 180_000;
 /** How long each piece of work in the worker thread may take. */
 const WORKER_MAX_MS = { seal: 10 * 60_000, hashOfFile: 10 * 60_000, readPart: 120_000, canSealTo: 60_000, save: 60_000 };
@@ -72,10 +86,11 @@ const ROW_KEY = 'so the rows can\'t be proved. Put the key back from a backup. W
 /** What each `why` means to the seller, and what to do. `detail` is a code, never a text from outside. */
 const WAITING = {
   CHAIN_SOURCE: (id, detail) => `the buyer's signature can't be checked on the chain yet (${detail}). If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`,
+  BUYER_SIGNATURE: () => `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks. Nothing to do`,
   CATALOG_UNREADABLE: (id) => `your published catalog can't be read. ${REPAIR(id)}`,
   DATASET_BUSY: () => 'too many questions are being counted. Nothing to do',
   DATASET_COUNT_STALLED: () => 'the disk didn\'t answer for 3 minutes. Look at the disk that your datasets are on',
-  DATASET_COPY_DAMAGED: (id) => `the copy of the edition that was bought is damaged. ${REPAIR(id)}`,
+  DATASET_COPY_DAMAGED: (id) => `the copy of the edition that was bought is missing or damaged. ${REPAIR(id)}`,
   DATASET_ROW_KEY_MISSING: () => `datasets/row-salt.key is missing, ${ROW_KEY}`,
   DATASET_ROW_KEY_DAMAGED: () => `datasets/row-salt.key is damaged, ${ROW_KEY}`,
   DATASET_ROW_KEY_UNREADABLE: () => 'datasets/row-salt.key can\'t be read, so the rows can\'t be proved. Give this program the right to read it',
@@ -90,10 +105,21 @@ const WAITING = {
   STORAGE_ALLOWANCE: () => 'your sales take up all the room that you have at Junction41. Room comes free as they end',
   PARTS_LOST: () => 'Junction41 lost some of the data, and it is sent again. Nothing to do',
   INVALID_TIMESTAMP: () => 'Junction41 says that the time of this computer is wrong. Set its clock',
-  JUNCTION41_UNAVAILABLE: (id, detail) => `Junction41 doesn't answer (${detail}). Nothing to do`,
+  JUNCTION41_UNAVAILABLE: (id, detail) => `Junction41 doesn't answer as it should (${detail}). Nothing to do`,
   JUNCTION41_REFUSES: (id, detail) => `Junction41 refuses it (${detail}). Update this program, or tell support`,
+  SELLER_REVOKED: () => 'your identity is revoked on the chain, so Junction41 takes nothing from it. Recover the identity with its recovery authority',
+  SELLER_SUSPENDED: () => 'Junction41 has suspended this agent. Ask support',
+  SIGNING_FAILED: (id, detail) => `the data is ready and can't be signed (${detail}). Look at the agent's key in its folder, or at the signing broker`,
 };
-const MEANWHILE = 'The buyer hasn\'t been asked to pay. It is tried again every few minutes, until Junction41 ends the sale after 24 hours.';
+/** What it means for the buyer, by the step that the sale has reached. */
+function meanwhile(step) {
+  const again = 'It is tried again every few minutes';
+  const until = `${again}, until Junction41 ends the sale after 24 hours.`;
+  if (!step) return `${again}.`; // not even that can be said
+  if (step === 'uploaded') return `The buyer can pay as soon as Junction41 has taken your signature for the data. ${until}`;
+  if (!DONE.includes(step)) return `The buyer hasn't been asked to pay. ${until}`;
+  return `${step === 'over' ? 'The sale is over at Junction41' : 'Junction41 has your answer already'}, and only this program's own note of it is missing. ${again}.`;
+}
 
 /** The code of an answer, if it may be shown. */
 const shownCode = (code) => (/^[A-Za-z0-9_]{1,60}$/.test(String(code)) ? String(code) : 'no code');
@@ -102,7 +128,9 @@ const shownCode = (code) => (/^[A-Za-z0-9_]{1,60}$/.test(String(code)) ? String(
 function refusedCall(e) {
   const { code, statusCode: status, retryAfter: after, details } = e || {};
   const more = { after, detail: shownCode(code), call: { code, details } };
-  if (code === 'SALE_CLOSED' || code === 'NOT_FOUND' || code === 'FORBIDDEN') return Object.assign(new Error(code), { ended: 'over' });
+  if (code === 'SALE_CLOSED' || code === 'NOT_FOUND' || code === 'FORBIDDEN') return wait('JUNCTION41_REFUSES', { ...more, isGone: true });
+  if (code === 'IDENTITY_REVOKED') return wait('SELLER_REVOKED', more);
+  if (code === 'AGENT_SUSPENDED' || code === 'SELLER_SUSPENDED') return wait('SELLER_SUSPENDED', more);
   // Another seal stands already, or an answer was lost: the job says which.
   if (code === 'SALE_SEALED') return wait('JUNCTION41_UNAVAILABLE', { ...more, quiet: true });
   if (code === 'STORAGE_FULL' || code === 'STORAGE_ALLOWANCE' || code === 'INVALID_TIMESTAMP') return wait(code, more);
@@ -113,7 +141,7 @@ function refusedCall(e) {
 
 /** Everything else that stops a step. */
 function failedStep(e) {
-  if (e.why || e.decline || e.ended) return e;
+  if (e.why || e.decline) return e;
   if (e.code === 'ENOSPC' || e.code === 'EDQUOT') return wait('DISK_FULL');
   if (e.syscall) return wait('DISK_ERROR', { detail: shownCode(e.code) });
   if (WAITING[e.code]) return wait(e.code, { detail: e.check });
@@ -123,21 +151,36 @@ function failedStep(e) {
 // ── what the buyer signed ───────────────────────────────────────────────────
 
 const HIRE_MAX = 10_000;
-const HIRE = /^J41-JOB\|To:([^|]*)\|Desc:[^]*\|Ts:\d+\|I request this job and agree to (?:pay upfront before work begins|pay upon delivery|split payment \(50% upfront, 50% on delivery\))\.$/;
-const HIRE_FACTS = new RegExp('\\|Amt:(\\d+\\.\\d{4}) ([^|]+)\\|Fee:\\d+\\.\\d{4} [^|]+\\|Pay:[a-z]+\\|SovGuard:(?:yes|no)'
-  + '\\|Retain:[a-z0-9-]+\\|Train:(?:yes|no)\\|3rdParty:(?:yes|no)\\|DelAttest:(?:yes|no)(?:\\|DataFilter:([0-9a-f]{64}))?\\|Deadline:', 'g');
+/** Number.toFixed(4) for every fee that Junction41 takes: from 1e21 on it writes another form. */
+const FEE = '(?:\\d+\\.\\d{4}|\\d(?:\\.\\d+)?e\\+\\d+|Infinity)';
+const HIRE_FACTS = new RegExp(`\\|Amt:(\\d+\\.\\d{4}) ([^|]+)\\|Fee:${FEE} [^|]+\\|Pay:[a-z]+\\|SovGuard:(?:yes|no)`
+  + '\\|Retain:[a-z0-9-]+\\|Train:(?:yes|no)\\|3rdParty:(?:yes|no)\\|DelAttest:(?:yes|no)(?:\\|DataFilter:([0-9a-f]{64}))?\\|Deadline:');
+const BEFORE_FACTS = /^J41-JOB\|To:([^|]*)\|Desc:([^]*)$/;
+/** A deadline has at most 100 characters, and the facts of a sale more than that. */
+const AFTER_FACTS = /^[^]{1,100}\|Ts:(\d+(?:\.\d+)?)\|I request this job and agree to (?:pay upfront before work begins|pay upon delivery|split payment \(50% upfront, 50% on delivery\))\.$/;
 
 /**
- * Seller, amount and terms out of the text of a hire, or null. The description and the deadline in it are free text and
- * could hold a second set of facts. Then nobody can say which one was meant, and the text isn't taken.
+ * What the text of a hire says, or null: {to, description, amount, currency, termsHash, timestamp}. The description is free
+ * text and could hold a set of facts of its own. That one comes first then, with the true one behind it and not a deadline
+ * and the end. Nobody can say which one was meant, and the text isn't taken.
  */
 function readHire(text) {
   if (typeof text !== 'string' || text.length > HIRE_MAX) return null;
-  const whole = HIRE.exec(text);
-  const facts = [...text.matchAll(HIRE_FACTS)];
-  if (!whole || facts.length !== 1 || !facts[0][3]) return null;
-  const [, amount, currency, termsHash] = facts[0];
-  return { to: whole[1], amount, currency, termsHash };
+  const facts = HIRE_FACTS.exec(text);
+  if (!facts || !facts[3]) return null;
+  const [all, amount, currency, termsHash] = facts;
+  const before = BEFORE_FACTS.exec(text.slice(0, facts.index));
+  const after = AFTER_FACTS.exec(text.slice(facts.index + all.length));
+  if (!before || !after) return null;
+  return { to: before[1], description: before[2], amount, currency, termsHash, timestamp: after[1] };
+}
+
+/**
+ * The hash of the job that this text asks for, as Junction41 calculates it (generateJobHash). It is what the seller signs
+ * for, and the buyer holds the delivery to it. test/fixtures/sale-hire-vectors.json has hashes that Junction41 made.
+ */
+function jobHashOf(buyer, seller, { description, amount, timestamp, termsHash }) {
+  return toHex(hashes.sha256(Buffer.from(`${buyer}:${seller}:${description}:${Number(amount)}:${timestamp}:${termsHash}`, 'utf8'))).slice(0, 32);
 }
 
 /** "Shop.agentplatform@" and "shop.agentplatform.vrsctest@" are one name. */
@@ -146,23 +189,27 @@ const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(id
 
 const priceOf = (record, buy) => (buy === 'whole' ? record.wholePrice : record.pricing);
 
+/** What the checks need of a job. Where one is missing, Junction41 has answered by half. */
+const NEEDED = ['jobHash', 'buyerVerusId', 'amount', 'currency', 'datasetTerms.datasetId', 'datasetTerms.canonical', 'sale.hire.text', 'sale.hire.signature',
+  'sale.hire.form', 'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.price', 'sale.sale', 'sale.sealTo', 'sale.rows', 'sale.bytes'];
+const missingIn = (job) => NEEDED.find((name) => name.split('.').reduce((o, key) => o?.[key], job) == null);
+
 /**
  * The order that was signed: its terms, and the record of the edition at the price of then. Throws if it isn't one that
  * this seller can fill.
- * @param {(datasetId: string) => object[]|null} recordsOf - recordsOnSale
+ * @param {object[]} records - recordsOnSale, of the dataset that Junction41 names
  */
-function readOrder(job, agentInfo, recordsOf) {
+function readOrder(job, agentInfo, records) {
   const invalid = () => decline('terms_invalid');
   const signed = readHire(job.sale.hire.text);
   if (!signed || !isOwnName(signed.to, agentInfo)) throw invalid();
-  const text = job.datasetTerms && job.datasetTerms.canonical;
+  if (job.jobHash !== jobHashOf(job.buyerVerusId, agentInfo.iAddress, signed)) throw invalid();
+  const text = job.datasetTerms.canonical;
   if (typeof text !== 'string' || toHex(hashes.sha256(Buffer.from(text, 'utf8'))) !== signed.termsHash) throw invalid();
   let input;
   try { input = JSON.parse(text); } catch { throw invalid(); }
-  if (typeof input !== 'object' || input === null) throw invalid();
+  if (typeof input !== 'object' || input === null || input.dataset !== job.datasetTerms.datasetId) throw invalid();
 
-  const records = recordsOf(input.dataset);
-  if (!records) throw wait('CATALOG_UNREADABLE');
   const ofEdition = records.filter((r) => r.edition.number === input.edition);
   if (ofEdition.length === 0) throw decline('edition_gone');
   const { ok, terms, canonical, hash } = saleTerms(input, ofEdition[0], hashes);
@@ -176,7 +223,7 @@ function readOrder(job, agentInfo, recordsOf) {
   const amount = Number(saleAmount(terms));
   if (signed.amount !== amount.toFixed(4) || Number(job.amount) !== amount || !sameCurrency(job.currency, signed.currency)) throw invalid();
   // Junction41 gives what it has noted of the sale beside the terms. It compares our manifest with that.
-  if (!/^[0-9a-f]{32,64}$/.test(job.jobHash) || ['edition', 'editionSha256', 'buy', 'price', 'sale', 'sealTo'].some((k) => job.sale[k] !== terms[k])) throw invalid();
+  if (['edition', 'editionSha256', 'buy', 'price', 'sale', 'sealTo'].some((k) => job.sale[k] !== terms[k])) throw invalid();
   return { order: { jobHash: job.jobHash, termsHash: hash, terms, rows: job.sale.rows, bytes: job.sale.bytes }, record };
 }
 
@@ -224,34 +271,64 @@ function createWorkshop(maxMs) {
 }
 
 const salesDir = (agentDir) => path.join(agentDir, 'datasets', 'sales');
-/** What lies there: files and folders. Nothing, if the agent never sold a dataset. */
-function namesIn(agentDir) {
-  try { return fs.readdirSync(salesDir(agentDir)); } catch { return []; }
-}
+/** What lies there: files and folders. Nothing, if the agent never sold a dataset. Throws when it can't be read. */
+const namesIn = (agentDir) => ifThere(() => fs.readdirSync(salesDir(agentDir))) || [];
 const pathsOf = (agentDir, jobId) => {
   const folder = path.join(salesDir(agentDir), jobId);
   return { folder, file: `${folder}.json`, lock: `${folder}.lock` };
 };
 
-/** What the sale's file says, or null. One that can't be read is as none: Junction41 knows whether the sale is sealed. */
+/**
+ * What the sale's file says. Null when there is none, or it says nothing: Junction41 knows whether the sale is sealed.
+ * Throws when it can't be read.
+ */
 function readSale(file) {
+  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
   let state;
-  try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  try { state = JSON.parse(text); } catch { return null; }
   return state && state.v === 1 && (STEPS.includes(state.step) || DONE.includes(state.step)) ? state : null;
+}
+
+/**
+ * What a buyer signed once is one sale, whatever number Junction41 gives it. The link is on the disk for good as soon as
+ * the sale's next step is.
+ */
+function claim(agentDir, jobHash, jobId) {
+  const link = path.join(salesDir(agentDir), jobHash);
+  try { fs.symlinkSync(`${jobId}.json`, link); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    if (fs.readlinkSync(link) !== `${jobId}.json`) throw decline('terms_invalid');
+  }
 }
 
 /** The locks that this process has, or is taking. */
 const held = new Set();
 
+/** When the process with this number was started, or 0 where /proc doesn't say. */
+function startOf(pid) {
+  // Hundredths of a second, from a start that isn't the computer's everywhere. So they are only compared with our own.
+  const ticksOf = (of) => {
+    const stat = fs.readFileSync(`/proc/${of}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+  };
+  try { return Date.now() - process.uptime() * 1000 + (ticksOf(pid) - ticksOf(process.pid)) * 10; } catch { return 0; }
+}
+
+/**
+ * The owner of this lock is gone, and its number was given to another process: to this one (after a restart in a
+ * container), or to one that was started later than the lock was made, as after a restart of the computer.
+ */
+function isLeftover(lock) {
+  const [pid, madeAt] = lock.split(':').map(Number);
+  const since = Math.max(Date.now() - os.uptime() * 1000, startOf(pid));
+  return pid === process.pid || madeAt < since - CLOCK_SLACK_MS;
+}
+
 async function lockSale(lock) {
   if (held.has(lock)) throw wait('SALE_LOCKED');
   held.add(lock);
   try {
-    // After a restart in a container this program has the pid of the one that was killed, and would wait for itself.
-    let token = null;
-    try { token = fs.readFileSync(lock, 'utf8'); } catch { /* free */ }
-    if (token && token.startsWith(`${process.pid}:`)) fs.rmSync(lock, { force: true });
-    const mine = await acquireFileLock(lock, { timeoutMs: 100, staleMs: 50 });
+    const mine = await acquireFileLock(lock, { timeoutMs: 100, staleMs: 50, isLeftover });
     if (!mine) throw wait('SALE_LOCKED');
     return () => {
       releaseFileLock(lock, mine);
@@ -263,11 +340,13 @@ async function lockSale(lock) {
   }
 }
 
-/** How the sale ended, by what Junction41 says of it, or null as long as it waits for its seller. */
+/** How a sale has ended that stands like this at Junction41. */
+const ENDS = new Map([['sealed', 'posted'], ['released', 'posted'], ['expired', 'posted'], ['declined', 'over'], ['unanswered', 'over'], ['closed', 'over']]);
+
+/** How the sale ended, by what Junction41 says of it. Null as long as it waits for its seller; undefined: it doesn't say. */
 function endedAs({ stage }, step) {
   if (stage === 'hired') return null;
-  if (['sealed', 'released', 'expired'].includes(stage)) return 'posted';
-  return stage === 'declined' && step === 'declining' ? 'declined' : 'over';
+  return stage === 'declined' && step === 'declining' ? 'declined' : ENDS.get(stage);
 }
 
 const wasPaid = ({ payment }) => Boolean(payment && (payment.txid || payment.platformFeeTxid || payment.verified));
@@ -300,6 +379,7 @@ function createSaleSeller({
   let awake = 0;
   let resting = [];
   let unfinished = null; // why the count that was given up isn't over yet
+  const unlisted = new Set(); // the agents whose folder of sales couldn't be read the last time
 
   const ask = async (sale, call) => {
     try { return await call(client(sale.agentInfo)); } catch (e) { throw refusedCall(e); }
@@ -307,7 +387,8 @@ function createSaleSeller({
 
   // ── the checks ──────────────────────────────────────────────────────────────
 
-  async function checkSignature({ agentInfo, job }) {
+  async function checkSignature(sale) {
+    const { agentInfo, job } = sale;
     const checker = keyChecker(agentInfo);
     if (!checker) throw decline('seller_cannot_sell');
     const { text, signature, form } = job.sale.hire;
@@ -315,27 +396,30 @@ function createSaleSeller({
     try { identity = await checker.checkIdentity(job.buyerVerusId); } catch (e) {
       throw wait('JUNCTION41_UNAVAILABLE', { after: e.retryAfter, detail: shownCode(e.code) });
     }
-    if (identity.reason === 'revoked') throw decline('signature_invalid');
-    if (!identity.ok) throw wait('CHAIN_SOURCE', { detail: identity.reason });
+    if (!identity.ok && identity.reason !== 'revoked') throw wait('CHAIN_SOURCE', { detail: identity.reason });
     let isSigned = false;
     try {
-      isSigned = verifyIdentitySig(identity.state, text, signature, form, { signerIAddress: job.buyerVerusId, network });
+      isSigned = identity.ok && verifyIdentitySig(identity.state, text, signature, form, { signerIAddress: job.buyerVerusId, network });
     } catch { /* what can't be read is no signature */ }
-    if (!isSigned) throw decline('signature_invalid');
+    if (isSigned) return;
+    const { atHeight } = identity.state;
+    const { refusedAt = atHeight } = sale.state;
+    if (atHeight >= refusedAt + SIGNATURE_BLOCKS) throw decline('signature_invalid');
+    sale.state = { ...sale.state, refusedAt };
+    throw wait('BUYER_SIGNATURE', { after: BLOCK_S });
   }
 
-  /** What a damaged copy means: `datasets publish` repairs the last edition, and nothing brings back one before it. */
-  function damagedCopy(agentInfo, { datasetId, edition }) {
-    const last = publishedEditions(agentDir(agentInfo)).get(datasetId);
-    return last && last.number === edition.number ? wait('DATASET_COPY_DAMAGED') : decline('edition_gone');
-  }
-
-  function copyOf(agentInfo, record) {
-    const dir = agentDir(agentInfo);
-    if (!fs.existsSync(editionDir(dir, record.datasetId, record.edition.number))) throw decline('edition_gone');
-    const copy = publishedCopy(dir, record, { log });
-    if (!copy) throw damagedCopy(agentInfo, record);
-    return copy;
+  /**
+   * What it means that an edition has no whole copy. `datasets publish` repairs the last one, and nothing brings back one
+   * before it. While it is repaired the folder is away for a moment: only one that is away twice is gone.
+   */
+  function noCopy(sale, { datasetId, edition }) {
+    const dir = agentDir(sale.agentInfo);
+    const last = publishedEditions(dir).get(datasetId);
+    const isAway = !isThere(editionDir(dir, datasetId, edition.number));
+    if (!last || last.number !== edition.number || (isAway && sale.wasAway)) return decline('edition_gone');
+    sale.wasAway = isAway;
+    return wait('DATASET_COPY_DAMAGED');
   }
 
   /** What the question finds in the copy, in its turn among everything that reads one. `known`: what a price found will do. */
@@ -364,37 +448,54 @@ function createSaleSeller({
   }
 
   /** Finds the rows, and holds them to what the buyer signed and Junction41 priced. */
-  async function rowsOf({ agentInfo, tries }, { terms, rows, bytes }, record) {
-    const copy = copyOf(agentInfo, record);
-    let found;
-    try {
-      // What was found may be wrong, if the copy was damaged then. So it counts for the first try only.
-      found = await find(copy, record.fields, terms, tries === 0);
-    } catch (e) {
-      if (e.code === 'DATASET_COPY_DAMAGED') throw damagedCopy(agentInfo, record);
-      if (e.code === 'DATASET_SORT_TOO_LARGE') throw decline('too_large');
-      if (e.code !== 'DATASET_SALE_TOO_LARGE') throw e;
-      found = { rows: Infinity, bytes: 0 };
-    }
-    if (found.bytes > MAX_SALE_BYTES) throw decline('too_large');
-    if (found.rows !== rows || found.bytes !== bytes || (terms.buy === 'rows' && found.rows !== terms.rows)) {
-      // A damaged copy counts wrong as well, and that can be repaired.
-      const isWhole = await inWorker('hashOfFile', { file: copy.rowsFile || copy.file }) === copy.sha256;
-      throw isWhole ? decline('count_differs') : damagedCopy(agentInfo, record);
+  async function rowsOf(sale, { terms, rows, bytes }, record) {
+    const copy = publishedCopy(agentDir(sale.agentInfo), record, { log });
+    if (!copy) throw noCopy(sale, record);
+    sale.wasAway = false;
+    const look = async (known) => {
+      try {
+        return await find(copy, record.fields, terms, known);
+      } catch (e) {
+        if (e.code === 'DATASET_COPY_DAMAGED') throw noCopy(sale, record);
+        if (e.code === 'DATASET_SORT_TOO_LARGE') return { rows: Infinity, bytes: Infinity };
+        if (e.code === 'DATASET_SALE_TOO_LARGE') return { rows: Infinity, bytes: 0 }; // more than Junction41 can have priced
+        throw e;
+      }
+    };
+    const isAsSold = (found) => found.rows === rows && found.bytes === bytes && bytes <= MAX_SALE_BYTES && (terms.buy === 'whole' || rows === terms.rows);
+    // What was found for a price may be wrong, if the copy was damaged then. So it counts for the first try only.
+    let found = await look(sale.tries === 0);
+    if (!isAsSold(found)) {
+      // So may this count. The copy can be repaired, and what is found in a whole one is true.
+      if (await inWorker('hashOfFile', { file: copy.rowsFile || copy.file }) !== copy.sha256) throw noCopy(sale, record);
+      found = await look(false);
+      if (!isAsSold(found)) throw decline(found.bytes > MAX_SALE_BYTES ? 'too_large' : 'count_differs');
     }
     return { copy, picks: found.picks };
   }
 
   async function check(sale) {
-    const { agentInfo, job } = sale;
+    const { agentInfo, jobId, job } = sale;
+    const dir = agentDir(agentInfo);
     if (network !== SEAL_NETWORK) throw decline('seller_cannot_sell');
+    const missing = missingIn(job);
+    if (missing) throw wait('JUNCTION41_UNAVAILABLE', { detail: `its answer has no ${missing}` });
+    // An earlier price or edition counts for hires that came within 24 hours, however long they wait then. The catalog
+    // forgets it, and the sale keeps it.
+    if (!sale.state.records) {
+      const cameAt = new Date(sale.state.since);
+      const records = recordsOnSale(dir, job.datasetTerms.datasetId, { now: () => cameAt });
+      if (!records) throw wait('CATALOG_UNREADABLE');
+      sale.state = { ...sale.state, records };
+    }
     await checkSignature(sale);
-    // An earlier price counts for hires that came within 24 hours, however long they wait then.
-    const cameAt = new Date(sale.state.since);
-    const { order, record } = readOrder(job, agentInfo, (id) => recordsOnSale(agentDir(agentInfo), id, { now: () => cameAt }));
-    sale.found = await rowsOf(sale, order, record);
-    if (!await inWorker('canSealTo', { address: order.terms.sealTo })) throw decline('address_unusable');
-    return { step: 'checked', dataset: order.terms.dataset, edition: order.terms.edition, order, record };
+    return checks(async () => {
+      const { order, record } = readOrder(job, agentInfo, sale.state.records);
+      claim(dir, order.jobHash, jobId);
+      sale.found = await rowsOf(sale, order, record);
+      if (!await inWorker('canSealTo', { address: order.terms.sealTo })) throw decline('address_unusable');
+      return { step: 'checked', dataset: order.terms.dataset, edition: order.terms.edition, order, record };
+    });
   }
 
   // ── sealing, storing and signing ────────────────────────────────────────────
@@ -406,7 +507,7 @@ function createSaleSeller({
     try {
       return { step: 'sealed', manifest: await seals(() => inWorker('seal', { folder: paths.folder, agentDir: agentDir(agentInfo), ...found, order, record })) };
     } catch (e) {
-      throw e.code === 'DATASET_COPY_DAMAGED' ? damagedCopy(agentInfo, record) : e;
+      throw e.code === 'DATASET_COPY_DAMAGED' ? noCopy(sale, record) : e;
     }
   }
 
@@ -439,7 +540,12 @@ function createSaleSeller({
     const { agentInfo, jobId, state: { order, manifest } } = sale;
     const sendSeal = async () => {
       const timestamp = Math.floor(now().getTime() / 1000);
-      const signature = await sign(agentInfo, buildDeliverMessage({ jobHash: order.jobHash, deliveryHash: manifestHash(manifest, hashes), timestamp }));
+      let signature;
+      try {
+        signature = await sign(agentInfo, buildDeliverMessage({ jobHash: order.jobHash, deliveryHash: manifestHash(manifest, hashes), timestamp }));
+      } catch (e) {
+        throw wait('SIGNING_FAILED', { detail: shownCode(e.code || e.name) });
+      }
       await ask(sale, (j41) => j41.sealSale(jobId, { manifest, timestamp, signature }));
       return { step: 'posted' };
     };
@@ -471,22 +577,31 @@ function createSaleSeller({
     return { step: 'declined' };
   }
 
-  const WORK = { offered: (sale) => checks(() => check(sale)), checked: seal, sealed: upload, uploaded: post, declining: sendDecline };
+  const WORK = { offered: check, checked: seal, sealed: upload, uploaded: post, declining: sendDecline };
 
   // ── from step to step ───────────────────────────────────────────────────────
 
   const codeOf = (e) => e.call && e.call.code;
 
   /** What a step that failed leads to: another step, or an error with `why`. */
-  function afterFailure(sale, error) {
+  async function afterFailure(sale, error) {
     const e = failedStep(error);
     const { step, sealedAgain } = sale.state;
-    if (e.ended) return { step: e.ended };
     if (e.decline) return { step: 'declining', ...e.decline };
-    const isDamaged = e.why === 'SALE_PART_DAMAGED' || ['PART_HASH', 'PART_UNSAFE'].includes(codeOf(e));
-    // Our file of a part is damaged. Nothing has been promised, so the data may be sealed once more.
-    if (isDamaged && !sealedAgain && step !== 'checked') return { step: 'checked', manifest: undefined, sealedAgain: true };
-    if (isDamaged) throw wait('SALE_PART_DAMAGED');
+    if (e.isGone && sale.job) {
+      // Whether it is over, only the job itself says.
+      sale.job = null;
+      const end = await endOf(sale);
+      if (end) return end;
+    }
+    if (e.why === 'SALE_PART_DAMAGED' || ['PART_HASH', 'PART_UNSAFE'].includes(codeOf(e))) {
+      // Our file of a part is damaged. Nothing has been promised, so the data may be sealed again: at once, and after that
+      // with the longest pause.
+      const again = { step: 'checked', manifest: undefined, sealedAgain: true };
+      if (step !== 'checked' && !sealedAgain) return again;
+      if (step !== 'checked') await moveTo(sale, again);
+      throw wait('SALE_PART_DAMAGED', { after: LONGEST_WAIT_MS / 1000 });
+    }
     if (e.why === 'STORAGE_ALLOWANCE' && !comesFree(sale, e.call.details || {})) return { step: 'declining', reason: 'too_large' };
     throw e;
   }
@@ -498,18 +613,19 @@ function createSaleSeller({
     return !(Date.parse(nextFreeAt) >= hiredAt + SALE_MS);
   }
 
-  const save = ({ paths }, state) => inWorker('save', {
-    file: paths.file, folder: paths.folder, text: JSON.stringify(state, null, 2), over: DONE.includes(state.step),
+  const save = ({ paths, state: before }, state) => inWorker('save', {
+    file: paths.file, folder: paths.folder, text: JSON.stringify(state, null, 2),
+    hadParts: WITH_PARTS.includes(before.step), needsParts: WITH_PARTS.includes(state.step), isDone: DONE.includes(state.step),
   });
 
   async function moveTo(sale, next) {
     const { agentInfo, jobId, job } = sale;
-    const state = { ...sale.state, ...next, waiting: undefined, at: now().toISOString() };
+    const state = { ...sale.state, ...next, records: undefined, refusedAt: undefined, waiting: undefined, at: now().toISOString() };
     // Before it is written down: after that nobody would do it any more.
     if (state.step === 'posted' || (state.step === 'declined' && wasPaid(job))) {
       try { allowRefund(agentInfo, job); } catch (e) { log(`[Sale] ${jobId}: the buyer's address could not be noted for a refund (${shownCode(e.code || e.name)})`); }
     }
-    await save(sale, state);
+    try { await save(sale, state); } catch (e) { throw Object.assign(failedStep(e), { reached: state.step }); }
     sale.state = state;
     sale.tries = 0;
     if (state.step === 'posted') {
@@ -525,9 +641,15 @@ function createSaleSeller({
 
   /** The end that the sale has come to at Junction41, or null as long as it waits for its seller. */
   async function endOf(sale) {
-    sale.job ??= await ask(sale, (j41) => j41.getJob(sale.jobId));
-    if (!isSealedSale(sale.job)) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'the job is not there' });
-    const step = endedAs(sale.job.sale, sale.state.step);
+    if (!sale.job) {
+      try { sale.job = await ask(sale, (j41) => j41.getJob(sale.jobId)); } catch (e) {
+        // It doesn't know the job. Nobody waits for that longer than any sale lasts.
+        if (e.isGone && now().getTime() - Date.parse(sale.state.since) > SALE_MS) return { step: 'over' };
+        throw e;
+      }
+    }
+    const step = isSealedSale(sale.job) ? endedAs(sale.job.sale, sale.state.step) : undefined;
+    if (step === undefined) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'its answer has no sale.stage' });
     const { manifest } = sale.state;
     if (step === 'posted' && !(manifest && manifestHash(manifest, hashes) === sale.job.sale.manifestHash)) {
       log(`[Sale] ${sale.jobId}: another program has answered this hire with the key of ${sale.agentInfo.id}. The buyer pays for what that one stored.`);
@@ -539,18 +661,18 @@ function createSaleSeller({
   async function answer(sale) {
     while (!DONE.includes(sale.state.step)) {
       let next;
-      try { next = await endOf(sale) ?? await WORK[sale.state.step](sale); } catch (e) { next = afterFailure(sale, e); }
+      try { next = await endOf(sale) ?? await WORK[sale.state.step](sale); } catch (e) { next = await afterFailure(sale, e); }
       await moveTo(sale, next);
     }
   }
 
   /** Says why a sale waits: once, and then every hour. */
-  function tellWaiting({ agentInfo, jobId, told }, { why, detail }) {
+  function tellWaiting({ agentInfo, jobId, told, state }, { why, detail, reached }) {
     const time = now().getTime();
     if (time - told.get(why) < TELL_AGAIN_MS) return;
     told.set(why, time);
     bus.emitEvent?.('job.seal_waiting', { jobId, agentId: agentInfo.id, why });
-    log(`[Sale] ${jobId} waits: ${WAITING[why](agentInfo.id, detail)}. ${MEANWHILE}`);
+    log(`[Sale] ${jobId} waits: ${WAITING[why](agentInfo.id, detail)}. ${meanwhile(reached || (state && state.step))}`);
   }
 
   async function rest(sale, e) {
@@ -562,11 +684,6 @@ function createSaleSeller({
       if (sale.workersLost >= TELL_OF_WORKERS) tellWaiting(sale, { why, detail: sale.workersLost });
     } else if (!e.quiet || sale.tries > 1) {
       tellWaiting(sale, e);
-    }
-    if (sale.state && why !== (sale.state.waiting && sale.state.waiting.why)) {
-      const state = { ...sale.state, waiting: { why, since: now().toISOString() } };
-      // For whoever asks what this sale waits for. If it can't be written, the sale waits all the same.
-      try { await save(sale, state); sale.state = state; } catch { /* as it was */ }
     }
     const ms = Math.max(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (sale.tries - 1)), Math.min(MAX_PATIENCE_S, e.after || 0) * 1000);
     fallAsleep();
@@ -581,47 +698,74 @@ function createSaleSeller({
     resting = [];
   }
 
-  async function run(sale) {
+  /** For whoever asks what this sale waits for. If it can't be written, the sale waits all the same. */
+  async function noteWaiting(sale, why) {
+    const { state } = sale;
+    if (!state || (state.waiting && state.waiting.why === why)) return;
+    const noted = { ...state, waiting: { why, since: now().toISOString() } };
+    try { await save(sale, noted); sale.state = noted; } catch { /* as it was */ }
+  }
+
+  /** Goes as far as can be gone now, with the lock. Returns what stopped it, or null when there is nothing more to do. */
+  async function goOn(sale) {
     let unlock = null;
     try {
-      for (;;) {
-        try {
-          unlock ??= await lockSale(sale.paths.lock);
-          sale.state ??= stateOf(sale);
-          if (!sale.state) return;
-          await answer(sale);
-          // Over already, but its parts are still there: a program before this one was killed over the last step.
-          if (fs.existsSync(sale.paths.folder)) await save(sale, sale.state);
-          return;
-        } catch (e) {
-          await rest(sale, failedStep(e));
-        }
-      }
+      unlock = await lockSale(sale.paths.lock);
+      sale.state = stateOf(sale);
+      if (!sale.state) return null;
+      await answer(sale);
+      // Over already, but its parts are still there: a program before this one was killed over the last step.
+      if (isThere(sale.paths.folder)) await save(sale, sale.state);
+      return null;
+    } catch (e) {
+      const stopped = failedStep(e);
+      if (unlock) await noteWaiting(sale, stopped.why);
+      return stopped;
     } finally {
       if (unlock) unlock();
-      open.delete(sale.jobId);
-      fallAsleep();
     }
   }
 
-  /** How far the sale is. Null: it had ended before this program heard of it. */
-  function stateOf({ paths, jobId, agentInfo, job }) {
-    const saved = readSale(paths.file);
-    if (saved) return saved;
+  async function run(sale) {
+    for (let stopped; (stopped = await goOn(sale));) await rest(sale, stopped);
+    open.delete(sale.jobId);
+    fallAsleep();
+  }
+
+  /**
+   * How far the sale is. The file comes first: another program may have gone on with it while this one waited. Null: it had
+   * ended before this program heard of it.
+   */
+  function stateOf({ paths, jobId, agentInfo, job, state, since }) {
+    const known = readSale(paths.file) || state;
+    if (known) return known;
     if (job && endedAs(job.sale, 'offered')) return null;
     // Dataset and edition as Junction41 says them, until the checks have read the order.
     const { datasetTerms, sale } = job || {};
-    return {
-      v: 1, jobId, agentId: agentInfo.id, step: 'offered', since: now().toISOString(), dataset: datasetTerms && datasetTerms.datasetId, edition: sale && sale.edition,
-    };
+    return { v: 1, jobId, agentId: agentInfo.id, step: 'offered', since, dataset: datasetTerms && datasetTerms.datasetId, edition: sale && sale.edition };
   }
 
   function start(agentInfo, jobId, job) {
     if (open.has(jobId)) return;
-    const sale = { agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), state: null, tries: 0, workersLost: 0, told: new Map() };
+    const sale = {
+      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, tries: 0, workersLost: 0, wasAway: false, told: new Map(),
+    };
     open.set(jobId, sale);
     awake += 1;
     run(sale);
+  }
+
+  /** The sales that a program before this one left open, by their folders; by the lock, if it was killed before there was one. */
+  function leftOpen(agentInfo) {
+    try {
+      const ids = namesIn(agentDir(agentInfo)).map((name) => name.replace(/\.lock$/, '')).filter((name) => JOB_ID.test(name));
+      unlisted.delete(agentInfo.id);
+      return ids;
+    } catch (e) {
+      if (!unlisted.has(agentInfo.id)) log(`[Sale] The open sales of ${agentInfo.id} can't be read (${shownCode(e.code)}). Look at the disk, and at who owns the folder datasets/sales.`);
+      unlisted.add(agentInfo.id);
+      return [];
+    }
   }
 
   return {
@@ -632,18 +776,19 @@ function createSaleSeller({
     },
     /** Goes on with what a program before this one had begun. */
     resume() {
-      for (const agentInfo of agents()) {
-        for (const folder of namesIn(agentDir(agentInfo)).filter((name) => JOB_ID.test(name))) start(agentInfo, folder, null);
-      }
+      for (const agentInfo of agents()) for (const jobId of leftOpen(agentInfo)) start(agentInfo, jobId, null);
     },
     /** Resolves when nothing is being done: each sale has ended, or waits for its next try. */
     idle: () => (awake === 0 ? Promise.resolve() : new Promise((resolve) => { resting.push(resolve); })),
   };
 }
 
-/** What the files of an agent's sales say, also of those that are done: {jobId, step, at, dataset, edition, reason?, waiting?, ...}. */
+/**
+ * What the files of an agent's sales say, also of those that are done: {jobId, step, at, dataset, edition, reason?, waiting?, ...}.
+ * Throws when one can't be read: a sale that isn't in the list may have its edition deleted.
+ */
 function salesOf(agentDir) {
   return namesIn(agentDir).filter((name) => name.endsWith('.json')).map((name) => readSale(path.join(salesDir(agentDir), name))).filter(Boolean);
 }
 
-module.exports = { createSaleSeller, salesOf, readHire, WAITING };
+module.exports = { createSaleSeller, salesOf, readHire, jobHashOf, WAITING };

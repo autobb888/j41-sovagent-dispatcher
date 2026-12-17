@@ -56,10 +56,11 @@ async function listen(handle) {
   };
 }
 
-/** The identities of the world, as both sources give them. `lie` changes what the chain source says. */
+/** The identities of the world and the height of its chain, as both sources give them. `lie` changes what the chain source says. */
 function createIdentities() {
   const all = new Map();
   return {
+    height: CHAIN.blocks,
     add: ({ iAddress, address }, over = {}) => all.set(iAddress, {
       identityaddress: iAddress, primaryaddresses: [address], minimumsignatures: 1, revocationauthority: iAddress, recoveryauthority: iAddress, flags: 0, ...over,
     }),
@@ -73,8 +74,8 @@ async function serveChain(identities) {
     if (chain.down) { res.destroy(); return; }
     const { id, method, params } = JSON.parse(body.toString());
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result, error: null })); };
-    if (method === 'getinfo') answer(CHAIN);
-    else if (method === 'getblockcount') answer(CHAIN.blocks);
+    if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
+    else if (method === 'getblockcount') answer(identities.height);
     else answer({ identity: chain.lie(identities.get(params[0])), blockheight: 900, status: 'active' });
   });
   return Object.assign(chain, server);
@@ -90,7 +91,7 @@ async function serveJunction41(identities) {
   const j41 = { now: Date.now, jobs: new Map(), hits: [], puts: [], seals: [], before: async () => {}, after: async () => {} };
   const refusal = (status, code, more) => ({ status, code, ...more });
   const routes = [
-    ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: CHAIN.blocks } })],
+    ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id) => ({ data: { history: [{ height: 900, identity: identities.get(id) }] } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'part', putPart],
@@ -224,11 +225,14 @@ async function publish(agentDir, datasets, now = () => new Date()) {
 // ── the hire ────────────────────────────────────────────────────────────────
 
 /** The text that a buyer signs: the backend's generateJobRequestMessage. */
-function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', termsHash, deadline = 'None', ts = Math.floor(Date.now() / 1000), payment = 'prepay' }) {
+function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', fee = amount * 0.05, termsHash, deadline = 'None', ts = Math.floor(Date.now() / 1000), payment = 'prepay' }) {
   const agree = { prepay: 'pay upfront before work begins.', postpay: 'pay upon delivery.', split: 'split payment (50% upfront, 50% on delivery).' }[payment];
-  return `J41-JOB|To:${to}|Desc:${description}|Amt:${Number(amount).toFixed(4)} ${currency}|Fee:${(amount * 0.05).toFixed(4)} ${currency}|Pay:${payment}|SovGuard:no`
+  return `J41-JOB|To:${to}|Desc:${description}|Amt:${Number(amount).toFixed(4)} ${currency}|Fee:${fee.toFixed(4)} ${currency}|Pay:${payment}|SovGuard:no`
     + `|Retain:none|Train:no|3rdParty:no|DelAttest:yes${termsHash ? `|DataFilter:${termsHash}` : ''}|Deadline:${deadline}|Ts:${ts}|I request this job and agree to ${agree}`;
 }
+
+/** The hash of a job: the backend's generateJobHash, for a hire with terms. */
+const jobHash = (buyer, seller, { description = 'SovData', amount, ts, termsHash }) => sha256(`${buyer}:${seller}:${description}:${amount}:${ts}:${termsHash}`).slice(0, 32);
 
 /** An identity's `signdata` over a text, as Verus Mobile signs. */
 const signdata = ({ wif, iAddress }, text) => signDatahashOffline({ wif, signerIAddress: iAddress, datahashHex: sha256(text), blockHeight: CHAIN.blocks, network: NETWORK });
@@ -255,11 +259,12 @@ async function hire(world, { dataset = 'apples', question = { buy: 'rows', where
   const canonical = spell(made.canonical);
   const hash = sha256(canonical);
   const amount = Number(saleAmount(made.terms));
-  const text = hireText({ to: agent.iAddress, amount, currency, termsHash: hash, ...signed });
+  const facts = { to: agent.iAddress, amount, currency, termsHash: hash, ts: Math.floor(Date.now() / 1000), ...signed };
+  const text = hireText(facts);
   const by = signer || buyer;
   const id = crypto.randomUUID();
   const view = {
-    id, jobHash: crypto.randomBytes(16).toString('hex'), buyerVerusId: buyer.iAddress, sellerVerusId: agent.iAddress, serviceType: 'dataset', status: 'requested',
+    id, jobHash: jobHash(buyer.iAddress, agent.iAddress, facts), buyerVerusId: buyer.iAddress, sellerVerusId: agent.iAddress, serviceType: 'dataset', status: 'requested',
     amount, currency, description: 'SovData', timestamps: { created: new Date().toISOString() }, payment: { address: null, txid: null, verified: false, platformFeeTxid: null },
     datasetTerms: { v: 2, datasetId: dataset, canonical, hash },
     sale: {
@@ -271,6 +276,14 @@ async function hire(world, { dataset = 'apples', question = { buy: 'rows', where
   const job = { view, parts: new Map(), expected: { jobHash: view.jobHash, termsHash: made.hash, terms: made.terms, rows, bytes }, record: from, ivk: key.ivk };
   j41.jobs.set(id, job);
   return job;
+}
+
+/** The same job once more under another number: what the buyer signed once, Junction41 asks for twice. */
+function again(world, { view, ...job }) {
+  const { sale, ...same } = structuredClone(view);
+  const twin = { ...job, view: { ...same, id: crypto.randomUUID(), sale: { ...sale, stage: 'hired' } }, parts: new Map() };
+  world.j41.jobs.set(twin.view.id, twin);
+  return twin;
 }
 
 /** What the buyer gets when they open the stored parts: {content, proof, manifest}. */
@@ -307,5 +320,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, sellerOptions, publish, hire, hireText, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, sellerOptions, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

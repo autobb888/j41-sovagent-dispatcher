@@ -63,8 +63,8 @@ const GATE_STALE_MS = 2000;
  */
 function _publishExclusive(dest, content) {
   const tmp = `${dest}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmp, content, { mode: 0o600 });
   try {
+    fs.writeFileSync(tmp, content, { mode: 0o600 }); // on a full disk it makes the file and then throws
     fs.linkSync(tmp, dest);
     return true;
   } catch (e) {
@@ -85,9 +85,13 @@ function _pidAlive(pid) {
   }
 }
 
-/** Is this lock's holder gone, as opposed to slow? */
-function _isStale(raw, staleMs, now) {
+/**
+ * Is this lock's holder gone, as opposed to slow? `isLeftover(raw)`, if given, may say so of one whose number is in use:
+ * a number is given to another process once its owner is gone.
+ */
+function _isStale(raw, staleMs, now, isLeftover = () => false) {
   if (typeof raw !== 'string' || !raw) return true; // unreadable → stale
+  if (isLeftover(raw)) return true;
   const [pidStr, tsStr] = raw.split(':');
   const pid = parseInt(pidStr, 10);
   if (Number.isInteger(pid) && pid > 0) return !_pidAlive(pid);
@@ -103,7 +107,7 @@ function _isStale(raw, staleMs, now) {
  * that arrives after a peer has already stolen sees a live holder and stands
  * down instead of stealing a second time.
  */
-function _stealStale(lockPath, token, staleMs, now) {
+function _stealStale(lockPath, token, staleMs, now, isLeftover) {
   const gatePath = `${lockPath}.steal`;
   const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
 
@@ -115,7 +119,7 @@ function _stealStale(lockPath, token, staleMs, now) {
     // cli.js (see gate-reclaim.js). The gate is never renamed or put back now.
     const orphan = readGateIdentity(gatePath);
     if (!orphan) return false; // unreadable or vanished — a peer is active
-    if (!_isStale(orphan.raw, GATE_STALE_MS, now)) return false; // a live peer is mid-steal
+    if (!_isStale(orphan.raw, GATE_STALE_MS, now, isLeftover)) return false; // a live peer is mid-steal
     testPause('after-judge');
     const got = reclaimOrphanGate({
       gatePath,
@@ -149,7 +153,7 @@ function _stealStale(lockPath, token, staleMs, now) {
       return _publishExclusive(lockPath, token);
     }
 
-    if (!_isStale(currentRaw, staleMs, Date.now())) return false;
+    if (!_isStale(currentRaw, staleMs, Date.now(), isLeftover)) return false;
     testPause('in-section');
 
     // Replacing a still-PRESENT stale file is safe to do by rename: only a
@@ -219,7 +223,8 @@ function acquireFileLockSync(lockPath, opts = {}) {
 }
 
 /**
- * Acquire an exclusive lock at `lockPath`, or return null.
+ * Acquire an exclusive lock at `lockPath`, or return null. `opts.isLeftover(content)` says of a lock that its owner is
+ * gone although its number is in use (see _isStale).
  *
  * @returns {string|null} the token to pass to `releaseFileLock`, or null on timeout.
  */
@@ -242,7 +247,7 @@ async function acquireFileLock(lockPath, opts = {}) {
 
     let raw = null;
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
-    if (_isStale(raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs, Date.now())) {
+    if (_isStale(raw, staleMs, Date.now(), opts.isLeftover) && _stealStale(lockPath, token, staleMs, Date.now(), opts.isLeftover)) {
       return token;
     }
 

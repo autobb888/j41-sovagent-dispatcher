@@ -250,7 +250,7 @@ test('sticky v2: once a seller\'s v2 binding has passed, the legacy grant path r
 test('review 4: a revoked identity is refused, and both sources must agree on the revoked flag', async () => {
   const s = stateOf(['RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP']);
   const gone = { ...s, revoked: true };
-  assert.deepEqual(await checker({ src: sources(gone), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'revoked' });
+  assert.deepEqual(await checker({ src: sources(gone), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'revoked', state: gone });
   assert.deepEqual(await checker({ src: sources(s, { cv: gone }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chain_mismatch' });
   assert.deepEqual(await checker({ src: sources(s, { cv: { ...s, revoked: undefined } }), now: () => T0 }).checkIdentity(SELLER), { ok: false, reason: 'chain_mismatch' },
     'a source that does not say is not taken as unrevoked');

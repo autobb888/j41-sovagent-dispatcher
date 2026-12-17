@@ -469,5 +469,6 @@ test('checker: not found on either side, or both, is never a pass', async () => 
 test('checker: an identity both sides see revoked is refused as revoked', async () => {
   const j41 = j41Of([{ height: ENTRY, identity: identity({ flags: 0x8000 }) }]);
   const node = fakeNode({ ids: { [SELLER]: { identity: identity({ flags: 0x8000 }), blockheight: ENTRY, status: 'revoked' } } });
-  assert.deepEqual(await checker(j41, source(node)).checkIdentity(SELLER), { ok: false, reason: 'revoked' });
+  const { ok, reason, state } = await checker(j41, source(node)).checkIdentity(SELLER);
+  assert.deepEqual([ok, reason, state.revoked], [false, 'revoked', true]);
 });

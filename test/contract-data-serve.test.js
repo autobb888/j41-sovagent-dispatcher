@@ -425,6 +425,7 @@ test('fix round 1 (M5): 503 dataset_unavailable has one shape: a content-free re
   fs.chmodSync(b.ds.file, 0);
   shapes.push((await b.query(RED)).refusal);
   assert.match(log.mock.calls[0].arguments[0], /rows\.jsonl can't be read \(EACCES\)/);
+  assert.deepEqual(await b.handler.answer({ datasetId: DATASET }, JSON.stringify(RED)), { unavailable: true }, 'an answer, and no error');
   log.mock.resetCalls();
   // A copy that is there but is damaged after its first rows: no part of it is an answer.
   b.ds.file = writeRows([row(1), row(2), '{"id":3,"color":"re']);

@@ -655,9 +655,9 @@ const sameSource = (a, b) => isObject(a) && ['path', 'size', 'mtimeMs', 'ino'].e
  */
 function copyWithoutFile(agentDir, { id, edition, status }, last, file) {
   const copy = last ? readEdition(agentDir, id, last.number) : null;
-  const isThere = copy !== null && isSame(copy, last);
-  if (isThere && status === 'retired' && edition === last.number) return copy;
-  return refuse('DATASET_FILE_MISSING', `The dataset "${id}" names the file ${file}, which does not exist or cannot be read. Put the file back, or ${isThere
+  const hasCopy = copy !== null && isSame(copy, last);
+  if (hasCopy && status === 'retired' && edition === last.number) return copy;
+  return refuse('DATASET_FILE_MISSING', `The dataset "${id}" names the file ${file}, which does not exist or cannot be read. Put the file back, or ${hasCopy
     ? `take the dataset off sale with "status": "retired" and "edition": ${last.number}: its copy is then published as it is.`
     : 'take the dataset out of agent-config.json.'}`);
 }

@@ -688,6 +688,22 @@ test('a copy that can\'t be read is neither missing nor damaged: it is thrown, s
   assert.throws(ask, { code: 'EMFILE' });
   assert.deepEqual(ask(), good);
   assert.throws(() => { tooManyFiles(t, path.join(good.dir, 'meta.json')); readEdition(agentDir, 'apples', 1); }, { code: 'EMFILE' });
+  // What is found when it can be read again is said as well.
+  said.length = 0;
+  const meta = path.join(good.dir, 'meta.json');
+  fs.chmodSync(meta, 0);
+  assert.throws(ask, { code: 'EACCES' });
+  fs.chmodSync(meta, 0o600);
+  fs.renameSync(meta, `${meta}-kept`);
+  assert.equal(ask(), null);
+  assert.deepEqual(said.map((line) => /can't be read|is missing or damaged/.exec(line)[0]), ['can\'t be read', 'is missing or damaged']);
+  fs.renameSync(`${meta}-kept`, meta);
+  // A file where a folder should be: nothing of the edition is there.
+  fs.renameSync(good.dir, `${good.dir}-kept`);
+  fs.writeFileSync(good.dir, '');
+  assert.equal(readEdition(agentDir, 'apples', 1), null);
+  fs.rmSync(good.dir);
+  fs.renameSync(`${good.dir}-kept`, good.dir);
 
   // Its rows: what they say isn't known, so nothing is said of repairing them.
   said.length = 0;

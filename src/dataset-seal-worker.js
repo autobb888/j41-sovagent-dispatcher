@@ -18,6 +18,8 @@ const { parentPort, workerData } = require('node:worker_threads');
 const HASH_BYTES = 32;
 const READ_BYTES = 1024 * 1024;
 const LINE_BREAK = 0x0a;
+/** For the sale's own file, and for what a disk loses between files. */
+const ROOM_BESIDE = 1024 * 1024;
 
 const failure = (code, more) => Object.assign(new Error(code), { code, ...more });
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -61,14 +63,47 @@ function hashOfFile({ file }) {
   });
 }
 
-/** The sale's file, so that a program that is killed the next moment finds it. `over`: nobody needs the parts any more. */
-function save({ file, text, folder, over }) {
+/** Deletes what is in a folder. The folder stays: it says that the sale is open. */
+function empty(folder) {
+  for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
+}
+
+/** Cleans up after a failure. That one counts, and not what goes wrong here. */
+function cleanUp(work) {
+  try { work(); } catch { /* the next try does it */ }
+}
+
+/** A file in the place of the one before it, on the disk itself. */
+function replace(file, text) {
+  const next = `${file}.tmp`;
+  try {
+    write(next, text, 'w');
+    fs.renameSync(next, file);
+  } catch (e) {
+    cleanUp(() => fs.rmSync(next, { force: true }));
+    throw e;
+  }
+  flushFolder(path.dirname(file));
+}
+
+const isFull = (e) => e.code === 'ENOSPC' || e.code === 'EDQUOT';
+
+/**
+ * The sale's file, so that a program that is killed the next moment finds it. `hadParts`, `needsParts`: the parts in the
+ * folder count by the file as it is, and by what is written now. Where they don't count they go, also to make room.
+ */
+function save({ file, text, folder, hadParts, needsParts, isDone }) {
   const made = fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   if (made) flushFolder(path.dirname(made));
-  write(`${file}.tmp`, text, 'w');
-  fs.renameSync(`${file}.tmp`, file);
-  flushFolder(path.dirname(file));
-  if (over) fs.rmSync(folder, { recursive: true, force: true });
+  try { replace(file, text); } catch (e) {
+    const helps = !needsParts && isFull(e);
+    if (hadParts && !helps) throw e;
+    cleanUp(() => empty(folder));
+    if (!helps) throw e;
+    replace(file, text);
+  }
+  if (isDone) fs.rmSync(folder, { recursive: true, force: true });
+  else if (!needsParts) empty(folder);
 }
 
 // ── sealing ─────────────────────────────────────────────────────────────────
@@ -143,18 +178,24 @@ async function contentOf({ agentDir, copy, picks, h }, { terms, bytes }) {
   return { content, contentSalt, proof: proofOf({ agentDir, copy, picks, contentSalt, h }) };
 }
 
+/** Is there room for so many bytes? A disk that doesn't say it is found to be full when they are written. */
+function checkRoom(folder, bytes) {
+  let disk = null;
+  try { disk = fs.statfsSync(folder); } catch { /* not every one can be asked */ }
+  if (disk && disk.blocks > 0 && disk.bavail * disk.bsize < bytes + ROOM_BESIDE) throw failure('ENOSPC');
+}
+
 /**
  * Seals what was bought, writes the parts as <folder>/<number>, and returns the manifest: only when the check that the
  * buyer's program makes has passed on the very bytes that were sealed, and when the parts have been read back.
  */
-async function seal({ folder, order, record, ...from }) {
+async function sealInto(folder, { order, record, ...from }) {
   const { sealDelivery, contentHash, checkManifest, checkContent, fromHex } = require('@junction41/sovagent-sdk/sovdata');
   const h = await require('./sovdata-hashes').treeHashes();
   const { terms, termsHash, jobHash, rows, bytes } = order;
-  fs.rmSync(folder, { recursive: true, force: true }); // what a try that was killed left
-  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
 
   const { content, contentSalt, proof } = await contentOf({ ...from, h }, order);
+  checkRoom(folder, content.length + (proof ? proof.length : 0));
   const { parts, list } = sealDelivery(await verusLib(), { address: fromHex(terms.sealTo), content, proof }, h);
   const { dataset, edition, editionSha256, buy, sealTo } = terms;
   const checked = checkManifest({
@@ -168,6 +209,16 @@ async function seal({ folder, order, record, ...from }) {
   flushFolder(folder);
   list.forEach((part, i) => readPart({ folder, no: i + 1, part }));
   return checked.manifest;
+}
+
+/** A sealing that fails leaves nothing on the disk. */
+async function seal({ folder, ...task }) {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  empty(folder); // what a try that was killed left
+  try { return await sealInto(folder, task); } catch (e) {
+    cleanUp(() => empty(folder));
+    throw e;
+  }
 }
 
 /** A part as it was written, or SALE_PART_DAMAGED. `part` is its entry in the manifest. */

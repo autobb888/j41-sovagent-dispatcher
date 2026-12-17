@@ -1,0 +1,146 @@
+{
+  "_note": "Made by make-sale-hire-vectors.js with generateJobRequestMessage and generateJobHash of junction41 81f50cc, src/api/routes/jobs.ts.",
+  "buyer": "iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x",
+  "seller": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+  "termsHash": "47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4",
+  "vectors": [
+    {
+      "name": "an ordinary one",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "the seller by name",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:shop.agentplatform@|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "half a coin",
+      "amount": 0.5,
+      "jobHash": "37163ce7151d272edae057f127c9270a",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.5000 VRSC|Fee:0.0250 VRSC|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "the smallest amount",
+      "amount": 0.0001,
+      "jobHash": "1ade7adae95e49e2965e0e48d7ca7f12",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0001 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "four decimals",
+      "amount": 1234567.8901,
+      "jobHash": "f26a75ce2454c612e191c40d3159ae78",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:1234567.8901 VRSCTEST|Fee:61728.3945 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "the largest amount that is signed exactly",
+      "amount": 900719925474.0992,
+      "jobHash": "eedd520660ff65da5f6d57d5f775f639",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:900719925474.0992 VRSCTEST|Fee:45035996273.7050 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a whole number",
+      "amount": 20000,
+      "jobHash": "f33faa23b2c9189be81b724d682b79be",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:20000.0000 VRSCTEST|Fee:1000.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "line breaks and spaces around it",
+      "amount": 0.01,
+      "jobHash": "95f8972433096c7d8589fcdc416a0453",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:  Two\nlines\r\nand a tab\t \n|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "other writing, and a mark that turns it",
+      "amount": 0.01,
+      "jobHash": "37011b240734cb05b3daf3e1cd1a597a",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Δεδομένα 剧情 🍎 ‮dne|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "half a character, as it is stored",
+      "amount": 0.01,
+      "jobHash": "be723e7230f3e8ce1da7845e6f1e735f",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:a�b|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "colons and bars",
+      "amount": 0.01,
+      "jobHash": "1ffaaad9654e13ea61f275dac1f86a69",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:a:b|Amt:5.0000 VRSC|DataFilter:abababababababababababababababababababababababababababababababab|Deadline:x|Ts:1||Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "the longest description",
+      "amount": 0.01,
+      "jobHash": "6cf2e299bc98c69136f6282bc7c5f06c",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a deadline that looks like the end",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:soon|Ts:1|I request this job and agree to pay upon delivery.|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "the longest deadline",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:|yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a time with a fraction",
+      "amount": 0.01,
+      "jobHash": "4caf12088ab1183b0133e43209359481",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600.25|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "other conditions",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:postpay|SovGuard:no|Retain:30-days|Train:yes|3rdParty:yes|DelAttest:no|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upon delivery."
+    },
+    {
+      "name": "split payment",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:split|SovGuard:yes|Retain:job-duration|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to split payment (50% upfront, 50% on delivery)."
+    },
+    {
+      "name": "no fee",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a fee under the last decimal",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a fee of 21 digits",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:123456789012345683968.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a fee that is written another way",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:1e+21 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "and another",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:1.5e+300 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    },
+    {
+      "name": "a fee without an end",
+      "amount": 0.01,
+      "jobHash": "eef52cd1aa7018a42cc79b4cb0076439",
+      "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:SovData|Amt:0.0100 VRSCTEST|Fee:Infinity VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins."
+    }
+  ]
+}

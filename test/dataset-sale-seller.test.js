@@ -8,21 +8,33 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Worker } = require('node:worker_threads');
+const threads = require('node:worker_threads');
 const { checkContent, saleTerms } = require('@junction41/sovagent-sdk/sovdata');
-const { createSaleSeller, readHire, salesOf, WAITING } = require('../src/dataset-sale-seller');
+
+const { Worker } = threads;
+/** Set by a test: the disk that the seller's threads write to (helpers/small-disk-worker.js). */
+let smallDisk = null;
+threads.Worker = class extends Worker {
+  constructor(file, options) {
+    if (smallDisk) super(path.join(__dirname, 'helpers', 'small-disk-worker.js'), { ...options, workerData: { ...options.workerData, disk: smallDisk } });
+    else super(file, options);
+  }
+};
+
+const { createSaleSeller, readHire, jobHashOf, salesOf, WAITING } = require('../src/dataset-sale-seller');
 const { createScanGate, createPickCache, createOrchardDoor, createCountCache } = require('../src/dataset-door');
 const { runQuestion } = require('../src/dataset-question');
 const { questionKey } = require('../src/dataset-question-count');
 const { readEdition, recordsOnSale } = require('../src/dataset-editions');
 const { isSealedSale } = require('../src/job-payment');
 const { hashes } = require('../src/sovdata-hashes');
-const { createWorld, publish, hire, hireText, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
+const { createWorld, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
+const HIRES = require('./fixtures/sale-hire-vectors.json');
 
 const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
 const ALL = { buy: 'rows', where: [] };
@@ -103,8 +115,9 @@ test('a hire is answered with exactly the rows that were bought, sealed for the 
   assert.deepEqual(seller.refunds, [['agent-1', id]]);
   assert.deepEqual(seller.lines, [`[Sale] ${id}: the data is stored and signed for, and the buyer can pay now.`]);
   // The file stays, for nobody else to read. The parts and the lock are gone.
-  assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))), [`${id}.json`]);
+  assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))).sort(), [`${id}.json`, job.view.jobHash].sort());
   assert.equal(fs.statSync(fileOf(world, job)).mode & 0o777, 0o600);
+  assert.equal(fs.readlinkSync(path.join(path.dirname(fileOf(world, job)), job.view.jobHash)), `${id}.json`);
   const { step, dataset, edition, at } = savedStep(world, job);
   assert.deepEqual([step, dataset, edition], ['posted', 'apples', 1]);
   assert.deepEqual(salesOf(world.agentDir).map((s) => [s.jobId, s.step, s.dataset, s.edition, s.at]), [[id, 'posted', 'apples', 1, at]]);
@@ -186,9 +199,13 @@ async function declined(world, o, over) {
   const job = await hire(world, o);
   const seller = sellerOf(world, over);
   await seller.answer(job);
+  if (waitingFor(seller, job)[0] === 'BUYER_SIGNATURE') {
+    world.identities.height += 4;
+    await seller.goOn();
+  }
   if (job.view.sale.stage === 'declined') {
-    assert.deepEqual(asked(world, job), ['decline']);
-    assert.deepEqual(seller.events, [['job.declined', { jobId: job.view.id, agentId: 'agent-1', reason: outcome(job) }]]);
+    assert.deepEqual(asked(world, job).filter((a) => a !== 'job'), ['decline']);
+    assert.deepEqual(seller.events.at(-1), ['job.declined', { jobId: job.view.id, agentId: 'agent-1', reason: outcome(job) }]);
     assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job))], ['declined', false]);
   }
   return [outcome(job), job.view.sale.declineNote, seller];
@@ -212,6 +229,28 @@ test('the signature must be the buyer\'s own, over this very text, in the form t
   assert.equal((await declined(world, {}))[0], 'signature_invalid');
   world.identities.add(world.buyer);
   assert.equal((await declined(world, {}))[0], 'sealed');
+});
+
+test('keys that the buyer changed just before: the signature is looked at for 4 more blocks before it is refused', async (t) => {
+  const world = await setUp(t);
+  const { buyer, identities } = world;
+  const before = { iAddress: buyer.iAddress, address: newIdentity('before').address };
+  for (const [name, old] of Object.entries({ 'other keys': [before], 'revoked, and recovered since': [buyer, { flags: 0x8000 }] })) {
+    for (const isNew of [true, false]) {
+      identities.add(...old);
+      const job = await hire(world, { question: RED });
+      const seller = sellerOf(world);
+      await seller.answer(job);
+      assert.deepEqual([outcome(job), waitingFor(seller, job), seller.naps], ['hired', ['BUYER_SIGNATURE'], [60_000]], name);
+      identities.height += 3;
+      await seller.goOn();
+      assert.equal(outcome(job), 'hired', name);
+      identities.height += 1;
+      if (isNew) identities.add(buyer);
+      await seller.goOn();
+      assert.equal(outcome(job), isNew ? 'sealed' : 'signature_invalid', name);
+    }
+  }
 });
 
 test('whatever Junction41 changes in a signed order, nothing is sealed', async (t) => {
@@ -243,9 +282,37 @@ test('whatever Junction41 changes in a signed order, nothing is sealed', async (
     'the currency': { change: (v) => { v.currency = 'Bridge.vETH'; } },
     'a hash that can\'t be one': { change: (v) => { v.jobHash = `${v.jobHash}|Delivery:${v.jobHash}`; } },
     'terms that are no JSON': { change: (v) => { v.datasetTerms.canonical += ' '; } },
-    'no terms': { change: (v) => { v.datasetTerms = null; } },
+    'the hash of another job': { change: (v) => { v.jobHash = 'ab'.repeat(16); } },
+    'the buyer': { change: (v) => { v.jobHash = jobHash(world.agent.iAddress, world.agent.iAddress, { amount: 0.01, ts: 1, termsHash: v.datasetTerms.hash }); } },
   };
   for (const [name, o] of Object.entries(cases)) assert.equal((await declined(world, o))[0], 'terms_invalid', name);
+});
+
+test('the job\'s hash is calculated from the signed text, as Junction41 does it', () => {
+  const { buyer, seller, termsHash, vectors } = HIRES;
+  assert.equal(vectors.length, 23);
+  for (const { name, amount, text, jobHash: hash } of vectors) {
+    const read = readHire(text);
+    assert.equal(read && read.termsHash, termsHash, name);
+    assert.equal(Number(read.amount), amount, name);
+    assert.equal(jobHashOf(buyer, seller, read), hash, name);
+  }
+  // And the hires in these tests are made the same way.
+  const free = { to: 'shop.agentplatform@', description: 'a\nb', amount: 0.5, ts: 7, termsHash };
+  assert.equal(jobHashOf(buyer, seller, readHire(hireText(free))), jobHash(buyer, seller, free));
+});
+
+test('what the buyer signed once is one sale, whatever number Junction41 gives it', async (t) => {
+  const world = await setUp(t);
+  const jobs = [await hire(world, { question: RED }), await hire(world, { question: RED })];
+  // Both at the same moment, and then after a restart.
+  const twin = again(world, jobs[0]);
+  const late = jobs.map((job) => again(world, job));
+  const seller = sellerOf(world);
+  await seller.answer(jobs[0], twin, jobs[1]);
+  assert.deepEqual([outcome(jobs[1]), ...[jobs[0], twin].map(outcome).sort()], ['sealed', 'sealed', 'terms_invalid']);
+  await sellerOf(world).answer(...late);
+  assert.deepEqual(late.map(outcome), ['terms_invalid', 'terms_invalid']);
 });
 
 test('what the text must say: this seller, this amount, and one hash where the hash stands', async (t) => {
@@ -273,7 +340,18 @@ test('what the text must say: this seller, this amount, and one hash where the h
   assert.equal(readHire(trap), null);
   assert.equal(readHire(hireText({ to: 'x', amount: 5 })), null);
   assert.equal(readHire(hireText({ to: 'x', amount: 5, termsHash: 'ab'.repeat(33) })), null);
-  assert.deepEqual(readHire(job.view.sale.hire.text), { to: world.agent.iAddress, amount: '0.0100', currency: 'VRSCTEST', termsHash: hash });
+  assert.deepEqual(readHire(job.view.sale.hire.text), {
+    to: world.agent.iAddress, description: 'SovData', amount: '0.0100', currency: 'VRSCTEST', termsHash: hash, timestamp: /\|Ts:(\d+)\|/.exec(job.view.sale.hire.text)[1],
+  });
+  // However Junction41 writes the fee, a false set of facts before the true one is seen.
+  for (const fee of [0, 1e21, 1.5e300, Infinity]) {
+    assert.equal(readHire(hireText({ to: 'x', amount: 1, fee, termsHash: hash })).termsHash, hash, fee);
+    assert.equal(readHire(hireText({ to: 'x', amount: 1, fee, termsHash: hash, description: `x${second}None` })), null, fee);
+  }
+  // Even if it were written in a way that nobody knows yet: behind the facts there is the deadline, and then the end.
+  const unknown = hireText({ to: 'x', amount: 1, termsHash: hash, description: `x${second}None` }).replace('|Fee:0.0500 VRSCTEST|', '|Fee:five VRSCTEST|');
+  assert.notEqual(unknown, hireText({ to: 'x', amount: 1, termsHash: hash, description: `x${second}None` }));
+  assert.equal(readHire(unknown), null);
   // A hash alone isn't a set of facts: the true one is found, wherever the false one is.
   const free = { description: `a|DataFilter:${falseHash}|b`, deadline: `c|DataFilter:${falseHash}|d` };
   assert.equal(readHire(hireText({ to: 'x', amount: 1, termsHash: hash, ...free })).termsHash, hash);
@@ -313,6 +391,9 @@ test('nothing of the edition is here: declined. Something is, but damaged: the s
   fs.renameSync(gone, `${gone}-kept`);
   const seller = sellerOf(world);
   await seller.answer(first);
+  // A repair moves the folder away for a moment: it is looked for once more.
+  assert.deepEqual([outcome(first), waitingFor(seller, first)], ['hired', ['DATASET_COPY_DAMAGED']]);
+  await seller.goOn();
   assert.equal(outcome(first), 'edition_gone');
   fs.renameSync(`${gone}-kept`, gone);
 
@@ -344,17 +425,93 @@ test('nothing of the edition is here: declined. Something is, but damaged: the s
   }
 });
 
+test('a repair of the last edition, looked at in the moment when the old folder is gone and the new one isn\'t there', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const file = editionFile(world, 'rows.jsonl');
+  const whole = fs.readFileSync(file);
+  fs.truncateSync(file, 20);
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  for (let repairs = 0; repairs < 2; repairs++) {
+    fs.renameSync(path.dirname(file), `${path.dirname(file)}-old`);
+    await seller.goOn();
+    assert.equal(outcome(job), 'hired');
+    fs.renameSync(`${path.dirname(file)}-old`, path.dirname(file));
+    if (repairs === 0) await seller.goOn();
+  }
+  fs.writeFileSync(file, whole);
+  await seller.goOn();
+  await delivered(job);
+});
+
+/** The next `times` that this file is read, the program has too many files open. */
+function tooManyFiles(t, file, times = 1) {
+  const { readFileSync } = fs;
+  let left = times;
+  const mock = t.mock.method(fs, 'readFileSync', (f, ...more) => {
+    if (f !== file || left-- <= 0) return readFileSync(f, ...more);
+    if (left === 0) mock.mock.restore();
+    throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE', syscall: 'open' });
+  });
+}
+
+test('what can\'t be read for a moment is neither gone nor wrong: every order is delivered when it can be read', async (t) => {
+  const closed = (file, mode = 0o700) => () => { fs.chmodSync(file, 0); return () => fs.chmodSync(file, mode); };
+  const earlier = { next: { edition: 2, content: rowsTo(11), price: '0.001' } };
+  const cases = {
+    'the folder of all editions': { ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions'))() },
+    'the folder of this dataset\'s editions': { ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions', 'apples'))() },
+    'an earlier edition\'s folder': { ...earlier, ail: (w) => closed(path.dirname(editionFile(w, 'x')))() },
+    'an earlier edition\'s meta.json, once': { ...earlier, ail: (w) => { tooManyFiles(t, editionFile(w, 'meta.json')); return () => {}; } },
+    'an earlier edition\'s rows': { ...earlier, ail: (w) => closed(editionFile(w, 'rows.jsonl'), 0o600)() },
+    'editions.json, for the earlier price': { next: { price: '0.002' }, ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions.json'), 0o600)() },
+    'editions.json, for the earlier edition': { ...earlier, ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions.json'), 0o600)() },
+    'the catalog, once': { ail: (w) => { tooManyFiles(t, path.join(w.agentDir, 'datasets', 'catalog.json')); return () => {}; } },
+    'the sale\'s own folder': { ail: (w) => { fs.mkdirSync(path.join(w.agentDir, 'datasets', 'sales')); return closed(path.join(w.agentDir, 'datasets', 'sales'))(); } },
+  };
+  for (const [name, { next, ail }] of Object.entries(cases)) {
+    const world = await setUp(t);
+    const record = recordsOnSale(world.agentDir, 'apples')[0];
+    if (next) await publish(world.agentDir, [{ id: 'apples', ...next }]);
+    const job = await hire(world, { record, question: RED });
+    const mend = ail(world);
+    const seller = sellerOf(world);
+    await seller.answer(job);
+    mend();
+    assert.deepEqual([outcome(job), waitingFor(seller, job)], ['hired', ['DISK_ERROR']], name);
+    assert.match(seller.lines.join('\n'), /\((?:EACCES|EMFILE)\)/, name);
+    await seller.goOn();
+    await delivered(job);
+  }
+});
+
+test('a damaged copy of an earlier edition can\'t be told from a whole one while editions.json can\'t be read', async (t) => {
+  const world = await setUp(t);
+  const record = recordsOnSale(world.agentDir, 'apples')[0];
+  const job = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  world.chain.down = true;
+  await seller.answer(job);
+  world.chain.down = false;
+  fs.truncateSync(editionFile(world, 'rows.jsonl'), 20);
+  const numbers = path.join(world.agentDir, 'datasets', 'editions.json');
+  fs.chmodSync(numbers, 0);
+  await seller.goOn();
+  fs.chmodSync(numbers, 0o600);
+  assert.deepEqual([outcome(job), waitingFor(seller, job), record.edition.number], ['hired', ['CHAIN_SOURCE', 'DISK_ERROR'], 1]);
+});
+
 test('too large: what can\'t be sorted, and more than 100 MB', async (t) => {
   const world = await setUp(t);
-  const tooMuch = (found) => ({ pickCache: { get: () => found } });
-  assert.equal((await declined(world, {}, tooMuch({ rows: 10, bytes: 104_857_601, picks: [] })))[0], 'too_large');
-  const job = await hire(world, {});
-  const busy = { get() { throw Object.assign(new Error('x'), { code: 'DATASET_SORT_TOO_LARGE' }); } };
-  await sellerOf(world, { pickCache: busy }).answer(job);
-  assert.equal(outcome(job), 'too_large');
-  const more = await hire(world, {});
-  await sellerOf(world, { pickCache: { get() { throw Object.assign(new Error('x'), { code: 'DATASET_SALE_TOO_LARGE' }); } } }).answer(more);
-  assert.equal(outcome(more), 'count_differs');
+  const fails = (code) => ({ scanGate: { acquire: async () => { throw Object.assign(new Error('x'), { code }); } } });
+  assert.equal((await declined(world, {}, fails('DATASET_SORT_TOO_LARGE')))[0], 'too_large');
+  assert.equal((await declined(world, {}, fails('DATASET_SALE_TOO_LARGE')))[0], 'count_differs');
+  // What was found for a price, by a copy that was damaged then, is no reason: the rows are counted again.
+  const found = { rows: 10, bytes: 104_857_601, picks: [] };
+  for (const pickCache of [{ get: () => found }, { get: () => ({ ...found, rows: 9, bytes: 5 }) }]) assert.equal((await declined(world, {}, { pickCache }))[0], 'sealed');
+  // Even if Junction41 says the same.
+  assert.equal((await declined(world, { change: (v) => { v.sale.bytes = found.bytes; } }, { pickCache: { get: () => found } }))[0], 'count_differs');
 });
 
 test('who can\'t sell at all says so: on mainnet, and without a chain source', async (t) => {
@@ -375,7 +532,7 @@ test('what is no hire for this seller is left alone', async (t) => {
   offered({ sellerVerusId: world.buyer.iAddress });
   offered({ id: `../${job.view.id}` });
   offered({ id: undefined });
-  for (const stage of ['sealed', 'declined', 'cancelled', 'unanswered']) {
+  for (const stage of ['sealed', 'declined', 'closed', 'unanswered']) {
     offered({ sale: { ...job.view.sale, stage } });
     await seller.idle();
   }
@@ -441,6 +598,36 @@ test('what counts is when the hire came, not how long it had to wait then', asyn
   assert.equal(outcome(job), 'sealed');
 });
 
+test('an order at the earlier price that waits longer than that price is remembered', async (t) => {
+  for (const restart of [false, true]) {
+    const world = await setUp(t);
+    const record = recordsOnSale(world.agentDir, 'apples')[0];
+    const job = await hire(world, { record, question: RED });
+    await publish(world.agentDir, [{ id: 'apples', price: '0.002' }], () => new Date(DAY));
+    let seller = sellerOf(world);
+    world.j41.now = () => DAY + seller.hour * HOUR;
+    world.chain.down = true;
+    seller.hour = 2;
+    await seller.answer(job);
+    // The next price: the one before the last is forgotten now.
+    await publish(world.agentDir, [{ id: 'apples', price: '0.003' }], () => new Date(DAY + 25 * HOUR));
+    assert.equal(recordsOnSale(world.agentDir, 'apples', { now: () => new Date(DAY + 25 * HOUR) }).length, 2);
+    world.chain.down = false;
+    if (restart) {
+      seller = sellerOf(world);
+      seller.hour = 25.5;
+      seller.resume();
+      await seller.idle();
+    } else {
+      seller.hour = 25.5;
+      await seller.goOn();
+    }
+    await delivered(job);
+    assert.equal(savedStep(world, job).records, undefined, 'only what it was ordered from stays');
+    assert.equal(savedStep(world, job).record.pricing.amount, '0.001');
+  }
+});
+
 // ── what waits ──────────────────────────────────────────────────────────────
 
 const PEARS = { id: 'pears', content: rowsTo(10), price: '0.001', wholePrice: '1' };
@@ -462,7 +649,8 @@ async function waitsFor(t, why, ail, { question = RED, other = { dataset: 'pears
   assert.equal(savedStep(world, job).waiting.why, why);
   const said = seller.lines.filter((l) => l.startsWith(`[Sale] ${job.view.id} waits: `));
   assert.equal(said.length, 1);
-  assert.match(said[0], /\. The buyer hasn't been asked to pay\. It is tried again every few minutes, until Junction41 ends the sale after 24 hours\.$/);
+  const meanwhile = savedStep(world, job).step === 'uploaded' ? 'The buyer can pay as soon as Junction41 has taken your signature for the data' : 'The buyer hasn\'t been asked to pay';
+  assert.ok(said[0].endsWith(`. ${meanwhile}. It is tried again every few minutes, until Junction41 ends the sale after 24 hours.`), said[0]);
   if (otherJob) assert.equal(outcome(otherJob), 'sealed', 'the other sale isn\'t held up');
   // It still waits, and doesn't say so again.
   await seller.goOn();
@@ -521,7 +709,7 @@ test('the key for the rows\' salts is missing, damaged or can\'t be read; a whol
   await waitsFor(t, 'SALE_SELF_CHECK_FAILED', (w) => { const key = fs.readFileSync(keyFile(w)); fs.writeFileSync(keyFile(w), crypto.randomBytes(32)); return () => fs.writeFileSync(keyFile(w), key); }, { other });
 });
 
-test('a catalog that can\'t be read, a full disk and a file that can\'t be written', async (t) => {
+test('a catalog that nobody can read, a file that can\'t be read, and one that can\'t be written', async (t) => {
   await waitsFor(t, 'CATALOG_UNREADABLE', (w) => {
     const file = path.join(w.agentDir, 'datasets', 'catalog.json');
     const bytes = fs.readFileSync(file);
@@ -530,18 +718,10 @@ test('a catalog that can\'t be read, a full disk and a file that can\'t be writt
   }, { other: null });
   // A file that the thread may not read.
   await waitsFor(t, 'DISK_ERROR', (w) => { fs.chmodSync(editionFile(w, 'tree.bin'), 0); return () => fs.chmodSync(editionFile(w, 'tree.bin'), 0o600); });
-  // The sale's file doesn't fit on the disk.
-  const world = await withPears(t);
-  const [job, other] = [await hire(world), await hire(world, { dataset: 'pears' })];
-  const seller = sellerOf(world);
-  fs.mkdirSync(folderOf(world, job), { recursive: true });
-  fs.symlinkSync('/dev/full', `${fileOf(world, job)}.tmp`);
-  await seller.answer(job, other);
-  assert.deepEqual([outcome(job), outcome(other), waitingFor(seller, job), fs.existsSync(fileOf(world, job))], ['hired', 'sealed', ['DISK_FULL'], false]);
-  fs.rmSync(`${fileOf(world, job)}.tmp`);
-  await seller.goOn();
-  await delivered(job);
   // Not allowed to write beside the sales' files at all.
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  await seller.answer(await hire(world));
   const next = await hire(world);
   const sales = path.dirname(fileOf(world, next));
   fs.chmodSync(sales, 0o500);
@@ -551,6 +731,139 @@ test('a catalog that can\'t be read, a full disk and a file that can\'t be writt
   fs.chmodSync(sales, 0o700);
   await seller.goOn();
   await delivered(next);
+});
+
+const MB = 1024 * 1024;
+/** A disk with room for `room` bytes more than what the sales have on it. */
+function aDiskOf(t, world, room, more) {
+  const folder = path.join(world.agentDir, 'datasets', 'sales');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  smallDisk = { folder, size: room, ...more };
+  t.after(() => { smallDisk = null; });
+  return { on: smallDisk, used: () => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).reduce((sum, e) => sum + fs.statSync(path.join(e.parentPath, e.name)).size, 0) };
+}
+/** Pears, and apples of 4 MB. */
+const withManyApples = (t) => setUp(t, [PEARS, { id: 'apples', content: rowsTo(2_000).replaceAll('row', 'x'.repeat(2_000)), price: '0.001', wholePrice: '1' }]);
+
+test('a sale that doesn\'t fit on the disk writes nothing, and one that fits is delivered meanwhile', async (t) => {
+  for (const question of [WHOLE, ALL]) {
+    const world = await withManyApples(t);
+    const [job, small] = [await hire(world, { question }), await hire(world, { dataset: 'pears' })];
+    const disk = aDiskOf(t, world, 4 * MB);
+    const seller = sellerOf(world);
+    await seller.answer(job, small);
+    assert.deepEqual([outcome(job), waitingFor(seller, job), outcome(small), waitingFor(seller, small)], ['hired', ['DISK_FULL'], 'sealed', []]);
+    for (let n = 0; n < 3; n++) await seller.goOn();
+    assert.ok(disk.used() < 20_000, `${disk.used()} bytes`);
+    disk.on.size = 6 * MB;
+    await seller.goOn();
+    await delivered(job);
+  }
+});
+
+test('a disk that says too much, or nothing, about its room: what was written is deleted when it is full', async (t) => {
+  const world = await withManyApples(t);
+  for (const says of [1e12, 'nothing', 'ENOSYS']) {
+    const job = await hire(world, { question: WHOLE });
+    const disk = aDiskOf(t, world, 3 * MB, { says });
+    const seller = sellerOf(world);
+    await seller.answer(job);
+    assert.deepEqual([outcome(job), waitingFor(seller, job)], ['hired', ['DISK_FULL']], says);
+    assert.deepEqual([fs.readdirSync(folderOf(world, job)), disk.used() < 20_000], [[], true], says);
+    disk.on.size = 9 * MB;
+    await seller.goOn();
+    await delivered(job);
+  }
+});
+
+test('the disk fills up after the parts were written: without a manifest they are of no use, and go', async (t) => {
+  const world = await withManyApples(t);
+  const job = await hire(world, { question: WHOLE });
+  const disk = aDiskOf(t, world, 9 * MB);
+  const seller = sellerOf(world);
+  // Others take the room in the moment before the sale's file is written again, and then once more.
+  const shrink = (worker) => worker.on('message', ({ answer }) => { if (answer && answer.parts) disk.on.size = disk.used(); });
+  process.on('worker', shrink);
+  for (const go of [() => seller.answer(job), seller.goOn]) {
+    disk.on.size = 9 * MB;
+    await go();
+    assert.deepEqual([savedStep(world, job).step, waitingFor(seller, job), fs.readdirSync(folderOf(world, job))], ['checked', ['DISK_FULL'], []]);
+  }
+  process.off('worker', shrink);
+  disk.on.size = 9 * MB;
+  await seller.goOn();
+  await delivered(job);
+});
+
+test('the disk fills up while the parts are sent: they are needed, and stay', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const disk = aDiskOf(t, world, 9 * MB);
+  const seller = sellerOf(world);
+  world.j41.before = async (what, id, no) => { if (no === '2') disk.on.size = disk.used(); };
+  await seller.answer(job);
+  assert.deepEqual([savedStep(world, job).step, waitingFor(seller, job), fs.readdirSync(folderOf(world, job))], ['sealed', ['DISK_FULL'], ['1', '2']]);
+  assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))).filter((name) => name.endsWith('.tmp')), [], 'and nothing half done');
+  disk.on.size = 9 * MB;
+  world.j41.before = async () => {};
+  await seller.goOn();
+  await delivered(job);
+  assert.equal(new Set(world.j41.puts.map((p) => `${p.no} ${p.sha256}`)).size, 2);
+});
+
+test('the seal is at Junction41 and the disk is full: the parts go, and then there is room to note it', async (t) => {
+  const world = await withManyApples(t);
+  const jobs = [await hire(world, { question: WHOLE }), await hire(world, { dataset: 'pears' })];
+  const disk = aDiskOf(t, world, 9 * MB);
+  const seller = sellerOf(world);
+  world.j41.before = async (what) => { if (what === 'seal' || what === 'decline') disk.on.size = disk.used(); };
+  await seller.answer(jobs[0]);
+  assert.deepEqual([savedStep(world, jobs[0]).step, fs.existsSync(folderOf(world, jobs[0])), seller.naps], ['posted', false, []]);
+  // Nothing of it can go, and nothing can be written: the line says what is true now.
+  disk.on.size = 9 * MB;
+  world.j41.before = async (what) => {
+    if (what !== 'seal') return;
+    disk.on.size = 0;
+    for (const part of ['1', '2']) fs.rmSync(path.join(folderOf(world, jobs[1]), part));
+  };
+  await seller.answer(jobs[1]);
+  assert.deepEqual([outcome(jobs[1]), savedStep(world, jobs[1]).step, waitingFor(seller, jobs[1])], ['sealed', 'uploaded', ['DISK_FULL']]);
+  assert.match(seller.lines.at(-1), /waits: the disk is full\. Make room on it\. Junction41 has your answer already, and only this program's own note of it is missing\. It is tried again every few minutes\.$/);
+  // After a restart it is still found, though it has no parts any more.
+  disk.on.size = 9 * MB;
+  const restarted = sellerOf(world);
+  restarted.resume();
+  await restarted.idle();
+  assert.deepEqual([savedStep(world, jobs[1]).step, fs.existsSync(folderOf(world, jobs[1])), world.j41.seals.length], ['posted', false, 2]);
+});
+
+test('half an answer from Junction41 is none: the sale waits for the other half', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const halves = [];
+  for (const name of ['amount', 'currency', 'jobHash', 'buyerVerusId', 'datasetTerms', 'datasetTerms.canonical', 'datasetTerms.datasetId', 'sale.price', 'sale.rows', 'sale.bytes', 'sale.sealTo',
+    'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.sale', 'sale.hire', 'sale.hire.text', 'sale.hire.signature', 'sale.hire.form', 'sale.stage']) {
+    const job = await hire(world, { question: RED });
+    const keys = name.split('.');
+    const last = keys.pop();
+    const holder = keys.reduce((o, key) => o[key], job.view);
+    halves.push({ name, job, holder, last, value: holder[last] });
+    holder[last] = null;
+  }
+  // And a word for how far the sale is that this program doesn't know.
+  for (const word of ['mended', 'constructor']) {
+    const job = await hire(world, { question: RED });
+    halves.push({ name: 'sale.stage', job, holder: job.view.sale, last: 'stage', value: 'hired' });
+    job.view.sale.stage = word;
+  }
+  await seller.answer(...halves.map(({ job }) => job));
+  for (const { name, job, holder, last, value } of halves) {
+    assert.deepEqual([waitingFor(seller, job), savedStep(world, job).step], [['JUNCTION41_UNAVAILABLE'], 'offered'], name);
+    assert.ok(seller.lines.find((l) => l.startsWith(`[Sale] ${job.view.id} waits: `)).includes(`its answer has no ${name}`), name);
+    holder[last] = value;
+  }
+  await seller.goOn();
+  for (const { job } of halves) await delivered(job);
 });
 
 test('Junction41 doesn\'t answer, has no room, or asks for patience', async (t) => {
@@ -688,7 +1001,7 @@ test('parts that Junction41 lost or has wrong are sent again, and then it is sig
   await delivered(late);
 });
 
-test('a part that is damaged on our disk: sealed anew, once', async (t) => {
+test('a part that is damaged on our disk: sealed anew, at once and then with long pauses', async (t) => {
   const world = await setUp(t);
   const seller = sellerOf(world);
   const ways = {
@@ -725,8 +1038,17 @@ test('a part that is damaged on our disk: sealed anew, once', async (t) => {
 
   const always = await hire(world, { question: RED });
   world.j41.before = async (what, id, no) => { if (no === '1') ways['too short'](path.join(folderOf(world, always), '2')); };
+  const naps = seller.naps.length;
   await seller.answer(always);
-  assert.deepEqual([outcome(always), waitingFor(seller, always), savedStep(world, always).step], ['hired', ['SALE_PART_DAMAGED'], 'sealed']);
+  // It is sealed again every time, with the longest pause in between, and the damaged parts don't stay.
+  for (let n = 1; n < 4; n++) {
+    assert.deepEqual([outcome(always), waitingFor(seller, always), savedStep(world, always).step, fs.readdirSync(folderOf(world, always))], ['hired', ['SALE_PART_DAMAGED'], 'checked', []]);
+    assert.deepEqual(seller.naps.slice(naps), Array(n).fill(300_000));
+    await seller.goOn();
+  }
+  world.j41.before = async () => {};
+  await seller.goOn();
+  await delivered(always);
 
   // Junction41 says so: the same.
   for (const code of ['PART_HASH', 'PART_UNSAFE']) {
@@ -771,12 +1093,17 @@ test('an answer that was lost is asked for, and a sale that ended meanwhile is o
   await seller.goOn();
   assert.deepEqual([asked(world, no), savedStep(world, no).step, seller.events.at(-1)], [['decline', 'job'], 'declined', ['job.declined', { jobId: no.view.id, agentId: 'agent-1', reason: 'terms_invalid' }]]);
 
-  // Cancelled before a part, before the seal, before the decline; and a sale that Junction41 doesn't know.
+  // Cancelled before a part, before the seal, before the decline. Whatever the answer to that is, the job says how it ended.
   for (const [at, code, o] of [['part', 'SALE_CLOSED'], ['seal', 'SALE_CLOSED'], ['decline', 'SALE_CLOSED', { terms: { price: '1' } }], ['seal', 'NOT_FOUND'], ['part', 'FORBIDDEN']]) {
     const job = await hire(world, { question: RED, ...o });
-    world.j41.before = async (what) => (what === at ? { status: code === 'SALE_CLOSED' ? 409 : code === 'NOT_FOUND' ? 404 : 403, code } : undefined);
+    world.j41.before = async (what) => {
+      if (what !== at) return undefined;
+      job.view.sale.stage = { part: 'closed', seal: 'unanswered', decline: 'closed' }[at];
+      return { status: code === 'SALE_CLOSED' ? 409 : code === 'NOT_FOUND' ? 404 : 403, code };
+    };
     const events = seller.events.length;
     await seller.answer(job);
+    assert.equal(asked(world, job).at(-1), 'job');
     assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job)), seller.events.length], ['over', false, events], `${at} ${code}`);
     assert.match(seller.lines.at(-1), /ended before the data was ready/);
   }
@@ -788,9 +1115,53 @@ test('an answer that was lost is asked for, and a sale that ended meanwhile is o
   await seller.goOn();
   assert.deepEqual([savedStep(world, job).step, waitingFor(seller, job)], ['sealed', ['JUNCTION41_UNAVAILABLE']]);
   world.j41.before = async () => {};
-  job.view.sale.stage = 'cancelled';
+  job.view.sale.stage = 'closed';
   await seller.goOn();
   assert.equal(savedStep(world, job).step, 'over');
+});
+
+test('Junction41 says that it doesn\'t know the sale, and it is still open there: nothing is given up', async (t) => {
+  for (const [at, code, status] of [['part', 'NOT_FOUND', 404], ['seal', 'NOT_FOUND', 404], ['part', 'FORBIDDEN', 403], ['seal', 'SALE_CLOSED', 409], ['job', 'NOT_FOUND', 404], ['job', 'FORBIDDEN', 403]]) {
+    const { world, job, said } = await waitsFor(t, 'JUNCTION41_REFUSES', async (w, j) => {
+      const isIt = (what, id) => what === at && id === j.view.id;
+      w.j41.before = async (what, id) => (isIt(what, id) ? { status, code } : undefined);
+      // The job itself is only asked for when something else went wrong before.
+      if (at === 'job') w.j41.before = async (what, id) => (isIt(what, id) || (what === 'part' && id === j.view.id) ? { status, code } : undefined);
+      return () => { w.j41.before = async () => {}; };
+    });
+    assert.match(said, new RegExp(`Junction41 refuses it \\(${code}\\)`));
+    assert.equal(savedStep(world, job).step, 'posted');
+  }
+  // It doesn't know the job at all, and by now it would have ended the sale: nobody waits for ever.
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  seller.hour = 0;
+  world.j41.now = () => DAY + seller.hour * HOUR;
+  world.j41.before = async (what) => (what === 'part' ? { status: 404, code: 'NOT_FOUND' } : undefined);
+  await seller.answer(job);
+  world.j41.jobs.delete(job.view.id);
+  for (const [hour, step] of [[23.9, 'sealed'], [24.1, 'over']]) {
+    seller.hour = hour;
+    await seller.goOn();
+    assert.equal(savedStep(world, job).step, step);
+  }
+});
+
+test('what the seller has to mend is said: an identity that is revoked, a suspended agent, a key that doesn\'t sign', async (t) => {
+  const refuses = (status, code) => (world, job) => {
+    world.j41.before = async (what, id) => (what === 'seal' && id === job.view.id ? { status, code } : undefined);
+    return () => { world.j41.before = async () => {}; };
+  };
+  assert.match((await waitsFor(t, 'SELLER_REVOKED', refuses(401, 'IDENTITY_REVOKED'))).said, /identity is revoked on the chain/);
+  assert.match((await waitsFor(t, 'SELLER_SUSPENDED', refuses(403, 'AGENT_SUSPENDED'))).said, /has suspended this agent/);
+  let isDown = true;
+  const options = (world) => {
+    const { sign } = world.options();
+    return { sign: (agentInfo, text) => { if (isDown) throw Object.assign(new Error('connect /x/y'), { code: 'ECONNREFUSED' }); return sign(agentInfo, text); } };
+  };
+  const { said } = await waitsFor(t, 'SIGNING_FAILED', () => () => { isDown = false; }, { other: null, options });
+  assert.match(said, /can't be signed \(ECONNREFUSED\).*signing broker/);
 });
 
 test('another program with the same key was first: what it stored is what the buyer pays for', async (t) => {
@@ -838,7 +1209,7 @@ test('the same hire offered twice at once, by one program and by two', async (t)
   // Another process holds the sale: this one waits for it, and finds it done.
   const second = await hire(world, { question: RED });
   const lock = path.join(path.dirname(fileOf(world, second)), `${second.view.id}.lock`);
-  fs.writeFileSync(lock, `${process.ppid}:1:theirs`);
+  fs.writeFileSync(lock, `${process.ppid}:${Date.now()}:theirs`);
   await seller.answer(second);
   assert.deepEqual([waitingFor(seller, second), asked(world, second), fs.existsSync(fileOf(world, second))], [['SALE_LOCKED'], [], false]);
   fs.writeFileSync(fileOf(world, second), JSON.stringify({ v: 1, jobId: second.view.id, step: 'posted' }));
@@ -850,6 +1221,103 @@ test('the same hire offered twice at once, by one program and by two', async (t)
   fs.writeFileSync(path.join(path.dirname(lock), `${third.view.id}.lock`), `${process.pid}:1:from before`);
   await seller.answer(third);
   await delivered(third);
+});
+
+test('a sale that waits keeps no lock: another program can go on with it, and this one sees how far it is', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const [first, second] = [sellerOf(world), sellerOf(world)];
+  world.j41.before = async (what) => (what === 'seal' ? 'drop' : undefined);
+  await first.answer(job);
+  assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))).sort(), [job.view.id, `${job.view.id}.json`, job.view.jobHash].sort());
+  world.j41.before = async () => {};
+  await second.answer(job);
+  assert.equal(savedStep(world, job).step, 'posted');
+  const hits = asked(world, job).length;
+  await first.goOn();
+  assert.deepEqual([asked(world, job).length, world.j41.seals.length, first.events.length], [hits, 1, 1]);
+  // Even a step that this one had already behind it counts as the file has it.
+  const next = await hire(world, { question: RED });
+  world.j41.before = async (what) => (what === 'seal' ? 'drop' : undefined);
+  await first.answer(next);
+  const state = savedStep(world, next);
+  fs.writeFileSync(fileOf(world, next), JSON.stringify({ ...state, step: 'checked', manifest: undefined }));
+  world.j41.before = async () => {};
+  await first.goOn();
+  assert.deepEqual(asked(world, next), ['part 1', 'part 2', 'seal', 'job', 'part 1', 'clear', 'part 1', 'part 2', 'seal']);
+  await delivered(next);
+});
+
+test('a lock from before this computer was started, or whose number another program has since, has no owner', async (t) => {
+  const world = await setUp(t);
+  const lockOf = (job) => path.join(path.dirname(fileOf(world, job)), `${job.view.id}.lock`);
+  fs.mkdirSync(path.join(world.agentDir, 'datasets', 'sales'));
+  const other = spawn('sleep', ['60'], { stdio: 'ignore' });
+  t.after(() => other.kill());
+  const started = Date.now();
+  const bootedAt = started - os.uptime() * 1000;
+  const cases = {
+    'before the start of the computer': [process.ppid, bootedAt - HOUR, 'sealed'],
+    'before the start of the computer, and it has no /proc': [process.ppid, bootedAt - HOUR, 'sealed'],
+    'with our own number, a moment ago': [process.pid, started, 'sealed'],
+    'before the start of the program with that number': [other.pid, started - 10_000, 'sealed'],
+    'of a program that runs': [other.pid, started + 3_000, 'hired'],
+    'of a program that runs since long': [process.ppid, started, 'hired'],
+  };
+  for (const [name, [pid, since, end]] of Object.entries(cases)) {
+    const job = await hire(world, { question: RED });
+    fs.writeFileSync(lockOf(job), `${pid}:${Math.round(since)}:theirs`);
+    const seller = sellerOf(world);
+    const { readFileSync } = fs;
+    const mock = t.mock.method(fs, 'readFileSync', (file, ...more) => readFileSync(name.includes('/proc') && String(file).startsWith('/proc/') ? '/proc/none' : file, ...more));
+    await seller.answer(job);
+    mock.mock.restore();
+    assert.deepEqual([outcome(job), waitingFor(seller, job)], [end, end === 'sealed' ? [] : ['SALE_LOCKED']], name);
+    assert.equal(fs.existsSync(lockOf(job)), end === 'hired', name);
+  }
+});
+
+test('a program that was killed before its first note left only a lock: the sale is found', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const sales = path.join(world.agentDir, 'datasets', 'sales');
+  fs.mkdirSync(sales);
+  const gone = spawn('true');
+  await new Promise((resolve) => { gone.on('exit', resolve); });
+  fs.writeFileSync(path.join(sales, `${job.view.id}.lock`), `${gone.pid}:${Date.now()}:theirs`);
+  fs.writeFileSync(path.join(sales, `${job.view.id}.lock.tmp.${gone.pid}.0123456789ab`), 'x');
+  const seller = sellerOf(world);
+  seller.resume();
+  await seller.idle();
+  await delivered(job);
+  assert.equal(fs.existsSync(path.join(sales, `${job.view.id}.lock`)), false);
+  // One that can't be listed is listed the next time.
+  fs.chmodSync(sales, 0);
+  seller.resume();
+  fs.chmodSync(sales, 0o700);
+  await seller.idle();
+  assert.deepEqual(seller.naps, []);
+});
+
+test('the sale\'s file can\'t be read after a restart: the same parts are sent, and not others', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  world.j41.before = async (what, id, no) => (no === '2' ? 'drop' : undefined);
+  await sellerOf(world).answer(job);
+  assert.equal(savedStep(world, job).step, 'sealed');
+  world.j41.before = async () => {};
+  const restarted = sellerOf(world);
+  tooManyFiles(t, fileOf(world, job));
+  restarted.resume();
+  await restarted.idle();
+  assert.deepEqual([outcome(job), waitingFor(restarted, job)], ['hired', ['DISK_ERROR']]);
+  await restarted.goOn();
+  await delivered(job);
+  assert.equal(new Set(world.j41.puts.map((p) => `${p.no} ${p.sha256}`)).size, 2);
+  assert.equal(asked(world, job).includes('clear'), false);
+  fs.chmodSync(fileOf(world, job), 0);
+  assert.throws(() => salesOf(world.agentDir), { code: 'EACCES' });
+  fs.chmodSync(fileOf(world, job), 0o600);
 });
 
 test('a file of a sale that says nothing: the hire is answered from the start', async (t) => {
@@ -902,6 +1370,23 @@ test('an upload that lasts holds up no other sale\'s checks or sealing, and no o
   await done;
   assert.deepEqual(jobs.map(outcome), ['sealed', 'sealed', 'terms_invalid']);
   assert.deepEqual(world.j41.puts.map((p) => [jobs.findIndex((j) => j.view.id === p.id), p.no]), [[0, 1], [1, 1], [0, 2], [1, 2]]);
+});
+
+test('a buyer whose identity nobody answers for holds up no other sale', async (t) => {
+  const world = await withPears(t);
+  const buyer = newBuyer('second');
+  world.identities.add(buyer);
+  const [job, other] = [await hire(world, { question: RED, buyer }), await hire(world, { dataset: 'pears' })];
+  let letGo;
+  const held = new Promise((resolve) => { letGo = resolve; });
+  world.j41.before = async (what, id) => { if (what === 'history' && id === buyer.iAddress) await held; };
+  const seller = sellerOf(world);
+  const done = seller.answer(job, other);
+  while (outcome(other) === 'hired') await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(outcome(job), 'hired');
+  letGo();
+  await done;
+  await delivered(job);
 });
 
 // ── the disk and the thread ─────────────────────────────────────────────────
@@ -1015,6 +1500,11 @@ test('the thread gives out nothing that doesn\'t pass its own checks', async (t)
   // The disk keeps something else than it was given.
   const badDisk = 'const fs = require("node:fs"); const { writeFileSync } = fs; fs.writeFileSync = (file, bytes) => writeFileSync(file, Buffer.from(bytes).fill(0, 60, 70));';
   assert.equal((await inThread(task, badDisk)).failed.code, 'SALE_PART_DAMAGED');
+  // While it works, the folder is there: without it, a restart wouldn't find the sale. What fails leaves nothing in it.
+  const watch = `const fs = require("node:fs"); const { rmSync } = fs; fs.rmSync = (file, o) => { if (file === ${JSON.stringify(task.folder)}) throw new Error("the folder goes"); rmSync(file, o); };`;
+  assert.equal((await inThread(task, watch)).answer.parts.length, 2);
+  assert.equal((await inThread(task, badDisk)).failed.code, 'SALE_PART_DAMAGED');
+  assert.deepEqual(fs.readdirSync(task.folder), []);
   // A library that can seal to nobody says nothing about the buyer's address.
   const address = { what: 'canSealTo', address: terms.sealTo };
   const noLib = `const lib = require(${JSON.stringify(require.resolve('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js'))}); const { sharedVerusLib } = lib;
@@ -1082,11 +1572,15 @@ test('nothing that is said has the question, rows, keys or an error\'s own words
     const { write } = stream;
     t.mock.method(stream, 'write', (text, ...more) => { printed.push(String(text)); return write.call(stream, text, ...more); });
   }
-  const seller = sellerOf(world, { sign: () => { throw new Error(`no ${world.agent.wif}`); } });
-  await seller.answer(job);
-  assert.deepEqual(waitingFor(seller, job), ['SALE_PROGRAM_ERROR']);
-  const said = [JSON.stringify(seller.events), ...seller.lines, ...printed].join('\n');
-  for (const word of [secret, world.agent.wif, job.view.sale.sealTo, job.view.datasetTerms.hash, 'of Junction41']) assert.equal(said.includes(word), false, word);
+  const fails = () => { throw new Error(`no ${world.agent.wif}`); };
+  const said = [];
+  for (const [why, over] of Object.entries({ SALE_PROGRAM_ERROR: { scanGate: { acquire: async () => fails() } }, SIGNING_FAILED: { sign: fails } })) {
+    const seller = sellerOf(world, over);
+    await seller.answer(job);
+    assert.deepEqual(waitingFor(seller, job), [why]);
+    said.push(JSON.stringify(seller.events), ...seller.lines);
+  }
+  for (const word of [secret, world.agent.wif, job.view.sale.sealTo, job.view.datasetTerms.hash, 'of Junction41']) assert.equal([...said, ...printed].join('\n').includes(word), false, word);
   for (const [why, text] of Object.entries(WAITING)) {
     const line = text('agent-1', 'CODE');
     assert.doesNotMatch(line, /encrypt|seal|undefined|\.$/i, why);

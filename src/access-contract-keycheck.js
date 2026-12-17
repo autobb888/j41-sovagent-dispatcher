@@ -275,7 +275,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     }
     const ours = await j41.getIdentityAt(iaddr, h);
     if (!sameState(cv, ours)) return refuse('chain_mismatch');
-    if (ours.revoked) return refuse('revoked');
+    if (ours.revoked) return { ...refuse('revoked'), state: ours };
     return { ok: true, state: ours };
   }
 
