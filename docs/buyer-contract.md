@@ -56,23 +56,25 @@ It asks for the price, orders at that price, and waits until the data is stored.
 
 **The same command again goes on with the same order.** It may be stopped at any time. If the order has ended meanwhile, it says how; run after that, the command makes a new one.
 
-`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record) and `released` (the data can be opened). Without one, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again.
+`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record) and `released` (the data can be opened). Without one, and at `priced`, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order.
 
 | Code | When |
 |---|---|
-| `DATA_READY` | the data is stored for this buyer; pay with the command in `next` |
+| `DATA_READY` | the data is stored for this buyer; pay with the command in `next`. After `payBy` the order can still be completed for one more day |
 | `PAYMENT_BEGUN` | a payment for this order may be on its way; go on with the command in `next`, and don't pay in another way |
 | `ALREADY_PAID` | this edition was bought with the same question; `next` opens it |
 | `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and nothing is owed; the message says why |
-| `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in time |
-| `DATASET_PRICE_CHANGED` | the price rose between the question and the order; nothing was ordered |
-| `AMOUNT_NOT_PRICE`, `CURRENCY_NOT_ACCEPTED` | `--amount` or `--currency` isn't that of the price |
+| `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in full in time; don't pay for it any more |
+| `DATASET_PRICE_CHANGED` | the price or the fee rose between the question and the order; nothing was ordered |
+| `AMOUNT_NOT_PRICE`, `CURRENCY_NOT_ACCEPTED` | `--amount` or `--currency` isn't that of the price, or of the order that is open |
 | `OPEN_ORDER_COSTS_MORE` | an order for the same is open, at a higher price than the one of now |
-| `ORDERED_ELSEWHERE` | it was ordered with a phone or another computer, and can only be opened there |
+| `ORDERED_ELSEWHERE` | it was ordered with a key that this computer doesn't have: on a phone, on another computer, or with a `seal-seed.json` that is gone |
+| `ORDER_UNKNOWN` | Junction41 doesn't know the order any more; the message names its file |
+| `PURCHASE_FILE_DAMAGED` | a file in `data-purchases` can't be read and may be of an order for the same data; nothing was ordered |
 | `SELLER_COUNTING`, `SELLER_BUSY` | the seller didn't name a price for ten minutes |
-| `ORDER_IN_PROGRESS` | another program is ordering the same just now |
-| `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
-| `SEAL_SEED_MISSING` | `seal-seed.json` is gone, and data was bought that only opens with it; put it back from a backup |
+| `ORDER_IN_PROGRESS` | another program is working on this order just now |
+| `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS`, `SELLER_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
+| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one than the data was ordered with; put the right one back from a backup, and don't pay before that |
 
 Every other refusal has Junction41's own code and message. The filter's rules are on the SovData page of the Junction41 docs.
 

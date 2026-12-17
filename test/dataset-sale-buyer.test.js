@@ -20,6 +20,7 @@ const { planDatasetHire } = require('../src/dataset-hire');
 const { saleKey, mustOpen } = require('../src/sale-key');
 const { readHire, jobHashOf } = require('../src/dataset-sale-seller');
 const { hashes } = require('../src/sovdata-hashes');
+const { holdFile } = require('../src/file-lock');
 const { createWorld, publish, shelve, rowsTo, newBuyer, newIdentity, NETWORK, FIELDS } = require('./helpers/sale-world');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
@@ -231,16 +232,24 @@ test('it waits while the seller counts, for ten minutes at the most', async (t) 
 
 test('an amount that is given is exactly the price, or nothing is ordered', async (t) => {
   const world = await setUp(t);
-  for (const amount of ['0.012', '0.0131', '0.01300001', '13', '0.01365', '13e-3']) {
+  for (const amount of ['0.012', '0.0131', '0.01300001', '13', '0.01365', '13e-3', '', ' ']) {
     const { result, asked } = await buy(world, RED, { amount });
     assert.deepEqual([result.ok, result.code, result.amount, asked.length], [false, 'AMOUNT_NOT_PRICE', '0.013', 0], amount);
     assert.match(result.message, /0\.013 VRSCTEST/);
   }
   assert.deepEqual([hitsOf(world, 'number'), filesOf(world)], [0, []]);
   assert.equal((await buy(world, RED, { amount: '0.0130' })).result.code, 'DATA_READY');
-  // Also for the order that is open now.
-  assert.equal((await buy(world, RED, { amount: '0.014' })).result.code, 'AMOUNT_NOT_PRICE');
+  // Also for the order that is open now, whatever the dataset costs meanwhile.
+  shelfOf(world).view.pricing.amount = '0.0005';
+  const { result } = await buy(world, RED, { amount: '0.0065' });
+  assert.deepEqual([result.code, result.amount, result.step, result.jobId], ['AMOUNT_NOT_PRICE', '0.013', 'sealed', jobsOf(world)[0].id]);
+  assert.match(result.message, /^You have an open order for this at 0\.013 VRSCTEST, and not at 0\.0065\. To go on with it, pass --amount 0\.013 or leave it out\. To order at another price, wait until it ends/);
   assert.equal((await buy(world, RED, { amount: '0.013' })).result.code, 'DATA_READY');
+  // One that is paid, or has ended, isn't a question of the amount.
+  for (const [stage, code] of [['released', 'ALREADY_PAID'], ['declined', 'SELLER_DECLINED']]) {
+    answer([...world.j41.jobs.values()][0], stage);
+    assert.equal((await buy(world, RED, { amount: '0.0065' })).result.code, code);
+  }
 });
 
 test('a price that doesn\'t fit what was asked is not taken', async (t) => {
@@ -248,12 +257,12 @@ test('a price that doesn\'t fit what was asked is not taken', async (t) => {
   const right = { edition: 1, editionSha256: shelfOf(world).view.edition.sha256, buy: 'rows', rows: 13, bytes: 497, price: '0.001', amount: '0.013', fee: '0.00065', currency: 'VRSCTEST' };
   let wrong;
   world.j41.after = async (what) => (what === 'price' && wrong ? { data: { questionHash: wrong.questionHash || hashOf(world), ...right, ...wrong } } : undefined);
-  for (wrong of [{ amount: '0.014' }, { rows: 14 }, { price: '0.0010' }, { price: 'x' }, { fee: 'x' }, { fee: '-1' }, { questionHash: 'ab'.repeat(32) }, { editionSha256: 'ab'.repeat(32) }]) {
+  for (wrong of [{ amount: '0.014' }, { rows: 14 }, { price: '0.0010' }, { price: 'x' }, { fee: 'x' }, { fee: '-1' }, { fee: '0.01300001' }, { questionHash: 'ab'.repeat(32) }, { editionSha256: 'ab'.repeat(32) }]) {
     const { result, asked } = await buy(world);
     assert.deepEqual([result.ok, result.code, asked.length], [false, 'PRICE_DIFFERS', 0], JSON.stringify(wrong));
   }
   // No hire can be made of it.
-  wrong = { rows: 0, amount: '0' };
+  wrong = { rows: 0, amount: '0', fee: '0' };
   assert.deepEqual([(await buy(world)).result.code, hitsOf(world, 'text')], ['VALIDATION_ERROR', 0]);
   wrong = { currency: 'tBTC.vETH' };
   assert.equal((await buy(world)).result.code, 'CURRENCY_NOT_ACCEPTED');
@@ -297,6 +306,21 @@ test('a price or an edition that changes: asked again once, and with --yes only 
   }
 });
 
+test('a fee that rises is a price that rises', async (t) => {
+  for (const [fee, yes, code] of [['0.00651', true, 'DATASET_PRICE_CHANGED'], ['0.0001', true, 'HIRE_TEXT_DIFFERS'], ['0.00651', false, 'HIRE_TEXT_DIFFERS']]) {
+    const world = await setUp(t);
+    let times = 0;
+    world.j41.before = async (what) => (what === 'order' && times === 1 ? { status: 409, code: 'DATASET_PRICE_CHANGED' } : undefined);
+    const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 's', maxRetries: 1 });
+    const ask = client.getDatasetPrice.bind(client);
+    client.getDatasetPrice = async (...args) => ({ ...(await ask(...args)), ...((times += 1) > 1 && { fee }) });
+    const { result, asked } = await buy(world, RED, { client, ...(yes && YES) });
+    assert.deepEqual([result.code, jobsOf(world).length], [code, 0], `${fee} ${yes}`);
+    if (code === 'DATASET_PRICE_CHANGED') assert.match(result.message, /0\.01951 VRSCTEST in all, and was 0\.01365/);
+    if (!yes) assert.deepEqual(asked, ['0.01365 VRSCTEST', '0.01951 VRSCTEST']);
+  }
+});
+
 test('one that changes all the time ends with Junction41\'s word, and so does every other refusal', async (t) => {
   const world = await setUp(t);
   let code = 'DATASET_PRICE_CHANGED';
@@ -308,7 +332,7 @@ test('one that changes all the time ends with Junction41\'s word, and so does ev
     const before = hitsOf(world, where);
     const { result: r } = await buy(world, where === 'number' ? { whole: true } : RED); // the first question has a number
     assert.deepEqual([r.ok, r.code, r.message, hitsOf(world, where) - before], [false, code, `${code} <of Junction41>`, 1], code);
-    assert.equal('retryable' in r, false);
+    assert.deepEqual(['retryable' in r, ...(where === 'order' ? [r.step, stateOf(world).step] : [])], [false, ...(where === 'order' ? ['priced', 'priced'] : [])], 'it is known that nothing was ordered');
   }
   // The question may not fit the dataset's new edition.
   let changed = false;
@@ -324,7 +348,8 @@ test('the same command again goes on with its order, also when the dataset is an
   const world = await setUp(t);
   world.j41.ordered = () => {};
   const stopped = await buy(world, RED, { onNap: () => { throw new Error('stopped'); } });
-  assert.deepEqual([stopped.result.code, stopped.result.message, stopped.result.step, stateOf(world).step], ['HIRE_FAILED', 'stopped', 'hired', 'hired']);
+  assert.deepEqual([stopped.result.code, stopped.result.step, stateOf(world).step], ['HIRE_FAILED', 'hired', 'hired']);
+  assert.equal(stopped.result.message, `Something went wrong (stopped). Your order stays as it is (job ${jobsOf(world)[0].id}). Run the same command again: it goes on from there.`);
   const { view } = shelfOf(world);
   Object.assign(view, { edition: { ...view.edition, number: 2, sha256: 'cd'.repeat(32) }, pricing: { currency: 'VRSCTEST', amount: '9' } });
   const prices = hitsOf(world, 'price');
@@ -350,6 +375,16 @@ test('an order that ended is told once. After that the same command orders anew'
   assert.deepEqual([(await buy(world)).result.code, (await buy(world)).result.sale], ['ORDER_EXPIRED', 3]);
 });
 
+test('an order from before is shown as it was ordered', async (t) => {
+  const world = await setUp(t);
+  await buy(world);
+  const { view } = shelfOf(world);
+  Object.assign(view, { title: 'Pears', edition: { number: 2, sha256: 'cd'.repeat(32), date: 'x', rowsRoot: null }, pricing: { currency: 'VRSCTEST', amount: '9' } });
+  const { text, result } = await buy(world);
+  assert.equal(result.code, 'DATA_READY');
+  assert.deepEqual([/Title: (.*)/.exec(text)[1], /Edition: (.*)/.exec(text)[1], /Total: (.*)/.exec(text)[1], /Note:/.test(text)], ['T', '1', '0.01365 VRSCTEST', false]);
+});
+
 test('what is paid already isn\'t ordered again, but its next edition is', async (t) => {
   const world = await setUp(t);
   await buy(world);
@@ -358,6 +393,10 @@ test('what is paid already isn\'t ordered again, but its next edition is', async
   assert.deepEqual([result.ok, result.code, result.next, result.step, jobsOf(world).length], [true, 'ALREADY_PAID', `j41-dispatcher data-open buyer-1 ${result.jobId}`, 'sealed', 1]);
   const { view } = shelfOf(world);
   view.edition = { ...view.edition, number: 2, sha256: 'cd'.repeat(32) };
+  world.j41.before = async (what) => (what === 'price' ? 'drop' : undefined);
+  const { result: none } = await buy(world);
+  assert.deepEqual([none.step, none.jobId, none.retryable], [null, undefined, true], 'of this one nothing was ordered');
+  world.j41.before = async () => {};
   assert.deepEqual((({ code, edition, sale }) => ({ code, edition, sale }))((await buy(world)).result), { code: 'DATA_READY', edition: 2, sale: 2 });
 });
 
@@ -370,6 +409,40 @@ test('what stands in the folder from before: a number that nobody ordered with i
   world.j41.before = async () => {};
   const { result } = await buy(world);
   assert.deepEqual([result.code, result.sale, hitsOf(world, 'number'), hitsOf(world, 'list')], ['DATA_READY', 2, 2, 0], 'and nobody looks for an order that was never made');
+});
+
+test('a damaged file that may be of an order to this seller: a person is told, and nothing is ordered unasked', async (t) => {
+  const world = await setUp(t);
+  await buy(world, { whole: true });
+  const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-9.json`);
+  for (const text of ['{"v":1,', '', 'null', '{"v":2}']) {
+    fs.writeFileSync(file, text);
+    const { result } = await buy(world, RED, YES);
+    assert.deepEqual([result.ok, result.code, hitsOf(world, 'price')], [false, 'PURCHASE_FILE_DAMAGED', 1], text);
+    assert.ok(result.message.includes(file) && /nothing was ordered.*backup.*bought this already/i.test(result.message), result.message);
+  }
+  assert.equal((await buy(world, { whole: true }, YES)).result.code, 'DATA_READY', 'an order that is known goes on');
+  fs.renameSync(file, path.join(path.dirname(file), 'iSomebody-9.json'));
+  assert.equal((await buy(world, { limit: '3' }, YES)).result.code, 'DATA_READY', 'an order to somebody else');
+  fs.writeFileSync(file, '');
+  const { result, text } = await buy(world);
+  assert.equal(result.code, 'DATA_READY');
+  assert.ok(text.includes(`Note: ${file} `), text);
+  assert.equal((await buy(world, RED, YES)).result.code, 'DATA_READY');
+});
+
+test('a number that a file here has already is not used for another order', async (t) => {
+  const world = await setUp(t);
+  const dir = path.join(world.buyerDir, 'data-purchases');
+  const file = path.join(dir, `${world.agent.iAddress}-1.json`);
+  const there = JSON.stringify({ v: 1, step: 'paying', asked: 'another question', seller: world.agent.iAddress, sale: 1, over: { stage: 'x' } });
+  fs.mkdirSync(dir);
+  fs.writeFileSync(file, there);
+  const { result } = await buy(world);
+  assert.deepEqual([result.ok, result.code, result.retryable, jobsOf(world).length], [false, 'SALE_NUMBER_USED', true, 0]);
+  assert.match(result.message, /Nothing was ordered\. Run the same command again/);
+  const { result: next } = await buy(world);
+  assert.deepEqual([next.code, next.sale, fs.readFileSync(file, 'utf8')], ['DATA_READY', 2, there]);
 });
 
 test('the same question of another dataset, or to another seller, is another order', async (t) => {
@@ -449,13 +522,191 @@ test('another program is at it for longer than an order takes: it says so', asyn
   assert.equal((await buy(world)).result.code, 'DATA_READY');
   assert.deepEqual([second.result.ok, second.result.code, jobsOf(world).length, hitsOf(world, 'number')], [false, 'ORDER_IN_PROGRESS', 1, 1]);
   assert.equal(hitsOf(world, 'price'), 1, 'what it finds in the folder may be changing, so it doesn\'t look');
+  assert.deepEqual([second.result.step, second.result.retryable], [null, true]);
+  // It says what the folder says all the same: an order may be there. Beside it lie a paid one, one that ended, and another question.
+  answer([...world.j41.jobs.values()][0], 'released');
+  const { view } = shelfOf(world);
+  view.edition = { ...view.edition, number: 2, sha256: 'cd'.repeat(32) };
+  await buy(world);
+  await buy(world, { whole: true });
+  const dir = path.join(world.buyerDir, 'data-purchases');
+  fs.writeFileSync(path.join(dir, `${world.agent.iAddress}-8.json`), JSON.stringify({ ...stateOf(world), sale: 8, over: { stage: 'declined' } }));
+  second = null;
+  world.j41.before = async (what) => { if (what === 'job' && !second) { second = {}; second = await buy(world, RED, { lockWaitMs: 200 }); } };
+  await buy(world);
+  assert.deepEqual([second.result.code, second.result.step, second.result.sale, second.result.jobId], ['ORDER_IN_PROGRESS', 'sealed', 2, jobsOf(world)[1].id]);
+  // And at the end of the wait it is the order that it waited for.
+  world.j41.ordered = () => {};
+  const { result } = await buy(world, { q: 'row' }, { lockWaitMs: 200, onNap: async () => {
+    const mine = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))).find((s) => s.step === 'hired');
+    fs.writeFileSync(path.join(dir, `${world.agent.iAddress}-9.json`), JSON.stringify({ ...mine, sale: 9, jobId: 'a newer one' }));
+    t.after(await holdFile(path.join(dir, `${mine.asked}.lock`), { timeoutMs: 1000, staleMs: 50 }));
+    answer([...world.j41.jobs.values()].at(-1));
+  } });
+  assert.deepEqual([result.code, result.jobId], ['ORDER_IN_PROGRESS', jobsOf(world).at(-1).id]);
 });
 
-test('Junction41 doesn\'t say how the order stands: it ends with that', async (t) => {
+test('Junction41 doesn\'t say how the order stands: it ends with that, and the order stays as it is', async (t) => {
+  const wrong = [
+    ['nothing', (v) => ({ id: v.id })], ['a stage of later', (v) => { v.sale.stage = 'a new one'; }], ['no stage', (v) => { delete v.sale.stage; }], ['a stage and a time that have no name', (v) => { Object.assign(v.sale, { stage: 'a new one', undefined: READY_BY }); }],
+    ...['sealed', 'expired'].flatMap((stage) => [[`${stage}, and no time`, (v) => { Object.assign(v.sale, { stage, payBy: null }); }], [`${stage}, and a time that is none`, (v) => { Object.assign(v.sale, { stage, payBy: 'soon' }); }]]),
+    ['hired, and no time', (v) => { Object.assign(v.sale, { stage: 'hired', answerBy: null }); }],
+    ['an id that is none', (v) => { v.id = 'x; rm -rf ~'; }],
+  ];
+  for (const [why, change] of wrong) {
+    const world = await setUp(t);
+    const lie = (view) => { const v = structuredClone(view); return { data: change(v) || v }; };
+    // In the answer to the order.
+    world.j41.after = async (what) => (what === 'order' ? lie(jobsOf(world)[0]) : undefined);
+    const { result } = await buy(world);
+    assert.deepEqual([result.ok, result.code, result.step, result.retryable], [false, 'RESPONSE_INVALID', 'keyed', true], why);
+    assert.match(result.message, /^Junction41 didn't say how this order stands\. Nobody can say yet whether the order arrived\. Run the same command again/, why);
+    // To the question whether it arrived.
+    world.j41.after = async (what) => (what === 'list' ? { data: [lie(jobsOf(world)[0]).data] } : undefined);
+    if (why !== 'nothing') assert.deepEqual([(await buy(world)).result.code, stateOf(world).step], ['RESPONSE_INVALID', 'keyed'], why);
+    // To a program that waits for the seller, and to the next one.
+    world.j41.after = async () => {};
+    world.j41.ordered = () => {};
+    const waits = await buy(world, { whole: true }, { onNap: () => { world.j41.after = async (what) => (what === 'job' ? lie(jobsOf(world).at(-1)) : undefined); } });
+    const [file] = filesOf(world).filter((f) => f.endsWith('-2.json'));
+    const kept = fs.readFileSync(path.join(world.buyerDir, 'data-purchases', file), 'utf8');
+    const next = await buy(world, { whole: true });
+    for (const r of [waits.result, next.result]) assert.deepEqual([r.ok, r.code, r.step, r.jobId, r.retryable], [false, 'RESPONSE_INVALID', 'hired', jobsOf(world).at(-1).id, true], why);
+    assert.match(next.result.message, /^Junction41 didn't say how this order stands\. Your order stays as it is/, why);
+    assert.deepEqual([waits.naps.length, fs.readFileSync(path.join(world.buyerDir, 'data-purchases', file), 'utf8')], [1, kept], why);
+    // Another job than the one that was asked for.
+    world.j41.after = async (what) => (what === 'job' ? { data: jobsOf(world)[0] } : undefined);
+    assert.equal((await buy(world, { whole: true })).result.code, 'RESPONSE_INVALID', 'another job');
+  }
+});
+
+test('Junction41 doesn\'t know the order any more: it says which file is in the way', async (t) => {
   const world = await setUp(t);
+  world.j41.ordered = () => {};
+  const { result } = await buy(world, RED, { onNap: () => world.j41.jobs.clear() });
+  const { jobId } = stateOf(world);
+  const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
+  for (const r of [result, (await buy(world)).result]) {
+    assert.deepEqual([r.ok, r.code, r.step, r.jobId, 'retryable' in r], [false, 'ORDER_UNKNOWN', 'hired', jobId, false]);
+    assert.ok(r.message.includes(file) && /If you haven't paid for it, move .* away, and order again\. If you have, keep it, and tell support/.test(r.message), r.message);
+  }
+  fs.renameSync(file, path.join(world.home, 'away.json'));
+  world.j41.ordered = (job) => answer(job);
+  assert.deepEqual((({ code, sale }) => [code, sale])((await buy(world)).result), ['DATA_READY', 2]);
+});
+
+// ── an outage ───────────────────────────────────────────────────────────────
+
+const AWAY = /^Junction41 doesn't answer right now \((?!HIRE_FAILED)[A-Z0-9_]+\)\./;
+const NOTHING = /Nothing was ordered\. Run the same command again in a few minutes\.$/;
+const MAYBE = /Nobody can say yet whether the order arrived\. Run the same command again: it looks for it first, and doesn't order twice\.$/;
+
+test('an outage: what it means for the money, and what to do', async (t) => {
+  const answers = ['drop', 'broken', { status: 502 }, { status: 500, code: 'INTERNAL_ERROR' }];
+  for (const answered of answers) {
+    const world = await setUp(t);
+    world.j41.ordered = () => {};
+    let down = '';
+    world.j41.before = async (what) => (what === down ? answered : undefined);
+    const at = async (what, over) => { down = what; return (await buy(world, RED, over)).result; };
+    for (const what of ['price', 'number', 'text']) {
+      const r = await at(what);
+      assert.deepEqual([r.ok, r.retryable, r.jobId, ['keyed', 'hired'].includes(r.step)], [false, true, undefined, false], what);
+      assert.match(r.message, AWAY, what);
+      assert.match(r.message, NOTHING, what);
+    }
+    // The order itself, and the question whether it arrived.
+    for (const what of ['order', 'list']) {
+      const r = await at(what);
+      assert.deepEqual([r.ok, r.step, r.retryable, r.sale, r.total], [false, 'keyed', true, 1, '0.01365'], what);
+      assert.match(r.message, AWAY, what);
+      assert.match(r.message, MAYBE, what);
+    }
+    assert.equal(jobsOf(world).length, 0);
+    // With an order open.
+    await at('', { onNap: () => { throw new Error('stopped'); } });
+    const r = await at('job');
+    const [{ id }] = jobsOf(world);
+    assert.deepEqual([r.ok, r.step, r.jobId, r.retryable, r.amount], [false, 'hired', id, true, '0.013']);
+    assert.match(r.message, AWAY);
+    assert.ok(r.message.endsWith(`Your order stays as it is (job ${id}). Run the same command again: it goes on from there.`), r.message);
+    answer([...world.j41.jobs.values()][0]);
+    await at('');
+    assert.deepEqual((({ step, jobId, payBy }) => [step, jobId, payBy])(await at('job')), ['sealed', id, READY_BY], 'until when to pay');
+  }
+});
+
+/** The disk refuses the flush number `n` of a file in data-purchases, or of the folder. */
+function fullDisk(t, n) {
+  const { fsyncSync } = fs;
+  let left = n;
+  const mock = t.mock.method(fs, 'fsyncSync', (fd) => {
+    const file = fs.readlinkSync(`/proc/self/fd/${fd}`);
+    if (file.includes('data-purchases') && --left === 0) throw Object.assign(new Error('ENOSPC: no space left on device, fsync'), { code: 'ENOSPC', errno: -28, syscall: 'fsync' });
+    return fsyncSync(fd);
+  });
+  return () => mock.mock.restore();
+}
+
+test('a full disk: whether something was ordered, and one order in the end', async (t) => {
+  // The folder is there. Then each step flushes its file, and then the folder.
+  for (const [n, step, words] of [[1, null, NOTHING], [2, null, NOTHING], [3, 'priced', NOTHING], [4, 'priced', NOTHING], [5, 'keyed', MAYBE], [6, 'keyed', MAYBE], [7, 'hired', /stays as it is/], [8, 'hired', /stays as it is/]]) {
+    const world = await setUp(t);
+    fs.mkdirSync(path.join(world.buyerDir, 'data-purchases'));
+    const repair = fullDisk(t, n);
+    const { result } = await buy(world);
+    repair();
+    assert.deepEqual([result.ok, result.code, result.step, result.retryable, jobsOf(world).length], [false, 'ENOSPC', step, true, Number(n > 4)], `flush ${n}`);
+    assert.match(result.message, /^This computer can't use \/.*data-purchases.* \(ENOSPC: no space left on device\)\. Put that right first\. /, `flush ${n}`);
+    assert.match(result.message, words, `flush ${n}`);
+    assert.deepEqual([(await buy(world)).result.code, jobsOf(world).length], ['DATA_READY', 1], `flush ${n}`);
+  }
+});
+
+test('a file that can\'t be read: which one', async (t) => {
+  const world = await setUp(t);
+  const { writeFileSync } = fs;
+  const full = t.mock.method(fs, 'writeFileSync', (f, ...more) => {
+    if (String(f).includes('.lock')) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' }); // it names no file
+    return writeFileSync(f, ...more);
+  });
+  assert.match((await buy(world)).result.message, /^This computer can't use its disk \(ENOSPC: no space left on device\)\. Put that right first\. Nothing was ordered\./);
+  full.mock.restore();
   await buy(world);
-  world.j41.after = async (what) => (what === 'job' ? { data: { id: 'x' } } : undefined);
-  assert.equal((await buy(world)).result.code, 'RESPONSE_INVALID');
+  const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
+  const { readFileSync } = fs;
+  t.mock.method(fs, 'readFileSync', (f, ...more) => {
+    if (f === file) throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES', syscall: 'open', path: file });
+    return readFileSync(f, ...more);
+  });
+  const { result } = await buy(world, { whole: true });
+  assert.deepEqual([result.ok, result.code, jobsOf(world).length], [false, 'EACCES', 1]);
+  assert.ok(result.message.startsWith(`This computer can't use ${file} (EACCES: permission denied). Put that right first. `), result.message);
+});
+
+test('each step is on the disk itself before the next one', async (t) => {
+  const world = await setUp(t);
+  const { fsyncSync } = fs;
+  const log = [];
+  t.mock.method(fs, 'fsyncSync', (fd) => {
+    const file = fs.readlinkSync(`/proc/self/fd/${fd}`);
+    if (file.includes('data-purchases')) log.push(file.endsWith('.tmp') ? JSON.parse(fs.readFileSync(file, 'utf8')).step : path.basename(file));
+    return fsyncSync(fd);
+  });
+  world.j41.before = async (what) => { log.push(what); };
+  await buy(world);
+  const folder = 'data-purchases';
+  assert.deepEqual(log.filter((l) => !['dataset', 'price', 'job'].includes(l)), ['number', 'priced', folder, 'text', 'keyed', folder, 'order', 'hired', folder, 'sealed', folder]);
+});
+
+test('an order that was lost is found behind a hundred newer ones', async (t) => {
+  const world = await setUp(t);
+  world.j41.after = async (what) => (what === 'order' ? 'drop' : undefined);
+  await buy(world);
+  const [[id, job]] = world.j41.jobs;
+  for (let i = 0; i < 110; i++) world.j41.jobs.set(String(i), { view: { ...structuredClone(job.view), id: String(i), sellerVerusId: 'another', sale: { ...job.view.sale, stage: 'closed' } } });
+  const { result, asked } = await buy(world);
+  assert.deepEqual([result.code, result.jobId, asked.length, hitsOf(world, 'order')], ['DATA_READY', id, 0, 1]);
 });
 
 test('a number that Junction41 doesn\'t take any more: another one, once', async (t) => {
@@ -508,13 +759,29 @@ test('the open order was cheaper: it goes on. Dearer: it doesn\'t', async (t) =>
   }
 });
 
+test('a dearer order from an earlier try is in the way only until it ends', async (t) => {
+  const world = await setUp(t);
+  world.j41.after = async (what) => (what === 'order' ? 'drop' : undefined);
+  await buy(world);
+  // Not there yet for the next run, which agrees to the lower price of now.
+  world.j41.after = async (what) => (what === 'list' ? { data: [] } : undefined);
+  shelfOf(world).view.pricing.amount = '0.0005';
+  assert.equal((await buy(world)).result.code, 'OPEN_ORDER_COSTS_MORE');
+  world.j41.after = async () => {};
+  assert.equal((await buy(world)).result.code, 'OPEN_ORDER_COSTS_MORE');
+  answer([...world.j41.jobs.values()][0], 'closed');
+  assert.equal((await buy(world)).result.code, 'ORDER_EXPIRED');
+  const { result } = await buy(world);
+  assert.deepEqual([result.code, result.sale, result.amount], ['DATA_READY', 2, '0.0065']);
+});
+
 test('ordered on a phone or another computer: it says where the data can be opened', async (t) => {
   const world = await setUp(t);
-  const job = await orderedBefore(world, ({ view }) => { Object.assign(view.sale, { stage: 'hired', payBy: null }); });
+  const job = await orderedBefore(world, ({ view }) => { Object.assign(view.sale, { stage: 'hired', answerBy: READY_BY, payBy: null }); });
   fs.rmSync(path.join(world.buyerDir, 'seal-seed.json'));
   const open = await buy(world);
   assert.deepEqual([open.result.ok, open.result.code, open.result.jobId, jobsOf(world).length], [false, 'ORDERED_ELSEWHERE', job.view.id, 1]);
-  assert.match(open.result.message, /phone or another computer.*j41-dispatcher cancel buyer-1 /);
+  assert.match(open.result.message, /with a key that this computer doesn't have.*on a phone, on another computer, or with a seal-seed\.json that is gone.*j41-dispatcher cancel buyer-1 /);
   answer(job);
   assert.match((await buy(world)).result.message, /ends by itself on 2099-12-18 15:04 UTC/, 'a sealed one can\'t be cancelled');
 });
@@ -650,12 +917,41 @@ test('with the key gone nobody is told to pay', async (t) => {
       const { result, naps } = await buy(world, RED, { onNap: () => { throw new Error('it waits'); } });
       assert.deepEqual([result.ok, result.code, result.jobId, result.next, naps.length], [false, code, state.jobId, undefined, 0], `${stage} ${code}`);
       assert.match(result.message, /seal-seed\.json.*can't be opened here.*backup.*don't pay/, code);
+      assert.doesNotMatch(result.message, /went wrong/);
       await assert.rejects(mustOpen(world.buyerDir, world.buyer.iAddress, state), { code });
       assert.equal(fs.existsSync(file), Boolean(text), 'no new one is made');
     }
     fs.writeFileSync(file, was);
     await mustOpen(world.buyerDir, world.buyer.iAddress, state);
+    if (stage !== 'hired') continue;
+    // One that ended needs none.
+    fs.rmSync(file);
+    answer([...world.j41.jobs.values()][0], 'declined');
+    assert.equal((await buy(world)).result.code, 'SELLER_DECLINED');
+    world.j41.ordered = (job) => answer(job);
+    assert.equal((await buy(world)).result.code, 'DATA_READY');
   }
+});
+
+test('an order that arrived, and ended before anybody knew: it is in nobody\'s way, whatever became of the key', async (t) => {
+  for (const seed of [null, JSON.stringify({ v: 1, seedHex: 'cd'.repeat(32) })]) {
+    const world = await setUp(t);
+    world.j41.after = async (what) => (what === 'order' ? 'drop' : undefined);
+    await buy(world);
+    const file = path.join(world.buyerDir, 'seal-seed.json');
+    fs.rmSync(file);
+    if (seed) fs.writeFileSync(file, seed);
+    answer([...world.j41.jobs.values()][0], 'declined');
+    world.j41.after = async () => {};
+    assert.deepEqual([(await buy(world)).result.code, (await buy(world)).result.code], ['SELLER_DECLINED', 'DATA_READY']);
+  }
+});
+
+test('a key in keys.json that can\'t sign: nothing is ordered', async (t) => {
+  const world = await setUp(t);
+  const { result } = await buy(world, RED, { sign: () => { throw new Error('Invalid checksum'); } });
+  assert.deepEqual([result.ok, result.step, 'retryable' in result, stateOf(world).step, hitsOf(world, 'order')], [false, 'priced', false, 'priced', 0]);
+  assert.match(result.message, /^Something went wrong \(Invalid checksum\)\. Nothing was ordered\./);
 });
 
 // ── what is signed ──────────────────────────────────────────────────────────
@@ -664,6 +960,10 @@ test('it signs no other text than the one for this order', async (t) => {
   for (const [why, change] of [
     ['amount', (m) => m.replace('Amt:0.0130', 'Amt:9.0000')], ['seller', (m) => m.replace(/To:[^|]+/, 'To:iSomebodyElse')], ['time', (m) => m.replace(/Ts:\d+/, 'Ts:1')],
     ['time, with the right one elsewhere', (m) => m.replace(/Deadline:None\|Ts:(\d+)/, 'Deadline:$1|Ts:1')], ['seller, with the right one elsewhere', (m) => m.replace(/To:[^|]+/, 'To:iSomebodyElse')],
+    ['fee', (m) => m.replace(/Fee:[\d.]+/, 'Fee:0.0008')], ['a huge fee', (m) => m.replace(/Fee:[\d.]+/, 'Fee:1e+21')], ['currency of the fee', (m) => m.replace(/(Fee:[\d.]+) VRSCTEST/, '$1 tBTC')],
+    ['half later', (m) => m.replace('Pay:prepay', 'Pay:split')], ['half later, in the last sentence', (m) => m.replace('pay upfront before work begins', 'split payment (50% upfront, 50% on delivery)')],
+    ['no SovGuard', (m) => m.replace('SovGuard:yes', 'SovGuard:no')], ['kept', (m) => m.replace('Retain:none', 'Retain:30-days')], ['used for training', (m) => m.replace('Train:no', 'Train:yes')],
+    ['given on', (m) => m.replace('3rdParty:no', '3rdParty:yes')], ['not deleted', (m) => m.replace('DelAttest:yes', 'DelAttest:no')], ['a deadline', (m) => m.replace('Deadline:None', 'Deadline:I owe 100 VRSC')],
     ['currency', (m) => m.replace('0.0130 VRSCTEST', '0.0130 VRSC')], ['description', (m) => m.replace('Desc:', 'Desc:I give it back, and ')], ['no hire', () => 'J41-ACCEPT|Job:1|'], ['none', () => undefined],
   ]) {
     const world = await setUp(t);
@@ -673,7 +973,19 @@ test('it signs no other text than the one for this order', async (t) => {
     client.getJobRequestMessage = async (o) => ({ ...(await ask(o)), message: change((await ask(o)).message) });
     let signed = 0;
     const { result } = await buy(world, RED, { client, description: `I know ${world.agent.iAddress}`, sign: () => { signed += 1; return 'x'; } });
-    assert.deepEqual([result.ok, signed, hitsOf(world, 'order')], [false, 0, 0], why);
+    assert.deepEqual([result.ok, signed, hitsOf(world, 'order'), stateOf(world).step], [false, 0, 0, 'priced'], why);
+    assert.match(result.code === 'HIRE_TEXT_DIFFERS' ? 'so nothing was signed' : result.message, /so nothing was signed|^Something went wrong \((?:Refusing|JOB_MESSAGE_SHAPE).*Nothing was ordered/, why);
+  }
+});
+
+test('the fee in the text has four decimals, whatever it is', async (t) => {
+  const world = await setUp(t);
+  for (const [price, fee] of [['0.0001', '0.000005'], ['0.0011', '0.000055'], ['0.003', '0.00015'], ['1234.5678', '61.72839']]) {
+    shelfOf(world).size = () => ({ rows: 1, bytes: 1 });
+    shelfOf(world).view.pricing.amount = price;
+    const { result } = await buy(world, { where: [`n:eq:${price}`] });
+    assert.deepEqual([result.code, result.fee], ['DATA_READY', fee], price);
+    answer([...world.j41.jobs.values()].at(-1), 'released');
   }
 });
 
@@ -699,7 +1011,7 @@ test('it waits slower with time, through an outage, and ends with what came', as
     const at = jobsOf(world).length;
     const { result, naps, text } = await buy(world, RED, {
       onNap: (n) => {
-        const down = { 3: 'drop', 4: { status: 503, code: 'DOWN' }, 5: 'drop', 9: { status: 429, code: 'RATE_LIMITED' } }[n];
+        const down = { 3: 'drop', 4: { status: 503, code: 'DOWN' }, 5: 'drop', 7: { status: 401, code: 'UNAUTHORIZED' }, 9: { status: 429, code: 'RATE_LIMITED' } }[n];
         world.j41.before = async (what) => (what === 'job' ? down : undefined);
         if (n === 20) answer([...world.j41.jobs.values()][at], stage, more);
       },
@@ -709,7 +1021,7 @@ test('it waits slower with time, through an outage, and ends with what came', as
     assert.match(result.message, /You owe nothing/);
     assert.equal(naps.length, 20);
     assert.ok(naps[0] >= 1000 && naps[0] <= 5000 && naps.every((n, i) => i === 0 || n >= naps[i - 1]) && naps.at(-1) === 60_000, naps.join());
-    assert.equal(text.match(/doesn't answer/g).length, 2, 'each outage is said once');
+    assert.equal(text.match(/doesn't answer/g).length, 3, 'each outage is said once');
     assert.match(text, /until \d{4}-/, 'until when the seller has');
   }
   // All of it was ordered, at a fixed price: other words.
@@ -778,7 +1090,7 @@ test('it doesn\'t begin where it can\'t end', async (t) => {
 // ── the program itself ──────────────────────────────────────────────────────
 
 /** `hire` as it is run. `killAt` is for fixtures/buyer-kill.js, `stdin` what the person types. */
-function run(world, args, { killAt = '', stdin = '', hasStarted = () => {}, dataset = ['--dataset', 'apples'], seller = world.agent.iAddress } = {}) {
+function run(world, args, { killAt = '', stdin = '', isTerminal = true, hasStarted = () => {}, dataset = ['--dataset', 'apples'], seller = world.agent.iAddress } = {}) {
   // With NODE_ENV=test, cli.js is a module and runs nothing.
   const { NODE_ENV: _, ...env } = process.env;
   const child = spawn(process.execPath, [CLI, 'hire', 'buyer-1', seller, ...dataset, ...args], {
@@ -787,7 +1099,7 @@ function run(world, args, { killAt = '', stdin = '', hasStarted = () => {}, data
   });
   const out = { stdout: '', stderr: '' };
   for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
-  child.stdin.write(stdin); // and stays open, as a terminal does
+  child.stdin[isTerminal ? 'write' : 'end'](stdin); // a terminal's stays open
   hasStarted(child);
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }
@@ -856,6 +1168,27 @@ test('--json: one object on every end, and nothing else on stdout', async (t) =>
   }
 });
 
+test('an outage before the price is told the same way, and for \'default\' as ever', async (t) => {
+  const world = await setUp(t);
+  for (const what of ['challenge', 'agent', 'dataset']) {
+    world.j41.before = async (w) => (w === what ? { status: 502 } : undefined);
+    const { code, stdout } = await run(world, JSON_ARGS);
+    const said = JSON.parse(stdout);
+    assert.deepEqual([code, said.ok, said.retryable], [1, false, true], what);
+    assert.match(said.message, AWAY, what);
+    assert.match(said.message, NOTHING, what);
+  }
+  world.j41.before = async (w) => (w === 'agent' ? { status: 502 } : undefined);
+  await Promise.all([['--whole'], ['--limit', '5'], ['--sort', 'n:asc'], RED_ARGS, ['--dataset', 'apples']].map(async (words) => {
+    assert.match(JSON.parse((await run(world, [...words, '--json', '--yes'], { dataset: [] })).stdout).message, NOTHING, words[0]);
+  }));
+  for (const what of ['agent', 'dataset']) {
+    world.j41.before = async (w) => (w === what ? { status: 502 } : undefined);
+    const { stdout } = await run(world, ['--color', 'red', '--amount', '1', '--json', '--yes'], { dataset: ['--dataset', 'default'] });
+    assert.deepEqual(JSON.parse(stdout), { ok: false, code: what === 'agent' ? 'HIRE_FAILED' : 'HTTP_ERROR', message: 'HTTP 502', contractVersion: JSON.parse(stdout).contractVersion }, what);
+  }
+});
+
 test('another seller than the one that was typed sells nothing here', async (t) => {
   const world = await setUp(t);
   const other = newIdentity('other');
@@ -882,6 +1215,8 @@ test('for a person: what is bought, the question, and how it goes on', async (t)
   const no = await run(world, RED_ARGS, { stdin: 'n\n' });
   assert.deepEqual([no.code, world.j41.jobs.size], [0, 0], no.stderr);
   assert.match(no.stdout, /Rows: 13\n[^]*Where: color is "red"\n[^]*Total: 0\.01365 VRSCTEST\n[^]*0\.01365 VRSCTEST[^\n]*\(y\/N\)[^]*Nothing was ordered/);
+  const nobody = await run(world, RED_ARGS, { isTerminal: false });
+  assert.deepEqual([nobody.code, world.j41.jobs.size, nobody.stderr.trim().split('\n').at(-1)], [1, 0, '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.'], nobody.stdout);
   const yes = await run(world, [...RED_ARGS, '--sort', 'n:desc', '--limit', '3', '--description', 'For the orchard'], { stdin: 'y\n' });
   assert.deepEqual([yes.code, jobsOf(world)[0].description], [0, 'For the orchard'], yes.stderr);
   assert.match(yes.stdout, /Sort: n, descending\n[^]*Limit: 3\n[^]*The data is ready\. Pay for it by 2099-12-17 15:04 UTC: j41-dispatcher pay buyer-1 /);

@@ -369,6 +369,31 @@ test('a purchase that isn\'t on this computer: nothing is paid, and it says wher
   nothingSent(world);
 });
 
+test('Junction41 doesn\'t say how the order stands, or doesn\'t know it any more: what it means, and what to do', async (t) => {
+  const { world, id, sale } = await ordered(t);
+  // What it doesn't say now, it may say later.
+  const told = await pay(world, id, { onNap: (n) => { sale.payBy = n < 3 ? 'soon' : PAY_BY; }, confirm: async () => false });
+  assert.equal(told.result.code, 'NOT_PAID');
+  for (const [field, value] of [['payBy', 'soon'], ['stage', undefined]]) {
+    const right = sale[field];
+    sale[field] = value;
+    const { result, text } = await pay(world, id);
+    sale[field] = right;
+    assert.equal(result.message, `Nothing was sent now. Junction41 didn't say how this order stands. Go on with: j41-dispatcher pay buyer-1 ${id}`);
+    assert.deepEqual([result.ok, result.code, result.step], [false, 'RESPONSE_INVALID', 'sealed'], field);
+    assert.doesNotMatch(text, /doesn't answer/);
+  }
+  world.j41.jobs.clear();
+  const { result, naps } = await pay(world, id);
+  assert.deepEqual([result.ok, result.code, naps.length], [false, 'ORDER_UNKNOWN', 0]);
+  assert.match(result.message, /^Junction41 doesn't know this order any more.*If you haven't paid for it, move .* away, and order again\. If you have, keep it, and tell support\.$/);
+  // Without a file of this order there is none to name.
+  fs.rmSync(path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]));
+  const none = (await pay(world, id)).result;
+  assert.deepEqual([none.ok, none.step, none.code], [false, null, 'NOT_FOUND']);
+  nothingSent(world);
+});
+
 // ── a payment that began ────────────────────────────────────────────────────
 
 /** An order whose payment was sent, reported, and isn't confirmed. The program was stopped then. */

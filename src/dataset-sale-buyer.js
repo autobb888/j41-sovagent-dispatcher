@@ -6,11 +6,12 @@
  * order has a number, and its key is made from that (sale-key.js). How far a purchase is stands in its file
  * (data-purchase-files.js) before anybody else can see it:
  *
- *   priced   it has a number
+ *   priced   it has a number, and nothing is ordered
  *   keyed    the order is written and may have gone out: whether Junction41 has it is asked by the number
  *   hired    Junction41 has it, and the seller has 24 hours to answer
  *   sealed   the data is ready, and there is an hour to pay
  *
+ * The steps after that are the payment's (dataset-sale-pay.js), which uses some of the helpers in here.
  * `over` says how it ended, if it ended without data. A purchase is written only by who holds the lock of its question.
  */
 const fs = require('node:fs');
@@ -20,11 +21,11 @@ const {
 } = require('@junction41/sovagent-sdk/sovdata');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
-const { purchasesDir, purchaseFile, readPurchase, readPurchases } = require('./data-purchase-files');
+const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hireLine } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
 const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
-const { makeFolder, replace } = require('./disk-files');
+const { create, makeFolder, replace } = require('./disk-files');
 const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
@@ -42,9 +43,44 @@ const PATIENCE = ['SELLER_COUNTING', 'SELLER_BUSY'];
 const CHANGED = ['DATASET_PRICE_CHANGED', 'DATASET_EDITION_CHANGED'];
 const NUMBER_GONE = ['SALE_NUMBER_UNKNOWN', 'SALE_NUMBER_USED'];
 
+/** The stages of an order at Junction41, each with the time that it counts to. */
+const STAGES = { hired: 'answerBy', sealed: 'payBy', expired: 'payBy', released: null, declined: null, unanswered: null, closed: null };
+const OPEN = ['hired', 'sealed', 'expired'];
+const ENDED = ['declined', 'unanswered', 'closed'];
+const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** What a hire of data always says, beside what is bought. */
+const CONDITIONS = {
+  payment: 'prepay', sovGuard: 'yes', retain: 'none', train: 'no', thirdParty: 'no', deletionProof: 'yes', deadline: 'None', agreesTo: 'pay upfront before work begins',
+};
+/** The fee in that text is rounded to four decimals. */
+const FEE_ROUNDED = 10_000n;
+
 const refuse = (code, message, more) => Object.assign(new Error(message), { code, more });
+/** Something isn't as it should be, and may be in a few minutes. `reason` is all that it says: what that means depends on who asked. */
+const fault = (code, reason) => Object.assign(new Error(reason), { code, isFault: true });
 /** Did Junction41 say no? Every other failure leaves open what it has done, also 408, which the SDK says itself when an answer is too slow. */
 const isNo = (e) => e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 408;
+
+/**
+ * A failure in words for whoever pays: {code, message, more}. A refusal, Junction41's or ours, has them already. Every other
+ * one is about the line, the disk or the program, and needs what it means for the money, and what to do.
+ * @param {object} [state] - the purchase, as far as it had come
+ */
+function inWords(e, state) {
+  const code = e.code || 'HIRE_FAILED';
+  const hasWords = 'more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_)/.test(code);
+  if (hasWords) return { code, message: e.message, more: e.more };
+  const isAway = e.statusCode !== undefined || e.cause !== undefined;
+  const what = e.isFault ? e.message : isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
+    : e.syscall ? `This computer can't use ${e.path || 'its disk'} (${e.message.split(',')[0]}). Put that right first`
+      : `Something went wrong (${e.message})`;
+  const then = state?.jobId ? `Your order stays as it is (job ${state.jobId}). Run the same command again: it goes on from there.`
+    : state?.step === 'keyed' ? 'Nobody can say yet whether the order arrived. Run the same command again: it looks for it first, and doesn\'t order twice.'
+      : 'Nothing was ordered. Run the same command again in a few minutes.';
+  return { code, message: `${what}. ${then}`, more: (e.isFault || isAway || e.syscall) && { retryable: true } };
+}
+
 const minute = (time) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 // ── amounts ─────────────────────────────────────────────────────────────────
@@ -55,6 +91,8 @@ function exact(text) {
   return m && BigInt(m[1] + (m[2] || '').padEnd(8, '0'));
 }
 const totalOf = ({ amount, fee }) => textOf(exact(amount) + exact(fee));
+/** Is `text` this amount with four decimals? */
+const isRounded = (text, amount) => exact(text) !== null && exact(text) <= exact(amount) + FEE_ROUNDED && exact(amount) <= exact(text) + FEE_ROUNDED;
 const textOf = (n) => `${n / 100000000n}.${(n % 100000000n).toString().padStart(8, '0')}`.replace(/\.?0+$/, '');
 
 // ── what is bought ──────────────────────────────────────────────────────────
@@ -99,16 +137,20 @@ async function askPrice(o) {
   }
   const bought = { dataset: record.datasetId, edition: number, editionSha256: sha256, ...question, ...(question.buy === 'rows' && { rows: price.rows }), price: price.price };
   const fits = price.editionSha256 === sha256 && price.questionHash === questionHash(record.datasetId, number, question, hashes)
-    && units(price.price) !== null && saleAmount(bought) === price.amount && exact(price.fee) !== null;
+    && units(price.price) !== null && saleAmount(bought) === price.amount && exact(price.fee) !== null && exact(price.fee) <= exact(price.amount);
   if (!fits) throw refuse('PRICE_DIFFERS', 'The price that Junction41 named isn\'t one for what was asked, so nothing was ordered. Try again later. If it happens again, tell support.');
   if (!sameCurrency(o.currency, price.currency)) throw refuse('CURRENCY_NOT_ACCEPTED', `This dataset is priced in ${price.currency}. Pass --currency ${price.currency}.`);
   return { record, bought, price, notes: o.notes };
 }
 
-/** `--amount` is there for a program that knows what it wants to pay: it is this, or nothing is ordered. */
-function checkAmount({ amount }, price) {
-  if (amount == null || exact(String(amount).trim()) === exact(price.amount)) return;
-  throw refuse('AMOUNT_NOT_PRICE', `This costs ${price.amount} ${price.currency}, and not ${amount}. Pass --amount ${price.amount}, or leave it out.`, { amount: price.amount, currency: price.currency });
+/**
+ * `--amount` is there for a program that knows what it wants to pay: it is this, or nothing is ordered.
+ * @param {object} [open] - the job, where this is the price of an order that is open
+ */
+function checkAmount(o, { amount, currency }, open) {
+  if (o.amount == null || exact(String(o.amount).trim()) === exact(amount)) return;
+  throw refuse('AMOUNT_NOT_PRICE', open ? `You have an open order for this at ${amount} ${currency}, and not at ${o.amount}. To go on with it, pass --amount ${amount} or leave it out. To order at another price, ${endIt(o, open)}`
+    : `This costs ${amount} ${currency}, and not ${o.amount}. Pass --amount ${amount}, or leave it out.`, { amount, currency });
 }
 
 // ── the purchase's file ─────────────────────────────────────────────────────
@@ -126,19 +168,42 @@ function costOf({ terms, price }) {
   return { currency: price.currency, bytes: price.bytes, amount, fee: amount === price.amount ? price.fee : undefined };
 }
 
-/** One program at a time works on the order for this question. */
+/** The newest purchase for this question that hasn't ended. */
+const newest = (o) => readPurchases(o.agentDir).filter((s) => s?.asked === o.asked && !s.over).sort((a, b) => b.sale - a.sale)[0];
+
+/** One program at a time works on the order for this question, or on its payment. Where another one does, `o.state` is what its file says now. */
 async function locked(o, work) {
   makeFolder(purchasesDir(o.agentDir));
   const unlock = await holdFile(path.join(purchasesDir(o.agentDir), `${o.asked}.lock`), { timeoutMs: o.lockWaitMs, staleMs: 50 });
-  if (!unlock) throw refuse('ORDER_IN_PROGRESS', 'Another program is ordering the same just now. Run this again in a few minutes: it goes on from there.');
+  if (!unlock) {
+    if (!o.state?.jobId) o.state = newest(o) || o.state;
+    throw refuse('ORDER_IN_PROGRESS', 'Another program is working on this order just now. Run this again in a few minutes: it goes on from there.', { retryable: true });
+  }
   try { return await work(); } finally { unlock(); }
 }
 
 // ── the order ───────────────────────────────────────────────────────────────
 
-async function jobById({ client }, id) {
-  const job = await client.getJob(id);
-  if (!job?.sale) throw refuse('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands. Try again later.');
+/** Is the time there that this stage counts to? A stage that nobody knows here has none. */
+const hasItsTime = (sale) => !STAGES[sale.stage] || Date.parse(sale[STAGES[sale.stage]]) > 0;
+const isUnsaid = () => fault('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands');
+
+/** The job of an order, as Junction41 has it now. A refusal that stays one has a `statusCode`; what may be gone in a minute has none. */
+async function jobById(o, id) {
+  let job;
+  try { job = await o.client.getJob(id); } catch (e) {
+    if (e.statusCode !== 404 || !o.state) throw e;
+    const why = `Junction41 doesn't know this order any more (job ${id}).`;
+    throw Object.assign(refuse('ORDER_UNKNOWN', `${why} If you haven't paid for it, move ${purchaseFile(o.agentDir, o.state)} away, and order again. If you have, keep it, and tell support.`), { why, statusCode: e.statusCode });
+  }
+  if (!job?.sale?.stage || job.id !== id || !hasItsTime(job.sale)) throw isUnsaid();
+  return job;
+}
+
+/** A job whose stage is known here. Its id goes into commands, and its times into sentences. */
+function checkJob(job) {
+  const sale = job?.sale || {};
+  if (!Object.hasOwn(STAGES, sale.stage) || !hasItsTime(sale) || !JOB_ID.test(job.id)) throw isUnsaid();
   return job;
 }
 
@@ -160,9 +225,11 @@ async function readOrder(o, job, { record, price, message }) {
   const { ok, terms, hash } = saleTerms(sent, record, hashes);
   if (!ok || terms.editionSha256 !== sha256) throw differs;
   if (questionHash(terms.dataset, terms.edition, terms, hashes) !== questionHash(record.datasetId, number, o.question, hashes)) throw differs;
-  const { addressHex } = await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: terms.sale });
-  if (addressHex !== terms.sealTo) {
-    throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a phone or another computer (job ${job.id}). Only there can the data be opened: go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
+  // One that has ended is in nobody's way, and nothing is opened of it.
+  const isOver = ENDED.includes(job.sale.stage);
+  const isElsewhere = !isOver && (await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: terms.sale })).addressHex !== terms.sealTo;
+  if (isElsewhere) {
+    throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a key that this computer doesn't have (job ${job.id}): on a phone, on another computer, or with a seal-seed.json that is gone. The data opens only with that key, so go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
   }
   // Nobody else can sign with this buyer's key. A text of another time is from an order before this one, or from an earlier try.
   const { text, signature } = job.sale.hire ?? {};
@@ -170,7 +237,7 @@ async function readOrder(o, job, { record, price, message }) {
   const hire = isSigned && readHire(text);
   const jobHash = hire && jobHashOf(o.keys.iAddress, seller, hire);
   if (!hire || hire.to !== seller || hire.termsHash !== hash || exact(hire.amount) !== exact(saleAmount(terms)) || jobHash !== job.jobHash) throw differs;
-  checkNotDearer(o, { amount: saleAmount(terms), currency: hire.currency }, job, price);
+  if (!isOver) checkNotDearer(o, { amount: saleAmount(terms), currency: hire.currency }, job, price);
   return { sale: terms.sale, terms, termsHash: hash, message: text, jobId: job.id, jobHash };
 }
 
@@ -182,10 +249,11 @@ function checkNotDearer(o, { amount, currency }, job, price) {
 
 /** The job of a purchase, or null if it was never ordered. */
 async function jobOf(o, state) {
-  if (state.jobId) return jobById(o, state.jobId);
+  if (state.jobId) return checkJob(await jobById(o, state.jobId));
   if (state.step !== 'keyed') return null;
   const { jobs } = await readPages(async (page) => (await o.client.getMyJobs({ role: 'buyer', ...page })).data, { pageSize: PAGE, maxPages: MAX_PAGES });
-  return jobs.find((j) => j.sellerVerusId === state.seller && j.sale?.sale === state.sale) || null;
+  const job = jobs.find((j) => j.sellerVerusId === state.seller && j.sale?.sale === state.sale);
+  return job ? checkJob(job) : null;
 }
 
 /**
@@ -196,10 +264,12 @@ async function findOrder(o) {
   let unused = null;
   for (const state of readPurchases(o.agentDir)) {
     if (state?.asked !== o.asked || state.over) continue;
+    o.state = state; // what there is to say if Junction41 doesn't answer
     const job = await jobOf(o, state);
     if (!job) unused = state;
     else if (!state.jobId) return { job, state: save(o, { ...state, ...await readOrder(o, job, state), step: 'hired' }) };
     else if (job.sale.stage !== 'released' || state.terms.edition === o.record.edition.number) return { job, state };
+    o.state = unused;
   }
   return { state: unused, job: null };
 }
@@ -217,7 +287,12 @@ async function placeOrder(o, offer) {
   for (let isFirst = true; ; isFirst = false) {
     if (!state) {
       const { sale } = await o.client.newSaleNumber(seller);
-      state = save(o, { v: 1, step: 'priced', at: new Date(o.now()).toISOString(), asked: o.asked, seller, sale });
+      state = { v: 1, step: 'priced', at: new Date(o.now()).toISOString(), asked: o.asked, seller, sale };
+      const file = purchaseFile(o.agentDir, state);
+      if (!create(file, JSON.stringify(state))) {
+        throw refuse('SALE_NUMBER_USED', `Junction41 gave this order a number that another purchase has already (${file}). Nothing was ordered. Run the same command again: it gets another number.`, { retryable: true });
+      }
+      o.state = state;
     }
     const { addressHex } = await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: state.sale });
     const made = saleTerms({ v: 2, ...bought, sale: state.sale, sealTo: addressHex }, record, hashes);
@@ -226,22 +301,25 @@ async function placeOrder(o, offer) {
     const { timestamp, message } = await hireLine({ client: o.client, ...order }, made.hash, o.now);
     const says = readHire(message);
     const isOurs = says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
-      && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp);
+      && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp)
+      && says.feeCurrency === order.currency && isRounded(says.fee, price.fee) && Object.keys(CONDITIONS).every((name) => says[name] === CONDITIONS[name]);
     if (!isOurs) throw refuse('HIRE_TEXT_DIFFERS', 'The text that Junction41 gave to sign isn\'t the one for this order, so nothing was signed. Try again later. If it happens again, tell support.');
+    const signature = o.sign(o.keys.wif, message, o.network);
+    const before = state;
     state = save(o, { ...state, step: 'keyed', record, price, terms: made.terms, termsHash: made.hash, message });
     let job;
     try {
-      job = await o.client.createJob({ ...order, serviceId: record.serviceId, timestamp, signature: o.sign(o.keys.wif, message, o.network), datasetTerms: made.terms });
+      job = await o.client.createJob({ ...order, serviceId: record.serviceId, timestamp, signature, datasetTerms: made.terms });
     } catch (e) {
       if (isFirst && NUMBER_GONE.includes(e.code)) {
         forget(o, state);
         state = null;
         continue;
       }
-      if (isNo(e)) throw e;
-      throw refuse(e.code, `${e.message}. Nobody can say yet whether the order arrived. Run the same command again: it looks for it first, and doesn't order twice.`, { retryable: true });
+      if (isNo(e)) save(o, before); // this one didn't arrive
+      throw e;
     }
-    if (!job?.sale) throw refuse('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands. Run the same command again later.', { retryable: true });
+    checkJob(job);
     // It may be one from before, with another number and price: the question was open already.
     const there = await readOrder(o, job, state);
     if (there.sale !== state.sale) forget(o, state);
@@ -249,14 +327,23 @@ async function placeOrder(o, offer) {
   }
 }
 
+/** A file that says nothing may be of an order for the same data. Whoever is there decides; without anybody nothing is ordered. */
+function checkDamaged(o) {
+  const [file] = damagedPurchases(o.agentDir, o.record.seller);
+  if (!file) return;
+  if (o.confirm) o.say(`  Note: ${file} can't be read. It may be of an order for the same data: look under your jobs at Junction41 whether you have bought this already.`);
+  else throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read. It may be of an order for the same data, so nothing was ordered. Put it back from a backup. Without one, look under your jobs at Junction41 whether you have bought this already, then move the file away and run this again.`);
+}
+
 /** Shows the price, asks whether to order, and orders. One that changes in between is shown and asked about again, once. */
 async function order(o) {
+  checkDamaged(o);
   let offer = null;
   for (let hasChanged = false; ; hasChanged = true) {
     try {
       const next = await askPrice(o);
       checkAmount(o, next.price);
-      if (offer && !o.confirm && exact(next.price.amount) > exact(offer.price.amount)) {
+      if (offer && !o.confirm && exact(totalOf(next.price)) > exact(totalOf(offer.price))) {
         throw refuse('DATASET_PRICE_CHANGED', `The price has changed just now: it is ${totalOf(next.price)} ${next.price.currency} in all, and was ${totalOf(offer.price)}. Nothing was ordered. To order at the new price, run this again.`, { amount: next.price.amount });
       }
       offer = next;
@@ -330,10 +417,11 @@ async function waitForSeller(o, job) {
     await o.sleep(nap);
     nap = Math.min(nap * SLOWER, LAST_NAP_MS);
     try {
-      job = await jobById(o, job.id);
+      job = checkJob(await jobById(o, job.id));
       isDown = false;
     } catch (e) {
-      if (isNo(e) && e.statusCode !== 429) throw e;
+      // A session that is over is begun anew with the next question.
+      if (e.isFault || (isNo(e) && ![401, 429].includes(e.statusCode))) throw e;
       if (!isDown) o.say('  Junction41 doesn\'t answer. It is asked again.');
       isDown = true;
     }
@@ -376,13 +464,13 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
     if (found.job) {
       o.state = found.state;
       const { record, terms, at } = found.state;
-      checkAmount(o, costOf(found.state));
+      if (OPEN.includes(found.job.sale.stage)) checkAmount(o, costOf(found.state), found.job);
       o.say(`  You have ordered this already (${minute(at)}). It goes on from there.`);
       for (const line of wordsFor({ record, bought: terms, price: costOf(found.state), notes: [] })) o.say(`  ${line}`);
     } else found = await order(o);
     if (!found) return { ok: true, code: 'NOT_ORDERED', message: 'Nothing was ordered.' };
     o.state = found.state;
-    await mustOpen(o.agentDir, o.keys.iAddress, o.state);
+    if (!ENDED.includes(found.job.sale.stage)) await mustOpen(o.agentDir, o.keys.iAddress, o.state);
     o.say(`  Ordered: job ${found.job.id}, for ${costOf(found.state).amount} ${found.state.price.currency} and the fee.`);
     if (found.job.sale.stage === 'hired') {
       o.say(`  The seller has until ${minute(found.job.sale.answerBy)} to get the data ready.`);
@@ -398,10 +486,11 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
     });
     return end({ ...ended, ...factsOf(o.state) });
   } catch (e) {
-    return end({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...factsOf(o.state), ...e.more });
+    const { code, message, more } = inWords(e, o.state);
+    return end({ ok: false, code, message, ...factsOf(o.state), ...more });
   }
 }
 
 module.exports = {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, inWords, isNo, jobById, locked, minute, refuse, save, totalOf,
 };

@@ -46,9 +46,12 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
   names the block. For a payment that an older version started, `--pay-again` works after two hours instead of ten minutes.
-- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when the keystore is
-  unlocked, `decrypt-keys` writes it back as plain text, and one that is missing is never replaced while there are
-  purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
+- `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
+  0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
+- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
+  the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
+  one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if
+  it is gone.
 - `decrypt-keys` writes every secret back that the master key locks, before it deletes that key: before, the keys of API
   access that was bought, of sealed requests and of the harnesses were lost with it. A file that can't be read stops it
   before anything changes, and so does a dispatcher that is running.

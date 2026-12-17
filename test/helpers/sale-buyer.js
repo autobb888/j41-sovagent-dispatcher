@@ -144,10 +144,10 @@ async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), ..
 }
 
 /**
- * A command as it is run. `killAt` is for fixtures/buyer-kill.js, `stdin` what the person types, `hasStarted` gets the
+ * A command as it is run. `killAt` is for fixtures/buyer-kill.js, `stdin` what the person types at their terminal, `hasStarted` gets the
  * process. Everything that it could ask is in this world.
  */
-function run(world, args, { killAt = '', stdin = '', env = {}, hasStarted = () => {} } = {}) {
+function run(world, args, { killAt = '', stdin = '', isTerminal = true, env = {}, hasStarted = () => {} } = {}) {
   // With NODE_ENV=test, cli.js is a module and runs nothing.
   const { NODE_ENV: _, ...parent } = process.env;
   const child = spawn(process.execPath, [CLI, ...args], {
@@ -159,7 +159,7 @@ function run(world, args, { killAt = '', stdin = '', env = {}, hasStarted = () =
   });
   const out = { stdout: '', stderr: '' };
   for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
-  child.stdin.write(stdin); // and stays open, as a terminal does
+  child.stdin[isTerminal ? 'write' : 'end'](stdin); // a terminal's stays open
   hasStarted(child);
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }

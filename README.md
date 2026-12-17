@@ -211,7 +211,7 @@ from an ordinary failure.
 | `allowlist <agent-id> [action] [identity]` | Local `buyerAllowlist` for invite-only auto-accept: `list` (default), `add`, `remove`. **Not** `financial-allowlist.json` |
 | `sales-mode <agent-id> [mode]` | On-chain hire floodgate via the same `agent.status` VDXF key: `invite`, `open` (`active`), or omit to print |
 | `accept-job <agent-id> <job-id>` | One-shot accept a stacked stranger without changing sales-mode or `preferAllowlist`. Not for an order for a dataset: `start` answers those by itself, and the command says how the order stands |
-| `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes` |
+| `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm; without a terminal it is needed). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes` |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
 | `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** request ECDH API access from a model / api-endpoint seller (not a labour hire). `--json` includes `apiKey` and requires `--yes` |
@@ -335,12 +335,12 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 
 1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, and are asked whether to order. Until then nothing is ordered.
 2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.
-3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names: `j41-dispatcher pay <buyer-id> <job-id>`. If the seller can't sell it, you read why and owe nothing. After that hour the order can still be completed for one more day.
+3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names: `j41-dispatcher pay <buyer-id> <job-id>`. After that hour the order can still be completed for one more day. If the seller can't sell it, you read why and owe nothing.
 4. **The payment** -- First the command checks that what the seller stored is what you ordered, and that the seller signed for it. If not, nothing is paid. Then it pays the seller and the fee in one transaction, and waits until it is confirmed. From then on the data is yours.
 
 `hire --pay` does all of it in one go, and asks you once. **You can stop a payment too, and run the command again:** it finds out what became of it, and never pays twice. Don't pay for the same order with your phone while it runs.
 
-The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key.
+The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key. If the seed is gone or another one, `hire` says so before you pay for an order that it couldn't open.
 
 An order that you made with a phone or on another computer can only be opened there. `--json` is for programs: see [the buyer contract](docs/buyer-contract.md#hiring-a-dataset).
 

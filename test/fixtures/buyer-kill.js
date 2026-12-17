@@ -20,7 +20,7 @@ for (const fn of ['renameSync', 'linkSync']) {
     if (at[0] === 'write' && files.test(to)) {
       writes += 1;
       isIt = writes === Number(at[1]);
-    } else if (fn === 'renameSync' && /data-purchases\/[^/]+\.json$/.test(to)) isIt = JSON.parse(fs.readFileSync(from, 'utf8')).step === at[0];
+    } else if (/data-purchases\/[^/]+\.json$/.test(to)) isIt = JSON.parse(fs.readFileSync(from, 'utf8')).step === at[0];
     if (isIt && when === 'before') die();
     real(from, to);
     if (isIt) die();

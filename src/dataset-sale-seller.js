@@ -159,26 +159,26 @@ function failedStep(e, dir) {
 const HIRE_MAX = 10_000;
 /** Number.toFixed(4) for every fee that Junction41 takes: from 1e21 on it writes another form. */
 const FEE = '(?:\\d+\\.\\d{4}|\\d(?:\\.\\d+)?e\\+\\d+|Infinity)';
-const HIRE_FACTS = new RegExp(`\\|Amt:(\\d+\\.\\d{4}) ([^|]+)\\|Fee:${FEE} [^|]+\\|Pay:[a-z]+\\|SovGuard:(?:yes|no)`
-  + '\\|Retain:[a-z0-9-]+\\|Train:(?:yes|no)\\|3rdParty:(?:yes|no)\\|DelAttest:(?:yes|no)(?:\\|DataFilter:([0-9a-f]{64}))?\\|Deadline:');
+const HIRE_FACTS = new RegExp(`\\|Amt:(?<amount>\\d+\\.\\d{4}) (?<currency>[^|]+)\\|Fee:(?<fee>${FEE}) (?<feeCurrency>[^|]+)\\|Pay:(?<payment>[a-z]+)\\|SovGuard:(?<sovGuard>yes|no)`
+  + '\\|Retain:(?<retain>[a-z0-9-]+)\\|Train:(?<train>yes|no)\\|3rdParty:(?<thirdParty>yes|no)\\|DelAttest:(?<deletionProof>yes|no)(?:\\|DataFilter:(?<termsHash>[0-9a-f]{64}))?\\|Deadline:');
 const BEFORE_FACTS = /^J41-JOB\|To:([^|]*)\|Desc:([^]*)$/;
 /** A deadline has at most 100 characters, and the facts of a sale more than that. */
-const AFTER_FACTS = /^[^]{1,100}\|Ts:(\d+(?:\.\d+)?)\|I request this job and agree to (?:pay upfront before work begins|pay upon delivery|split payment \(50% upfront, 50% on delivery\))\.$/;
+const AFTER_FACTS = /^(?<deadline>[^]{1,100})\|Ts:(?<timestamp>\d+(?:\.\d+)?)\|I request this job and agree to (?<agreesTo>pay upfront before work begins|pay upon delivery|split payment \(50% upfront, 50% on delivery\))\.$/;
 
 /**
- * What the text of a hire says, or null: {to, description, amount, currency, termsHash, timestamp}. The description is free
- * text and could hold a set of facts of its own. That one comes first then, with the true one behind it and not a deadline
- * and the end. Nobody can say which one was meant, and the text isn't taken.
+ * What the text of a hire says, or null: {to, description, amount, currency, termsHash, timestamp} and its conditions. Which
+ * of those are right is for the one who asks. The description is free text and could hold a set of facts of its own. That
+ * one comes first then, with the true one behind it and not a deadline and the end. Nobody can say which one was meant, and
+ * the text isn't taken.
  */
 function readHire(text) {
   if (typeof text !== 'string' || text.length > HIRE_MAX) return null;
   const facts = HIRE_FACTS.exec(text);
-  if (!facts || !facts[3]) return null;
-  const [all, amount, currency, termsHash] = facts;
+  if (!facts?.groups.termsHash) return null;
   const before = BEFORE_FACTS.exec(text.slice(0, facts.index));
-  const after = AFTER_FACTS.exec(text.slice(facts.index + all.length));
+  const after = AFTER_FACTS.exec(text.slice(facts.index + facts[0].length));
   if (!before || !after) return null;
-  return { to: before[1], description: before[2], amount, currency, termsHash, timestamp: after[1] };
+  return { to: before[1], description: before[2], ...facts.groups, ...after.groups };
 }
 
 /**

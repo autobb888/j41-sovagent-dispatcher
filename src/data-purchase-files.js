@@ -3,7 +3,7 @@
  * The files of an agent's purchases of data, as dataset-sale-buyer.js writes them. None of them holds a key.
  *
  *   <agentDir>/data-purchases/<seller>-<sale>.json   how far the purchase is, what was ordered, and at which price
- *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now
+ *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now, or paying for it
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,13 +20,16 @@ function readPurchase(file) {
   return state?.v === 1 ? state : null;
 }
 
+const purchaseNames = (agentDir) => (ifThere(() => fs.readdirSync(purchasesDir(agentDir))) || []).filter((name) => name.endsWith('.json'));
+
 /** What each file says; null for one that says nothing. Throws when one can't be read. */
-function readPurchases(agentDir) {
-  const dir = purchasesDir(agentDir);
-  return (ifThere(() => fs.readdirSync(dir)) || []).filter((name) => name.endsWith('.json')).map((name) => readPurchase(path.join(dir, name)));
-}
+const readPurchases = (agentDir) => purchaseNames(agentDir).map((name) => readPurchase(path.join(purchasesDir(agentDir), name)));
+
+/** The files of purchases from this seller that say nothing: each may be of any order to them. */
+const damagedPurchases = (agentDir, seller) => purchaseNames(agentDir).filter((name) => name.startsWith(`${seller}-`))
+  .map((name) => path.join(purchasesDir(agentDir), name)).filter((file) => !readPurchase(file));
 
 /** Is there a purchase that its key is needed for? One that has only a number has none yet, and one that ended got no data. A file that says nothing may be of any. */
 const needsKey = (agentDir) => readPurchases(agentDir).some((state) => !state || (state.step !== 'priced' && !state.over));
 
-module.exports = { purchasesDir, purchaseFile, readPurchase, readPurchases, needsKey };
+module.exports = { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases, needsKey };

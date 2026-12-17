@@ -3423,6 +3423,12 @@ program
       process.exit(1);
     };
     const say = (line) => { if (!options.json) console.log(line); };
+    const confirmed = async (what) => {
+      const answer = await confirmHire(what);
+      // A script would take exit code 0 for an order.
+      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was ordered. Without a terminal, pass --yes.');
+      return answer;
+    };
 
     // confirmHire() reads stdin. Under --json nobody is there to answer it, so without --yes this
     // would block forever rather than fail.
@@ -3456,6 +3462,10 @@ program
       identityName: keys.identity,
       iAddress: keys.iAddress,
     });
+
+    // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
+    const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+    const inWords = (e) => require('./dataset-sale-buyer').inWords(e);
 
     // `at` holds the job, once there is one: a failure after that names it.
     try {
@@ -3494,8 +3504,8 @@ program
           color: options.color,
           kind: options.kind,
           taste: options.taste,
-        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message }));
-        if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message);
+        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...(isSale && inWords(e)) }));
+        if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
         const sold = datasetPlan.record.serviceId || null;
         if (options.service && sold && options.service !== sold) {
           fail('DATASET_SERVICE_MISMATCH', `--service ${options.service} is not the listing dataset ${datasetPlan.datasetId} is sold under (${sold}).`);
@@ -3534,7 +3544,7 @@ program
         const { ok, code, message, ...more } = await buyData({
           client: agent.client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, record, question, notes,
           amount: options.amount, currency: options.currency, description: options.description, say,
-          confirm: options.yes ? null : async (amountText) => { agreed = await confirmHire({ amountText, pay: !!options.pay }); return agreed; },
+          confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
         });
         if (!ok) fail(code, message, more);
         // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
@@ -3632,7 +3642,7 @@ program
       }
 
       if (!options.yes) {
-        const ok = await confirmHire({ amountText: String(options.amount), pay: !!options.pay });
+        const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay });
         if (!ok) {
           console.log('Cancelled.');
           process.exit(0);
@@ -3772,6 +3782,10 @@ program
         });
       }
     } catch (e) {
+      if (isSale) {
+        const { code, message, more } = inWords(e);
+        fail(code, message, more);
+      }
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
       // every failure to HIRE_FAILED.
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
@@ -3949,7 +3963,11 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
-    confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true }),
+    confirm: options.yes || agreed ? null : async (amountText) => {
+      const answer = await confirmHire({ amountText, pay: true });
+      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was paid. Without a terminal, pass --yes.', { jobId });
+      return answer;
+    },
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
   if (more.otherTxid) console.warn(otherPaymentWarning(more));
@@ -5743,6 +5761,7 @@ program
     }
   });
 
+/** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
 async function confirmHire({ amountText, pay }) {
   const readline = require('readline');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -5750,8 +5769,12 @@ async function confirmHire({ amountText, pay }) {
     const q = pay
       ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
       : `Create this job for ${amountText} without paying yet? (y/N) `;
-    const answer = await new Promise(resolve => rl.question(q, resolve));
-    const a = String(answer || '').trim().toLowerCase();
+    const answer = await new Promise((resolve) => {
+      rl.question(q, resolve);
+      rl.once('close', () => resolve(null));
+    });
+    if (answer === null) return null;
+    const a = answer.trim().toLowerCase();
     return a === 'y' || a === 'yes';
   } finally {
     rl.close();

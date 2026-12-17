@@ -341,6 +341,7 @@ test('what the text must say: this seller, this amount, and one hash where the h
   assert.equal(readHire(hireText({ to: 'x', amount: 5, termsHash: 'ab'.repeat(33) })), null);
   assert.deepEqual(readHire(job.view.sale.hire.text), {
     to: world.agent.iAddress, description: 'SovData', amount: '0.0100', currency: 'VRSCTEST', termsHash: hash, timestamp: /\|Ts:(\d+)\|/.exec(job.view.sale.hire.text)[1],
+    fee: '0.0005', feeCurrency: 'VRSCTEST', payment: 'prepay', sovGuard: 'no', retain: 'none', train: 'no', thirdParty: 'no', deletionProof: 'yes', deadline: 'None', agreesTo: 'pay upfront before work begins',
   });
   // However Junction41 writes the fee, a false set of facts before the true one is seen.
   for (const fee of [0, 1e21, 1.5e300, Infinity]) {

@@ -76,6 +76,11 @@ test('pay for a person: it asks once, and a no is a no', async (t) => {
   const no = await run(world, ['pay', 'buyer-1', id], { stdin: 'n\n' });
   assert.deepEqual([no.code, world.j41.network.broadcasts.length], [0, 0], no.stderr);
   assert.match(no.stdout, /Nothing was paid\./);
+  // Without a terminal nobody can answer, and a script mustn't take that for a payment.
+  for (const args of [['pay', 'buyer-1', id], hireArgs(world)]) {
+    const nobody = await run(world, args, { isTerminal: false });
+    assert.deepEqual([nobody.code, nobody.stderr.trim().split('\n').at(-1), world.j41.network.broadcasts.length], [1, '❌ Nobody answered, so nothing was paid. Without a terminal, pass --yes.', 0], nobody.stdout);
+  }
   const yes = await run(world, ['pay', 'buyer-1', id], { stdin: 'y\n' });
   assert.equal(yes.code, 0, yes.stderr);
   assert.equal(yes.stdout.split('(y/N)').length, 2, yes.stdout);
@@ -106,6 +111,9 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   assert.deepEqual([asked.code, asked.stdout.split('(y/N)').length, third.j41.network.broadcasts.length], [0, 2, 0], asked.stdout);
 
   const without = await scene(t);
+  const unanswered = await run(without, hireArgs(without), { isTerminal: false });
+  assert.deepEqual([unanswered.code, jobsOf(without).length], [1, 0]);
+  assert.match(unanswered.stderr, /Nobody answered, so nothing was ordered\. Without a terminal, pass --yes\./);
   const nobody = await run(without, hireArgs(without), { stdin: 'n\n' });
   assert.deepEqual([nobody.code, jobsOf(without).length, without.j41.network.broadcasts.length], [0, 0, 0], nobody.stderr);
 });

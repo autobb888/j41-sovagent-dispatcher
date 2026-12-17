@@ -37,7 +37,7 @@ const coins = (n) => exact(Number(n).toFixed(8));
 /** A refusal in words of its own. `why` is its first sentence, and true also for somebody who has paid. */
 const no = (code, why, then) => Object.assign(refuse(code, `${why} ${then}`), { why });
 /** Why something didn't work, as a sentence. */
-const reasonOf = (e) => (e.why ?? (e.passes && !isNo(e) ? `Junction41 doesn't answer (${e.message})` : e.message)).replace(/\.?$/, '.');
+const reasonOf = (e) => (e.why ?? (e.passes && !isNo(e) && !e.isFault ? `Junction41 doesn't answer (${e.message})` : e.message)).replace(/\.?$/, '.');
 
 /** Asks somebody. An answer that doesn't come, a session that is over, a payment that isn't confirmed yet: that passes by itself. */
 async function ask(call) {
