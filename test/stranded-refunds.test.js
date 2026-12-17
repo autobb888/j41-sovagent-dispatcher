@@ -271,6 +271,48 @@ test('parseLeg refuses a hire leg for another job, and `hire` under another id',
   assert.equal(sr.parseLeg({ ...LEG, kind: 'hire' }), null);
 });
 
+// ── What an order for a dataset leaves: a second payment, and an end that isn't the buyer's doing ──
+
+const AGAIN = { ...HIRE, legId: `hire:job-7:again:${'b'.repeat(64)}`, txid: 'b'.repeat(64) };
+
+test('a second payment for the same order is a leg of its own, and several of one job are told apart', () => {
+  const leg = sr.parseLeg(AGAIN);
+  assert.deepEqual([leg.legId, leg.kind, leg.jobId, leg.amountSats], [AGAIN.legId, 'hire', 'job-7', 300000000]);
+  assert.notEqual(sr.strandedKey(AGAIN.legId), sr.strandedKey(HIRE.legId));
+  assert.equal(sr.isHireLegId(AGAIN.legId), true);
+  // Junction41's own form of an id, and nothing beside it.
+  for (const legId of ['hire:job-7:again:', 'hire:job-7:again:xyz', `hire:job-7:late:${'b'.repeat(64)}`, `${AGAIN.legId}:again:${'b'.repeat(64)}`, `ext:job-7:again:${'b'.repeat(64)}`]) {
+    assert.equal(sr.LEG_ID_RE.test(legId), false, legId);
+    assert.equal(sr.parseLeg({ ...AGAIN, legId }), null, legId);
+  }
+  assert.equal(sr.parseLeg({ ...AGAIN, jobId: 'job-8' }), null, 'of another job');
+  assert.equal(sr.parseLeg({ ...AGAIN, jobId: `job-7:again:${'b'.repeat(64)}` }), null);
+});
+
+test('who ended an order is read from the job, and both sides read it in the sentence about the money', () => {
+  const sale = (stage, sealedAt = null) => ({ sale: { stage, sealedAt } });
+  const SAID = [
+    [HIRE, { status: 'cancelled' }, 'hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
+    [HIRE, sale('closed'), 'hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
+    [HIRE, sale('declined'), 'order that you declined: the buyer had paid', 'the order that the seller declined'],
+    [HIRE, sale('unanswered'), 'order that you didn\'t answer in time: the buyer had paid', 'the order that the seller didn\'t answer in time'],
+    [HIRE, sale('expired', '2026-12-17T10:00:00.000Z'), 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+    [HIRE, sale('closed', '2026-12-17T10:00:00.000Z'), 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+    // Junction41 couldn't say it: nothing is claimed.
+    [HIRE, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
+    [AGAIN, sale('released', '2026-12-17T10:00:00.000Z'), 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+    [AGAIN, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+  ];
+  for (const [raw, job, reason, chat] of SAID) {
+    const leg = { ...sr.parseLeg(raw), end: sr.hireEndOf(raw.legId, job) };
+    const entry = sr.buildStrandedRefundEntry(leg, 'agent-1', { nativeCoin: 'VRSCTEST' });
+    assert.equal(entry.reason, `stranded payment — ${reason} 3 VRSCTEST for job job-7`);
+    assert.equal(sr.strandedRefundChatText(JSON.parse(JSON.stringify(entry)), 'f'.repeat(64), 'VRSCTEST'), `Refund of your payment for ${chat}: 3 VRSCTEST. TX: ${'f'.repeat(64)}`);
+    const review = sr.buildStrandedRefundEntry({ ...leg, payAddress: null }, 'agent-1', { nativeCoin: 'VRSCTEST' });
+    assert.ok(review.reason.includes(`(${reason.split(':')[0]} on job job-7)`), review.reason);
+  }
+});
+
 test('buildStrandedRefundEntry words a hire as a cancelled hire, not a top-up', () => {
   const entry = sr.buildStrandedRefundEntry(sr.parseLeg(HIRE), 'agent-1', { nativeCoin: 'VRSCTEST' });
   assert.equal(entry.status, 'pending_approval');

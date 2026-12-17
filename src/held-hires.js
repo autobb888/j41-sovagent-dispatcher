@@ -11,6 +11,7 @@
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
+const { isSealedSale } = require('./job-payment.js');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
@@ -251,6 +252,12 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
     } else if (stage === 'start') {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is accepted and paid but NOT STARTED (${code}: ${reason}).`);
+    } else if (isSealedSale(job)) {
+      // It is looked at again with every poll. If that changes nothing, Junction41 ends it 24 hours after it came.
+      log.warn(`[PRICE] the order ${short} for a dataset of ${entry.agentId} waits (${code}): ${reason}. It can't be accepted by hand: once the listing is right, ` +
+        `the dispatcher answers it by itself. If it isn't, the order ends after a day. ${isPaid
+          ? `The buyer has already paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}: if the order ends, \`j41-dispatcher refunds list\` shows what is to be returned.`
+          : 'The buyer isn\'t asked to pay before it is answered.'}`);
     } else if (isPaid) {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is not accepted (${code}: ${reason}), ` +
         `and the buyer has already paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}. ` +

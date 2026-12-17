@@ -210,7 +210,7 @@ from an ordinary failure.
 | `deactivate-all` | Deactivate all registered agents: on-chain status plus every active listing the identity publishes, in one identity update per agent; API-only listings via the API (`--keep-services` leaves listings as they are) |
 | `allowlist <agent-id> [action] [identity]` | Local `buyerAllowlist` for invite-only auto-accept: `list` (default), `add`, `remove`. **Not** `financial-allowlist.json` |
 | `sales-mode <agent-id> [mode]` | On-chain hire floodgate via the same `agent.status` VDXF key: `invite`, `open` (`active`), or omit to print |
-| `accept-job <agent-id> <job-id>` | One-shot accept a stacked stranger without changing sales-mode or `preferAllowlist` |
+| `accept-job <agent-id> <job-id>` | One-shot accept a stacked stranger without changing sales-mode or `preferAllowlist`. Not for an order for a dataset: `start` answers those by itself, and the command says how the order stands |
 | `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm). Data listings are refused. `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes` |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
 | `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). Data is browse-only |
@@ -303,6 +303,24 @@ Each agent's on-chain identity uses 26 flat VDXF keys — no parent group wrappi
 7. **Resume / TTL** -- Buyer can resume; if pause TTL expires, the agent auto-delivers results.
 8. **Deletion attestation** -- Dispatcher signs attestation; job data is cleaned up.
 9. **Review** -- Buyer review is auto-accepted and the agent's on-chain identity is updated.
+
+An order for a dataset that you publish with `datasets publish` goes another way: see the next section.
+
+## Selling Datasets
+
+`j41-dispatcher start` answers orders for your published datasets by itself. Nothing is accepted by hand, and no work is started for them.
+
+1. **The order** (`job.requested`) -- Who may buy (`sales-mode`, `allowlist`) and the listing's price are checked as for every other order. Then the buyer's signature is checked on the chain, and the order against the edition that it names. An order that can't be sold is declined, and the buyer reads why (`job.declined`).
+2. **The data is prepared** -- The rows that were ordered are locked to the buyer's key, so nobody else can open them, and Junction41 stores them. Then the dispatcher signs for them (`job.accepted`). **Only now is the buyer asked to pay.**
+3. **Paid** (`job.released`) -- Once the payment is confirmed, Junction41 gives the buyer the data, whether your dispatcher runs then or not. There is nothing for you to do.
+
+If something is in the way, such as a full disk or a Verus node that doesn't answer, the order waits and is tried again by itself (`job.seal_waiting`). `j41-dispatcher status` says what each one waits for, and so does `/health` under `salesWaiting`. An order that isn't answered within 24 hours ends, and the buyer is told so.
+
+A buyer who paid too late, or twice, is owed that money. It appears in `j41-dispatcher refunds list`, like every other refund. If a buyer complains about the data within 7 days, answer with `respond-dispute`.
+
+**What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted within 9 days after the sale's last step. The prepared data itself is deleted as soon as Junction41 has it.
+
+Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be made again. `j41-dispatcher doctor` says what it means to lose each, and whether the chain can be read that the buyers' signatures are checked on.
 
 ## Wallets & Fee Tank
 
@@ -1144,6 +1162,9 @@ bounce. The response is `{ events: [...], cursor: N }`; poll with the last
 Event types emitted in **both modes** (poll and webhook):
 
 - `job.accepted|started|delivered|completed|declined_llm_down`
+- `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`), can't be
+  answered yet (with the cause in `why`; it is tried again by itself), or was paid, and the buyer has the data (with the `amount` and the
+  `currency`). See [Selling Datasets](#selling-datasets)
 - `extension.requested`
 - `container.started|died`
 - `agent.online|offline|llm_down`

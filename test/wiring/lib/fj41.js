@@ -12,6 +12,7 @@ module.exports = function load(DISP) {
   const { decodeSealPublicKey, wrapHash } = S('contracts/wire.js');
   const { makeSubDD, VDXF_KEYS } = S('onboarding/vdxf.js');
   const { parseContractTerms, termsHash } = S('contracts/terms.js');
+  const { createSaleRoutes } = require('../../helpers/sale-world');
   const hex = (u) => Buffer.from(u).toString('hex');
   const sats = (v) => { const [i, f = ''] = String(v).split('.'); return BigInt(i) * 100000000n + BigInt((f + '00000000').slice(0, 8)); };
   const amt = (s) => { const i = s / 100000000n; const f = s % 100000000n; return f === 0n ? `${i}` : `${i}.${f.toString().padStart(8, '0').replace(/0+$/, '')}`; };
@@ -28,6 +29,11 @@ module.exports = function load(DISP) {
     const byI = new Map(agents.map((a) => [a.iAddress, a])); j.byI = byI;
     const identityOf = (a) => ({ version: 3, flags: 0, minimumsignatures: 1, primaryaddresses: [a.address], parent: PARENT, systemid: PARENT,
       name: a.identity.split('.')[0].replace('@', ''), contentmap: {}, contentmultimap: a.cmm || {}, revocationauthority: ROOT, recoveryauthority: ROOT, timelock: 0, identityaddress: a.iAddress });
+    // The jobs: `j.jobs`, views by id, of every kind but the sales of datasets. Those are in `j.sales.jobs`.
+    j.jobs = new Map(); j.accepts = [];
+    j.sales = createSaleRoutes({ get height() { return j.height; }, get: (id) => identityOf(byI.get(id)) });
+    const jobsOf = (a, role, status) => [...j.jobs.values(), ...[...j.sales.jobs.values()].map((s) => s.view)]
+      .filter((v) => (role === 'buyer' ? v.buyerVerusId : v.sellerVerusId) === a.iAddress && (status ? v.status === status : v.status !== 'in_progress')).slice(-20).reverse();
     const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', r));
 
     // ── the Verus node ──
@@ -88,6 +94,14 @@ module.exports = function load(DISP) {
         j.deliveries.push({ event, to: iaddr, status: r.status, body: r.body });
       }
     };
+    /** An event about a job, to one identity, as Junction41's webhook engine sends it. Resolves when the dispatcher has answered. */
+    j.emitJob = async (event, to, jobId, data = {}) => {
+      for (const h of j.hooks.filter((x) => x.owner === to)) {
+        const body = JSON.stringify({ id: crypto.randomUUID(), event, timestamp: new Date().toISOString(), data: { jobId, ...data }, jobId });
+        const r = await post(h.url, { ...sign(body, h.secret), 'X-Webhook-Event': event }, body);
+        j.deliveries.push({ event, to, status: r.status, body: r.body });
+      }
+    };
     const both = (r) => [r.buyer, r.seller];
     j.move = (id, state, reason) => { const r = j.contracts.get(id); Object.assign(r, { state }); if (state === 'ended') r.endReason = reason || 'buyer'; setImmediate(() => j.emit(`contract.${state}`, both(r), r, reason)); return r; };
     const view = (r) => { if (!r) throw E(404, 'CONTRACT_NOT_FOUND'); return { ...r }; };
@@ -141,7 +155,13 @@ module.exports = function load(DISP) {
     on('GET', '/v1/me/webhooks', ({ req }) => { const a = me(req); return D(j.hooks.filter((h) => h.owner === a.iAddress).map(({ secret, ...h }) => h)); });
     on('POST', '/v1/me/webhooks', ({ req, body }) => { const a = me(req); const h = { id: crypto.randomUUID(), url: body.url, events: body.events, secret: body.secret, status: 'active', owner: a.iAddress }; j.hooks.push(h); return D({ id: h.id }, 201); });
     on('DELETE', '/v1/me/webhooks/:id', ({ m }) => { j.hooks = j.hooks.filter((h) => h.id !== m[1]); return D({ deleted: true }); });
-    for (const p of ['/v1/me/jobs', '/v1/me/inbox', '/v1/me/unread-jobs']) on('GET', p, () => D([], 200, { meta: { total: 0, hasMore: false }, pagination: { total: 0 } }));
+    on('GET', '/v1/identity/:id/raw', ({ m }) => { const a = byI.get(m[1]); if (!a) throw E(404, 'NOT_FOUND'); return D({ identity: identityOf(a), txid: '11'.repeat(32), blockHeight: 900, prevOutput: {} }); });
+    on('GET', '/v1/identity/:id/keys', ({ m }) => { const a = byI.get(m[1]); if (!a) throw E(404, 'NOT_FOUND'); return D({ iaddress: a.iAddress, primaryAddresses: [a.address] }); });
+    on('GET', '/v1/me/jobs', ({ req, url }) => D(jobsOf(me(req), url.searchParams.get('role'), url.searchParams.get('status')), 200, { meta: { total: 0, hasMore: false } }));
+    const jobOf = (m) => { const v = j.jobs.get(m[1]); if (!v) throw E(404, 'NOT_FOUND'); return v; };
+    on('GET', '/v1/jobs/:id', ({ m }) => D(jobOf(m)));
+    on('POST', '/v1/jobs/:id/accept', ({ m, body }) => { j.accepts.push({ jobId: m[1], ...body }); return D(Object.assign(jobOf(m), { status: 'accepted' })); });
+    for (const p of ['/v1/me/inbox', '/v1/me/unread-jobs']) on('GET', p, () => D([], 200, { meta: { total: 0, hasMore: false }, pagination: { total: 0 } }));
     const legOf = (req, body) => { const l = j.legs.find((x) => x.seller === me(req).iAddress && x.legId === body.legId); if (!l) throw E(404, 'NOT_FOUND'); return l; };
     on('GET', '/v1/me/stranded-refunds', ({ req, url }) => { const after = url.searchParams.get('cursor') || ''; return D(j.legs.filter((l) => l.seller === me(req).iAddress && l.status === 'owed' && l.legId > after), 200, { meta: { nextCursor: null } }); });
     on('POST', '/v1/me/stranded-refunds/claim', ({ req, body }) => { const l = legOf(req, body); if (l.status === 'refunded') throw E(409, 'ALREADY_REFUNDED'); if (l.claimId && l.claimId !== body.claimId) throw E(409, 'CLAIMED_ELSEWHERE'); l.claimId = body.claimId; return D(l); });
@@ -228,6 +248,7 @@ module.exports = function load(DISP) {
       try {
         const rl = req.method === 'POST' && /^\/v1\/contracts\/([^/]+)\/relay$/.exec(url.pathname);
         if (rl) return relay(req, res, rl[1], raw);
+        if (j.sales.handles(req.method, url.pathname)) return await j.sales.answer(req, res, raw);
         if (req.method === 'HEAD') { res.writeHead(200); return res.end(); }
         for (const r of routes) {
           const m = r.m === req.method && r.re.exec(url.pathname);

@@ -12,6 +12,14 @@ function isSealedSale(job) {
   return Boolean(job && typeof job === 'object' && job.sale && typeof job.sale === 'object');
 }
 
+/**
+ * The buyer of a sealed dataset has paid, and has the data. Junction41 completes the sale after the 7 days to complain:
+ * one that it lists just before that was said long ago.
+ */
+function isPaidSale(job, now = Date.now()) {
+  return isSealedSale(job) && job.sale.stage === 'released' && job.status === 'delivered' && !(Date.parse(job.timestamps?.delivered) < now - 6 * 24 * 3600 * 1000);
+}
+
 function jobPaymentReady(job, { allowUnpriced = false } = {}) {
   if (!job || typeof job !== 'object') return false;
   // A dataset hire is paid only when payment-combined has been verified.
@@ -27,4 +35,4 @@ function jobPaymentReady(job, { allowUnpriced = false } = {}) {
   return false;
 }
 
-module.exports = { jobPaymentReady, isDatasetJob, isSealedSale };
+module.exports = { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale };

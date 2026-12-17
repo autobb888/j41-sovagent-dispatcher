@@ -20,6 +20,7 @@ const CHECK_IDS = Object.freeze([
   'clock', 'runtime', 'llm', 'identity', 'backup', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
+  'sales.chain-source',
   'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
 ]);
 
@@ -73,6 +74,17 @@ function backupCheck(identities, agentsDir, fileSystem) {
   if (named.length === 0) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
   // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
   return { ...mkCheck('backup', 'Backup', 'pass'), detail: `beside keys.json, also save these, which cannot be made again. In ${agentsDir}/<id>/: ${named.join('; ')}.` };
+}
+
+/** An order for a dataset is answered only when the buyer's signature was checked on the chain (dataset-sale-seller.js). */
+async function salesChainCheck(setup, seller) {
+  const { chainSourceCheck, CHAIN_SOURCE_SETTING } = require('./setup-guided');
+  const row = (status, detail) => ({ ...mkCheck('sales.chain-source', 'Chain source for sales', status), detail });
+  const { status, mode, detail } = await chainSourceCheck(setup, seller.iAddress);
+  if (status === 'pass') return row('pass', 'the signature of who orders one of your datasets can be checked');
+  const what = mode === 'not_configured_fail_closed' ? 'orders for your datasets are declined, because the buyers\' signatures can\'t be checked without a chain source.'
+    : `orders for your datasets wait, and end after a day, because the buyers' signatures can't be checked: ${detail}.`;
+  return row('fail', `${what} Fix: look at ${CHAIN_SOURCE_SETTING}; then restart the dispatcher`);
 }
 
 function nodeMajor(version) {
@@ -963,6 +975,9 @@ async function runDoctor(opts = {}) {
   if (osInfo.platform !== 'linux') {
     checks.push(mkCheck('control.listener', 'Control listener', 'skip', `control listener ownership: not checkable on ${osInfo.platform}`));
   }
+
+  const seller = identities.find((r) => r.onChain && deps.fs.existsSync(path.join(agentsDir, r.id, 'datasets', 'catalog.json')));
+  if (seller && opts.setup && opts.setup.sources) checks.push(await salesChainCheck({ dir: dispatcherDir, ...opts.setup }, seller));
 
   // Stage 1E Task 3: one line per guided-setup step, each with its fix. Only a doctor given `opts.setup`
   // (the CLI, and tests) runs them: they read the dispatcher's setup state and may ask the chain sources.

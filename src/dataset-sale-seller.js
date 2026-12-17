@@ -35,10 +35,11 @@ const { Worker } = require('node:worker_threads');
 const { saleTerms, saleAmount, checkQuestion, manifestHash, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { recordsNow, recordsBefore, publishedCopy, publishedEditions, editionDir, isThere, ifThere } = require('./dataset-editions');
+const { recordsNow, recordsBefore, publishedCopy, publishedEditions, editionDir, isThere } = require('./dataset-editions');
 const { sameCurrency } = require('./dataset-price');
 const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
+const { DONE, JOB_ID, salesDir, namesIn, pathsOf, readSale } = require('./dataset-sale-files');
 const { acquireFileLock, releaseFileLock } = require('./file-lock');
 const { isSealedSale } = require('./job-payment');
 const { hashes } = require('./sovdata-hashes');
@@ -47,8 +48,6 @@ const { hashes } = require('./sovdata-hashes');
 const SEAL_NETWORK = 'verustest';
 /** A sale has one delivery. A second one comes with disputes. */
 const DELIVERY = 1;
-const STEPS = ['offered', 'checked', 'sealed', 'uploaded', 'declining'];
-const DONE = ['posted', 'declined', 'over'];
 /** The steps whose parts on the disk are needed, since their manifest is written down. */
 const WITH_PARTS = ['sealed', 'uploaded'];
 /** How long a sale waits for its seller. Then Junction41 ends it. */
@@ -72,7 +71,6 @@ const COUNT_MAX_MS = 180_000;
 const WORKER_MAX_MS = { seal: 10 * 60_000, hashOfFile: 10 * 60_000, readPart: 120_000, canSealTo: 60_000, save: 60_000 };
 /** A worker that died may have had bad luck. The seller hears of it from this many on. */
 const TELL_OF_WORKERS = 3;
-const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 // ── declining and waiting ───────────────────────────────────────────────────
 
@@ -289,25 +287,6 @@ function createWorkshop(maxMs) {
   });
 }
 
-const salesDir = (agentDir) => path.join(agentDir, 'datasets', 'sales');
-/** What lies there: files and folders. Nothing, if the agent never sold a dataset. Throws when it can't be read. */
-const namesIn = (agentDir) => ifThere(() => fs.readdirSync(salesDir(agentDir))) || [];
-const pathsOf = (agentDir, jobId) => {
-  const folder = path.join(salesDir(agentDir), jobId);
-  return { folder, file: `${folder}.json`, lock: `${folder}.lock` };
-};
-
-/**
- * What the sale's file says. Null when there is none, or it says nothing: Junction41 knows whether the sale is sealed.
- * Throws when it can't be read.
- */
-function readSale(file) {
-  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
-  let state;
-  try { state = JSON.parse(text); } catch { return null; }
-  return state && state.v === 1 && (STEPS.includes(state.step) || DONE.includes(state.step)) ? state : null;
-}
-
 /**
  * What a buyer signed once is one sale, whatever number Junction41 gives it. The link is on the disk for good as soon as
  * the sale's next step is.
@@ -374,7 +353,7 @@ const wasPaid = ({ payment }) => Boolean(payment && (payment.txid || payment.pla
 
 /**
  * @param {object} o
- * @param {() => object[]} o.agents - {id, identity, iAddress, ...}: whose sales resume() looks for
+ * @param {() => object[]} o.agents - {id, identity, iAddress, ...}: whose sales resume() looks for, once each
  * @param {(agentInfo: object) => string} o.agentDir
  * @param {(agentInfo: object) => object} o.client - the agent's J41Client
  * @param {(agentInfo: object) => {checkIdentity: Function}|null} o.keyChecker - createKeyChecker, or null when no chain
@@ -398,6 +377,7 @@ function createSaleSeller({
   let awake = 0;
   let resting = [];
   let unfinished = null; // why the count that was given up isn't over yet
+  const listed = new Set(); // the agents whose open sales are known. What comes after that is offered
   const unlisted = new Set(); // the agents whose folder of sales couldn't be read the last time
 
   const ask = async (sale, call) => {
@@ -657,6 +637,7 @@ function createSaleSeller({
     try { await save(sale, state); } catch (e) { throw Object.assign(failedStep(e, agentDir(agentInfo)), { reached: state.step }); }
     sale.state = state;
     sale.tries = 0;
+    sale.waitsFor = null;
     if (state.step === 'posted') {
       bus.emitEvent?.('job.accepted', { jobId, agentId: agentInfo.id });
       log(`[Sale] ${jobId}: the data is stored and signed for, and the buyer can pay now.`);
@@ -714,7 +695,11 @@ function createSaleSeller({
     sale.tries += 1;
     sale.job = null;
     const isWorthTelling = e.why === 'SALE_WORKER_FAILED' ? sale.workersLost >= TELL_OF_WORKERS : !e.quiet || sale.tries > 1;
-    if (isWorthTelling) tellWaiting(sale, e);
+    if (isWorthTelling) {
+      tellWaiting(sale, e);
+      const since = sale.waitsFor && sale.waitsFor.why === e.why ? sale.waitsFor.since : now().toISOString();
+      sale.waitsFor = { why: e.why, detail: e.detail, since };
+    }
     const ms = Math.max(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (sale.tries - 1)), Math.min(MAX_PATIENCE_S, e.after || 0) * 1000);
     fallAsleep();
     await sleep(ms);
@@ -815,7 +800,7 @@ function createSaleSeller({
   function start(agentInfo, jobId, job) {
     if (open.has(jobId)) return;
     const sale = {
-      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, known: null, savedRecords: null, unreadableSince: null, tries: 0, workersLost: 0, wasAway: false, told: new Map(),
+      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, known: null, savedRecords: null, unreadableSince: null, tries: 0, workersLost: 0, wasAway: false, waitsFor: null, told: new Map(),
     };
     open.set(jobId, sale);
     awake += 1;
@@ -826,7 +811,7 @@ function createSaleSeller({
   function leftOpen(agentInfo) {
     try {
       const ids = namesIn(agentDir(agentInfo)).map((name) => name.replace(/\.lock$/, '')).filter((name) => JOB_ID.test(name));
-      unlisted.delete(agentInfo.id);
+      listed.add(agentInfo.id);
       return ids;
     } catch (e) {
       if (!unlisted.has(agentInfo.id)) log(`[Sale] The open sales of ${agentInfo.id} can't be read (${shownCode(e.code)}). Look at the disk, and at who owns the folder datasets/sales.`);
@@ -841,21 +826,19 @@ function createSaleSeller({
       if (!isSealedSale(job) || !JOB_ID.test(job.id) || job.sellerVerusId !== agentInfo.iAddress) return;
       start(agentInfo, job.id, job);
     },
+    /** Is it being answered, or does it wait, in this program? */
+    isOpen: (jobId) => open.has(jobId),
     /** Goes on with what a program before this one had begun. */
     resume() {
-      for (const agentInfo of agents()) for (const jobId of leftOpen(agentInfo)) start(agentInfo, jobId, null);
+      for (const agentInfo of agents()) if (!listed.has(agentInfo.id)) for (const jobId of leftOpen(agentInfo)) start(agentInfo, jobId, null);
     },
+    /** The sales that can't go on now: {jobId, agentId, why, text, since}. */
+    waiting: () => [...open.values()].filter((sale) => sale.waitsFor).map(({ jobId, agentInfo, waitsFor: { why, detail, since } }) => ({
+      jobId, agentId: agentInfo.id, why, text: WAITING[why](agentInfo.id, detail), since,
+    })),
     /** Resolves when nothing is being done: each sale has ended, or waits for its next try. */
     idle: () => (awake === 0 ? Promise.resolve() : new Promise((resolve) => { resting.push(resolve); })),
   };
 }
 
-/**
- * What the files of an agent's sales say, also of those that are done: {jobId, step, at, dataset, edition, reason?, waiting?, ...}.
- * Throws when one can't be read: a sale that isn't in the list may have its edition deleted.
- */
-function salesOf(agentDir) {
-  return namesIn(agentDir).filter((name) => name.endsWith('.json')).map((name) => readSale(path.join(salesDir(agentDir), name))).filter(Boolean);
-}
-
-module.exports = { createSaleSeller, salesOf, readHire, jobHashOf, WAITING };
+module.exports = { createSaleSeller, createWorkshop, diskDetail, readHire, jobHashOf, WAITING };

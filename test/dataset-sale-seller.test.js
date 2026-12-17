@@ -26,7 +26,8 @@ threads.Worker = class extends Worker {
   }
 };
 
-const { createSaleSeller, readHire, jobHashOf, salesOf, WAITING } = require('../src/dataset-sale-seller');
+const { createSaleSeller, readHire, jobHashOf, WAITING } = require('../src/dataset-sale-seller');
+const { salesOf } = require('../src/dataset-sale-files');
 const { createScanGate, createPickCache, createOrchardDoor, createCountCache } = require('../src/dataset-door');
 const { runQuestion } = require('../src/dataset-question');
 const { questionKey } = require('../src/dataset-question-count');

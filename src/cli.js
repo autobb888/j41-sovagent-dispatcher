@@ -45,7 +45,8 @@ const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-
 const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
-const { jobPaymentReady, isDatasetJob } = require('./job-payment');
+const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
+const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 
 async function deliverDatasetNotice(agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
@@ -426,7 +427,7 @@ function requireListingKind(raw, fallback = 'agent') {
 const _spendPolicy = require('./spend-policy.js');
 const {
   loadFinancialAllowlist, isAddressInAllowlist, addActiveJobToAllowlist,
-  removeActiveJobFromAllowlist, addToRefundAllowlist,
+  removeActiveJobFromAllowlist, removeOutdatedFromAllowlist, addToRefundAllowlist,
   SEND_HISTORY_PATH, loadSendHistory,
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,
   checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit,
@@ -440,8 +441,11 @@ const DISPATCHER_SWEEP_INTERVAL = 10 * 60 * 1000; // 10 minutes
 function startDispatcherSweep(state) {
   const timer = setInterval(async () => {
     try {
+      // A sale's address goes by itself when its time is over (`until`): nobody has to ask about it.
+      removeOutdatedFromAllowlist();
       const list = loadFinancialAllowlist();
-      if (list.active_jobs.length === 0) {
+      const toAsk = list.active_jobs.filter((entry) => !entry.until);
+      if (toAsk.length === 0) {
         // No active job to probe the platform with. "Nothing to check" is NOT
         // evidence the platform is up — clearing here on that basis would lift the
         // kill switch during a real outage simply because the fleet happened to be
@@ -478,7 +482,7 @@ function startDispatcherSweep(state) {
 
       let apiReachable = false;
 
-      for (const entry of [...list.active_jobs]) {
+      for (const entry of toAsk) {
         // Find an authenticated agent session to check the API
         const agentInfo = state.agents?.[0];
         if (!agentInfo) continue;
@@ -3351,6 +3355,12 @@ program
       const fullJob = await agent.client.getJob(jobId);
       if (!fullJob?.jobHash || !fullJob?.buyerVerusId) {
         console.error('❌ Job is missing jobHash or buyerVerusId — cannot sign accept');
+        process.exit(1);
+      }
+      if (isSale({ id: agentId }, fullJob)) {
+        console.error('❌ DATASET_SALE_AUTOMATIC: an order for a dataset isn\'t accepted by hand. The dispatcher makes the data ready for this buyer by itself, '
+          + 'and the buyer is asked to pay after that. Nothing has changed.');
+        console.error(`   ${fullJob.status === 'requested' ? saleStandsAt(agentDirOf({ id: agentId }), agentId, jobId) : `The order is ${untrusted(fullJob.status, 20)}, so there is nothing left to answer.`}`);
         process.exit(1);
       }
       const { slotServicesFromAgentConfig } = require('./rental-setup');
@@ -8802,6 +8812,7 @@ program
         // 2B Task 3: the dispatcher's one scan gate, shared with every data contract's queries.
         scanGate: datasetReadersOf(state).scanGate,
         countCache: datasetReadersOf(state).countCache,
+        pickCache: datasetReadersOf(state).pickCache,
         secret: datasetSecret,
         verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
         // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
@@ -10375,6 +10386,9 @@ program
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
     console.log(`Active jobs: ${activeJobs.length}/${MAX_AGENTS}`);
     console.log(`Queue: ${queueFiles.length} pending\n`);
+
+    const sales = identityRows.flatMap(({ id }) => openSaleLines(agentDirOf({ id }), id));
+    if (sales.length) console.log(`Orders for datasets being answered: ${sales.length}\n${sales.map((line) => `  ${line}\n`).join('')}`);
     
     if (activeJobs.length > 0) {
       console.log('Active containers:');
@@ -11113,6 +11127,10 @@ async function respawnReadyResumes(state, deps = {}) {
     const entry = rq.nextReady(state.reactivationQueue);
     if (!entry) break;
     rq.removeJob(state.reactivationQueue, entry.job.id);
+    if (isSale(findAgent(entry.agentId), entry.job)) {
+      persistReactivationQueue(state.reactivationQueue);
+      continue;
+    }
     try {
       await startJobFn(state, entry.job, findAgent(entry.agentId));
       // C2: startJobContainer swallows its own boot failures (catch ~6241 logs +
@@ -11170,6 +11188,10 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
   if (!job) {
     state.emitEvent?.('dispute.unresolved_agent', { jobId, reason: 'job-fetch-failed' });
     return { unresolved: true };
+  }
+  if (isSale(agentInfo, job)) {
+    tellSaleDispute(state, agentInfo, job);
+    return { sale: true };
   }
 
   const sellerId = job.sellerVerusId || job.seller || job.agentVerusId;
@@ -11684,6 +11706,11 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       if (state.active.has(job.id)) continue;      // a live worker already owns it
       if (state.queue.some(j => j.id === job.id)) continue;
       if (rq.has(state.reactivationQueue, job.id)) continue; // already waiting for capacity
+      if (isSale(agentInfo, job)) {
+        tellSaleDispute(state, agentInfo, job);
+        summary.skipped++;
+        continue;
+      }
 
       const verdict = shouldReconcileJob(job, Date.now(), { refundLedger });
       if (!verdict.respawn) {
@@ -12602,7 +12629,7 @@ async function sweepDisputesForRefund(state) {
 const {
   strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
-  settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, strandedRefundChatText,
+  settleStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
   contractOfLegId, SETTLED_ON_J41,
 } = require('./stranded-refunds.js');
 const {
@@ -12911,6 +12938,12 @@ async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath, sta
   }
 }
 
+/** Who ended the hire that this payment was for: both sides read it with the refund. Asked once, when it is filed. */
+async function endOfHireLeg(client, { legId, jobId }) {
+  if (hireEndOf(legId) === 'again') return 'again';
+  return hireEndOf(legId, await client.getJob(jobId).catch(() => null));
+}
+
 /** One report of one stranded refund txid. Returns true when J41 has recorded it. */
 async function sendStrandedReport(agent, key, legId, txid, ledgerPath) {
   let out;
@@ -13051,6 +13084,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
                 console.error(`[StrandedSweep] ${agentInfo.id}: ${key} not filed — ${claim.code}: ${claim.message}`);
                 continue;
               }
+              if (isHireLegId(leg.legId)) claim.leg.end = await endOfHireLeg(agent.client, leg);
               filed.push(buildStrandedRefundEntry(claim.leg, agentInfo.id, { nativeCoin: NATIVE_COIN, selfAddresses }, new Date().toISOString()));
             }
             const ofContracts = filed.filter(e => contractOfLegId(e.legId));
@@ -14270,8 +14304,9 @@ function ensureModelSession(agentId, job) {
   if (!opened.ok) console.warn(`[session] open ${job.id} ${opened.code}`);
 }
 
+/** Resolves to the job as Junction41 has it, or undefined where it couldn't be read. */
 async function closeOwnedModelSession(state, agentInfo, jobId, statuses) {
-  if (!jobId || !agentInfo) return;
+  if (!jobId || !agentInfo) return undefined;
   let job;
   let client;
   try {
@@ -14280,14 +14315,15 @@ async function closeOwnedModelSession(state, agentInfo, jobId, statuses) {
     job = await client.getJob(jobId);
   } catch (e) {
     console.warn(`[session] getJob ${String(jobId).slice(0, 8)} failed: ${e.message}`);
-    return;
+    return undefined;
   }
-  if (!job || !statuses.includes(job.status) || !jobOwnsModelWindow(job)) return;
+  if (!job || !statuses.includes(job.status) || !jobOwnsModelWindow(job)) return job;
   const { sellerOwnsJob, closeSession } = require('./session-allowance');
   const owns = await sellerOwnsJob(job, agentInfo, (id) => client.getIdentityKeys(id));
-  if (!owns) return;
+  if (!owns) return job;
   const closed = closeSession({ agentId: agentInfo.id, jobId });
   if (!closed.ok) console.warn(`[session] close ${jobId} ${closed.code}`);
+  return job;
 }
 
 async function tombstoneResolvedModelSessions(agentInfo, client) {
@@ -14334,6 +14370,7 @@ async function pollForJobs(state) {
   }
   _polling = true;
   try {
+  datasetSalesOf(state).tend();
   let revivedStrandedThisPoll = false;
   for (let i = 0; i < state.agents.length; i++) {
     const agentInfo = state.agents[i];
@@ -14346,10 +14383,12 @@ async function pollForJobs(state) {
 
       // Default getMyJobs({role:'seller'}) excludes in_progress server-side, so
       // jobs that transitioned to in_progress between polls (e.g. paid in another
-      // session) become invisible. Fetch in_progress explicitly and merge.
-      const [defaultRes, inProgRes] = await Promise.all([
+      // session) become invisible. Fetch in_progress explicitly and merge. The same for `requested`: an order waits for
+      // its seller for 24 hours, and the default list is only the newest 20 jobs.
+      const [defaultRes, inProgRes, requestedRes] = await Promise.all([
         agent.client.getMyJobs({ role: 'seller' }),
         agent.client.getMyJobs({ role: 'seller', status: 'in_progress' }),
+        agent.client.getMyJobs({ role: 'seller', status: 'requested' }),
       ]);
       // Audit 2026-06-02 M-DISPATCHER-ddos-5: cap response sizes so a
       // compromised/buggy platform cannot blow memory by returning enormous
@@ -14357,11 +14396,14 @@ async function pollForJobs(state) {
       const MAX_JOBS_PER_RESPONSE = Number(process.env.J41_MAX_JOBS_PER_POLL || 200);
       const safeDefault = (defaultRes?.data || []).slice(0, MAX_JOBS_PER_RESPONSE);
       const safeInProg = (inProgRes?.data || []).slice(0, MAX_JOBS_PER_RESPONSE);
+      const safeRequested = (requestedRes?.data || []).slice(0, MAX_JOBS_PER_RESPONSE);
       if ((defaultRes?.data || []).length > MAX_JOBS_PER_RESPONSE ||
-          (inProgRes?.data || []).length > MAX_JOBS_PER_RESPONSE) {
+          (inProgRes?.data || []).length > MAX_JOBS_PER_RESPONSE ||
+          (requestedRes?.data || []).length > MAX_JOBS_PER_RESPONSE) {
         console.error(`[Poll] ${agentInfo.id}: platform returned more than ${MAX_JOBS_PER_RESPONSE} jobs in a single response — truncating. Set J41_MAX_JOBS_PER_POLL to raise.`);
       }
       const _merged = new Map();
+      for (const j of safeRequested) _merged.set(j.id, j);
       for (const j of safeDefault) _merged.set(j.id, j);
       for (const j of safeInProg) _merged.set(j.id, j);
       const allJobs = [..._merged.values()];
@@ -14370,12 +14412,18 @@ async function pollForJobs(state) {
       );
       console.log(`[Poll] ${agentInfo.id} jobs fetched: ${jobs.length}`);
       await tombstoneResolvedModelSessions(agentInfo, agent.client);
+      for (const job of allJobs) if (isPaidSale(job)) datasetSalesOf(state).sold(agentInfo, job.id, job);
 
       for (const job of jobs) {
         if (!job?.id) {
           console.warn(`[Poll] ${agentInfo.id} skipping malformed job:`, JSON.stringify(job).slice(0, 160));
           continue;
         }
+
+        // A sale that is new goes on to the checks of who may buy and of the price. Nothing here is for any other.
+        const sale = isSale(agentInfo, job);
+        if (sale && (job.status !== 'requested' || datasetSalesOf(state).isOpen(job.id))) continue;
+        if (sale) state.pendingPayment.delete(job.id); // the webhook may not have known what it was
 
         // Check if already handling or already processed.
         // A stranded paid job is the exception: drop `seen` and fall through
@@ -14488,6 +14536,10 @@ async function pollForJobs(state) {
                 }
                 clearHeldHire(state, job.id);
               }
+              if (isSale(agentInfo, fullJob)) {
+                datasetSalesOf(state).offer(agentInfo, fullJob);
+                continue;
+              }
               const timestamp = Math.floor(Date.now() / 1000);
               const acceptSig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
               await agent.client.acceptJob(job.id, acceptSig, timestamp, agentInfo.address);
@@ -14504,13 +14556,15 @@ async function pollForJobs(state) {
             }
           } catch (acceptErr) {
             // May fail if already accepted or other issue — log and continue
-            if (acceptErr.message?.includes('already accepted') || acceptErr.message?.includes('already')) {
+            if (!sale && acceptErr.message?.includes('already')) {
               state.pendingPayment.set(job.id, { accepted: true, agentInfo });
             } else {
               console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
             }
           }
         }
+
+        if (sale) continue; // it couldn't be looked at just now. The next poll does
 
         // ── Step 2: Check if ready to start ──
         // in_progress = platform confirmed payment and moved the job forward
@@ -14946,16 +15000,67 @@ function mirrorsContractEvent(state, agentId, type, nonce) {
 }
 
 /**
- * 2B Task 3: the dispatcher's ONE dataset scan gate and count cache, made once and shared by the dataset door and every
- * data contract's queries, so a query never scans outside the door's bounds (2A fix round 1, I1) and the counts of every
- * reader share one bound.
+ * 2B Task 3: the dispatcher's ONE dataset scan gate and count cache, made once and shared by the dataset door, every
+ * data contract's queries and the sales, so a query never scans outside the door's bounds (2A fix round 1, I1) and the
+ * counts of every reader share one bound. `pickCache`: what the door found for a price, for the sale that follows.
  */
 function datasetReadersOf(state) {
   if (!state.datasetReaders) {
-    const { createScanGate, createCountCache } = require('./dataset-door');
-    state.datasetReaders = { scanGate: createScanGate(), countCache: createCountCache() };
+    const { createScanGate, createCountCache, createPickCache } = require('./dataset-door');
+    state.datasetReaders = { scanGate: createScanGate(), countCache: createCountCache(), pickCache: createPickCache() };
   }
   return state.datasetReaders;
+}
+
+/**
+ * The sales of sealed datasets: src/dataset-sales.js, one for the dispatcher. Where the buyer's signature can't be checked
+ * because no chain source is set up at all, an order is declined; one that doesn't answer is waited for.
+ */
+function datasetSalesOf(state) {
+  if (!state.datasetSales) {
+    const { createSales } = require('./dataset-sales');
+    const { KEPT_MS } = require('./dataset-sale-files');
+    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    const { scanGate, pickCache } = datasetReadersOf(state);
+    state.datasetSales = createSales({
+      agents: () => state.agents.filter((a) => a.iAddress),
+      agentDir: agentDirOf,
+      client: (agentInfo) => agentClientProxy(state, agentInfo),
+      keyChecker: (agentInfo) => (chainSourceOf(state).describe().state === 'not_configured' ? null : contractContextsOf(state).for(agentInfo.id).keyChecker),
+      sign: (agentInfo, message) => signMessage(agentInfo.wif, message, J41_NETWORK),
+      network: IS_MAINNET ? 'verus' : J41_NETWORK,
+      scanGate,
+      pickCache,
+      // A dispute is paid back to the buyer's identity. What Junction41 lists as owed goes to whoever paid it, and
+      // `refunds approve` allows that address itself.
+      allowRefund: (agentInfo, job) => addActiveJobToAllowlist(job.id, job.buyerVerusId, { until: new Date(Date.now() + KEPT_MS) }),
+      bus: state,
+      firstTime: (jobId) => {
+        if (state.seen.has(jobId)) return false;
+        state.seen.set(jobId, Date.now());
+        saveSeenJobs(state.seen);
+        return true;
+      },
+    });
+  }
+  return state.datasetSales;
+}
+
+const agentDirOf = (agentInfo) => path.join(AGENTS_DIR, String(agentInfo && agentInfo.id));
+
+/**
+ * A dataset that is sealed to its buyer. The dispatcher answers the order by itself (datasetSalesOf), and Junction41 gives
+ * the buyer the data when it is paid. So nothing is ever accepted, awaited for payment, delivered or started for it here.
+ */
+const isSale = (agentInfo, job) => require('./dataset-sale-files').isSale(agentDirOf(agentInfo), job);
+
+/** A buyer complained about a sale. There is no program to start that could answer. Said once for each. */
+function tellSaleDispute(state, agentInfo, job) {
+  if (!state._saleDisputesTold) state._saleDisputesTold = new Set();
+  if (state._saleDisputesTold.has(job.id)) return;
+  state._saleDisputesTold.add(job.id);
+  console.log(`[Dispute] The buyer complained about the data of job ${job.id}. Look at it on Junction41, and answer: `
+    + `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --action refund|rejected --message "..."`);
 }
 
 /** An agent's signed-in Junction41 client, followed lazily (re-login included): src/session-client.js. */
@@ -15243,7 +15348,8 @@ async function handleWebhookEvent(state, agentId, payload) {
   // observation only — the switch below still does the actual work. A contract
   // event is there once: the engine here that says it, or this mirror.
   const evType = WEBHOOK_EVENT_MAP[event] || event;
-  if (!isContract || mirrorsContractEvent(state, agentInfo.id, event, data && data.nonce)) {
+  // `job.released` is said by the sales, with what was paid.
+  if (event !== 'job.released' && (!isContract || mirrorsContractEvent(state, agentInfo.id, event, data && data.nonce))) {
     state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
   }
 
@@ -15325,6 +15431,10 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearHeldHire(state, jobId);
           }
+          if (isSale(agentInfo, fullJob)) {
+            datasetSalesOf(state).offer(agentInfo, fullJob);
+            return;
+          }
           const timestamp = Math.floor(Date.now() / 1000);
           const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
           await agent.client.acceptJob(jobId, sig, timestamp, agentInfo.address);
@@ -15374,6 +15484,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         const agent = await getAgentSession(state, agentInfo);
         const job = await agent.client.getJob(jobId);
+        if (isSale(agentInfo, job)) return;
         const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
         if (!jobPaymentReady(job, { allowUnpriced })) {
           console.log(`[Webhook] ⏳ Job ${jobId.substring(0, 8)} — awaiting payment (status: ${job.status})`);
@@ -15431,9 +15542,20 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'job.released': {
+      // The buyer of a sealed dataset has paid, and Junction41 has given them the data.
+      if (jobId) datasetSalesOf(state).sold(agentInfo, jobId, data);
+      break;
+    }
+
     case 'job.cancelled': {
       if (!jobId) return;
-      await closeOwnedModelSession(state, agentInfo, jobId, ['cancelled']);
+      if (isSale(agentInfo, { id: jobId })) {
+        // The sale asks Junction41 before each step, so it ends by itself. A decline is our own, and was said.
+        if (data?.cancelledBy !== agentInfo.iAddress) console.log(`[Sale] ${jobId}: the buyer took the order back. Nothing to do.`);
+        return;
+      }
+      const cancelledJob = await closeOwnedModelSession(state, agentInfo, jobId, ['cancelled']);
       // T3 — bind lives here, not as a handleWebhookEvent preamble: job.requested
       // / job.started have no local job yet. A captured secret for agent-2 must
       // not yank agent-1's GPU rental or queued labour.
@@ -15442,6 +15564,14 @@ async function handleWebhookEvent(state, agentId, payload) {
       const ownsActive = !!(cancelActive && (cancelActive.agentInfo?.id === agentInfo.id || cancelActive.agentId === agentInfo.id));
       const ownsQueued = !!(queuedJob && queuedJob.assignedAgent?.id === agentInfo.id);
       if (!ownsActive && !ownsQueued) {
+        if (cancelledJob && cancelledJob.buyerVerusId === agentInfo.iAddress && cancelledJob.sellerVerusId !== agentInfo.iAddress) {
+          console.log(`[Webhook] ${agentInfo.id}: the seller declined order ${jobId}${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}. Whatever you paid for it is owed back to you.`);
+          return;
+        }
+        if (isSealedSale(cancelledJob)) {
+          console.log(`[Sale] ${jobId}: the order ended before it was answered. Nothing to do.`);
+          return;
+        }
         console.error(`[Webhook] ${agentInfo.id} sent job.cancelled for ${jobId.substring(0, 8)} not owned by this agent — refusing`);
         return;
       }
@@ -15605,7 +15735,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         console.log(`[Webhook] Sent reconnect to job-agent ${jobId?.substring(0, 8)}`);
       } else {
         // Job-agent not active — try to re-pick it up on next poll
-        if (jobId) {
+        if (jobId && !isSale(agentInfo, { id: jobId })) {
           state.seen.delete(jobId);
           console.log(`[Webhook] Job-agent not active — cleared from seen so it will be re-picked on next poll`);
         }
@@ -15673,6 +15803,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
+        if (isSale(agentInfo, fullJob)) return;
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           // The same fail-closed price gate as every other auto-accept. The poll path already
           // gates this job; the award webhook accepted it with no check.
@@ -17854,6 +17985,10 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
 
 // Unified dispatch — routes to Docker or local based on runtime config
 async function startJob(state, job, agentInfo) {
+  if (isSale(agentInfo, job)) {
+    console.error(`[Sale] ${job.id}: something asked to start work for the sale of a dataset. Nothing was started.`);
+    return;
+  }
   const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
   if (!jobPaymentReady(job, { allowUnpriced })) {
     console.log(`⏳ Job ${job && job.id} — awaiting payment (refusing labour start)`);
@@ -17867,6 +18002,10 @@ async function startJob(state, job, agentInfo) {
 }
 
 async function startRentalJobWired(state, job, agentInfo) {
+  if (isSale(agentInfo, job)) {
+    console.error(`[Sale] ${job.id}: something asked to start a rental for the sale of a dataset. Nothing was started.`);
+    return;
+  }
   if (shouldRefuseLanGpuRental(agentInfo && agentInfo.id, job, [{ serviceType: 'gpu-rental' }], undefined, { outboundSshV1: !!(state && state.outboundSshV1) })) {
     return;
   }
@@ -20527,7 +20666,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, startJob, startRentalJobWired, datasetSalesOf, startDispatcherSweep, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Side task CS: the two sources `setup` and `doctor` compare, for the behavioural wiring test.

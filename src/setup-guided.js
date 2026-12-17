@@ -312,6 +312,9 @@ async function checkChainSource(d, state) {
   return res(step, 'pass', withSource(KEY_CHECK_MODES.chainvue_cross_check, desc), null, { mode: 'chainvue_cross_check' });
 }
 
+/** The same check for one identity, where no guided setup ran. */
+const chainSourceCheck = (deps, iAddress) => checkChainSource(withDefaults(deps), { steps: { identity: { iAddress } } });
+
 function checkCeilings(d, state) {
   const step = stepOf(4);
   const rec = state.steps.ceilings;
@@ -616,6 +619,6 @@ function printEnd(d, state, token, mode) {
 }
 
 module.exports = {
-  runGuidedSetup, setupChecks, setupRowsApply, harnessUsers, loadState, writeAtomic,
+  runGuidedSetup, setupChecks, chainSourceCheck, CHAIN_SOURCE_SETTING, setupRowsApply, harnessUsers, loadState, writeAtomic,
   KEY_CHECK_MODES, SAME_USER_WARNING, STEPS, STATE_FILE, DEFAULT_ALIAS,
 };

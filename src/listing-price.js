@@ -94,7 +94,7 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
 function acceptPriceGate({ job, services } = {}) {
   const serviceId = job && (job.serviceId || job.service_id);
   if (!serviceId) {
-    return { ok: false, code: 'NO_LISTING', message: 'the hire names no listing, so there is no price to check. Accept it by hand with accept-job.' };
+    return { ok: false, code: 'NO_LISTING', message: 'the hire names no listing, so there is no price to check' };
   }
   const list = Array.isArray(services) ? services : [];
   const svc = list.find((s) => s && (s.id === serviceId || s.serviceId === serviceId));

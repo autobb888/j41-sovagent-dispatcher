@@ -236,7 +236,13 @@ function readPart({ folder, no, part }) {
 
 // ── the thread ──────────────────────────────────────────────────────────────
 
-const WORK = { save, canSealTo, seal, readPart, hashOfFile };
+/** The files of sales that are long done. There may be many to read. */
+function deletePast({ agentDir, now }) {
+  const { deletePastSales } = require('./dataset-sale-files');
+  return deletePastSales(agentDir, new Date(now));
+}
+
+const WORK = { save, canSealTo, seal, readPart, hashOfFile, deletePast };
 
 async function main({ what, ...task }) {
   try {

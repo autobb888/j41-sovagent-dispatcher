@@ -177,6 +177,9 @@ function startControlServer(state, handlers) {
 // `GET /v1/status` can never drift apart.
 // ─────────────────────────────────────────
 
+/** The orders for datasets that can't be answered yet, and what each waits for. It is tried again by itself. */
+const salesWaiting = (state) => (state.datasetSales ? state.datasetSales.waiting() : []);
+
 function buildStatus(state, startedAt) {
   const uptimeMs = Date.now() - startedAt;
   const uptimeMin = Math.floor(uptimeMs / 60000);
@@ -195,6 +198,7 @@ function buildStatus(state, startedAt) {
     seen: state.seen.size,
     // Hires the price gate is holding. A paid one is a buyer's money waiting on the operator.
     held: listHeldHires(state),
+    salesWaiting: salesWaiting(state),
   };
 }
 
@@ -595,6 +599,7 @@ function buildHealthDocument(state, startedAt) {
     agents,
     containers,
     heldHires,
+    salesWaiting: salesWaiting(state),
     sessionsUnreadable,
     locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: unserialized },
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
@@ -624,6 +629,7 @@ function buildHealthDocument(state, startedAt) {
       jobs_seen: state.seen.size,
       hires_held: heldHires.length,
       hires_held_paid: heldPaid,
+      sales_waiting: salesWaiting(state).length,
       sessions_unreadable: sessionsUnreadable.length,
       locks_blocked: locksBlocked.length,
       send_history_unserialized_writes: unserialized.count,

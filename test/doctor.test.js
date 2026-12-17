@@ -980,3 +980,16 @@ test('B1: off Linux, doctor shows that control listener ownership is not checkab
   const lin = await runDoctor(baseOpts({ execSync: dockerExec({ images: { 'job-agent': true } }) }));
   assert.equal(check(lin, 'control.listener'), undefined);
 });
+
+test('who sells datasets and has no chain source at all reads that every order is declined', async () => {
+  const home = tmpHome();
+  writeKeys(home, 'shop', { identity: 'shop.agentplatform@', iAddress: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x', kind: 'data' });
+  const opts = () => baseOpts({ homedir: home, execSync: dockerExec({ images: { 'job-agent': true } }), setup: { sources: async () => ({ j41: { getHeight: async () => 1000 }, chainvue: {} }) } });
+  assert.equal(check(await runDoctor(opts()), 'sales.chain-source'), undefined, 'it sells none yet');
+  fs.mkdirSync(path.join(home, '.j41', 'dispatcher', 'agents', 'shop', 'datasets'));
+  fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'shop', 'datasets', 'catalog.json'), '{}');
+  const row = check(await runDoctor(opts()), 'sales.chain-source');
+  assert.equal(row.status, 'fail');
+  assert.match(row.detail, /^orders for your datasets are declined, .*\[chain\] rpc_url/);
+  fs.rmSync(home, { recursive: true, force: true });
+});

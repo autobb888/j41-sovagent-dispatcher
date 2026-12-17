@@ -88,6 +88,12 @@ async function serveChain(identities) {
  *   the same, when everything is done. `now` is its clock.
  */
 async function serveJunction41(identities) {
+  const j41 = createSaleRoutes(identities);
+  return Object.assign(j41, await listen(j41.answer));
+}
+
+/** The same without a server of its own: `answer(req, res, body)`, and `handles(method, pathname)` for a job that it has. */
+function createSaleRoutes(identities) {
   const j41 = { now: Date.now, jobs: new Map(), hits: [], puts: [], seals: [], before: async () => {}, after: async () => {} };
   const refusal = (status, code, more) => ({ status, code, ...more });
   const routes = [
@@ -162,7 +168,8 @@ async function serveJunction41(identities) {
     return { data: viewOf(job) };
   }
 
-  const server = await listen(async (req, res, body) => {
+  j41.handles = (method, pathname) => j41.jobs.has((/^\/v1\/jobs\/([^/]+)/.exec(pathname) || [])[1]) && routes.some(([m, re]) => m === method && re.test(pathname));
+  j41.answer = async (req, res, body) => {
     const { pathname } = new URL(req.url, 'http://loopback');
     const [, , what, run] = routes.find(([method, re]) => method === req.method && re.test(pathname)) || [];
     const found = what && routes.find((r) => r[2] === what)[1].exec(pathname);
@@ -178,8 +185,8 @@ async function serveJunction41(identities) {
     if (early) { send(early); return; }
     const answer = run ? (no ? run(id, no, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
     send(await j41.after(what, id, no) || answer);
-  });
-  return Object.assign(j41, server);
+  };
+  return j41;
 }
 
 // ── the seller's datasets ───────────────────────────────────────────────────
@@ -320,5 +327,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, sellerOptions, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

@@ -43,7 +43,7 @@ function j41Error(statusCode, code, message = code) {
 function fakeJ41(legs) {
   const j = {
     legs: new Map(legs.map((l) => [l.legId, { claimId: null, status: 'owed', refundTxid: null, currency: NATIVE_COIN, kind: 'extension', buyerVerusId: BUYER_I, txid: TX('9'), createdAt: '2026-12-11T00:00:00.000Z', ...l }])),
-    calls: [], chat: [], down: false, reportAnswer: null, pageSizes: [],
+    calls: [], chat: [], asked: [], down: false, reportAnswer: null, pageSizes: [],
     staleList: false,
     view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId }; },
     client: {
@@ -82,7 +82,7 @@ function fakeJ41(legs) {
       },
       sendChatMessage: async (jobId, text) => { j.chat.push({ jobId, text }); },
       submitRefundTxid: async () => { throw new Error('the dispute route must not be used for a stranded payment'); },
-      getJob: async () => { throw new Error('getJob must not be needed'); },
+      getJob: async (id) => { if (!j.jobs) throw new Error('getJob must not be needed'); j.asked.push(id); if (!j.jobs[id]) throw new Error('fetch failed'); return j.jobs[id]; },
       getDispute: async () => { throw new Error('getDispute must not be needed'); },
       resolveNames: async () => ({}),
     },
@@ -1026,7 +1026,7 @@ const KEY_H = 'stranded:hire:job-hhhh';
 
 test('W39: a hire leg is filed, approved for exactly its amount, reported, and the buyer is told about the cancelled hire', async () => {
   reset();
-  const j = fakeJ41([LEG_H]); const sends = []; const state = makeState(j, sends);
+  const j = fakeJ41([LEG_H]); j.jobs = { 'job-hhhh': { id: 'job-hhhh', status: 'cancelled' } }; const sends = []; const state = makeState(j, sends);
   const swept = await quiet(() => sweepStrandedRefunds(state));
   assert.doesNotMatch(swept.text, /unreadable stranded leg/);
   const l = ledger();
@@ -1055,9 +1055,52 @@ test('W39: a hire leg is filed, approved for exactly its amount, reported, and t
   assert.equal(sends.length, 1, 'one hire leg, one refund');
 });
 
+test('W39b: an order that was paid twice: each payment is filed, approved and returned once, and a restart files nothing again', async () => {
+  reset();
+  const again = (c, amount) => ({ legId: `hire:job-hhhh:again:${TX(c)}`, kind: 'hire', jobId: 'job-hhhh', payAddress: PAYER_R, amount, txid: TX(c) });
+  const legs = [LEG_H, again('b', 4), again('c', 1.5)];
+  const keys = legs.map((l) => `stranded:${l.legId}`);
+  const j = fakeJ41(legs); const sends = [];
+  j.jobs = { 'job-hhhh': { id: 'job-hhhh', status: 'cancelled', sale: { stage: 'declined', sealedAt: null } } };
+  const state = makeState(j, sends);
+  const swept = await quiet(() => sweepStrandedRefunds(state));
+  assert.doesNotMatch(swept.text, /unreadable stranded leg/);
+  assert.deepEqual(Object.keys(ledger()).sort(), [...keys].sort());
+  assert.match(ledger()[keys[0]].reason, /order that you declined/);
+  assert.match(ledger()[keys[1]].reason, /order that was paid twice/);
+  assert.deepEqual([sends.length, j.asked], [0, ['job-hhhh']], 'only the first payment needs to know who ended it');
+  await quiet(() => sweepStrandedRefunds(makeState(j, sends))); // a new program over the same files
+  assert.equal(Object.keys(ledger()).length, 3);
+  for (const key of keys) {
+    _resetDispatcherRateLimit(false);
+    assert.equal((await quiet(() => refundsApprove(state, key, { yes: true }))).out.status, 'refunded', key);
+  }
+  for (const key of keys) {
+    _resetDispatcherRateLimit(false);
+    await quiet(() => refundsApprove(state, key, { yes: true }));
+  }
+  assert.deepEqual(sends, [4, 4, 1.5].map((amt) => ({ addr: PAYER_R, amt })), 'three payments, three refunds');
+  assert.deepEqual(legs.map((l) => j.legs.get(l.legId).refundTxid), [TX('1'), TX('2'), TX('3')]);
+  assert.match(j.chat[0].text, /the order that the seller declined/);
+  assert.match(j.chat[1].text, /an order that you had paid already/);
+  // Paid by hand: recorded by its id alone.
+  reset();
+  const other = fakeJ41([legs[1]]);
+  const yes = await quiet(() => refundsReport(makeState(other, sends), keys[1], TX('d')));
+  assert.deepEqual([yes.out.recorded, other.legs.get(legs[1].legId).refundTxid], [true, TX('d')]);
+});
+
+test('W39c: Junction41 doesn\'t say who ended the hire: it is filed all the same, and nobody is named', async () => {
+  reset();
+  const j = fakeJ41([LEG_H]); j.jobs = {};
+  await quiet(() => sweepStrandedRefunds(makeState(j, [])));
+  assert.equal(ledger()[KEY_H].status, 'pending_approval');
+  assert.match(ledger()[KEY_H].reason, /hire that ended before it began/);
+});
+
 test('W40: `refunds report stranded:hire:<jobId>` records a hire refund paid by hand; no money is sent', async () => {
   reset();
-  const j = fakeJ41([{ ...LEG_H, payAddress: null }]); const sends = []; const state = makeState(j, sends);
+  const j = fakeJ41([{ ...LEG_H, payAddress: null }]); j.jobs = { 'job-hhhh': { status: 'cancelled' } }; const sends = []; const state = makeState(j, sends);
   await quiet(() => sweepStrandedRefunds(state));
   assert.equal(ledger()[KEY_H].status, 'needs_review');
   assert.match(ledger()[KEY_H].reason, /hire cancelled before it was accepted on job job-hhhh/);

@@ -18,6 +18,13 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   makes another, once every published rows dataset has a higher `edition`.
 - The file is one JSON object a line (any size), or one JSON document of at most 32 MB. A line that is not one JSON object
   is now refused with its number (`DATASET_LINE_UNREADABLE`); it used to be left out.
+- `start` answers orders for published datasets by itself: it checks the order, prepares the data for this buyer alone,
+  stores it at Junction41 and signs for it, and only then is the buyer asked to pay. Junction41 gives them the data when
+  the payment is confirmed. No container is started for it, and `accept-job` answers `DATASET_SALE_AUTOMATIC`. New events:
+  `job.declined`, `job.seal_waiting`, `job.released`. `status` and `/health` (`salesWaiting`, `summary.sales_waiting`) say
+  what an order waits for, and `doctor` whether the buyers' signatures can be checked. See "Selling Datasets" in the README.
+- A second payment for the same order is returned like every other one: through `refunds approve`, each once. A refund
+  now says who ended the order, where that wasn't its buyer.
 - A dataset may have a price for the whole, `whole_price`, beside `price` or instead of it. It may also be a file
   (`"kind": "file"` with `file_name` and `media_type`). Both are listed and shown with their price. They cannot be bought
   as a whole yet, and `hire` refuses one without a price per row (`DATASET_UNIT_PRICE`).

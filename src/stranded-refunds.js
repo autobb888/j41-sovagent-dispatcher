@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Stranded payments: money a buyer paid this sovagent toward a top-up or a
- * reactivation that could no longer be finished, or for a hire the buyer
- * cancelled before this sovagent accepted it (leg `hire:<jobId>`). J41 lists what this seller
+ * reactivation that could no longer be finished, for a hire that ended before it
+ * began (leg `hire:<jobId>`), or a second time for the same order of a dataset
+ * (leg `hire:<jobId>:again:<txid>`, one for each such payment). J41 lists what this seller
  * received and still owes back (GET /v1/me/stranded-refunds). Each one is filed
  * into the pending-refunds ledger for the owner to approve.
  *
@@ -37,14 +38,39 @@ const PAGE_SIZE = 100;
 const STALE_REPORT_MS = 2 * 60 * 60 * 1000;
 /** A stop for a server that never ends its pages. 2,000 pages is 200,000 legs for one seller. */
 const MAX_PAGES = 2000;
-/** Junction41's leg ids (stranded-refund.ts): a contract's settlement leg is contract:<id>, its late money contract:<id>:late:<txid>. */
-const LEG_ID_RE = /^(?:(?:ext|react|hire):[A-Za-z0-9_-]{1,80}|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?)$/;
+/**
+ * Junction41's leg ids (stranded-refund.ts): a contract's settlement leg is contract:<id>, its late money
+ * contract:<id>:late:<txid>. A second payment for a hire is hire:<job>:again:<txid>.
+ */
+const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?)$/;
 const CONTRACT_LEG_RE = /^contract:([A-Za-z0-9_-]{1,80})(:late:[0-9a-f]{64})?$/;
-const HIRE_LEG_PREFIX = 'hire:';
+const HIRE_LEG_RE = /^hire:([A-Za-z0-9_-]{1,80})(:again:[0-9a-f]{64})?$/;
 
-/** The leg id of a hire cancelled before it was accepted: one per job. */
-function hireLegId(jobId) { return HIRE_LEG_PREFIX + jobId; }
-function isHireLegId(legId) { return typeof legId === 'string' && legId.startsWith(HIRE_LEG_PREFIX) && LEG_ID_RE.test(legId); }
+/** The leg id of a hire that ended before it began: one per job. */
+function hireLegId(jobId) { return `hire:${jobId}`; }
+function isHireLegId(legId) { return typeof legId === 'string' && HIRE_LEG_RE.test(legId); }
+
+/** What the seller reads of a hire leg before "<amount> for job <id>", and what the buyer reads after "your payment for". */
+const HIRE_ENDS = {
+  cancelled: ['hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
+  declined: ['order that you declined: the buyer had paid', 'the order that the seller declined'],
+  unanswered: ['order that you didn\'t answer in time: the buyer had paid', 'the order that the seller didn\'t answer in time'],
+  unpaid: ['order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+  unknown: ['hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
+  again: ['order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+};
+
+/**
+ * Who or what ended the hire of a leg, by the job as Junction41 has it (its payments/hire-end.ts). Only an order for a
+ * dataset can end by anybody but its buyer. Without the job: 'unknown'.
+ */
+function hireEndOf(legId, job) {
+  if (HIRE_LEG_RE.exec(legId)[2]) return 'again';
+  if (!job) return 'unknown';
+  if (!job.sale) return 'cancelled';
+  if (job.sale.stage === 'declined' || job.sale.stage === 'unanswered') return job.sale.stage;
+  return job.sale.sealedAt ? 'unpaid' : 'cancelled';
+}
 
 /** The contract a `contract:` leg id names, or null. */
 function contractOfLegId(legId) {
@@ -91,7 +117,7 @@ function parseLeg(raw) {
   if (sats === null) return null;
   // A row that says `hire` under another id, or a `hire:` id for another job, is not one to act on.
   if (raw.kind === 'hire' && !isHireLegId(raw.legId)) return null;
-  if (isHireLegId(raw.legId) && raw.legId !== hireLegId(raw.jobId)) return null;
+  if (isHireLegId(raw.legId) && HIRE_LEG_RE.exec(raw.legId)[1] !== raw.jobId) return null;
   return {
     legId: raw.legId,
     kind: legKind(raw),
@@ -178,12 +204,14 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
   const hire = leg.kind === 'hire';
   const contract = leg.kind === 'contract';
   const late = contract && leg.legId.includes(':late:');
-  const what = hire ? 'hire cancelled before it was accepted' : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
+  const [hirePaid] = HIRE_ENDS[leg.end] || HIRE_ENDS.cancelled;
+  const what = hire ? hirePaid.split(':')[0] : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
   const where = contract ? `access contract ${leg.contractId}` : `job ${leg.jobId}`;
   return {
     kind: 'stranded',
     legId: leg.legId,
     legKind: leg.kind,
+    ...(hire && leg.end ? { hireEnd: leg.end } : {}),
     strandedJobId: contract ? null : leg.jobId,
     ...(contract ? { strandedContractId: leg.contractId } : {}),
     strandedTxid: leg.txid,
@@ -208,7 +236,7 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
           : `${STRANDED_REASON} — ${where} settled: ${leg.amount} ${currency} is owed back to the buyer`)
       : hire
         // The fact first: `refunds list` shows only the start of a reason.
-        ? `${STRANDED_REASON} — hire cancelled before it was accepted: the buyer had paid ${leg.amount} ${currency} for job ${leg.jobId}`
+        ? `${STRANDED_REASON} — ${hirePaid} ${leg.amount} ${currency} for job ${leg.jobId}`
         : `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} toward a ${what} on job ${leg.jobId} that could not be finished`,
     enqueuedAt: nowIso,
   };
@@ -231,7 +259,8 @@ function strandedLegMismatch(entry, leg) {
 /** What the buyer is told in the job chat once the refund is sent. */
 function strandedRefundChatText(entry, txid, nativeCoin = 'VRSC') {
   const sum = `${entry.refundAmount} ${(entry.orphan && entry.orphan.currency) || nativeCoin}`;
-  if (isHireLegId(entry.legId)) return `Refund of your payment for the hire you cancelled: ${sum}. TX: ${txid}`;
+  // One that was filed before a sale existed says nothing of its end: only a buyer could cancel then.
+  if (isHireLegId(entry.legId)) return `Refund of your payment for ${(HIRE_ENDS[entry.hireEnd] || HIRE_ENDS.cancelled)[1]}: ${sum}. TX: ${txid}`;
   return `Refund of your stranded payment: ${sum}. TX: ${txid}`;
 }
 
@@ -348,7 +377,7 @@ function settleStrandedReport(file, key, patch) {
 
 module.exports = {
   STRANDED_PREFIX, STRANDED_REASON, SETTLED_ON_J41, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
-  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, amountSats, parseLeg, hireLegId, isHireLegId, strandedRefundChatText,
+  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, amountSats, parseLeg, hireLegId, isHireLegId, hireEndOf, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
   loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, reportAgeMs,
