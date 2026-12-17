@@ -1,5 +1,5 @@
 {
-  "about": "Rows saved as CSV, the same by the website (src/sovdata/saveAs.js) and by the dispatcher (data-open --format csv). RFC 4180, for a spreadsheet: the file begins with the UTF-8 byte order mark, without which Excel garbles letters like ü. A line of names comes first, and every line ends in CR LF. The columns are the fields of the dataset's record, in their order. A row is given as its line of JSON Lines. Every text stands in quote marks, also a name and an empty text, and quote marks in it are doubled. A number, true and false stand without them and are left as they are. So a spreadsheet that doesn't cut at the comma can't make a formula of a negative number and the text behind it. A value that is null or isn't there is an empty cell. A list or an object is its JSON, which is text too. Formulas: in text an apostrophe goes in front of each = + - @ that stands at its beginning or after a semicolon, a tab, a CR or an LF, also if spaces or quote marks stand between, because some spreadsheets cut a cell there. If the JSON of a value can't be written because it is nested too deeply, there is no CSV at all, and the person is told why: nothing is left out in silence.",
+  "about": "Rows saved as CSV, the same by the website (src/sovdata/saveAs.js) and by the dispatcher (data-open --format csv). RFC 4180, for a spreadsheet: the file begins with the UTF-8 byte order mark, without which Excel garbles letters like ü. A line of names comes first, and every line ends in CR LF. The columns are the fields of the dataset's record, in their order. A row is given as its line of JSON Lines. Every text stands in quote marks, also a name and an empty text, and quote marks in it are doubled. A number, true and false stand without them; a number is written as JavaScript's String() writes it, so 1.50 is 1.5 and -0 is 0. So a spreadsheet that doesn't cut at the comma can't make a formula of a negative number and the text behind it. A value that is null or isn't there is an empty cell. A list or an object is its JSON as JavaScript's JSON.stringify writes it, which is text too. Formulas: in text an apostrophe goes in front of each = + - @ that stands at its beginning or after a semicolon, a tab, a CR or an LF, also if spaces or quote marks stand between, because some spreadsheets cut a cell there. There is no CSV at all if a line can't be read as a row, if the record lists no fields, or if a value is nested too deeply for its JSON to be written. The person is told why: nothing is left out in silence.",
   "cases": [
     {
       "name": "no rows",
@@ -101,6 +101,12 @@
       "fields": ["städte"],
       "rows": ["{\"städte\":\"Zürich\"}", "{\"städte\":\"東京\"}", "{\"städte\":\"\\ud83c\\udfac\"}"],
       "csv": "\ufeff\"städte\"\r\n\"Zürich\"\r\n\"東京\"\r\n\"🎬\"\r\n"
+    },
+    {
+      "name": "a list or an object is written by JSON.stringify, not copied from the line",
+      "fields": ["v"],
+      "rows": ["{\"v\":[1e999,1.50,-0]}", "{\"v\":{\"b\":1,\"2\":1,\"1\":1}}"],
+      "csv": "\ufeff\"v\"\r\n\"[null,1.5,0]\"\r\n\"{\"\"1\"\":1,\"\"2\"\":1,\"\"b\"\":1}\"\r\n"
     }
   ]
 }

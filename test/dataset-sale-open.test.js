@@ -567,6 +567,9 @@ test('whatever goes wrong with another form takes only that one away', async (t)
   const unread = await boughtBytes(t, odd);
   for (const format of ['json', 'csv']) onlyAsItCame(await open(unread.world, unread.id, { wishes: { format } }), unread.folder, odd, new RegExp(`It couldn't be saved as ${format} too: row 2 can't be read\\.`));
 
+  const nameless = await boughtBytes(t, REDS, { fields: [] });
+  onlyAsItCame(await open(nameless.world, nameless.id, { wishes: { format: 'csv' } }), nameless.folder, REDS, /It couldn't be saved as csv too: the seller's catalog names no fields for its columns\./);
+
   const { world, id, folder } = await bought(t);
   const csv = (more) => open(world, id, { wishes: { format: 'csv' }, ...more });
   onlyAsItCame(await csv(hurt('full:600')), folder, REDS, /too: the disk is full\./);

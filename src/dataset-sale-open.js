@@ -366,7 +366,8 @@ function unfinished(o, { isLate, rows, failed }) {
 
 /** Why the other form of the data isn't there. The data as it came is, so this is no failure. */
 function whyNotMade(o, { isLate, failed: { code, row } = {} }) {
-  const why = isLate ? 'it took too long' : code === 'ROW_UNREADABLE' ? `row ${row} can't be read` : code === 'TOO_DEEP' ? `a value in row ${row} is nested too deep` : code === 'FILE_EXISTS' ? `${fileOf(o, o.formats[1])} is there already, and is something else`
+  const why = isLate ? 'it took too long' : code === 'ROW_UNREADABLE' ? `row ${row} can't be read` : code === 'TOO_DEEP' ? `a value in row ${row} is nested too deep`
+    : code === 'NO_COLUMNS' ? 'the seller\'s catalog names no fields for its columns' : code === 'FILE_EXISTS' ? `${fileOf(o, o.formats[1])} is there already, and is something else`
     : isFull({ code }) ? 'the disk is full' : 'this computer couldn\'t do it';
   return `It couldn't be saved as ${o.formats[1]} too: ${why}.`;
 }

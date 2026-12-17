@@ -32,7 +32,7 @@ test('rows are saved as JSON Lines, JSON or CSV, and a file as itself', () => {
   assert.deepEqual(formatsOf(ROWS), ['jsonl', 'json', 'csv']);
   assert.deepEqual(formatsOf(ROWS).map((f) => fileNameOf(ROWS, f)), ['orchard-2026-edition-3.jsonl', 'orchard-2026-edition-3.json', 'orchard-2026-edition-3.csv']);
   assert.deepEqual([formatsOf(file('x.pdf')), fileNameOf(file('Harbour guide.pdf'), 'file')], [['file'], 'Harbour guide.pdf']);
-  assert.deepEqual(formatsOf({ ...ROWS, fields: [] }), ['jsonl', 'json'], 'a table without columns is none');
+  assert.throws(() => saved('csv', '{"a":1}\n', { ...ROWS, fields: [] }), { code: 'NO_COLUMNS' }, 'a table without columns is none');
 });
 
 test('a name is one name: no path, no hidden character, 80 characters, and the ending of its type', () => {

@@ -34,7 +34,7 @@ function nameOfFile({ fileName, mediaType, datasetId }) {
 }
 
 /** What a dataset can be saved as. The first is the data as it came. */
-const formatsOf = ({ kind, fields }) => (kind === 'file' ? ['file'] : ['jsonl', 'json', ...(fields.length > 0 ? ['csv'] : [])]);
+const formatsOf = ({ kind }) => (kind === 'file' ? ['file'] : ['jsonl', 'json', 'csv']);
 
 const fileNameOf = (record, format) => (record.kind === 'file' ? nameOfFile(record) : `${record.datasetId}-edition-${record.edition.number}.${format}`);
 
@@ -87,6 +87,7 @@ function* tableOf(content, { fields }, about) {
   }
   const line = (values) => `${values.map(cell).join()}\r\n`;
   const names = fields.map(({ name }) => name);
+  if (names.length === 0) throw Object.assign(new Error('the record lists no fields'), { code: 'NO_COLUMNS' });
   yield `\uFEFF${line(names)}`;
   let n = 0;
   for (const { row } of rowsOf(content)) {
@@ -111,7 +112,8 @@ function* inPieces(small) {
 }
 
 /**
- * What stands in the file, in pieces. Throws ROW_UNREADABLE or TOO_DEEP, with the `row`, if there is no list or table of this content.
+ * What stands in the file, in pieces. Throws ROW_UNREADABLE or TOO_DEEP, with the `row`, or NO_COLUMNS, if there is no list or
+ * table of this content.
  * @param {object} about - gets what there is to say of it
  */
 function* textOf(format, content, record, about) {
