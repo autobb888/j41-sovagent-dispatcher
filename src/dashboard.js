@@ -2364,7 +2364,7 @@ async function hireScreen(inquirer) {
     ],
   }]);
   if (!buyerId || buyerId === '__back') return;
-  const buyData = (seller) => `Buy: j41-dispatcher hire ${buyerId} ${seller} --dataset <dataset-id> --whole   (for rows, instead of --whole: --where field:op:value, --q, --sort, --limit)`;
+  const buyData = (seller) => `Buy: j41-dispatcher hire ${buyerId} ${seller} --dataset <dataset-id> --whole   (for rows, instead of --whole: --where field:op:value, --q, --sort, --limit; for the dataset "default": --color, --kind, --taste, --q, and --amount)`;
 
   const { how } = await promptWithEsc(inquirer, [{
     type: 'list', name: 'how',

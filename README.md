@@ -335,9 +335,9 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 
 1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, and are asked whether to order. Until then nothing is ordered.
 2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.
-3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names. If the seller can't sell it, you read why and owe nothing.
+3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names, and one more day if you miss it. If the seller can't sell it, you read why and owe nothing.
 
-The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key.
+The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key. If the seed is gone or another one, `hire` says so before you pay for an order that it couldn't open.
 
 An order that you made with a phone or on another computer can only be opened there. `--json` is for programs: see [the buyer contract](docs/buyer-contract.md#hiring-a-dataset).
 

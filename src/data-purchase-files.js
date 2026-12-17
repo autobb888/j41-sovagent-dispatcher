@@ -20,13 +20,16 @@ function readPurchase(file) {
   return state?.v === 1 ? state : null;
 }
 
+const purchaseNames = (agentDir) => (ifThere(() => fs.readdirSync(purchasesDir(agentDir))) || []).filter((name) => name.endsWith('.json'));
+
 /** What each file says; null for one that says nothing. Throws when one can't be read. */
-function readPurchases(agentDir) {
-  const dir = purchasesDir(agentDir);
-  return (ifThere(() => fs.readdirSync(dir)) || []).filter((name) => name.endsWith('.json')).map((name) => readPurchase(path.join(dir, name)));
-}
+const readPurchases = (agentDir) => purchaseNames(agentDir).map((name) => readPurchase(path.join(purchasesDir(agentDir), name)));
+
+/** The files of purchases from this seller that say nothing: each may be of any order to them. */
+const damagedPurchases = (agentDir, seller) => purchaseNames(agentDir).filter((name) => name.startsWith(`${seller}-`))
+  .map((name) => path.join(purchasesDir(agentDir), name)).filter((file) => !readPurchase(file));
 
 /** Is there a purchase that its key is needed for? One that has only a number has none yet, and one that ended got no data. A file that says nothing may be of any. */
 const needsKey = (agentDir) => readPurchases(agentDir).some((state) => !state || (state.step !== 'priced' && !state.over));
 
-module.exports = { purchasesDir, purchaseFile, readPurchase, readPurchases, needsKey };
+module.exports = { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases, needsKey };

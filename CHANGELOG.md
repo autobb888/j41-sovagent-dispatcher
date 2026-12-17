@@ -40,9 +40,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
   It pays nothing yet: `--pay` is refused for data (`PAY_SEPARATELY`). `default` datasets are bought as before. See
   "Buying Data" in the README, and docs/buyer-contract.md for the codes.
-- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when the keystore is
-  unlocked, `decrypt-keys` writes it back as plain text, and one that is missing is never replaced while there are
-  purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
+- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
+  the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
+  one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if
+  it is gone.
 - Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
   for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
   question has at most 7,168 bytes.

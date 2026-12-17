@@ -3457,6 +3457,10 @@ program
       iAddress: keys.iAddress,
     });
 
+    // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
+    const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+    const inWords = (e) => require('./dataset-sale-buyer').inWords(e);
+
     // `at` holds the job, once there is one: a failure after that names it.
     try {
       await agent.authenticate();
@@ -3494,8 +3498,8 @@ program
           color: options.color,
           kind: options.kind,
           taste: options.taste,
-        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message }));
-        if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message);
+        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...(isSale && inWords(e)) }));
+        if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
         const sold = datasetPlan.record.serviceId || null;
         if (options.service && sold && options.service !== sold) {
           fail('DATASET_SERVICE_MISMATCH', `--service ${options.service} is not the listing dataset ${datasetPlan.datasetId} is sold under (${sold}).`);
@@ -3767,6 +3771,10 @@ program
         });
       }
     } catch (e) {
+      if (isSale) {
+        const { code, message, more } = inWords(e);
+        fail(code, message, more);
+      }
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
       // every failure to HIRE_FAILED.
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');

@@ -7,10 +7,13 @@ const fs = require('node:fs');
 setTimeout(() => process.kill(process.pid, 'SIGKILL'), 90_000).unref();
 
 const [step, when] = (process.env.KILL_AT || '').split(' ');
-const { renameSync } = fs;
-fs.renameSync = function renameAndDie(from, to) {
-  const isIt = step && /data-purchases\/[^/]+\.json$/.test(to) && JSON.parse(fs.readFileSync(from, 'utf8')).step === step;
-  if (isIt && when === 'before') process.kill(process.pid, 'SIGKILL');
-  renameSync(from, to);
-  if (isIt) process.kill(process.pid, 'SIGKILL');
-};
+// A new file is linked to its name, and a step of one that is there is renamed to it.
+for (const name of ['renameSync', 'linkSync']) {
+  const real = fs[name];
+  fs[name] = function moveAndDie(from, to) {
+    const isIt = step && /data-purchases\/[^/]+\.json$/.test(to) && JSON.parse(fs.readFileSync(from, 'utf8')).step === step;
+    if (isIt && when === 'before') process.kill(process.pid, 'SIGKILL');
+    real(from, to);
+    if (isIt) process.kill(process.pid, 'SIGKILL');
+  };
+}
