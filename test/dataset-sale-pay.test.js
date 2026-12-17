@@ -377,6 +377,13 @@ test('paid with a phone while the person is asked: the last look sees it, and no
   assert.deepEqual([result.code, result.txid], ['PAID', other], result.message);
   nothingSent(world);
 
+  // Junction41 names one only for a moment: it is looked at anew, and paid.
+  const brief = await ordered(t);
+  let looks = null;
+  brief.world.j41.before = async (what) => { if (what === 'job' && looks !== null && (looks += 1) === 2) Object.assign(brief.payment, { txid: null, platformFeeTxid: null }); };
+  const { result: paid } = await pay(brief.world, brief.id, { confirm: async () => { looks = 0; Object.assign(brief.payment, { txid: other, platformFeeTxid: other }); return true; } });
+  assert.deepEqual([paid.code, paid.txid], ['PAID', paidOnce(brief.world)], paid.message);
+
   const late = await ordered(t);
   const { result: ended } = await pay(late.world, late.id, { confirm: async () => { Object.assign(late.payment, { txid: other, platformFeeTxid: other }); late.sale.stage = 'closed'; return true; } });
   assert.equal(ended.ok, false);

@@ -154,6 +154,7 @@ function payNow(o, job) {
     await o.freeWallet();
     const parts = partsFor(o, job);
     const found = await check(o); // it may take long, and other payments may leave the wallet meanwhile
+    if (found.txid) return {};
     try {
       return await payJobOnce({
         ...parts, again: o.payAgain, force: o.force,
