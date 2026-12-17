@@ -318,6 +318,8 @@ If something is in the way, such as a full disk or a Verus node that doesn't ans
 
 A buyer who paid too late, or twice, is owed that money. It appears in `j41-dispatcher refunds list`, like every other refund. If a buyer complains about the data within 7 days, answer with `respond-dispute`.
 
+**Publishing a new edition doesn't disturb open orders.** `datasets publish` deletes old editions, but none that an open order needs, that was sold in the last 8 days, or that went off sale in the last 24 hours.
+
 **What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted within 9 days after the sale's last step. The prepared data itself is deleted as soon as Junction41 has it.
 
 Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be made again. `j41-dispatcher doctor` says what it means to lose each, and whether the chain can be read that the buyers' signatures are checked on.

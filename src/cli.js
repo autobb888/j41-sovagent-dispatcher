@@ -7063,6 +7063,7 @@ datasetsCmd
       const unlocked = await unlockKeystoreIfEncrypted().then(() => null, (e) => e);
       const { refused, unasked } = await askJunction41({
         bytes: local.bytes,
+        withoutFile: local.withoutFile,
         signIn: async () => {
           if (unlocked) throw unlocked;
           const keys = loadAgentKeys(agentId);

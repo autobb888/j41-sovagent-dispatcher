@@ -22,11 +22,13 @@ const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovag
 const { SERVICES_KEY, planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
 const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, askJunction41, entryPricingFor } = require('../src/datasets-cli');
 const { catalogPathFor } = require('../src/data-setup');
-const { publishedEditions } = require('../src/dataset-editions');
+const { publishedEditions, recordsBefore } = require('../src/dataset-editions');
 const { validateCatalog } = require('../src/dataset-catalog');
 const { createOrchardDoor, createScanGate } = require('../src/dataset-door');
 const { createDataHandler, agentDatasets, sellsDataByContract } = require('../src/contract-data-handler');
 const idUpdate = require('../src/identity-update');
+const { createSaleSeller } = require('../src/dataset-sale-seller');
+const { createWorld, hire, openSale } = require('./helpers/sale-world');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
 const K = VDXF_KEYS.agent;
@@ -1540,6 +1542,124 @@ test('a publish that was killed before its catalog was in place: the edition on 
   }
 });
 
+// ── what an open sale, and one that may come back, still needs ─────────────
+
+test('an update that never arrived: what the chain went on selling stays for a day from the one that does', async () => {
+  for (const isAnother of [false, true]) {
+    const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+    const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort();
+    const publish = async (n, iso, over = {}) => {
+      writeApples(h.dir, 10 + n);
+      declare(h.dir, [{ ...ORCHARD, edition: n, ...over }]);
+      const r = await h.run({ now: () => new Date(iso) });
+      assert.equal(r.ok, true, r.message);
+      return r;
+    };
+    const priceThen = (iso) => recordsBefore(h.dir, 'orchard-2026', { now: () => new Date(iso) }).map((r) => r.edition.number).sort();
+    try {
+      await publish(1, '2026-12-16T12:00:00Z');
+      h.confirm();
+      await publish(2, '2026-12-17T12:00:00Z'); // it is sent, and no block ever has it
+      const last = isAnother ? 3 : 2;
+      assert.equal((await publish(last, '2026-12-19T12:00:00Z')).unchanged, false);
+      const expected = isAnother ? ['1', '2', '3'] : ['1', '2'];
+      assert.deepEqual(numbers(), expected, 'the chain sold edition 1 until a moment ago');
+      assert.deepEqual(priceThen('2026-12-20T11:00:00Z'), isAnother ? [1, 2] : [1], 'and what a buyer signed then still counts');
+      h.confirm();
+      assert.equal((await publish(last, '2026-12-20T11:00:00Z')).unchanged, true);
+      assert.deepEqual(numbers(), expected);
+      await publish(last, '2026-12-20T12:00:00Z');
+      assert.deepEqual(numbers(), [String(last)]);
+      // When the last update did arrive, nothing that is over counts again.
+      await publish(last, '2026-12-22T12:00:00Z', { price: { currency: 'VRSCTEST', amount: '0.0005' } });
+      assert.deepEqual(priceThen('2026-12-22T12:00:01Z'), [last]);
+      h.confirm();
+      await publish(last + 1, '2026-12-25T12:00:00Z');
+      assert.deepEqual(priceThen('2026-12-25T12:00:01Z'), [last]);
+      assert.deepEqual(numbers(), [String(last), String(last + 1)]);
+    } finally {
+      h.done();
+    }
+  }
+});
+
+test('two more editions are published while a sale of the first one waits: the buyer gets the first one', async (t) => {
+  const world = await createWorld(fs.mkdtempSync(path.join(os.tmpdir(), 'publish-sale-')));
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  t.after(async () => { await world.close(); fs.rmSync(path.dirname(world.agentDir), { recursive: true, force: true }); h.done(); });
+  const publish = async (n, later) => {
+    writeApples(h.dir, 10 + n);
+    declare(h.dir, [{ ...ORCHARD, edition: n }]);
+    const r = await h.run({ now: () => new Date(Date.now() + later) });
+    assert.equal(r.ok, true, r.message);
+    h.confirm();
+  };
+  await publish(1, 0);
+  const job = await hire({ ...world, agentDir: h.dir }, { dataset: 'orchard-2026' });
+  let wake = null;
+  const seller = createSaleSeller({
+    ...world.options(), agentDir: () => h.dir, bus: { emitEvent: () => {} }, log: () => {}, allowRefund: () => {},
+    sleep: () => new Promise((resolve) => { wake = resolve; }),
+  });
+  world.chain.down = true; // whether the key is the buyer's can't be checked now
+  seller.offer(world.agent, job.view);
+  await seller.idle();
+  await publish(2, 60_000);
+  await publish(3, 25 * 3600 * 1000);
+  assert.deepEqual(fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort(), ['1', '2', '3']);
+  world.chain.down = false;
+  wake();
+  await new Promise(setImmediate);
+  await seller.idle();
+  assert.equal(job.view.sale.stage, 'sealed');
+  const { content, manifest } = await openSale(job);
+  assert.equal(manifest.edition, 1);
+  assert.equal(Buffer.from(content).toString().trim().split('\n').length, 11);
+});
+
+test('an edition goes with its last sale: not while one is open, not for 8 days after it, and then', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const DAY = 24 * 3600 * 1000;
+  const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).map(Number).sort();
+  const publish = async (n, at) => {
+    writeApples(h.dir, 10 + n);
+    declare(h.dir, [{ ...ORCHARD, edition: n }]);
+    const r = await h.run({ now: () => new Date(at) });
+    assert.equal(r.ok, true, r.message);
+    h.confirm();
+  };
+  const sales = path.join(h.dir, 'datasets', 'sales');
+  const note = (edition, step, at) => {
+    const jobId = crypto.randomUUID();
+    fs.mkdirSync(sales, { recursive: true });
+    fs.writeFileSync(path.join(sales, `${jobId}.json`), JSON.stringify({ v: 1, jobId, agentId: 'a', step, at: new Date(at).toISOString(), dataset: 'orchard-2026', edition }));
+    return path.join(sales, `${jobId}.json`);
+  };
+  const from = Date.parse('2026-12-01T12:00:00Z');
+  try {
+    await publish(1, from);
+    const open = note(1, 'checked', from);
+    await publish(2, from + DAY);
+    note(2, 'posted', from + 2 * DAY);
+    await publish(3, from + 4 * DAY);
+    await publish(4, from + 9 * DAY);
+    assert.deepEqual(numbers(), [1, 2, 3, 4], '1 has an open sale, 2 was sold 7 days ago, and 3 went off sale just now');
+    fs.rmSync(open);
+    await publish(5, from + 11 * DAY);
+    assert.deepEqual(numbers(), [4, 5], '9 days after the last sale of 2');
+
+    // What the sales need can't be read: everything stays.
+    const damaged = note(4, 'posted', from + 11 * DAY);
+    fs.writeFileSync(damaged, '{"v":1');
+    fs.utimesSync(damaged, new Date(from + 11 * DAY), new Date(from + 11 * DAY));
+    await publish(6, from + 13 * DAY);
+    assert.deepEqual(numbers(), [4, 5, 6]);
+    assert.equal(fs.existsSync(keyFile(h.dir)), true);
+  } finally {
+    h.done();
+  }
+});
+
 test('a number stays taken when the dataset was listed and taken off, and both answers were lost', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [PEARS] });
   const broadcast = h.client.broadcast;
@@ -1758,6 +1878,37 @@ test('--new-row-key names what works for each dataset: a higher number, another 
     declare(h.dir, [{ ...ORCHARD, edition: 2 }, retired(GUIDE), { ...PEARS, id: 'pears-2' }]);
     const r = await h.run({ newRowKey: true });
     assert.equal(r.ok, true, r.message);
+  } finally {
+    h.done();
+  }
+});
+
+test('--new-row-key and a dataset on sale whose file is only not there now: it is to be put back, not taken out', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  const attempt = async (...datasets) => {
+    declare(h.dir, datasets);
+    const r = await h.run({ newRowKey: true });
+    assert.equal(r.code, 'DATASET_ROW_KEY');
+    return r.message;
+  };
+  const last = { ...PEARS, edition: 2147483647 };
+  try {
+    declare(h.dir, [ORCHARD, last]);
+    const first = await h.run();
+    assert.equal(first.ok, true, first.message);
+    h.confirm();
+    fs.rmSync(keyFile(h.dir));
+    for (const name of ['orchard.json', 'pears.jsonl']) fs.rmSync(path.join(h.dir, 'data', name));
+    const message = await attempt(ORCHARD, last);
+    assert.match(message, /put the file of "orchard-2026" back and set "edition": 2, or take it out;/);
+    assert.match(message, /put the file of "pears" back and publish "pears" under another id, .* or take it out\. Nothing was published\.$/);
+    assert.match(await attempt({ ...ORCHARD, status: 'retired' }), /take "orchard-2026" out, because its file is gone/);
+    assert.match(await attempt({ ...ORCHARD, edition: 2 }), /: put the file of "orchard-2026" back, or take it out\. Nothing/, 'its number is high enough');
+    // As the answer says.
+    writeApples(h.dir, 12);
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }]);
+    const done = await h.run({ newRowKey: true });
+    assert.equal(done.ok, true, done.message);
   } finally {
     h.done();
   }
@@ -2077,6 +2228,56 @@ test('refusals that name no dataset or no number are said too, and their text ca
   for (const none of [[], undefined, 'x', [null, 7]]) assert.match(await ask(none), /gave no reason/, JSON.stringify(none));
 });
 
+test('a retired dataset without its file can\'t have the number that Junction41 wants: what works is said in its place', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    fs.rmSync(path.join(h.dir, 'data', 'orchard.json'));
+    declare(h.dir, [{ ...ORCHARD, status: 'retired' }, { ...PEARS, title: 'New' }]);
+    h.state.check = () => ({ ok: false, refusals: FAULTS });
+    const r = await h.run();
+    assert.equal(r.code, 'CATALOG_WOULD_BE_REFUSED');
+    assert.match(r.message, /\n {2}"orchard-2026": take it out, or put its file back and set "edition": 6 \(.*\n {2}"pears": set "edition": 2 \(/);
+    h.state.check = () => ({ ok: false, refusals: [{ code: 'EDITION_CHANGED', datasetId: 'orchard-2026', message: 'publish it under another dataset id' }] });
+    assert.match((await h.run()).message, /\n {2}"orchard-2026": take it out, or put its file back \(publish it under another dataset id\)\n/);
+  } finally {
+    h.done();
+  }
+});
+
+test('an answer of Junction41 fills a screen at most, and can\'t break the publish or turn the text around', async () => {
+  const ask = async (refusals) => (await askJunction41({ bytes: Buffer.from('{}'), signIn: async () => ({ checkMyDatasetCatalog: async () => ({ ok: false, refusals }) }) })).refused.message;
+  const many = await ask(Array.from({ length: 200_000 }, (_, i) => ({ code: 'X', datasetId: `d${i}`, message: 'no' })));
+  assert.ok(many.split('\n').length <= 24, `${many.split('\n').length} lines`);
+  assert.match(many, /\n {2}"d19": no\n {2}and 199980 more\n/);
+  assert.doesNotMatch(await ask(Array.from({ length: 20 }, (_, i) => ({ code: 'X', datasetId: `d${i}`, message: 'no' }))), /more/);
+  for (const mark of ['\u202e', '\u202a', '\u2066', '\u2069', '\u200e', '\u200f', '\u061c']) {
+    assert.match(await ask([{ code: 'X', datasetId: `a${mark}`, message: `say${mark}hi` }]), /"a\?": say\?hi/, JSON.stringify(mark));
+  }
+  for (const odd of [{ toString: 1 }, { toString: null, valueOf: null }, [[{ toString: 1 }]], Object.create(null)]) {
+    assert.match(await ask([{ code: odd, message: odd }, { code: 'X', datasetId: 'a', message: odd }]), /"a": /);
+  }
+});
+
+test('what Junction41 says of the catalog in a list can\'t write to the terminal either', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    h.state.j41 = { state: 'refused\u001b[2J', lastError: `x\n\u202e${'y'.repeat(5000)}`, verifiedHash: '\u001b', count: '\n', nextAttemptAt: '\n\n' };
+    const away = async () => { throw new Error('away\n\u001b[2J'); };
+    for (const client of [h.client, { ...h.client, getMyDatasetCatalog: away }]) {
+      const lines = datasetsListLines(await runDatasetsList({ client, agentDir: h.dir }), { agentId: 'golden' });
+      assert.ok(lines.some((line) => /Junction41: (refused|could not be asked)/.test(line)));
+      for (const line of lines) {
+        assert.doesNotMatch(line, /[\n\u001b\u202e]/);
+        assert.ok(line.length < 1000, line.slice(0, 100));
+      }
+    }
+  } finally {
+    h.done();
+  }
+});
+
 test('without an answer the publish goes on as before, and one line says that nobody checked', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const refuse = (message, over) => () => { throw Object.assign(new Error(message), over); };
@@ -2106,7 +2307,7 @@ test('without an answer the publish goes on as before, and one line says that no
   }
 });
 
-test('the preview asks as well, as it is typed: refused, not registered, no answer, accepted', () => {
+test('the preview asks as well, as it is typed: refused, not registered, no answer, accepted', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'datasets-home-'));
   const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'orchard-1');
   // The real command. Junction41 is a stand-in that answers what is in answer.json; for "never", its sign-in never ends.
@@ -2161,6 +2362,15 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     // A publish says it as well, and goes on.
     const unread = run({ ok: 'maybe' }, '--yes');
     assert.match(unread.text, /could not check.*could not be read.*the chain was asked/s);
+
+    // Published once, and then retired and its file deleted.
+    fs.writeFileSync(catalogPathFor(dir), (await buildLocalCatalog({ agentDir: dir })).bytes);
+    declare(dir, [{ ...ORCHARD, status: 'retired' }]);
+    fs.rmSync(path.join(dir, 'data', 'orchard.json'));
+    for (const args of [[], ['--yes']]) {
+      const gone = run({ ok: false, refusals: FAULTS.slice(0, 1) }, ...args);
+      assert.match(gone.text, /"orchard-2026": take it out, or put its file back and set "edition": 6/);
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

@@ -148,7 +148,7 @@ function saltKeyFor(agentDir, published) {
 /**
  * Refuses unless a new key may take the place of this one: the old one is missing or damaged, and no declared dataset
  * would keep the number of an edition whose rows only the old one proves. One whose file is gone (`isGone`) can't have a
- * higher number, so it can only be taken out.
+ * higher number. If it is on sale, its disk may only not be there now; a retired one can be taken out.
  * @throws {Error} with .code DATASET_ROW_KEY_PRESENT, DATASET_ROW_KEY_UNREADABLE or DATASET_ROW_KEY
  */
 function checkNewSaltKey(agentDir, published, datasets) {
@@ -158,8 +158,9 @@ function checkNewSaltKey(agentDir, published, datasets) {
   const kept = datasets.map((d) => ({ ...d, last: published.get(d.id) }))
     .filter(({ last, edition, isGone }) => last && last.rowsRoot !== undefined && (isGone || edition <= last.number));
   if (kept.length > 0) {
-    const ways = kept.map(({ id, last, isGone }) => {
-      if (isGone) return `take "${id}" out, because its file is gone`;
+    const ways = kept.map(({ id, last, edition, status, isGone }) => {
+      if (isGone && status === 'retired') return `take "${id}" out, because its file is gone`;
+      if (isGone) return `put the file of "${id}" back${edition > last.number ? '' : ` and ${toNext(last.number, `"${id}"`)}`}, or take it out`;
       return last.number < LAST_EDITION ? `raise "${id}" to "edition": ${last.number + 1}, or take it out` : toNext(last.number, `"${id}"`);
     });
     refuse('DATASET_ROW_KEY', `A new row-salt.key cannot prove the rows of an edition that is published already. First, in agent-config.json: ${ways.join('; ')}.`);
@@ -586,6 +587,24 @@ function editionsToRemember(agentDir, records, now, known = whatIsPublished(agen
   return Object.fromEntries(out);
 }
 
+/**
+ * editions.json when an update before this one never arrived: the chain went on naming the catalog that was sold then, so
+ * what went off sale here counts as on sale until now. `old` is what editions.json said before this publish, or null.
+ */
+function stillOnSale(agentDir, old, now) {
+  const remembered = rememberedEditions(agentDir);
+  const saved = JSON.parse(old);
+  const since = now().toISOString();
+  const listOf = (entry, key) => (isObject(entry) && Array.isArray(entry[key]) ? entry[key].filter(isObject) : []);
+  for (const [id, entry] of remembered) {
+    const before = isObject(saved) ? saved[id] : null;
+    const numbers = new Set([...listOf(entry, 'offSale'), ...listOf(before, 'offSale')].map((e) => e.number));
+    const sold = new Map([...listOf(entry, 'replaced'), ...listOf(before, 'replaced')].map((e) => [JSON.stringify(e.record), e.record]));
+    remembered.set(id, { ...entry, offSale: [...numbers].map((number) => ({ number, since })), replaced: [...sold.values()].map((r) => ({ since, record: r })) });
+  }
+  return Object.fromEntries(remembered);
+}
+
 // ── reading a copy ──────────────────────────────────────────────────────────
 
 const sizeOf = (file) => {
@@ -848,7 +867,7 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 }
 
 module.exports = {
-  editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, editionsRecordPath,
+  editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath,
   recordsOnSale, recordsNow, recordsBefore,
   ifThere, isThere, toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, sayUnreadable, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,

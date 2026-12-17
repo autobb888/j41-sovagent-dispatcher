@@ -453,9 +453,11 @@ function listingTableLine(r) {
 
 const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;
 
-/** Text from a seller's catalog, made safe to print: control characters and line separators become '?'. */
+/** Text from a seller's catalog, made safe to print: control characters, line separators and marks that turn the direction of a text become '?'. */
 function printable(text, max) {
-  return String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?').slice(0, max);
+  let shown;
+  try { shown = String(text == null ? '' : text); } catch { return '?'; } // an object of JSON can have a toString that is none
+  return shown.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '?').slice(0, max);
 }
 
 /** One row of the `listings --kind data` table: seller, dataset id, rows, its prices (one it has not: -), title (and seller name). */

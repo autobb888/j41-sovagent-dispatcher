@@ -479,7 +479,7 @@ test('pruning keeps the edition on sale, the one that was on sale before it for 
   // Edition 3 was only previewed, so 2 is the one before 4.
   publishAt(later(-50), agentDir, metas[1]);
   publishAt(later(0), agentDir, metas[3]);
-  const gone = pruneEditions(agentDir, { now: later(23), keep: [{ datasetId: 'apples', number: 1 }] });
+  const gone = pruneEditions(agentDir, { now: later(23), keep: [{ datasetId: 'apples', number: 1 }, { datasetId: 'pears', number: 3 }] });
   assert.deepEqual(gone, [{ datasetId: 'apples', number: 3 }, { datasetId: 'apples', number: 5 }]);
   assert.deepEqual(numbers(), ['1', '2', '4']);
   assert.deepEqual(pruneEditions(agentDir, { now: later(23) }), [{ datasetId: 'apples', number: 1 }]);

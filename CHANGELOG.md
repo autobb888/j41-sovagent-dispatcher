@@ -10,12 +10,16 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   its day, its size and its hashes. Quotes, paid rows and data contracts are answered from that copy: editing the file
   changes nothing until the next publish. A published number stands for one content, so a changed file or other
   `fields` need the next number (`DATASET_EDITION_CHANGED_FILE`), and a lower one is refused (`DATASET_EDITION_LOWER`).
-  The edition that a publish takes off sale is kept for 24 hours more; older ones go at the next publish.
+  The edition that a publish takes off sale is kept for 24 hours more. If the identity update never arrives, the 24 hours
+  begin with the next one that is sent. An edition that an open order needs, or that was sold in the last 8 days, is kept
+  too. All others go at the next publish.
 - A retired dataset whose file is gone is published from its copy. Any other one without its file stops the publish, as
   before, and the message says what to do (`DATASET_FILE_MISSING`).
 - A lost or damaged `datasets/row-salt.key` stops a publish (`DATASET_ROW_KEY_MISSING`, `_DAMAGED`), since only that key
   proves the rows already sold. Put it back from a backup. If there is none, `datasets publish <sovagent> --new-row-key`
   makes another, once every published rows dataset has a higher `edition`.
+- Before it sends anything, `datasets publish` asks Junction41 whether it would accept the catalog. At most 20 of its reasons
+  are shown, and one for a retired dataset without its file says what works: take it out, or put the file back.
 - The file is one JSON object a line (any size), or one JSON document of at most 32 MB. A line that is not one JSON object
   is now refused with its number (`DATASET_LINE_UNREADABLE`); it used to be left out.
 - `start` answers orders for published datasets by itself: it checks the order, prepares the data for this buyer alone,

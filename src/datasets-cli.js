@@ -31,7 +31,7 @@ const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboardin
 const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
-  buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
+  buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath, checkNewSaltKey, makeSaltKey,
   saltKeyPath, ifThere, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
@@ -44,6 +44,7 @@ const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS }
 const { writeFailureLines } = require('./listing-pause');
 const { NOT_SOLD, unsoldModes, soldText } = require('./contract-modes');
 const { printableText } = require('./hire');
+const { reviewSales } = require('./dataset-sale-files');
 
 const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -226,7 +227,7 @@ async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, is
   const records = datasets.map((d, i) => recordOf(d, copies[i]));
   const built = catalogFor(datasets, records);
   if (!built.ok) return built;
-  return { ok: true, bytes: built.bytes, hash: built.hash, records, known, datasets: datasets.map((d, i) => summaryOf(d, copies[i])) };
+  return { ok: true, bytes: built.bytes, hash: built.hash, records, known, withoutFile: datasets.filter((_, i) => !files[i]).map((d) => d.id), datasets: datasets.map((d, i) => summaryOf(d, copies[i])) };
 }
 
 /** makeCatalog, with a refusal of dataset-editions.js as its answer. */
@@ -361,6 +362,8 @@ function entryPricingFor(datasets, override = null) {
 
 /** How long Junction41 may take to say what it thinks of a catalog. */
 const CHECK_TIMEOUT_MS = 30_000;
+/** And how many of its reasons are shown: a screenful. */
+const MAX_REASONS = 20;
 
 /** What `work` gives, or an error when that takes longer. */
 async function within(ms, work) {
@@ -374,10 +377,11 @@ async function within(ms, work) {
  * and this computer may not: a lost or an old `datasets` folder, or only the key put back on a new one. One wrong number
  * in a catalog on chain takes all of the seller's datasets off sale until the next update.
  * It only saves the seller a useless update, so without an answer the publish goes on as if nobody had been asked.
- * @param {{client?: object, signIn?: () => Promise<object>, bytes: Buffer, timeoutMs?: number}} o - the client, or how to get one
+ * @param {{client?: object, signIn?: () => Promise<object>, bytes: Buffer, withoutFile?: string[], timeoutMs?: number}} o - the
+ *   client, or how to get one; `withoutFile`, the datasets that are published from their copy: none can have another number
  * @returns {Promise<{refused?: {ok: false, code, message, refusals}, unasked?: string}>} `unasked` is the line to say
  */
-async function askJunction41({ client = null, signIn = async () => client, bytes, timeoutMs = CHECK_TIMEOUT_MS }) {
+async function askJunction41({ client = null, signIn = async () => client, bytes, withoutFile = [], timeoutMs = CHECK_TIMEOUT_MS }) {
   let answer;
   let why = 'its answer could not be read';
   try {
@@ -390,11 +394,15 @@ async function askJunction41({ client = null, signIn = async () => client, bytes
     return { unasked: `Junction41 could not check this catalog beforehand: ${why}. If it refuses the published one, datasets list says why.` };
   }
   const refusals = (Array.isArray(answer.refusals) ? answer.refusals : []).filter((f) => f && typeof f === 'object');
-  const lines = refusals.map((f) => {
+  const lines = refusals.slice(0, MAX_REASONS).map((f) => {
     const text = printableText(f.message, 400);
     if (typeof f.datasetId !== 'string') return `${printableText(f.code, 40)}: ${text}`;
-    return `"${printableText(f.datasetId, 48)}": ${Number.isSafeInteger(f.useEdition) ? `set "edition": ${f.useEdition} (${text})` : text}`;
+    const ways = [];
+    if (withoutFile.includes(f.datasetId)) ways.push('take it out, or put its file back');
+    if (Number.isSafeInteger(f.useEdition)) ways.push(`set "edition": ${f.useEdition}`);
+    return `"${printableText(f.datasetId, 48)}": ${ways.length > 0 ? `${ways.join(' and ')} (${text})` : text}`;
   });
+  if (refusals.length > MAX_REASONS) lines.push(`and ${refusals.length - MAX_REASONS} more`);
   const isForgotten = refusals.some((f) => typeof f.datasetId === 'string');
   return { refused: fail('CATALOG_WOULD_BE_REFUSED', [
     `Junction41 would refuse this catalog, and then none of its datasets would be for sale. Nothing was sent and nothing was published.${isForgotten ? ' Change in agent-config.json:' : ''}`,
@@ -426,7 +434,7 @@ async function publishDatasets({
 }) {
   const local = await copiesAndCatalog({ agentDir, datasets, now, say, newRowKey });
   if (!local.ok) return local;
-  const { refused, unasked } = await askJunction41({ client, bytes: local.bytes, timeoutMs: checkTimeoutMs });
+  const { refused, unasked } = await askJunction41({ client, bytes: local.bytes, withoutFile: local.withoutFile, timeoutMs: checkTimeoutMs });
   if (refused) return refused;
   if (unasked) warn(unasked);
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
@@ -478,6 +486,10 @@ async function publishDatasets({
     // Used only when no entry has that name (planCatalogWrite never reprices an existing entry).
     const newEntry = entryPricing ? { pricing: entryPricing.pricing } : null;
     chosen = planCatalogWrite(identityData, { entryName: name, catalogHash: local.hash, listingType, newEntry });
+    const named = chosen.before && chosen.before.catalog;
+    if (named && before[0][1] && named !== sha256Hex(before[0][1])) {
+      writeFiles([[editionsRecordPath(agentDir), JSON.stringify(stillOnSale(agentDir, before[1][1], now), null, 2)]]);
+    }
     return chosen;
   };
   // The built transaction must hold this hash in that entry, typed dataset; anything else is never broadcast.
@@ -525,8 +537,8 @@ async function publishDatasets({
   }
   for (const [kept, file] of aside) warn(`${file} couldn't be read, so it was made again. What was there is kept as ${path.basename(kept)}.`);
   // The publish is done: an old copy that cannot be deleted now is deleted after the next one. Without editions.json nobody
-  // knows what went off sale today.
-  if (aside.length === 0) try { pruneEditions(agentDir, { now }); } catch { /* as it was */ }
+  // knows what went off sale today, and without the files of the sales nobody knows what they still need.
+  if (aside.length === 0) try { pruneEditions(agentDir, { now, keep: reviewSales(agentDir, now()).needed }); } catch { /* as it was */ }
   const refresh = written.written ? await refreshListing(client, verusId) : {};
   if (recordError) {
     const how = written.written
@@ -679,10 +691,11 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
   else if (!chain.entryName) lines.push('On chain: no dataset entry');
   else lines.push(`On chain: "${chain.entryName}" (${chain.status}) names ${chain.catalog || 'no catalog (a legacy single dataset)'}`);
   const j41 = r.j41 || {};
-  if (j41.error) lines.push(`Junction41: could not be asked (${String(j41.error).slice(0, 160)})`);
+  if (j41.error) lines.push(`Junction41: could not be asked (${printableText(j41.error, 160)})`);
   else {
-    lines.push(`Junction41: ${j41.state || 'no catalog known'}${j41.verifiedHash ? `, verified ${j41.verifiedHash}` : ''}${j41.count != null ? `, ${j41.count} datasets` : ''}`);
-    if (j41.lastError) lines.push(`  last error: ${j41.lastError}${j41.nextAttemptAt ? ` (next attempt ${j41.nextAttemptAt})` : ''}`);
+    const shown = (value) => printableText(value, 64);
+    lines.push(`Junction41: ${shown(j41.state || 'no catalog known')}${j41.verifiedHash ? `, verified ${shown(j41.verifiedHash)}` : ''}${j41.count != null ? `, ${shown(j41.count)} datasets` : ''}`);
+    if (j41.lastError) lines.push(`  last error: ${printableText(j41.lastError, 400)}${j41.nextAttemptAt ? ` (next attempt ${shown(j41.nextAttemptAt)})` : ''}`);
   }
   if (r.served && r.served.trouble) lines.push(`⚠️  ${r.served.trouble}`);
   if ((local.datasets || []).some((d) => d.note) || (local.broken || []).length > 0) lines.push(`Publish: j41-dispatcher datasets publish ${agentId} --yes`);
