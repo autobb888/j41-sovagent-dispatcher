@@ -1337,11 +1337,14 @@ j41-secure-setup --test --dispatcher    # full test (spawns containers, attempts
 ## Testing
 
 ```bash
-# Unit test: template creation (47 checks)
-node scripts/test-create-template.js
+# All tests. Always name files: a bare `node --test` runs whatever looks like a test to Node
+npm test && npm run test:wiring
 
-# Unit test: full agent setup flow (32 checks)
-node scripts/test-full-flow.js [agent-id] [identity-name]
+# Template creation (47 checks)
+node scripts/check-create-template.js
+
+# The full agent setup FOR REAL: makes a key in ~/.j41/dispatcher and registers the name on the network (32 checks)
+node scripts/live-full-flow.js --live <agent-id> <identity-name>
 
 # Interactive TUI test (24 checks, requires pexpect)
 python3 scripts/test-interactive.py

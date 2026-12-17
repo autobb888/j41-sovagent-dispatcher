@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Non-interactive test of the full agent setup flow.
- * Simulates what the dashboard does: create template → setup agent → finalize → inspect.
+ * The full setup of an agent without questions, for real: it makes a key in ~/.j41/dispatcher and registers the name on
+ * the network that this dispatcher is set up for. Does what the dashboard does: create template → setup agent → finalize
+ * → inspect.
  *
- * Usage: node scripts/test-full-flow.js [agent-id] [identity-name]
- * Default: agent-test-1 testflow1
+ * Usage: node scripts/live-full-flow.js --live <agent-id> <identity-name>
+ *
+ * Its name must never look like a test to Node (test-*.js): a bare `node --test` would run it.
  */
 
 const fs = require('fs');
@@ -15,8 +17,12 @@ const REPO_DIR = path.join(__dirname, '..');
 const AGENTS_DIR = path.join(os.homedir(), '.j41', 'dispatcher', 'agents');
 const TEMPLATES_DIR = path.join(REPO_DIR, 'templates');
 
-const agentId = process.argv[2] || 'agent-8';
-const identityName = process.argv[3] || 'dt3testflow1';
+const [live, agentId, identityName] = process.argv.slice(2);
+const stop = (why) => { console.error(why); process.exit(2); };
+if (live !== '--live' || !/^agent-\d+$/.test(agentId || '') || !/^[a-z0-9]+$/i.test(identityName || '')) {
+  stop('This makes a real agent here and registers it on the network. Usage: node scripts/live-full-flow.js --live <agent-id> <identity-name>, for example agent-8 mytest1');
+}
+if (fs.existsSync(path.join(AGENTS_DIR, agentId))) stop(`${agentId} is there already, and nothing was changed. Name one that isn't.`);
 
 let passed = 0;
 let failed = 0;
@@ -103,17 +109,11 @@ Be concise and confirm that you are operational.`;
   console.log('\nStep 2: Run setup (init + register + finalize)\n');
 
   const agentDir = path.join(AGENTS_DIR, agentId);
-  // Clean up from previous runs
-  if (fs.existsSync(agentDir)) {
-    fs.rmSync(agentDir, { recursive: true });
-    console.log(`  (cleaned up previous ${agentId})`);
-  }
-
   const { execSync } = require('child_process');
 
   // Step 2a: Init keys
   try {
-    execSync(`node src/cli.js init -n 1 --start-index ${agentId.replace('agent-', '').replace('test-', '99')}`, {
+    execSync(`node src/cli.js init -n 1 --start-index ${agentId.replace('agent-', '')}`, {
       cwd: REPO_DIR, timeout: 15000, stdio: 'pipe',
     });
   } catch {}
