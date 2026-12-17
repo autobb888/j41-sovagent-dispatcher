@@ -68,7 +68,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf, extensionNotes } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, extensionNotes, besides, othersOf } = require('./hire-payment');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -3970,7 +3970,7 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     },
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
-  if (more.otherTxid) console.warn(otherPaymentWarning(more));
+  warnOfOthers(more);
   if (!ok) fail(code, message, more);
   if (options.json) emitBuyerJson({ ok, code, message, ...more });
   else say(`${code === 'PAID' ? '✅ ' : ''}${message}`);
@@ -4004,16 +4004,20 @@ program
       await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
       return;
     }
-    if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
     const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount, { ledger: autonomous });
+    if (jobAlreadyPaid(job)) {
+      const before = await settlePayment(parts).catch(() => null) || {};
+      warnOfOthers(before);
+      fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id, ...othersOf(before) });
+    }
     const fromBefore = (txid) => `✅ The payment that was started before (${String(txid).substring(0, 16)}…) has gone out and is reported. No second one was sent.`;
     // A payment this machine already started for the job is finished first: reported, and before that the same one sent again
     // if the network doesn't know it. Before the status check: a hire cancelled meanwhile still takes the report, and Junction41 files it as owed back.
     const earlier = options.txid ? await adoptPayment({ ...parts, txid: options.txid }) : await resumeJobPayment(parts);
     if (earlier && earlier.ok) {
       say(fromBefore(earlier.txid));
-      if (earlier.otherTxid) console.warn(otherPaymentWarning(earlier));
-      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...(earlier.otherTxid ? { otherTxid: earlier.otherTxid } : {}) });
+      warnOfOthers(earlier);
+      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...othersOf(earlier) });
       return;
     }
     const replaces = Boolean(earlier && options.payAgain && earlier.mayPayAgain);
@@ -4080,7 +4084,7 @@ program
     const { txid } = sent;
     say(sent.resumed ? fromBefore(txid)
       : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
-    if (sent.otherTxid) console.warn(otherPaymentWarning(sent));
+    warnOfOthers(sent);
     let stillPending = false;
     if (options.wait) {
       const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -4101,7 +4105,7 @@ program
         txid,
         outputs,
         ...(sent.resumed ? { resumed: true } : {}),
-        ...(sent.otherTxid ? { otherTxid: sent.otherTxid } : {}),
+        ...othersOf(sent),
         ...(options.wait ? { pending: stillPending } : {}),
       });
     }
@@ -5104,12 +5108,12 @@ program
       gateExternalSend,
       recordSendOutcome,
     });
-    if (result.otherTxid) console.warn(otherPaymentWarning(result));
+    warnOfOthers(result);
     // Once the answer is written, and only if it was: one nobody could read is given again next time.
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       printBuyerFailure(options, result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, otherTxid: result.otherTxid, retryable: result.retryable,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: result.retryable,
       });
       if (!result.told) process.exit(1);
       tell();
@@ -5139,7 +5143,7 @@ program
         outputs: result.outputs,
         gpu: !!result.gpu,
         ...(result.resumed ? { resumed: true } : {}),
-        ...(result.otherTxid ? { otherTxid: result.otherTxid } : {}),
+        ...othersOf(result),
         ...(options.wait ? { pending: !!result.pending } : {}),
       });
     }
@@ -19435,7 +19439,7 @@ function walletStamps(agentId) {
 }
 
 /** Two payments for one thing: Junction41 has one, this machine sent another. */
-const otherPaymentWarning = (r) => `⚠️  This machine also sent transaction ${r.otherTxid}, and Junction41 has ${r.txid}. Check both in your wallet. If both went out, show support the two ids.`;
+const warnOfOthers = (r) => { const text = besides(r); if (text) console.warn(`⚠️  ${text}`); };
 
 /** What payJobOnce and resumeJobPayment need from this machine for one job. */
 function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) {

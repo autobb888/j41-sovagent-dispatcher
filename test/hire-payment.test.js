@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, attemptsOf, markTold } = require('../src/hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, openPayments, attemptsOf, markTold, besides } = require('../src/hire-payment');
 
 const JOB = '0b0f8c1e-2f5a-4c1d-9a51-6f5f0c1d2e3f';
 const TXID = 'ab'.repeat(32);
@@ -742,25 +742,38 @@ test('one answer that it is known, or none at all, starts the count again', asyn
   assert.deepEqual([noteOf(dir).gone, noteOf(dir).state], [undefined, 'sent'], 'it is known, also while the report fails');
 });
 
-test('a transaction without a last block is only ever sent again: no new one, however often it is not known', async () => {
-  const dir = tmp();
-  named(dir, { expiryHeight: null });
-  for (const height of [LAST, LAST + 10_000, LAST + 10_001, LAST + 10_002, LAST + 10_003]) {
-    const { r, log } = await again(dir, { height }, { again: true });
-    assert.deepEqual([r.code, r.mayPayAgain, log], ['PAY_UNKNOWN', false, ['look up', 'send again']]);
-    assert.match(r.message, /no last block.*support/);
-    assert.doesNotMatch(r.message, /--pay-again|from block/);
+test('a transaction without a last block is not sent: nobody could ever say that it is dead', async () => {
+  for (const last of [null, undefined, '5000', NaN, 0, -40, 12.5]) {
+    const dir = tmp();
+    const a = wallet(dir);
+    const { send } = a.args;
+    a.args.send = (onBuilt) => send((txid, built) => onBuilt(txid, { ...built, expiryHeight: last }));
+    await assert.rejects(payJobOnce(a.args), /did not say how far the chain is\. Try again in a few minutes/, String(last));
+    assert.deepEqual([a.log, notesIn(dir), a.stamps.now], [[], [], null], String(last));
   }
-  assert.equal(noteOf(dir).gone, undefined);
-  const { r } = await again(dir, { takes: true });
-  assert.deepEqual([r.ok, r.txid], [true, TXID]);
-  const unsaid = tmp();
-  const a = wallet(unsaid, { cut: unclear(null) });
-  const { send } = a.args;
-  a.args.send = (onBuilt) => send((txid, built) => onBuilt(txid, { rawhex: built.rawhex }));
-  const first = await payJobOnce(a.args);
-  assert.deepEqual([first.txid, noteOf(unsaid).txid, noteOf(unsaid).expiryHeight], [TXID, TXID, null], 'the wallet named no last block, and its error no transaction');
-  assert.match(first.message, /no last block/);
+});
+
+test('one false height does not hold up a new payment for ever: the count starts at the next true one', async () => {
+  const dir = tmp();
+  named(dir);
+  const at = async (height) => (await again(dir, { height })).r;
+  await at(500_000);
+  assert.deepEqual(noteOf(dir).gone, { times: 1, height: 500_000 });
+  assert.deepEqual([(await at(LAST + 10)).mayPayAgain, noteOf(dir).gone], [false, { times: 1, height: LAST + 10 }]);
+  assert.equal((await at(LAST + 11)).mayPayAgain, false);
+  assert.equal((await at(LAST + 12)).code, 'PAY_EXPIRED');
+});
+
+test('one that is dead stays dead, also while nobody answers, and is not sent again', async () => {
+  const dir = tmp();
+  named(dir, { gone: { times: 2, height: LAST + 11 } });
+  assert.equal((await again(dir, { height: LAST + 12 })).r.code, 'PAY_EXPIRED');
+  for (const net of [{ silent: true }, { height: null }, { height: 3 }]) {
+    const { r, log } = await again(dir, { takes: true, ...net });
+    assert.deepEqual([r.code, r.mayPayAgain, log], ['PAY_EXPIRED', true, ['look up']]);
+  }
+  const seen = await again(dir, { height: LAST + 13, knows: new Set([TXID]) });
+  assert.equal(seen.r.ok, true, 'and if it is there after all, it is the payment');
 });
 
 test('an answer about the chain that is no height counts for nothing', async () => {
@@ -822,6 +835,143 @@ test('what is not known to the network is sent again only while the job takes a 
   assert.equal(paid.r.ok, true, 'one that went out is reported, whatever the job is by now');
 });
 
+test('a payment of ours that another one took the place of is looked for with every run until it is dead', async () => {
+  const beside = async (how) => {
+    const dir = tmp();
+    named(dir);
+    const a = wallet(dir, { net: { knows: new Set([TX2]), takes: false }, args: how === 'platform' ? { platformTxid: TX2 } : {} });
+    const r = how === 'named' ? await adoptPayment({ ...a.args, txid: TX2 }) : await payJobOnce(a.args);
+    assert.deepEqual([r.ok, r.txid, r.otherTxid, r.openTxid], [true, TX2, undefined, TXID], how);
+    assert.match(besides(r), new RegExp(`also sent transaction ${TXID}.*may still go through.*Run the same command again`));
+    return dir;
+  };
+  const next = (dir, net) => again(dir, { knows: new Set([TX2]), ...net }, { platformTxid: TX2 });
+  for (const how of ['platform', 'named']) {
+    const mined = await beside(how);
+    const { r, log } = await next(mined, { knows: new Set([TXID, TX2]) });
+    assert.deepEqual([r.ok, r.txid, r.otherTxid, r.openTxid], [true, TX2, TXID, undefined], how);
+    assert.match(besides(r), new RegExp(`also sent transaction ${TXID}.*show support the two ids`));
+    assert.ok(!log.includes('send again') && !log.includes('send'));
+    assert.equal((await next(mined, {})).r.otherTxid, TXID, 'said from now on');
+
+    const dead = await beside(how);
+    const opens = [];
+    for (const net of [{ height: LAST + 9 }, { height: LAST + 10 }, { height: LAST + 10 }, { height: LAST + 11 }, { silent: true }, { height: LAST + 12 }, { height: LAST + 13 }, { height: LAST + 14 }]) opens.push((await next(dead, net)).r.openTxid);
+    assert.deepEqual(opens, [...Array(7).fill(TXID), undefined], how);
+    assert.deepEqual([noteOf(dead).ours, noteOf(dead).otherTxid], [undefined, undefined]);
+    assert.equal(besides((await next(dead, {})).r), null);
+  }
+});
+
+test('the payment in place of ours is gone: no new one while ours may go through, and ours is the payment if it did', async () => {
+  const begin = async () => {
+    const dir = tmp();
+    named(dir, { at: OLD() });
+    const a = wallet(dir, { net: { knows: new Set([TX2]) } });
+    assert.equal((await adoptPayment({ ...a.args, txid: TX2 })).txid, TX2);
+    fs.writeFileSync(path.join(dir, `${JOB}.json`), JSON.stringify({ ...noteOf(dir), at: OLD() }));
+    return dir;
+  };
+  const open = await begin();
+  const { r, sent } = await again(open, { height: LAST }, { again: true });
+  assert.deepEqual([r.code, r.mayPayAgain, sent], ['PAY_UNKNOWN', false, false]);
+  assert.match(r.message, new RegExp(`${TX2}\\) any more, but another one of this machine, ${TXID}, may still go through`));
+  assert.doesNotMatch(r.message, /--pay-again/);
+  for (const n of [10, 11]) assert.equal((await again(open, { height: LAST + n }, { again: true })).sent, false);
+  assert.equal((await again(open, { height: LAST + 12 }, { again: true })).sent, true, 'both are dead');
+
+  const ours = await begin();
+  const back = await again(ours, { knows: new Set([TXID]) }, { again: true });
+  assert.deepEqual([back.r.ok, back.r.txid, back.r.otherTxid, back.sent, back.log.at(-1)], [true, TXID, undefined, false, `report ${TXID}`]);
+});
+
+test('Junction41 says that the job is paid: one of ours beside that is still looked for, and the signed transaction is gone', async () => {
+  const dir = tmp();
+  assert.equal(await settlePayment(wallet(dir).args), null);
+  named(dir);
+  const look = (net, args) => settlePayment(wallet(dir, { net, args: { platformTxid: TX2, ...args } }).args);
+  assert.equal((await look({})).openTxid, TXID);
+  assert.deepEqual([noteOf(dir).txid, noteOf(dir).rawhex], [TX2, undefined]);
+  assert.equal((await look({ knows: new Set([TXID]) })).otherTxid, TXID);
+
+  const same = tmp();
+  named(same);
+  const a = wallet(same, { args: { platformTxid: TXID } });
+  assert.deepEqual(await settlePayment(a.args), { ok: true, txid: TXID, resumed: true });
+  assert.deepEqual([a.log, noteOf(same).rawhex, noteOf(same).state], [[`ledger ${TXID}`], undefined, 'sent'], 'the run that was cut off could not write it into the ledger');
+});
+
+test('notes that somebody was told of: one of ours that did go out after all is told again', async () => {
+  const dir = tmp();
+  named(dir);
+  const p = (net, args) => wallet(dir, { net: { knows: new Set([TX2]), ...net }, args }).args;
+  await payJobOnce(p({}, { platformTxid: TX2 }));
+  markTold(dir, JOB);
+  await settleTold({ ...p({}), jobId: undefined });
+  assert.deepEqual(openPayments(dir), []);
+  await settleTold({ ...p({ knows: new Set([TXID, TX2]) }), jobId: undefined });
+  assert.deepEqual(openPayments(dir).map((n) => [n.id, n.txid, n.otherTxid]), [[JOB, TX2, TXID]]);
+});
+
+test('the signed transaction leaves the disk once it is in a block or dead, or two hours after Junction41 has it; so do half-written notes', async () => {
+  const hasRaw = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile() && fs.readFileSync(path.join(dir, f), 'utf8').includes(RAW));
+  const mined = tmp();
+  named(mined);
+  await again(mined, { knows: new Set([TXID]) });
+  assert.deepEqual(hasRaw(mined), []);
+  const { r } = await again(mined, { height: LAST - 20 });
+  assert.equal(r.code, 'PAY_UNKNOWN', 'its block was dropped');
+  assert.match(r.message, /from block 5010 on/);
+  assert.doesNotMatch(r.message, /sends this same transaction again/);
+
+  const dead = tmp();
+  named(dead, { gone: { times: 2, height: LAST + 11 } });
+  await again(dead, { height: LAST + 12 });
+  assert.deepEqual([hasRaw(dead), noteOf(dead).expiryHeight], [[], LAST]);
+
+  // Others are tidied up whenever something is paid, in the folders of extensions too.
+  const root = tmp();
+  const folder = path.join(root, 'extensions-1');
+  fs.mkdirSync(folder);
+  const note = (extra) => JSON.stringify({ v: 1, jobId: 'x', state: 'sent', txid: TX2, rawhex: RAW, expiryHeight: LAST, at: OLD(), ...extra });
+  for (const dir of [root, folder]) {
+    fs.writeFileSync(path.join(dir, 'reported.json'), note({ reportedAt: OLD() }));
+    fs.writeFileSync(path.join(dir, 'just-now.json'), note({ at: Date.now(), reportedAt: Date.now() }));
+    fs.writeFileSync(path.join(dir, 'not-reported.json'), note({}));
+    for (const [name, at] of [['half.json.123.tmp', OLD()], ['being-written.json.124.tmp', Date.now()]]) {
+      fs.writeFileSync(path.join(dir, name), RAW);
+      fs.utimesSync(path.join(dir, name), at / 1000, at / 1000);
+    }
+  }
+  fs.writeFileSync(path.join(root, `${JOB}.json.99.tmp`), RAW); // of this very job, and nobody else writes here
+  const half = wallet(root, { tx: 'cd'.repeat(32), raw: 'cc'.repeat(90) });
+  assert.equal((await payJobOnce(half.args)).ok, true);
+  const left = ['being-written.json.124.tmp', 'just-now.json', 'not-reported.json'];
+  assert.deepEqual(hasRaw(root).sort(), [...left, ...left.map((f) => `extensions-1/${f}`)].sort());
+  assert.deepEqual([JSON.parse(fs.readFileSync(path.join(folder, 'reported.json'), 'utf8')).txid, fs.existsSync(path.join(root, 'half.json.123.tmp'))], [TX2, false]);
+  const from = wallet(folder, { tx: 'cd'.repeat(32), raw: 'cc'.repeat(90) });
+  fs.writeFileSync(path.join(root, 'reported.json'), note({ reportedAt: OLD() }));
+  assert.equal((await payJobOnce(from.args)).ok, true);
+  assert.ok(!hasRaw(root).includes('reported.json'), 'also when an extension is paid');
+});
+
+test('a dead payment names the way out, also while the checks before a payment cannot be made', async () => {
+  const outages = [
+    Object.assign(new Error('fetch failed'), {}), Object.assign(new Error('bad gateway'), { statusCode: 502 }), Object.assign(new Error('session'), { statusCode: 401 }),
+    Object.assign(new Error('slow down'), { statusCode: 429 }), Object.assign(new Error('The node gave no answer.'), { why: 'The node gave no answer.', passes: true }),
+  ];
+  const refusals = [new Error('PAY_NOT_PAYABLE: over. Order again.'), Object.assign(new Error('over. Order again.'), { why: 'over.' }), Object.assign(new Error('over'), { statusCode: 404 })];
+  for (const [errors, wayOut] of [[outages, true], [refusals, false]]) {
+    for (const e of errors) {
+      const dir = tmp();
+      named(dir, { gone: { times: 2, height: LAST + 11 } });
+      const { r, log } = await again(dir, { height: LAST + 12, takes: true }, { askPlatform: async () => { throw e; } });
+      assert.deepEqual([r.code, r.message.includes('--pay-again'), log], ['PAY_EXPIRED', wayOut, ['look up']], e.message);
+      if (!wayOut) assert.match(r.message, /does not know it\. over\.$/);
+    }
+  }
+});
+
 test('a job that takes no payment any more: its old one is still looked for, until it can never go through', async () => {
   const dir = tmp();
   named(dir);
@@ -850,9 +1000,9 @@ test('--txid beside a note with its transaction: the named one is taken, and our
     const dir = tmp();
     named(dir, { state });
     const a = wallet(dir, { net: { knows: new Set([TX2]) } });
-    assert.deepEqual(await adoptPayment({ ...a.args, txid: TX2 }), { ok: true, txid: TX2, resumed: true }, state);
+    assert.deepEqual(await adoptPayment({ ...a.args, txid: TX2 }), { ok: true, txid: TX2, resumed: true, openTxid: TXID }, state);
     assert.ok(!a.log.includes('send again'));
-    assert.equal(noteOf(dir).rawhex, undefined);
+    assert.deepEqual([noteOf(dir).rawhex, noteOf(dir).ours.txid], [undefined, TXID]);
   }
   const dir = tmp();
   named(dir, { state: 'sent' });

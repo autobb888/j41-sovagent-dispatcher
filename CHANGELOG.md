@@ -48,6 +48,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   names the block. For a payment that an older version started, `--pay-again` works after two hours instead of ten minutes.
 - Everything that tells of a payment is on the disk itself before the money leaves, also for contracts and top-ups: after a
   power cut the next run finds it, and can't pay a second time.
+- If a job was paid in another way while this machine's payment was cut off, `pay` and `extend` look for ours with every run
+  until it can never go through (`openTxid`), and say so if both arrived (`otherTxid`).
+- A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
+- A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
   0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while

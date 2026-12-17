@@ -772,6 +772,27 @@ test('cut off, and the extension has expired since: no other one is bought befor
   assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-3', 'the old one is finished for good');
 });
 
+test('paid on the website after ours was cut off: ours is looked for by the next extends, and said once if it went out too', async () => {
+  const client = mockClient(GPU);
+  const { send } = lostWallet(client);
+  const TX2 = 'ef'.repeat(32);
+  const a = await extend({ client, sendMultiPayment: send });
+  a.p.stamps.clear();
+  Object.assign(client.list[0], { status: 'paid', agentTxid: TX2, feeTxid: TX2 });
+  const first = await extend({ client, p: a.p });
+  assert.deepEqual([first.r.ok, first.r.txid, first.r.openTxid, first.r.otherTxid], [true, TX2, TX, undefined]);
+  first.r.told();
+  const second = await extend({ client, p: a.p });
+  assert.deepEqual([second.r.extensionId, second.sent.length], ['ext-2', 1], 'what was bought then is no reason to buy nothing now');
+  second.r.told();
+  a.p.stamps.clear();
+  client.getTxStatus = async (txid) => ({ txid, confirmations: 1 });
+  const third = await extend({ client, p: a.p });
+  assert.deepEqual([third.r.extensionId, third.r.txid, third.r.otherTxid, third.sent.length], ['ext-1', TX2, TX, 0]);
+  third.r.told();
+  assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-3');
+});
+
 test('a request of this machine that cannot be read is not a missing one', { skip: process.getuid() === 0 }, async () => {
   const { client, p } = await notApprovedInTime();
   Object.assign(client.list[0], PAID);

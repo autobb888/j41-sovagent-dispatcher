@@ -115,7 +115,7 @@ async function scene(t, over = {}) {
       if (kill || deaf) { s.onBroadcast = null; resolve({ status }); return; }
       const line = stdout.trim();
       assert.ok(line.startsWith('{') && !line.includes('\n{'), `one JSON object on stdout, got ${line.slice(0, 300)}\n${stderr.slice(0, 600)}`);
-      resolve({ status, out: JSON.parse(line) });
+      resolve({ status, stderr, out: JSON.parse(line) });
     });
   });
   const stamps = () => JSON.parse(fs.readFileSync(path.join(agent, 'wallet-pending.json'), 'utf8'));
@@ -253,6 +253,27 @@ test('pay: a transaction Junction41 already has is never paid again; --txid repo
   s.jobFails = true;
   assert.equal((await run(['pay', 'agent-1', JOB])).out.ok, false);
   assert.equal(s.broadcasts.length, 0);
+});
+
+test('pay: cut off, then paid with a phone: pay and pay-jobs.js say that ours may still go through, and once it did that both are out', async (t) => {
+  const { s, run, script } = await scene(t);
+  await run(['pay', 'agent-1', JOB], { kill: true });
+  const ours = s.txid;
+  const theirs = 'ab'.repeat(32);
+  s.job = { ...s.job, payment: { ...s.job.payment, txid: theirs } };
+  const { out, stderr } = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, out.txid, out.openTxid, out.otherTxid], [true, theirs, ours, undefined], out.message);
+  assert.match(stderr, /may still go through/);
+  s.job = { ...s.job, status: 'in_progress', payment: { ...s.job.payment, verified: true } };
+  const verified = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([verified.status, verified.out.code, verified.out.openTxid], [1, 'PAY_ALREADY_PAID', ours]);
+  Object.assign(s, { looks: true });
+  s.network.add(ours);
+  const both = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([both.out.code, both.out.otherTxid, both.out.openTxid], ['PAY_ALREADY_PAID', ours, undefined]);
+  assert.match(both.stderr, new RegExp(`also sent transaction ${ours}, and Junction41 has ${theirs}`));
+  assert.match(await script(), new RegExp(`also sent transaction ${ours}`));
+  assert.equal(s.broadcasts.length, 1);
 });
 
 test('extend: killed while it sends; the next extend asks for no second extension and finishes the same payment, also with --txid or --pay-again', async (t) => {

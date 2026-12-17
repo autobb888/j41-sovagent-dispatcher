@@ -183,6 +183,10 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 `--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
 its transaction, it sends a new one after two hours: look in the wallet first.
 
+If Junction41 has another payment than the one that this machine sent, the answer names ours too. `openTxid`: it hasn't
+arrived, and still may for about an hour; run the same command again after that. `otherTxid`: it arrived as well, so you
+paid twice: show support the two ids.
+
 ## Labour that never delivers
 
 `complete` requires `delivered`. A chat line that says done is not delivery. On a paused job, `complete` returns `COMPLETE_NOT_DELIVERED`.
