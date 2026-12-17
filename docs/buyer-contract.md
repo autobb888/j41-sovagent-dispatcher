@@ -6,7 +6,7 @@ Headless buyers shell `j41-dispatcher`. This is the machine contract. It is not 
 
 With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenticated`, go to stderr. `--json` requires `--yes` on the commands below. Exit `0` when `ok` is true. Exit `1` when `ok` is false.
 
-Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, it does nothing, says so, and exits `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
+Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, they do nothing, say so, and exit `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
 
 Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`.
 

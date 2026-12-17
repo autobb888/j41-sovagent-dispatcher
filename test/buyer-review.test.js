@@ -373,10 +373,10 @@ test('CLI review is a thin rind over buyer-review', () => {
   assert.match(rind, /REVIEW_NOT_CANONICAL/);
   assert.match(rind, /\.requiredOption\('--rating/);
   const parseAt = rind.indexOf('parseRating(');
-  const confirmAt = rind.indexOf('confirmHire(');
+  const confirmAt = rind.indexOf('askYes(');
   const getJobAt = rind.indexOf('getJob(');
-  assert.ok(parseAt > -1 && parseAt < confirmAt, 'parseRating must run before confirmHire');
-  assert.ok(getJobAt > -1 && getJobAt < confirmAt, 'job gates must run before confirmHire');
+  assert.ok(parseAt > -1 && parseAt < confirmAt, 'parseRating must run before the question');
+  assert.ok(getJobAt > -1 && getJobAt < confirmAt, 'job gates must run before the question');
   assert.doesNotMatch(rind, /agent\.submitReview\(/);
   assert.doesNotMatch(rind, /`J41-REVIEW\|/);
   assert.doesNotMatch(rind, /toSign = `J41-REVIEW\|/);

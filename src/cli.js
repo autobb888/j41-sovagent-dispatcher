@@ -1668,9 +1668,14 @@ program
     requireInteractiveConfirm('quickstart');
     const readline = require('readline');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const closed = () => {
+      console.error('\n❌ The terminal closed before the last question, so nothing was saved. Run quickstart again.');
+      process.exit(1);
+    };
     const ask = (q, def) => new Promise(resolve => {
       const prompt = def != null ? `${q} [${def}]: ` : `${q}: `;
-      rl.question(prompt, answer => resolve(answer.trim() || (def != null ? String(def) : '')));
+      rl.once('close', closed);
+      rl.question(prompt, answer => { rl.off('close', closed); resolve(answer.trim() || (def != null ? String(def) : '')); });
     });
 
     console.log('\n╔══════════════════════════════════════════╗');
@@ -4406,7 +4411,8 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
     fail('COMPLETE_NOT_DELIVERED', `Job status is ${job.status}, not delivered.`, { jobId: job.id, status: job.status });
   }
   if (!already && !options.yes) {
-    const ok = await confirmHire({ amountText: `complete ${job.id}`, pay: false });
+    const ok = await askYes(`Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`
+      + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
     if (!ok) { console.log('Cancelled.'); process.exit(0); }
   }
   let warning = null;
@@ -4602,7 +4608,8 @@ program
       fail('REVIEW_NOT_COMPLETED', reviewNotOpenMessage(job.status), { jobId: job.id, status: job.status });
     }
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `review ${job.id} rating ${rating}`, pay: false });
+      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.`
+        + `${isShieldedHire(job) ? '' : ' The seller can publish it, and it is then written to your identity on the chain, for a network fee.'} (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const {
@@ -4690,7 +4697,7 @@ program
     const rating = parseRating(options.rating);
     if (rating == null) fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `review-session ${seller} rating ${rating}`, pay: false });
+      const ok = await askYes(`Send a rating of ${rating} for your last session with ${seller}? It is public, and can't be changed later. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const {
@@ -5064,7 +5071,9 @@ program
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
         ...opts,
       }),
-      confirm: () => confirmHire({ amountText: String(amount), pay }),
+      confirm: ({ amountText }) => askYes(pay
+        ? `Extend job ${jobId} for ${amountText}? If the seller approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
+        : `Ask the seller to extend job ${jobId} for ${amountText}? Nothing is paid yet. (y/N) `),
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
@@ -5123,7 +5132,7 @@ program
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { cancelBuyerJob } = require('./buyer-dispute');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `cancel ${jobId}`, pay: false });
+      const ok = await askYes(`Cancel job ${jobId}? That can't be undone, and coins already paid don't come back by themselves. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await cancelBuyerJob({ client: agent.client, keys, jobId });
@@ -5146,7 +5155,8 @@ program
     const { disputeBuyerJob } = require('./buyer-dispute');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `dispute ${jobId}`, pay: false });
+      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed. `
+        + 'You can withdraw it only until the seller answers, and no coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await disputeBuyerJob({
@@ -5175,7 +5185,8 @@ program
     const { acceptBuyerRework } = require('./buyer-dispute');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `rework-accept ${jobId}`, pay: false });
+      const ok = await askYes(`Accept the seller's offer to redo job ${jobId}? That can't be taken back. `
+        + 'If the offer has a price, it comes on top of what you paid. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await acceptBuyerRework({

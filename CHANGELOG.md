@@ -50,7 +50,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   `--yes`: `hire`, `pay`, `extend`, `complete`, `review`, `review-session`, `inbox`, `cancel`, `dispute`, `rework-accept`. They
   used to end with 0, and a script went on as if all were well. An answer through a pipe (`echo y |`) counts as before.
   Where a terminal is needed (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`), Ctrl-D or
-  Ctrl-C at the question ends with 1 too; without a terminal it is 2, as before.
+  Ctrl-C at the question ends with 1 too; without a terminal it is 2, as before. `quickstart` ends with 1 as well when its
+  terminal closes before the last question, and has saved nothing.
+- `complete`, `review`, `review-session`, `cancel`, `dispute`, `rework-accept` and `extend` ask their own question: what is
+  done, to which job, and what can't be taken back. They used to ask "Create this job for cancel <job> without paying yet?".
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
   the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
   one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if
