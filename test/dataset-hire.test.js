@@ -198,6 +198,14 @@ test('what can\'t be asked is refused with what is wrong', async () => {
   assert.match(r.message, /Its fields: a\?\[2J\?b \(number\)/);
 });
 
+test('a dataset of another seller is not the one that was asked for', async () => {
+  const other = 'iSomebodyE1seAAAAAAAAAAAAAAAAAAAA';
+  for (const [seller, of] of [[SELLER, other], [SELLER, undefined], ['orchard.sovdata@', 'orchard.sovdata@'], ['../../evil', '../../evil']]) {
+    const plan = await planDatasetHire({ client: fakeClient([record({ seller: of })]), seller, dataset: 'orchard-2026' });
+    assert.deepEqual([plan.ok, plan.code], [false, 'SELLER_DIFFERS'], `${seller} ${of}`);
+  }
+});
+
 test('a seller with two datasets needs --dataset (no auto-pick), and is told which', async () => {
   const client = fakeClient([record(), DEFAULT]);
   const plan = await planDatasetHire({ client, seller: SELLER, color: 'red' });

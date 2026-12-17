@@ -97,6 +97,7 @@ function storeJobKey(agentDir, jobId, addressHex, ivk) {
 }
 
 module.exports = {
+  SEED_NAME,
   ensureSeed,
   plainSeed,
   storeJobKey,

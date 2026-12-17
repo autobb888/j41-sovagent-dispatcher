@@ -3480,10 +3480,11 @@ program
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
       if (datasetHire) {
-        const { planDatasetHire } = require('./dataset-hire');
+        const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
         datasetPlan = await planDatasetHire({
           client: agent.client,
-          seller: listing.id || listing.verusId || seller,
+          // An i-address that was typed is the seller, whatever the listing says.
+          seller: I_ADDRESS_RE.test(seller) ? seller : listing.id || listing.verusId || seller,
           dataset: options.dataset,
           where: options.where,
           q: options.q,

@@ -19,6 +19,7 @@ const {
   canonicalJson, questionHash, saleAmount, saleLines, saleTerms, toHex, units,
 } = require('@junction41/sovagent-sdk/sovdata');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases } = require('./data-purchase-files');
 const { hireLine } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
@@ -27,7 +28,7 @@ const { makeFolder, replace } = require('./disk-files');
 const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
-const { saleKey } = require('./sale-key');
+const { saleKey, mustOpen } = require('./sale-key');
 const { hashes } = require('./sovdata-hashes');
 
 /** How long it asks a seller who is counting or busy, and how long it waits where Junction41 doesn't say. */
@@ -70,7 +71,7 @@ function wordsFor({ record, bought, price, notes }) {
   const warnings = [...notes];
   if (bought.buy === 'rows' && !record.edition.rowsRoot) warnings.push('This edition has no fingerprint of its rows, so nobody can prove later that these rows were in it.');
   return [
-    `Seller: ${shown(record.sellerName || record.seller)}`,
+    `Seller: ${record.sellerName ? `${shown(record.sellerName)} (${record.seller})` : record.seller}`,
     `Title: ${shown(record.title)}`,
     ...(record.kind === 'file' ? [`File: ${shown(record.fileName)}`] : []),
     ...saleLines(bought).map((line) => line.replace(WHERE, (_, field, op) => `${field} ${OPS[op]} `).replace(/^(Sort: .*) (asc|desc)$/, (_, field, dir) => `${field}, ${DIRS[dir]}`)),
@@ -146,10 +147,11 @@ const endIt = ({ buyerId }, { id, sale }) => (sale.stage === 'hired' ? `cancel i
   : `wait until it ends: without a payment it ends by itself on ${minute(Date.parse(sale.payBy) + DAY_MS)}`);
 
 /**
- * What an order says that Junction41 has for this question: its terms, and the hash of its job by the text that was
- * signed. Throws if it is another order, or its data couldn't be opened here.
+ * The order that Junction41 has for this question, by the text that this buyer signed for it: what the purchase's file has to
+ * say of it. Throws if it is another order, or a dearer one, or its data couldn't be opened here.
+ * @param {{record: object, price: object, message?: string}} agreed - what the buyer agreed to, and the text signed for it
  */
-async function readOrder(o, job, record) {
+async function readOrder(o, job, { record, price, message }) {
   const { number, sha256 } = record.edition;
   const seller = record.seller;
   const differs = refuse('ORDER_DIFFERS', 'What Junction41 has isn\'t the order that was made here. Don\'t pay for it, and tell support.', { jobId: job.id });
@@ -162,10 +164,20 @@ async function readOrder(o, job, record) {
   if (addressHex !== terms.sealTo) {
     throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a phone or another computer (job ${job.id}). Only there can the data be opened: go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
   }
-  const hire = readHire(job.sale.hire?.text);
+  // Nobody else can sign with this buyer's key. A text of another time is from an order before this one, or from an earlier try.
+  const { text, signature } = job.sale.hire ?? {};
+  const isSigned = text === message || verifyVerusMessage(text, o.keys.address, signature);
+  const hire = isSigned && readHire(text);
   const jobHash = hire && jobHashOf(o.keys.iAddress, seller, hire);
   if (!hire || hire.to !== seller || hire.termsHash !== hash || exact(hire.amount) !== exact(saleAmount(terms)) || jobHash !== job.jobHash) throw differs;
-  return { terms, termsHash: hash, jobId: job.id, jobHash };
+  checkNotDearer(o, { amount: saleAmount(terms), currency: hire.currency }, job, price);
+  return { sale: terms.sale, terms, termsHash: hash, message: text, jobId: job.id, jobHash };
+}
+
+/** The buyer agreed to the price that was shown, and not to more. */
+function checkNotDearer(o, { amount, currency }, job, price) {
+  if (sameCurrency(currency, price.currency) && exact(amount) <= exact(price.amount)) return;
+  throw refuse('OPEN_ORDER_COSTS_MORE', `You have ordered this already, for ${amount} ${currency}, and now it costs ${price.amount} ${price.currency}. To order it at the new price, ${endIt(o, job)}`, { jobId: job.id });
 }
 
 /** The job of a purchase, or null if it was never ordered. */
@@ -186,7 +198,7 @@ async function findOrder(o) {
     if (state?.asked !== o.asked || state.over) continue;
     const job = await jobOf(o, state);
     if (!job) unused = state;
-    else if (!state.jobId) return { job, state: save(o, { ...state, ...await readOrder(o, job, state.record), step: 'hired' }) };
+    else if (!state.jobId) return { job, state: save(o, { ...state, ...await readOrder(o, job, state), step: 'hired' }) };
     else if (job.sale.stage !== 'released' || state.terms.edition === o.record.edition.number) return { job, state };
   }
   return { state: unused, job: null };
@@ -198,7 +210,7 @@ async function placeOrder(o, offer) {
   const seller = record.seller;
   const found = await findOrder(o);
   if (found.job) {
-    checkNotDearer(o, found.state.terms, found.job, offer);
+    checkNotDearer(o, costOf(found.state), found.job, price);
     return found;
   }
   let { state } = found;
@@ -216,7 +228,7 @@ async function placeOrder(o, offer) {
     const isOurs = says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
       && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp);
     if (!isOurs) throw refuse('HIRE_TEXT_DIFFERS', 'The text that Junction41 gave to sign isn\'t the one for this order, so nothing was signed. Try again later. If it happens again, tell support.');
-    state = save(o, { ...state, step: 'keyed', record, price, terms: made.terms, termsHash: made.hash });
+    state = save(o, { ...state, step: 'keyed', record, price, terms: made.terms, termsHash: made.hash, message });
     let job;
     try {
       job = await o.client.createJob({ ...order, serviceId: record.serviceId, timestamp, signature: o.sign(o.keys.wif, message, o.network), datasetTerms: made.terms });
@@ -231,18 +243,10 @@ async function placeOrder(o, offer) {
     }
     if (!job?.sale) throw refuse('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands. Run the same command again later.', { retryable: true });
     // It may be one from before, with another number and price: the question was open already.
-    const there = await readOrder(o, job, record);
-    checkNotDearer(o, there.terms, job, offer);
-    if (there.terms.sale !== state.sale) forget(o, state);
-    return { job, state: save(o, { ...state, ...there, sale: there.terms.sale, step: 'hired' }) };
+    const there = await readOrder(o, job, state);
+    if (there.sale !== state.sale) forget(o, state);
+    return { job, state: save(o, { ...state, ...there, step: 'hired' }) };
   }
-}
-
-/** The buyer agreed to the price that was shown, and not to more. */
-function checkNotDearer(o, terms, job, { price }) {
-  const amount = saleAmount(terms);
-  if (exact(amount) <= exact(price.amount)) return;
-  throw refuse('OPEN_ORDER_COSTS_MORE', `You have ordered this already, for ${amount} ${price.currency}, and now it costs ${price.amount} ${price.currency}. To order it at the new price, ${endIt(o, job)}`, { jobId: job.id });
 }
 
 /** Shows the price, asks whether to order, and orders. One that changes in between is shown and asked about again, once. */
@@ -295,13 +299,22 @@ function outcome({ buyerId, now }, { id, sale }) {
   const ready = (next, code, words) => ({ ok: true, code, message: `${words}: ${next}`, next });
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
   switch (sale.stage) {
-    case 'sealed': return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'DATA_READY', Date.parse(sale.payBy) > now() ? `The data is ready. Pay for it by ${minute(sale.payBy)}`
-      : `The data is ready. The hour to pay is over, but you can still complete this order until ${minute(Date.parse(sale.payBy) + DAY_MS)}`);
+    // `expired`: the hour to pay is over, and for one more day a payment still completes the order.
+    case 'sealed':
+    case 'expired': {
+      const end = Date.parse(sale.payBy) + DAY_MS;
+      if (now() >= end) {
+        return { ok: false, code: 'ORDER_EXPIRED', message: 'This order wasn\'t paid in full in time, and it ends now. Don\'t pay for it any more: what arrives now is owed back to you. To order the data again, run this again in an hour.' };
+      }
+      const inTime = sale.stage === 'sealed' && Date.parse(sale.payBy) > now();
+      return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'DATA_READY', inTime ? `The data is ready. Pay for it by ${minute(sale.payBy)}`
+        : `The data is ready. The hour to pay is over, but you can still complete this order until ${minute(end)}`);
+    }
     case 'released': return ready(`j41-dispatcher data-open ${buyerId} ${id}`, 'ALREADY_PAID', 'You have paid for this already. Open it with');
     case 'declined': return over('SELLER_DECLINED', declinedWords(sale));
     case 'unanswered': return over('SELLER_DIDNT_ANSWER', 'The seller didn\'t answer within 24 hours, so the order has ended. You owe nothing. Order again later, or look for another seller.');
-    case 'expired': return over('ORDER_EXPIRED', 'Nobody paid for this order in time, so it has ended. You owe nothing. To get the data, order it again.');
-    default: return over('ORDER_CANCELLED', 'This order was cancelled. You owe nothing. To get the data, order it again.');
+    default: return sale.payBy ? over('ORDER_EXPIRED', 'This order wasn\'t paid in full in time, so it has ended. You owe nothing, and what arrived of a payment for it is owed back to you. To get the data, order it again.')
+      : over('ORDER_CANCELLED', 'This order was cancelled. You owe nothing. To get the data, order it again.');
   }
 }
 
@@ -364,6 +377,7 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
     } else found = await order(o);
     if (!found) return { ok: true, code: 'NOT_ORDERED', message: 'Nothing was ordered.' };
     o.state = found.state;
+    await mustOpen(o.agentDir, o.keys.iAddress, o.state);
     o.say(`  Ordered: job ${found.job.id}, for ${costOf(found.state).amount} ${found.state.price.currency} and the fee.`);
     if (found.job.sale.stage === 'hired') {
       o.say(`  The seller has until ${minute(found.job.sale.answerBy)} to get the data ready.`);
