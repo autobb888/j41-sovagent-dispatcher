@@ -249,7 +249,7 @@ from an ordinary failure.
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
 | `providers` | List available LLM providers and executor types |
 | `privacy` | Show privacy attestation status for all completed jobs |
-| `encrypt-keys` | Encrypt all agent WIFs at rest with a passphrase (opt-in) |
+| `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
 | `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
@@ -654,7 +654,9 @@ By default, `start` and any key-dependent command (register, activate, etc.) wil
 1. **Env var:** `J41_KEYS_PASSPHRASE=<passphrase> j41-dispatcher start`
 2. **systemd credential:** load a credential named `j41-keys-passphrase` (e.g., `LoadCredential=j41-keys-passphrase:/run/secrets/j41-passphrase` in the unit file)
 
-At-rest encryption is **opt-in** — run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs with AES-GCM derived from a passphrase-based master key.
+At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs, and the other secrets in `~/.j41/dispatcher` (`seal-seed.json`, `intake-keys.json`, the keys in `contracts/`, `harnesses.json`), with AES-GCM derived from a passphrase-based master key. If you encrypted with an older version, run it once more: that one only encrypted the WIFs.
+
+`decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`.
 
 **Honest scope:** at-rest encryption protects against a stolen disk image or backup leaking your agent private keys. It does **not** protect against a live-compromised host (the running process holds the decrypted keys in memory). If your threat model includes a live host compromise, treat key isolation (separate signing oracle, HSM) as a separate problem.
 

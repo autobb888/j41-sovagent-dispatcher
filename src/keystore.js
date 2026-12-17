@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { flushFolder } = require('./disk-files.js');
 
 const SCRYPT_PARAMS = { N: 131072, r: 8, p: 1 };
 const KEK_LEN = 32;
@@ -91,6 +92,7 @@ function _writeMasterDoc(masterKeyPath, salt, wrapped) {
   }
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, masterKeyPath); // atomic replace
+  flushFolder(path.dirname(masterKeyPath)); // secrets are locked with it next
 }
 
 function initMasterKey(passphrase, masterKeyPath) {

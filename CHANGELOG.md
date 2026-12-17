@@ -58,13 +58,15 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 - A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
   0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
-- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
-  the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
-  one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if
-  it is gone.
-- `decrypt-keys` writes every secret back that the master key locks, before it deletes that key: before, the keys of API
-  access that was bought, of sealed requests and of the harnesses were lost with it. A file that can't be read stops it
-  before anything changes, and so does a dispatcher that is running.
+- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. One that is missing is never replaced
+  while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
+- `decrypt-keys` writes every secret back that the master key locks: before, the keys of API access that was bought, of
+  sealed requests and of the harnesses were lost. A file that can't be read stops it before anything changes, and so does a
+  dispatcher that is running. The master key isn't deleted any more, but renamed to `master-key.json.old-<time>`. It opens
+  only with the passphrase.
+- **`encrypt-keys` locks all of these secrets now,** and not only the WIFs. If you encrypted with an older version, stop the
+  dispatcher and run it once more. It refuses while the dispatcher runs, and goes on after a run that was cut off.
+- Neither of the two prints a part of a damaged file any more, which could be a part of a secret.
 - Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
   for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
   question has at most 7,168 bytes.

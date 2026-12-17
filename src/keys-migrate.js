@@ -1,10 +1,11 @@
 'use strict';
 
 /**
- * Pool-wide migration between plaintext (v1) and encrypted (v2) keys.json.
- * All functions require the keystore to already be unlocked (the CLI command
- * handles passphrase prompting). decryptAllKeys does it for every other secret
- * under the master key too, and locks the keystore at the end.
+ * Pool-wide migration between plaintext (v1) and encrypted (v2) keys.json, and
+ * the same for every other secret under the master key (secretFiles).
+ * encryptAllKeys and decryptAllKeys require the keystore to already be unlocked
+ * (the CLI command handles passphrase prompting) and the dispatcher to be
+ * stopped. decryptAllKeys locks the keystore at the end.
  */
 
 const fs = require('fs');
@@ -13,51 +14,20 @@ const keystore = require('./keystore.js');
 const { writeKeysFile } = require('./keys-file.js');
 const { ifThere, replace } = require('./disk-files.js');
 
-function listAgentDirs(agentsDir) {
-  if (!fs.existsSync(agentsDir)) return [];
-  return fs.readdirSync(agentsDir).filter((id) => fs.existsSync(path.join(agentsDir, id, 'keys.json')));
-}
-
-function encryptAllKeys(agentsDir) {
-  let count = 0;
-  const skipped = [];
-  for (const id of listAgentDirs(agentsDir)) {
-    const p = path.join(agentsDir, id, 'keys.json');
-    let raw;
-    try {
-      raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-    } catch (e) {
-      // One unreadable file must not abort the loop. It used to throw uncaught,
-      // stopping mid-pool — which in the new-passphrase path manufactured the
-      // exact half-encrypted state this function exists to repair, and in the
-      // resume path left every agent sorted after it plaintext forever, with a
-      // stack trace as the only explanation.
-      skipped.push(`${id} (${e.message})`);
-      continue;
-    }
-    if (raw.v === 2) continue; // already encrypted
-    writeKeysFile(p, raw); // keystore unlocked → writes v2
-    count++;
-  }
-  if (skipped.length) {
-    console.error(`⚠️  ${skipped.length} key file(s) could NOT be read and remain unencrypted:`);
-    for (const s of skipped) console.error(`     ${s}`);
-    console.error('   Fix or remove them, then re-run encrypt-keys to finish the pool.');
-  }
-  return count;
-}
-
+/** Node's own words for a file that isn't JSON have a part of it, and so of a secret. */
+const reason = (e) => (e instanceof SyntaxError ? 'it isn\'t valid JSON' : e.message);
 /** An error that names its file. */
-const about = (file, what, e) => new Error(`${file} can't be ${what} (${e.message}).`);
-const namesIn = (folder) => {
-  try { return ifThere(() => fs.readdirSync(folder)) || []; } catch (e) { throw about(folder, 'read', e); }
-};
+const about = (file, what, e) => new Error(`${file} can't be ${what} (${reason(e)}).`);
 
 /**
  * Every file with secrets that the master key locks (keystore.encryptSecret), and what its store calls one that is plain;
- * keys.json has its own form. One that is missing here can never be opened again after decrypt-keys.
+ * keys.json has its own form. One that is missing here stays plain after encrypt-keys, and can't be opened any more after
+ * decrypt-keys. `skip` gets the error of a folder that can't be read.
  */
-function secretFiles(agentsDir) {
+function secretFiles(agentsDir, skip = (e) => { throw e; }) {
+  const namesIn = (folder) => {
+    try { return ifThere(() => fs.readdirSync(folder)) || []; } catch (e) { skip(about(folder, 'read', e)); return []; }
+  };
   const files = [{ file: path.join(path.dirname(agentsDir), 'harnesses.json'), name: 'hex' }];
   for (const id of namesIn(agentsDir)) {
     const at = (...names) => path.join(agentsDir, id, ...names);
@@ -65,6 +35,53 @@ function secretFiles(agentsDir) {
     for (const f of namesIn(at('contracts'))) if (/^[0-9a-f]{64}\.json$/.test(f)) files.push({ file: at('contracts', f), name: 'hex' });
   }
   return files;
+}
+
+/**
+ * One file's document if a secret in it is plain, else null. `lock` encrypts each; those of a keys.json (no `name`) are left to
+ * writeKeysFile. Throws if it can't be read.
+ */
+function plainDoc({ file, name }, lock = () => null) {
+  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
+  if (text === null) return null;
+  if (!name) {
+    const keys = JSON.parse(text);
+    return keys.v === 2 ? null : keys;
+  }
+  let isPlain = false;
+  const doc = JSON.parse(text, (_key, value) => {
+    if (!value || typeof value[name] !== 'string') return value;
+    isPlain = true;
+    const { [name]: hex, ...rest } = value;
+    const secret = Buffer.from(hex, 'hex');
+    if (!hex || secret.toString('hex') !== hex) throw new Error('a secret in it is damaged');
+    return { ...rest, encrypted: lock(secret) };
+  });
+  return isPlain ? doc : null;
+}
+
+/** Locks every secret that is plain, file by file, and gives the number of files. One that can't be is named, and doesn't hold up the others. */
+function encryptAllKeys(agentsDir) {
+  let count = 0;
+  const skipped = [];
+  const lock = (secret) => keystore.encryptSecret(keystore.getMasterKey(), secret);
+  for (const at of secretFiles(agentsDir, (e) => skipped.push(e.message))) {
+    try {
+      const doc = plainDoc(at, lock);
+      if (!doc) continue;
+      if (at.name) replace(at.file, JSON.stringify(doc, null, 2));
+      else writeKeysFile(at.file, doc); // keystore unlocked → writes v2
+      count++;
+    } catch (e) {
+      skipped.push(`${at.file} (${reason(e)})`);
+    }
+  }
+  if (skipped.length) {
+    console.error(`⚠️  ${skipped.length} file(s) with secrets could NOT be encrypted:`);
+    for (const s of skipped) console.error(`     ${s}`);
+    console.error('   Fix or remove them, then re-run encrypt-keys to finish the pool.');
+  }
+  return count;
 }
 
 /** The files that have a locked secret now, with their text as it is when every secret in it is plain. */
@@ -90,8 +107,8 @@ function lockedFiles(agentsDir) {
 }
 
 /**
- * Writes every secret that the master key locks back as plain text, on the disk itself: the master key is deleted next, and
- * after that nobody can open what is still locked. All of them are read before the first is written. Throws with the
+ * Writes every secret that the master key locks back as plain text, on the disk itself: the master key is put away next, and
+ * after that no program can open what is still locked. All of them are read before the first is written. Throws with the
  * file's name; `changed` in the error says how many were written by then. Gives the number of files.
  */
 function decryptAllKeys(agentsDir) {
@@ -108,23 +125,22 @@ function decryptAllKeys(agentsDir) {
 }
 
 /**
- * Agent ids whose keys.json is still PLAINTEXT (v1).
+ * What is still PLAINTEXT: the agent's id for a keys.json (v1), the file's name for any other secret.
  *
  * Needed because encrypt-keys is interruptible: it writes master-key.json first,
- * then re-encrypts each agent in turn. A crash mid-loop leaves a master key
+ * then encrypts one file after the other. A crash mid-loop leaves a master key
  * present with some keys still in the clear — and the command then refused to
  * run again ("already encrypted"), so those WIFs stayed plaintext permanently
  * while the operator believed the pool was protected.
  */
 function listPlaintextKeys(agentsDir) {
   const out = [];
-  for (const id of listAgentDirs(agentsDir)) {
+  for (const at of secretFiles(agentsDir, () => {})) {
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(agentsDir, id, 'keys.json'), 'utf8'));
-      if (raw.v !== 2) out.push(id);
+      if (plainDoc(at)) out.push(at.name ? path.relative(path.dirname(agentsDir), at.file) : path.basename(path.dirname(at.file)));
     } catch { /* unreadable — report separately, not as plaintext */ }
   }
   return out;
 }
 
-module.exports = { listAgentDirs, encryptAllKeys, decryptAllKeys, listPlaintextKeys };
+module.exports = { encryptAllKeys, decryptAllKeys, listPlaintextKeys };

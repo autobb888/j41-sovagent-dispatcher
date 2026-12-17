@@ -9893,13 +9893,26 @@ program
     await new Promise(() => {});
   });
 
+/** These two write each file with secrets anew. A dispatcher that runs would write older ones over them, or lock them again. */
+function refuseWhileRunning(command) {
+  const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
+  const pid = fs.existsSync(pidFile) ? parseInt(fs.readFileSync(pidFile, 'utf8'), 10) : 0;
+  let running = pid > 0;
+  if (running) { try { process.kill(pid, 0); } catch (e) { running = e.code === 'EPERM'; } }
+  if (!running) return;
+  console.error(`❌ The dispatcher is running (PID ${pid}). Nothing changed.`);
+  console.error(`   Stop it with: j41-dispatcher ctl shutdown. Once it has ended, run ${command} again.`);
+  console.error(`   If that program isn't a dispatcher, delete ${pidFile} first.`);
+  process.exit(1);
+}
+
 program
   .command('encrypt-keys')
-  .description('Encrypt all agent WIFs at rest with a passphrase (opt-in)')
+  .description('Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first')
   .action(async () => {
     if (fs.existsSync(MASTER_KEY_PATH)) {
       // A master key alone does not mean the pool is encrypted. encrypt-keys
-      // writes the master key first and then re-encrypts each agent in turn, so
+      // writes the master key first and then encrypts one file after the other, so
       // a crash mid-loop leaves stragglers in the clear. Refusing outright left
       // those WIFs plaintext forever while reporting the pool as protected.
       const stragglers = listPlaintextKeys(AGENTS_DIR);
@@ -9907,30 +9920,31 @@ program
         console.error('❌ Keys are already encrypted (master-key.json exists). Use change-passphrase.');
         process.exit(1);
       }
-      console.error(`⚠️  Encryption is INCOMPLETE: ${stragglers.length} key file(s) are still plaintext.`);
-      console.error(`   (${stragglers.join(', ')}) — most likely a previous run was interrupted.`);
+      refuseWhileRunning('encrypt-keys');
+      console.error(`⚠️  Encryption is INCOMPLETE: ${stragglers.length} file(s) with secrets are still plaintext.`);
+      console.error(`   (${stragglers.slice(0, 10).join(', ')}${stragglers.length > 10 ? ', …' : ''}) — a previous run was interrupted, or an older version only encrypted keys.json.`);
       console.error('   Unlocking with the EXISTING passphrase to finish the job.\n');
       let pass;
       try {
         pass = await keystore.resolvePassphrase({ promptFn: () => keystore.promptHidden('Existing passphrase: ') });
       } catch (e) {
         console.error(`❌ ${e.message}`);
-        console.error('   Nothing changed; those key files are still plaintext.');
+        console.error('   Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       if (!pass) {
-        console.error('❌ No passphrase given. Nothing changed; those key files are still plaintext.');
+        console.error('❌ No passphrase given. Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       try { keystore.unlock(pass, MASTER_KEY_PATH); }
       catch (e) {
         console.error(`❌ ${e.message}`);
-        console.error('   Nothing changed; those key files are still plaintext.');
+        console.error('   Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       const done = encryptAllKeys(AGENTS_DIR);
       keystore.lock();
-      console.log(`\n🔐 Completed encryption for ${done} remaining key file(s).`);
+      console.log(`\n🔐 Completed encryption for ${done} remaining file(s).`);
       return;
     }
     // Setting a NEW passphrase is deliberate, so it is not read from the
@@ -9942,13 +9956,14 @@ program
       console.error('   Run it in an interactive shell. (J41_KEYS_PASSPHRASE is for UNLOCKING later, not for setting one here.)');
       process.exit(1);
     }
+    refuseWhileRunning('encrypt-keys');
     const p1 = await keystore.promptHidden('New passphrase: ');
     const p2 = await keystore.promptHidden('Confirm passphrase: ');
     if (!p1 || p1 !== p2) { console.error('❌ Passphrases empty or do not match. Nothing was encrypted.'); process.exit(1); }
     keystore.initMasterKey(p1, MASTER_KEY_PATH); // creates file + unlocks
     const n = encryptAllKeys(AGENTS_DIR);
     keystore.lock();
-    console.log(`\n🔐 Encrypted ${n} agent key file(s).`);
+    console.log(`\n🔐 Encrypted ${n} file(s) with private keys and other secrets.`);
     console.log('   The daemon will prompt for this passphrase on `start`.');
     console.log('   Unattended: set J41_KEYS_PASSPHRASE or a systemd credential (j41-keys-passphrase).');
     console.log('   Note: at-rest encryption protects a stolen disk/backup, not a live-compromised host.');
@@ -9996,17 +10011,7 @@ program
     }
     try { keystore.unlock(pass, MASTER_KEY_PATH); }
     catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
-    // A running one has the master key in memory, and locks what it writes: after this, nobody could open that again.
-    const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
-    const pid = fs.existsSync(pidFile) ? parseInt(fs.readFileSync(pidFile, 'utf8'), 10) : 0;
-    let running = pid > 0;
-    if (running) { try { process.kill(pid, 0); } catch (e) { running = e.code === 'EPERM'; } }
-    if (running) {
-      console.error(`❌ The dispatcher is running (PID ${pid}). Nothing changed; your keys are still encrypted.`);
-      console.error('   Stop it with: j41-dispatcher ctl shutdown. Once it has ended, run decrypt-keys again.');
-      console.error(`   If that program isn't a dispatcher, delete ${pidFile} first.`);
-      process.exit(1);
-    }
+    refuseWhileRunning('decrypt-keys');
     let n;
     try { n = decryptAllKeys(AGENTS_DIR); } catch (e) { // locks the keystore internally
       console.error(`❌ ${e.message}`);
@@ -10014,8 +10019,13 @@ program
       console.error('   Repair that file, or put it back from a backup, and run decrypt-keys again.');
       process.exit(1);
     }
-    fs.rmSync(MASTER_KEY_PATH);
+    // Not deleted: another program may have locked something a moment ago, and a backup is locked too.
+    const old = `${MASTER_KEY_PATH}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    fs.renameSync(MASTER_KEY_PATH, old);
+    require('./disk-files.js').flushFolder(DISPATCHER_DIR);
     console.log(`\n🔓 Decrypted ${n} file(s). Your private keys and the other secrets are now plaintext at rest (mode 0600 only).`);
+    console.log(`   The old master key is kept: ${old}`);
+    console.log('   It opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted.');
   });
 
 program
