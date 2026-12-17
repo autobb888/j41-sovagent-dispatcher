@@ -11,6 +11,7 @@
  * (published-listing.json) once the update is broadcast.
  */
 
+const { askLine } = require('./ask');
 const { planPublishWrite, writeIdentityUpdate } = require('./onchain-listing');
 const { readPublishedBaseline, writePublishedBaseline } = require('./listing-local-state');
 
@@ -71,7 +72,7 @@ async function runProfilePublish({
  * Ask before a publish removes services: yes with the --confirm-removals flag, else a y/N prompt on a terminal, else
  * no (a non-interactive run without the flag refuses, listing them).
  */
-function removalConfirmer(flag, { isTTY = () => !!(process.stdin && process.stdin.isTTY), prompt = askYesNo, log = console.log, indent = '   ' } = {}) {
+function removalConfirmer(flag, { isTTY = () => !!(process.stdin && process.stdin.isTTY), prompt = askLine, log = console.log, indent = '   ' } = {}) {
   return async (names, { revived = [] } = {}) => {
     if (flag) return true;
     if (!isTTY()) return false;
@@ -93,14 +94,6 @@ function removalConfirmer(flag, { isTTY = () => !!(process.stdin && process.stdi
 function isYes(answer) {
   if (answer === true) return true;
   return typeof answer === 'string' && /^y(es)?$/i.test(answer.trim());
-}
-
-function askYesNo(question) {
-  const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => rl.question(question, (a) => {
-    rl.close();
-    resolve(String(a));
-  }));
 }
 
 /** What the publish kept from the chain, did not apply, or removed, for the operator. */

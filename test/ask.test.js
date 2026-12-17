@@ -1,0 +1,172 @@
+'use strict';
+// Every command that asks for a yes, each as its own program in a home of its own, against a fake Junction41. Where nobody
+// can answer it does nothing, says so, and ends with 1: a script would take 0 for a yes.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+
+const SRC = path.join(__dirname, '..', 'src');
+const JOB = '11111111-2222-4333-8444-555555555555';
+const BUYER = 'iBuyerTest111111111111111111111111';
+const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
+/** Preloaded: the program takes its input for a terminal. */
+const TERMINAL = '--import=data:text/javascript,process.stdin.isTTY=true';
+
+async function setUp(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-'));
+  const dir = path.join(home, '.j41', 'dispatcher');
+  const keys = generateKeypair('verustest');
+  for (const [id, key] of [['agent-1', keys], ['agent-2', generateKeypair('verustest')]]) {
+    fs.mkdirSync(path.join(dir, 'agents', id), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'agents', id, 'keys.json'), JSON.stringify({ ...key, identity: `${id}.agentplatform@`, iAddress: BUYER }), { mode: 0o600 });
+  }
+  const s = { job: {}, asked: [] };
+  const server = http.createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://x');
+    const at = `${req.method} ${pathname}`;
+    const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+    const payment = { address: keys.address, platformFeeAddress: keys.address, feeAmount: 0.1, verified: false, txid: null };
+    const answers = {
+      'GET /auth/consent/challenge': { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      [`GET /v1/jobs/${JOB}`]: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, amount: 2, currency: 'VRSCTEST', payment, ...s.job },
+      [`GET /v1/jobs/${JOB}/extensions`]: [],
+      'GET /v1/me/inbox': [{ id: 'i1', type: 'job_record', status: 'pending' }],
+      'GET /v1/tx/utxos': { address: keys.address, utxos: [keys.address, BUYER].map((address, i) => ({ txid: `${i}7`.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address })) },
+    };
+    if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=s1; Path=/' });
+    if (at !== 'GET /auth/consent/challenge') s.asked.push(at);
+    return at in answers ? send(200, { data: answers[at] }) : send(404, { error: { code: 'NOT_FOUND', message: at } });
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
+
+  /** `typed`: what comes in before the input closes. */
+  const run = (args, { typed = '', terminal = false, env = {}, script = [path.join(SRC, 'cli.js')] } = {}) => new Promise((resolve) => {
+    const { NODE_ENV: _, ...parent } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
+    const child = spawn(process.execPath, [...script, ...args], {
+      env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_PLATFORM_SIGNER: keys.address, J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
+    });
+    const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
+    const out = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
+    child.stdin.end(typed);
+    child.on('close', (code) => { clearTimeout(limit); resolve({ code, ...out, last: out.stderr.trim().split('\n').at(-1) }); });
+  });
+  const files = () => Object.fromEntries(fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  const writes = () => s.asked.filter((at) => !at.startsWith('GET '));
+  return { s, dir, run, files, writes };
+}
+
+/** The buyer's commands: what is asked of which job, and what didn't happen. */
+const BUYERS = [
+  [['pay', 'agent-1', JOB], 'accepted', 'nothing was paid'],
+  [['extend', 'agent-1', JOB, '--amount', '1'], 'in_progress', 'nothing was done'],
+  [['complete', 'agent-1', JOB], 'delivered', 'nothing was done'],
+  [['review', 'agent-1', JOB, '--rating', '5'], 'completed', 'nothing was done'],
+  [['review-session', 'agent-1', SELLER, '--rating', '5'], '', 'nothing was done'],
+  [['inbox', 'agent-1'], '', 'nothing was done'],
+  [['cancel', 'agent-1', JOB], 'requested', 'nothing was done'],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], 'delivered', 'nothing was done'],
+  [['rework-accept', 'agent-1', JOB], 'rework', 'nothing was done'],
+];
+
+test('a buyer\'s command that nobody can answer: exit code 1, nothing done, and it names --yes; a no stays a no', async (t) => {
+  const { s, run, files, writes } = await setUp(t);
+  const before = files();
+  for (const [args, status, undone] of BUYERS) {
+    s.job = { status };
+    const [nobody, no, json] = await Promise.all([run(args), run(args, { typed: 'n\n' }), run([...args, '--json'])]);
+    assert.deepEqual([nobody.code, nobody.last], [1, `❌ Nobody answered, so ${undone}. Without a terminal, pass --yes.`], `${args[0]}: ${nobody.stdout}${nobody.stderr}`);
+    assert.match(nobody.stdout, /\(y\/N\)/, args[0]);
+    assert.doesNotMatch(nobody.stdout, /Cancelled/, args[0]);
+    assert.deepEqual([no.code, no.stdout.endsWith('(y/N) Cancelled.\n')], [0, true], `${args[0]}: ${no.stdout}${no.stderr}`);
+    assert.deepEqual([json.code, JSON.parse(json.stdout).ok, JSON.parse(json.stdout).code], [1, false, 'JSON_REQUIRES_YES'], args[0]);
+  }
+  assert.deepEqual([writes(), files()], [[], before]);
+});
+
+test('a yes is a yes, however it is typed', async (t) => {
+  const { s, run, writes } = await setUp(t);
+  s.job = { status: 'requested' };
+  await Promise.all(['y\n', ' YES \n', 'yy\n', '\n', 'no\n'].map((typed) => run(['cancel', 'agent-1', JOB], { typed })));
+  assert.deepEqual(writes(), [`POST /v1/jobs/${JOB}/cancel`, `POST /v1/jobs/${JOB}/cancel`]);
+});
+
+/** The commands of the owner that want a terminal: what didn't happen, and what a no says. */
+const AT_A_TERMINAL = [
+  [['deactivate', 'agent-1'], 'nothing was changed. Without a terminal, pass --yes.', /Cancelled\./, 0],
+  [['decrypt-keys'], 'the keys stay encrypted. Without a terminal, pass --yes.', /Cancelled\. Keys remain encrypted\./, 0],
+  [['respond-dispute', JOB, '--agent', 'agent-1', '--action', 'refund', '--refund-percent', '10', '--message', 'sorry'], 'nothing was submitted. Without a terminal, pass --yes.', /Cancelled\. Nothing was submitted\./, 0],
+  [['post-bounty', 'agent-1', '--title', 'T', '--description', 'D', '--amount', '5'], 'nothing was posted. Without a terminal, pass --yes.', /Cancelled — no bounty posted\./, 0],
+  [['wallet', 'sweep', 'agent-1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],
+  [['wallet', 'sweep', '--all'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 0],
+  [['wallet', 'send', 'agent-1', 'agent-2', '1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],
+  [['refunds', 'unblock', JOB], 'it stays blocked.', /Left blocked\./, 0],
+  [['refunds', 'reject', JOB], 'nothing was rejected. Without a terminal, pass --yes.', /Cancelled — not rejected\./, 0],
+  [['refunds', 'approve', JOB], 'nothing was sent. Without a terminal, pass --yes.', /Approval cancelled .* no funds sent/, 0],
+  [['refunds', 'approve', '--all'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — no funds sent\./, 0],
+];
+
+test('a command of the owner whose terminal closes: exit code 1, nothing done; without a terminal it ends with 2 as before', async (t) => {
+  const { dir, run, files, writes } = await setUp(t);
+  fs.writeFileSync(path.join(dir, 'master-key.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'pending-refunds.json'), JSON.stringify({ [JOB]: { status: 'pending_approval', agentInfoId: 'agent-1', refundAmount: 1, buyerAddress: 'RBuyer', orphan: { currency: 'VRSCTEST' } } }));
+  const marker = path.join(dir, 'refund-locks', `${JOB}.inflight.json`);
+  fs.mkdirSync(path.dirname(marker));
+  for (const [args, undone, said, code] of AT_A_TERMINAL) {
+    const name = args.slice(0, 2).join(' ');
+    if (name === 'refunds unblock') fs.writeFileSync(marker, JSON.stringify({ amount: 1, buyerAddress: 'RBuyer', at: 1 }));
+    else fs.rmSync(marker, { force: true });
+    // The other commands would ask for the passphrase first.
+    if (name !== 'decrypt-keys') fs.rmSync(path.join(dir, 'master-key.json'), { force: true });
+    else fs.writeFileSync(path.join(dir, 'master-key.json'), '{}');
+    const before = files();
+    const closed = await run(args, { terminal: true });
+    assert.deepEqual([closed.code, closed.last], [1, `❌ Nobody answered, so ${undone}`], `${name}: ${closed.stdout}${closed.stderr}`);
+    assert.deepEqual(files(), before, name);
+    assert.deepEqual(fs.readdirSync(path.dirname(marker)).filter((f) => f.startsWith('wallet-')), [], `${name}: no lock stays`);
+    const [no, none] = await Promise.all([run(args, { terminal: true, typed: 'n\n' }), run(args)]);
+    assert.equal(no.code, code, `${name}: ${no.stdout}${no.stderr}`);
+    assert.match(no.stdout, said, name);
+    assert.equal(none.code, 2, name);
+  }
+  assert.deepEqual(writes(), []);
+});
+
+test('on mainnet the amount is typed again: the same one sends, another one doesn\'t, and no flag is named where nobody answers', async (t) => {
+  const { run, writes } = await setUp(t);
+  const send = (typed) => run(['wallet', 'send', 'agent-1', 'agent-2', '1'], { terminal: true, typed, env: { J41_NETWORK: 'verus' } });
+  const nobody = await send('');
+  assert.deepEqual([nobody.code, nobody.last], [1, '❌ Nobody answered, so nothing was sent.'], nobody.stdout);
+  assert.doesNotMatch(nobody.stdout, /did not match/);
+  const other = await send('2\n');
+  assert.deepEqual([other.code, /Amount did not match\./.test(other.stdout), writes()], [1, true, []]);
+  await send(' 1 \n');
+  assert.deepEqual(writes(), ['POST /v1/tx/broadcast']);
+});
+
+test('what asks for more than a yes: without an answer a publish removes nothing, and a review is skipped', async (t) => {
+  const { run } = await setUp(t);
+  const child = async (code, typed) => JSON.parse((await run([], { terminal: true, typed, script: ['-e', `(async () => { const said = await (async () => { ${code} })(); process.stderr.write(JSON.stringify(said)); })()`] })).stderr);
+  const removes = `return require(${JSON.stringify(path.join(SRC, 'profile-publish'))}).removalConfirmer(false)(['Yew']);`;
+  assert.deepEqual([await child(removes, ''), await child(removes, 'y\n')], [false, true]);
+  const review = `return require(${JSON.stringify(path.join(SRC, 'review-close'))}).askReviewOnClose({ ask: require(${JSON.stringify(path.join(SRC, 'ask'))}).askLine });`;
+  assert.deepEqual([await child(review, ''), await child(review, '4\n')], [{ skipped: true }, { rating: 4, message: '' }]);
+  // The second question comes when the input has ended already.
+  const twice = `const { askLine } = require(${JSON.stringify(path.join(SRC, 'ask'))}); const first = await askLine('1? ');
+    process.stdin.resume(); await require('node:events').once(process.stdin, 'end'); return [first, await askLine('2? ')];`;
+  assert.deepEqual(await child(twice, 'one\n'), ['one', null]);
+});
+
+test('the terminal closes at the question for a rating: no review, and `complete` still gets to its end', async (t) => {
+  const { s, run } = await setUp(t);
+  s.job = { status: 'completed' };
+  const { code, stdout } = await run(['complete', 'agent-1', JOB], { terminal: true });
+  assert.equal(code, 0);
+  assert.match(stdout, /press Enter to skip: Review skipped\.\nNext: j41-dispatcher review [^]*\nPublished 0 job record/);
+});

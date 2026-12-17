@@ -223,7 +223,7 @@ test('inbox, complete, and review refuse a bad keys pin before verifyWitness', (
   const boot = src.slice(src.indexOf('const J41_API_URL'), src.indexOf('const IS_MAINNET'));
   assert.match(boot, /applyPlatformSigner\(planPlatformSigner\(/);
   assert.match(boot, /cfg\.platform && cfg\.platform\.signer/);
-  const publish = src.slice(src.indexOf('async function publishBuyerContentMaps'), src.indexOf('async function readlineAsk'));
+  const publish = src.slice(src.indexOf('async function publishBuyerContentMaps'), src.indexOf('async function offerBuyerReview'));
   assert.ok(publish.indexOf('if (!signerPlan.ok)') < publish.indexOf('verifyWitness'));
   const inbox = src.slice(src.indexOf(".command('inbox <buyer-agent-id>')"), src.indexOf(".command('extend "));
   const complete = src.slice(src.indexOf(".command('complete "), src.indexOf(".command('review "));

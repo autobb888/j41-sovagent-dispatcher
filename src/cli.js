@@ -188,6 +188,7 @@ const { refreshListing, registerServiceOrChainListed } = require('./onchain-list
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
+const { askLine, askYes } = require('./ask');
 const { collectServices, mergeServicesByName } = require('./profile-services');
 const crypto = require('crypto');
 
@@ -2570,13 +2571,7 @@ program
 
     if (!options.yes) {
       requireInteractiveConfirm('deactivate');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise(resolve => {
-        rl.question('  Continue? (y/N) ', resolve);
-      });
-      rl.close();
-      if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+      if (!(await askYes('  Continue? (y/N) ', { undone: 'nothing was changed' }))) {
         console.log('\n  Cancelled.');
         process.exit(0);
       }
@@ -3423,12 +3418,7 @@ program
       process.exit(1);
     };
     const say = (line) => { if (!options.json) console.log(line); };
-    const confirmed = async (what) => {
-      const answer = await confirmHire(what);
-      // A script would take exit code 0 for an order.
-      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was ordered. Without a terminal, pass --yes.');
-      return answer;
-    };
+    const confirmed = (what) => confirmHire({ ...what, undone: 'nothing was ordered' });
 
     // confirmHire() reads stdin. Under --json nobody is there to answer it, so without --yes this
     // would block forever rather than fail.
@@ -3963,11 +3953,7 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
-    confirm: options.yes || agreed ? null : async (amountText) => {
-      const answer = await confirmHire({ amountText, pay: true });
-      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was paid. Without a terminal, pass --yes.', { jobId });
-      return answer;
-    },
+    confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true, undone: 'nothing was paid' }),
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
   if (more.otherTxid) console.warn(otherPaymentWarning(more));
@@ -4040,7 +4026,7 @@ program
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const outputs = paymentOutputs(job, amount);
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: String(amount), pay: true });
+      const ok = await confirmHire({ amountText: String(amount), pay: true, undone: 'nothing was paid' });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     if (autonomous) {
@@ -4166,20 +4152,9 @@ async function jobContentWatch(agent, jobId, types) {
   return { jobId: id, jobHash, types, required: true };
 }
 
-async function confirmBuyerPublish(buyerAgentId) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await new Promise((resolve) => rl.question(
-      `Publish pending job_record, review, and attestation items for ${buyerAgentId}? `
-      + 'This spends identity-update fees. Leave it running until the write confirms. (y/N) ',
-      resolve,
-    ));
-    const a = String(answer || '').trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+function confirmBuyerPublish(buyerAgentId) {
+  return askYes(`Publish pending job_record, review, and attestation items for ${buyerAgentId}? `
+    + 'This spends identity-update fees. Leave it running until the write confirms. (y/N) ');
 }
 
 // Seller accept path, run as the buyer. The platform does not update the
@@ -4281,16 +4256,6 @@ async function publishBuyerContentMaps({
   return result;
 }
 
-async function readlineAsk(question) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await new Promise((resolve) => rl.question(question, resolve));
-  } finally {
-    rl.close();
-  }
-}
-
 async function offerBuyerReview({
   options, say, keys, agent, buyerAgentId, mode, jobId, seller,
 }) {
@@ -4322,7 +4287,7 @@ async function offerBuyerReview({
   let rating = decision.rating;
   let message = (options && options.message) || '';
   if (decision.action === 'ask') {
-    const asked = await askReviewOnClose({ ask: readlineAsk });
+    const asked = await askReviewOnClose({ ask: askLine });
     if (asked.invalid) {
       say('Rating must be an integer 1-5.');
       say(next);
@@ -5762,23 +5727,10 @@ program
   });
 
 /** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
-async function confirmHire({ amountText, pay }) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const q = pay
-      ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
-      : `Create this job for ${amountText} without paying yet? (y/N) `;
-    const answer = await new Promise((resolve) => {
-      rl.question(q, resolve);
-      rl.once('close', () => resolve(null));
-    });
-    if (answer === null) return null;
-    const a = answer.trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+function confirmHire({ amountText, pay, undone }) {
+  return askYes(pay
+    ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
+    : `Create this job for ${amountText} without paying yet? (y/N) `, { undone });
 }
 
 /**
@@ -9954,11 +9906,7 @@ program
     console.log(`     (mode 0600, but plaintext — protects against nothing but a shared account.)\n`);
     if (!options.yes) {
       requireInteractiveConfirm('decrypt-keys');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise(resolve => rl.question('  Continue? (y/N) ', resolve));
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'y' && answer.trim().toLowerCase() !== 'yes') {
+      if (!(await askYes('  Continue? (y/N) ', { undone: 'the keys stay encrypted' }))) {
         console.log('\n  Cancelled. Keys remain encrypted.');
         process.exit(0);
       }
@@ -18535,11 +18483,7 @@ program
       console.log(`    Message: ${message}`);
       if (!options.yes) {
         requireInteractiveConfirm('respond-dispute');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Submit this response? (y/N) ', resolve));
-        rl.close();
-        if (answer.trim().toLowerCase() !== 'y' && answer.trim().toLowerCase() !== 'yes') {
+        if (!(await askYes('\n  Submit this response? (y/N) ', { undone: 'nothing was submitted' }))) {
           console.log('\n  Cancelled. Nothing was submitted.');
           process.exit(0);
         }
@@ -19126,12 +19070,7 @@ program
       console.log(`    Amount: ${options.amount} ${options.currency}`);
       console.log(`    Winners: up to ${options.maxClaimants}`);
       requireInteractiveConfirm('post-bounty');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise((resolve) => rl.question('\n  Post this bounty? (y/N) ', resolve));
-      rl.close();
-      const a = answer.trim().toLowerCase();
-      if (a !== 'y' && a !== 'yes') {
+      if (!(await askYes('\n  Post this bounty? (y/N) ', { undone: 'nothing was posted' }))) {
         console.log('  Cancelled — no bounty posted.');
         return;
       }
@@ -20277,24 +20216,13 @@ function requireInteractiveConfirm(what) {
 /** Interactive confirmation. Typed-amount on mainnet, plain y/N otherwise. */
 async function walletConfirm(ctx) {
   requireInteractiveConfirm(ctx.requireTypedAmount ? 'wallet send on mainnet' : 'this wallet operation');
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    if (ctx.requireTypedAmount) {
-      console.log('\n  ⚠️  MAINNET — this moves real funds and cannot be undone.');
-      const typed = await new Promise(resolve => rl.question(`  Retype the exact amount (${ctx.amountText}) to confirm: `, resolve));
-      if (typed.trim() !== String(ctx.amountText).trim()) {
-        console.log('  Amount did not match.');
-        return false;
-      }
-      return true;
-    }
-    const answer = await new Promise(resolve => rl.question(`\n  ${ctx.question || 'Proceed?'} (y/N) `, resolve));
-    const a = answer.trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+  // Its caller has the wallet's lock, and ends by itself.
+  const how = { undone: 'nothing was sent', end: () => {} };
+  if (!ctx.requireTypedAmount) return askYes(`\n  ${ctx.question || 'Proceed?'} (y/N) `, how);
+  console.log('\n  ⚠️  MAINNET — this moves real funds and cannot be undone.');
+  const isSame = await askYes(`  Retype the exact amount (${ctx.amountText}) to confirm: `, { ...how, flag: null, isYes: (typed) => typed === String(ctx.amountText).trim() });
+  if (isSame === false) console.log('  Amount did not match.');
+  return isSame;
 }
 
 // Stage 1D Task 2: harnesses that buy through this dispatcher (src/harness-registry.js).
@@ -20595,10 +20523,7 @@ program
         process.exit(1);
       }
       requireInteractiveConfirm('refunds unblock');
-      const ok = await new Promise((resolve) => {
-        const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-        rl.question('  Verified it did NOT arrive? Type "yes" to unblock: ', (a) => { rl.close(); resolve(a.trim() === 'yes'); });
-      });
+      const ok = await askYes('  Verified it did NOT arrive? Type "yes" to unblock: ', { undone: 'it stays blocked', flag: null, isYes: (typed) => typed === 'yes' });
       if (!ok) { console.log('  Left blocked.'); return; }
       // Take the send lock: the drain runs every 5 minutes, and clearing a
       // marker while a send is in flight loses the blocked state — if that send
@@ -20637,11 +20562,7 @@ program
       console.log(`  Reason:  ${untrustedField(options.reason || 'owner-rejected', 300)}`);
       if (!options.yes) {
         requireInteractiveConfirm('refunds reject');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Reject this refund? (y/N) ', resolve));
-        rl.close();
-        if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+        if (!(await askYes('\n  Reject this refund? (y/N) ', { undone: 'nothing was rejected' }))) {
           console.log('[refunds] Cancelled — not rejected.');
           return;
         }
@@ -20676,11 +20597,7 @@ program
       async function confirmSingle(entry, target) {
         printWhyReport(entry, target);
         requireInteractiveConfirm('refunds approve');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Send refund? (y/N) ', resolve));
-        rl.close();
-        return answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes';
+        return askYes('\n  Send refund? (y/N) ', { undone: 'nothing was sent' });
       }
 
       if (options.all) {
@@ -20703,11 +20620,7 @@ program
             console.log(`  ${id.substring(0, 10)}  ${untrusted(e.buyerAddress, 60)}  ${e.refundAmount} ${e.orphan?.currency || NATIVE_COIN}`);
           }
           requireInteractiveConfirm('refunds approve --all');
-          const readline = require('readline');
-          const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-          const answer = await new Promise(resolve => rl.question('\n  Approve all? (y/N) ', resolve));
-          rl.close();
-          if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+          if (!(await askYes('\n  Approve all? (y/N) ', { undone: 'nothing was sent' }))) {
             console.log('[refunds] Cancelled — no funds sent.');
             return;
           }
