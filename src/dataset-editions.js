@@ -766,7 +766,7 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 }
 
 module.exports = {
-  buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, recordsOnSale,
+  editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, recordsOnSale,
   toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

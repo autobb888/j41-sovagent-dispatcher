@@ -26,14 +26,20 @@ const CANNOT_BE_ANSWERED = new Set(['DATASET_SALE_TOO_LARGE', 'DATASET_SORT_TOO_
 const STALLED = { error: 'DATASET_COUNT_STALLED', message: 'The seller\'s computer didn\'t get through with this question. Ask again later.' };
 
 /**
- * @param {{gated: Function, countCache: {get: Function, set: Function}, waitMs?: number, clock?: () => number}} o
- *   `gated` runs a count when it is its turn, or returns an error when too many wait. `clock`, in ms, is for COUNT_MAX_MS
- *   and KEPT_MS.
+ * One question on one content. Two sellers may sell the same file under one name and number and declare other fields, and
+ * then q finds other rows.
+ */
+const questionKey = (copy, question) => ['question', questionHash(copy.datasetId, copy.number, question, hashes), copy.sha256, fieldsHash(copy.fields)].join('|');
+
+/**
+ * @param {{gated: Function, countCache: {get: Function, set: Function}, pickCache?: {set: Function}, waitMs?: number, clock?: () => number}} o
+ *   `gated` runs a count when it is its turn, or returns an error when too many wait. `pickCache` gets what runQuestion
+ *   found, by questionKey, for the sale that may follow. `clock`, in ms, is for COUNT_MAX_MS and KEPT_MS.
  * @returns {(copy: object, question: object, o?: {start?: boolean}) => Promise<object>} of a copy and a checked question:
  *   {rows, bytes}, {counting: true} after `waitMs`, or {error, message}. With `start: false` it says at once what it
  *   knows, and starts nothing: Junction41 asks so when nobody is waiting for the answer.
  */
-function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock = () => performance.now() }) {
+function createQuestionCounts({ gated, countCache, pickCache, waitMs = PRICE_WAIT_MS, clock = () => performance.now() }) {
   const running = new Map();
   // A read that was given up and hasn't come back keeps one of Node's 4 file threads. With all 4 of them gone, the whole
   // program could read no file and look up no name, so no other count starts until it is back.
@@ -58,8 +64,9 @@ function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock
 
   async function sizeIn(copy, question, signal) {
     try {
-      const { rows, bytes } = await runQuestion({ edition: copy, question, fields: copy.fields, maxMs: COUNT_MAX_MS, clock, signal });
-      return { rows, bytes };
+      const found = await runQuestion({ edition: copy, question, fields: copy.fields, maxMs: COUNT_MAX_MS, clock, signal });
+      if (pickCache) pickCache.set(questionKey(copy, question), found);
+      return { rows: found.rows, bytes: found.bytes };
     } catch (e) {
       if (CANNOT_BE_ANSWERED.has(e.code)) return { error: e.code, message: e.message };
       throw e;
@@ -67,8 +74,7 @@ function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock
   }
 
   return async function sizeOf(copy, question, { start = true } = {}) {
-    // Two sellers may sell the same file under one name and number and declare other fields, and then q finds other rows.
-    const key = ['question', questionHash(copy.datasetId, copy.number, question, hashes), copy.sha256, fieldsHash(copy.fields)].join('|');
+    const key = questionKey(copy, question);
     const kept = countCache.get(key);
     if (kept && clock() < kept.until) return kept.answer;
     if (!start) return running.has(key) ? { counting: true } : { error: 'DATASET_NOT_COUNTED', message: 'Nobody has counted this question.' };
@@ -90,4 +96,4 @@ async function within(ms, work, late) {
   }
 }
 
-module.exports = { createQuestionCounts };
+module.exports = { createQuestionCounts, questionKey, within };

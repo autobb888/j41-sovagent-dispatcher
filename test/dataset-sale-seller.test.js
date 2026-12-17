@@ -1,0 +1,1095 @@
+'use strict';
+/**
+ * Part 3 of SovData sales, Task 7a: the seller's program answers a hire by itself (src/dataset-sale-seller.js and its
+ * worker thread). Real files, real keys, the real Verus library and real HTTP; Junction41 and the Verus node are stand-ins
+ * (helpers/sale-world.js). The same with a program that is killed: dataset-sale-kill.test.js.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { checkContent, saleTerms } = require('@junction41/sovagent-sdk/sovdata');
+const { createSaleSeller, readHire, salesOf, WAITING } = require('../src/dataset-sale-seller');
+const { createScanGate, createPickCache, createOrchardDoor, createCountCache } = require('../src/dataset-door');
+const { runQuestion } = require('../src/dataset-question');
+const { questionKey } = require('../src/dataset-question-count');
+const { readEdition, recordsOnSale } = require('../src/dataset-editions');
+const { isSealedSale } = require('../src/job-payment');
+const { hashes } = require('../src/sovdata-hashes');
+const { createWorld, publish, hire, hireText, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
+
+const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
+const ALL = { buy: 'rows', where: [] };
+const WHOLE = { buy: 'whole' };
+/** What makes the first of rowsTo's rows a red one, and where to write it. The file is as long as before. */
+const GREEN_TO_RED = ['"red"  ', rowsTo(1).indexOf('"green"')];
+const DAY = Date.parse('2026-12-16T12:00:00.000Z');
+const HOUR = 3600 * 1000;
+
+async function setUp(t, datasets = [{ id: 'apples', content: rowsTo(10), price: '0.001', wholePrice: '1' }]) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sale-'));
+  const world = await createWorld(root);
+  t.after(async () => {
+    await world.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await publish(world.agentDir, datasets);
+  return world;
+}
+
+/**
+ * The seller's program, with a clock of its own (`hour`) and waits that last until `goOn`. `events` and `lines` are what
+ * it said, `naps` how long it wanted to wait.
+ */
+function sellerOf(world, over = {}) {
+  const s = { events: [], lines: [], naps: [], refunds: [], hour: null };
+  const wakes = [];
+  const seller = createSaleSeller({
+    ...world.options(),
+    bus: { emitEvent: (event, data) => s.events.push([event, data]) },
+    log: (line) => s.lines.push(line),
+    allowRefund: (agentInfo, job) => s.refunds.push([agentInfo.id, job.id]),
+    now: () => new Date(s.hour === null ? Date.now() : DAY + s.hour * HOUR),
+    sleep: (ms) => new Promise((resolve) => { s.naps.push(ms); wakes.push(resolve); }),
+    ...over,
+  });
+  /** Wakes every sale that waits, and returns when nothing is being done any more. */
+  const goOn = async () => {
+    for (const wake of wakes.splice(0)) wake();
+    await new Promise(setImmediate);
+    await seller.idle();
+  };
+  const answer = async (...jobs) => {
+    for (const job of jobs) seller.offer(world.agent, structuredClone(job.view));
+    await seller.idle();
+  };
+  return Object.assign(s, seller, { goOn, answer });
+}
+
+const fileOf = (world, job) => path.join(world.agentDir, 'datasets', 'sales', `${job.view.id}.json`);
+const folderOf = (world, job) => path.join(world.agentDir, 'datasets', 'sales', job.view.id);
+const savedStep = (world, job) => JSON.parse(fs.readFileSync(fileOf(world, job), 'utf8'));
+const outcome = ({ view: { sale } }) => (sale.stage === 'declined' ? sale.declineReason : sale.stage);
+const editionFile = (world, name, id = 'apples', number = 1) => path.join(world.agentDir, 'datasets', 'editions', id, String(number), name);
+/** The requests for this job, without its id. */
+const asked = (world, job) => world.j41.hits.filter((h) => h.includes(job.view.id)).map((h) => h.replace(` ${job.view.id}`, ''));
+/** The opened data passes the buyer's check, against the catalog's record. */
+async function delivered(job) {
+  assert.equal(outcome(job), 'sealed');
+  const { content, proof, manifest } = await openSale(job);
+  const verdict = checkContent({ terms: job.expected.terms, record: job.record, manifest, content, proof }, hashes);
+  assert.deepEqual([verdict.ok, verdict.failures], [true, []]);
+  return Buffer.from(content);
+}
+
+// ── the sale ────────────────────────────────────────────────────────────────
+
+test('a hire is answered with exactly the rows that were bought, sealed for the buyer, and then the buyer can pay', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  const { id } = job.view;
+  const lines = rowsTo(10).split('\n').filter((l) => l.includes('"red"'));
+  assert.equal((await delivered(job)).toString(), lines.map((l) => `${l}\n`).join(''));
+  assert.deepEqual(asked(world, job), ['part 1', 'part 2', 'seal']);
+  assert.deepEqual(seller.events, [['job.accepted', { jobId: id, agentId: 'agent-1' }]]);
+  assert.deepEqual(seller.refunds, [['agent-1', id]]);
+  assert.deepEqual(seller.lines, [`[Sale] ${id}: the data is stored and signed for, and the buyer can pay now.`]);
+  // The file stays, for nobody else to read. The parts and the lock are gone.
+  assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))), [`${id}.json`]);
+  assert.equal(fs.statSync(fileOf(world, job)).mode & 0o777, 0o600);
+  const { step, dataset, edition, at } = savedStep(world, job);
+  assert.deepEqual([step, dataset, edition], ['posted', 'apples', 1]);
+  assert.deepEqual(salesOf(world.agentDir).map((s) => [s.jobId, s.step, s.dataset, s.edition, s.at]), [[id, 'posted', 'apples', 1, at]]);
+  // It is done: offered again, nothing happens.
+  await seller.answer(job);
+  await sellerOf(world).answer(job);
+  assert.equal(world.j41.seals.length, 1);
+  assert.equal(asked(world, job).length, 3);
+});
+
+test('before anything is sent, the disk has it, for the owner only', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const seen = [];
+  world.j41.before = async (what, id, no) => {
+    if (!id || !['part', 'seal'].includes(what)) return;
+    const { step, manifest } = savedStep(world, job);
+    const parts = fs.readdirSync(folderOf(world, job));
+    seen.push([what, no, step, parts]);
+    if (no) assert.equal(sha256(fs.readFileSync(path.join(folderOf(world, job), no))), manifest.parts[no - 1].sha256);
+    assert.deepEqual(parts.map((p) => fs.statSync(path.join(folderOf(world, job), p)).mode & 0o777), [0o600, 0o600]);
+    assert.equal(fs.statSync(folderOf(world, job)).mode & 0o777, 0o700);
+  };
+  await sellerOf(world).answer(job);
+  assert.deepEqual(seen, [['part', '1', 'sealed', ['1', '2']], ['part', '2', 'sealed', ['1', '2']], ['seal', undefined, 'uploaded', ['1', '2']]]);
+});
+
+test('every kind of sale opens and passes the buyer\'s check: sorted rows, the whole dataset, a file', async (t) => {
+  const bytes = crypto.randomBytes(70_000);
+  const world = await setUp(t, [
+    { id: 'apples', content: rowsTo(300), price: '0.001', wholePrice: '1' },
+    { id: 'book', kind: 'file', content: bytes, wholePrice: '2.5', currency: 'VRSC' },
+  ]);
+  const sorted = { buy: 'rows', where: [{ field: 'n', op: 'gte', value: 40 }], sort: { field: 'n', dir: 'desc' }, limit: 7 };
+  const jobs = [
+    await hire(world, { question: sorted, form: 'signdata' }),
+    await hire(world, { question: WHOLE, signed: { to: 'Shop.AgentPlatform.VRSCTEST@', description: 'Red | green, "both"|DataFilter:' + 'ab'.repeat(32) + '|', deadline: 'soon|Ts:1' } }),
+    await hire(world, { dataset: 'book', question: WHOLE, currency: 'VRSC', signed: { to: 'shop.agentplatform@', payment: 'split' } }),
+  ];
+  await sellerOf(world).answer(...jobs);
+  const [seven, all, book] = [await delivered(jobs[0]), await delivered(jobs[1]), await delivered(jobs[2])];
+  assert.deepEqual(seven.toString().trimEnd().split('\n').map((l) => JSON.parse(l).n), [299, 298, 297, 296, 295, 294, 293]);
+  assert.equal(all.toString(), rowsTo(300));
+  assert.ok(book.equals(bytes));
+  assert.deepEqual(jobs.map((j) => j.manifest.parts.map((p) => p.kind)), [['content', 'proof'], ['content'], ['content']]);
+});
+
+test('20,000 rows of 60,000 in another order, with their salts and proofs', async (t) => {
+  const world = await setUp(t, [{ id: 'apples', content: rowsTo(60_000), price: '0.001' }]);
+  const job = await hire(world, { question: { ...ALL, sort: { field: 'n', dir: 'desc' }, limit: 20_000 } });
+  await sellerOf(world).answer(job);
+  const content = await delivered(job);
+  assert.equal(content.toString().split('\n').length, 20_001);
+});
+
+test('rows of an edition without a root: their numbers, and the whole copy is compared', async (t) => {
+  // Only an edition of more than 2,000,000 rows has none.
+  const world = await setUp(t, [{ id: 'apples', content: `${'{"n":1}\n'.repeat(2_000_000)}{"n":2}\n`, price: '0.001', fields: [FIELDS[0]], rowsWithoutRoot: 2_000_001 }]);
+  const question = { buy: 'rows', where: [{ field: 'n', op: 'eq', value: 2 }] };
+  const job = await hire(world, { question });
+  assert.equal(job.record.edition.rowsRoot, undefined);
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  assert.equal((await delivered(job)).toString(), '{"n":2}\n');
+  // Another row is damaged: the one that was bought can't be shown to be of the edition any more.
+  const fd = fs.openSync(editionFile(world, 'rows.jsonl'), 'r+');
+  fs.writeSync(fd, '7', 5);
+  fs.closeSync(fd);
+  const next = await hire(world, { question });
+  await seller.answer(next);
+  assert.deepEqual([outcome(next), seller.events.at(-1)], ['hired', ['job.seal_waiting', { jobId: next.view.id, agentId: 'agent-1', why: 'DATASET_COPY_DAMAGED' }]]);
+  assert.equal(world.j41.puts.filter((p) => p.id === next.view.id).length, 0);
+});
+
+// ── what is declined ────────────────────────────────────────────────────────
+
+/** Offers a hire that has one thing wrong. Returns why it was declined, and checks that nothing was sealed for it. */
+async function declined(world, o, over) {
+  const job = await hire(world, o);
+  const seller = sellerOf(world, over);
+  await seller.answer(job);
+  if (job.view.sale.stage === 'declined') {
+    assert.deepEqual(asked(world, job), ['decline']);
+    assert.deepEqual(seller.events, [['job.declined', { jobId: job.view.id, agentId: 'agent-1', reason: outcome(job) }]]);
+    assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job))], ['declined', false]);
+  }
+  return [outcome(job), job.view.sale.declineNote, seller];
+}
+
+test('the signature must be the buyer\'s own, over this very text, in the form that is said', async (t) => {
+  const world = await setUp(t);
+  const stranger = newIdentity('stranger');
+  world.identities.add(stranger);
+  const cases = {
+    'another identity\'s key': { signer: stranger },
+    'another identity\'s data signature': { form: 'signdata', signer: stranger },
+    'a text that was changed after': { change: (v) => { v.sale.hire.text = v.sale.hire.text.replace('SovGuard:no', 'SovGuard:yes'); } },
+    'the other form': { change: (v) => { v.sale.hire.form = 'signdata'; } },
+    'an unknown form': { change: (v) => { v.sale.hire.form = 'signlater'; } },
+    'nothing that can be read': { change: (v) => { v.sale.hire.signature = { a: 1 }; } },
+  };
+  for (const [name, o] of Object.entries(cases)) assert.deepEqual((await declined(world, o))[0], 'signature_invalid', name);
+  // The identity is asked from our own chain source, and one that was revoked signs nothing.
+  world.identities.add(world.buyer, { flags: 0x8000 });
+  assert.equal((await declined(world, {}))[0], 'signature_invalid');
+  world.identities.add(world.buyer);
+  assert.equal((await declined(world, {}))[0], 'sealed');
+});
+
+test('whatever Junction41 changes in a signed order, nothing is sealed', async (t) => {
+  const world = await setUp(t, [{ id: 'apples', content: rowsTo(10), price: '0.001', wholePrice: '1' }, { id: 'pears', content: rowsTo(10), price: '0.001' }]);
+  const other = 'ab'.repeat(43);
+  /** Junction41 gives other terms, with their own right hash, and says the same beside them. */
+  const otherTerms = (more) => ({ question: { ...RED, limit: 5 }, change: (v) => {
+    const { hash, canonical } = saleTerms({ ...JSON.parse(v.datasetTerms.canonical), ...more }, { datasetId: more.dataset || 'apples', kind: 'rows', fields: FIELDS }, hashes);
+    assert.ok(hash);
+    Object.assign(v.datasetTerms, { canonical, hash });
+    for (const k of ['sealTo', 'price', 'edition', 'editionSha256', 'sale']) if (more[k]) v.sale[k] = more[k];
+  } });
+  const cases = {
+    'the address': otherTerms({ sealTo: other }),
+    'the price': otherTerms({ price: '0.0001' }),
+    'the limit': otherTerms({ limit: 6 }),
+    'the question': otherTerms({ where: [] }),
+    'the edition': otherTerms({ edition: 2 }),
+    'the sha256 of the edition': otherTerms({ editionSha256: 'cd'.repeat(32) }),
+    'the dataset': otherTerms({ dataset: 'pears' }),
+    'the number of the sale': otherTerms({ sale: 77 }),
+    'the address, only beside the terms': { change: (v) => { v.sale.sealTo = other; } },
+    'the edition, only beside the terms': { change: (v) => { v.sale.edition = 2; } },
+    'the sha256, only beside the terms': { change: (v) => { v.sale.editionSha256 = 'cd'.repeat(32); } },
+    'the price, only beside the terms': { change: (v) => { v.sale.price = '0.0001'; } },
+    'what is bought, only beside the terms': { change: (v) => { v.sale.buy = 'whole'; } },
+    'the number of the sale, only beside the terms': { change: (v) => { v.sale.sale = 77; } },
+    'the amount': { change: (v) => { v.amount = 0.009; } },
+    'the currency': { change: (v) => { v.currency = 'Bridge.vETH'; } },
+    'a hash that can\'t be one': { change: (v) => { v.jobHash = `${v.jobHash}|Delivery:${v.jobHash}`; } },
+    'terms that are no JSON': { change: (v) => { v.datasetTerms.canonical += ' '; } },
+    'no terms': { change: (v) => { v.datasetTerms = null; } },
+  };
+  for (const [name, o] of Object.entries(cases)) assert.equal((await declined(world, o))[0], 'terms_invalid', name);
+});
+
+test('what the text must say: this seller, this amount, and one hash where the hash stands', async (t) => {
+  const world = await setUp(t);
+  const falseHash = 'ab'.repeat(32);
+  const second = hireText({ to: 'x', amount: 0.01, termsHash: falseHash }).replace(/^.*?(\|Amt:.*\|Deadline:).*$/, '$1');
+  const cases = {
+    'another hash': { signed: { termsHash: falseHash } },
+    'no hash': { signed: { termsHash: null } },
+    'another seller': { signed: { to: world.buyer.iAddress } },
+    'another seller\'s name': { signed: { to: 'shop2.agentplatform@' } },
+    'a name under another': { signed: { to: 'shop@' } },
+    'another amount': { signed: { amount: 0.02 } },
+    'another currency': { signed: { currency: 'Bridge.vETH' } },
+    'a second set of facts in the description': { signed: { description: `x${second}None` } },
+    'a second set of facts in the deadline': { signed: { deadline: `x${second}None` } },
+    'an ordinary hire with a set of facts in its description': { signed: { description: second, termsHash: null } },
+    'another text': { signed: { to: 'a|b' } },
+  };
+  for (const [name, o] of Object.entries(cases)) assert.equal((await declined(world, o))[0], 'terms_invalid', name);
+  // The last one, if its own hash were the true one, would still not be an order for a dataset.
+  const job = await hire(world);
+  const { hash } = job.view.datasetTerms;
+  const trap = hireText({ to: world.agent.iAddress, amount: 5, description: second.replace(falseHash, hash) });
+  assert.equal(readHire(trap), null);
+  assert.equal(readHire(hireText({ to: 'x', amount: 5 })), null);
+  assert.equal(readHire(hireText({ to: 'x', amount: 5, termsHash: 'ab'.repeat(33) })), null);
+  assert.deepEqual(readHire(job.view.sale.hire.text), { to: world.agent.iAddress, amount: '0.0100', currency: 'VRSCTEST', termsHash: hash });
+  // A hash alone isn't a set of facts: the true one is found, wherever the false one is.
+  const free = { description: `a|DataFilter:${falseHash}|b`, deadline: `c|DataFilter:${falseHash}|d` };
+  assert.equal(readHire(hireText({ to: 'x', amount: 1, termsHash: hash, ...free })).termsHash, hash);
+  for (const text of [null, 7, '', 'x'.repeat(10_001), `${job.view.sale.hire.text} `, ` ${job.view.sale.hire.text}`, job.view.sale.hire.text.replace('|Ts:', '|Ts:x')]) assert.equal(readHire(text), null);
+  assert.equal(readHire(hireText({ to: 'x', amount: 1, termsHash: hash, description: 'y'.repeat(10_000) })), null);
+});
+
+test('an order that the buyer signed and this seller can\'t fill', async (t) => {
+  const world = await setUp(t, [{ id: 'apples', content: rowsTo(10), price: '0.001', wholePrice: '1' }]);
+  assert.equal((await declined(world, { terms: { edition: 2 } }))[0], 'edition_gone');
+  assert.deepEqual((await declined(world, { terms: { editionSha256: 'cd'.repeat(32) } })).slice(0, 2), ['terms_invalid', null]);
+  const [reason, note] = await declined(world, { terms: { price: '0.0009' } });
+  assert.equal(reason, 'terms_invalid');
+  assert.match(note, /^The seller changed the price of this dataset before your order came\..{1,120}$/);
+  // The right number, of another coin: Junction41 asks for that one too.
+  assert.equal((await declined(world, { currency: 'Bridge.vETH' }))[0], 'terms_invalid');
+  // Signed in another spelling than the one that their hash is of everywhere else.
+  assert.equal((await declined(world, { spell: (canonical) => JSON.stringify(JSON.parse(canonical), null, 1) }))[0], 'terms_invalid');
+  for (const nonsense of ['{', 'null', '7']) assert.equal((await declined(world, { spell: () => nonsense }))[0], 'terms_invalid', nonsense);
+  // Both say nine rows, and ten fit. Or the bytes are others, or Junction41 counted others than the buyer signed.
+  assert.equal((await declined(world, { terms: { rows: 9 }, change: (v) => { v.sale.rows = 9; } }))[0], 'count_differs');
+  assert.equal((await declined(world, { change: (v) => { v.sale.bytes -= 1; } }))[0], 'count_differs');
+  assert.equal((await declined(world, { change: (v) => { v.sale.rows = 9; } }))[0], 'count_differs');
+  assert.equal((await declined(world, { terms: { rows: 9 } }))[0], 'count_differs');
+  assert.equal((await declined(world, { question: WHOLE, change: (v) => { v.sale.rows = 9; } }))[0], 'count_differs');
+  // Nothing can be sealed to this address, whoever signed it.
+  assert.equal((await declined(world, { terms: { sealTo: 'ff'.repeat(43) } }))[0], 'address_unusable');
+  // Retired: what was on sale until now still can be hired. Never sold by the row: no price for a row.
+  fs.rmSync(path.dirname(editionFile(world, 'x')), { recursive: true });
+  assert.equal((await declined(world, {}).catch((e) => e.message.includes('null') && 'no copy to hire from')), 'no copy to hire from');
+});
+
+test('nothing of the edition is here: declined. Something is, but damaged: the seller can repair it, unless it is an old one', async (t) => {
+  const world = await setUp(t);
+  const first = await hire(world, { question: RED });
+  const gone = path.dirname(editionFile(world, 'x'));
+  fs.renameSync(gone, `${gone}-kept`);
+  const seller = sellerOf(world);
+  await seller.answer(first);
+  assert.equal(outcome(first), 'edition_gone');
+  fs.renameSync(`${gone}-kept`, gone);
+
+  const file = editionFile(world, 'rows.jsonl');
+  const whole = fs.readFileSync(file);
+  const damage = { 'too short': () => fs.truncateSync(file, 20), 'a row that is none': () => patch('x', 0), 'a row more': () => patch(...GREEN_TO_RED), 'another number': () => patch('7', 5) };
+  function patch(text, at) {
+    const fd = fs.openSync(file, 'r+');
+    fs.writeSync(fd, text, at);
+    fs.closeSync(fd);
+  }
+  const waiting = [];
+  for (const [name, spoil] of Object.entries(damage)) {
+    const job = await hire(world, { question: name === 'another number' ? WHOLE : RED });
+    const itsSeller = sellerOf(world);
+    spoil();
+    await itsSeller.answer(job);
+    assert.deepEqual([outcome(job), savedStep(world, job).waiting.why], ['hired', 'DATASET_COPY_DAMAGED'], name);
+    fs.writeFileSync(file, whole);
+    waiting.push({ name, spoil, job, goOn: itsSeller.goOn });
+  }
+  // The next edition is published. Nothing makes a copy of the old one any more.
+  await publish(world.agentDir, [{ id: 'apples', edition: 2, content: rowsTo(11), price: '0.001' }]);
+  for (const { name, spoil, job, goOn } of waiting) {
+    spoil();
+    await goOn();
+    assert.equal(outcome(job), 'edition_gone', name);
+    fs.writeFileSync(file, whole);
+  }
+});
+
+test('too large: what can\'t be sorted, and more than 100 MB', async (t) => {
+  const world = await setUp(t);
+  const tooMuch = (found) => ({ pickCache: { get: () => found } });
+  assert.equal((await declined(world, {}, tooMuch({ rows: 10, bytes: 104_857_601, picks: [] })))[0], 'too_large');
+  const job = await hire(world, {});
+  const busy = { get() { throw Object.assign(new Error('x'), { code: 'DATASET_SORT_TOO_LARGE' }); } };
+  await sellerOf(world, { pickCache: busy }).answer(job);
+  assert.equal(outcome(job), 'too_large');
+  const more = await hire(world, {});
+  await sellerOf(world, { pickCache: { get() { throw Object.assign(new Error('x'), { code: 'DATASET_SALE_TOO_LARGE' }); } } }).answer(more);
+  assert.equal(outcome(more), 'count_differs');
+});
+
+test('who can\'t sell at all says so: on mainnet, and without a chain source', async (t) => {
+  const world = await setUp(t);
+  const [reason, , seller] = await declined(world, {}, { network: 'verus' });
+  assert.deepEqual([reason, seller.lines.length], ['seller_cannot_sell', 1]);
+  assert.equal((await declined(world, {}, { network: undefined }))[0], 'seller_cannot_sell');
+  assert.equal((await declined(world, {}, { keyChecker: () => null }))[0], 'seller_cannot_sell');
+});
+
+test('what is no hire for this seller is left alone', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world);
+  const seller = sellerOf(world);
+  const offered = (over) => seller.offer(world.agent, { ...structuredClone(job.view), ...over });
+  offered({ sale: null });
+  offered({ sale: undefined });
+  offered({ sellerVerusId: world.buyer.iAddress });
+  offered({ id: `../${job.view.id}` });
+  offered({ id: undefined });
+  for (const stage of ['sealed', 'declined', 'cancelled', 'unanswered']) {
+    offered({ sale: { ...job.view.sale, stage } });
+    await seller.idle();
+  }
+  assert.deepEqual([seller.events, seller.lines, world.j41.hits, salesOf(world.agentDir)], [[], [], [], []]);
+  assert.deepEqual([isSealedSale(job.view), isSealedSale({ datasetTerms: {} }), isSealedSale(null), isSealedSale({ sale: 'x' })], [true, false, false, false]);
+});
+
+test('a hire that was paid already may be paid back after it was declined', async (t) => {
+  const world = await setUp(t);
+  for (const payment of [{ txid: 'aa' }, { platformFeeTxid: 'bb' }, { verified: true }, { txid: null }, null]) {
+    const job = await hire(world, { signed: { amount: 9 }, change: (v) => { v.payment = payment; } });
+    const seller = sellerOf(world);
+    await seller.answer(job);
+    const isPaid = Boolean(payment) && payment.txid !== null;
+    assert.deepEqual([outcome(job), seller.refunds], ['terms_invalid', isPaid ? [['agent-1', job.view.id]] : []], JSON.stringify(payment));
+  }
+  // What goes wrong there doesn't stop the answer.
+  const job = await hire(world);
+  const seller = sellerOf(world, { allowRefund: () => { throw new Error('a path /x/y'); } });
+  await seller.answer(job);
+  assert.equal(outcome(job), 'sealed');
+  assert.match(seller.lines[0], /address could not be noted for a refund \(Error\)$/);
+});
+
+// ── the earlier price ───────────────────────────────────────────────────────
+
+test('a hire at the price of before counts for 24 hours, at the same edition and at an earlier one', async (t) => {
+  for (const next of [{ price: '0.002' }, { price: '0.002', edition: 2, content: rowsTo(11) }, { price: '0.001', currency: 'VRSC', edition: 1, wholePrice: '3' }, { price: '0.001', status: 'retired' }]) {
+    const world = await setUp(t);
+    const record = recordsOnSale(world.agentDir, 'apples')[0];
+    await publish(world.agentDir, [{ id: 'apples', ...next }], () => new Date(DAY));
+    const jobs = [await hire(world, { record, question: RED }), await hire(world, { record, question: WHOLE })];
+    const late = [await hire(world, { record, question: RED }), await hire(world, { record, question: WHOLE })];
+    const seller = sellerOf(world);
+    seller.hour = 23;
+    world.j41.now = () => DAY + seller.hour * HOUR;
+    await seller.answer(...jobs);
+    assert.deepEqual(jobs.map(outcome), ['sealed', 'sealed'], JSON.stringify(next));
+    seller.hour = 25;
+    await seller.answer(...late);
+    const isGone = next.edition === 2 || next.status === 'retired';
+    const isSame = next.currency === 'VRSC'; // the coin's name on the other chain, and the same price for a row
+    assert.deepEqual(late.map(outcome), isGone ? ['edition_gone', 'edition_gone'] : [isSame ? 'sealed' : 'terms_invalid', 'terms_invalid'], JSON.stringify(next));
+  }
+});
+
+test('what counts is when the hire came, not how long it had to wait then', async (t) => {
+  const world = await setUp(t);
+  const record = recordsOnSale(world.agentDir, 'apples')[0];
+  await publish(world.agentDir, [{ id: 'apples', edition: 2, content: rowsTo(11), price: '0.002' }], () => new Date(DAY));
+  const job = await hire(world, { record, question: RED });
+  const seller = sellerOf(world);
+  world.j41.now = () => DAY + seller.hour * HOUR;
+  world.chain.down = true;
+  seller.hour = 23;
+  await seller.answer(job);
+  // What it is for is in the file from the beginning: so a publish knows which edition is still needed.
+  const [{ step, dataset, edition }] = salesOf(world.agentDir);
+  assert.deepEqual([outcome(job), step, dataset, edition], ['hired', 'offered', 'apples', 1]);
+  world.chain.down = false;
+  seller.hour = 25;
+  await seller.goOn();
+  assert.equal(outcome(job), 'sealed');
+});
+
+// ── what waits ──────────────────────────────────────────────────────────────
+
+const PEARS = { id: 'pears', content: rowsTo(10), price: '0.001', wholePrice: '1' };
+const withPears = (t) => setUp(t, [{ id: 'apples', content: rowsTo(10), price: '0.001', wholePrice: '1' }, PEARS]);
+const waitingFor = (seller, job) => seller.events.filter(([event, { jobId }]) => event === 'job.seal_waiting' && jobId === job.view.id).map(([, { why }]) => why);
+
+/**
+ * `ail` breaks something, and returns what mends it. The sale of apples waits for it, says why once, and goes on when it
+ * is mended. The other sale is done meanwhile.
+ */
+async function waitsFor(t, why, ail, { question = RED, other = { dataset: 'pears' }, options = () => ({}), lines = 1 } = {}) {
+  const world = await withPears(t);
+  const job = await hire(world, { question });
+  const otherJob = other && await hire(world, typeof other === 'function' ? other(world) : other);
+  const seller = sellerOf(world, options(world));
+  const mend = await ail(world, job, seller);
+  await seller.answer(...[job, otherJob].filter(Boolean));
+  assert.deepEqual([outcome(job), waitingFor(seller, job)], ['hired', [why]]);
+  assert.equal(savedStep(world, job).waiting.why, why);
+  const said = seller.lines.filter((l) => l.startsWith(`[Sale] ${job.view.id} waits: `));
+  assert.equal(said.length, 1);
+  assert.match(said[0], /\. The buyer hasn't been asked to pay\. It is tried again every few minutes, until Junction41 ends the sale after 24 hours\.$/);
+  if (otherJob) assert.equal(outcome(otherJob), 'sealed', 'the other sale isn\'t held up');
+  // It still waits, and doesn't say so again.
+  await seller.goOn();
+  assert.deepEqual([outcome(job), waitingFor(seller, job).length], ['hired', 1]);
+  await mend();
+  await seller.goOn();
+  await delivered(job);
+  assert.deepEqual([savedStep(world, job).waiting, seller.events.at(-1)[0]], [undefined, 'job.accepted']);
+  return { world, job, seller, said: said[0] };
+}
+
+test('the chain source doesn\'t answer, or says something else than Junction41: the signature isn\'t judged', async (t) => {
+  const { said } = await waitsFor(t, 'CHAIN_SOURCE', (world) => { world.chain.down = true; return () => { world.chain.down = false; }; }, { other: null });
+  assert.match(said, /can't be checked on the chain yet \(chainvue_unreachable\).*rpc_url/);
+  await waitsFor(t, 'CHAIN_SOURCE', (world) => {
+    world.chain.lie = (identity) => (identity.identityaddress === world.buyer.iAddress ? { ...identity, primaryaddresses: [newIdentity('thief').address] } : identity);
+    return () => { world.chain.lie = (identity) => identity; };
+  }, { other: (world) => { const buyer = newBuyer('second'); world.identities.add(buyer); return { buyer }; } });
+});
+
+test('the scan gate is busy, and the sale doesn\'t stand in it', async (t) => {
+  const gate = createScanGate({ max: 1, queue: 0 });
+  let release;
+  await waitsFor(t, 'DATASET_BUSY', async () => { release = await gate.acquire(); return release; }, { other: null, options: () => ({ scanGate: gate }) });
+});
+
+test('the copy is damaged: the sale waits until it is published again', async (t) => {
+  const again = (world, name) => {
+    const file = editionFile(world, name);
+    const whole = fs.readFileSync(file);
+    return () => fs.writeFileSync(file, whole);
+  };
+  // Too short, a row that is none, a row more that fits, another number in the whole of it, and the tree.
+  const { said } = await waitsFor(t, 'DATASET_COPY_DAMAGED', (world) => { const mend = again(world, 'rows.jsonl'); fs.truncateSync(editionFile(world, 'rows.jsonl'), 30); return mend; });
+  assert.match(said, /Repair it: j41-dispatcher datasets publish agent-1 --yes/);
+  const spoil = (name, at, text) => (world) => {
+    const mend = again(world, name);
+    const fd = fs.openSync(editionFile(world, name), 'r+');
+    fs.writeSync(fd, text, at);
+    fs.closeSync(fd);
+    return mend;
+  };
+  await waitsFor(t, 'DATASET_COPY_DAMAGED', spoil('rows.jsonl', 0, 'x'));
+  await waitsFor(t, 'DATASET_COPY_DAMAGED', spoil('rows.jsonl', GREEN_TO_RED[1], GREEN_TO_RED[0]));
+  await waitsFor(t, 'DATASET_COPY_DAMAGED', spoil('rows.jsonl', 5, '7'), { question: WHOLE });
+  const { said: proof } = await waitsFor(t, 'SALE_SELF_CHECK_FAILED', spoil('tree.bin', 0, 'xyz'));
+  assert.match(proof, /\(ROW_PROOF\), so nothing was sent/);
+});
+
+test('the key for the rows\' salts is missing, damaged or can\'t be read; a whole dataset needs none', async (t) => {
+  const keyFile = (world) => path.join(world.agentDir, 'datasets', 'row-salt.key');
+  const other = { dataset: 'pears', question: WHOLE };
+  await waitsFor(t, 'DATASET_ROW_KEY_MISSING', (w) => { fs.renameSync(keyFile(w), `${keyFile(w)}.1`); return () => fs.renameSync(`${keyFile(w)}.1`, keyFile(w)); }, { other });
+  await waitsFor(t, 'DATASET_ROW_KEY_DAMAGED', (w) => { const key = fs.readFileSync(keyFile(w)); fs.truncateSync(keyFile(w), 31); return () => fs.writeFileSync(keyFile(w), key); }, { other });
+  await waitsFor(t, 'DATASET_ROW_KEY_UNREADABLE', (w) => { fs.chmodSync(keyFile(w), 0); return () => fs.chmodSync(keyFile(w), 0o600); }, { other });
+  await waitsFor(t, 'SALE_SELF_CHECK_FAILED', (w) => { const key = fs.readFileSync(keyFile(w)); fs.writeFileSync(keyFile(w), crypto.randomBytes(32)); return () => fs.writeFileSync(keyFile(w), key); }, { other });
+});
+
+test('a catalog that can\'t be read, a full disk and a file that can\'t be written', async (t) => {
+  await waitsFor(t, 'CATALOG_UNREADABLE', (w) => {
+    const file = path.join(w.agentDir, 'datasets', 'catalog.json');
+    const bytes = fs.readFileSync(file);
+    fs.writeFileSync(file, '{');
+    return () => fs.writeFileSync(file, bytes);
+  }, { other: null });
+  // A file that the thread may not read.
+  await waitsFor(t, 'DISK_ERROR', (w) => { fs.chmodSync(editionFile(w, 'tree.bin'), 0); return () => fs.chmodSync(editionFile(w, 'tree.bin'), 0o600); });
+  // The sale's file doesn't fit on the disk.
+  const world = await withPears(t);
+  const [job, other] = [await hire(world), await hire(world, { dataset: 'pears' })];
+  const seller = sellerOf(world);
+  fs.mkdirSync(folderOf(world, job), { recursive: true });
+  fs.symlinkSync('/dev/full', `${fileOf(world, job)}.tmp`);
+  await seller.answer(job, other);
+  assert.deepEqual([outcome(job), outcome(other), waitingFor(seller, job), fs.existsSync(fileOf(world, job))], ['hired', 'sealed', ['DISK_FULL'], false]);
+  fs.rmSync(`${fileOf(world, job)}.tmp`);
+  await seller.goOn();
+  await delivered(job);
+  // Not allowed to write beside the sales' files at all.
+  const next = await hire(world);
+  const sales = path.dirname(fileOf(world, next));
+  fs.chmodSync(sales, 0o500);
+  await seller.answer(next);
+  assert.deepEqual(waitingFor(seller, next), ['DISK_ERROR']);
+  assert.match(seller.lines.at(-1), /\(EACCES\)/);
+  fs.chmodSync(sales, 0o700);
+  await seller.goOn();
+  await delivered(next);
+});
+
+test('Junction41 doesn\'t answer, has no room, or asks for patience', async (t) => {
+  const answers = (what, answer) => (world, job) => {
+    world.j41.before = async (asks, id) => (asks === what && (!id || id === job.view.id || id === world.buyer.iAddress) ? answer : undefined);
+    return () => { world.j41.before = async () => {}; };
+  };
+  for (const [what, answer, why, ms] of [
+    ['info', 'drop', 'JUNCTION41_UNAVAILABLE', 2000],
+    ['part', 'drop', 'JUNCTION41_UNAVAILABLE', 2000],
+    ['part', { status: 503, code: 'STORAGE_FULL', retryAfter: 300 }, 'STORAGE_FULL', 300_000],
+    ['part', { status: 429, code: 'TOO_MANY_TRANSFERS', retryAfter: 1e9 }, 'JUNCTION41_UNAVAILABLE', 900_000],
+    ['part', { status: 400, code: 'PART_TOO_LARGE' }, 'JUNCTION41_REFUSES', 2000],
+    ['seal', 'drop', 'JUNCTION41_UNAVAILABLE', 2000],
+    ['seal', { status: 500, code: 'INTERNAL_ERROR' }, 'JUNCTION41_UNAVAILABLE', 2000],
+    ['seal', { status: 503, code: 'VERIFICATION_UNAVAILABLE', retryAfter: 2 }, 'JUNCTION41_UNAVAILABLE', 2000],
+    ['seal', { status: 429, code: 'RATE_LIMITED', retryAfter: 60 }, 'JUNCTION41_UNAVAILABLE', 60_000],
+    ['seal', { status: 200, data: { id: 'x' } }, 'JUNCTION41_UNAVAILABLE', 2000],
+    ['seal', { status: 400, code: 'INVALID_TIMESTAMP' }, 'INVALID_TIMESTAMP', 2000],
+    ['seal', { status: 401, code: 'INVALID_SIGNATURE' }, 'JUNCTION41_REFUSES', 2000],
+    ['seal', { status: 400, code: 'MANIFEST_ROWS' }, 'JUNCTION41_REFUSES', 2000],
+    ['seal', { status: 400, code: '\u001b[31m rows' }, 'JUNCTION41_REFUSES', 2000],
+  ]) {
+    const { seller, said } = await waitsFor(t, why, answers(what, answer), { other: what === 'info' ? null : { dataset: 'pears' } });
+    assert.deepEqual(seller.naps[0], ms, JSON.stringify(answer));
+    assert.doesNotMatch(said, /of Junction41|\u001b/);
+  }
+});
+
+test('each wait is longer than the one before, up to 5 minutes, and is spoken of every hour', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world);
+  world.chain.down = true;
+  const seller = sellerOf(world);
+  seller.hour = 0;
+  await seller.answer(job);
+  assert.equal(fs.statSync(folderOf(world, job)).mode & 0o777, 0o700);
+  for (let n = 0; n < 9; n++) await seller.goOn();
+  assert.deepEqual(seller.naps, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300].map((s) => s * 1000));
+  assert.equal(waitingFor(seller, job).length, 1);
+  seller.hour = 0.99;
+  await seller.goOn();
+  assert.equal(waitingFor(seller, job).length, 1);
+  seller.hour = 1;
+  await seller.goOn();
+  await seller.goOn();
+  assert.equal(waitingFor(seller, job).length, 2);
+  // Another reason is said at once. And when a step is done, the waits begin small again.
+  world.chain.down = false;
+  world.j41.before = async (what) => (what === 'part' ? 'drop' : undefined);
+  await seller.goOn();
+  assert.deepEqual(waitingFor(seller, job).slice(2), ['JUNCTION41_UNAVAILABLE']);
+  assert.equal(seller.naps.at(-1), 2000);
+  assert.equal(seller.lines.length, 3);
+});
+
+test('room at Junction41 that comes free in time is waited for, and else the buyer hears no at once', async (t) => {
+  const allowance = (more) => ({ status: 409, code: 'STORAGE_ALLOWANCE', usedBytes: 5e8, allowedBytes: 5.2e8, neededBytes: 1e8, ...more });
+  const created = Date.parse('2026-12-17T00:00:00.000Z');
+  const { said } = await waitsFor(t, 'STORAGE_ALLOWANCE', (world, job) => {
+    job.view.timestamps.created = new Date(created).toISOString();
+    const all = [{}, { nextFreeAt: null }, { nextFreeAt: 'soon' }, { nextFreeAt: '2026-12-17T23:59:59.000Z' }];
+    world.j41.before = async (what, id) => (what === 'part' && id === job.view.id ? allowance(all.pop() || {}) : undefined);
+    return () => { world.j41.before = async () => {}; };
+  });
+  assert.match(said, /all the room that you have at Junction41/);
+  for (const more of [{ nextFreeAt: '2026-12-18T00:00:00.000Z' }, { neededBytes: 6e8, nextFreeAt: null }]) {
+    const world = await setUp(t);
+    const job = await hire(world, { change: (v) => { v.timestamps.created = new Date(created).toISOString(); } });
+    world.j41.before = async (what) => (what === 'part' ? allowance(more) : undefined);
+    await sellerOf(world).answer(job);
+    assert.equal(outcome(job), 'too_large');
+  }
+});
+
+// ── parts and seal at Junction41 ────────────────────────────────────────────
+
+test('what an earlier sealing left at Junction41 is cleared once, and all the parts come again', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  job.parts.set(2, { sha256: 'ab'.repeat(32), bytes: Buffer.from('old') });
+  await sellerOf(world).answer(job);
+  assert.deepEqual(asked(world, job), ['part 1', 'part 2', 'clear', 'part 1', 'part 2', 'seal']);
+  await delivered(job);
+  // It stays in the way: no circle.
+  const next = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  world.j41.before = async (what, id, no) => (no === '2' ? { status: 409, code: 'PART_EXISTS' } : undefined);
+  await seller.answer(next);
+  assert.deepEqual([asked(world, next), waitingFor(seller, next)], [['part 1', 'part 2', 'clear', 'part 1', 'part 2'], ['PARTS_LOST']]);
+});
+
+test('parts that Junction41 lost or has wrong are sent again, and then it is signed again', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  let seals = 0;
+  world.j41.before = async (what) => {
+    if (what !== 'seal') return;
+    seals += 1;
+    if (seals === 1) job.parts.delete(2);
+  };
+  await sellerOf(world).answer(job);
+  assert.deepEqual(asked(world, job), ['part 1', 'part 2', 'seal', 'part 2', 'seal']);
+  await delivered(job);
+
+  const differs = await hire(world, { question: RED });
+  seals = 0;
+  world.j41.before = async (what) => {
+    if (what !== 'seal') return;
+    seals += 1;
+    if (seals === 1) differs.parts.set(1, { sha256: 'ab'.repeat(32), bytes: Buffer.from('old') });
+  };
+  await sellerOf(world).answer(differs);
+  assert.deepEqual(asked(world, differs), ['part 1', 'part 2', 'seal', 'clear', 'part 1', 'part 2', 'seal']);
+  await delivered(differs);
+
+  // One that stays missing is sent again after a minute, and not in a circle. Junction41 may name nonsense.
+  const lost = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  const named = [[2, 9, 'x'], [7], {}, [1]];
+  world.j41.before = async (what) => (what === 'seal' && named.length > 0 ? { status: 409, code: 'PARTS_MISSING', parts: named.shift() } : undefined);
+  await seller.answer(lost);
+  assert.deepEqual([asked(world, lost), seller.naps], [['part 1', 'part 2', 'seal', 'part 2', 'seal'], [60_000]]);
+  await seller.goOn();
+  assert.deepEqual(asked(world, lost).slice(5), ['job', 'seal', 'part 1', 'part 2', 'seal']);
+  await seller.goOn();
+  await delivered(lost);
+
+  // Our time was wrong when it was signed, and is right now.
+  const late = await hire(world, { question: RED });
+  const wrong = [{ status: 400, code: 'INVALID_TIMESTAMP' }];
+  world.j41.before = async (what) => (what === 'seal' ? wrong.pop() : undefined);
+  await sellerOf(world).answer(late);
+  assert.deepEqual(asked(world, late), ['part 1', 'part 2', 'seal', 'seal']);
+  await delivered(late);
+});
+
+test('a part that is damaged on our disk: sealed anew, once', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const ways = {
+    'too short': (file) => fs.truncateSync(file, 100),
+    'another byte': (file) => { const bytes = fs.readFileSync(file); bytes[50] ^= 1; fs.writeFileSync(file, bytes); },
+    gone: (file) => fs.rmSync(file),
+  };
+  for (const [name, spoil] of Object.entries(ways)) {
+    const first = await hire(world, { question: RED });
+    const second = path.join(folderOf(world, first), '2');
+    const manifests = [];
+    world.j41.before = async (what, id, no) => {
+      if (no !== '1') return;
+      manifests.push(savedStep(world, first).manifest.parts[0].sha256);
+      if (manifests.length === 1) spoil(second);
+    };
+    await seller.answer(first);
+    assert.deepEqual(asked(world, first), ['part 1', 'part 1', 'clear', 'part 1', 'part 2', 'seal'], name);
+    assert.equal(new Set(manifests).size, 2, name);
+    await delivered(first);
+  }
+
+  // One that can't be read may be good: it isn't sealed anew.
+  const closed = await hire(world, { question: RED });
+  const second = path.join(folderOf(world, closed), '2');
+  world.j41.before = async (what, id, no) => { if (no === '1') fs.chmodSync(second, 0); };
+  await seller.answer(closed);
+  assert.deepEqual([waitingFor(seller, closed), asked(world, closed)], [['DISK_ERROR'], ['part 1']]);
+  world.j41.before = async () => {};
+  fs.chmodSync(second, 0o600);
+  await seller.goOn();
+  assert.deepEqual(asked(world, closed).slice(1), ['job', 'part 1', 'part 2', 'seal']);
+  await delivered(closed);
+
+  const always = await hire(world, { question: RED });
+  world.j41.before = async (what, id, no) => { if (no === '1') ways['too short'](path.join(folderOf(world, always), '2')); };
+  await seller.answer(always);
+  assert.deepEqual([outcome(always), waitingFor(seller, always), savedStep(world, always).step], ['hired', ['SALE_PART_DAMAGED'], 'sealed']);
+
+  // Junction41 says so: the same.
+  for (const code of ['PART_HASH', 'PART_UNSAFE']) {
+    const third = await hire(world, { question: RED });
+    let left = 1;
+    world.j41.before = async (what) => (what === 'part' && left-- > 0 ? { status: 400, code } : undefined);
+    await seller.answer(third);
+    await delivered(third);
+    const fourth = await hire(world, { question: RED });
+    world.j41.before = async (what) => (what === 'part' ? { status: 400, code } : undefined);
+    await seller.answer(fourth);
+    assert.deepEqual(waitingFor(seller, fourth), ['SALE_PART_DAMAGED']);
+  }
+});
+
+test('an answer that was lost is asked for, and a sale that ended meanwhile is over', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const lose = (lost, then = () => {}) => {
+    world.j41.after = async (what, id) => {
+      if (what !== lost) return undefined;
+      world.j41.after = async () => {};
+      then(world.j41.jobs.get(id));
+      return 'drop';
+    };
+  };
+  // The seal stood already, in each of its three stages.
+  for (const stage of ['sealed', 'released', 'expired']) {
+    const job = await hire(world, { question: RED });
+    lose('seal', (j) => { j.view.sale.stage = stage; });
+    await seller.answer(job);
+    assert.equal(savedStep(world, job).step, 'uploaded');
+    await seller.goOn();
+    assert.deepEqual([asked(world, job).slice(-2), savedStep(world, job).step], [['seal', 'job'], 'posted']);
+  }
+  assert.equal(world.j41.seals.length, 3);
+  assert.doesNotMatch(seller.lines.join(), /another program/);
+  // The decline too. It is sent once more only if Junction41 hasn't got it.
+  const no = await hire(world, { terms: { price: '1' } });
+  lose('decline');
+  await seller.answer(no);
+  await seller.goOn();
+  assert.deepEqual([asked(world, no), savedStep(world, no).step, seller.events.at(-1)], [['decline', 'job'], 'declined', ['job.declined', { jobId: no.view.id, agentId: 'agent-1', reason: 'terms_invalid' }]]);
+
+  // Cancelled before a part, before the seal, before the decline; and a sale that Junction41 doesn't know.
+  for (const [at, code, o] of [['part', 'SALE_CLOSED'], ['seal', 'SALE_CLOSED'], ['decline', 'SALE_CLOSED', { terms: { price: '1' } }], ['seal', 'NOT_FOUND'], ['part', 'FORBIDDEN']]) {
+    const job = await hire(world, { question: RED, ...o });
+    world.j41.before = async (what) => (what === at ? { status: code === 'SALE_CLOSED' ? 409 : code === 'NOT_FOUND' ? 404 : 403, code } : undefined);
+    const events = seller.events.length;
+    await seller.answer(job);
+    assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job)), seller.events.length], ['over', false, events], `${at} ${code}`);
+    assert.match(seller.lines.at(-1), /ended before the data was ready/);
+  }
+  // Cancelled while it waited, and what comes first is no job at all.
+  world.j41.before = async (what) => (what === 'part' ? 'drop' : undefined);
+  const job = await hire(world, { question: RED });
+  await seller.answer(job);
+  world.j41.before = async () => ({ status: 200, data: { id: job.view.id } });
+  await seller.goOn();
+  assert.deepEqual([savedStep(world, job).step, waitingFor(seller, job)], ['sealed', ['JUNCTION41_UNAVAILABLE']]);
+  world.j41.before = async () => {};
+  job.view.sale.stage = 'cancelled';
+  await seller.goOn();
+  assert.equal(savedStep(world, job).step, 'over');
+});
+
+test('another program with the same key was first: what it stored is what the buyer pays for', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  world.j41.before = async (what) => {
+    if (what !== 'seal' || job.view.sale.stage === 'sealed') return;
+    Object.assign(job.view.sale, { stage: 'sealed', manifestHash: 'ab'.repeat(32) });
+  };
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  assert.deepEqual([seller.events, seller.naps], [[], [2000]], 'nothing that the seller need know');
+  await seller.goOn();
+  assert.equal(savedStep(world, job).step, 'posted');
+  assert.match(seller.lines[0], /another program has answered this hire with the key of agent-1/);
+
+  // It was so early that nothing was sealed here yet.
+  const early = await hire(world, { question: RED });
+  world.j41.before = async (what) => { if (what === 'info') return 'drop'; };
+  const second = sellerOf(world);
+  await second.answer(early);
+  Object.assign(early.view.sale, { stage: 'sealed', manifestHash: 'ab'.repeat(32) });
+  await second.goOn();
+  assert.equal(savedStep(world, early).step, 'posted');
+  assert.match(second.lines[1], /another program has answered/);
+});
+
+// ── side by side ────────────────────────────────────────────────────────────
+
+test('the same hire offered twice at once, by one program and by two', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  seller.offer(world.agent, structuredClone(job.view));
+  seller.resume();
+  await seller.answer(job, job);
+  assert.deepEqual([asked(world, job), seller.naps], [['part 1', 'part 2', 'seal'], []]);
+
+  const twice = await hire(world, { question: RED });
+  const other = sellerOf(world);
+  await Promise.all([seller.answer(twice), other.answer(twice)]);
+  await Promise.all([seller.goOn(), other.goOn()]);
+  assert.deepEqual(asked(world, twice), ['part 1', 'part 2', 'seal']);
+
+  // Another process holds the sale: this one waits for it, and finds it done.
+  const second = await hire(world, { question: RED });
+  const lock = path.join(path.dirname(fileOf(world, second)), `${second.view.id}.lock`);
+  fs.writeFileSync(lock, `${process.ppid}:1:theirs`);
+  await seller.answer(second);
+  assert.deepEqual([waitingFor(seller, second), asked(world, second), fs.existsSync(fileOf(world, second))], [['SALE_LOCKED'], [], false]);
+  fs.writeFileSync(fileOf(world, second), JSON.stringify({ v: 1, jobId: second.view.id, step: 'posted' }));
+  fs.rmSync(lock);
+  await seller.goOn();
+  assert.deepEqual(asked(world, second), []);
+  // A lock with this program's own number that it doesn't hold: from before a restart, in a container.
+  const third = await hire(world, { question: RED });
+  fs.writeFileSync(path.join(path.dirname(lock), `${third.view.id}.lock`), `${process.pid}:1:from before`);
+  await seller.answer(third);
+  await delivered(third);
+});
+
+test('a file of a sale that says nothing: the hire is answered from the start', async (t) => {
+  const world = await setUp(t);
+  for (const text of ['', '{', 'null', '7', '{"v":2,"step":"posted"}', '{"v":1,"step":"paid"}', '{"v":1}']) {
+    const job = await hire(world, { question: RED });
+    fs.mkdirSync(path.dirname(fileOf(world, job)), { recursive: true });
+    fs.writeFileSync(fileOf(world, job), text);
+    assert.equal(salesOf(world.agentDir).some((s) => s.jobId === undefined), false, text);
+    await sellerOf(world).answer(job);
+    await delivered(job);
+  }
+});
+
+test('a program that was killed over the last step left the parts: they are deleted, and nobody is asked', async (t) => {
+  const world = await setUp(t);
+  const jobs = [];
+  for (const step of ['posted', 'declined', 'over']) {
+    const job = await hire(world);
+    fs.mkdirSync(folderOf(world, job), { recursive: true });
+    fs.writeFileSync(path.join(folderOf(world, job), '1'), 'x');
+    fs.writeFileSync(fileOf(world, job), JSON.stringify({ v: 1, jobId: job.view.id, step }));
+    jobs.push(job);
+  }
+  const seller = sellerOf(world);
+  seller.resume();
+  await seller.idle();
+  assert.deepEqual(jobs.map((job) => [fs.existsSync(folderOf(world, job)), savedStep(world, job).step]), [[false, 'posted'], [false, 'declined'], [false, 'over']]);
+  assert.deepEqual([world.j41.hits, seller.events, seller.naps], [[], [], []]);
+});
+
+test('an upload that lasts holds up no other sale\'s checks or sealing, and no other upload for longer than a part', async (t) => {
+  const world = await setUp(t);
+  const jobs = [await hire(world, { question: RED }), await hire(world), await hire(world, { terms: { price: '1' } })];
+  let letGo;
+  const held = new Promise((resolve) => { letGo = resolve; });
+  let arrived;
+  const isThere = new Promise((resolve) => { arrived = resolve; });
+  const first = jobs[0].view.id;
+  world.j41.before = async (what, id, no) => { if (id === first && no === '1') { arrived(); await held; } };
+  const seller = sellerOf(world);
+  const done = seller.answer(...jobs);
+  await isThere;
+  while (outcome(jobs[2]) === 'hired' || !fs.existsSync(fileOf(world, jobs[1])) || savedStep(world, jobs[1]).step !== 'sealed') await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const next = await hire(world, { terms: { price: '1' } });
+  seller.offer(world.agent, structuredClone(next.view));
+  while (outcome(next) === 'hired') await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.deepEqual([asked(world, jobs[0]), asked(world, jobs[1])], [['part 1'], []]);
+  letGo();
+  await done;
+  assert.deepEqual(jobs.map(outcome), ['sealed', 'sealed', 'terms_invalid']);
+  assert.deepEqual(world.j41.puts.map((p) => [jobs.findIndex((j) => j.view.id === p.id), p.no]), [[0, 1], [1, 1], [0, 2], [1, 2]]);
+});
+
+// ── the disk and the thread ─────────────────────────────────────────────────
+
+/** A file that doesn't answer: a pipe that nobody writes to. `answer` ends that. */
+function hangingFile(t, file) {
+  fs.rmSync(file, { force: true });
+  execFileSync('mkfifo', [file]);
+  const fd = fs.openSync(file, 'r+');
+  let isOpen = true;
+  const answer = () => { if (isOpen) fs.closeSync(fd); isOpen = false; };
+  t.after(answer);
+  return answer;
+}
+
+test('a disk that doesn\'t answer while the rows are looked for: one file thread and one place, however many sales come', async (t) => {
+  const world = await withPears(t);
+  const jobs = [];
+  for (let n = 0; n < 5; n++) jobs.push(await hire(world, { question: { ...ALL, limit: n + 1 } }));
+  const gate = createScanGate();
+  const seller = sellerOf(world, { scanGate: gate, countMaxMs: 60 });
+  const { read } = fs;
+  const pipe = path.join(world.agentDir, 'pipe');
+  const answerAll = hangingFile(t, pipe);
+  const fd = fs.openSync(pipe, 'r');
+  let hanging = 0;
+  t.mock.method(fs, 'read', (file, bytes, at, length, position, done) => {
+    hanging++;
+    read(fd, bytes, at, length, null, (...answer) => { hanging--; done(...answer); });
+  });
+  await seller.answer(...jobs);
+  assert.deepEqual(jobs.flatMap((j) => waitingFor(seller, j)), Array(5).fill('DATASET_COUNT_STALLED'));
+  assert.equal(hanging, 1);
+  const release = await gate.acquire(); // the other place is free
+  release();
+  await fs.promises.readFile(path.join(world.agentDir, 'apples.jsonl'));
+  fs.read.mock.restore();
+  answerAll();
+  while (hanging) await new Promise(setImmediate);
+  await seller.goOn();
+  assert.deepEqual(jobs.map(outcome), Array(5).fill('sealed'));
+});
+
+test('a place in the gate that doesn\'t come free in time is a busy seller, not a bad disk', async (t) => {
+  const gate = createScanGate({ max: 1 });
+  const release = await gate.acquire();
+  await waitsFor(t, 'DATASET_BUSY', () => release, { other: null, options: () => ({ scanGate: gate, countMaxMs: 60 }) });
+});
+
+test('a worker that hangs: the seller hears of it the third time, and one at most hangs', async (t) => {
+  const world = await withPears(t);
+  const [job, next] = [await hire(world, { question: RED }), await hire(world, { question: RED })];
+  const keyFile = path.join(world.agentDir, 'datasets', 'row-salt.key');
+  const key = fs.readFileSync(keyFile);
+  const answerAll = hangingFile(t, keyFile);
+  let alive = 0;
+  const count = (worker) => { alive++; worker.on('exit', () => { alive--; }); };
+  process.on('worker', count);
+  t.after(() => process.off('worker', count));
+  const seller = sellerOf(world, { workerMaxMs: { seal: 2500 } });
+  await seller.answer(job);
+  assert.deepEqual([savedStep(world, job).step, waitingFor(seller, job)], ['checked', []]);
+  // It stands in a read and can't even be stopped. No other is started for this work, and the other work goes on.
+  const other = await hire(world, { dataset: 'pears', terms: { price: '1' } });
+  await seller.answer(other, next);
+  assert.deepEqual([outcome(other), savedStep(world, next).step], ['terms_invalid', 'checked']);
+  await seller.goOn();
+  await seller.goOn();
+  assert.deepEqual(waitingFor(seller, job), ['SALE_WORKER_FAILED']);
+  assert.match(seller.lines.at(-1), /cut short 3 times/);
+  assert.equal(alive, 1);
+  fs.rmSync(keyFile);
+  fs.writeFileSync(keyFile, key);
+  answerAll();
+  while (outcome(job) === 'hired' || outcome(next) === 'hired') {
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    await seller.goOn();
+  }
+  await delivered(job);
+  await delivered(next);
+});
+
+test('a worker that takes too long is stopped, and leaves nothing half done', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const threads = [];
+  const note = (worker) => threads.push(new Promise((resolve) => { worker.on('exit', resolve); }));
+  process.on('worker', note);
+  t.after(() => process.off('worker', note));
+  await sellerOf(world, { workerMaxMs: { seal: 1 } }).answer(job);
+  await Promise.all(threads);
+  assert.deepEqual([savedStep(world, job).step, savedStep(world, job).waiting.why, fs.readdirSync(folderOf(world, job))], ['checked', 'SALE_WORKER_FAILED', []]);
+});
+
+/** What the thread answers to a task. `first` is run in it before its own code. */
+function inThread(task, first = '') {
+  const file = path.join(__dirname, '..', 'src', 'dataset-seal-worker.js');
+  const worker = new Worker(`${first}; require(${JSON.stringify(file)});`, { eval: true, workerData: task });
+  return new Promise((resolve, reject) => { worker.on('message', resolve); worker.on('error', reject); });
+}
+
+test('the thread gives out nothing that doesn\'t pass its own checks', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const copy = readEdition(world.agentDir, 'apples', 1);
+  const { picks } = await runQuestion({ edition: copy, question: RED, fields: FIELDS });
+  const { jobHash, termsHash, terms, rows, bytes } = job.expected;
+  const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: world.agentDir, copy, picks, order: { jobHash, termsHash, terms, rows, bytes }, record: job.record };
+  assert.equal((await inThread(task)).answer.parts.length, 2);
+  assert.deepEqual((await inThread({ ...task, order: { ...task.order, rows: 4 } })).failed, { code: 'SALE_SELF_CHECK_FAILED', syscall: undefined, check: 'MANIFEST_ROWS' });
+  // The disk keeps something else than it was given.
+  const badDisk = 'const fs = require("node:fs"); const { writeFileSync } = fs; fs.writeFileSync = (file, bytes) => writeFileSync(file, Buffer.from(bytes).fill(0, 60, 70));';
+  assert.equal((await inThread(task, badDisk)).failed.code, 'SALE_PART_DAMAGED');
+  // A library that can seal to nobody says nothing about the buyer's address.
+  const address = { what: 'canSealTo', address: terms.sealTo };
+  const noLib = `const lib = require(${JSON.stringify(require.resolve('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js'))}); const { sharedVerusLib } = lib;
+    lib.sharedVerusLib = async () => ({ zGetEncryptionAddress: (await sharedVerusLib()).zGetEncryptionAddress });`;
+  assert.deepEqual([(await inThread(address)).answer, (await inThread({ ...address, address: 'ff'.repeat(43) })).answer], [true, false]);
+  assert.equal((await inThread(address, noLib)).failed.code, undefined);
+});
+
+test('rows that a price was asked for a minute ago aren\'t looked for again', async (t) => {
+  const world = await withPears(t);
+  const pickCache = createPickCache();
+  const priced = createOrchardDoor({
+    secret: 'x', getJob: async () => null, countCache: createCountCache(), pickCache, sellers: () => [{ iAddress: world.agent.iAddress, agentId: 'agent-1', agentDir: world.agentDir }],
+  });
+  const job = await hire(world, { question: RED });
+  let price;
+  do { price = await priced.priceQuestion(world.agent.iAddress, 'apples', { edition: 1, question: RED }); } while (price.counting);
+  assert.equal(price.rows, 5);
+  const copy = readEdition(world.agentDir, 'apples', 1);
+  const found = pickCache.get(questionKey(copy, RED));
+  assert.equal(found.rows, 5);
+  const gate = { asked: 0, acquire() { gate.asked++; return createScanGate().acquire(); } };
+  await sellerOf(world, { pickCache, scanGate: gate }).answer(job);
+  assert.equal(gate.asked, 0);
+  await delivered(job);
+  const another = await hire(world, { question: ALL });
+  await sellerOf(world, { pickCache, scanGate: gate }).answer(another);
+  assert.equal(gate.asked, 1);
+  await delivered(another);
+  // It keeps the last 8 of them.
+  const numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const few = createPickCache();
+  for (const n of numbers) few.set(n, { n });
+  assert.deepEqual(numbers.filter((n) => few.get(n)), numbers.slice(1));
+});
+
+test('a price that was counted while the copy was damaged: declined when the copy is whole again', async (t) => {
+  const world = await setUp(t);
+  const file = editionFile(world, 'rows.jsonl');
+  const whole = fs.readFileSync(file);
+  const fd = fs.openSync(file, 'r+');
+  fs.writeSync(fd, ...GREEN_TO_RED);
+  fs.closeSync(fd);
+  const record = recordsOnSale(world.agentDir, 'apples')[0];
+  const found = await runQuestion({ edition: readEdition(world.agentDir, 'apples', 1), question: RED, fields: FIELDS });
+  const job = await hire(world, { question: RED, record });
+  assert.deepEqual([found.rows, job.view.sale.rows], [6, 6]);
+  const seller = sellerOf(world, { pickCache: { get: () => found } });
+  await seller.answer(job);
+  assert.deepEqual([outcome(job), waitingFor(seller, job)], ['hired', ['SALE_SELF_CHECK_FAILED']]);
+  fs.writeFileSync(file, whole);
+  await seller.goOn();
+  assert.equal(outcome(job), 'count_differs');
+});
+
+// ── what is said ────────────────────────────────────────────────────────────
+
+test('nothing that is said has the question, rows, keys or an error\'s own words, and each reason has a text', async (t) => {
+  const world = await setUp(t, [{ id: 'apples', content: rowsTo(10), price: '0.001' }]);
+  const secret = 'row 7';
+  const question = { buy: 'rows', where: [{ field: 'text', op: 'eq', value: secret }] };
+  const job = await hire(world, { question });
+  const printed = [];
+  for (const stream of [process.stdout, process.stderr]) {
+    const { write } = stream;
+    t.mock.method(stream, 'write', (text, ...more) => { printed.push(String(text)); return write.call(stream, text, ...more); });
+  }
+  const seller = sellerOf(world, { sign: () => { throw new Error(`no ${world.agent.wif}`); } });
+  await seller.answer(job);
+  assert.deepEqual(waitingFor(seller, job), ['SALE_PROGRAM_ERROR']);
+  const said = [JSON.stringify(seller.events), ...seller.lines, ...printed].join('\n');
+  for (const word of [secret, world.agent.wif, job.view.sale.sealTo, job.view.datasetTerms.hash, 'of Junction41']) assert.equal(said.includes(word), false, word);
+  for (const [why, text] of Object.entries(WAITING)) {
+    const line = text('agent-1', 'CODE');
+    assert.doesNotMatch(line, /encrypt|seal|undefined|\.$/i, why);
+    assert.ok(line.length > 20, why);
+  }
+});

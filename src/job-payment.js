@@ -7,6 +7,11 @@ function isDatasetJob(job) {
   return type === 'dataset';
 }
 
+/** A catalog's dataset that is sold sealed: the seller's program answers the hire (dataset-sale-seller.js), and nothing is started for it. */
+function isSealedSale(job) {
+  return Boolean(job && typeof job === 'object' && job.sale && typeof job.sale === 'object');
+}
+
 function jobPaymentReady(job, { allowUnpriced = false } = {}) {
   if (!job || typeof job !== 'object') return false;
   // A dataset hire is paid only when payment-combined has been verified.
@@ -22,4 +27,4 @@ function jobPaymentReady(job, { allowUnpriced = false } = {}) {
   return false;
 }
 
-module.exports = { jobPaymentReady, isDatasetJob };
+module.exports = { jobPaymentReady, isDatasetJob, isSealedSale };

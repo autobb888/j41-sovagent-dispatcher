@@ -244,6 +244,7 @@ const SCAN_MAX_IN_FLIGHT = 2;
 const SCAN_QUEUE_MAX = 32;
 const SCAN_BUSY_RETRY_AFTER_S = 5;
 const QUOTE_COUNT_CACHE_MAX = 1024;
+const PICK_CACHE_MAX = 8; // up to 20,000 places each
 const QUOTE_MISSES_PER_MINUTE = 60;
 const QUOTE_WINDOW_MS = 60_000;
 const QUOTE_CLIENTS_MAX = 10_000;
@@ -277,6 +278,11 @@ function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {
 /** The counts kept per content, fields and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
 function createCountCache() {
   return createLru(QUOTE_COUNT_CACHE_MAX);
+}
+
+/** Which rows the last few prices were for (dataset-question-count.js): a sale that follows needn't look for them again. */
+function createPickCache() {
+  return createLru(PICK_CACHE_MAX);
 }
 
 function createLru(max) {
@@ -459,7 +465,7 @@ function createOrchardDoor({
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
   // count in the same bounded LRU (its keys start 'contract-query|', never a file path, so neither reads the other's).
-  scanGate = createScanGate(), countCache = createCountCache(), priceWaitMs, priceClock,
+  scanGate = createScanGate(), countCache = createCountCache(), pickCache, priceWaitMs, priceClock,
 } = {}) {
   const file = docPath || path.join(__dirname, '..', 'templates', 'orchard-apples.json');
   const byteCap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DATASET_BYTES;
@@ -627,7 +633,7 @@ function createOrchardDoor({
   // of its own. But a price is free, so it never stands in the way of what is paid for: one count at a time asks for a
   // place in the shared gate, which leaves the other place alone, and 3 more wait here.
   const priceGate = createScanGate({ max: 1, queue: 3 });
-  const sizeOfQuestion = createQuestionCounts({ gated: (count) => gated(() => gated(count), priceGate), countCache, waitMs: priceWaitMs, clock: priceClock });
+  const sizeOfQuestion = createQuestionCounts({ gated: (count) => gated(() => gated(count), priceGate), countCache, pickCache, waitMs: priceWaitMs, clock: priceClock });
 
   /** A quote's count: from the kept counts, or one gated scan that this client's minute allows. */
   async function limitedCount(key, clientIp, count) {
@@ -1012,6 +1018,7 @@ module.exports = {
   primaryAddressesVia,
   createScanGate,
   createCountCache,
+  createPickCache,
   SCAN_BUSY_RETRY_AFTER_S,
   SCAN_MAX_IN_FLIGHT,
   SCAN_QUEUE_MAX,
