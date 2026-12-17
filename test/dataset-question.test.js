@@ -189,33 +189,57 @@ test('long rows that come after short ones are not kept beyond the limit either,
   assert.ok(more < 6_000_000, `${more} bytes`);
 });
 
-/** A clock that goes on by `step` ms each time it is looked at. */
+/** A clock that goes on by `step` ms each time it is looked at: once for each row, and at the end of each piece. */
 const stepping = (step) => { let time = 0; return () => { time += step; return time; }; };
 
-test('a question with a time limit stops after that much work; 6 rows of 10 s are 60 s', async (t) => {
-  const edition = plainCopy(t, `${rowsTo(6).join('\n')}\n`);
+test('a question with a time limit stops after that much work; 5 rows and the end, each of 10 s, are 60 s', async (t) => {
+  const edition = plainCopy(t, `${rowsTo(5).join('\n')}\n`);
   const slow = (question, maxMs, step = 10000) => ask(edition, question, { maxMs, clock: stepping(step) });
-  assert.equal((await slow({}, 60000)).rows, 6);
+  assert.equal((await slow({}, 60000)).rows, 5);
   const e = await refusal(slow({}, 59999));
   assert.equal(e.code, 'DATASET_QUESTION_TOO_SLOW');
   assert.equal(e.message, 'This question takes the seller\'s computer too long. Ask something simpler, or buy the whole dataset if it has a price.');
   // Putting them in order takes time as well, and who asks for no limit has none.
   assert.equal((await refusal(slow({ sort: { field: 'n', dir: 'desc' } }, 60000))).code, 'DATASET_QUESTION_TOO_SLOW');
-  assert.equal((await slow({ sort: { field: 'n', dir: 'desc' } }, undefined)).rows, 6);
+  assert.equal((await slow({ sort: { field: 'n', dir: 'desc' } }, undefined)).rows, 5);
 });
 
-test('the time that other work takes in its turns is not the question\'s', async (t) => {
+test('the time that other work takes is not the question\'s, in its turns and while a piece is read', async (t) => {
   const edition = plainCopy(t, `${rowsTo(50).join('\n')}\n`);
   let time = 0;
   let running = true;
+  t.after(() => { running = false; });
   const others = () => { time += 1_000_000; if (running) setImmediate(others); };
   setImmediate(others);
   // The disk answers at once, so nothing else runs while it is read.
-  const fileSystem = withRead(([fd, buffer, offset, length, position, done]) => { const n = fs.readSync(fd, buffer, offset, length, position); process.nextTick(() => done(null, n, buffer)); });
-  const answer = await ask(edition, {}, { fileSystem, maxMs: 1000, clock: () => { time += 20; return time; } });
-  running = false;
-  assert.equal(answer.rows, 50);
-  assert.ok(time > 10_000_000, `${time}`);
+  const atOnce = withRead(([fd, buffer, offset, length, position, done]) => { const n = fs.readSync(fd, buffer, offset, length, position); process.nextTick(() => done(null, n, buffer)); });
+  for (const [fileSystem, question] of [[atOnce, {}], [fs, {}], [fs, { sort: { field: 'n', dir: 'desc' } }]]) {
+    time = 0;
+    assert.equal((await ask(edition, question, { fileSystem, maxMs: 3000, clock: () => { time += 20; return time; } })).rows, 50);
+    assert.ok(time > 10_000_000, `${time}`);
+  }
+});
+
+test('work that is shorter than a turn counts too: every piece has its part', async (t) => {
+  // One row to a piece, and the clock goes on by 3 ms for the row and 3 ms for the end of the piece.
+  const edition = plainCopy(t, `${rowsTo(40, () => ({ text: 'x'.repeat(250000) })).join('\n')}\n`);
+  let looks = 0;
+  let time = 0;
+  const clock = () => { looks++; time += 3; return time; };
+  // Nobody takes a turn while it is read, so the reading is all that isn't counted.
+  assert.equal((await ask(edition, { q: 'not there' }, { maxMs: 400, clock })).rows, 0);
+  assert.ok(looks > 100, `${looks}`);
+  assert.equal((await refusal(ask(edition, { q: 'not there' }, { maxMs: 150, clock }))).code, 'DATASET_QUESTION_TOO_SLOW');
+});
+
+test('a question that is stopped from outside reads no further, and closes the file', async (t) => {
+  const edition = plainCopy(t, `${rowsTo(40, () => ({ text: 'x'.repeat(250000) })).join('\n')}\n`);
+  const stop = new AbortController();
+  let reads = 0;
+  let closed = 0;
+  const fileSystem = { ...withRead((args, read) => { reads++; if (reads === 3) stop.abort(new Error('enough')); read(...args); }), closeSync: (fd) => { closed++; fs.closeSync(fd); } };
+  assert.equal((await refusal(ask(edition, {}, { fileSystem, signal: stop.signal }))).message, 'enough');
+  assert.deepEqual([reads, closed], [3, 1]);
 });
 
 test('a copy with a line that is no row gives no answer, and the seller is told once', async (t) => {

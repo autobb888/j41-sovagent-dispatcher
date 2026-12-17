@@ -110,8 +110,8 @@ const signed = (body, secret, ts = now()) => ({
 });
 const pathOf = (seller, dataset) => `/j41/datasets/${seller}/${dataset}/price`;
 /** As Junction41 asks agent a about its apples, edition 1, unless something else is said. */
-function price(port, question, { seller = IA, dataset = 'apples', edition = 1, secret = SECRET.a } = {}) {
-  const body = JSON.stringify({ seller, dataset, edition, question });
+function price(port, question, { seller = IA, dataset = 'apples', edition = 1, secret = SECRET.a, ...more } = {}) {
+  const body = JSON.stringify({ seller, dataset, edition, question, ...more });
   return post(port, pathOf(seller, dataset), body, signed(body, secret));
 }
 const ROWS = { buy: 'rows', where: [] };
@@ -261,11 +261,11 @@ test('a question that can\'t be answered: 413, why, and the second time without 
   const long = (n) => JSON.stringify({ n, color: 'red', text: 'x'.repeat(250000) });
   let step = 0;
   let time = 0;
-  // 10 rows of 6 s are 60 s, and that is allowed.
-  for (const [code, why, lines, question, steps, fits] of [
-    ['DATASET_SALE_TOO_LARGE', /at most 20000 rows/, rowsTo(20001), ROWS, [0, 0], { limit: 10 }],
-    ['DATASET_SORT_TOO_LARGE', /too much memory/, Array.from({ length: 230 }, (_, n) => long(n)), { ...ROWS, sort: { field: 'text', dir: 'asc' } }, [0, 0], { limit: 10 }],
-    ['DATASET_QUESTION_TOO_SLOW', /^This question takes the seller's computer too long\. Ask something simpler, or buy the whole dataset if it has a price\.$/, rowsTo(10), ROWS, [6001, 6000], { q: 'row' }],
+  // 9 rows and the end, each of 6 s, are 60 s, and that is allowed.
+  for (const [code, why, lines, question, steps, fits, rows] of [
+    ['DATASET_SALE_TOO_LARGE', /at most 20000 rows/, rowsTo(20001), ROWS, [0, 0], { limit: 10 }, 10],
+    ['DATASET_SORT_TOO_LARGE', /too much memory/, Array.from({ length: 230 }, (_, n) => long(n)), { ...ROWS, sort: { field: 'text', dir: 'asc' } }, [0, 0], { limit: 10 }, 10],
+    ['DATASET_QUESTION_TOO_SLOW', /^This question takes the seller's computer too long\. Ask something simpler, or buy the whole dataset if it has a price\.$/, rowsTo(9), ROWS, [6001, 6000], { q: 'row' }, 9],
   ]) {
     await t.test(code, async (t2) => {
       const { gate, port } = await serve(t2, { agentA: { lines }, priceClock: () => { time += step; return time; } });
@@ -277,7 +277,7 @@ test('a question that can\'t be answered: 413, why, and the second time without 
       }
       assert.equal(gate.asked, 1);
       [, step] = steps;
-      assert.equal((await price(port, { ...question, ...fits })).json.rows, 10);
+      assert.equal((await price(port, { ...question, ...fits })).json.rows, rows);
     });
   }
 });
@@ -365,6 +365,78 @@ test('"too slow" is remembered for an hour, "too many rows" for good', async (t)
   assert.deepEqual([await said(few), gate.asked], ['answered', 3]);
   time += 1e12;
   assert.deepEqual([await said(few), await said(ROWS), gate.asked], ['answered', 'DATASET_SALE_TOO_LARGE', 3]);
+});
+
+test('"start": false asks only for what is known or being counted: at once, and nothing is started', async (t) => {
+  const { gate, port } = await serve(t);
+  const look = async (question) => { const r = await price(port, question, { start: false }); return [r.status, r.json.error ?? r.json]; };
+  assert.deepEqual(await look(RED), [404, 'DATASET_NOT_COUNTED']);
+  assert.equal(gate.asked, 0);
+  let open;
+  gate.hold = new Promise((resolve) => { open = resolve; });
+  const asked = price(port, RED);
+  while (gate.asked === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  const started = performance.now();
+  assert.deepEqual(await look(RED), [202, { counting: true }]);
+  assert.ok(performance.now() - started < 2000, 'it doesn\'t wait for the count');
+  open();
+  assert.equal((await asked).json.rows, 5);
+  assert.deepEqual((await look(RED))[1].rows, 5);
+  assert.deepEqual(await look({ ...RED, limit: 1 }), [404, 'DATASET_NOT_COUNTED']);
+  assert.equal(gate.asked, 1);
+  // Anything else in its place is no such question.
+  assert.equal((await price(port, { ...RED, limit: 1 }, { start: 0 })).json.rows, 1);
+});
+
+test('a count that stands still ends after 3 minutes in all, gives its place back, and is remembered for a minute only', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'price-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const a = await makeAgent(root, 'a');
+  const copy = { datasetId: 'apples', number: 1, sha256: 'a'.repeat(64), fields: FIELDS, rowsFile: path.join(a.copyOf(1), 'rows.jsonl') };
+  let time = 0;
+  let places = 0;
+  const sizeOf = createQuestionCounts({
+    gated: async (scan) => { places++; try { return await scan(); } finally { places--; } }, countCache: createCountCache(), clock: () => time,
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+  const look = () => sizeOf(copy, ROWS, { start: false });
+  // A disk that doesn't answer.
+  const { read } = fs;
+  const asked = [];
+  t.mock.method(fs, 'read', (...args) => { asked.push(args); });
+  const first = sizeOf(copy, ROWS);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(await first, { counting: true });
+  t.mock.timers.tick(175_999);
+  await settled();
+  assert.deepEqual([await look(), places], [{ counting: true }, 1]);
+  t.mock.timers.tick(1);
+  await settled();
+  const { error, message } = await look();
+  assert.deepEqual([error, places], ['DATASET_COUNT_STALLED', 0]);
+  assert.match(message, /^The seller's computer .*again later\.$/);
+  // When the disk does answer, nobody reads on.
+  read(...asked[0]);
+  await new Promise((resolve) => read(...asked[0].slice(0, 1), Buffer.alloc(1), 0, 1, 0, resolve));
+  await settled();
+  assert.equal(asked.length, 1);
+  fs.read.mock.restore();
+  time = 59_999;
+  assert.equal((await sizeOf(copy, ROWS)).error, 'DATASET_COUNT_STALLED');
+  time = 60_000;
+  assert.deepEqual(await look(), { error: 'DATASET_NOT_COUNTED', message: 'Nobody has counted this question.' });
+  assert.equal((await sizeOf(copy, ROWS)).rows, 10);
+});
+
+test('a count that stood still is a 503', async (t) => {
+  const { port } = await serve(t, { priceWaitMs: 50 });
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (work, ms, ...more) => real(work, ms === 180_000 ? 10 : ms, ...more));
+  const read = t.mock.method(fs, 'read', () => {});
+  const r = await price(port, RED);
+  read.mock.restore();
+  assert.deepEqual([r.status, r.json.error], [503, 'DATASET_COUNT_STALLED'], r.text);
 });
 
 test('the wait for a place is not the question\'s time', async (t) => {

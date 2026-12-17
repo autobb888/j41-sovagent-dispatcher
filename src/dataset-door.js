@@ -879,10 +879,11 @@ function createOrchardDoor({
     },
     /**
      * How many rows and bytes a question on one edition is. Only for a signed call of Junction41's. The edition is the
-     * one that is asked: for a while after a publish, Junction41 still sells the one before.
+     * one that is asked: for a while after a publish, Junction41 still sells the one before. With `start: false`, only
+     * what is known or being counted already.
      * @returns {Promise<{dataset, edition, editionSha256, rows, bytes} | {counting: true} | {error, message}>}
      */
-    async priceQuestion(iAddress, datasetId, { edition, question }) {
+    async priceQuestion(iAddress, datasetId, { edition, question, start }) {
       const refused = (message) => ({ error: 'DATASET_QUESTION', message });
       if (!Number.isSafeInteger(edition) || edition < 1) return refused('edition must be a whole number from 1.');
       const seller = sellerOf(iAddress);
@@ -894,7 +895,7 @@ function createOrchardDoor({
       const checked = checkQuestion(question, copy.fields);
       if (!checked.ok) return refused(checked.message);
       if (copy.kind === 'file' && checked.question.buy === 'rows') return refused('This dataset is sold as one file and has no rows.');
-      const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question));
+      const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question, { start: start !== false }));
       if (size.error || size.counting) return size;
       return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };
     },

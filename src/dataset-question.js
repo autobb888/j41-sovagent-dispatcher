@@ -23,20 +23,27 @@ const sortTooLarge = () => refusal('DATASET_SORT_TOO_LARGE', 'Sorting by this co
 const tooSlow = () => refusal('DATASET_QUESTION_TOO_SLOW', 'This question takes the seller\'s computer too long. Ask something simpler, or buy the whole dataset if it has a price.');
 
 /**
- * `maxMs` is about the question and not about what else runs, so the turns that other work gets here aren't counted. The
- * time until the disk answers is, with whatever runs meanwhile.
- * @returns {() => null|Promise<void>} null, or a promise to wait for when other work has waited long enough. It throws
- *   when the question has had more than `maxMs`.
+ * Gives other work its turns, and ends a question that has had `maxMs` of work for itself. What others do in their turns
+ * or while a piece is read isn't its work: call `begin` when it has something to do, and `end` before it reads on.
  */
 function turns(clock, maxMs) {
-  let last = clock();
+  let since;
   let worked = 0;
-  return () => {
-    const slice = clock() - last;
-    if (slice < TURN_MS) return null;
-    worked += slice;
+  const begin = () => { since = clock(); };
+  function count(now) {
+    worked += now - since;
     if (worked > maxMs) throw tooSlow();
-    return yieldToLoop().then(() => { last = clock(); });
+  }
+  return {
+    begin,
+    end: () => count(clock()),
+    /** @returns {null|Promise<void>} null, or a promise to wait for when other work has waited long enough */
+    next() {
+      const now = clock();
+      if (now - since < TURN_MS) return null;
+      count(now);
+      return yieldToLoop().then(begin);
+    },
   };
 }
 
@@ -109,7 +116,7 @@ function firstRows({ sort, limit }, compare, maxText) {
       for (let last = kept.length - 1; last > 0; last--) {
         [kept[0], kept[last]] = [kept[last], kept[0]];
         siftDown(kept, 0, last, compare);
-        await turn();
+        await turn.next();
       }
       return kept;
     },
@@ -120,8 +127,9 @@ function firstRows({ sort, limit }, compare, maxText) {
  * The answer to a question: how many rows, how many bytes they are with a line break after each, and where in the copy
  * each is, in the answer's order. The same rows as `pickRows` of the shared rules.
  * @param {{edition: object, question: object, fields: object[], fileSystem?: object, log?: (line: string) => void,
- *   maxMs?: number, clock?: () => number, maxSortText?: number}} o `edition` is what `readEdition` gives, and `question`
- *   what `checkQuestion` gives. `maxMs` is how long it may work, by `clock`; without it, as long as it takes.
+ *   maxMs?: number, clock?: () => number, maxSortText?: number, signal?: AbortSignal}} o `edition` is what `readEdition`
+ *   gives, and `question` what `checkQuestion` gives. `maxMs` is how long it may work, by `clock`; without it, as long as
+ *   it takes. When `signal` is aborted, it reads no further.
  * @returns {Promise<{rows: number, bytes: number, picks: {index: number, offset: number, length: number}[]}>} for the
  *   whole, the edition's own counts and no picks
  * @throws with .code DATASET_SALE_TOO_LARGE for more rows than one sale holds, DATASET_SORT_TOO_LARGE when the texts that
@@ -129,7 +137,7 @@ function firstRows({ sort, limit }, compare, maxText) {
  *   many bytes are too many is for the caller to say: it has the number.
  */
 async function runQuestion({
-  edition, question, fields, fileSystem = fs, log, maxMs = Infinity, clock = () => performance.now(), maxSortText = MAX_SORT_TEXT,
+  edition, question, fields, fileSystem = fs, log, maxMs = Infinity, clock = () => performance.now(), maxSortText = MAX_SORT_TEXT, signal,
 }) {
   const fits = rowTest(question, fields);
   if (question.buy === 'whole') return { rows: edition.rows, bytes: edition.bytes, picks: [] };
@@ -141,6 +149,8 @@ async function runQuestion({
   let offset = 0;
   try {
     reading: for await (const lines of lineListsOf(edition.rowsFile, fileSystem)) {
+      if (signal) signal.throwIfAborted();
+      turn.begin();
       for (const line of lines) {
         const row = parseRow(line);
         if (row === null) throw notARow(index + 1);
@@ -156,11 +166,15 @@ async function runQuestion({
         }
         index++;
         offset += line.length + 1;
-        const wait = turn();
+        const wait = turn.next();
         if (wait) await wait;
       }
+      turn.end();
     }
-    if (first) picks = (await first.inOrder(turn)).map(({ row, ...pick }) => pick);
+    if (first) {
+      turn.begin();
+      picks = (await first.inOrder(turn)).map(({ row, ...pick }) => pick);
+    }
   } catch (e) {
     throw copyError(edition.rowsFile, e, log);
   }

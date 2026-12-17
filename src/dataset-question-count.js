@@ -13,54 +13,73 @@ const { runQuestion } = require('./dataset-question');
 const PRICE_WAIT_MS = 4000;
 /** How long one count may work. Its place is for the other questions then. */
 const COUNT_MAX_MS = 60_000;
-/** A disk that was slow once must not refuse a question for weeks. */
-const TOO_SLOW_KEPT_MS = 3_600_000;
+/** How long it may take in all, with the turns of paid work and the reading. A disk that doesn't answer keeps no place. */
+const COUNT_MAX_TOTAL_MS = 180_000;
+/**
+ * How long an outcome is kept that is also about this computer: a disk that was slow once must not refuse a question for
+ * weeks. The second one says nothing about the question. It is kept so that who asks again hears it, and not "still
+ * counting" again and again.
+ */
+const KEPT_MS = { DATASET_QUESTION_TOO_SLOW: 3_600_000, DATASET_COUNT_STALLED: 60_000 };
 /** What is true of a question on one edition for good, or for this computer: asking again soon would only cost the same again. */
 const CANNOT_BE_ANSWERED = new Set(['DATASET_SALE_TOO_LARGE', 'DATASET_SORT_TOO_LARGE', 'DATASET_QUESTION_TOO_SLOW']);
 
 /**
  * @param {{gated: Function, countCache: {get: Function, set: Function}, waitMs?: number, clock?: () => number}} o
  *   `gated` runs a count when it is its turn, or returns an error when too many wait. `clock`, in ms, is for COUNT_MAX_MS
- *   and TOO_SLOW_KEPT_MS.
- * @returns {(copy: object, question: object) => Promise<object>} of a copy and a checked question: {rows, bytes},
- *   {counting: true} after `waitMs`, or {error, message}
+ *   and KEPT_MS.
+ * @returns {(copy: object, question: object, o?: {start?: boolean}) => Promise<object>} of a copy and a checked question:
+ *   {rows, bytes}, {counting: true} after `waitMs`, or {error, message}. With `start: false` it says at once what it
+ *   knows, and starts nothing: Junction41 asks so when nobody is waiting for the answer.
  */
 function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock = () => performance.now() }) {
   const running = new Map();
 
   /** Goes on when nobody waits any more. */
   async function count(key, copy, question) {
-    const answer = await gated(async () => {
-      try {
-        const { rows, bytes } = await runQuestion({ edition: copy, question, fields: copy.fields, maxMs: COUNT_MAX_MS, clock });
-        return { rows, bytes };
-      } catch (e) {
-        if (CANNOT_BE_ANSWERED.has(e.code)) return { error: e.code, message: e.message };
-        throw e;
-      }
+    const answer = await gated(() => {
+      const stop = new AbortController();
+      return within(COUNT_MAX_TOTAL_MS, sizeIn(copy, question, stop.signal), () => {
+        stop.abort();
+        return { error: 'DATASET_COUNT_STALLED', message: 'The seller\'s computer didn\'t get through with this question. Ask again later.' };
+      });
     });
-    if (answer.error !== 'DATASET_BUSY') {
-      countCache.set(key, { answer, until: answer.error === 'DATASET_QUESTION_TOO_SLOW' ? clock() + TOO_SLOW_KEPT_MS : Infinity });
-    }
+    if (answer.error !== 'DATASET_BUSY') countCache.set(key, { answer, until: clock() + (KEPT_MS[answer.error] ?? Infinity) });
     return answer;
   }
 
-  return async function sizeOf(copy, question) {
+  async function sizeIn(copy, question, signal) {
+    try {
+      const { rows, bytes } = await runQuestion({ edition: copy, question, fields: copy.fields, maxMs: COUNT_MAX_MS, clock, signal });
+      return { rows, bytes };
+    } catch (e) {
+      if (CANNOT_BE_ANSWERED.has(e.code)) return { error: e.code, message: e.message };
+      throw e;
+    }
+  }
+
+  return async function sizeOf(copy, question, { start = true } = {}) {
     // Two sellers may sell the same file under one name and number and declare other fields, and then q finds other rows.
     const key = ['question', questionHash(copy.datasetId, copy.number, question, hashes), copy.sha256, fieldsHash(copy.fields)].join('|');
     const kept = countCache.get(key);
     if (kept && clock() < kept.until) return kept.answer;
+    if (!start) return running.has(key) ? { counting: true } : { error: 'DATASET_NOT_COUNTED', message: 'Nobody has counted this question.' };
     if (!running.has(key)) {
       running.set(key, count(key, copy, question).finally(() => running.delete(key)));
     }
-    let timer;
-    const patience = new Promise((resolve) => { timer = setTimeout(resolve, waitMs, { counting: true }); });
-    try {
-      return await Promise.race([running.get(key), patience]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return within(waitMs, running.get(key), () => ({ counting: true }));
   };
+}
+
+/** What `work` gives, or what `late` gives after `ms` if it isn't done by then. */
+async function within(ms, work, late) {
+  let timer;
+  const patience = new Promise((resolve) => { timer = setTimeout(() => resolve(late()), ms); });
+  try {
+    return await Promise.race([work, patience]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 module.exports = { createQuestionCounts };

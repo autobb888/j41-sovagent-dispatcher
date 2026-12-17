@@ -26,6 +26,8 @@ const DATASET_ERROR_STATUS = {
   DATASET_SALE_TOO_LARGE: 413,
   DATASET_SORT_TOO_LARGE: 413,
   DATASET_QUESTION_TOO_SLOW: 413,
+  DATASET_NOT_COUNTED: 404,
+  DATASET_COUNT_STALLED: 503,
   DATASET_EDITION_CHANGED: 409,
   DATASET_TOO_LARGE: 413,
   DATASET_QUOTE_TOO_LARGE: 413,
@@ -137,10 +139,10 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
 }
 
 /**
- * POST /j41/datasets/<i-address>/<datasetId>/price {seller, dataset, edition, question}: Junction41 asks how many rows
- * and bytes a question is. Signed as its webhooks are, with the secret of that seller's webhook; the time is in the
+ * POST /j41/datasets/<i-address>/<datasetId>/price {seller, dataset, edition, question, start?}: Junction41 asks how many
+ * rows and bytes a question is. Signed as its webhooks are, with the secret of that seller's webhook; the time is in the
  * signature, so a call can't be used again later. Whoever else asks gets one answer, whatever was wrong: it doesn't say
- * which sellers are here. 202 {counting: true} means: ask again.
+ * which sellers are here. 202 {counting: true} means: ask again. With `start: false` nothing is counted that isn't yet.
  */
 async function serveDatasetPrice(req, res, iAddress, datasetId, agentWebhooks) {
   const raw = await readBody(req, res, DATASET_PRICE_BODY_LIMIT);
