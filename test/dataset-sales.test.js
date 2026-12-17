@@ -78,12 +78,16 @@ test('a file that can\'t be read stops the deleting, and the seller reads it onc
   assert.equal(w.said.length, 2);
 });
 
-test('an agent that never sold a dataset has nothing to delete', async (t) => {
+test('for an agent that never sold a dataset no thread is started: a dispatcher may have a hundred of them', async (t) => {
   const w = setUp(t);
   fs.rmSync(path.join(w.agentDir, 'datasets'), { recursive: true });
+  let threads = 0;
+  const count = () => { threads += 1; };
+  process.on('worker', count);
+  t.after(() => process.off('worker', count));
   w.sales.tend();
   await w.sales.idle();
-  assert.deepEqual([w.said, fs.existsSync(path.join(w.agentDir, 'datasets'))], [[], false]);
+  assert.deepEqual([threads, w.said, fs.existsSync(path.join(w.agentDir, 'datasets'))], [0, [], false]);
 });
 
 test('a sale is said to be sold once, for what the buyer signed', (t) => {

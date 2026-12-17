@@ -31,11 +31,11 @@ async function flushPoll() {
 }
 
 /**
- * Default + in_progress fetches — the pair `pollForJobs` always makes per agent.
+ * Default + in_progress + requested fetches — the three `pollForJobs` always makes per agent.
  * Disputed/rework fetches from the orphan reconciler (also inside pollForJobs)
  * are excluded so a duplicate 60s loop still shows up as a doubled count.
  */
-function pollPairCount(r) {
+function pollFetchCount(r) {
   return r.sdk.calls('getMyJobs').filter((c) => {
     const q = (c.args && c.args[0]) || {};
     return q.role === 'seller' && q.status !== 'disputed' && q.status !== 'rework';
@@ -653,11 +653,11 @@ test('webhook mode starts HTTP plus a 60s pollForJobs; banner is honest', async 
   assert.ok(!r.logged('Mode: WEBHOOK (event-driven)'),
     'old webhook-only banner must not remain');
 
-  const before = pollPairCount(r);
+  const before = pollFetchCount(r);
   r.clock.advance(60_000);
   await flushPoll();
-  const after = pollPairCount(r);
-  assert.equal(after - before, 2,
+  const after = pollFetchCount(r);
+  assert.equal(after - before, 3,
     'webhook mode must fire exactly one pollForJobs at the 60s interval');
 });
 
@@ -681,11 +681,11 @@ test('poll mode does not start a second 60s pollForJobs loop', async (t) => {
   assert.ok(!r.sideEffects.some((s) => s.call === 'startWebhookServer'),
     'poll mode must not start the webhook HTTP server');
 
-  const before = pollPairCount(r);
+  const before = pollFetchCount(r);
   r.clock.advance(60_000);
   await flushPoll();
-  const after = pollPairCount(r);
-  assert.equal(after - before, 2,
+  const after = pollFetchCount(r);
+  assert.equal(after - before, 3,
     'poll mode already has one 60s loop; a duplicate would fetch twice');
 });
 

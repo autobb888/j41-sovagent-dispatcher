@@ -12942,7 +12942,9 @@ async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath, sta
 /** Who ended the hire that this payment was for: both sides read it with the refund. Asked once, when it is filed. */
 async function endOfHireLeg(client, { legId, jobId }) {
   if (hireEndOf(legId) === 'again') return 'again';
-  return hireEndOf(legId, await client.getJob(jobId).catch(() => null));
+  let job = null;
+  try { job = await client.getJob(jobId); } catch { /* the refund is as good without it */ }
+  return hireEndOf(legId, job);
 }
 
 /** One report of one stranded refund txid. Returns true when J41 has recorded it. */

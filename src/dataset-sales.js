@@ -7,9 +7,10 @@
  * Nothing is ever accepted by hand for a sale, awaited for payment or started: Junction41 gives the buyer the data when
  * the payment is confirmed, whether this program runs then or not.
  */
+const fs = require('node:fs');
 const { saleAmount } = require('@junction41/sovagent-sdk/sovdata');
 const { createSaleSeller, createWorkshop, diskDetail, WAITING } = require('./dataset-sale-seller');
-const { DONE, isSaleOf, namesIn, openSales, pathsOf, readSale } = require('./dataset-sale-files');
+const { DONE, isSaleOf, namesIn, openSales, pathsOf, readSale, salesDir } = require('./dataset-sale-files');
 
 const HOUR_MS = 3600 * 1000;
 /** How often the files of finished sales are looked through. There may be 100,000 of them, so a thread of its own does it. */
@@ -43,6 +44,7 @@ function createSales({ firstTime, ...options }) {
   async function clean() {
     for (const agentInfo of agents()) {
       const dir = agentDir(agentInfo);
+      if (!fs.existsSync(salesDir(dir))) continue; // there may be a hundred agents that never sold a dataset
       try {
         await inWorker('deletePast', { agentDir: dir, now: now().getTime() });
         notCleaned.delete(agentInfo.id);
