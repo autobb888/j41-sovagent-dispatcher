@@ -29,7 +29,6 @@
  * being checked: how long that takes is up to others.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { saleTerms, saleAmount, checkQuestion, manifestHash, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
@@ -40,7 +39,7 @@ const { sameCurrency } = require('./dataset-price');
 const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
 const { DONE, JOB_ID, salesDir, namesIn, pathsOf, readSale } = require('./dataset-sale-files');
-const { acquireFileLock, releaseFileLock } = require('./file-lock');
+const { holdFile } = require('./file-lock');
 const { isSealedSale } = require('./job-payment');
 const { hashes } = require('./sovdata-hashes');
 
@@ -64,8 +63,6 @@ const LOST_PART_S = 60;
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
 const SIGNATURE_BLOCKS = 4;
 const BLOCK_S = 60;
-/** The times in a lock and in /proc are only so exact. */
-const CLOCK_SLACK_MS = 2000;
 const COUNT_MAX_MS = 180_000;
 /** How long each piece of work in the worker thread may take. */
 const WORKER_MAX_MS = { seal: 10 * 60_000, hashOfFile: 10 * 60_000, readPart: 120_000, canSealTo: 60_000, save: 60_000 };
@@ -299,43 +296,10 @@ function claim(agentDir, jobHash, jobId) {
   }
 }
 
-/** The locks that this process has, or is taking. */
-const held = new Set();
-
-/** When the process with this number was started, or 0 where /proc doesn't say. */
-function startOf(pid) {
-  // Hundredths of a second, from a start that isn't the computer's everywhere. So they are only compared with our own.
-  const ticksOf = (of) => {
-    const stat = fs.readFileSync(`/proc/${of}/stat`, 'utf8');
-    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
-  };
-  try { return Date.now() - process.uptime() * 1000 + (ticksOf(pid) - ticksOf(process.pid)) * 10; } catch { return 0; }
-}
-
-/**
- * The owner of this lock is gone, and its number was given to another process: to this one (after a restart in a
- * container), or to one that was started later than the lock was made, as after a restart of the computer.
- */
-function isLeftover(lock) {
-  const [pid, madeAt] = lock.split(':').map(Number);
-  const since = Math.max(Date.now() - os.uptime() * 1000, startOf(pid));
-  return pid === process.pid || madeAt < since - CLOCK_SLACK_MS;
-}
-
 async function lockSale(lock) {
-  if (held.has(lock)) throw wait('SALE_LOCKED');
-  held.add(lock);
-  try {
-    const mine = await acquireFileLock(lock, { timeoutMs: 100, staleMs: 50, isLeftover });
-    if (!mine) throw wait('SALE_LOCKED');
-    return () => {
-      releaseFileLock(lock, mine);
-      held.delete(lock);
-    };
-  } catch (e) {
-    held.delete(lock);
-    throw e;
-  }
+  const unlock = await holdFile(lock, { timeoutMs: 100, staleMs: 50 });
+  if (!unlock) throw wait('SALE_LOCKED');
+  return unlock;
 }
 
 /** How a sale has ended that stands like this at Junction41. */
@@ -849,4 +813,4 @@ function createSaleSeller({
   };
 }
 
-module.exports = { createSaleSeller, createWorkshop, diskDetail, readHire, jobHashOf, WAITING };
+module.exports = { createSaleSeller, createWorkshop, diskDetail, readHire, jobHashOf, WAITING, SEAL_NETWORK };

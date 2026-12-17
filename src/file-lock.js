@@ -35,6 +35,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { readGateIdentity, reclaimOrphanGate, testPause } = require('./gate-reclaim.js');
@@ -43,6 +44,8 @@ const { readGateIdentity, reclaimOrphanGate, testPause } = require('./gate-recla
 const DEFAULT_STALE_MS = 2000;
 const DEFAULT_TIMEOUT_MS = 5000;
 const GATE_STALE_MS = 2000;
+/** The times in a lock and in /proc are only so exact. */
+const CLOCK_SLACK_MS = 2000;
 
 /**
  * Publish a file at `dest` with its content already in it, or fail if it exists.
@@ -274,4 +277,47 @@ function releaseFileLock(lockPath, token) {
   return true;
 }
 
-module.exports = { acquireFileLock, acquireFileLockSync, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };
+/** The locks that this process has, or is taking. */
+const held = new Set();
+
+/** When the process with this number was started, or 0 where /proc doesn't say. */
+function startOf(pid) {
+  // Hundredths of a second, from a start that isn't the computer's everywhere. So they are only compared with our own.
+  const ticksOf = (of) => {
+    const stat = fs.readFileSync(`/proc/${of}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+  };
+  try { return Date.now() - process.uptime() * 1000 + (ticksOf(pid) - ticksOf(process.pid)) * 10; } catch { return 0; }
+}
+
+/**
+ * The owner of this lock is gone, and its number was given to another process: to this one (after a restart in a
+ * container), or to one that was started later than the lock was made, as after a restart of the computer.
+ */
+function isLeftover(lock) {
+  const [pid, madeAt] = lock.split(':').map(Number);
+  const since = Math.max(Date.now() - os.uptime() * 1000, startOf(pid));
+  return pid === process.pid || madeAt < since - CLOCK_SLACK_MS;
+}
+
+/**
+ * The same lock for one piece of work, also among the pieces of work of this process. Returns what gives it back, or null
+ * when it stays taken for `timeoutMs`.
+ */
+async function holdFile(lockPath, { timeoutMs, staleMs }) {
+  for (const deadline = Date.now() + timeoutMs; held.has(lockPath);) {
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => { setTimeout(r, 25); });
+  }
+  held.add(lockPath);
+  let mine = null;
+  try { mine = await acquireFileLock(lockPath, { timeoutMs, staleMs, isLeftover }); } finally {
+    if (!mine) held.delete(lockPath);
+  }
+  return mine && (() => {
+    releaseFileLock(lockPath, mine);
+    held.delete(lockPath);
+  });
+}
+
+module.exports = { holdFile, acquireFileLock, acquireFileLockSync, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };

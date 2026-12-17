@@ -23,6 +23,7 @@ const { parseRow, rowLeaf, layerSizes, hashPair, treeRoot, toHex, MAX_ROW_BYTES,
 const { hashes, treeHashes } = require('./sovdata-hashes');
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, DATASET_ID_RE, RESERVED_DATASET_IDS } = require('./data-setup');
+const { isMissing, ifThere } = require('./disk-files');
 
 const HASH_BYTES = 32;
 /** A JSON document is read whole, so it has a limit. A file of lines has none. */
@@ -62,16 +63,6 @@ const asideAt = (name) => Date.parse(name.replace(ASIDE, '\n$1:$2:$3.$4Z').split
 /** What a publish that was killed may have left beside its files (datasets-cli.js, writeFiles). */
 const HALF_WRITTEN = /^(?:catalog|editions|published)\.json\.\d+\.[0-9a-f]{8}\.tmp$/;
 
-/** Nothing has that name. Every other error says nothing about the file: it may be good, and be read in an hour. */
-const isMissing = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
-
-/** What `look` finds, or null where nothing has that name. Throws when it can't be said. */
-function ifThere(look) {
-  try { return look(); } catch (e) {
-    if (isMissing(e)) return null;
-    throw e;
-  }
-}
 const isThere = (file) => ifThere(() => fs.statSync(file)) !== null;
 
 /** A whole file, or null when there is none. The error when it can't be read names it: one from a bad sector doesn't by itself. */

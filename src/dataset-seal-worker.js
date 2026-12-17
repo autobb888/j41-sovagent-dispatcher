@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parentPort, workerData } = require('node:worker_threads');
+const { withFile, flushFolder, makeFolder, write, cleanUp, replace } = require('./disk-files');
 
 const HASH_BYTES = 32;
 const READ_BYTES = 1024 * 1024;
@@ -25,26 +26,6 @@ const failure = (code, more) => Object.assign(new Error(code), { code, ...more }
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 // ── files ───────────────────────────────────────────────────────────────────
-
-/** Opens a file or folder for `work`, and closes it whatever happens. An error names it: one from a bad sector doesn't by itself. */
-function withFile(file, flags, work) {
-  const fd = fs.openSync(file, flags, 0o600);
-  try { return work(fd); } catch (e) {
-    if (e.syscall) e.path ??= file;
-    throw e;
-  } finally { fs.closeSync(fd); }
-}
-
-/** A folder's names, on the disk itself. */
-const flushFolder = (folder) => withFile(folder, 'r', fs.fsyncSync);
-
-/** A whole file, on the disk itself. */
-function write(file, content, flags) {
-  withFile(file, flags, (fd) => {
-    fs.writeFileSync(fd, content);
-    fs.fsyncSync(fd);
-  });
-}
 
 /** The bytes of a file of this size and sha256, or null if it isn't that. */
 function readWhole(file, size, hash) {
@@ -71,24 +52,6 @@ function empty(folder) {
   for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
 }
 
-/** Cleans up after a failure. That one counts, and not what goes wrong here. */
-function cleanUp(work) {
-  try { work(); } catch { /* the next try does it */ }
-}
-
-/** A file in the place of the one before it, on the disk itself. */
-function replace(file, text) {
-  const next = `${file}.tmp`;
-  try {
-    write(next, text, 'w');
-    fs.renameSync(next, file);
-  } catch (e) {
-    cleanUp(() => fs.rmSync(next, { force: true }));
-    throw e;
-  }
-  flushFolder(path.dirname(file));
-}
-
 const isFull = (e) => e.code === 'ENOSPC' || e.code === 'EDQUOT';
 
 /**
@@ -96,8 +59,7 @@ const isFull = (e) => e.code === 'ENOSPC' || e.code === 'EDQUOT';
  * folder count by the file as it is, and by what is written now. Where they don't count they go, also to make room.
  */
 function save({ file, text, folder, hadParts, needsParts, isDone }) {
-  const made = fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (made) flushFolder(path.dirname(made));
+  makeFolder(folder);
   try { replace(file, text); } catch (e) {
     const helps = !needsParts && isFull(e);
     if (hadParts && !helps) throw e;
