@@ -10,8 +10,9 @@
  *     meta.json    what was copied, from where, and the hashes
  *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
  *                                      can prove a row of an edition that was published with it.
- *   <agentDir>/datasets/editions.json  of every dataset that was ever published: what its last number stands for, and the
- *                                      editions that went off sale in the last 24 hours. Written just before the catalog.
+ *   <agentDir>/datasets/editions.json  of every dataset that was ever published: what its last number stands for, and of
+ *                                      the last 24 hours the editions that went off sale and the prices that were replaced.
+ *                                      Written just before the catalog.
  *
  * Which editions are on sale is said by the catalog beside them, not by these folders.
  */
@@ -144,11 +145,11 @@ function checkNewSaltKey(agentDir, published, datasets) {
 
 const salt = (key, datasetId, number, index) => crypto.createHmac('sha256', key).update(`${datasetId}|${number}|${index}`).digest();
 
-/** The salt of a row, which goes to whoever buys that row. `index` counts from 0. Throws with .code DATASET_ROW_KEY_… */
-function rowSalt(agentDir, datasetId, number, index) {
+/** The salts of rows, which go to whoever buys those rows. `indexes` count from 0. Throws with .code DATASET_ROW_KEY_… */
+function rowSalts(agentDir, datasetId, number, indexes) {
   const { key, code, message } = lookForSaltKey(agentDir);
   if (!key) throw Object.assign(new Error(message), { code });
-  return salt(key, datasetId, number, index);
+  return indexes.map((index) => salt(key, datasetId, number, index));
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────
@@ -464,9 +465,34 @@ function publishedEditions(agentDir) {
 const offSaleOf = (entry, now) => (entry && Array.isArray(entry.offSale) ? entry.offSale : [])
   .filter((e) => isObject(e) && isNumber(e.number) && !(now().getTime() - Date.parse(e.since) >= DAY_MS));
 
+/** Of a record, what a hire is held against, or null when the dataset isn't on sale. */
+const saleOf = (record) => {
+  if (!record || record.status !== 'active') return null;
+  const { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice } = record;
+  return { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice };
+};
+const sameSale = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Of a dataset in editions.json: what was on sale until something of it changed, and whose 24 hours aren't over, `{since, record}`. */
+const replacedOf = (id, entry, now) => (entry && Array.isArray(entry.replaced) ? entry.replaced : [])
+  .filter((e) => isObject(e) && isObject(e.record) && e.record.datasetId === id && isObject(e.record.edition) && now().getTime() - Date.parse(e.since) < DAY_MS);
+
+/**
+ * The records of a dataset that a hire may name: the one on sale, and those that were replaced in the last 24 hours, the
+ * newest first. A buyer signs what they saw, and that may be the price of a minute ago.
+ * @returns {object[]|null} null when the catalog can't be read
+ */
+function recordsOnSale(agentDir, id, { now = () => new Date() } = {}) {
+  const records = publishedRecords(agentDir);
+  if (!records) return null;
+  const before = replacedOf(id, rememberedEditions(agentDir).get(id), now).map((e) => e.record).reverse();
+  return [saleOf(records.get(id)), ...before].filter((r) => r !== null);
+}
+
 /**
  * What editions.json says once these records are the catalog. Ask while the catalog before is still in its place: what
- * that one names and the new one doesn't was on sale until now, and joins its dataset's `offSale`.
+ * that one names and the new one doesn't was on sale until now, and joins its dataset's `offSale`. So does a price that
+ * the new one doesn't have, in `replaced`.
  */
 function editionsToRemember(agentDir, records, now) {
   const out = publishedEditions(agentDir);
@@ -479,7 +505,12 @@ function editionsToRemember(agentDir, records, now) {
     // Neither a number that is on sale nor the one that was until now has an older time.
     const offSale = offSaleOf(out.get(id), now).filter((e) => e.number !== was && !(record && e.number === record.edition.number));
     if (isOver) offSale.push({ number: was, since: now().toISOString() });
-    out.set(id, { ...(record ? editionOf(record) : out.get(id)), offSale: offSale.length > 0 ? offSale : undefined });
+    const [sold, sells] = [saleOf(before.get(id)), saleOf(record)];
+    const replaced = replacedOf(id, out.get(id), now).filter((e) => !sameSale(e.record, sold) && !sameSale(e.record, sells));
+    if (sold && !sameSale(sold, sells)) replaced.push({ since: now().toISOString(), record: sold });
+    out.set(id, {
+      ...(record ? editionOf(record) : out.get(id)), offSale: offSale.length > 0 ? offSale : undefined, replaced: replaced.length > 0 ? replaced : undefined,
+    });
   }
   return Object.fromEntries(out);
 }
@@ -735,7 +766,7 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 }
 
 module.exports = {
-  buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath,
-  toNext, rowSalt, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
+  buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, recordsOnSale,
+  toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

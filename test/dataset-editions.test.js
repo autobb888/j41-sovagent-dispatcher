@@ -14,7 +14,7 @@ const { hashes } = require('../src/sovdata-hashes');
 const { buildCatalog, validateCatalog } = require('../src/dataset-catalog');
 const { catalogPathFor } = require('../src/data-setup');
 const {
-  buildEdition, readEdition, publishedCopy, rowSalt, makeSaltKey, editionsToRemember, editionsRecordPath, pruneEditions, linesOf, scanRows,
+  buildEdition, readEdition, publishedCopy, rowSalts, makeSaltKey, editionsToRemember, recordsOnSale, editionsRecordPath, pruneEditions, linesOf, scanRows,
 } = require('../src/dataset-editions');
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -46,8 +46,8 @@ function publish(agentDir, ...metas) {
 }
 function publishAt(now, agentDir, ...metas) {
   const { bytes } = buildCatalog(metas.map((m) => ({
-    datasetId: m.datasetId, title: 'T', description: '', kind: m.kind, rows: m.rows, bytes: m.bytes, fields: m.fields, status: 'active',
-    ...(m.kind === 'file' ? { wholePrice: { currency: 'VRSC', amount: '1' }, fileName: 'a.txt', mediaType: 'text/plain' } : { pricing: { currency: 'VRSC', amount: '0.0001' } }),
+    datasetId: m.datasetId, title: m.title ?? 'T', description: '', kind: m.kind, rows: m.rows, bytes: m.bytes, fields: m.fields, status: m.status ?? 'active',
+    ...(m.kind === 'file' ? { wholePrice: { currency: 'VRSC', amount: '1' }, fileName: 'a.txt', mediaType: 'text/plain' } : { pricing: { currency: 'VRSC', amount: m.price ?? '0.0001' } }),
     edition: { number: m.number, date: m.date, sha256: m.sha256, ...(m.rowsRoot ? { rowsRoot: m.rowsRoot } : {}) },
   })));
   fs.mkdirSync(path.dirname(catalogPathFor(agentDir)), { recursive: true });
@@ -184,16 +184,19 @@ test('a row\'s salt is the key\'s HMAC of dataset, edition and row number, so no
   const agentDir = agent(t);
   await build(agentDir, put(agentDir, 'a.jsonl', '{"n":1}\n'));
   const key = fs.readFileSync(path.join(agentDir, 'datasets', 'row-salt.key'));
-  const salt = (...a) => Buffer.from(rowSalt(agentDir, ...a)).toString('hex');
-  assert.equal(salt('apples', 1, 0), crypto.createHmac('sha256', key).update('apples|1|0').digest('hex'));
-  const all = [['apples', 1, 0], ['apples', 1, 1], ['apples', 2, 0], ['pears', 1, 0], ['apples', 11, 0], ['apples', 1, 10]].map((a) => salt(...a));
-  assert.equal(new Set(all).size, all.length);
+  const hmac = (text) => crypto.createHmac('sha256', key).update(text).digest('hex');
+  const salts = (...a) => rowSalts(agentDir, ...a).map((s) => Buffer.from(s).toString('hex'));
+  const read = t.mock.method(fs, 'readFileSync');
+  assert.deepEqual(salts('apples', 1, [0, 10, 1]), [hmac('apples|1|0'), hmac('apples|1|10'), hmac('apples|1|1')]);
+  assert.equal(read.mock.callCount(), 1, 'the key is read once for many rows');
+  const all = [['apples', 1, [0, 1, 10]], ['apples', 2, [0]], ['pears', 1, [0]], ['apples', 11, [0]]].flatMap((a) => salts(...a));
+  assert.equal(new Set(all).size, 6);
   const other = agent(t);
   const named = (code) => (e) => e.code === code && /row-salt\.key.*backup/.test(e.message) && !/\.\./.test(e.message);
-  assert.throws(() => rowSalt(other, 'apples', 1, 0), named('DATASET_ROW_KEY_MISSING'), 'a key is never made while reading');
+  assert.throws(() => rowSalts(other, 'apples', 1, [0]), named('DATASET_ROW_KEY_MISSING'), 'a key is never made while reading');
   assert.equal(fs.existsSync(path.join(other, 'datasets')), false);
   fs.writeFileSync(path.join(agentDir, 'datasets', 'row-salt.key'), 'short');
-  assert.throws(() => rowSalt(agentDir, 'apples', 1, 0), named('DATASET_ROW_KEY_DAMAGED'));
+  assert.throws(() => rowSalts(agentDir, 'apples', 1, [0]), named('DATASET_ROW_KEY_DAMAGED'));
 });
 
 test('the key is on the disk, and its name too, before a copy is made with it', async (t) => {
@@ -221,7 +224,7 @@ test('the tree is the shared one, to the byte, for 1 to 70 rows', async (t) => {
   for (let n = 1; n <= 70; n++) {
     const lines = Array.from({ length: n }, (_, i) => `{"n":${i}}`);
     const m = await build(agentDir, put(agentDir, 'a.jsonl', lines.join('\n')), { id: `d-${n}` });
-    const leaves = Buffer.concat(lines.map((line, i) => rowLeaf(Buffer.from(line), rowSalt(agentDir, `d-${n}`, 1, i), hashes)));
+    const leaves = Buffer.concat(lines.map((line, i) => rowLeaf(Buffer.from(line), rowSalts(agentDir, `d-${n}`, 1, [i])[0], hashes)));
     const tree = Buffer.from(buildTree(leaves, hashes));
     assert.ok(fs.readFileSync(m.tree).equals(tree), `${n} rows`);
     assert.equal(m.rowsRoot, toHex(treeRoot(tree, n, hashes)), `${n} rows`);
@@ -528,6 +531,69 @@ test('each edition that went off sale stays for its own 24 hours, and then nothi
   const other = agent(t);
   publish(other, await build(other, put(other, 'a.jsonl', '{"n":1}\n')));
   assert.equal(JSON.parse(fs.readFileSync(editionsRecordPath(other), 'utf8')).apples.number, 1);
+});
+
+test('a price that was replaced can be hired for 24 hours more, also when the edition keeps its number', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  const first = await build(agentDir, source);
+  const pears = await build(agentDir, put(agentDir, 'p.jsonl', '{"n":0}\n'), { id: 'pears' });
+  const prices = (hour, id = 'apples') => recordsOnSale(agentDir, id, { now: later(hour) }).map((r) => [r.edition.number, r.pricing.amount]);
+  publishAt(later(0), agentDir, { ...first, price: '0.0001' }, pears);
+  assert.deepEqual(prices(0), [[1, '0.0001']]);
+  publishAt(later(1), agentDir, { ...first, price: '0.0002' }, pears);
+  fs.writeFileSync(source, '{"n":2}\n');
+  const second = await build(agentDir, source, { edition: 2 });
+  publishAt(later(5), agentDir, { ...second, price: '0.0002' }, pears);
+  assert.deepEqual(prices(5), [[2, '0.0002'], [1, '0.0002'], [1, '0.0001']], 'what is on sale now comes first');
+  const [, , old] = recordsOnSale(agentDir, 'apples', { now: later(5) });
+  assert.deepEqual([old.datasetId, old.kind, old.fields, old.rows, old.bytes, old.edition], ['apples', 'rows', FIELDS, 1, 8, { number: 1, date: DAY, sha256: first.sha256, rowsRoot: first.rowsRoot }]);
+  assert.deepEqual(prices(24.9), [[2, '0.0002'], [1, '0.0002'], [1, '0.0001']]);
+  assert.deepEqual(prices(25), [[2, '0.0002'], [1, '0.0002']]);
+  assert.deepEqual(prices(29), [[2, '0.0002']]);
+  assert.deepEqual(prices(5, 'pears'), [[1, '0.0001']], 'nothing of it changed');
+  // Taken off sale, retired or out of the catalog: still 24 hours. Retired before, it was not on sale.
+  publishAt(later(40), agentDir, { ...second, price: '0.0002', status: 'retired' });
+  assert.deepEqual([prices(40), prices(40, 'pears')], [[[2, '0.0002']], [[1, '0.0001']]]);
+  publishAt(later(41), agentDir, pears);
+  assert.deepEqual([prices(63.9), prices(64), prices(63.9, 'pears')], [[[2, '0.0002']], [], [[1, '0.0001']]]);
+  publishAt(later(100), agentDir, pears);
+  assert.equal(JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8')).apples.replaced, undefined, 'over, and forgotten');
+  // Nothing was ever sold under this name, and a catalog that can't be read says nothing.
+  assert.deepEqual(recordsOnSale(agentDir, 'plums', { now: later(100) }), []);
+  fs.writeFileSync(catalogPathFor(agentDir), '{');
+  assert.equal(recordsOnSale(agentDir, 'pears', { now: later(100) }), null);
+});
+
+test('a price that a stopped publish had written down as replaced gets its 24 hours from when it is', async (t) => {
+  const agentDir = agent(t);
+  const first = await build(agentDir, put(agentDir, 'a.jsonl', '{"n":1}\n'));
+  publishAt(later(0), agentDir, first);
+  const catalog = fs.readFileSync(catalogPathFor(agentDir));
+  publishAt(later(1), agentDir, { ...first, price: '3' });
+  fs.writeFileSync(catalogPathFor(agentDir), catalog); // killed before the catalog was in its place
+  publishAt(later(20), agentDir, { ...first, price: '3' });
+  const prices = (hour) => recordsOnSale(agentDir, 'apples', { now: later(hour) }).map((r) => r.pricing.amount);
+  assert.deepEqual(prices(20), ['3', '0.0001'], 'and once only');
+  assert.deepEqual(prices(43.9), ['3', '0.0001']);
+  assert.deepEqual(prices(44), ['3']);
+  // Back to the first price: it is on sale, and no longer one that was.
+  publishAt(later(21), agentDir, first);
+  assert.deepEqual(prices(21), ['0.0001', '3']);
+  // Another title is no other price.
+  publishAt(later(50), agentDir, { ...first, title: 'U' });
+  assert.deepEqual(prices(50), ['0.0001']);
+  // What is no earlier price in the file is passed over.
+  const saved = JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'));
+  const record = { ...recordsOnSale(agentDir, 'apples', { now: later(50) })[0], pricing: { currency: 'VRSC', amount: '7' } };
+  const since = later(50)().toISOString();
+  for (const replaced of ['x', 7, null, [null, 1, {}, { since }, { since, record: 1 }, { since, record: {} }, { since, record: { datasetId: 'apples' } }, { record }, { since: 'soon', record }, { since, record: { ...record, datasetId: 'pears' } }]]) {
+    fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ apples: { ...saved.apples, replaced } }));
+    assert.deepEqual(prices(50), ['0.0001'], JSON.stringify(replaced));
+    publishAt(later(50), agentDir, first);
+  }
+  fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ apples: { ...saved.apples, replaced: [{ since, record }] } }));
+  assert.deepEqual(prices(50), ['0.0001', '7']);
 });
 
 test('what is no time of an edition in editions.json is passed over, and the catalog\'s edition stays', async (t) => {
