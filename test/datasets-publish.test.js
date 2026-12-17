@@ -1653,18 +1653,17 @@ test('an order that waited while the dispatcher was off is answered with what wa
     };
     const order = (hours) => hire({ ...world, agentDir: h.dir }, { dataset: 'orchard-2026', change: (view) => { view.timestamps.created = ago(hours)().toISOString(); } });
     await publish(datasets[0], 30);
-    const [inTime, late, unknown] = [await order(1), await order(0.2), await order(90)];
-    unknown.view.timestamps = {};
+    const [inTime, late] = [await order(1), await order(0.2)];
     await publish(datasets[1], 24.5);
     const ahead = await order(-90); // by Junction41's clock
     await publish(datasets[2], 0);
     const seller = createSaleSeller({ ...world.options(), agentDir: () => h.dir, bus: {}, log: () => {} });
-    for (const job of [inTime, late, unknown, ahead]) seller.offer(world.agent, job.view);
+    for (const job of [inTime, late, ahead]) seller.offer(world.agent, job.view);
     await seller.idle();
     assert.equal(inTime.view.sale.stage, 'sealed', `${what}: ${inTime.view.sale.declineReason} ${inTime.view.sale.declineNote}`);
     assert.equal((await openSale(inTime)).manifest.edition, 1);
     assert.equal(ahead.view.sale.stage, 'sealed', `${what}: ${ahead.view.sale.declineReason}`);
-    for (const job of [late, unknown]) assert.equal(job.view.sale.declineReason, ended, `${what}: 24 hours are over when the buyer hires, or it isn't known when that was`);
+    assert.equal(late.view.sale.declineReason, ended, `${what}: 24 hours were over when the buyer hired`);
   }
 });
 

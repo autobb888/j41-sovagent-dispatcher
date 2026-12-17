@@ -604,8 +604,12 @@ test('a hire at the price of before counts for 24 hours, at the same edition and
     const record = recordsOnSale(world.agentDir, 'apples')[0];
     await publish(world.agentDir, [{ id: 'apples', ...next }], () => new Date(DAY));
     const jobs = [await hire(world, { record, question: RED }), await hire(world, { record, question: WHOLE })];
-    const change = (view) => { view.timestamps.created = new Date(DAY + 24 * HOUR).toISOString(); };
-    const late = [await hire(world, { record, question: RED, change }), await hire(world, { record, question: WHOLE, change })];
+    const hiredAt = async (created) => {
+      const change = (view) => { view.timestamps.created = created; };
+      return [await hire(world, { record, question: RED, change }), await hire(world, { record, question: WHOLE, change })];
+    };
+    const late = await hiredAt(new Date(DAY + 24 * HOUR).toISOString());
+    const longAgo = await hiredAt('1970-01-01T00:00:00.000Z'); // that can't be: Junction41 ends an order after 24 hours
     const seller = sellerOf(world);
     seller.hour = 23;
     world.j41.now = () => DAY + seller.hour * HOUR;
@@ -615,7 +619,9 @@ test('a hire at the price of before counts for 24 hours, at the same edition and
     await seller.answer(...late);
     const isGone = next.edition === 2 || next.status === 'retired';
     const isSame = next.currency === 'VRSC'; // the coin's name on the other chain, and the same price for a row
-    assert.deepEqual(late.map(outcome), isGone ? ['edition_gone', 'edition_gone'] : [isSame ? 'sealed' : 'terms_invalid', 'terms_invalid'], JSON.stringify(next));
+    seller.hour = 49;
+    await seller.answer(...longAgo);
+    for (const jobs of [late, longAgo]) assert.deepEqual(jobs.map(outcome), isGone ? ['edition_gone', 'edition_gone'] : [isSame ? 'sealed' : 'terms_invalid', 'terms_invalid'], JSON.stringify(next));
   }
 });
 
@@ -983,7 +989,7 @@ test('half an answer from Junction41 is none: the sale waits for the other half'
   const seller = sellerOf(world);
   const halves = [];
   for (const name of ['amount', 'currency', 'jobHash', 'buyerVerusId', 'datasetTerms', 'datasetTerms.canonical', 'datasetTerms.datasetId', 'sale.price', 'sale.rows', 'sale.bytes', 'sale.sealTo',
-    'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.sale', 'sale.hire', 'sale.hire.text', 'sale.hire.signature', 'sale.hire.form', 'sale.stage']) {
+    'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.sale', 'sale.hire', 'sale.hire.text', 'sale.hire.signature', 'sale.hire.form', 'sale.stage', 'timestamps', 'timestamps.created']) {
     const job = await hire(world, { question: RED });
     const keys = name.split('.');
     const last = keys.pop();
@@ -1075,17 +1081,18 @@ test('each wait is longer than the one before, up to 5 minutes, and is spoken of
 
 test('room at Junction41 that comes free in time is waited for, and else the buyer hears no at once', async (t) => {
   const allowance = (more) => ({ status: 409, code: 'STORAGE_ALLOWANCE', usedBytes: 5e8, allowedBytes: 5.2e8, neededBytes: 1e8, ...more });
-  const created = Date.parse('2026-12-17T00:00:00.000Z');
+  const created = Date.now() - HOUR;
+  const afterHire = (ms) => new Date(created + ms).toISOString();
   const { said } = await waitsFor(t, 'STORAGE_ALLOWANCE', (world, job) => {
-    job.view.timestamps.created = new Date(created).toISOString();
-    const all = [{}, { nextFreeAt: null }, { nextFreeAt: 'soon' }, { nextFreeAt: '2026-12-17T23:59:59.000Z' }];
+    job.view.timestamps.created = afterHire(0);
+    const all = [{}, { nextFreeAt: null }, { nextFreeAt: 'soon' }, { nextFreeAt: afterHire(24 * HOUR - 1000) }];
     world.j41.before = async (what, id) => (what === 'part' && id === job.view.id ? allowance(all.pop() || {}) : undefined);
     return () => { world.j41.before = async () => {}; };
   });
   assert.match(said, /all the room that you have at Junction41/);
-  for (const more of [{ nextFreeAt: '2026-12-18T00:00:00.000Z' }, { neededBytes: 6e8, nextFreeAt: null }]) {
+  for (const more of [{ nextFreeAt: afterHire(24 * HOUR) }, { neededBytes: 6e8, nextFreeAt: null }]) {
     const world = await setUp(t);
-    const job = await hire(world, { change: (v) => { v.timestamps.created = new Date(created).toISOString(); } });
+    const job = await hire(world, { change: (v) => { v.timestamps.created = afterHire(0); } });
     world.j41.before = async (what) => (what === 'part' ? allowance(more) : undefined);
     await sellerOf(world).answer(job);
     assert.equal(outcome(job), 'too_large');

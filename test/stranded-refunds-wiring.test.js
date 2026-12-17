@@ -1128,13 +1128,13 @@ test('W39e: many hires ended at once: who ended each is asked for a few at a tim
     await new Promise((resolve) => { setTimeout(resolve, id === 'job-00' ? 30 : 5); }); // the first one's answer comes last
     now -= 1;
     if (id === 'job-07') throw new Error('fetch failed');
-    return { id, status: 'cancelled', sale: { stage: id === 'job-03' ? 'declined' : 'closed', sealedAt: null } };
+    return { id, status: 'cancelled', sale: { stage: id === 'job-19' ? 'declined' : 'closed', sealedAt: null } };
   };
   await quiet(() => sweepStrandedRefunds(makeState(j, [])));
   assert.ok(most > 1 && most <= 8, `${most} at once`);
   const l = ledger();
   assert.deepEqual(Object.keys(l), ids.map((id) => `stranded:hire:${id}`));
-  assert.deepEqual(ids.filter((id) => /order that you declined/.test(l[`stranded:hire:${id}`].reason)), ['job-03']);
+  assert.deepEqual(ids.filter((id) => /order that you declined/.test(l[`stranded:hire:${id}`].reason)), ['job-19']);
   assert.deepEqual(ids.filter((id) => /hire that ended before it began/.test(l[`stranded:hire:${id}`].reason)), ['job-07']);
 });
 

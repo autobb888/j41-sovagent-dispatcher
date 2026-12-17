@@ -211,7 +211,7 @@ function isFor(record, job) {
 
 /** What the checks need of a job. Where one is missing, Junction41 has answered by half. */
 const NEEDED = ['jobHash', 'buyerVerusId', 'amount', 'currency', 'datasetTerms.datasetId', 'datasetTerms.canonical', 'sale.hire.text', 'sale.hire.signature',
-  'sale.hire.form', 'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.price', 'sale.sale', 'sale.sealTo', 'sale.rows', 'sale.bytes'];
+  'sale.hire.form', 'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.price', 'sale.sale', 'sale.sealTo', 'sale.rows', 'sale.bytes', 'timestamps.created'];
 const missingIn = (job) => NEEDED.find((name) => name.split('.').reduce((o, key) => o?.[key], job) == null);
 
 /**
@@ -349,12 +349,13 @@ function endedAs({ stage }, step) {
 
 /**
  * When the buyer hired, by Junction41. The order may have waited since then: while this program was off, or until the
- * seller let the buyer in. Never later than when it came here: Junction41's clock may be ahead of this one.
+ * seller let the buyer in. Never later than when it came here: Junction41's clock may be ahead of this one. And not more
+ * than 24 hours earlier: then Junction41 has ended it.
  */
 function hiredAt({ job, state: { since } }) {
   const here = Date.parse(since);
   const said = Date.parse(job && job.timestamps && job.timestamps.created);
-  return new Date(said < here ? said : here);
+  return new Date(Math.max(said < here ? said : here, here - SALE_MS));
 }
 
 // ── the seller ──────────────────────────────────────────────────────────────
