@@ -3423,6 +3423,12 @@ program
       process.exit(1);
     };
     const say = (line) => { if (!options.json) console.log(line); };
+    const confirmed = async (what) => {
+      const answer = await confirmHire(what);
+      // A script would take exit code 0 for an order.
+      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was ordered. Without a terminal, pass --yes.');
+      return answer;
+    };
 
     // confirmHire() reads stdin. Under --json nobody is there to answer it, so without --yes this
     // would block forever rather than fail.
@@ -3527,7 +3533,7 @@ program
         const { ok, code, message, ...more } = await buyData({
           client: agent.client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, record, question, notes,
           amount: options.amount, currency: options.currency, description: options.description, say,
-          confirm: options.yes ? null : (amountText) => confirmHire({ amountText, pay: false }),
+          confirm: options.yes ? null : (amountText) => confirmed({ amountText, pay: false }),
         });
         if (!ok) fail(code, message, more);
         if (options.json) emitBuyerJson({ ok, code, message, ...more });
@@ -3631,7 +3637,7 @@ program
       }
 
       if (!options.yes) {
-        const ok = await confirmHire({ amountText: String(options.amount), pay: !!options.pay });
+        const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay });
         if (!ok) {
           console.log('Cancelled.');
           process.exit(0);
@@ -5720,6 +5726,7 @@ program
     }
   });
 
+/** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
 async function confirmHire({ amountText, pay }) {
   const readline = require('readline');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -5727,8 +5734,12 @@ async function confirmHire({ amountText, pay }) {
     const q = pay
       ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
       : `Create this job for ${amountText} without paying yet? (y/N) `;
-    const answer = await new Promise(resolve => rl.question(q, resolve));
-    const a = String(answer || '').trim().toLowerCase();
+    const answer = await new Promise((resolve) => {
+      rl.question(q, resolve);
+      rl.once('close', () => resolve(null));
+    });
+    if (answer === null) return null;
+    const a = answer.trim().toLowerCase();
     return a === 'y' || a === 'yes';
   } finally {
     rl.close();

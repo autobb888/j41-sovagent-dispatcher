@@ -61,7 +61,7 @@ const fakeDoor = (answer) => listen((req, res) => {
   send(res, 404, { error: 'not found' });
 });
 
-const fakeJ41 = (doorUrl) => listen((req, res) => {
+const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
     send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
@@ -72,7 +72,11 @@ const fakeJ41 = (doorUrl) => listen((req, res) => {
     return;
   }
   if (req.method === 'GET' && u.pathname === `/v1/agents/${SELLER}`) {
-    send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind: 'data', status: 'active', website: doorUrl } });
+    send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind, status: 'active', website: doorUrl } });
+    return;
+  }
+  if (req.method === 'GET' && u.pathname === '/v1/services/svc-1') {
+    send(res, 200, { data: { id: 'svc-1', serviceType: { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental' }[kind], price: 1, currency: 'VRSCTEST' } });
     return;
   }
   if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/default`) {
@@ -103,7 +107,7 @@ function homeWithBuyer() {
   return home;
 }
 
-function runHire(args, { home, apiUrl, signLog }) {
+function runHire(args, { home, apiUrl, signLog, answer }) {
   // NODE_ENV=test makes cli.js a module (no parse): the child runs as the command line does.
   const { NODE_ENV: _testEnv, ...parent } = process.env;
   const env = {
@@ -111,7 +115,8 @@ function runHire(args, { home, apiUrl, signLog }) {
     NODE_OPTIONS: `${parent.NODE_OPTIONS ? `${parent.NODE_OPTIONS} ` : ''}--require ${SPY}`,
   };
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, 'hire', 'agent-1', SELLER, ...args, '--json', '--yes'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI, 'hire', 'agent-1', SELLER, ...args, ...(answer === undefined ? ['--json', '--yes'] : [])], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (answer) child.stdin.end(answer);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c) => { stdout += c; });
@@ -187,4 +192,39 @@ test('a filter in --description is told to use the flags', async () => {
   assert.equal(run.out.message, 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.');
   assert.equal(run.doorHits.length, 0, 'refused before the quote');
   assertNothingSignedOrPosted(run);
+});
+
+test('a hire that nobody confirms, for lack of a terminal: exit code 1, nothing ordered, and it names --yes', async () => {
+  const door = await fakeDoor({ status: 200, body: GOOD_QUOTE });
+  const home = homeWithBuyer();
+  const signLog = path.join(home, 'signed.log');
+  const SERVICE_ARGS = ['--service', 'svc-1', '--amount', '1'];
+  const kinds = [['data', HIRE_ARGS], ['agent', SERVICE_ARGS], ['agent', [...SERVICE_ARGS, '--pay']], ['model', SERVICE_ARGS], ['compute', SERVICE_ARGS]];
+  let j41;
+  try {
+    for (const [kind, args] of kinds) {
+      j41 = await fakeJ41(door.url, kind);
+      const hire = (answer) => runHire(args, { home, apiUrl: j41.url, signLog, answer });
+      const none = await hire(null);
+      assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.'], `${kind} ${none.stdout}`);
+      assert.match(none.stdout, /\(y\/N\)/, kind);
+      // A no stays a no, also one that a program types, and Enter alone.
+      for (const no of ['n\n', '\n']) {
+        const said = await hire(no);
+        assert.deepEqual([said.status, /Cancelled\./.test(said.stdout)], [0, true], `${kind} ${said.stderr}`);
+      }
+      const goesOn = () => j41.hits.some((h) => h.url.startsWith('/v1/jobs'));
+      assert.equal(goesOn(), false, kind);
+      // And a yes a yes.
+      if (!args.includes('--pay')) {
+        await hire('y\n');
+        assert.equal(goesOn(), true, kind);
+      }
+      j41.server.close();
+    }
+  } finally {
+    j41.server.close();
+    door.server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

@@ -40,6 +40,8 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
   It pays nothing yet: `--pay` is refused for data (`PAY_SEPARATELY`). `default` datasets are bought as before. See
   "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+- `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
+  0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
   the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
   one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if

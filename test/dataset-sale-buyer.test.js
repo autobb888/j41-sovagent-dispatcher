@@ -1089,7 +1089,7 @@ test('it doesn\'t begin where it can\'t end', async (t) => {
 // ── the program itself ──────────────────────────────────────────────────────
 
 /** `hire` as it is run. `killAt` is for fixtures/buyer-kill.js, `stdin` what the person types. */
-function run(world, args, { killAt = '', stdin = '', hasStarted = () => {}, dataset = ['--dataset', 'apples'], seller = world.agent.iAddress } = {}) {
+function run(world, args, { killAt = '', stdin = '', isTerminal = true, hasStarted = () => {}, dataset = ['--dataset', 'apples'], seller = world.agent.iAddress } = {}) {
   // With NODE_ENV=test, cli.js is a module and runs nothing.
   const { NODE_ENV: _, ...env } = process.env;
   const child = spawn(process.execPath, [CLI, 'hire', 'buyer-1', seller, ...dataset, ...args], {
@@ -1098,7 +1098,7 @@ function run(world, args, { killAt = '', stdin = '', hasStarted = () => {}, data
   });
   const out = { stdout: '', stderr: '' };
   for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
-  child.stdin.write(stdin); // and stays open, as a terminal does
+  child.stdin[isTerminal ? 'write' : 'end'](stdin); // a terminal's stays open
   hasStarted(child);
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }
@@ -1215,6 +1215,8 @@ test('for a person: what is bought, the question, and how it goes on', async (t)
   const no = await run(world, RED_ARGS, { stdin: 'n\n' });
   assert.deepEqual([no.code, world.j41.jobs.size], [0, 0], no.stderr);
   assert.match(no.stdout, /Rows: 13\n[^]*Where: color is "red"\n[^]*Total: 0\.01365 VRSCTEST\n[^]*0\.01365 VRSCTEST[^\n]*\(y\/N\)[^]*Nothing was ordered/);
+  const nobody = await run(world, RED_ARGS, { isTerminal: false });
+  assert.deepEqual([nobody.code, world.j41.jobs.size, nobody.stderr.trim().split('\n').at(-1)], [1, 0, '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.'], nobody.stdout);
   const yes = await run(world, [...RED_ARGS, '--sort', 'n:desc', '--limit', '3', '--description', 'For the orchard'], { stdin: 'y\n' });
   assert.deepEqual([yes.code, jobsOf(world)[0].description], [0, 'For the orchard'], yes.stderr);
   assert.match(yes.stdout, /Sort: n, descending\n[^]*Limit: 3\n[^]*The data is ready\. Pay for it by 2099-12-17 15:04 UTC: j41-dispatcher pay buyer-1 /);
