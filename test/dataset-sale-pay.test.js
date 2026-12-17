@@ -573,7 +573,10 @@ test('the file of an order that may be paid for is damaged or gone: nobody reads
   fs.rmSync(file);
   await held(true, 'the same, without a file');
   fs.renameSync(notes, `${notes}-away`);
-  assert.equal((await pay(world, id)).result.code, 'PAY_ORDERED_ELSEWHERE', 'nothing here tells of this order');
+  for (const there of [{}, { txid: ours, platformFeeTxid }]) {
+    Object.assign(payment, there);
+    assert.equal((await pay(world, id)).result.code, 'PAY_ORDERED_ELSEWHERE', 'nothing here tells of this order, paid or not');
+  }
   fs.writeFileSync(file, '{');
   for (const there of [{ txid: ours }, { platformFeeTxid }]) {
     Object.assign(payment, { txid: null, platformFeeTxid: null }, there);
