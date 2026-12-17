@@ -19457,13 +19457,15 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
   };
 }
 
-/** Record a broadcast. Atomic rename so a reader never sees a half-written stamp. */
+/** Record a broadcast, on the disk itself: it is there before the money moves. Atomic rename so a reader never sees a half-written stamp. */
 function saveWalletPending(agentId, record) {
+  const { makeFolder, write, flushFolder } = require('./disk-files.js');
   const p = walletPendingPath(agentId);
-  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+  makeFolder(path.dirname(p));
   const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
+  write(tmp, JSON.stringify(record, null, 2), 'w');
   fs.renameSync(tmp, p);
+  flushFolder(path.dirname(p));
 }
 
 /**

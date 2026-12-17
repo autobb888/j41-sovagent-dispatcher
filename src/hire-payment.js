@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { acquireFileLock, releaseFileLock } = require('./file-lock');
+const { flushFolder, makeFolder } = require('./disk-files');
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -53,7 +54,7 @@ const begun = (file) => {
   return note && note.state === 'building' ? null : note;
 };
 
-/** Whole and flushed, or not there at all. `first` fails when there is one already. */
+/** On the disk itself, whole and with its name, when this returns. `first` fails when there is one already. */
 function writeNote(file, note, { first = false } = {}) {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
@@ -64,6 +65,7 @@ function writeNote(file, note, { first = false } = {}) {
     } finally { fs.closeSync(fd); }
     if (first) fs.linkSync(tmp, file); else fs.renameSync(tmp, file);
   } finally { fs.rmSync(tmp, { force: true }); }
+  flushFolder(path.dirname(file));
 }
 
 /** The files of a folder; none only if there is no folder. */
@@ -152,6 +154,7 @@ const busy = (what, lockPath) => ({
 });
 const ofJob = (p, fn) => {
   const file = noteFile(p.dir, p.jobId);
+  makeFolder(p.dir);
   return locked(`${file}.lock`, p.lockMs || 2000, () => fn(file)).then((r) => (r === null ? busy(`Another process is paying ${told(p).what} right now.`, `${file}.lock`) : r.result));
 };
 
@@ -339,8 +342,12 @@ async function send(p, file, replaces) {
   // The old note is kept beside the new one, and there is no moment with no note.
   const old = replaces ? path.join(dir, `${jobId}.before-${retired(dir, jobId).length + 1}`) : null;
   if (old) fs.linkSync(file, old);
-  const putBack = () => { if (old) fs.renameSync(old, file); else fs.rmSync(file, { force: true }); };
-  try { writeNote(file, note, { first: !fs.existsSync(file) }); } catch (e) { if (old) fs.rmSync(old, { force: true }); throw e; }
+  const putBack = () => {
+    if (!old) { fs.rmSync(file, { force: true }); return; }
+    fs.renameSync(old, file); // does nothing where both are still the same file
+    fs.rmSync(old, { force: true });
+  };
+  try { writeNote(file, note, { first: !fs.existsSync(file) }); } catch (e) { putBack(); throw e; }
   const stamp = (txid) => stamps.save({ txid, at: Date.now(), kind, amount: p.amount, jobId, what: told(p).what, finish: told(p).report });
   const undo = () => {
     putBack();

@@ -9,6 +9,7 @@ const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
+const { makeFolder, replace } = require('./disk-files');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
 const GPU_OPEN = new Set(['in_progress', 'paused', 'delivered']);
@@ -82,8 +83,8 @@ function openRequest(dir) {
   }
 }
 function keepRequest(dir, id) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(requestFile(dir), id, { mode: 0o600 });
+  makeFolder(dir);
+  replace(requestFile(dir), id);
 }
 
 function unwrapExtension(raw) {

@@ -630,6 +630,40 @@ test('a disk that takes no note of the transaction: nothing is sent, and the job
   }
 });
 
+test('the order of a payment: the note is flushed, gets its name, its folder is flushed, and only then the money leaves', async () => {
+  const dir = tmp();
+  const a = wallet(dir);
+  const steps = [];
+  const open = new Map();
+  const real = { open: fs.openSync, fsync: fs.fsyncSync, link: fs.linkSync, rename: fs.renameSync };
+  fs.openSync = (file, ...more) => { const fd = real.open(file, ...more); open.set(fd, String(file)); return fd; };
+  fs.fsyncSync = (fd) => { real.fsync(fd); const at = open.get(fd); steps.push(at === dir ? 'flush the folder' : /\.tmp$/.test(at) ? 'flush the note' : `flush ${at}`); };
+  fs.linkSync = (from, to) => { real.link(from, to); if (to.endsWith(`${JOB}.json`)) steps.push('name'); };
+  fs.renameSync = (from, to) => { real.rename(from, to); if (to.endsWith(`${JOB}.json`)) steps.push('name'); };
+  const { send } = a.args;
+  a.args.send = (onBuilt) => send(async (...built) => { await onBuilt(...built); steps.push('send'); });
+  try { assert.equal((await payJobOnce(a.args)).ok, true); } finally { Object.assign(fs, { openSync: real.open, fsyncSync: real.fsync, linkSync: real.link, renameSync: real.rename }); }
+  const write = ['flush the note', 'name', 'flush the folder'];
+  assert.deepEqual(steps.slice(0, 7), [...write, ...write, 'send']);
+});
+
+test('the folder cannot be flushed: nothing is sent, and what was there before the payment is there again', async () => {
+  for (const earlier of [null, { state: 'unclear', txid: TXID }]) {
+    for (const at of [1, 2]) { // the note before the transaction is built, and the one with it
+      const dir = tmp();
+      if (earlier) cutOff(dir, OLD(), earlier);
+      const before = earlier && fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8');
+      const a = wallet(dir, { args: { again: true, lookup: async () => { throw notFound(); } }, tx: TX2 });
+      const { fsyncSync } = fs;
+      let n = 0;
+      fs.fsyncSync = (fd) => { if (fs.fstatSync(fd).isDirectory() && (n += 1) === at) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return fsyncSync(fd); };
+      try { await assert.rejects(payJobOnce(a.args), /EIO/); } finally { fs.fsyncSync = fsyncSync; }
+      assert.deepEqual([a.log.includes('send'), fs.readdirSync(dir)], [false, earlier ? [`${JOB}.json`] : []], `${at}`);
+      if (earlier) assert.equal(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'), before);
+    }
+  }
+});
+
 test('cut off before the transaction was made: nothing can have gone out, so the next run pays', async () => {
   const dir = tmp();
   cutOff(dir, Date.now(), { state: 'building' });

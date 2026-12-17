@@ -32,8 +32,8 @@ const flushFolder = (folder) => withFile(folder, 'r', fs.fsyncSync);
 
 /** A folder, only for its owner, with those above it. */
 function makeFolder(folder) {
-  const made = fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (made) flushFolder(path.dirname(made));
+  const made = fs.mkdirSync(folder, { recursive: true, mode: 0o700 }); // the first of those that were missing
+  for (let at = path.resolve(folder); made && at.startsWith(path.resolve(made)); at = path.dirname(at)) flushFolder(path.dirname(at));
 }
 
 /** A whole file, on the disk itself. */

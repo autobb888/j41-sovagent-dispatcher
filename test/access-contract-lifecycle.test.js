@@ -15,7 +15,7 @@ fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { ed25519 } = require('@noble/curves/ed25519');
 const SP = require('../src/spend-policy');
-const { activeWorld, chatAnswer, sats, amt } = require('./helpers/buyer-world');
+const { activeWorld, buyerWorld, ask, chatAnswer, sats, amt } = require('./helpers/buyer-world');
 
 const CHAT = '/v1/chat/completions';
 const chat = (content = 'hi there', more = {}) => ({ method: 'POST', path: CHAT, headers: {}, body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content }], ...more }) });
@@ -34,6 +34,31 @@ function age() {
 const topUp = (t, amount) => { age(); return t.engine.topUp(t.localId, amount); };
 
 test.beforeEach(() => SP._resetDispatcherRateLimit(false));
+
+test('the first payment and a top-up are noted on the disk itself, with the file\'s name, before the money leaves', async () => {
+  const real = { open: fs.openSync, fsync: fs.fsyncSync, rename: fs.renameSync };
+  const paths = new Map();
+  const flushed = new Set(); // the inodes
+  let named = 'not yet'; // of the contract's file: 'renamed' until its folder is flushed
+  fs.openSync = (file, ...more) => { const fd = real.open(file, ...more); paths.set(fd, String(file)); return fd; };
+  fs.fsyncSync = (fd) => { real.fsync(fd); flushed.add(fs.fstatSync(fd).ino); if (paths.get(fd).endsWith('/contracts')) named = 'flushed'; };
+  fs.renameSync = (from, to) => { real.rename(from, to); if (/contracts\/[0-9a-f]{64}\.json$/.test(to)) named = 'renamed'; };
+  const seen = [];
+  const look = (t) => { // right before each send
+    const file = path.join(t.store.dir, 'contracts', `${t.store.list()[0].nonce}.json`);
+    const r = JSON.parse(fs.readFileSync(file, 'utf8'));
+    seen.push([Boolean(r.payIntent), (r.topups || []).length, flushed.has(fs.statSync(file).ino), named]);
+    return null;
+  };
+  try {
+    const t = await buyerWorld();
+    t.walletError = () => look(t);
+    t.localId = ask(t).localId;
+    assert.equal(await t.engine.whenDone(t.localId), 'active');
+    await topUp(t, '2');
+  } finally { Object.assign(fs, { openSync: real.open, fsyncSync: real.fsync, renameSync: real.rename }); }
+  assert.deepEqual(seen, [[true, 0, true, 'flushed'], [true, 1, true, 'flushed']]);
+});
 
 test('a top-up within the gate\'s cooldown of the last send is refused as retryable, and sends nothing', async () => {
   const t = await activeWorld();

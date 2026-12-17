@@ -71,6 +71,21 @@ test('pay --json: one object, and one payment; the same again says the same', as
   hidesSecrets(world, first, second);
 });
 
+test('before the money for data leaves, the order, the note and the wallet\'s stamp are on the disk itself', async (t) => {
+  for (const [what, args, begin] of [['pay', ({ id }) => ['pay', 'buyer-1', id], ordered], ['hire --pay', ({ world }) => hireArgs(world), async (tt) => ({ world: await scene(tt) })]]) {
+    const order = await begin(t);
+    const { world } = order;
+    const report = path.join(world.home, 'on-disk.json');
+    const out = await run(world, [...args(order), '--json', '--yes'], { env: { NODE_OPTIONS: `--require ${path.join(__dirname, 'fixtures', 'on-disk.js')}`, ON_DISK_AT: '/v1/tx/broadcast', ON_DISK_REPORT: report } });
+    const { ok, jobId } = said(out, what);
+    assert.equal(ok, true, what);
+    const { lost, flushed } = JSON.parse(fs.readFileSync(report, 'utf8'));
+    assert.deepEqual(lost, [], `${what}: not on the disk yet`);
+    for (const file of [`payments/${jobId}.json`, 'agents/buyer-1/wallet-pending.json', 'spend-ledger.jsonl']) assert.ok(flushed.includes(file), `${what}: ${file} isn't among ${flushed}`);
+    if (what !== 'pay') assert.ok(flushed.some((f) => /^agents\/buyer-1\/data-purchases\/.*\.json$/.test(f)), `${flushed}`);
+  }
+});
+
 test('pay for a person: it asks once, and a no is a no', async (t) => {
   const { world, id } = await ordered(t);
   const no = await run(world, ['pay', 'buyer-1', id], { stdin: 'n\n' });

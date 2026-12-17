@@ -46,6 +46,8 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
   names the block. For a payment that an older version started, `--pay-again` works after two hours instead of ten minutes.
+- Everything that tells of a payment is on the disk itself before the money leaves, also for contracts and top-ups: after a
+  power cut the next run finds it, and can't pay a second time.
 - `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
   0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while

@@ -569,6 +569,10 @@ function createBuyerEngine({
     store.update(nonce, (r) => Object.assign(r, patch));
     store.flush();
   }
+  function saveBeforePaying(nonce, patch) {
+    store.update(nonce, (r) => Object.assign(r, patch));
+    store.saveOnDisk(nonce);
+  }
 
   const closing = new Map();
   const refusals = new Map();
@@ -1022,7 +1026,7 @@ function createBuyerEngine({
     if (!g.allowed) return finish(nonce, 'gate_refused', g.reason);
     const outputs = [{ address: rec.pay, amount: Number(rec.price) }];
     if (toSats(rec.fee) > 0n) outputs.push({ address: rec.feePay, amount: Number(rec.fee) });
-    save(nonce, { payIntent: { at: now(), outputs } });
+    saveBeforePaying(nonce, { payIntent: { at: now(), outputs } });
     let sent;
     try {
       sent = sendOutcome(await wallet.send(outputs), null);
@@ -2696,7 +2700,7 @@ function createBuyerEngine({
     const outputs = [{ address: r.pay, amount: Number(value) }];
     if (toSats(fee) > 0n) outputs.push({ address: r.feePay, amount: Number(fee) });
     const i = (r.topups || []).length;
-    save(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] });
+    saveBeforePaying(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] });
     let sent;
     try {
       sent = sendOutcome(await wallet.send(outputs), null);

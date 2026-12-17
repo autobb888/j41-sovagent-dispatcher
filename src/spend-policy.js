@@ -19,6 +19,7 @@ const { loadDispatcherConfig } = require('./config-loader.js');
 const { untrusted } = require('./untrusted.js');
 const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
 const { parseVrscAmount } = require('./wallet.js'); // string→Number-sats (checked, capped 2^50)
+const { flushFolder } = require('./disk-files.js');
 
 const J41_DIR = path.join(os.homedir(), '.j41');
 const DISPATCHER_DIR = path.join(J41_DIR, 'dispatcher');
@@ -704,8 +705,10 @@ function appendLedger(obj) {
   const line = JSON.stringify(obj) + '\n';
   _withLedgerLock(() => {
     fs.mkdirSync(path.dirname(SPEND_LEDGER_PATH), { recursive: true });
+    const isNew = !fs.existsSync(SPEND_LEDGER_PATH);
     const fd = fs.openSync(SPEND_LEDGER_PATH, 'a'); // EISDIR / ENOSPC surface here
-    try { fs.writeSync(fd, line); } finally { fs.closeSync(fd); }
+    try { fs.writeSync(fd, line); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    if (isNew) flushFolder(path.dirname(SPEND_LEDGER_PATH));
   });
 }
 

@@ -21,6 +21,7 @@ const idOf = (rawhex) => {
 };
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, 'fixtures', 'buyer-kill.js');
+const ON_DISK = path.join(__dirname, 'fixtures', 'on-disk.js');
 const JOB = '11111111-2222-4333-8444-555555555555';
 const BUYER = 'iBuyerTest111111111111111111111111';
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
@@ -93,10 +94,10 @@ async function scene(t, over = {}) {
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */
-  const run = (args, { kill = false, deaf = false, at = '' } = {}) => new Promise((resolve) => {
+  const run = (args, { kill = false, deaf = false, at = '', env = {} } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
     const child = spawn(process.execPath, [CLI, ...args, '--json', '--yes'], {
-      env: { ...parent, HOME: home, J41_API_URL: url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}` }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...parent, HOME: home, J41_API_URL: url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     s.onBroadcast = kill === true ? 'hang' : s.onBroadcast;
     s.killAfterReport = kill === 'after the report';
@@ -127,7 +128,7 @@ async function scene(t, over = {}) {
   });
   /** What the spend limits count for this job. */
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'send-history.json'), 'utf8')).perJob[`payment:${JOB}`] || [];
-  return { s, run, script, stamps, ledger };
+  return { s, run, script, stamps, ledger, home };
 }
 
 const paysOnce = (s) => {
@@ -184,6 +185,19 @@ test('pay: killed before and after every write and every call: the next pay ends
 test('extend: killed before and after every write and every call: one extension, and one transaction that pays it', async (t) => {
   const writes = await cutOffEverywhere(t, ['extend', 'agent-1', JOB, '--amount', '1'], (s) => { s.job.status = 'in_progress'; });
   assert.ok(writes >= 6, `its note and the wallet's stamp, ${writes} writes`);
+});
+
+test('before the money leaves, everything that tells of it is on the disk itself, with its name: no power cut can take it', async (t) => {
+  for (const [command, status, note] of [[['pay', 'agent-1', JOB], 'accepted', `payments/${JOB}.json`], [['extend', 'agent-1', JOB, '--amount', '1'], 'in_progress', `payments/extensions-${JOB}/ext-1.json`]]) {
+    const { s, run, home } = await scene(t);
+    s.job.status = status;
+    const report = path.join(home, 'on-disk.json');
+    const done = await run(command, { env: { NODE_OPTIONS: `--require ${ON_DISK}`, ON_DISK_AT: '/v1/tx/broadcast', ON_DISK_REPORT: report } });
+    assert.equal(done.out.ok, true, done.out.message);
+    const { lost, flushed } = JSON.parse(fs.readFileSync(report, 'utf8'));
+    assert.deepEqual(lost, [], `${command[0]}: not on the disk yet`);
+    for (const file of [note, 'agents/agent-1/wallet-pending.json', 'spend-ledger.jsonl']) assert.ok(flushed.includes(file), `${command[0]}: ${file} isn't among ${flushed}`);
+  }
 });
 
 test('pay: a payment that the network never takes is sent again until it can never go through; only then --pay-again makes a new one', async (t) => {
