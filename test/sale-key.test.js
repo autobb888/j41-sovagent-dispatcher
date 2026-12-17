@@ -18,7 +18,7 @@ const keystore = require('../src/keystore');
 const { encryptAllKeys, decryptAllKeys } = require('../src/keys-migrate');
 const { writeKeysFile } = require('../src/keys-file');
 const { ensureSeed } = require('../src/seal-address-store');
-const { saleKey } = require('../src/sale-key');
+const { saleKey, mustOpen } = require('../src/sale-key');
 
 const BUYER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
 const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
@@ -128,6 +128,17 @@ test('encrypt-keys and decrypt-keys: the secret is the same, and is never left t
   assert.equal(keystore.isUnlocked(), false);
   assert.equal((await saleKey(dir, SALE)).addressHex, addressHex);
   assert.deepEqual(Object.keys(JSON.parse(read(seedFile(dir)))), ['v', 'seedHex']);
+});
+
+test('before anybody pays: whether this computer can open it, or that it can\'t be said now', async (t) => {
+  const dir = folder(t);
+  unlock(dir);
+  const { addressHex } = await saleKey(dir, SALE);
+  const purchase = { seller: SELLER, terms: { sale: 7, sealTo: addressHex } };
+  await mustOpen(dir, BUYER, purchase);
+  for (const other of [{ ...purchase, seller: OTHER }, { ...purchase, terms: { sale: 8, sealTo: addressHex } }]) await assert.rejects(mustOpen(dir, BUYER, other), { code: 'SEAL_SEED_OTHER' });
+  keystore.lock();
+  await assert.rejects(mustOpen(dir, BUYER, purchase), (e) => e.code === 'ELOCKED' && !/undefined|backup/.test(e.message));
 });
 
 test('a secret that is damaged or can\'t be read is an error, and stays', async (t) => {

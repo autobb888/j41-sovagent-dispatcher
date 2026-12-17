@@ -93,6 +93,8 @@ function parseWhereFlags(flags, fields) {
   return { ok: true, where, notes };
 }
 
+const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
+
 const legacyFlagsGiven = (o) => ['color', 'kind', 'taste'].some((k) => o[k] != null && String(o[k]).trim() !== '');
 
 const SORT_DIR = /:(asc|desc)$/;
@@ -167,6 +169,10 @@ async function planDatasetHire(o = {}) {
     };
   }
 
+  // It is who gets the money, and a part of the purchase's file name.
+  if (!I_ADDRESS_RE.test(seller) || record.seller !== seller) {
+    return { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
+  }
   if (legacyFlagsGiven(o)) {
     return refused(`Dataset ${datasetId} takes --where field:op:value, --q, --sort and --limit, or --whole. --color/--kind/--taste are for the legacy dataset (default) only.`);
   }
@@ -249,6 +255,7 @@ async function createDatasetHire({
 const TERMS_USE_FLAGS = 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
 
 module.exports = {
+  I_ADDRESS_RE,
   parseWhereFlags,
   planDatasetHire,
   hireLine,
