@@ -21,11 +21,13 @@ async function trading(t, name, { seller = {}, buyer = {} } = {}) {
   return w;
 }
 /** One call on each contract is answered, and neither is paused. */
-async function healthy({ b, model, data }) {
+async function healthy({ s, b, j, model, data }) {
+  // A 502 that came once, under load, was never explained: what Junction41 passed on, and what the seller said last.
+  const told = (answer) => `${JSON.stringify(answer.body)}\nrelays: ${JSON.stringify(j.relays.slice(-10))}\nthe seller:\n${s.out.split('\n').slice(-25).join('\n')}`;
   const c = await b.chat();
-  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(c.status, 200, told(c));
   const q = await b.query(data.nonce);
-  assert.equal(q.status, 200, JSON.stringify(q.body));
+  assert.equal(q.status, 200, told(q));
   for (const x of [model, data]) {
     const v = await b.contract(x.nonce);
     assert.deepEqual([v.state, v.paused || null], ['active', null], JSON.stringify(v.paused));
