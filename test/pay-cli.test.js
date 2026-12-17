@@ -346,6 +346,7 @@ test('pay: cut off, then paid with a phone: pay and pay-jobs.js say that ours ma
   const { out, stderr } = await run(['pay', 'agent-1', JOB]);
   assert.deepEqual([out.ok, out.txid, out.openTxid, out.otherTxid], [true, theirs, ours, undefined], out.message);
   assert.match(stderr, /may still go through/);
+  assert.match(await script(), new RegExp(`${ours}.* may still go through`));
   s.job = { ...s.job, status: 'in_progress', payment: { ...s.job.payment, verified: true } };
   const verified = await run(['pay', 'agent-1', JOB]);
   assert.deepEqual([verified.status, verified.out.code, verified.out.openTxid], [1, 'PAY_ALREADY_PAID', ours]);
