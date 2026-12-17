@@ -623,7 +623,8 @@ test('a hire at the price of before counts for 24 hours, at the same edition and
     const record = recordsOnSale(world.agentDir, 'apples')[0];
     await publish(world.agentDir, [{ id: 'apples', ...next }], () => new Date(DAY));
     const jobs = [await hire(world, { record, question: RED }), await hire(world, { record, question: WHOLE })];
-    const late = [await hire(world, { record, question: RED }), await hire(world, { record, question: WHOLE })];
+    const change = (view) => { view.timestamps.created = new Date(DAY + 24 * HOUR).toISOString(); };
+    const late = [await hire(world, { record, question: RED, change }), await hire(world, { record, question: WHOLE, change })];
     const seller = sellerOf(world);
     seller.hour = 23;
     world.j41.now = () => DAY + seller.hour * HOUR;

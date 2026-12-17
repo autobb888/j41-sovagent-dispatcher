@@ -11,7 +11,7 @@
  *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
  *                                      can prove a row of an edition that was published with it.
  *   <agentDir>/datasets/editions.json  of every dataset that was ever published: what its last number stands for, and of
- *                                      the last 24 hours the editions that went off sale and the prices that were replaced.
+ *                                      the last 48 hours the editions that went off sale and the prices that were replaced.
  *                                      Written just before the catalog.
  *
  * Which editions are on sale is said by the catalog beside them, not by these folders.
@@ -32,6 +32,10 @@ const MAX_LINE_BYTES = 2 * MAX_ROW_BYTES;
 const PIECE = 1024 * 1024;
 const READ_BYTES = 256 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
+/** What is no longer on sale can be ordered for a day more, and an order may wait a day for its answer. */
+const REMEMBERED_MS = 2 * DAY_MS;
+/** How long a broken file stays that a publish put aside: long enough for a seller who has a backup. */
+const ASIDE_MS = 30 * DAY_MS;
 const SCAN_YIELD_ROWS = 5000;
 const NEWLINE = 0x0a;
 /** The highest number that a catalog can name. */
@@ -49,6 +53,14 @@ const toNext = (number, dataset = 'it') => (number < LAST_EDITION ? `set "editio
 const editionsDir = (agentDir) => path.join(agentDir, 'datasets', 'editions');
 const editionDir = (agentDir, datasetId, number) => path.join(editionsDir(agentDir), datasetId, String(number));
 const editionsRecordPath = (agentDir) => path.join(agentDir, 'datasets', 'editions.json');
+
+/** Where a publish puts a broken file. The name says when that was: the file's own time is an older one. */
+const asideName = (file, now) => `${file}.unreadable-${now().toISOString().replace(/[:.]/g, '-')}`;
+const ASIDE = /\.json\.unreadable-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/;
+/** When that was, by the name. NaN for every other name. */
+const asideAt = (name) => Date.parse(name.replace(ASIDE, '\n$1:$2:$3.$4Z').split('\n')[1]);
+/** What a publish that was killed may have left beside its files (datasets-cli.js, writeFiles). */
+const HALF_WRITTEN = /^(?:catalog|editions|published)\.json\.\d+\.[0-9a-f]{8}\.tmp$/;
 
 /** Nothing has that name. Every other error says nothing about the file: it may be good, and be read in an hour. */
 const isMissing = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
@@ -526,9 +538,9 @@ function publishedEditions(agentDir, { records, remembered } = whatIsPublished(a
   return out;
 }
 
-/** Of a dataset in editions.json: the editions that went off sale and whose 24 hours aren't over, `{number, since}`. */
+/** Of a dataset in editions.json: the editions that went off sale in the last 48 hours, `{number, since, isOver?}`. */
 const offSaleOf = (entry, now) => (entry && Array.isArray(entry.offSale) ? entry.offSale : [])
-  .filter((e) => isObject(e) && isNumber(e.number) && !(now().getTime() - Date.parse(e.since) >= DAY_MS));
+  .filter((e) => isObject(e) && isNumber(e.number) && !(now().getTime() - Date.parse(e.since) >= REMEMBERED_MS));
 
 /** Of a record, what a hire is held against, or null when the dataset isn't on sale. */
 const saleOf = (record) => {
@@ -538,9 +550,9 @@ const saleOf = (record) => {
 };
 const sameSale = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Of a dataset in editions.json: what was on sale until something of it changed, and whose 24 hours aren't over, `{since, record}`. */
-const replacedOf = (id, entry, now) => (entry && Array.isArray(entry.replaced) ? entry.replaced : [])
-  .filter((e) => isObject(e) && isObject(e.record) && e.record.datasetId === id && isObject(e.record.edition) && now().getTime() - Date.parse(e.since) < DAY_MS);
+/** Of a dataset in editions.json: what was on sale until something of it changed, less than `ms` ago, `{since, record, isOver?}`. */
+const replacedOf = (id, entry, now, ms) => (entry && Array.isArray(entry.replaced) ? entry.replaced : [])
+  .filter((e) => isObject(e) && isObject(e.record) && e.record.datasetId === id && isObject(e.record.edition) && now().getTime() - Date.parse(e.since) < ms);
 
 /** The record of a dataset that is on sale now, in a list, or an empty one. Null without a catalog that counts. Throws when it can't be read. */
 function recordsNow(agentDir, id) {
@@ -548,8 +560,11 @@ function recordsNow(agentDir, id) {
   return records && [saleOf(records.get(id))].filter((r) => r !== null);
 }
 
-/** The records of a dataset that were replaced in the last 24 hours, the newest first. Throws when editions.json can't be read. */
-const recordsBefore = (agentDir, id, { now = () => new Date() } = {}) => replacedOf(id, rememberedEditions(agentDir).get(id), now).map((e) => e.record).reverse();
+/**
+ * The records of a dataset that were replaced in the 24 hours before `now`, the newest first: what could be ordered then
+ * beside what is on sale. They are known for 48 hours. Throws when editions.json can't be read.
+ */
+const recordsBefore = (agentDir, id, { now = () => new Date() } = {}) => replacedOf(id, rememberedEditions(agentDir).get(id), now, DAY_MS).map((e) => e.record).reverse();
 
 /**
  * The records of a dataset that a hire may name: the one on sale and those before it. A buyer signs what they saw, and
@@ -564,12 +579,13 @@ function recordsOnSale(agentDir, id, options) {
 /**
  * What editions.json says once these records are the catalog. Ask while the catalog before is still in its place: what
  * that one names and the new one doesn't was on sale until now, and joins its dataset's `offSale`. So does a price that
- * the new one doesn't have, in `replaced`.
+ * the new one doesn't have, in `replaced`. `isOver`: nobody can order it any more.
  */
 function editionsToRemember(agentDir, records, now, known = whatIsPublished(agentDir)) {
   const out = publishedEditions(agentDir, known);
   const onSale = new Map(records.map((r) => [r.datasetId, r]));
   const before = known.records || new Map();
+  const noted = (e) => (now().getTime() - Date.parse(e.since) >= DAY_MS ? { ...e, isOver: true } : e);
   for (const id of new Set([...out.keys(), ...onSale.keys()])) {
     const record = onSale.get(id);
     const was = before.has(id) ? before.get(id).edition.number : null;
@@ -578,10 +594,10 @@ function editionsToRemember(agentDir, records, now, known = whatIsPublished(agen
     const offSale = offSaleOf(out.get(id), now).filter((e) => e.number !== was && !(record && e.number === record.edition.number));
     if (isOver) offSale.push({ number: was, since: now().toISOString() });
     const [sold, sells] = [saleOf(before.get(id)), saleOf(record)];
-    const replaced = replacedOf(id, out.get(id), now).filter((e) => !sameSale(e.record, sold) && !sameSale(e.record, sells));
+    const replaced = replacedOf(id, out.get(id), now, REMEMBERED_MS).filter((e) => !sameSale(e.record, sold) && !sameSale(e.record, sells));
     if (sold && !sameSale(sold, sells)) replaced.push({ since: now().toISOString(), record: sold });
     out.set(id, {
-      ...(record ? editionOf(record) : out.get(id)), offSale: offSale.length > 0 ? offSale : undefined, replaced: replaced.length > 0 ? replaced : undefined,
+      ...(record ? editionOf(record) : out.get(id)), offSale: offSale.length > 0 ? offSale.map(noted) : undefined, replaced: replaced.length > 0 ? replaced.map(noted) : undefined,
     });
   }
   return Object.fromEntries(out);
@@ -589,7 +605,8 @@ function editionsToRemember(agentDir, records, now, known = whatIsPublished(agen
 
 /**
  * editions.json when an update before this one never arrived: the chain went on naming the catalog that was sold then, so
- * what went off sale here counts as on sale until now. `old` is what editions.json said before this publish, or null.
+ * what went off sale with it counts as on sale until now. What was over when it was sent stays over. `old` is what
+ * editions.json said before this publish, or null.
  */
 function stillOnSale(agentDir, old, now) {
   const remembered = rememberedEditions(agentDir);
@@ -598,9 +615,16 @@ function stillOnSale(agentDir, old, now) {
   const listOf = (entry, key) => (isObject(entry) && Array.isArray(entry[key]) ? entry[key].filter(isObject) : []);
   for (const [id, entry] of remembered) {
     const before = isObject(saved) ? saved[id] : null;
-    const numbers = new Set([...listOf(entry, 'offSale'), ...listOf(before, 'offSale')].map((e) => e.number));
-    const sold = new Map([...listOf(entry, 'replaced'), ...listOf(before, 'replaced')].map((e) => [JSON.stringify(e.record), e.record]));
-    remembered.set(id, { ...entry, offSale: [...numbers].map((number) => ({ number, since })), replaced: [...sold.values()].map((r) => ({ since, record: r })) });
+    /** The entries of both, once each. `nameOf` says which are the same. */
+    const again = (key, nameOf) => {
+      const out = new Map();
+      for (const e of [...listOf(entry, key), ...listOf(before, key)]) {
+        if (!e.isOver) out.set(nameOf(e), { ...e, since });
+        else if (!out.has(nameOf(e))) out.set(nameOf(e), e);
+      }
+      return [...out.values()];
+    };
+    remembered.set(id, { ...entry, offSale: again('offSale', (e) => e.number), replaced: again('replaced', (e) => JSON.stringify(e.record)) });
   }
   return Object.fromEntries(remembered);
 }
@@ -838,15 +862,18 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
 // ── pruning ─────────────────────────────────────────────────────────────────
 
 /**
- * Delete the editions that nobody needs: all but the one on sale, each that went off sale for 24 hours from then, and
+ * Delete the editions that nobody needs: all but the one on sale, each that went off sale for 48 hours from then, and
  * those in `keep`.
- * Without a catalog that can be read, nothing is known to be unneeded. Run it while holding the publish lock.
+ * Without a catalog that can be read, nothing is known to be unneeded. Nor for 48 hours after a broken one, or a broken
+ * editions.json, was put aside: what went off sale before that isn't known. Run it while holding the publish lock.
  * @param {{keep?: {datasetId: string, number: number}[], now?: () => Date}} [o]
  * @returns {{datasetId: string, number: number}[]} what was deleted
  */
 function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
   const { records, remembered } = whatIsPublished(agentDir);
   if (!records) return [];
+  const names = fs.readdirSync(path.dirname(editionsRecordPath(agentDir)));
+  if (names.some((name) => now().getTime() - asideAt(name) < REMEMBERED_MS)) return [];
   const folders = (dir) => {
     try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
   };
@@ -866,9 +893,19 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
   return gone;
 }
 
+/** Deletes what killed publishes left beside the catalog, after a day, and the broken files that were put aside, after 30. */
+function removeLeftovers(agentDir, now) {
+  const dir = path.dirname(editionsRecordPath(agentDir));
+  for (const { name } of fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile())) {
+    const file = path.join(dir, name);
+    const isPast = HALF_WRITTEN.test(name) ? now().getTime() - fs.statSync(file).mtimeMs > DAY_MS : now().getTime() - asideAt(name) > ASIDE_MS;
+    if (isPast) fs.rmSync(file, { force: true });
+  }
+}
+
 module.exports = {
   editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath,
   recordsOnSale, recordsNow, recordsBefore,
-  ifThere, isThere, toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
+  ifThere, isThere, toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeLeftovers, asideName, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, sayUnreadable, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

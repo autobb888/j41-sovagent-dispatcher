@@ -347,6 +347,16 @@ function endedAs({ stage }, step) {
   return stage === 'declined' && step === 'declining' ? 'declined' : ENDS.get(stage);
 }
 
+/**
+ * When the buyer hired, by Junction41. The order may have waited since then: while this program was off, or until the
+ * seller let the buyer in. At most 24 hours before it came here, because no order lasts longer.
+ */
+function hiredAt({ job, state: { since } }) {
+  const here = Date.parse(since);
+  const said = Date.parse(job && job.timestamps && job.timestamps.created);
+  return new Date(said < here ? Math.max(said, here - SALE_MS) : here);
+}
+
 const wasPaid = ({ payment }) => Boolean(payment && (payment.txid || payment.platformFeeTxid || payment.verified));
 
 // ── the seller ──────────────────────────────────────────────────────────────
@@ -475,18 +485,18 @@ function createSaleSeller({
   }
 
   /**
-   * What the dataset could be ordered from when the hire came: what was on sale, and what was replaced within 24 hours
-   * before, however long the sale waits then. The catalog forgets it, and the sale keeps it. Only an order that isn't for
+   * What the dataset could be ordered from when the buyer hired: what was on sale, and what was replaced within 24 hours
+   * before, however long the order waits then. The catalog forgets it, and the sale keeps it. Only an order that isn't for
    * what is on sale needs editions.json.
    */
   function takeRecords(sale) {
-    const { agentInfo, job, state: { records, since } } = sale;
+    const { agentInfo, job, state: { records } } = sale;
     const { datasetId } = (job && job.datasetTerms) || {};
     if (!datasetId || records) return;
     const dir = agentDir(agentInfo);
     const onSale = recordsNow(dir, datasetId);
     if (!onSale) throw wait('CATALOG_UNREADABLE');
-    const earlier = onSale.some((r) => isFor(r, job)) ? [] : recordsBefore(dir, datasetId, { now: () => new Date(since) });
+    const earlier = onSale.some((r) => isFor(r, job)) ? [] : recordsBefore(dir, datasetId, { now: () => hiredAt(sale) });
     sale.state = { ...sale.state, records: [...onSale, ...earlier] };
   }
 
@@ -616,10 +626,8 @@ function createSaleSeller({
   }
 
   /** Is there room at Junction41 before it ends the sale? */
-  function comesFree({ job, state }, { neededBytes, allowedBytes, nextFreeAt }) {
-    if (neededBytes > allowedBytes) return false;
-    const hiredAt = Date.parse(job.timestamps && job.timestamps.created) || Date.parse(state.since);
-    return !(Date.parse(nextFreeAt) >= hiredAt + SALE_MS);
+  function comesFree(sale, { neededBytes, allowedBytes, nextFreeAt }) {
+    return neededBytes <= allowedBytes && !(Date.parse(nextFreeAt) >= hiredAt(sale).getTime() + SALE_MS);
   }
 
   const save = ({ paths, state: before }, state) => inWorker('save', {

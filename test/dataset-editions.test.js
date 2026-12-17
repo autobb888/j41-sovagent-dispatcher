@@ -465,7 +465,7 @@ test('a stop between the temporary folder and its place: the old edition stays, 
 const HOUR = 3600000;
 const later = (hours) => () => new Date(Date.parse(`${DAY}T12:00:00.000Z`) + hours * HOUR);
 
-test('pruning keeps the edition on sale, the one that was on sale before it for a day, and what it is told to keep', async (t) => {
+test('pruning keeps the edition on sale, the one that was on sale before it for two days, and what it is told to keep', async (t) => {
   const agentDir = agent(t);
   const numbers = () => fs.readdirSync(path.join(editionsDir(agentDir), 'apples')).sort();
   const source = put(agentDir, 'a.jsonl', '{"n":0}\n');
@@ -479,16 +479,16 @@ test('pruning keeps the edition on sale, the one that was on sale before it for 
   // Edition 3 was only previewed, so 2 is the one before 4.
   publishAt(later(-50), agentDir, metas[1]);
   publishAt(later(0), agentDir, metas[3]);
-  const gone = pruneEditions(agentDir, { now: later(23), keep: [{ datasetId: 'apples', number: 1 }, { datasetId: 'pears', number: 3 }] });
+  const gone = pruneEditions(agentDir, { now: later(47), keep: [{ datasetId: 'apples', number: 1 }, { datasetId: 'pears', number: 3 }] });
   assert.deepEqual(gone, [{ datasetId: 'apples', number: 3 }, { datasetId: 'apples', number: 5 }]);
   assert.deepEqual(numbers(), ['1', '2', '4']);
-  assert.deepEqual(pruneEditions(agentDir, { now: later(23) }), [{ datasetId: 'apples', number: 1 }]);
-  assert.deepEqual(pruneEditions(agentDir, { now: later(24) }), [{ datasetId: 'apples', number: 2 }]);
+  assert.deepEqual(pruneEditions(agentDir, { now: later(47) }), [{ datasetId: 'apples', number: 1 }]);
+  assert.deepEqual(pruneEditions(agentDir, { now: later(48) }), [{ datasetId: 'apples', number: 2 }]);
   assert.deepEqual(numbers(), ['4']);
   assert.deepEqual(pruneEditions(agentDir, { now: later(1000) }), []);
 });
 
-test('each edition that went off sale stays for its own 24 hours, and then nothing is remembered of it', async (t) => {
+test('each edition that went off sale stays for its own 48 hours, and then nothing is remembered of it', async (t) => {
   const agentDir = agent(t);
   const numbers = () => fs.readdirSync(path.join(editionsDir(agentDir), 'apples')).map(Number).sort((a, b) => a - b);
   const offSale = (id = 'apples') => JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'))[id].offSale;
@@ -504,29 +504,29 @@ test('each edition that went off sale stays for its own 24 hours, and then nothi
   fs.rmSync(path.join(editionsDir(agentDir), 'apples', '5'), { recursive: true });
   assert.deepEqual(offSale(), [1, 2, 3].map((number) => ({ number, since: later(number)().toISOString() })));
   assert.equal(offSale('pears'), undefined, 'on sale all the time');
-  for (const [hour, left] of [[24.9, [1, 2, 3, 4]], [25, [2, 3, 4]], [26, [3, 4]], [26.9, [3, 4]], [27, [4]]]) {
+  for (const [hour, left] of [[48.9, [1, 2, 3, 4]], [49, [2, 3, 4]], [50, [3, 4]], [50.9, [3, 4]], [51, [4]]]) {
     pruneEditions(agentDir, { now: later(hour) });
     assert.deepEqual(numbers(), left, `hour ${hour}`);
   }
   // A dataset that was dropped and comes back with its number is on sale: no time runs for it until it goes again.
-  publishAt(later(30), agentDir, pears);
-  assert.deepEqual(offSale(), [{ number: 4, since: later(30)().toISOString() }], 'the three before are over');
-  publishAt(later(40), agentDir, apples[4], pears);
+  publishAt(later(60), agentDir, pears);
+  assert.deepEqual(offSale(), [{ number: 4, since: later(60)().toISOString() }], 'the three before are over');
+  publishAt(later(70), agentDir, apples[4], pears);
   assert.equal(offSale(), undefined);
   // A publish that was killed before its catalog was in place has said already that 4 is off sale. It wasn't.
   const saved = JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8'));
   assert.deepEqual([saved.apples.number, saved.pears.number], [4, 1]);
-  fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ ...saved, apples: { ...saved.apples, offSale: [{ number: 4, since: later(45)().toISOString() }] } }));
-  publishAt(later(50), agentDir, pears);
-  assert.deepEqual(offSale(), [{ number: 4, since: later(50)().toISOString() }]);
-  pruneEditions(agentDir, { now: later(73.9) });
+  fs.writeFileSync(editionsRecordPath(agentDir), JSON.stringify({ ...saved, apples: { ...saved.apples, offSale: [{ number: 4, since: later(75)().toISOString() }] } }));
+  publishAt(later(80), agentDir, pears);
+  assert.deepEqual(offSale(), [{ number: 4, since: later(80)().toISOString() }]);
+  pruneEditions(agentDir, { now: later(127.9) });
   assert.deepEqual(numbers(), [4]);
-  pruneEditions(agentDir, { now: later(74) });
+  pruneEditions(agentDir, { now: later(128) });
   assert.deepEqual(numbers(), []);
   // Over, and forgotten with the next catalog, also for a dataset that is in none.
-  publishAt(later(80), agentDir, pears, apples[4]);
-  publishAt(later(81), agentDir, apples[4]);
-  publishAt(later(200), agentDir, apples[4], pears);
+  publishAt(later(130), agentDir, pears, apples[4]);
+  publishAt(later(131), agentDir, apples[4]);
+  publishAt(later(250), agentDir, apples[4], pears);
   assert.equal(offSale('pears'), undefined);
   // The first catalog of a dataset is remembered at once, not only when the next one replaces it.
   const other = agent(t);
@@ -552,13 +552,18 @@ test('a price that was replaced can be hired for 24 hours more, also when the ed
   assert.deepEqual(prices(24.9), [[2, '0.0002'], [1, '0.0002'], [1, '0.0001']]);
   assert.deepEqual(prices(25), [[2, '0.0002'], [1, '0.0002']]);
   assert.deepEqual(prices(29), [[2, '0.0002']]);
+  // An order may wait 24 hours for its answer: until then it is known what it was ordered from, whatever is published.
+  publishAt(later(47), agentDir, { ...second, price: '0.0002', title: 'U' }, pears);
+  assert.deepEqual([prices(24.9), prices(47)], [[[2, '0.0002'], [1, '0.0002'], [1, '0.0001']], [[2, '0.0002']]]);
+  publishAt(later(49), agentDir, { ...second, price: '0.0002' }, pears);
+  assert.deepEqual(prices(24.9), [[2, '0.0002'], [1, '0.0002']], 'the first one is 48 hours ago');
   assert.deepEqual(prices(5, 'pears'), [[1, '0.0001']], 'nothing of it changed');
   // Taken off sale, retired or out of the catalog: still 24 hours. Retired before, it was not on sale.
-  publishAt(later(40), agentDir, { ...second, price: '0.0002', status: 'retired' });
-  assert.deepEqual([prices(40), prices(40, 'pears')], [[[2, '0.0002']], [[1, '0.0001']]]);
-  publishAt(later(41), agentDir, pears);
-  assert.deepEqual([prices(63.9), prices(64), prices(63.9, 'pears')], [[[2, '0.0002']], [], [[1, '0.0001']]]);
-  publishAt(later(100), agentDir, pears);
+  publishAt(later(60), agentDir, { ...second, price: '0.0002', status: 'retired' });
+  assert.deepEqual([prices(60), prices(60, 'pears')], [[[2, '0.0002']], [[1, '0.0001']]]);
+  publishAt(later(61), agentDir, pears);
+  assert.deepEqual([prices(83.9), prices(84), prices(83.9, 'pears')], [[[2, '0.0002']], [], [[1, '0.0001']]]);
+  publishAt(later(120), agentDir, pears);
   assert.equal(JSON.parse(fs.readFileSync(editionsRecordPath(agentDir), 'utf8')).apples.replaced, undefined, 'over, and forgotten');
   // Nothing was ever sold under this name, and a catalog that can't be read says nothing.
   assert.deepEqual(recordsOnSale(agentDir, 'plums', { now: later(100) }), []);

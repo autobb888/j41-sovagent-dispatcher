@@ -1031,7 +1031,7 @@ test('a publish that fails before the broadcast leaves the number free for anoth
   }
 });
 
-test('after a publish the editions nobody needs are deleted: one that was on sale stays for a day', async () => {
+test('after a publish the editions nobody needs are deleted: one that was on sale stays for two days', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort();
   const publish = async (n, iso) => {
@@ -1051,10 +1051,10 @@ test('after a publish the editions nobody needs are deleted: one that was on sal
     assert.deepEqual(numbers(), ['1', '3']);
     await publish(4, '2026-12-20T13:00:00Z');
     assert.deepEqual(numbers(), ['1', '3', '4'], 'sales of 1 were open an hour ago');
-    const again = await h.run({ now: () => new Date('2026-12-21T12:59:00Z') });
+    const again = await h.run({ now: () => new Date('2026-12-22T12:59:00Z') });
     assert.equal(again.unchanged, true);
     assert.deepEqual(numbers(), ['3', '4']);
-    await h.run({ now: () => new Date('2026-12-21T13:00:00Z') });
+    await h.run({ now: () => new Date('2026-12-22T13:00:00Z') });
     assert.deepEqual(numbers(), ['4']);
   } finally {
     h.done();
@@ -1478,7 +1478,7 @@ const snapshotOf = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map(
   return [name, st.ino, st.isFile() ? sha256(fs.readFileSync(path.join(dir, name))) : '', st.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name)) : ''];
 });
 
-test('each edition that was on sale stays for a day, also when the answer about its broadcast was lost', async () => {
+test('each edition that was on sale stays for two days, also when the answer about its broadcast was lost', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const broadcast = h.client.broadcast;
   const publish = (n, iso, { answerIsLost = false } = {}) => {
@@ -1497,26 +1497,26 @@ test('each edition that was on sale stays for a day, also when the answer about 
     assert.equal((await publish(3, '2026-12-17T18:00:00Z')).ok, true);
     h.confirm();
     assert.deepEqual(editionsIn(h.dir), ['1', '2', '3']);
-    assert.equal((await h.run({ now: at('2026-12-18T17:59:00Z') })).unchanged, true);
+    assert.equal((await h.run({ now: at('2026-12-19T17:59:00Z') })).unchanged, true);
     assert.deepEqual(editionsIn(h.dir), ['2', '3']);
-    await h.run({ now: at('2026-12-18T18:00:00Z') });
+    await h.run({ now: at('2026-12-19T18:00:00Z') });
     assert.deepEqual(editionsIn(h.dir), ['3']);
 
-    // The answer is lost again, and the same publish is run once more: the day counts from when 3 went off sale.
+    // The answer is lost again, and the same publish is run once more: the two days count from when 3 went off sale.
     await publish(4, '2026-12-20T12:00:00Z', { answerIsLost: true });
     h.confirm();
-    assert.equal((await publish(4, '2026-12-21T11:59:00Z')).unchanged, true);
+    assert.equal((await publish(4, '2026-12-22T11:59:00Z')).unchanged, true);
     assert.deepEqual(editionsIn(h.dir), ['3', '4']);
-    await publish(4, '2026-12-21T12:00:00Z');
+    await publish(4, '2026-12-22T12:00:00Z');
     assert.deepEqual(editionsIn(h.dir), ['4']);
 
-    // Three in one afternoon: each keeps its own day.
+    // Three in one afternoon: each keeps its own two days.
     for (const [n, hour] of [[5, 13], [6, 14], [7, 15]]) {
-      assert.equal((await publish(n, `2026-12-21T${hour}:00:00Z`)).ok, true);
+      assert.equal((await publish(n, `2026-12-22T${hour}:00:00Z`)).ok, true);
       h.confirm();
     }
     assert.deepEqual(editionsIn(h.dir), ['4', '5', '6', '7']);
-    for (const [iso, left] of [['2026-12-22T13:00:00Z', ['5', '6', '7']], ['2026-12-22T14:59:00Z', ['6', '7']], ['2026-12-22T15:00:00Z', ['7']]]) {
+    for (const [iso, left] of [['2026-12-24T13:00:00Z', ['5', '6', '7']], ['2026-12-24T14:59:00Z', ['6', '7']], ['2026-12-24T15:00:00Z', ['7']]]) {
       assert.equal((await publish(7, iso)).unchanged, true);
       assert.deepEqual(editionsIn(h.dir), left, iso);
     }
@@ -1525,7 +1525,7 @@ test('each edition that was on sale stays for a day, also when the answer about 
   }
 });
 
-test('a publish that was killed before its catalog was in place: the edition on sale until the next one still stays for a day', async () => {
+test('a publish that was killed before its catalog was in place: the edition on sale until the next one still stays', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   try {
     assert.equal((await h.run({ now: at('2026-12-16T12:00:00Z') })).ok, true);
@@ -1544,7 +1544,7 @@ test('a publish that was killed before its catalog was in place: the edition on 
 
 // ── what an open sale, and one that may come back, still needs ─────────────
 
-test('an update that never arrived: what the chain went on selling stays for a day from the one that does', async () => {
+test('an update that never arrived: what the chain went on selling stays for two days from the one that does', async () => {
   for (const isAnother of [false, true]) {
     const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
     const numbers = () => fs.readdirSync(path.join(h.dir, 'datasets', 'editions', 'orchard-2026')).sort();
@@ -1566,9 +1566,9 @@ test('an update that never arrived: what the chain went on selling stays for a d
       assert.deepEqual(numbers(), expected, 'the chain sold edition 1 until a moment ago');
       assert.deepEqual(priceThen('2026-12-20T11:00:00Z'), isAnother ? [1, 2] : [1], 'and what a buyer signed then still counts');
       h.confirm();
-      assert.equal((await publish(last, '2026-12-20T11:00:00Z')).unchanged, true);
+      assert.equal((await publish(last, '2026-12-21T11:00:00Z')).unchanged, true);
       assert.deepEqual(numbers(), expected);
-      await publish(last, '2026-12-20T12:00:00Z');
+      await publish(last, '2026-12-21T12:00:00Z');
       assert.deepEqual(numbers(), [String(last)]);
       // When the last update did arrive, nothing that is over counts again.
       await publish(last, '2026-12-22T12:00:00Z', { price: { currency: 'VRSCTEST', amount: '0.0005' } });
@@ -1580,6 +1580,63 @@ test('an update that never arrived: what the chain went on selling stays for a d
     } finally {
       h.done();
     }
+  }
+});
+
+test('an update that never arrived doesn\'t bring back a price that was over when it was sent', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const publish = async (amount, iso) => {
+    declare(h.dir, [{ ...ORCHARD, price: { currency: 'VRSCTEST', amount } }]);
+    const r = await h.run({ now: at(iso) });
+    assert.equal(r.ok, true, r.message);
+  };
+  const before = (iso) => recordsBefore(h.dir, 'orchard-2026', { now: at(iso) }).map((r) => r.pricing.amount);
+  try {
+    await publish('0.0001', '2026-12-16T12:00:00Z');
+    h.confirm();
+    await publish('0.0002', '2026-12-17T12:00:00Z');
+    h.confirm();
+    await publish('0.0003', '2026-12-18T18:00:00Z'); // no block ever has it
+    await publish('0.0004', '2026-12-18T20:00:00Z');
+    assert.deepEqual(before('2026-12-18T20:00:01Z'), ['0.0003', '0.0002'], '0.0001 went 32 hours ago');
+    assert.deepEqual(before('2026-12-18T11:00:00Z').sort(), ['0.0001', '0.0002', '0.0003'], 'and an order from then is still known');
+  } finally {
+    h.done();
+  }
+});
+
+test('an order that waited while the dispatcher was off is answered with what was on sale when the buyer hired', async (t) => {
+  const HOUR = 3600 * 1000;
+  const start = Date.now();
+  const ago = (hours) => () => new Date(start - hours * HOUR);
+  const priced = (amount, edition = 1) => ({ ...ORCHARD, edition, price: { currency: 'VRSCTEST', amount } });
+  // What is on sale first, what comes 24.5 hours ago, and what comes while the order waits.
+  for (const [what, datasets, ended] of [
+    ['another edition', [priced('0.0001', 1), priced('0.0001', 2), priced('0.0001', 3)], 'edition_gone'],
+    ['another price', [priced('0.0001'), priced('0.0002'), priced('0.0003')], 'terms_invalid'],
+  ]) {
+    const world = await createWorld(fs.mkdtempSync(path.join(os.tmpdir(), 'publish-order-')));
+    const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+    t.after(async () => { await world.close(); fs.rmSync(path.dirname(world.agentDir), { recursive: true, force: true }); h.done(); });
+    const publish = async (dataset, hours) => {
+      writeApples(h.dir, 10 + dataset.edition);
+      declare(h.dir, [dataset]);
+      const r = await h.run({ now: ago(hours) });
+      assert.equal(r.ok, true, r.message);
+      h.confirm();
+    };
+    const order = (hours) => hire({ ...world, agentDir: h.dir }, { dataset: 'orchard-2026', change: (view) => { view.timestamps.created = ago(hours)().toISOString(); } });
+    await publish(datasets[0], 30);
+    const [inTime, late, unknown, future] = [await order(1), await order(0.2), await order(90), await order(-90)];
+    unknown.view.timestamps = {};
+    await publish(datasets[1], 24.5);
+    await publish(datasets[2], 0);
+    const seller = createSaleSeller({ ...world.options(), agentDir: () => h.dir, bus: {}, log: () => {} });
+    for (const job of [inTime, late, unknown, future]) seller.offer(world.agent, job.view);
+    await seller.idle();
+    assert.equal(inTime.view.sale.stage, 'sealed', `${what}: ${inTime.view.sale.declineReason} ${inTime.view.sale.declineNote}`);
+    assert.equal((await openSale(inTime)).manifest.edition, 1);
+    for (const job of [late, unknown, future]) assert.equal(job.view.sale.declineReason, ended, `${what}: 24 hours are over when the buyer hires, or it isn't known when that was`);
   }
 });
 
@@ -1680,7 +1737,7 @@ test('a number stays taken when the dataset was listed and taken off, and both a
   }
 });
 
-test('the last copy of a dataset that was taken off is deleted after a day, and the dataset can come back', async () => {
+test('the last copy of a dataset that was taken off is deleted after two days, and the dataset can come back', async () => {
   const h = harness([LABOUR, DATA_ENTRY]);
   try {
     assert.equal((await h.run({ now: at('2026-12-16T12:00:00Z') })).ok, true);
@@ -1688,13 +1745,13 @@ test('the last copy of a dataset that was taken off is deleted after a day, and 
     declare(h.dir, [PEARS]);
     assert.equal((await h.run({ now: at('2026-12-20T12:00:00Z') })).ok, true);
     h.confirm();
-    await h.run({ now: at('2026-12-21T11:59:00Z') });
+    await h.run({ now: at('2026-12-22T11:59:00Z') });
     assert.deepEqual(editionsIn(h.dir), ['1']);
-    await h.run({ now: at('2026-12-21T12:00:00Z') });
+    await h.run({ now: at('2026-12-22T12:00:00Z') });
     assert.deepEqual(editionsIn(h.dir), []);
     assert.deepEqual(editionsIn(h.dir, 'pears'), ['1']);
     declare(h.dir, [ORCHARD, PEARS]);
-    const back = await h.run({ now: at('2026-12-22T12:00:00Z') });
+    const back = await h.run({ now: at('2026-12-23T12:00:00Z') });
     assert.equal(back.ok, true, back.message);
     assert.equal(recordsOf(h.dir)[0].edition.date, '2026-12-16');
     // It is on sale again until the next publish, so its day counts from that one.
@@ -1708,7 +1765,7 @@ test('the last copy of a dataset that was taken off is deleted after a day, and 
   }
 });
 
-test('a dataset that is taken off and comes back with the next number within the day: the edition from before keeps its day', async () => {
+test('a dataset that is taken off and comes back with the next number within the day: the edition from before keeps its time', async () => {
   const h = harness([LABOUR, DATA_ENTRY]);
   const publish = async (iso, ...datasets) => { declare(h.dir, datasets); const r = await h.run({ now: at(iso) }); assert.equal(r.ok, true, r.message); h.confirm(); };
   try {
@@ -1718,10 +1775,81 @@ test('a dataset that is taken off and comes back with the next number within the
     const next = [{ ...ORCHARD, edition: 2 }, PEARS];
     await publish('2026-12-20T13:00:00Z', ...next);
     assert.deepEqual(editionsIn(h.dir), ['1', '2']);
-    await publish('2026-12-21T11:59:00Z', ...next);
+    await publish('2026-12-22T11:59:00Z', ...next);
     assert.deepEqual(editionsIn(h.dir), ['1', '2']);
-    await publish('2026-12-21T12:00:00Z', ...next);
+    await publish('2026-12-22T12:00:00Z', ...next);
     assert.deepEqual(editionsIn(h.dir), ['2']);
+  } finally {
+    h.done();
+  }
+});
+
+test('a broken editions.json or catalog.json: for 48 hours after it was put aside nothing is deleted, also when the publish that did it was killed', async (t) => {
+  for (const name of ['editions.json', 'catalog.json']) {
+    for (const isKilled of [false, true]) {
+      const label = `${name}${isKilled ? ', killed' : ''}`;
+      const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+      const publish = async (n, iso) => {
+        writeApples(h.dir, 10 + n);
+        declare(h.dir, [{ ...ORCHARD, edition: n }]);
+        const r = await h.run({ now: at(iso) });
+        assert.equal(r.ok, true, `${label}: ${r.message}`);
+        h.confirm();
+      };
+      try {
+        await publish(1, '2026-12-16T12:00:00Z');
+        await publish(2, '2026-12-17T13:00:00Z'); // edition 1 can be ordered, and looked at, until the 19th at 13:00
+        const file = path.join(h.dir, 'datasets', name);
+        BREAK[name === 'editions.json' ? 'NOT_JSON' : 'EISDIR'](file);
+        if (isKilled) {
+          // After the broken file was put aside, and before the new ones were there.
+          const { renameSync } = fs;
+          t.mock.method(fs, 'renameSync', (from, to) => { renameSync(from, to); if (to.includes('.unreadable-')) throw new Error('killed'); });
+          writeApples(h.dir, 13);
+          declare(h.dir, [{ ...ORCHARD, edition: 3 }]);
+          const aside = `${file}.unreadable-2026-12-17T15-00-00-000Z`;
+          assert.equal((await h.run({ now: at('2026-12-17T15:00:00Z') })).ok, false, label);
+          t.mock.restoreAll();
+          if (fs.existsSync(file)) fs.renameSync(file, aside);
+          assert.ok(fs.existsSync(aside), label);
+        }
+        await publish(3, '2026-12-17T15:00:00Z');
+        await publish(4, '2026-12-17T16:00:00Z');
+        assert.deepEqual(editionsIn(h.dir), ['1', '2', '3', '4'], label);
+        await publish(5, '2026-12-19T14:59:00Z');
+        assert.deepEqual(editionsIn(h.dir), ['1', '2', '3', '4', '5'], label);
+        await publish(5, '2026-12-19T15:00:00Z');
+        assert.deepEqual(editionsIn(h.dir), ['3', '4', '5'], `${label}: what went off sale since is known`);
+      } finally {
+        t.mock.restoreAll();
+        h.done();
+      }
+    }
+  }
+});
+
+test('what a killed publish left is deleted after a day, and a broken file that was put aside after a month', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  const DAY = 24 * 3600 * 1000;
+  const folder = path.join(h.dir, 'datasets');
+  const put = (name, days) => { fs.writeFileSync(path.join(folder, name), 'x'); fs.utimesSync(path.join(folder, name), new Date(now - days * DAY), new Date(now - days * DAY)); return name; };
+  const aside = (name, days) => put(`${name}.unreadable-${new Date(now - days * DAY).toISOString().replace(/[:.]/g, '-')}`, 400);
+  try {
+    assert.equal((await h.run({ now: () => new Date(now - 40 * DAY) })).ok, true);
+    h.confirm();
+    const stay = [
+      put('catalog.json.12.0a1b2c3d.tmp', 0.9), aside('editions.json', 29), aside('catalog.json', 3),
+      // Nobody but the seller knows what these are.
+      put('catalog.json.old', 400), put('notes.tmp', 400), put('catalog.json.tmp', 400), put('row-salt.key.old-2026-01-01', 400), put('my.json.12.0a1b2c3d.tmp', 400), put('editions.json.unreadable-x', 400),
+    ];
+    fs.mkdirSync(path.join(folder, 'catalog.json.unreadable-2026-01-01T00-00-00-000Z')); // no file was there: somebody's own
+    stay.push('catalog.json.unreadable-2026-01-01T00-00-00-000Z');
+    const go = [put('catalog.json.12.0a1b2c3e.tmp', 1.1), put('editions.json.7.00000000.tmp', 30), put('published.json.99999.ffffffff.tmp', 2), aside('editions.json', 31), aside('catalog.json', 300)];
+    const before = fs.readdirSync(folder);
+    assert.equal((await h.run({ now: () => new Date(now) })).unchanged, true);
+    assert.deepEqual(before.filter((name) => !fs.existsSync(path.join(folder, name))).sort(), go.sort());
+    for (const name of stay) assert.ok(fs.existsSync(path.join(folder, name)), name);
   } finally {
     h.done();
   }

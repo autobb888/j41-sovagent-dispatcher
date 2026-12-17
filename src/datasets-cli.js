@@ -32,7 +32,7 @@ const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
   buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath, checkNewSaltKey, makeSaltKey,
-  saltKeyPath, ifThere, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
+  saltKeyPath, ifThere, toNext, pruneEditions, removeLeftovers, asideName, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
@@ -455,7 +455,7 @@ async function publishDatasets({
     try {
       const numbers = JSON.stringify(editionsToRemember(agentDir, local.records, now, known), null, 2);
       for (const { file } of known.broken) {
-        const kept = `${file}.unreadable-${now().toISOString().replace(/[:.]/g, '-')}`;
+        const kept = asideName(file, now);
         fs.renameSync(file, kept);
         aside.push([kept, file]);
       }
@@ -536,9 +536,10 @@ async function publishDatasets({
     }
   }
   for (const [kept, file] of aside) warn(`${file} couldn't be read, so it was made again. What was there is kept as ${path.basename(kept)}.`);
-  // The publish is done: an old copy that cannot be deleted now is deleted after the next one. Without editions.json nobody
-  // knows what went off sale today, and without the files of the sales nobody knows what they still need.
-  if (aside.length === 0) try { pruneEditions(agentDir, { now, keep: reviewSales(agentDir, now()).needed }); } catch { /* as it was */ }
+  // The publish is done: an old copy that cannot be deleted now is deleted after the next one. Without the files of the
+  // sales nobody knows what they still need.
+  try { pruneEditions(agentDir, { now, keep: reviewSales(agentDir, now()).needed }); } catch { /* as it was */ }
+  try { removeLeftovers(agentDir, now); } catch { /* as it was */ }
   const refresh = written.written ? await refreshListing(client, verusId) : {};
   if (recordError) {
     const how = written.written

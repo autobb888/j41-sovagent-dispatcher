@@ -10,9 +10,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   its day, its size and its hashes. Quotes, paid rows and data contracts are answered from that copy: editing the file
   changes nothing until the next publish. A published number stands for one content, so a changed file or other
   `fields` need the next number (`DATASET_EDITION_CHANGED_FILE`), and a lower one is refused (`DATASET_EDITION_LOWER`).
-  The edition that a publish takes off sale is kept for 24 hours more. If the identity update never arrives, the 24 hours
+  The edition that a publish takes off sale is kept for 48 hours more. If the identity update never arrives, they
   begin with the next one that is sent. An edition that an open order needs, or that was sold in the last 8 days, is kept
-  too. All others go at the next publish.
+  too. All others go at the next publish. It also deletes what a killed publish left beside the catalog, after a day, and
+  a broken `editions.json` or `catalog.json` that it put aside, after 30 days.
 - A retired dataset whose file is gone is published from its copy. Any other one without its file stops the publish, as
   before, and the message says what to do (`DATASET_FILE_MISSING`).
 - A lost or damaged `datasets/row-salt.key` stops a publish (`DATASET_ROW_KEY_MISSING`, `_DAMAGED`), since only that key
