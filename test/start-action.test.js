@@ -798,6 +798,19 @@ test('availability off → restart → still off; the unmarked neighbour comes b
   assert.equal(r.shutdownMarker(), null, 'both agents were dealt with');
 });
 
+test('data that a command paid for and didn\'t open is opened after a start, and it is said what came of it', async (t) => {
+  const bought = { v: 1, step: 'released', jobId: 'job-d', seller: 'iSeller', sale: 1, terms: { dataset: 'apples', edition: 1, buy: 'whole', price: '0.5' }, record: {}, price: { rows: 1, bytes: 1, currency: 'VRSCTEST' } };
+  const r = await started({
+    agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active', files: { 'data-purchases/iSeller-1.json': bought } }],
+  });
+  t.after(() => r.teardown());
+  const said = () => r.logged('[Data] agent-1: What Junction41 said about this dataset');
+  assert.equal(said(), false, 'a command may be at it still');
+  r.clock.advance(120_000);
+  for (let i = 0; i < 100 && !said(); i++) await flushPoll();
+  assert.equal(said(), true);
+});
+
 test('availability on (no marker) → restart → on', async (t) => {
   const r = await started({
     agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'inactive' }],

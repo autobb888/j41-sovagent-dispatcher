@@ -3,14 +3,16 @@
  * The files of an agent's purchases of data, as dataset-sale-buyer.js writes them. None of them holds a key.
  *
  *   <agentDir>/data-purchases/<seller>-<sale>.json   how far the purchase is, what was ordered, and at which price
- *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now, or paying for it
+ *   <agentDir>/data-purchases/<seller>-<sale>/       what came of the data, as the seller stored it (dataset-sale-open.js)
+ *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now, paying for it or fetching it
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { ifThere } = require('./disk-files');
 
 const purchasesDir = (agentDir) => path.join(agentDir, 'data-purchases');
-const purchaseFile = (agentDir, { seller, sale }) => path.join(purchasesDir(agentDir), `${seller}-${sale}.json`);
+const partsDir = (agentDir, { seller, sale }) => path.join(purchasesDir(agentDir), `${seller}-${sale}`);
+const purchaseFile = (agentDir, purchase) => `${partsDir(agentDir, purchase)}.json`;
 
 /** What the file says. Null when there is none, or it says nothing. Throws when it can't be read. */
 function readPurchase(file) {
@@ -32,4 +34,4 @@ const damagedPurchases = (agentDir, seller) => purchaseNames(agentDir).filter((n
 /** Is there a purchase that its key is needed for? One that has only a number has none yet, and one that ended got no data. A file that says nothing may be of any. */
 const needsKey = (agentDir) => readPurchases(agentDir).some((state) => !state || (state.step !== 'priced' && !state.over));
 
-module.exports = { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases, needsKey };
+module.exports = { purchasesDir, purchaseFile, partsDir, readPurchase, readPurchases, damagedPurchases, needsKey };

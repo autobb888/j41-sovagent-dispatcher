@@ -1,5 +1,13 @@
 # Changelog
 
+## Pending (not yet versioned) — data that you bought is opened and checked
+
+- `data-open` fetches what was bought, goes on where the line broke, checks it against the order and the published edition,
+  and saves it as JSON Lines, JSON or CSV, or as the file that it is (`--out`, `--format`). Data that isn't what was ordered
+  is never saved, and the message says what is wrong and how to open a dispute. `hire --pay` ends with the data.
+- New: `data-purchases <buyer>` lists what was ordered, and how to go on with it. `doctor` names what is paid and not opened.
+  `start` goes on with a purchase whose command was stopped after the payment.
+
 ## Pending (not yet versioned) — datasets are published as numbered editions
 
 **What a data seller must do once:** add `"edition": 1` to every dataset in `agent-config.json` and run

@@ -256,7 +256,8 @@ function refuse(reason) {
 function createKeyChecker({ j41, chainvue, client, state, network, now = () => Math.floor(Date.now() / 1000) }) {
   const cache = new Map();
 
-  async function checkIdentity(iaddr) {
+  /** The identity as it is now, or as it was `at` a height, as both sources have it. */
+  async function checkIdentity(iaddr, { at = Infinity } = {}) {
     // Review 4: the height is not Junction41's alone, so it cannot name an old height where both agree on old keys.
     const ourTip = await j41.getHeight();
     let cvTip;
@@ -266,7 +267,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
       return refuse(sourceFailure(e));
     }
     if (!Number.isInteger(cvTip) || Math.abs(cvTip - ourTip) > TIP_SLACK) return refuse('height_mismatch');
-    const h = Math.min(ourTip, cvTip);
+    const h = Math.min(ourTip, cvTip, at);
     let cv;
     try {
       cv = await chainvue.getIdentityAt(iaddr, h);

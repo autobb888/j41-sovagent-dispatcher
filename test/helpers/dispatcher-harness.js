@@ -113,6 +113,7 @@ function writeFixture(home, opts) {
     fs.writeFileSync(path.join(dir, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
     // Extra per-agent files, e.g. { 'availability-off.json': { since } } (Task 4 fix round 1).
     for (const [name, body] of Object.entries(a.files || {})) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
       fs.writeFileSync(path.join(dir, name), typeof body === 'string' ? body : JSON.stringify(body), { mode: 0o600 });
     }
   }

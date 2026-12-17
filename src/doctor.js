@@ -20,7 +20,7 @@ const CHECK_IDS = Object.freeze([
   'clock', 'runtime', 'llm', 'identity', 'backup', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
-  'sales.chain-source',
+  'sales.chain-source', 'data.purchases',
   'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
 ]);
 
@@ -46,15 +46,20 @@ function classifyDockerError(err) {
 /** The first version of each line without CVE-2026-21717. Lines 21 and 23 ended before the fix; 26 came after it. */
 const NODE_FIXED = { 20: [20, 2], 22: [22, 2], 24: [14, 1], 25: [8, 2] };
 
-/** What to say about a Node version that one crafted JSON text stops for many seconds, or null. */
-function nodeWarning(version) {
+/** The version that mends that fault for this one, in its own line if there is one. Null if it doesn't have it. */
+function nodeFix(version) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
   if (!m) return null;
   const [major, minor, patch] = m.slice(1).map(Number);
   if (major >= 26) return null;
   const fix = NODE_FIXED[major];
   if (fix && (minor > fix[0] || (minor === fix[0] && patch >= fix[1]))) return null;
-  return `Node ${version} has a known fault (CVE-2026-21717): one crafted JSON text sent to this dispatcher stops it for many seconds. `
+  return fix ? [major, ...fix].join('.') : [24, ...NODE_FIXED[24]].join('.');
+}
+
+/** What to say about a Node version that one crafted JSON text stops for many seconds, or null. */
+function nodeWarning(version) {
+  return nodeFix(version) && `Node ${version} has a known fault (CVE-2026-21717): one crafted JSON text sent to this dispatcher stops it for many seconds. `
     + `Fixed in ${Object.entries(NODE_FIXED).map(([line, at]) => [line, ...at].join('.')).join(', ')}.`;
 }
 
@@ -84,6 +89,15 @@ function backupCheck(identities, agentsDir, fileSystem) {
   if (!save && !missing) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
   // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
   return { ...mkCheck('backup', 'Backup', missing ? 'fail' : 'pass'), detail: [missing, save && save + (locked || '')].filter(Boolean).join(' Then, ') };
+}
+
+/** Data that was paid for and not opened: Junction41 keeps it for 7 days. No line if there is none. */
+async function purchasesCheck(identities, agentsDir) {
+  const row = (status, detail, next) => ({ ...mkCheck('data.purchases', 'Data that you bought', status, '', next), detail });
+  try {
+    const found = await require('./data-purchases').checkPurchases(identities.map(({ id, iAddress }) => ({ id, iAddress, agentDir: path.join(agentsDir, id) })));
+    return found && row(found.status, found.detail, found.next);
+  } catch (e) { return row('warn', `the data that was bought can't be looked at (${e.code || e.message})`); }
 }
 
 /** An order for a dataset is answered only when the buyer's signature was checked on the chain (dataset-sale-seller.js). */
@@ -989,6 +1003,9 @@ async function runDoctor(opts = {}) {
   const seller = identities.find((r) => r.onChain && deps.fs.existsSync(path.join(agentsDir, r.id, 'datasets', 'catalog.json')));
   if (seller && opts.setup && opts.setup.sources) checks.push(await salesChainCheck({ dir: dispatcherDir, ...opts.setup }, seller));
 
+  const bought = await purchasesCheck(identities, agentsDir);
+  if (bought) checks.push(bought);
+
   // Stage 1E Task 3: one line per guided-setup step, each with its fix. Only a doctor given `opts.setup`
   // (the CLI, and tests) runs them: they read the dispatcher's setup state and may ask the chain sources.
   if (opts.setup) {
@@ -1093,6 +1110,7 @@ module.exports = {
   CLOCK_SKEW_MS,
   CANONICALIZE_PIN,
   nodeMajor,
+  nodeFix,
   nodeWarning,
   runDoctor,
   formatDoctorTable,

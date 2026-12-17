@@ -175,9 +175,10 @@ async function ended(o, job, why) {
 }
 
 async function isYours(o, job) {
-  if (['hired', 'sealed', 'paying', 'paid'].includes(o.state.step)) await keep(o, { step: 'released' });
+  if (['hired', 'sealed', 'paying', 'paid'].includes(o.state.step)) await keep(o, { step: 'released', partsExpireAt: job.sale.partsExpireAt });
   const next = `j41-dispatcher data-open ${o.buyerId} ${job.id}`;
-  return { ok: true, code: 'PAID', message: ['It is paid for, and the data is yours.', ...moneyBack(job), `Open it with: ${next}`].join(' '), next, txid: job.payment.txid };
+  const notes = moneyBack(job);
+  return { ok: true, code: 'PAID', message: ['It is paid for, and the data is yours.', ...notes, `Open it with: ${next}`].join(' '), next, txid: job.payment.txid, ...(notes.length > 0 && { notes }) };
 }
 
 /** Says what is paid for, and asks whether to. */

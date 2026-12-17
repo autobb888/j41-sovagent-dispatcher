@@ -85,6 +85,16 @@ test('identity state must agree between chainvue and Junction41 on keys, thresho
   assert.deepEqual(await unconfigured.checkIdentity(SELLER), { ok: false, reason: 'chainvue_unreachable' });
 });
 
+test('the identity as it was at an earlier height: both sources are asked for the same one, and they must agree there too', async () => {
+  const s = stateOf(['RPrimary1xxxxxxxxxxxxxxxxxxxxxxxxx']);
+  const src = sources(s, { cvHeight: H - 1 });
+  const { state } = await checker({ src, now: () => T0 }).checkIdentity(SELLER, { at: H - 101 });
+  assert.equal(state.atHeight, H - 101);
+  assert.equal((await checker({ src, now: () => T0 }).checkIdentity(SELLER, { at: 10 * H })).state.atHeight, H - 1, 'never one that isn\'t there yet');
+  const other = sources(s, { cv: stateOf(['ROther11111111111111111111111111111']) });
+  assert.equal((await checker({ src: other, now: () => T0 }).checkIdentity(SELLER, { at: 5 })).ok, false);
+});
+
 test('Junction41\'s state is the last history entry at or below the height', async () => {
   const entry = (height, primaries) => ({ height, identity: { primaryaddresses: primaries, minimumsignatures: 1, revocationauthority: SELLER, recoveryauthority: SELLER } });
   const client = { getChainInfo: async () => ({ blockHeight: H }), getIdentityHistory: async (p) => {

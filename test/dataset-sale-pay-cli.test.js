@@ -11,7 +11,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setUp, jobsOf, stateOf, buy, run, paymentsOf } = require('./helpers/sale-buyer');
-const { deliver, FEE_ADDRESS } = require('./helpers/sale-world');
+const { deliver, deliverData, FEE_ADDRESS } = require('./helpers/sale-world');
 
 const ASK = ['--dataset', 'apples', '--where', 'color:eq:red'];
 const PAID = [1_300_000, 65_000];
@@ -22,7 +22,14 @@ async function scene(t) {
   world.j41.ordered = (job) => deliver(world, job);
   return world;
 }
-/** The same, with an order that waits for its payment. */
+/** The same, with the data itself. */
+async function sceneWithData(t) {
+  const world = await setUp(t);
+  world.j41.ordered = (job) => deliverData(world, job);
+  return world;
+}
+const ROWS = Array.from({ length: 13 }, (_, i) => `{"n":${2 * i + 1},"color":"red","text":"row ${2 * i + 1}"}\n`).join('');
+/** An order that waits for its payment. */
 async function ordered(t) {
   const world = await scene(t);
   const { result } = await buy(world, undefined, { start: Date.now(), now: Date.now });
@@ -139,19 +146,23 @@ test('hire without --pay orders, and pays nothing', async (t) => {
 });
 
 test('hire --pay: orders, waits, pays and ends with the data; a person is asked once', async (t) => {
-  const world = await scene(t);
+  const world = await sceneWithData(t);
   const out = await run(world, [...hireArgs(world), '--json', '--yes']);
-  const { ok, code, step, txid } = said(out, 'hire --pay');
-  assert.deepEqual([out.code, ok, code, step, txid], [0, true, 'PAID', 'released', paidOnce(world, 'hire --pay')]);
-  // The same again pays nothing: it is bought.
-  const again = await run(world, [...hireArgs(world), '--json', '--yes']);
-  assert.deepEqual([again.code, said(again, 'again').code, said(again, 'again').txid, jobsOf(world).length], [0, 'PAID', paidOnce(world, 'again'), 1]);
+  const { ok, code, step, txid, file } = said(out, 'hire --pay');
+  assert.deepEqual([out.code, ok, code, step, txid], [0, true, 'DATA_OPENED', 'opened', paidOnce(world, 'hire --pay')]);
+  assert.equal(fs.readFileSync(file, 'utf8'), ROWS);
+  // The same again pays nothing: it is bought. The data can go to another folder.
+  const to = path.join(world.home, 'my rows');
+  const again = await run(world, [...hireArgs(world), '--json', '--yes', '--out', to]);
+  assert.deepEqual([again.code, said(again, 'again').code, said(again, 'again').txid, jobsOf(world).length], [0, 'DATA_OPENED', paidOnce(world, 'again'), 1]);
+  assert.equal(fs.readFileSync(path.join(to, 'apples-edition-1.jsonl'), 'utf8'), ROWS);
   hidesSecrets(world, out, again);
 
-  const other = await scene(t);
+  const other = await sceneWithData(t);
   const person = await run(other, hireArgs(other), { stdin: 'y\ny\n' });
   assert.equal(person.code, 0, person.stderr);
   assert.equal(person.stdout.split('(y/N)').length, 2, person.stdout);
+  assert.match(person.stdout, /✅ It is paid for, and the data is yours\.\n[\s\S]*Fetching part 1 of 2[\s\S]*✅ Your data is in /);
   paidOnce(other, 'a person');
 
   // An order from before: nobody has agreed to pay for it yet.
@@ -177,8 +188,23 @@ test('what the seller stored is wrong: both commands end with 1, and nothing is 
   assert.deepEqual([paid.code, said(paid, 'pay').code, world.j41.network.broadcasts.length], [1, 'PAY_MANIFEST_WRONG', 0]);
 });
 
+test('hire --pay: the money is gone and the data can\'t be opened: it says that it is paid, and how it goes on', async (t) => {
+  const world = await sceneWithData(t);
+  fs.writeFileSync(path.join(world.home, 'a file'), '');
+  const out = await run(world, [...hireArgs(world), '--json', '--yes', '--out', path.join(world.home, 'a file')]);
+  const { ok, code, message, txid, jobId, step } = said(out, 'no folder');
+  assert.deepEqual([out.code, ok, code, txid, step], [1, false, 'OUT_NOT_A_FOLDER', paidOnce(world, 'no folder'), 'released']);
+  assert.match(message, /^It is paid for, and the data is yours\. .* isn't a folder\. Name another one with --out\./);
+  const opened = said(await run(world, ['data-open', 'buyer-1', jobId, '--json', '--yes']), 'data-open');
+  assert.deepEqual([opened.code, fs.readFileSync(opened.file, 'utf8')], ['DATA_OPENED', ROWS]);
+
+  const without = await scene(t);
+  const unpaid = await run(without, [...hireArgs(without).filter((arg) => arg !== '--pay'), '--out', '/nowhere', '--json', '--yes']);
+  assert.deepEqual([unpaid.code, said(unpaid, '--out alone').code, jobsOf(without).length], [1, 'OUT_NOT_USED', 0]);
+});
+
 /** Every place where it can be cut off. How many files it writes is found out by going on until one run gets through. */
-async function cutOffEverywhere(t, begin, places) {
+async function cutOffEverywhere(t, begin, places, [endCode, endStep] = ['PAID', 'released']) {
   const one = async (at) => {
     const { world, args } = await begin(t);
     const first = await run(world, args, { killAt: at });
@@ -188,9 +214,10 @@ async function cutOffEverywhere(t, begin, places) {
     }
     const second = await run(world, args);
     const out = said(second, at);
-    assert.deepEqual([out.ok, out.code, out.step, out.txid], [true, 'PAID', 'released', paidOnce(world, at)], `${at}: ${out.message}`);
+    assert.deepEqual([out.ok, out.code, out.step, out.txid], [true, endCode, endStep, paidOnce(world, at)], `${at}: ${out.message}`);
     // `sale`: a number that was given out and never written down is lost.
-    assert.deepEqual([jobsOf(world).length, stateOf(world, out.sale).step, [...new Set(world.j41.reports)]], [1, 'released', [out.txid]], at);
+    assert.deepEqual([jobsOf(world).length, stateOf(world, out.sale).step, [...new Set(world.j41.reports)]], [1, endStep, [out.txid]], at);
+    if (out.file) assert.equal(fs.readFileSync(out.file, 'utf8'), ROWS, at);
     hidesSecrets(world, first, second);
     return true;
   };
@@ -219,13 +246,13 @@ test('pay: killed before and after every write and every call: the next run ends
   assert.ok(writes >= 9, `the purchase, the payment's note and the wallet's stamp, ${writes} writes`);
 });
 
-test('hire --pay: killed before and after every write and every call: one order and one payment', async (t) => {
+test('hire --pay: killed before and after every write and every call: one order, one payment, and the data', async (t) => {
   const begin = async () => {
-    const world = slowly(await scene(t));
+    const world = slowly(await sceneWithData(t));
     return { world, args: [...hireArgs(world), '--json', '--yes'] };
   };
-  const writes = await cutOffEverywhere(t, begin, ['priced', 'keyed', 'hired', 'sealed', 'paying', 'paid', 'released', '/v1/jobs', ...CALLS]);
-  assert.ok(writes >= 13, `${writes} writes`);
+  const writes = await cutOffEverywhere(t, begin, ['priced', 'keyed', 'hired', 'sealed', 'paying', 'paid', 'released', 'opened', '/v1/jobs', ...CALLS, '/parts/1', '/parts/2'], ['DATA_OPENED', 'opened']);
+  assert.ok(writes >= 16, `${writes} writes`);
 });
 
 test('no other way pays for data: pay-shielded and scripts/pay-jobs.js', async (t) => {

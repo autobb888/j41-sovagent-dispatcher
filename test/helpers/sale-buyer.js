@@ -11,10 +11,11 @@ const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
 const { buyData } = require('../../src/dataset-sale-buyer');
+const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
 const { planDatasetHire } = require('../../src/dataset-hire');
 const { saleKey } = require('../../src/sale-key');
-const { createWorld, publish, shelve, rowsTo, idOf, NETWORK } = require('./sale-world');
+const { createWorld, publish, shelve, rowsTo, idOf, sha256, deliverData, deliverBytes, release, NETWORK } = require('./sale-world');
 
 process.env.J41_ALLOW_INSECURE = '1'; // the SDK's agent takes no http without it, and everything here is on this computer
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
@@ -127,7 +128,7 @@ async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), as
   world.j41.now = () => clock;
   const result = await paySale({
     client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, jobId, parts, gate: null,
-    checker: createKeyChecker({ j41: j41Source(client), chainvue: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), client, state: null, network: NETWORK }),
+    checker: checkerOf(world, client),
     freeWallet: async () => { if (world.j41.network.txs.has(stamps.load()?.txid)) stamps.clear(); },
     send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
@@ -141,6 +142,80 @@ async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), as
   agent.stop();
   for (const raw of world.j41.network.broadcasts) assert.ok(!`${JSON.stringify(result)}${lines.join()}`.includes(raw), 'the signed payment is in no text');
   return { result, text: lines.join('\n'), asked, naps, recorded };
+}
+
+/** Asks the seller's keys at Junction41 and at the world's Verus node. */
+const checkerOf = (world, client) => createKeyChecker({ j41: j41Source(client), chainvue: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), client, state: null, network: NETWORK });
+
+/**
+ * An order that Junction41 has handed over: what was asked for, sealed by the seller's program. `how` is for deliverData.
+ * The buyer's program knows only that it can be paid.
+ */
+async function bought(t, flags = RED, { datasets, isReleased = true, ...how } = {}) {
+  const world = await setUp(t, datasets);
+  world.j41.ordered = () => {};
+  const { jobs } = world.j41;
+  const { result } = await buy(world, flags, { onNap: async () => {
+    for (const job of jobs.values()) {
+      if (job.view.sale.stage !== 'hired') continue;
+      const { ivk } = await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale: job.view.sale.sale });
+      await deliverData(world, job, { ivk, payBy: Date.parse(READY_BY), ...how });
+    }
+  } });
+  assert.equal(result.code, 'DATA_READY', result.message);
+  const [job] = jobs.values();
+  if (isReleased) release(job);
+  return purchaseIn(world, job);
+}
+/** Where everything of a purchase is. */
+function purchaseIn(world, job) {
+  const { id, sale } = job.view;
+  const parts = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-${sale.sale}`);
+  world.j41.buyerParts = parts;
+  return { world, job, id, sale, parts, folder: path.join(world.buyerDir, 'data', `${job.expected.terms.dataset}-${id.slice(0, 8)}`) };
+}
+
+/** Any bytes, from a seller who has a program of their own: the whole dataset `apples`. `record` changes what the catalog says of it. */
+async function boughtBytes(t, bytes, record = {}) {
+  const world = await setUp(t);
+  const on = shelfOf(world);
+  const content = Buffer.from(bytes);
+  const rows = content.toString('latin1').split('\n').length - 1;
+  Object.assign(on.view, { rows, bytes: content.length, edition: { ...on.view.edition, sha256: sha256(content) } }, record);
+  on.size = async () => ({ rows: on.view.rows, bytes: on.view.bytes });
+  world.j41.ordered = () => {};
+  const { result } = await buy(world, { whole: true }, { onNap: async () => {
+    for (const job of world.j41.jobs.values()) if (job.view.sale.stage === 'hired') await deliverBytes(world, job, content, { payBy: Date.parse(READY_BY) });
+  } });
+  assert.equal(result.code, 'DATA_READY', result.message);
+  const [job] = world.j41.jobs.values();
+  release(job);
+  return purchaseIn(world, job);
+}
+
+/** The program that opens, as buy() runs the one that orders. `logins`: how often it needed Junction41. */
+async function open(world, jobId, { onNap = () => {}, start = world.j41.now(), ...over } = {}) {
+  const lines = [];
+  const naps = [];
+  let logins = 0;
+  let clock = start;
+  world.j41.now = () => clock;
+  const result = await openSale({
+    connect: async () => {
+      logins += 1;
+      const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 });
+      client.transferStallMs = 1000;
+      return { client, checker: checkerOf(world, client) };
+    },
+    keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, jobId, say: (line) => lines.push(line), now: () => clock,
+    sleep: async (ms) => {
+      if (naps.push(ms) > 500) throw new Error('it waits for ever');
+      clock += ms;
+      await onNap(naps.length);
+    },
+    ...over,
+  });
+  return { result, text: lines.join('\n'), naps, logins };
 }
 
 /**
@@ -164,4 +239,4 @@ function run(world, args, { killAt = '', stdin = '', isTerminal = true, env = {}
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }
 
-module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, paysOf, paymentsOf, run };
+module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, bought, boughtBytes, open, paysOf, paymentsOf, run };

@@ -1,0 +1,106 @@
+{
+  "about": "Rows saved as CSV, the same by the website (src/sovdata/saveAs.js) and by the dispatcher (data-open --format csv). RFC 4180, for a spreadsheet: the file begins with the UTF-8 byte order mark, without which Excel garbles letters like ü. A line of names comes first, and every line ends in CR LF. The columns are the fields of the dataset's record, in their order. A row is given as its line of JSON Lines. Every text stands in quote marks, also a name and an empty text, and quote marks in it are doubled. A number, true and false stand without them and are left as they are. So a spreadsheet that doesn't cut at the comma can't make a formula of a negative number and the text behind it. A value that is null or isn't there is an empty cell. A list or an object is its JSON, which is text too. Formulas: in text an apostrophe goes in front of each = + - @ that stands at its beginning or after a semicolon, a tab, a CR or an LF, also if spaces or quote marks stand between, because some spreadsheets cut a cell there. If the JSON of a value can't be written because it is nested too deeply, there is no CSV at all, and the person is told why: nothing is left out in silence.",
+  "cases": [
+    {
+      "name": "no rows",
+      "fields": ["a", "b"],
+      "rows": [],
+      "csv": "\ufeff\"a\",\"b\"\r\n"
+    },
+    {
+      "name": "text, numbers, yes and no, nothing",
+      "fields": ["name", "n", "ok"],
+      "rows": ["{\"name\":\"plum\",\"n\":1.5,\"ok\":true}", "{\"n\":0,\"ok\":false}", "{\"name\":null,\"ok\":null}", "{\"name\":\"\"}", "{}"],
+      "csv": "\ufeff\"name\",\"n\",\"ok\"\r\n\"plum\",1.5,true\r\n,0,false\r\n,,\r\n\"\",,\r\n,,\r\n"
+    },
+    {
+      "name": "the order is that of the fields, the last of two equal keys counts, and a key that is no field is left out",
+      "fields": ["b", "a"],
+      "rows": ["{\"a\":1,\"b\":2,\"c\":3}", "{\"a\":1,\"a\":4}"],
+      "csv": "\ufeff\"b\",\"a\"\r\n2,1\r\n,4\r\n"
+    },
+    {
+      "name": "quote marks, commas and line breaks in a text",
+      "fields": ["t"],
+      "rows": [
+        "{\"t\":\"a,b\"}",
+        "{\"t\":\"say \\\"hi\\\"\"}",
+        "{\"t\":\"two\\nlines\"}",
+        "{\"t\":\"two\\r\\nlines\"}",
+        "{\"t\":\"a\\rb\"}",
+        "{\"t\":\"a;b\\tc 'd'\"}",
+        "{\"t\":\" x \"}"
+      ],
+      "csv": "\ufeff\"t\"\r\n\"a,b\"\r\n\"say \"\"hi\"\"\"\r\n\"two\nlines\"\r\n\"two\r\nlines\"\r\n\"a\rb\"\r\n\"a;b\tc 'd'\"\r\n\" x \"\r\n"
+    },
+    {
+      "name": "text that a spreadsheet would read as a formula",
+      "fields": ["t"],
+      "rows": [
+        "{\"t\":\"=1+1\"}",
+        "{\"t\":\"+49 30 1234\"}",
+        "{\"t\":\"-5\"}",
+        "{\"t\":\"@SUM(A1)\"}",
+        "{\"t\":\"\\t=1\"}",
+        "{\"t\":\"\\r=1\"}",
+        "{\"t\":\"=HYPERLINK(\\\"http://x\\\",\\\"y\\\")\"}",
+        "{\"t\":\"=\"}"
+      ],
+      "csv": "\ufeff\"t\"\r\n\"'=1+1\"\r\n\"'+49 30 1234\"\r\n\"'-5\"\r\n\"'@SUM(A1)\"\r\n\"\t'=1\"\r\n\"\r'=1\"\r\n\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\"\r\n\"'=\"\r\n"
+    },
+    {
+      "name": "text that only has such a character further on",
+      "fields": ["t"],
+      "rows": ["{\"t\":\"a=1\"}", "{\"t\":\"'=1\"}", "{\"t\":\"1-2\"}", "{\"t\":\"a ;b =1\"}", "{\"t\":\"\\tx\"}"],
+      "csv": "\ufeff\"t\"\r\n\"a=1\"\r\n\"'=1\"\r\n\"1-2\"\r\n\"a ;b =1\"\r\n\"\tx\"\r\n"
+    },
+    {
+      "name": "a formula further on, where some spreadsheets begin a new cell",
+      "fields": ["t"],
+      "rows": ["{\"t\":\"harbour;=1+1;x\"}", "{\"t\":\"a\\t-1\"}", "{\"t\":\"a\\n=1\"}", "{\"t\":\"a\\r@b\"}", "{\"t\":\"a\\r\\n+1\"}", "{\"t\":\";=1;;=2\"}"],
+      "csv": "\ufeff\"t\"\r\n\"harbour;'=1+1;x\"\r\n\"a\t'-1\"\r\n\"a\n'=1\"\r\n\"a\r'@b\"\r\n\"a\r\n'+1\"\r\n\";'=1;;'=2\"\r\n"
+    },
+    {
+      "name": "spaces and quote marks in front of a formula",
+      "fields": ["t"],
+      "rows": ["{\"t\":\"  =1\"}", "{\"t\":\"\\\"=1\\\"\"}", "{\"t\":\"a; \\\" \\\"=1\"}", "{\"t\":\"\\n\\n -1\"}"],
+      "csv": "\ufeff\"t\"\r\n\"  '=1\"\r\n\"\"\"'=1\"\"\"\r\n\"a; \"\" \"\"'=1\"\r\n\"\n\n '-1\"\r\n"
+    },
+    {
+      "name": "numbers get no apostrophe, and are those of JavaScript: about 16 digits",
+      "fields": ["n"],
+      "rows": ["{\"n\":-5}", "{\"n\":-0.25}", "{\"n\":-0}", "{\"n\":1.50}", "{\"n\":1e21}", "{\"n\":-1e-7}", "{\"n\":12345678901234567890}", "{\"n\":-1e999}"],
+      "csv": "\ufeff\"n\"\r\n-5\r\n-0.25\r\n0\r\n1.5\r\n1e+21\r\n-1e-7\r\n12345678901234567000\r\n-Infinity\r\n"
+    },
+    {
+      "name": "a negative number in front of a text: the text is in quote marks, or both could be one formula",
+      "fields": ["a", "b"],
+      "rows": [
+        "{\"a\":-2,\"b\":\"1+cmd|' /C calc'!A0\"}",
+        "{\"a\":-2,\"b\":\"1\\\"+2\"}",
+        "{\"a\":-2,\"b\":\"x;-1\"}",
+        "{\"a\":-2,\"b\":-3}",
+        "{\"a\":-2,\"b\":true}"
+      ],
+      "csv": "\ufeff\"a\",\"b\"\r\n-2,\"1+cmd|' /C calc'!A0\"\r\n-2,\"1\"\"+2\"\r\n-2,\"x;'-1\"\r\n-2,-3\r\n-2,true\r\n"
+    },
+    {
+      "name": "a list and an object",
+      "fields": ["v"],
+      "rows": ["{\"v\":[1,\"x\"]}", "{\"v\":{\"a\": null}}", "{\"v\":[]}", "{\"v\":[\"a;=1\"]}"],
+      "csv": "\ufeff\"v\"\r\n\"[1,\"\"x\"\"]\"\r\n\"{\"\"a\"\":null}\"\r\n\"[]\"\r\n\"[\"\"a;'=1\"\"]\"\r\n"
+    },
+    {
+      "name": "names of fields are text too, and one may be called like something that every object has",
+      "fields": ["=cmd", "a,b", "a;=b", "constructor", "__proto__"],
+      "rows": ["{\"a,b\":1}", "{\"constructor\":2,\"__proto__\":3}"],
+      "csv": "\ufeff\"'=cmd\",\"a,b\",\"a;'=b\",\"constructor\",\"__proto__\"\r\n,1,,,\r\n,,,2,3\r\n"
+    },
+    {
+      "name": "any script",
+      "fields": ["städte"],
+      "rows": ["{\"städte\":\"Zürich\"}", "{\"städte\":\"東京\"}", "{\"städte\":\"\\ud83c\\udfac\"}"],
+      "csv": "\ufeff\"städte\"\r\n\"Zürich\"\r\n\"東京\"\r\n\"🎬\"\r\n"
+    }
+  ]
+}

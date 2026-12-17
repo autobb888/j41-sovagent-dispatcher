@@ -11,7 +11,7 @@ const http = require('node:http');
 const path = require('node:path');
 const bs58check = require('bs58check');
 const {
-  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, sealDelivery, proofSize, fromHex, toHex,
+  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, sealDelivery, proofSize, contentHash, decodeProof, fromHex, toHex,
 } = require('@junction41/sovagent-sdk/sovdata');
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { iAddressHash } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/keys.js');
@@ -24,6 +24,7 @@ const { buildCatalog, validateCatalog } = require('../../src/dataset-catalog');
 const { createScanGate } = require('../../src/dataset-door');
 const { buildEdition, editionsToRemember, editionsRecordPath, recordsOnSale, readEdition } = require('../../src/dataset-editions');
 const { runQuestion } = require('../../src/dataset-question');
+const { createWorkshop } = require('../../src/dataset-sale-seller');
 const { catalogPathFor } = require('../../src/data-setup');
 const { hashes } = require('../../src/sovdata-hashes');
 const { testKey } = require('./real-identity');
@@ -59,13 +60,15 @@ async function listen(handle) {
 
 /** The identities of the world and the height of its chain, as both sources give them. `lie` changes what the chain source says. */
 function createIdentities() {
-  const all = new Map();
+  const all = new Map(); // each with what it was, and since which height
+  const historyOf = (iAddress, height = Infinity) => (all.get(iAddress) || []).filter((e) => e.height <= height);
   return {
     height: CHAIN.blocks,
-    add: ({ iAddress, address }, over = {}) => all.set(iAddress, {
+    add: ({ iAddress, address }, over = {}, height = 900) => all.set(iAddress, [...historyOf(iAddress, height - 1), { height, identity: {
       identityaddress: iAddress, primaryaddresses: [address], minimumsignatures: 1, revocationauthority: iAddress, recoveryauthority: iAddress, flags: 0, ...over,
-    }),
-    get: (iAddress) => all.get(iAddress),
+    } }]),
+    get: (iAddress) => historyOf(iAddress).at(-1)?.identity,
+    historyOf,
   };
 }
 
@@ -77,7 +80,10 @@ async function serveChain(identities) {
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result, error: null })); };
     if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
     else if (method === 'getblockcount') answer(identities.height);
-    else answer({ identity: chain.lie(identities.get(params[0])), blockheight: 900, status: 'active' });
+    else {
+      const { height, identity } = identities.historyOf(...params).at(-1);
+      answer({ identity: chain.lie(identity), blockheight: height, status: 'active' });
+    }
   });
   return Object.assign(chain, server);
 }
@@ -93,15 +99,22 @@ async function serveJunction41(identities) {
   return Object.assign(j41, await listen(j41.answer));
 }
 
+/** Waits until a file has this many bytes, but not for ever. */
+async function onDisk(file, bytes) {
+  const size = () => { try { return fs.statSync(file).size; } catch { return 0; } };
+  for (let i = 0; i < 600 && size() < bytes; i++) await new Promise((r) => { setTimeout(r, 5); });
+}
+
 /** The same without a server of its own: `answer(req, res, body)`, and `handles(method, pathname)` for a job that it has. */
 function createSaleRoutes(identities) {
-  const j41 = { now: Date.now, jobs: new Map(), hits: [], puts: [], seals: [], before: async () => {}, after: async () => {} };
+  const j41 = { now: Date.now, jobs: new Map(), hits: [], puts: [], gets: [], line: () => ({}), seals: [], before: async () => {}, after: async () => {} };
   const refusal = (status, code, more) => ({ status, code, ...more });
   const routes = [
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
-    ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id) => ({ data: { history: [{ height: 900, identity: identities.get(id) }] } })],
+    ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'part', putPart],
+    ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'get', givePart],
     ['DELETE', /^\/v1\/jobs\/([^/]+)\/sealed\/1$/, 'clear', clear],
     ['POST', /^\/v1\/jobs\/([^/]+)\/seal$/, 'seal', seal],
     ['POST', /^\/v1\/jobs\/([^/]+)\/decline$/, 'decline', decline],
@@ -125,6 +138,17 @@ function createSaleRoutes(identities) {
     if (there && there.sha256 !== hash) return refusal(409, 'PART_EXISTS');
     job.parts.set(Number(no), { sha256: hash, bytes: body });
     return { status: there ? 200 : 201, data: { deliveryNumber: 1, no: Number(no), bytes: body.length, sha256: hash } };
+  }
+  /** The buyer's download (backend sealed-parts.ts). Only the size of what is stored is looked at: changed bytes are served. */
+  function givePart(id, no, _, req) {
+    const { view, parts, areDeleted } = j41.jobs.get(id);
+    if (view.sale.stage !== 'released') return refusal(403, 'SALE_NOT_RELEASED');
+    if (areDeleted) return refusal(410, 'SALE_PARTS_DELETED');
+    const part = parts.get(Number(no));
+    if (!part) return refusal(404, 'PART_NOT_FOUND');
+    const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range)?.[1] ?? 0);
+    if (from >= part.bytes.length) return refusal(416, 'RANGE_NOT_SATISFIABLE');
+    return { raw: part.bytes.subarray(from), from, total: part.bytes.length };
   }
   function clear(id) {
     const job = j41.jobs.get(id);
@@ -171,6 +195,21 @@ function createSaleRoutes(identities) {
     return { data: viewOf(job) };
   }
 
+  /**
+   * `j41.line(part)` may change the answer on its way, and let the line break after `cut` bytes: once the buyer's disk has
+   * them, because a program may lose what it hasn't read by then. `j41.gets` has what was sent.
+   */
+  function sendRaw(res, id, no, answer) {
+    const { raw, from, total, cut = Infinity } = { ...answer, ...j41.line({ id, no, ...answer }) };
+    const sent = raw.subarray(0, cut);
+    j41.gets.push({ id, no, from, bytes: sent.length });
+    res.writeHead(from > 0 ? 206 : 200, {
+      'content-type': 'application/octet-stream', 'content-length': raw.length, 'accept-ranges': 'bytes', ...(from > 0 && { 'content-range': `bytes ${from}-${total - 1}/${total}` }),
+    });
+    if (sent.length === raw.length) res.end(sent);
+    else res.write(sent, () => onDisk(path.join(String(j41.buyerParts), String(no)), from + sent.length).then(() => res.destroy()));
+  }
+
   j41.handles = (method, pathname) => j41.jobs.has((/^\/v1\/jobs\/([^/]+)/.exec(pathname) || [])[1]) && routes.some(([m, re]) => m === method && re.test(pathname));
   j41.answer = async (req, res, body) => {
     const { pathname } = new URL(req.url, 'http://loopback');
@@ -181,11 +220,12 @@ function createSaleRoutes(identities) {
     const send = (a) => {
       if (a === 'drop') { res.destroy(); return; }
       if (a === 'broken') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":'); return; }
+      if (a.raw) { sendRaw(res, id, Number(no), a); return; }
       const { status = 200, code, retryAfter, cookie, data, meta, ...more } = a;
       res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }), ...(cookie && { 'set-cookie': cookie }) });
       res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data, meta }));
     };
-    const early = await j41.before(what, id, no, body);
+    const early = await j41.before(what, id, no, body, req);
     if (early) { send(early); return; }
     const answer = run ? await (no ? run(id, no, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
     send(await j41.after(what, id, no) || answer);
@@ -304,9 +344,14 @@ function releasePaid({ network }, { view }) {
   const { payment, sale } = view;
   if (!['sealed', 'expired', 'released'].includes(sale.stage) || !payment.txid || !payment.platformFeeTxid) return;
   if (!((network.txs.get(payment.txid) ?? -1) >= confirmationsNeeded(view))) return;
-  sale.stage = 'released';
-  view.status = 'delivered';
   payment.verified = true;
+  release({ view });
+}
+
+/** The data is the buyer's, for 7 days. */
+function release({ view }, now = Date.parse(view.sale.payBy)) {
+  Object.assign(view.sale, { stage: 'released', releasedAt: new Date(now).toISOString(), partsExpireAt: new Date(now + 7 * 24 * 3600_000).toISOString() });
+  view.status = 'delivered';
 }
 
 /**
@@ -320,10 +365,10 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
   Object.assign(j41, { network, reports: [], invoiced: () => {} });
 
   function sealed(id) {
-    const { view, manifest, signature, signedAt, stored = manifest.parts } = j41.jobs.get(id);
+    const { view, manifest, signature, signedAt, areDeleted, stored = areDeleted ? [] : manifest.parts } = j41.jobs.get(id);
     if (!['sealed', 'expired', 'released'].includes(view.sale.stage)) return refusal(409, 'SALE_NOT_SEALED');
     return { data: {
-      deliveryNumber: 1, manifest, manifestHash: view.sale.manifestHash, signature, signedAt, releasedAt: null, partsExpireAt: null,
+      deliveryNumber: 1, manifest, manifestHash: view.sale.manifestHash, signature, signedAt, releasedAt: view.sale.releasedAt, partsExpireAt: view.sale.partsExpireAt,
       parts: stored.map(({ bytes, sha256: hash }, i) => ({ no: i + 1, bytes, sha256: hash })),
     } };
   }
@@ -399,21 +444,62 @@ function owedBack({ view }) {
  * sizes that they must have, and nothing in them. `change(manifest)` is what is stored in its place, `by` who signs.
  */
 async function deliver({ agent, j41 }, job, { change = (m) => m, by = agent, payBy = j41.now() + 3600_000 } = {}) {
-  const { terms, bytes, rows, jobHash: hash, termsHash } = job.expected;
-  const { dataset, edition, editionSha256, buy, sealTo } = terms;
+  const { terms, bytes, rows } = job.expected;
   const { list } = sealDelivery(await sharedVerusLib(), {
-    address: fromHex(sealTo), content: new Uint8Array(bytes), ...(buy === 'rows' && { proof: new Uint8Array(proofSize(rows)) }),
+    address: fromHex(terms.sealTo), content: new Uint8Array(bytes), ...(terms.buy === 'rows' && { proof: new Uint8Array(proofSize(rows)) }),
   }, hashes);
-  const manifest = change({
-    v: 1, job: hash, terms: termsHash, dataset, edition, editionSha256, buy, sealTo, rows, bytes, content: buy === 'whole' ? editionSha256 : 'cd'.repeat(32), parts: list,
-  });
-  const signedAt = Math.floor(j41.now() / 1000);
+  signFor(job, change(manifestFor(job, terms.buy === 'whole' ? terms.editionSha256 : 'cd'.repeat(32), list)), { agent, by, signedAt: Math.floor(j41.now() / 1000), payBy });
+}
+
+/** The manifest that the seller of this order signs, for this content. */
+function manifestFor({ expected: { terms, bytes, rows, jobHash: hash, termsHash } }, content, parts) {
+  const { dataset, edition, editionSha256, buy, sealTo } = terms;
+  return { v: 1, job: hash, terms: termsHash, dataset, edition, editionSha256, buy, sealTo, rows, bytes, content, parts };
+}
+
+/** The seller signs, and the order is sealed. */
+function signFor(job, manifest, { agent, by = agent, signedAt, payBy }) {
+  const { jobHash: hash } = job.expected;
   const hashOfIt = manifestHash(manifest, hashes);
   const signature = signMessage(by.wif, `J41-DELIVER|Job:${hash}|Delivery:${hashOfIt}|Ts:${signedAt}|I have delivered the work for this job.`, NETWORK);
   Object.assign(job, { manifest, signature, signedAt });
   job.view.status = 'accepted';
   Object.assign(job.view.sale, { stage: 'sealed', manifestHash: hashOfIt, answerBy: null, payBy: new Date(payBy).toISOString() });
   job.view.payment.address = agent.address;
+}
+
+/**
+ * The same with the data itself, sealed by the thread that seals it in the seller's program. `cheat({content, proof})` is what
+ * the seller puts in their place before sealing: also `sealTo`, another address, and `change(manifest)`.
+ */
+async function deliverData({ agent, agentDir, j41 }, job, { cheat, ivk, by, signedAt = Math.floor(j41.now() / 1000), payBy = j41.now() + 3600_000 } = {}) {
+  const { terms } = job.expected;
+  const copy = readEdition(agentDir, terms.dataset, terms.edition);
+  const { picks } = await runQuestion({ edition: copy, question: terms, fields: job.record.fields });
+  const folder = fs.mkdtempSync(path.join(agentDir, 'seal-'));
+  let manifest = await createWorkshop({ seal: 300_000 })('seal', { folder, agentDir, copy, picks, order: job.expected, record: job.record });
+  let parts = manifest.parts.map((_, i) => fs.readFileSync(path.join(folder, String(i + 1))));
+  fs.rmSync(folder, { recursive: true });
+  if (cheat) {
+    const lib = await sharedVerusLib();
+    const honest = openDelivery(lib, ivk, manifest, parts.map((p) => new Uint8Array(p)), hashes);
+    const { content, proof, sealTo = terms.sealTo, change = (m) => m } = { ...honest, ...cheat(honest) };
+    const sealed = sealDelivery(lib, { address: fromHex(sealTo), content, proof }, hashes);
+    manifest = change({ ...manifest, parts: sealed.list, ...(terms.buy === 'rows' && { content: contentHash(content, saltIn(proof) ?? saltIn(honest.proof), hashes) }) });
+    parts = sealed.parts.map((p) => Buffer.from(p));
+  }
+  job.parts = new Map(parts.map((bytes, i) => [i + 1, { sha256: sha256(bytes), bytes }]));
+  signFor(job, manifest, { agent, by, signedAt, payBy });
+}
+const saltIn = (proof) => {
+  try { return decodeProof(proof).contentSalt; } catch { return null; }
+};
+
+/** A seller without our program seals any bytes as the whole dataset that was ordered. */
+async function deliverBytes({ agent, j41 }, job, bytes, { payBy = j41.now() + 3600_000 } = {}) {
+  const sealed = sealDelivery(await sharedVerusLib(), { address: fromHex(job.expected.terms.sealTo), content: new Uint8Array(bytes) }, hashes);
+  job.parts = new Map(sealed.parts.map((part, i) => [i + 1, { sha256: sealed.list[i].sha256, bytes: Buffer.from(part) }]));
+  signFor(job, manifestFor(job, job.expected.terms.editionSha256, sealed.list), { agent, signedAt: Math.floor(j41.now() / 1000), payBy });
 }
 
 // ── the seller's datasets ───────────────────────────────────────────────────
@@ -496,7 +582,7 @@ function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, 
     datasetTerms: { v: 2, datasetId: terms.dataset, canonical, hash },
     sale: {
       stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price,
-      hire: signedHire, manifestHash: null, answerBy: new Date(Date.now() + 24 * 3600_000).toISOString(), sealedAt: null, payBy: null, declineReason: null, declineNote: null,
+      hire: signedHire, manifestHash: null, answerBy: new Date(Date.now() + 24 * 3600_000).toISOString(), sealedAt: null, payBy: null, releasedAt: null, partsExpireAt: null, declineReason: null, declineNote: null,
     },
   };
   return { view, parts: new Map(), expected: { jobHash: view.jobHash, termsHash: hash, terms, rows, bytes } };
@@ -583,5 +669,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, createSaleRoutes, sellerOptions, deliver, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, deliver, deliverData, deliverBytes, release, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

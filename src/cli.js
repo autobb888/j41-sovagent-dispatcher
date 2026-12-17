@@ -3407,7 +3407,8 @@ program
   .option('--taste <value>', 'Legacy dataset (default) hire term')
   .option('--q <text>', 'Buy the rows that have this in one of their texts')
   .option('--currency <c>', 'Payment currency', NATIVE_COIN)
-  .option('--pay', 'Broadcast dual payment (seller + platform fee) after create')
+  .option('--pay', 'Broadcast dual payment (seller + platform fee) after create. Data that was bought is fetched, checked and opened then.')
+  .option('--out <dir>', 'With --pay, for data: the folder for it, empty or not there yet. Without it: a folder of its own below this buyer\'s.')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s) then create+pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway (same as wallet --force)')
   .option('--yes', 'Skip the interactive confirmation (--pay on mainnet still requires a TTY retype)')
@@ -3537,6 +3538,8 @@ program
           'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
       }
 
+      const opensHere = options.pay && datasetPlan && datasetPlan.version === 2;
+      if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. Nothing was ordered.');
       if (datasetPlan && datasetPlan.version === 2) {
         let agreed = false;
         const { buyData } = require('./dataset-sale-buyer');
@@ -3549,7 +3552,7 @@ program
         if (!ok) fail(code, message, more);
         // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
         if (options.pay && code !== 'NOT_ORDERED') {
-          await payDataOrder({ agent, keys, buyerAgentId, jobId: more.jobId, options, autonomous: !!(options.json || headlessMainnetPay), agreed, say, fail });
+          await payDataOrder({ agent, keys, buyerAgentId, jobId: more.jobId, options, autonomous: !!(options.json || headlessMainnetPay), agreed, opens: true, say, fail });
           return;
         }
         if (options.json) emitBuyerJson({ ok, code, message, ...more });
@@ -3951,15 +3954,26 @@ async function loadBuyerSession(buyerAgentId, options) {
   return { keys, agent };
 }
 
-/** Pays for an order of data, and says what came of it (dataset-sale-pay.js). `pay` and `hire --pay` end here. */
-async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonomous, agreed = false, say, fail }) {
+/** What a sale's signatures are checked with: the seller's keys, by Junction41 and by the chain source. */
+function keyCheckerFor(client) {
   const { createKeyChecker, j41Source, chainSourceFromConfig } = require('./access-contract-keycheck');
+  return createKeyChecker({ j41: j41Source(client), chainvue: chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), client, state: null, network: J41_NETWORK });
+}
+
+/** Fetches and opens data that was bought (dataset-sale-open.js). `signIn` gives a client, and is asked only if Junction41 is needed. */
+const openDataOrder = ({ signIn, keys, buyerAgentId, ...more }) => require('./dataset-sale-open').openSale({
+  connect: async () => { const client = await signIn(); return { client, checker: keyCheckerFor(client) }; },
+  keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, ...more,
+});
+
+/** Pays for an order of data, and says what came of it (dataset-sale-pay.js). `pay` ends here, and `hire --pay`, which `opens` it then. */
+async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonomous, agreed = false, opens = false, say, fail }) {
   const { paySale } = require('./dataset-sale-pay');
   const { client } = agent;
   const { ok, code, message, ...more } = await paySale({
     client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, jobId, say,
     send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
-    checker: createKeyChecker({ j41: j41Source(client), chainvue: chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), client, state: null, network: J41_NETWORK }),
+    checker: keyCheckerFor(client),
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
@@ -3972,6 +3986,17 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
   });
   if (more.otherTxid) console.warn(otherPaymentWarning(more));
   if (!ok) fail(code, message, more);
+  if (opens && code === 'PAID') {
+    const paid = ['It is paid for, and the data is yours.', ...(more.notes || [])].join(' ');
+    say(`✅ ${paid}`);
+    const opened = await openDataOrder({ signIn: async () => client, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
+    const all = { ...opened, txid: more.txid, notes: more.notes };
+    if (options.json && !opened.ok) all.message = `${paid} ${opened.message}`;
+    if (!opened.ok) fail(opened.code, all.message, all);
+    if (options.json) emitBuyerJson(all);
+    else say(`✅ ${opened.message}`);
+    return;
+  }
   if (options.json) emitBuyerJson({ ok, code, message, ...more });
   else say(`${code === 'PAID' ? '✅ ' : ''}${message}`);
 }
@@ -5228,15 +5253,18 @@ program
 
 program
   .command('data-open <buyer-agent-id> <job-id>')
-  .description('After a paid dataset delivery, fetch the rows that payment covered. Asks for a review while the window is open.')
-  .option('--offset <n>', 'Later page of rows already paid for')
-  .option('--all', 'Every page from --offset (default 0) to the end, with one open. Finish inside the job\'s 60-minute window.')
-  .option('--rating <n>', '1-5. Submits the review after the rows. --yes and --json do not ask.')
+  .description('Fetch data that you bought and paid for, check it against what you ordered, and save it. It goes on from wherever it was stopped, and can be run again.')
+  .option('--out <dir>', 'The folder for it, empty or not there yet. Without it: a folder of its own below this buyer\'s.')
+  .option('--format <name>', 'Rows as jsonl (as they came), json or csv. A file is saved as it is.')
+  .option('--offset <n>', 'Legacy dataset (default): later page of rows already paid for')
+  .option('--all', 'Legacy dataset (default): every page from --offset (default 0) to the end, with one open. Finish inside the job\'s 60-minute window.')
+  .option('--rating <n>', '1-5. Submits the review after the data. --yes and --json do not ask.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--yes', 'Required with --json')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('OPEN_FAILED', async (at, buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
+    const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const keys = loadAgentKeys(buyerAgentId);
     if (!keys || !keys.wif) fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
@@ -5245,9 +5273,24 @@ program
     const agent = new J41Agent({
       apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress,
     });
+    const signIn = async () => { await agent.authenticate(); return agent.client; };
+    at.jobId = jobId;
     try {
-      await agent.authenticate();
-      const job = await agent.client.getJob(jobId);
+      // What was bought from here is known without Junction41, and may open without it.
+      const { readPurchases } = require('./data-purchase-files');
+      const isOurs = readPurchases(path.join(AGENTS_DIR, buyerAgentId)).some((state) => state?.jobId === jobId);
+      const job = isOurs ? null : await (await signIn()).getJob(jobId);
+      if (isOurs || isSealedSale(job)) {
+        const opened = await openDataOrder({ signIn, keys, buyerAgentId, jobId, wishes: { out: options.out, format: options.format }, say });
+        if (!opened.ok) fail(opened.code, opened.message, opened);
+        if (options.json) emitBuyerJson(opened);
+        else say(`✅ ${opened.message}`);
+        if (options.rating != null) {
+          await signIn();
+          reportReviewWrite(await offerBuyerReview({ options, say, keys, agent, buyerAgentId, mode: 'job', jobId, seller: opened.seller }), options);
+        }
+        return;
+      }
       const seller = job && (job.sellerVerusId || job.seller);
       const listing = seller ? await agent.client.getAgent(seller) : null;
       const { datasetDoorOrigin, fetchDatasetPage, fetchAllDatasetPages, datasetPathOfJob } = require('./dataset-fetch');
@@ -5298,7 +5341,7 @@ program
       const sellerId = job && (job.sellerVerusId || job.seller);
       const review = await offerBuyerReview({
         options,
-        say: (line) => { if (!options.json) console.log(line); },
+        say,
         keys,
         agent,
         buyerAgentId,
@@ -5311,7 +5354,19 @@ program
     } finally {
       try { agent.stop(); } catch { /* ignore */ }
     }
-  });
+  }));
+
+program
+  .command('data-purchases <buyer-agent-id>')
+  .description('The data that this buyer ordered from this computer: how far each order is, until when it can be opened and disputed, where it is, and the command that goes on with it.')
+  .option('--json', 'One JSON object on stdout')
+  .action(buyerAction('PURCHASES_UNREADABLE', async (at, buyerAgentId, options) => {
+    if (!fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'keys.json'))) buyerCliFail(options, 'BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
+    const { listPurchases, purchaseLines } = require('./data-purchases');
+    const found = listPurchases({ agentDir: path.join(AGENTS_DIR, buyerAgentId), buyerId: buyerAgentId });
+    if (options.json) emitBuyerJson({ ok: true, code: 'DATA_PURCHASES', ...found });
+    else console.log(purchaseLines(found).join('\n'));
+  }));
 
 program
   .command('artifacts <buyer-agent-id> <job-id>')
@@ -5334,6 +5389,7 @@ program
     }
     if (!job || !job.id) fail('ARTIFACTS_NOT_READY', `Job ${jobId} not found.`, { jobId });
     if (!buyerOwnsJob(keys, job)) fail('ARTIFACTS_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    if (isSealedSale(job)) fail('ARTIFACTS_IS_DATA', `This order is for data. Open it with: j41-dispatcher data-open ${buyerAgentId} ${job.id}`, { jobId: job.id, status: job.status });
     const kind = await classifyArtifactJob(job, agent.client);
     const view = { ...job };
     if (kind.gpu) view.serviceType = 'gpu-rental';
@@ -9268,6 +9324,7 @@ program
       console.error(`[ControlAPI] Failed to start (continuing without it): ${e.message}`);
     }
     handleEarlyContractEvents(state).catch((e) => console.error(`[Webhook] waiting contract events: ${e.message}`));
+    dataPurchasesOf(state).sweep(state.agents);
 
     // ── Start egress proxy (sole outbound path for sandboxed job containers) ──
     // Bind 0.0.0.0 so a container on docker0 or j41-isolated can reach the
@@ -15133,6 +15190,18 @@ function datasetSalesOf(state) {
 
 const agentDirOf = (agentInfo) => path.join(AGENTS_DIR, String(agentInfo && agentInfo.id));
 
+/** The data that an agent here bought (data-purchases.js). What a command began and didn't end is opened in the background. */
+function dataPurchasesOf(state) {
+  if (!state.dataPurchases) {
+    const { createPurchases } = require('./data-purchases');
+    state.dataPurchases = createPurchases({
+      agentDir: agentDirOf, log: (line) => console.log(line),
+      open: (agentInfo, jobId) => openDataOrder({ signIn: async () => (await getAgentSession(state, agentInfo)).client, keys: agentInfo, buyerAgentId: agentInfo.id, jobId, say: () => {} }),
+    });
+  }
+  return state.dataPurchases;
+}
+
 /**
  * A dataset that is sealed to its buyer. The dispatcher answers the order by itself (datasetSalesOf), and Junction41 gives
  * the buyer the data when it is paid. So nothing is ever accepted, awaited for payment, delivered or started for it here.
@@ -15447,6 +15516,7 @@ async function handleWebhookEvent(state, agentId, payload) {
     state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
   }
 
+  if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
   switch (event) {
     case 'job.requested': {

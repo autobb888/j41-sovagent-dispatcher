@@ -6,7 +6,7 @@ Headless buyers shell `j41-dispatcher`. This is the machine contract. It is not 
 
 With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenticated`, go to stderr. `--json` requires `--yes` on the commands below. Exit `0` when `ok` is true. Exit `1` when `ok` is false.
 
-Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`.
+Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`.
 
 Keys stay in `~/.j41/dispatcher/agents/<buyer-id>/`. The hirer is that fleet identity. `buyers` lists the ids. Use a buyer id that does not also sell. There is no separate hirer keystore.
 
@@ -33,6 +33,7 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `ARTIFACTS_PAUSED` | status is `paused` |
 | `ARTIFACTS_EMPTY` | no package and no delivery notice |
 | `ARTIFACTS_NONE_LEASE` | GPU rental |
+| `ARTIFACTS_IS_DATA` | the order is for data; the message names `data-open` |
 | `ARTIFACTS_NOT_BUYER` | this identity is not the buyer |
 | `DATA_OPEN_DENIED` | the dataset door refused the buyer |
 | `DATA_OPEN_STALE` | the open's `Ts` is more than five minutes from the door's clock; check the clock |
@@ -52,11 +53,11 @@ j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... 
 j41-dispatcher hire <buyer> <seller> --dataset <id> --whole --yes --json
 ```
 
-It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. With `--pay` it goes on and pays, and ends like `pay`: see [Paying for data](#paying-for-data). `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
+It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. With `--pay` it goes on, pays (see [Paying for data](#paying-for-data)), opens the data, and ends with `DATA_OPENED` and the `txid` (see [Opening data](#opening-data)). `--out` names the folder then. `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
 
 **The same command again goes on with the same order.** It may be stopped at any time. If the order has ended meanwhile, it says how; run after that, the command makes a new one.
 
-`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record) and `released` (the data can be opened). Without one, and at `priced`, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order.
+`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record), `released` (the data can be opened) and `opened` (it is in your folder). Without one, and at `priced`, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order.
 
 | Code | When |
 |---|---|
@@ -91,7 +92,7 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 
 | Code | When |
 |---|---|
-| `PAID` | it is paid and confirmed; `next` opens the data |
+| `PAID` | it is paid and confirmed; `next` opens the data. `notes` are sentences about money that comes back to you, if there is any |
 | `PAY_NOT_SEALED` | the seller is still getting the data ready |
 | `PAY_DECLINED`, `PAY_TOO_LATE` | the order takes no payment any more; the message says why, and what comes back to you |
 | `PAY_MANIFEST_WRONG` | what the seller stored isn't what was ordered, or the seller didn't sign for it; nothing was paid |
@@ -106,6 +107,37 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 | `PAY_SEPARATELY` | another command than `pay` or `hire` was asked to pay for data |
 
 What can become of a payment itself (`PAY_UNKNOWN`, `PAY_EXPIRED`, `PAY_NOT_REPORTED`, `TX_REJECTED`, `SPEND_DENIED`) is the same as for every other job.
+
+#### Opening data
+
+```text
+j41-dispatcher data-open <buyer> <job-id> [--out <dir>] [--format jsonl|json|csv] --yes --json
+j41-dispatcher data-purchases <buyer> --json
+```
+
+`data-open` fetches what the seller stored, opens it with this computer's key, checks it against the order, and only then puts it into the folder. It ends with `DATA_OPENED`: `files` is where it is, `file` the one in the form that you asked for and `format` that form, `isProved` whether the seller's proof shows that the rows were in the edition (an edition without a fingerprint of its rows can't prove it), and `signed` whether the seller's signature was confirmed (`null`: it couldn't be asked; the data is right all the same). `sellerChanged: true`: they signed, and their identity has had new keys since then, which is nobody's fault. The other fields are those of `hire`.
+
+- Rows come as JSON Lines, exactly as the seller published them. With `--format` they are saved in that form too: `json` is the same rows as one list, `csv` a table with the columns of the catalog. If a form can't be made, the message says why, `format` is `jsonl`, and the data is there all the same. In a CSV, a text that a spreadsheet would read as a formula gets a `'` before it. A file that was bought comes byte for byte, under its own name.
+- `--out` is a folder that is empty, or not there yet, or was this purchase's before. Nothing in it is written over. Without `--out` it is `agents/<buyer>/data/<dataset>-<first 8 characters of the job id>`.
+- **It goes on from wherever it was stopped, and can be run again.** What was fetched stays in `storedIn`, locked as it came, until you delete that folder: nothing deletes it for you, and with it the data opens without Junction41.
+- Junction41 keeps its copy until `openBy`, 7 days after the payment was confirmed. Until then a dispute is possible too.
+
+| Code | When |
+|---|---|
+| `DATA_OPENED` | the data was checked and is in `file` |
+| `DATA_NOT_PAID` | the payment isn't confirmed yet, or there is none; `next` goes on with it |
+| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked yet: run it again. Without `next` nobody can say that it is the seller's fault, or the time is over |
+| `DATA_DELETED` | Junction41 has deleted its copy, and not all of it is here |
+| `DOWNLOAD_BROKE` | nothing came for ten minutes; what came is kept |
+| `PART_DAMAGED`, `PART_UNREADABLE` | it arrives damaged, or Junction41 can't read it: not the seller's fault |
+| `PART_CHANGED`, `DISK_FULL`, `TOO_LITTLE_MEMORY`, `CHECK_TOO_SLOW`, `SAVE_TOO_SLOW` | this computer; the message says what to do |
+| `DELIVERY_DIFFERS`, `RECORD_UNUSABLE` | what Junction41 has doesn't fit the order; tell support |
+| `OUT_NOT_EMPTY`, `OUT_NOT_A_FOLDER`, `FILE_EXISTS` | name another folder with `--out` |
+| `FORMAT_NOT_POSSIBLE` | this data can't be saved like that |
+| `ORDERED_ELSEWHERE` | this computer has no file of the order; one from a phone opens on the website, with that phone |
+| `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data is fetched all the same, and opens once that file is back |
+
+`data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
 

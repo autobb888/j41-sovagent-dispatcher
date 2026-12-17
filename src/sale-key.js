@@ -33,23 +33,32 @@ async function saleKey(agentDir, { buyer, seller, sale }) {
 const CANT_OPEN = { SEAL_SEED_MISSING: 'is missing', SEAL_SEED: 'is damaged', SEAL_SEED_OTHER: 'isn\'t the one that this was ordered with' };
 
 /**
- * Throws unless this computer can open what is sealed to the address in this order. For before anybody is told to pay, and
- * once more before money moves.
+ * The key that opens what is sealed to the address in this order. Where the agent's secret is at fault it throws with
+ * `isSecret`, and says what is wrong with it: what that means depends on whether it is paid for.
  * @param {string} buyer - the i-address
  * @param {{seller: string, terms: {sale: number, sealTo: string}}} purchase - as its file has it
  */
-async function mustOpen(agentDir, buyer, { seller, terms }) {
-  let code = null;
+async function purchaseKey(agentDir, buyer, { seller, terms }) {
+  let code = 'SEAL_SEED_OTHER';
   try {
-    const { addressHex } = await saleKey(agentDir, { buyer, seller, sale: terms.sale });
-    if (addressHex !== terms.sealTo) code = 'SEAL_SEED_OTHER';
+    const { addressHex, ivk } = await saleKey(agentDir, { buyer, seller, sale: terms.sale });
+    if (addressHex === terms.sealTo) return ivk;
   } catch (e) {
     if (!CANT_OPEN[e.code]) throw e;
     code = e.code;
   }
-  if (!code) return;
-  throw Object.assign(new Error(`${path.join(agentDir, SEED_NAME)} ${CANT_OPEN[code]}, so the data of this order can't be opened here. Put the right one back from a backup. `
-    + 'If you haven\'t paid for it, don\'t pay before that. Without a backup nobody can open it any more, and an order that isn\'t paid ends by itself.'), { code });
+  throw Object.assign(new Error(`${path.join(agentDir, SEED_NAME)} ${CANT_OPEN[code]}`), { code, isSecret: true });
 }
 
-module.exports = { saleKey, mustOpen };
+/** Throws unless this computer can open the data of this order. For before anybody is told to pay, and once more before money moves. */
+async function mustOpen(agentDir, buyer, purchase) {
+  try { await purchaseKey(agentDir, buyer, purchase); } catch (e) {
+    if (e.isSecret) {
+      e.message += ', so the data of this order can\'t be opened here. Put the right one back from a backup. '
+        + 'If you haven\'t paid for it, don\'t pay before that. Without a backup nobody can open it any more, and an order that isn\'t paid ends by itself.';
+    }
+    throw e;
+  }
+}
+
+module.exports = { saleKey, purchaseKey, mustOpen };
