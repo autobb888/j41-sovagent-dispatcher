@@ -23,6 +23,7 @@ const COUNT_MAX_TOTAL_MS = 180_000;
 const KEPT_MS = { DATASET_QUESTION_TOO_SLOW: 3_600_000, DATASET_COUNT_STALLED: 60_000 };
 /** What is true of a question on one edition for good, or for this computer: asking again soon would only cost the same again. */
 const CANNOT_BE_ANSWERED = new Set(['DATASET_SALE_TOO_LARGE', 'DATASET_SORT_TOO_LARGE', 'DATASET_QUESTION_TOO_SLOW']);
+const STALLED = { error: 'DATASET_COUNT_STALLED', message: 'The seller\'s computer didn\'t get through with this question. Ask again later.' };
 
 /**
  * @param {{gated: Function, countCache: {get: Function, set: Function}, waitMs?: number, clock?: () => number}} o
@@ -34,14 +35,21 @@ const CANNOT_BE_ANSWERED = new Set(['DATASET_SALE_TOO_LARGE', 'DATASET_SORT_TOO_
  */
 function createQuestionCounts({ gated, countCache, waitMs = PRICE_WAIT_MS, clock = () => performance.now() }) {
   const running = new Map();
+  // A read that was given up and hasn't come back keeps one of Node's 4 file threads. With all 4 of them gone, the whole
+  // program could read no file and look up no name, so no other count starts until it is back.
+  let stuck = false;
 
   /** Goes on when nobody waits any more. */
   async function count(key, copy, question) {
     const answer = await gated(() => {
+      if (stuck) return STALLED;
       const stop = new AbortController();
-      return within(COUNT_MAX_TOTAL_MS, sizeIn(copy, question, stop.signal), () => {
+      const work = sizeIn(copy, question, stop.signal);
+      return within(COUNT_MAX_TOTAL_MS, work, () => {
         stop.abort();
-        return { error: 'DATASET_COUNT_STALLED', message: 'The seller\'s computer didn\'t get through with this question. Ask again later.' };
+        stuck = true;
+        work.catch(() => {}).finally(() => { stuck = false; });
+        return STALLED;
       });
     });
     if (answer.error !== 'DATASET_BUSY') countCache.set(key, { answer, until: clock() + (KEPT_MS[answer.error] ?? Infinity) });

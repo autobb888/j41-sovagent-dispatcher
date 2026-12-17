@@ -7,6 +7,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createHash, createHmac } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -426,6 +427,44 @@ test('a count that stands still ends after 3 minutes in all, gives its place bac
   assert.equal((await sizeOf(copy, ROWS)).error, 'DATASET_COUNT_STALLED');
   time = 60_000;
   assert.deepEqual(await look(), { error: 'DATASET_NOT_COUNTED', message: 'Nobody has counted this question.' });
+  assert.equal((await sizeOf(copy, ROWS)).rows, 10);
+});
+
+test('a disk that answers nothing keeps one of the program\'s four file threads, however many ask', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'price-'));
+  const a = await makeAgent(root, 'a');
+  const copy = { datasetId: 'apples', number: 1, sha256: 'a'.repeat(64), fields: FIELDS, rowsFile: path.join(a.copyOf(1), 'rows.jsonl') };
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (work, ms, ...more) => real(work, ms === 180_000 ? 20 : ms, ...more));
+  // A pipe that nobody writes to: who reads it stands still in a thread of its own, until it is closed.
+  const pipe = path.join(root, 'pipe');
+  execFileSync('mkfifo', [pipe]);
+  const both = fs.openSync(pipe, 'r+');
+  const [reads, writes] = [fs.openSync(pipe, 'r'), fs.openSync(pipe, 'w')];
+  fs.closeSync(both);
+  const { read } = fs;
+  let hanging = 0;
+  t.mock.method(fs, 'read', (fd, bytes, at, length, position, done) => {
+    hanging++;
+    read(reads, bytes, at, length, null, (...answer) => { hanging--; done(...answer); });
+  });
+  let closed = false;
+  const answerAll = () => { if (!closed) fs.closeSync(writes); closed = true; };
+  t.after(() => { answerAll(); fs.closeSync(reads); fs.rmSync(root, { recursive: true, force: true }); });
+
+  let time = 0;
+  const sizeOf = createQuestionCounts({ gated: (scan) => scan(), countCache: createCountCache(), clock: () => time });
+  const errors = [];
+  for (let limit = 1; limit <= 5; limit++) errors.push((await sizeOf(copy, { ...ROWS, limit })).error);
+  assert.deepEqual(errors, Array(5).fill('DATASET_COUNT_STALLED'));
+  assert.equal(hanging, 1);
+  const other = fs.promises.readFile(path.join(root, 'a', 'book.txt'), 'utf8');
+  assert.equal(await Promise.race([other, new Promise((resolve) => real(resolve, 2000, 'stands still'))]), 'A whole text.');
+  // The disk answers again: so does the count, once the read that was given up is back.
+  fs.read.mock.restore();
+  answerAll();
+  while (hanging) await new Promise((resolve) => setImmediate(resolve));
+  time = 60_000;
   assert.equal((await sizeOf(copy, ROWS)).rows, 10);
 });
 
