@@ -379,14 +379,18 @@ test('Junction41 doesn\'t say how the order stands, or doesn\'t know it any more
     sale[field] = value;
     const { result, text } = await pay(world, id);
     sale[field] = right;
-    if (field === 'payBy') assert.equal(result.message, `Nothing was sent now. Junction41 didn't say how this order stands. Go on with: j41-dispatcher pay buyer-1 ${id}`);
-    assert.deepEqual([result.ok, result.code], [false, 'RESPONSE_INVALID'], field);
+    assert.equal(result.message, `Nothing was sent now. Junction41 didn't say how this order stands. Go on with: j41-dispatcher pay buyer-1 ${id}`);
+    assert.deepEqual([result.ok, result.code, result.step], [false, 'RESPONSE_INVALID', 'sealed'], field);
     assert.doesNotMatch(text, /doesn't answer/);
   }
   world.j41.jobs.clear();
   const { result, naps } = await pay(world, id);
   assert.deepEqual([result.ok, result.code, naps.length], [false, 'ORDER_UNKNOWN', 0]);
   assert.match(result.message, /^Junction41 doesn't know this order any more.*If you haven't paid for it, move .* away, and order again\. If you have, keep it, and tell support\.$/);
+  // Without a file of this order there is none to name.
+  fs.rmSync(path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]));
+  const none = (await pay(world, id)).result;
+  assert.deepEqual([none.ok, none.step, none.code], [false, null, 'NOT_FOUND']);
   nothingSent(world);
 });
 

@@ -111,6 +111,9 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   assert.deepEqual([asked.code, asked.stdout.split('(y/N)').length, third.j41.network.broadcasts.length], [0, 2, 0], asked.stdout);
 
   const without = await scene(t);
+  const unanswered = await run(without, hireArgs(without), { isTerminal: false });
+  assert.deepEqual([unanswered.code, jobsOf(without).length], [1, 0]);
+  assert.match(unanswered.stderr, /Nobody answered, so nothing was ordered\. Without a terminal, pass --yes\./);
   const nobody = await run(without, hireArgs(without), { stdin: 'n\n' });
   assert.deepEqual([nobody.code, jobsOf(without).length, without.j41.network.broadcasts.length], [0, 0, 0], nobody.stderr);
 });
