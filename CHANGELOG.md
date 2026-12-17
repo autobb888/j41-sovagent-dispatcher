@@ -28,6 +28,9 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   the payment is confirmed. No container is started for it, and `accept-job` answers `DATASET_SALE_AUTOMATIC`. New events:
   `job.declined`, `job.seal_waiting`, `job.released`. `status` and `/health` (`salesWaiting`, `summary.sales_waiting`) say
   what an order waits for, and `doctor` whether the buyers' signatures can be checked. See "Selling Datasets" in the README.
+- `start` reads all open orders of an agent with every poll (2,000 at most), and no longer only the newest 40 jobs. It looks
+  at 50 of them per agent and poll, the one that has waited longest first, so that many orders that are held back don't
+  keep the other agents waiting.
 - A second payment for the same order is returned like every other one: through `refunds approve`, each once. A refund
   now says who ended the order, where that wasn't its buyer.
 - A dataset may have a price for the whole, `whole_price`, beside `price` or instead of it. It may also be a file

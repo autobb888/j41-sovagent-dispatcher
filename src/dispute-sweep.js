@@ -23,6 +23,7 @@
  * The buyer saw `refund_percent: 100` while no queue entry, no prompt and no
  * automated path existed anywhere — found live on job b09440f5.
  */
+const { readPages } = require('./job-pages');
 
 function hasPositiveTokens(t) {
   if (!t) return false;
@@ -155,30 +156,11 @@ function logUnselectedDisputes(jobs, disputeByJobId, selectedJobs, log = console
  * Stops after `maxPages` and logs when a full last page means later jobs were skipped.
  */
 async function listSellerDisputedJobs(fetchPage, opts = {}) {
-  const pageSize = opts.pageSize || 20;
   const maxPages = opts.maxPages || 10;
   const log = opts.log || console.error;
-  const jobs = [];
-  const seen = new Set();
-  let truncated = false;
-  for (let page = 0; page < maxPages; page++) {
-    const offset = page * pageSize;
-    const list = await fetchPage({ limit: pageSize, offset });
-    const rows = Array.isArray(list) ? list : [];
-    let added = 0;
-    for (const row of rows) {
-      if (!row || !row.id || seen.has(row.id)) continue;
-      seen.add(row.id);
-      jobs.push(row);
-      added += 1;
-    }
-    if (rows.length < pageSize || added === 0) return { jobs, truncated: false };
-    if (page === maxPages - 1) {
-      truncated = true;
-      log(`stopped after ${maxPages} pages of disputed seller jobs — later pages were not scanned`);
-    }
-  }
-  return { jobs, truncated };
+  const { jobs, hasMore } = await readPages(fetchPage, { pageSize: opts.pageSize || 20, maxPages });
+  if (hasMore) log(`stopped after ${maxPages} pages of disputed seller jobs — later pages were not scanned`);
+  return { jobs, truncated: hasMore };
 }
 
 async function fetchSellerDisputedJobs(client, opts = {}) {

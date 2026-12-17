@@ -349,15 +349,13 @@ function endedAs({ stage }, step) {
 
 /**
  * When the buyer hired, by Junction41. The order may have waited since then: while this program was off, or until the
- * seller let the buyer in. At most 24 hours before it came here, because no order lasts longer.
+ * seller let the buyer in. Never later than when it came here: Junction41's clock may be ahead of this one.
  */
 function hiredAt({ job, state: { since } }) {
   const here = Date.parse(since);
   const said = Date.parse(job && job.timestamps && job.timestamps.created);
-  return new Date(said < here ? Math.max(said, here - SALE_MS) : here);
+  return new Date(said < here ? said : here);
 }
-
-const wasPaid = ({ payment }) => Boolean(payment && (payment.txid || payment.platformFeeTxid || payment.verified));
 
 // ── the seller ──────────────────────────────────────────────────────────────
 
@@ -372,13 +370,12 @@ const wasPaid = ({ payment }) => Boolean(payment && (payment.txid || payment.pla
  * @param {string} o.network - 'verustest' or 'verus'
  * @param {{acquire: Function}} o.scanGate - the one that the door and the contracts use
  * @param {{get: Function, set: Function}} [o.pickCache] - createPickCache, which the door fills
- * @param {(agentInfo: object, job: object) => void} [o.allowRefund] - the buyer may have to be paid back by this job
  * @param {{emitEvent?: (event: string, data: object) => void}} [o.bus] - the dispatcher's state
  * @param {(line: string) => void} [o.log]
  */
 function createSaleSeller({
   agents, agentDir, client, keyChecker, sign, network, scanGate, pickCache = { get() {} },
-  allowRefund = () => {}, bus = {}, log = console.log, now = () => new Date(),
+  bus = {}, log = console.log, now = () => new Date(),
   sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }), workerMaxMs = {}, countMaxMs = COUNT_MAX_MS,
 }) {
   const [checks, seals, uploads] = [createLane(), createLane(), createLane()];
@@ -636,12 +633,8 @@ function createSaleSeller({
   });
 
   async function moveTo(sale, next) {
-    const { agentInfo, jobId, job } = sale;
+    const { agentInfo, jobId } = sale;
     const state = { ...sale.state, ...next, records: undefined, refusedAt: undefined, waiting: undefined, at: now().toISOString() };
-    // Before it is written down: after that nobody would do it any more.
-    if (state.step === 'posted' || (state.step === 'declined' && wasPaid(job))) {
-      try { allowRefund(agentInfo, job); } catch (e) { log(`[Sale] ${jobId}: the buyer's address could not be noted for a refund (${shownCode(e.code || e.name)})`); }
-    }
     try { await save(sale, state); } catch (e) { throw Object.assign(failedStep(e, agentDir(agentInfo)), { reached: state.step }); }
     sale.state = state;
     sale.tries = 0;
@@ -710,7 +703,7 @@ function createSaleSeller({
     }
     const ms = Math.max(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (sale.tries - 1)), Math.min(MAX_PATIENCE_S, e.after || 0) * 1000);
     fallAsleep();
-    await sleep(ms);
+    await Promise.race([sleep(ms), sale.called]);
     awake += 1;
   }
 
@@ -756,6 +749,7 @@ function createSaleSeller({
   /** Goes as far as can be gone now, with the lock. Returns what stopped it, or null when there is nothing more to do. */
   async function goOn(sale) {
     let unlock = null;
+    sale.called = new Promise((resolve) => { sale.call = resolve; });
     try {
       unlock = await lockSale(sale.paths.lock);
       const known = sale.state;
@@ -833,6 +827,11 @@ function createSaleSeller({
     offer(agentInfo, job) {
       if (!isSealedSale(job) || !JOB_ID.test(job.id) || job.sellerVerusId !== agentInfo.iAddress) return;
       start(agentInfo, job.id, job);
+    },
+    /** Something happened to the sale. If it waits for its next try, or is about to, that comes now. */
+    lookAgain(jobId) {
+      const sale = open.get(jobId);
+      if (sale) sale.call();
     },
     /** Is it being answered, or does it wait, in this program? */
     isOpen: (jobId) => open.has(jobId),

@@ -22,7 +22,7 @@ const dispDir = path.join(j41Dir, 'dispatcher');
 fs.mkdirSync(dispDir, { recursive: true });
 
 const {
-  sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, refundsReject, refundsReport, refundsUnblockRefusal, drainPendingRefunds,
+  sweepStrandedRefunds, sweepDisputesForRefund, refundsList, refundsApprove, refundsApproveAll, refundsReject, refundsReport, refundsUnblockRefusal, drainPendingRefunds,
   markRefundInflight, clearRefundInflight, readRefundInflight, acquireSendLock, releaseSendLock,
   _resetDispatcherRateLimit, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, NATIVE_COIN,
 } = require('../src/cli.js');
@@ -1088,6 +1088,54 @@ test('W39b: an order that was paid twice: each payment is filed, approved and re
   const other = fakeJ41([legs[1]]);
   const yes = await quiet(() => refundsReport(makeState(other, sends), keys[1], TX('d')));
   assert.deepEqual([yes.out.recorded, other.legs.get(legs[1].legId).refundTxid], [true, TX('d')]);
+});
+
+test('W39d: a sale that was paid twice and that its buyer complained about: nobody\'s address is allowed before the owner approves, and then each goes out', async () => {
+  reset();
+  const BUYER_R = 'ROTHERPAYER0000000000000000000000000';
+  const job = {
+    id: 'job-hhhh', status: 'disputed', amount: 4, currency: NATIVE_COIN, buyerVerusId: BUYER_I, sellerVerusId: SELF_I, delivery: { hash: 'x' }, payment: { verified: true },
+    sale: { stage: 'released', sealedAt: '2026-12-16T00:00:00.000Z' },
+  };
+  const second = { legId: `hire:job-hhhh:again:${TX('b')}`, kind: 'hire', jobId: 'job-hhhh', payAddress: BUYER_R, amount: 4, txid: TX('b') };
+  const j = fakeJ41([second]); const sends = []; const state = makeState(j, sends);
+  const { request } = j.client;
+  Object.assign(j.client, {
+    request: async (method, p, body) => (p.startsWith('/v1/me/jobs') ? { data: [job] } : request(method, p, body)),
+    getJob: async () => job, getDispute: async () => ({ id: 'd1', action: 'refund', refund_percent: 50, raised_by: BUYER_I }), submitRefundTxid: async () => ({ data: {} }),
+  });
+  const allowed = () => { const list = JSON.parse(fs.readFileSync(ALLOWLIST, 'utf8')); return [list.permanent.map((e) => e.address), list.operator, list.active_jobs]; };
+  await quiet(async () => { await sweepDisputesForRefund(state); await sweepStrandedRefunds(state); await drainPendingRefunds(state, {}); });
+  const key = `stranded:${second.legId}`;
+  assert.deepEqual(Object.entries(ledger()).map(([k, e]) => [k, e.status, e.buyerAddress]).sort(), [['job-hhhh', 'pending_approval', BUYER_I], [key, 'pending_approval', BUYER_R]].sort());
+  assert.deepEqual([sends, allowed()], [[], [[], [], []]]);
+  await quiet(() => refundsApprove(state, key, { yes: true }));
+  assert.deepEqual([sends, allowed()], [[{ addr: BUYER_R, amt: 4 }], [[BUYER_R], [], []]]);
+  _resetDispatcherRateLimit(false);
+  await quiet(() => refundsApprove(state, 'job-hhhh', { yes: true }));
+  assert.deepEqual([sends, allowed()], [[{ addr: BUYER_R, amt: 4 }, { addr: BUYER_I, amt: 2 }], [[BUYER_R, BUYER_I], [], []]]);
+  assert.equal(j.legs.get(second.legId).refundTxid, TX('1'));
+});
+
+test('W39e: many hires ended at once: who ended each is asked for a few at a time, and they are filed in Junction41\'s order', async () => {
+  reset();
+  const ids = Array.from({ length: 30 }, (_, i) => `job-${String(i).padStart(2, '0')}`);
+  const j = fakeJ41(ids.map((id) => ({ legId: `hire:${id}`, kind: 'hire', jobId: id, payAddress: PAYER_R, amount: 1 })));
+  let [now, most] = [0, 0];
+  j.client.getJob = async (id) => {
+    now += 1;
+    most = Math.max(most, now);
+    await new Promise((resolve) => { setTimeout(resolve, id === 'job-00' ? 30 : 5); }); // the first one's answer comes last
+    now -= 1;
+    if (id === 'job-07') throw new Error('fetch failed');
+    return { id, status: 'cancelled', sale: { stage: id === 'job-03' ? 'declined' : 'closed', sealedAt: null } };
+  };
+  await quiet(() => sweepStrandedRefunds(makeState(j, [])));
+  assert.ok(most > 1 && most <= 8, `${most} at once`);
+  const l = ledger();
+  assert.deepEqual(Object.keys(l), ids.map((id) => `stranded:hire:${id}`));
+  assert.deepEqual(ids.filter((id) => /order that you declined/.test(l[`stranded:hire:${id}`].reason)), ['job-03']);
+  assert.deepEqual(ids.filter((id) => /hire that ended before it began/.test(l[`stranded:hire:${id}`].reason)), ['job-07']);
 });
 
 test('W39c: Junction41 doesn\'t say who ended the hire: it is filed all the same, and nobody is named', async () => {

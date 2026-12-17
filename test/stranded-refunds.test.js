@@ -281,7 +281,7 @@ test('a second payment for the same order is a leg of its own, and several of on
   assert.notEqual(sr.strandedKey(AGAIN.legId), sr.strandedKey(HIRE.legId));
   assert.equal(sr.isHireLegId(AGAIN.legId), true);
   // Junction41's own form of an id, and nothing beside it.
-  for (const legId of ['hire:job-7:again:', 'hire:job-7:again:xyz', `hire:job-7:late:${'b'.repeat(64)}`, `${AGAIN.legId}:again:${'b'.repeat(64)}`, `ext:job-7:again:${'b'.repeat(64)}`]) {
+  for (const legId of ['hire:job-7:again:', 'hire:job-7:again:xyz', `hire:job-7:again:${'b'.repeat(63)}`, `hire:job-7:again:${'b'.repeat(65)}`, `hire:job-7:late:${'b'.repeat(64)}`, `${AGAIN.legId}:again:${'b'.repeat(64)}`, `ext:job-7:again:${'b'.repeat(64)}`]) {
     assert.equal(sr.LEG_ID_RE.test(legId), false, legId);
     assert.equal(sr.parseLeg({ ...AGAIN, legId }), null, legId);
   }

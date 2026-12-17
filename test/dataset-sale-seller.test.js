@@ -61,13 +61,12 @@ async function setUp(t, datasets = [{ id: 'apples', content: rowsTo(10), price: 
  * it said, `naps` how long it wanted to wait.
  */
 function sellerOf(world, over = {}) {
-  const s = { events: [], lines: [], naps: [], refunds: [], hour: null };
+  const s = { events: [], lines: [], naps: [], hour: null };
   const wakes = [];
   const seller = createSaleSeller({
     ...world.options(),
     bus: { emitEvent: (event, data) => s.events.push([event, data]) },
     log: (line) => s.lines.push(line),
-    allowRefund: (agentInfo, job) => s.refunds.push([agentInfo.id, job.id]),
     now: () => new Date(s.hour === null ? Date.now() : DAY + s.hour * HOUR),
     sleep: (ms) => new Promise((resolve) => { s.naps.push(ms); wakes.push(resolve); }),
     ...over,
@@ -113,7 +112,6 @@ test('a hire is answered with exactly the rows that were bought, sealed for the 
   assert.equal((await delivered(job)).toString(), lines.map((l) => `${l}\n`).join(''));
   assert.deepEqual(asked(world, job), ['part 1', 'part 2', 'seal']);
   assert.deepEqual(seller.events, [['job.accepted', { jobId: id, agentId: 'agent-1' }]]);
-  assert.deepEqual(seller.refunds, [['agent-1', id]]);
   assert.deepEqual(seller.lines, [`[Sale] ${id}: the data is stored and signed for, and the buyer can pay now.`]);
   // The file stays, for nobody else to read. The parts and the lock are gone.
   assert.deepEqual(fs.readdirSync(path.dirname(fileOf(world, job))).sort(), [`${id}.json`, job.view.jobHash].sort());
@@ -598,23 +596,6 @@ test('what is no hire for this seller is left alone', async (t) => {
   assert.deepEqual([isSealedSale(job.view), isSealedSale({ datasetTerms: {} }), isSealedSale(null), isSealedSale({ sale: 'x' })], [true, false, false, false]);
 });
 
-test('a hire that was paid already may be paid back after it was declined', async (t) => {
-  const world = await setUp(t);
-  for (const payment of [{ txid: 'aa' }, { platformFeeTxid: 'bb' }, { verified: true }, { txid: null }, null]) {
-    const job = await hire(world, { signed: { amount: 9 }, change: (v) => { v.payment = payment; } });
-    const seller = sellerOf(world);
-    await seller.answer(job);
-    const isPaid = Boolean(payment) && payment.txid !== null;
-    assert.deepEqual([outcome(job), seller.refunds], ['terms_invalid', isPaid ? [['agent-1', job.view.id]] : []], JSON.stringify(payment));
-  }
-  // What goes wrong there doesn't stop the answer.
-  const job = await hire(world);
-  const seller = sellerOf(world, { allowRefund: () => { throw new Error('a path /x/y'); } });
-  await seller.answer(job);
-  assert.equal(outcome(job), 'sealed');
-  assert.match(seller.lines[0], /address could not be noted for a refund \(Error\)$/);
-});
-
 // ── the earlier price ───────────────────────────────────────────────────────
 
 test('a hire at the price of before counts for 24 hours, at the same edition and at an earlier one', async (t) => {
@@ -636,6 +617,36 @@ test('a hire at the price of before counts for 24 hours, at the same edition and
     const isSame = next.currency === 'VRSC'; // the coin's name on the other chain, and the same price for a row
     assert.deepEqual(late.map(outcome), isGone ? ['edition_gone', 'edition_gone'] : [isSame ? 'sealed' : 'terms_invalid', 'terms_invalid'], JSON.stringify(next));
   }
+});
+
+test('the buyer takes the order back while it waits: it is over now, and not with the next try', async (t) => {
+  for (const when of ['it waits', 'it was just tried']) {
+    const world = await setUp(t);
+    const job = await hire(world, { question: RED });
+    const seller = sellerOf(world, when === 'it waits' ? {} : { bus: { emitEvent: () => cancel() } });
+    const cancel = () => { job.view.status = 'cancelled'; job.view.sale.stage = 'closed'; seller.lookAgain(job.view.id); };
+    world.chain.down = true;
+    await seller.answer(job);
+    if (when === 'it waits') {
+      assert.equal(seller.waiting().length, 1);
+      cancel();
+    }
+    for (let i = 0; i < 200 && seller.isOpen(job.view.id); i += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
+    assert.deepEqual([seller.isOpen(job.view.id), seller.waiting(), savedStep(world, job).step], [false, [], 'over'], when);
+    assert.equal(seller.naps.length, 1, when);
+  }
+  // One that isn't open is nothing to wake.
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  seller.lookAgain('x');
+  // Woken for nothing, it goes on waiting, and the next time longer.
+  const job = await hire(world, { question: RED });
+  world.chain.down = true;
+  await seller.answer(job);
+  seller.lookAgain(job.view.id);
+  await new Promise(setImmediate);
+  await seller.idle();
+  assert.deepEqual([seller.waiting().length, seller.naps.length, seller.naps[1] > seller.naps[0]], [1, 2, true]);
 });
 
 test('what counts is when the hire came, not how long it had to wait then', async (t) => {

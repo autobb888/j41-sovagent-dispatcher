@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { KEPT_MS, reviewSales, deletePastSales, isSaleOf, salesOf } = require('../src/dataset-sale-files');
+const { KEPT_MS, reviewSales, deletePastSales, isSale, isSaleOf, salesOf } = require('../src/dataset-sale-files');
 
 const DAY = 24 * 3600 * 1000;
 const NOW = Date.parse('2026-12-17T12:00:00Z');
@@ -156,4 +156,12 @@ test('a job is a sale here if its file or its folder is there', (t) => {
   folder(begun, 0);
   assert.deepEqual([done, begun, crypto.randomUUID(), '..', undefined, 7, `${done}.json`].map((id) => isSaleOf(agentDir, id)), [true, true, false, false, false, false, false]);
   assert.equal(salesOf(agentDir).length, 1);
+  // Or if anything that was heard of it says so.
+  const other = { id: crypto.randomUUID(), serviceType: 'dataset', datasetTerms: { v: 1 } };
+  assert.equal(isSale(agentDir), false);
+  for (const nothing of [[null], [undefined, other], [{ sale: null }], [{ sale: true }], [{ sealedSale: 'true' }], [{ sealedSale: false }, { datasetTerms: null }], [{ datasetTerms: { v: '2' } }]]) assert.equal(isSale(agentDir, ...nothing), false, JSON.stringify(nothing));
+  for (const heard of [{ sale: {} }, { sealedSale: true }, { datasetTerms: { v: 2 } }, { id: done }, { id: begun }]) {
+    assert.equal(isSale(agentDir, heard), true);
+    assert.equal(isSale(agentDir, null, other, heard, other), true, JSON.stringify(heard));
+  }
 });

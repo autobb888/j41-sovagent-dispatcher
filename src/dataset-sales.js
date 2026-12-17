@@ -38,6 +38,7 @@ function createSales({ firstTime, ...options }) {
   const seller = createSaleSeller(options);
   const inWorker = createWorkshop({ deletePast: CLEAN_MAX_MS });
   const notCleaned = new Set(); // the agents that the seller was told of
+  const halfOrders = new Set(); // likewise
   let cleanedAt = -Infinity;
   let cleaning = Promise.resolve();
 
@@ -59,13 +60,24 @@ function createSales({ firstTime, ...options }) {
   }
 
   return {
-    offer: seller.offer,
+    offer(agentInfo, job) {
+      halfOrders.delete(job.id);
+      seller.offer(agentInfo, job);
+    },
+    /** It is known to be a sale, but Junction41's answer doesn't say how it stands. Every poll asks again. */
+    notNow(jobId) {
+      if (halfOrders.has(jobId)) return;
+      halfOrders.add(jobId);
+      log(`[Sale] ${jobId}: Junction41 says only a part of this order just now. Nothing is done for it, and the next poll asks again.`);
+    },
+    lookAgain: seller.lookAgain,
     isOpen: seller.isOpen,
     waiting: seller.waiting,
     /** For every poll: goes on with what an earlier program left, and deletes what is past its time. */
     tend() {
       seller.resume();
-      if (now().getTime() - cleanedAt < CLEAN_EVERY_MS) return;
+      const since = now().getTime() - cleanedAt;
+      if (since >= 0 && since < CLEAN_EVERY_MS) return; // less than none: the clock was set back
       cleanedAt = now().getTime();
       cleaning = clean();
     },

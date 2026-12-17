@@ -57,6 +57,28 @@ test('the files of finished sales go by themselves: at the program\'s start, and
   assert.deepEqual(w.said, []);
 });
 
+test('the clock was set back: the files are looked through all the same', async (t) => {
+  const w = setUp(t);
+  w.sales.tend();
+  await w.sales.idle();
+  w.clock.at -= 30 * 24 * HOUR;
+  const old = w.put('posted', 9 * 24);
+  w.sales.tend();
+  await w.sales.idle();
+  assert.deepEqual(w.names(), [], old);
+});
+
+test('an order that came only half is said once, until it came whole', async (t) => {
+  const w = setUp(t);
+  const jobId = crypto.randomUUID();
+  for (let i = 0; i < 3; i += 1) w.sales.notNow(jobId);
+  assert.equal(w.said.length, 1);
+  assert.match(w.said[0], new RegExp(`^\\[Sale\\] ${jobId}: .*next poll`));
+  w.sales.offer(AGENT, { id: jobId });
+  w.sales.notNow(jobId);
+  assert.equal(w.said.length, 2);
+});
+
 test('a file that can\'t be read stops the deleting, and the seller reads it once, until it was good again', async (t) => {
   const w = setUp(t);
   const old = w.put('posted', 9 * 24);

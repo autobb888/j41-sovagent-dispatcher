@@ -56,7 +56,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     }),
   });
   const events = [];
-  const sales = { offered: [], sold: [], open: new Set(), tended: 0 };
+  const sales = { offered: [], sold: [], open: new Set(), tended: 0, notNow: [], woken: [] };
   const state = {
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true,
@@ -65,6 +65,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     datasetSales: {
       offer: (a, job) => { assert.equal(a, agent); sales.offered.push(job.id); sales.open.add(job.id); },
       sold: (a, jobId) => { assert.equal(a, agent); sales.sold.push(jobId); },
+      notNow: (jobId) => sales.notNow.push(jobId), lookAgain: (jobId) => sales.woken.push(jobId),
       isOpen: (jobId) => sales.open.has(jobId), tend: () => { sales.tended += 1; }, waiting: () => [],
     },
   };
@@ -100,6 +101,8 @@ function nothingStarted({ state, calls }, { id }, label) {
   assert.deepEqual(saidAbout(id).filter((line) => /awaiting payment|Starting|New job|something asked|Error|failed/i.test(line)), [], label);
 }
 
+const COMES = { 'by webhook': (w, j) => w.webhook('job.requested', j), 'by poll': (w) => pollForJobs(w.state) };
+
 /** Every way into startJob: what brings a job there, and how the job is then. */
 const WAYS = {
   'a poll that finds it paid': { over: { status: 'in_progress', payment: PAID }, go: (w) => pollForJobs(w.state) },
@@ -134,6 +137,100 @@ test('a sale never starts anything, whatever is said of it', async () => {
         assert.equal(w.state.seen.has(sale.id), wasSeen, `${label}: it is as new as it was`);
       }
     }
+  }
+});
+
+/** What an answer of Junction41 may leave out of a sale. The last two say of no job that it is one. */
+const HALVES = { whole: [], 'no sale': ['sale'], 'no sale and terms': ['sale', 'datasetTerms'], 'no sale, terms and type': ['sale', 'datasetTerms', 'serviceType'] };
+const saysSale = (heard) => Boolean(heard && (heard.sale || heard.sealedSale || (heard.datasetTerms && heard.datasetTerms.v === 2)));
+/** The whole table: how the sale is, who sells it, what each answer leaves out, whether its file is here, and how it comes. */
+function* tellings() {
+  const who = {
+    'a data agent': {},
+    'a labour agent that sells data too': { services: [{ id: 'svc-2', serviceType: 'agent', price: 1 }, { id: 'svc-1', serviceType: 'dataset', price: 0 }], agent: { kind: 'agent' } },
+  };
+  for (const status of ['requested', 'accepted', 'in_progress']) {
+    for (const payment of [PAID, { verified: false }]) {
+      for (const [seller, options] of Object.entries(who)) {
+        for (const full of Object.keys(HALVES)) {
+          for (const hasFile of [false, true]) {
+            const one = { status, payment, seller, options, full, hasFile };
+            for (const list of Object.keys(HALVES)) yield { ...one, way: 'poll', list };
+            for (const way of ['job.requested', 'job.started', 'bounty.awarded', 'job.disputed']) {
+              for (const event of [{}, { sealedSale: true }]) yield { ...one, way, event, ...(way === 'job.disputed' && { status: 'disputed' }) };
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test('whatever says that it is a sale, it is one: however half the other answers are, nothing is promised, awaited or started', async () => {
+  const wrong = [];
+  const count = { all: 0, unknown: 0, unknownAndStarted: 0, offered: 0, notNow: 0 };
+  for (const { status, payment, seller, options, full, hasFile, way, list, event } of tellings()) {
+    const label = `${way}, ${status}, ${payment.verified ? 'paid' : 'not paid'}, ${seller}, list: ${list || '-'}, event: ${JSON.stringify(event)}, job: ${full}, file: ${hasFile}`;
+    const sale = KNOWN['Junction41 says so'].make({ status, payment });
+    const without = (names) => Object.fromEntries(Object.entries(sale).filter(([name]) => !names.includes(name)));
+    const w = setUp([sale], options);
+    let isKnown = hasFile;
+    const giveOut = (answer) => { isKnown ||= saysSale(answer); return answer; };
+    w.answers.getJob = async () => giveOut(without(HALVES[full]));
+    w.answers.getMyJobs = async (asked) => ({ data: (asked.status ? asked.status === status : status !== 'in_progress') ? [giveOut(without(HALVES[list]))] : [] });
+    if (hasFile) KNOWN['only its file says so'].note(w, sale);
+    said.length = 0;
+    if (way === 'poll') await pollForJobs(w.state); else await w.webhook(way, sale, giveOut(event));
+    const { state, sales } = w;
+    const done = [
+      ...w.calls.filter((call) => /^(?!get)/.test(call)), ...(started().includes(sale.id) ? ['a container'] : []), ...(state.pendingPayment.size ? ['awaits money'] : []),
+      ...(state.queue.length + state.reactivationQueue.length + state.active.size ? ['queued'] : []), ...(state.seen.size ? ['seen'] : []),
+    ];
+    const isOrder = way === 'job.requested' || (way === 'poll' && status === 'requested');
+    const expected = !isOrder || !isKnown ? [0, 0] : full === 'whole' ? [1, 0] : [0, 1];
+    if (isKnown && done.length > 0) wrong.push(`${label}: ${done.join(', ')}`);
+    if (String([sales.offered.length, sales.notNow.length]) !== String(expected)) wrong.push(`${label}: offered, and put off, ${[sales.offered.length, sales.notNow.length]} and not ${expected}`);
+    count.all += 1;
+    count.unknown += isKnown ? 0 : 1;
+    count.unknownAndStarted += !isKnown && done.length > 0 ? 1 : 0;
+    count.offered += sales.offered.length;
+    count.notNow += sales.notNow.length;
+  }
+  assert.deepEqual(wrong.slice(0, 20), [], `${wrong.length} of ${count.all}`);
+  assert.equal(count.all, 1152);
+  // Where nothing at all says it, it goes as any other job does.
+  assert.ok(count.unknown > 50 && count.unknownAndStarted > 40 && count.offered > 50 && count.notNow > 50, JSON.stringify(count));
+});
+
+test('an order that is known to be a sale and whose answer is half is looked at again by the next poll', async () => {
+  for (const [how, comes] of Object.entries(COMES)) {
+    const sale = KNOWN['Junction41 says so'].make();
+    const w = setUp([sale]);
+    w.answers.getJob = async () => { const { sale: _, ...half } = sale; return half; };
+    await comes(w, sale);
+    await pollForJobs(w.state);
+    nothingStarted(w, sale, how);
+    assert.deepEqual([w.sales.offered, w.sales.notNow], [[], [sale.id, sale.id]], how);
+    w.answers.getJob = async () => sale;
+    await pollForJobs(w.state);
+    assert.deepEqual(w.sales.offered, [sale.id], how);
+  }
+  // The event says it, and the job can't be read: it isn't awaited as if it had been accepted.
+  const sale = KNOWN['Junction41 says so'].make();
+  const w = setUp([sale]);
+  w.answers.getJob = async () => { throw new Error('it is already busy'); };
+  await w.webhook('job.requested', sale, { sealedSale: true });
+  assert.equal(w.state.pendingPayment.size, 0);
+  KNOWN['only its file says so'].note(w, sale);
+  await w.webhook('job.requested', sale);
+  assert.equal(w.state.pendingPayment.size, 0, 'or its file says it');
+  // One that was awaited before anybody knew what it is isn't awaited any more, however far it is.
+  for (const status of ['requested', 'accepted']) {
+    const next = setUp([KNOWN['Junction41 says so'].make({ status })]);
+    const [id] = next.byId.keys();
+    next.state.pendingPayment.set(id, { accepted: true });
+    await pollForJobs(next.state);
+    assert.equal(next.state.pendingPayment.size, 0, status);
   }
 });
 
@@ -200,8 +297,6 @@ test('a complaint about a sale: said once to the seller, with what to do, and no
 
 // ── a new order ─────────────────────────────────────────────────────────────
 
-const COMES = { 'by webhook': (w, j) => w.webhook('job.requested', j), 'by poll': (w) => pollForJobs(w.state) };
-
 test('an order for a dataset is given to the sales, and neither accepted nor awaited', async () => {
   for (const [how, comes] of Object.entries(COMES)) {
     const sale = KNOWN['Junction41 says so'].make();
@@ -229,6 +324,97 @@ test('every poll tends the sales, and the orders are asked for in a call of thei
   w.answers.getMyJobs = async (o) => (o.status ? getMyJobs(o) : { data: [] });
   await pollForJobs(w.state);
   assert.deepEqual(w.sales.offered, [sale.id]);
+});
+
+/** Junction41's list: the newest first, 20 without a limit and 100 at most. */
+const pagesOf = (all, asked = []) => async ({ status, limit = 20, offset = 0 } = {}) => {
+  if (status === 'requested') asked.push([limit, offset]);
+  return { data: all().filter((j) => (status ? j.status === status : j.status !== 'in_progress')).slice(offset, offset + Math.min(limit, 100)) };
+};
+
+test('all pages of the orders are read: the one that waits behind 250 others has its turn too', async () => {
+  // 249 jobs that this computer has seen already, and the order before all of them.
+  const sale = KNOWN['Junction41 says so'].make();
+  const w = setUp([...Array.from({ length: 249 }, () => job()), sale], LABOUR);
+  for (const id of w.byId.keys()) if (id !== sale.id) w.state.seen.set(id, Date.now());
+  w.state.capabilities.set(w.agent.id, { services: [...LABOUR.services, { id: 'svc-1', serviceType: 'dataset', price: 0 }] });
+  const asked = [];
+  w.answers.getMyJobs = pagesOf(() => [...w.byId.values()], asked);
+  await pollForJobs(w.state);
+  assert.deepEqual([w.sales.offered, asked], [[sale.id], [[100, 0], [100, 100], [100, 200]]]);
+  assert.deepEqual(w.calls.filter((call) => /^getMyJobs/.test(call)).length, 2 + 3 + 2, 'the other lists are asked for once, as before');
+  assert.deepEqual(said.filter((line) => /orders or more/.test(line)), []);
+  // There is an end to it, and it is said.
+  const many = Array.from({ length: 2100 }, () => job());
+  for (const { id } of many) w.state.seen.set(id, Date.now());
+  w.answers.getMyJobs = pagesOf(() => many, (asked.length = 0, asked));
+  await pollForJobs(w.state);
+  assert.equal(asked.length, 20);
+  assert.deepEqual(said.filter((line) => /orders or more/.test(line)), [`[Poll] ${w.agent.id}: 2000 orders or more are open, and only the newest 2000 are read.`]);
+});
+
+test('the list of the orders doesn\'t come: the other jobs have their turn, and it is said', async () => {
+  for (const failsAt of [0, 100]) {
+    const other = job({ serviceType: 'agent', serviceId: 'svc-2' });
+    const orders = Array.from({ length: 120 }, () => KNOWN['Junction41 says so'].make());
+    const w = setUp([other, ...orders], { ...LABOUR, services: [{ id: 'svc-1', serviceType: 'dataset', price: 0 }, { id: 'svc-2', serviceType: 'agent', price: 1 }] });
+    for (const { id } of orders.slice(0, 80)) w.state.seen.set(id, Date.now());
+    const pages = pagesOf(() => [...w.byId.values()]);
+    w.answers.getMyJobs = async (o = {}) => {
+      if (o.status === 'requested' && (o.offset || 0) === failsAt) throw new Error('503\u001b[31m');
+      return o.status ? pages(o) : { data: [other] };
+    };
+    said.length = 0;
+    await pollForJobs(w.state);
+    assert.deepEqual([...w.state.pendingPayment.keys()], [other.id], `${failsAt}: the other job is accepted`);
+    assert.equal(w.sales.offered.length > 0, failsAt > 0, 'what came is used');
+    const lines = said.filter((line) => line.startsWith(`[Poll] ${w.agent.id}: the list of open orders`));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /didn't come whole \(503.*next poll/);
+    assert.ok(!lines[0].includes('\u001b'));
+  }
+});
+
+test('more orders than a poll can look at: each has its turn, the one that waits longest first, and new ones aren\'t held up', async () => {
+  // A seller who sells by invitation only, and 130 strangers.
+  const { makeSubDD, VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const strangers = Array.from({ length: 130 }, () => KNOWN['Junction41 says so'].make());
+  const w = setUp(strangers);
+  w.answers.getMyJobs = pagesOf(() => [...w.byId.values()]);
+  w.answers.getIdentityRaw = async () => ({ data: { identity: { contentmultimap: { [VDXF_KEYS.agent.status]: [makeSubDD(VDXF_KEYS.agent.status, 'invite')] } } } });
+  fs.writeFileSync(path.join(DISPATCHER, 'agents', w.agent.id, 'agent-config.json'), JSON.stringify({ executor: 'webhook', buyerAllowlist: ['iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c'] }));
+  const looked = [];
+  const { getJob } = w.answers;
+  w.answers.getJob = async (id) => { looked.push(id); return getJob(id); };
+  const ids = strangers.map((j) => j.id).reverse(); // the oldest first
+  const poll = async () => { looked.length = 0; await pollForJobs(w.state); return [...looked].sort(); };
+  assert.deepEqual(await poll(), ids.slice(0, 50).sort());
+  assert.deepEqual(await poll(), ids.slice(50, 100).sort());
+  assert.deepEqual(await poll(), [...ids.slice(100), ...ids.slice(0, 20)].sort());
+  // A new one comes, and another is taken back.
+  const next = KNOWN['Junction41 says so'].make();
+  w.byId.delete(ids[21]);
+  const others = [...w.byId.values()];
+  w.byId.clear();
+  for (const j of [next, ...others]) w.byId.set(j.id, j);
+  assert.deepEqual(await poll(), [next.id, ids[20], ...ids.slice(22, 70)].sort());
+  assert.equal(said.filter((line) => line.includes('recovered job')).length, 200, 'nothing is said of those that aren\'t looked at');
+  // Those that cost no question take nobody's turn.
+  for (const [what, note] of Object.entries({
+    'seen before': (s, id) => s.state.seen.set(id, 1),
+    'awaited for payment': (s, id) => s.state.pendingPayment.set(id, { accepted: true }),
+    'at work': (s, id) => s.state.active.set(id, { agentInfo: s.agent }),
+    'in the queue': (s, id) => s.state.queue.push({ id }),
+    'a sale that is being answered': (s, id) => s.sales.open.add(id),
+  })) {
+    const s = setUp([KNOWN['Junction41 says so'].make(), ...Array.from({ length: 50 }, () => KNOWN['Junction41 says so'].make())]);
+    s.answers.getMyJobs = pagesOf(() => [...s.byId.values()]);
+    const [first, ...rest] = s.byId.keys();
+    if (what === 'awaited for payment') for (const id of rest) s.byId.set(id, job({ id }));
+    for (const id of rest) note(s, id);
+    await pollForJobs(s.state);
+    assert.deepEqual(s.sales.offered, [first], what);
+  }
 });
 
 test('who may buy, and from which listing, is asked of a sale as of any other order', async () => {
@@ -345,7 +531,7 @@ test('a sale that is paid is said to be sold, by the event and by the poll, and 
   const sale = KNOWN['Junction41 says so'].make({ status: 'delivered', payment: PAID, sale: { stage: 'released' }, timestamps: { delivered: new Date().toISOString() } });
   const w = setUp([sale]);
   await w.webhook('job.released', sale, { buyerVerusId: BUYER });
-  assert.deepEqual([w.sales.sold, w.events, w.calls], [[sale.id], [], []], 'the sales say it, with what was paid');
+  assert.deepEqual([w.sales.sold, w.events, w.calls], [[sale.id], [], ['getJob the job']], 'the sales say it, with what was paid');
   await pollForJobs(w.state);
   nothingStarted(w, sale, 'sold');
   assert.deepEqual(w.sales.sold, [sale.id, sale.id], 'the sales know which of them was the first');
@@ -356,21 +542,60 @@ test('a sale that is paid is said to be sold, by the event and by the poll, and 
   }
 });
 
+test('job.released is only believed of a sale of this agent: it doesn\'t hold back any other job', async () => {
+  const paid = { status: 'in_progress', payment: PAID };
+  const cases = [
+    ['a job', job(paid), LABOUR, 0],
+    ['a sale of somebody else', KNOWN['Junction41 says so'].make({ sellerVerusId: BUYER }), {}, 0],
+    ['a sale by its file', KNOWN['only its file says so'].make(paid), {}, 1],
+  ];
+  for (const [what, j, options, sold] of cases) {
+    const w = setUp([j], options);
+    if (sold) KNOWN['only its file says so'].note(w, j);
+    await w.webhook('job.released', j, { sealedSale: true });
+    assert.equal(w.sales.sold.length, sold, what);
+    if (what !== 'a job') continue;
+    await pollForJobs(w.state);
+    assert.equal(started().includes(j.id), true);
+    // Who it is can't be asked now: the poll says it.
+    w.answers.getJob = async () => { throw new Error('x'); };
+    await w.webhook('job.released', j);
+    assert.deepEqual(w.sales.sold, []);
+  }
+});
+
 test('job.cancelled: a sale is looked for by its file, and a buyer reads that the seller declined', async () => {
   const errors = (w) => said.filter((line) => line.includes(w.agent.id) && /not owned|refusing/.test(line));
-  // Answered here: no question to Junction41, and nothing that looks like an error.
+  // Answered here: nothing that looks like an error. It ends now, and not with its next try.
   const sale = KNOWN['Junction41 says so'].make({ status: 'cancelled' });
   const w = setUp([sale]);
   KNOWN['only its file says so'].note(w, sale);
   await w.webhook('job.cancelled', sale, { cancelledBy: BUYER });
-  assert.deepEqual([w.calls, errors(w), said.filter((line) => line.includes('took the order back')).length], [[], [], 1]);
+  assert.deepEqual([errors(w), said.filter((line) => line.includes('took the order back')).length, w.sales.woken], [[], 1, [sale.id]]);
   said.length = 0;
   await w.webhook('job.cancelled', sale, { cancelledBy: SELLER, reason: 'edition_gone' });
-  assert.deepEqual([w.calls, saidAbout(sale.id).length], [[], 1], 'our own decline was said already');
+  const saleLines = () => saidAbout(sale.id).filter((line) => line.startsWith('[Sale]'));
+  assert.deepEqual([saleLines(), w.sales.woken.length], [[], 2], 'our own decline was said already');
+  // Nobody took it back.
+  for (const [data, getJob, text] of [
+    [{ cancelledBy: 'j41', reason: 'unanswered\u001b[31m' }, w.answers.getJob, /the order ended \(unanswered[^\u001b]*\)\. Nothing to do/],
+    [{ cancelledBy: 'iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c' }, w.answers.getJob, /the order ended\. Nothing to do/],
+    [{}, w.answers.getJob, /the order ended\. Nothing to do/],
+    [{}, async () => ({ ...sale, buyerVerusId: undefined }), /the order ended\. Nothing to do/],
+    [{ cancelledBy: BUYER }, async () => { throw new Error('x'); }, /the order ended\. Nothing to do/],
+  ]) {
+    said.length = 0;
+    w.answers.getJob = getJob;
+    await w.webhook('job.cancelled', sale, data);
+    const lines = saleLines();
+    assert.deepEqual([lines.length, w.state.seen.size], [1, 0], lines.join('\n'));
+    assert.match(lines[0], text);
+  }
+  said.length = 0;
   // Not answered yet.
   const never = setUp([KNOWN['Junction41 says so'].make({ status: 'cancelled' })]);
   await never.webhook('job.cancelled', [...never.byId.values()][0], { cancelledBy: BUYER });
-  assert.deepEqual([errors(never), said.filter((line) => line.startsWith('[Sale]')).length], [[], 1]);
+  assert.deepEqual([errors(never), said.filter((line) => line.startsWith('[Sale]')).length, never.sales.woken.length], [[], 1, 1]);
   // This agent is the buyer.
   const bought = KNOWN['Junction41 says so'].make({ status: 'cancelled', buyerVerusId: SELLER, sellerVerusId: BUYER });
   const buyer = setUp([bought]);
@@ -392,33 +617,6 @@ test('job.reconnect doesn\'t make a sale new again', async () => {
   await w.webhook('job.reconnect', sale);
   await w.webhook('job.reconnect', other);
   assert.deepEqual([...w.state.seen.keys()], [sale.id]);
-});
-
-test('where a refund may go: a sale\'s buyer for as long as it can be complained about, and nobody is asked about it', async (t) => {
-  const spend = require('../../src/spend-policy.js');
-  t.after(() => { fs.rmSync(spend.ALLOWLIST_PATH, { force: true }); fs.rmSync(spend.FINANCIAL_SUSPENDED_PATH, { force: true }); });
-  const other = job({ status: 'in_progress' });
-  const w = setUp([other]);
-  const [mine, past] = [crypto.randomUUID(), crypto.randomUUID()];
-  const DAY = 24 * 3600 * 1000;
-  spend.addActiveJobToAllowlist(mine, BUYER, { until: new Date(Date.now() + DAY) });
-  spend.addActiveJobToAllowlist(past, 'iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c', { until: new Date(Date.now() - 1) });
-  const jobs = () => spend.loadFinancialAllowlist().active_jobs.map((e) => e.jobId);
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const timer = cli.startDispatcherSweep(w.state);
-  const sweep = async () => { t.mock.timers.tick(10 * 60_000); await new Promise((r) => { setTimeout(r, 30); }); };
-  await sweep();
-  assert.deepEqual([jobs(), w.calls], [[mine], []], 'past its time it goes; before it, Junction41 isn\'t asked');
-  assert.equal(spend.isAddressInAllowlist(spend.loadFinancialAllowlist(), BUYER), true);
-
-  // The job of another agent, which the first agent may not read, doesn't look like an outage beside one that it may.
-  spend.addActiveJobToAllowlist(other.id, 'iAgFjwBgUN8g7RuhHQyhVPg5uNzBGzYrL9');
-  await sweep();
-  assert.deepEqual([jobs(), w.calls], [[mine, other.id], ['getJob the job']]);
-  w.byId.set(other.id, { ...other, status: 'completed' });
-  await sweep();
-  assert.deepEqual(jobs(), [mine]);
-  clearInterval(timer);
 });
 
 // ── every other job, as before ──────────────────────────────────────────────

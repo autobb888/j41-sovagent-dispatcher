@@ -59,11 +59,14 @@ function isSaleOf(agentDir, jobId) {
   return fs.existsSync(file) || fs.existsSync(folder);
 }
 
+/** Terms of version 2 are for a dataset of a catalog, and those are only sold sealed. */
+const saysSale = (heard) => isSealedSale(heard) || Boolean(heard && (heard.sealedSale === true || (heard.datasetTerms && heard.datasetTerms.v === 2)));
+
 /**
- * Is it a sale? Either Junction41 says so or this computer does: an answer of Junction41 that leaves it out doesn't start
- * anything for it.
+ * Is it a sale? It is if anything says so that was `heard` of the job, Junction41's answers and events, or if this computer
+ * knows it by its id: an answer that leaves it out doesn't start anything for it.
  */
-const isSale = (agentDir, job) => isSealedSale(job) || isSaleOf(agentDir, job && job.id);
+const isSale = (agentDir, ...heard) => heard.some((what) => saysSale(what) || isSaleOf(agentDir, what && what.id));
 
 /**
  * Which editions the sales may still need, and which sales are past the time that they are kept.

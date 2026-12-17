@@ -80,8 +80,7 @@ function isAddressInAllowlist(allowlist, address) {
   return all.includes(address);
 }
 
-/** `until`: when the entry goes by itself. Without it, when Junction41 says that the job is over. */
-function addActiveJobToAllowlist(jobId, buyerAddress, { until } = {}) {
+function addActiveJobToAllowlist(jobId, buyerAddress) {
   try {
     const list = loadFinancialAllowlist();
     if (list.active_jobs.some(e => e.jobId === jobId)) return;
@@ -89,7 +88,6 @@ function addActiveJobToAllowlist(jobId, buyerAddress, { until } = {}) {
       address: buyerAddress,
       jobId,
       added: new Date().toISOString(),
-      ...(until && { until: until.toISOString() }),
     });
     fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(list, null, 2));
     console.log(`[allowlist] Added buyer address ${untrusted(buyerAddress, 60)} for job ${jobId}`);
@@ -107,13 +105,6 @@ function removeActiveJobFromAllowlist(jobId) {
   } catch (err) {
     console.error(`[allowlist] Failed to remove job address: ${err.message}`);
   }
-}
-
-/** Takes out the entries whose time is over. */
-function removeOutdatedFromAllowlist(now = Date.now()) {
-  const list = loadFinancialAllowlist();
-  const still = list.active_jobs.filter((e) => !(Date.parse(e.until) < now));
-  if (still.length < list.active_jobs.length) _writeAllowlist({ ...list, active_jobs: still });
 }
 
 function addToRefundAllowlist(address, jobId) {
@@ -930,7 +921,7 @@ module.exports = {
   // allowlist
   ALLOWLIST_PATH, loadFinancialAllowlist, isAddressInAllowlist,
   allowContractRecipient, removeContractRecipient, contractRecipientAllowed, CONTRACT_MAX_SENDS,
-  addActiveJobToAllowlist, removeActiveJobFromAllowlist, removeOutdatedFromAllowlist, addToRefundAllowlist,
+  addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
   SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
   dispatcherRateLimits, effectiveLimits, checkDispatcherRateLimit, recordDispatcherSend,
