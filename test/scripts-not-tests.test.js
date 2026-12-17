@@ -34,3 +34,12 @@ test('the live run of the whole setup does nothing without a clear yes', () => {
     assert.deepEqual(fs.readdirSync(agents), ['agent-8']);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a bare `node --test` also runs the helpers in test/: without arguments none of them writes into the home folder', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bare-helpers-'));
+  fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
+  try {
+    spawnSync(process.execPath, [path.join(__dirname, 'fixtures', 'send-history-racer.js')], { env: { PATH: process.env.PATH, HOME: home }, timeout: 20_000 });
+    assert.deepEqual(fs.readdirSync(path.join(home, '.j41', 'dispatcher')), []);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

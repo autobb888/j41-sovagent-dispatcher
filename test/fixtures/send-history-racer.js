@@ -11,6 +11,8 @@
 // a lost read-modify-write shows up as a missing one. That measures the actual
 // harm — an under-counted per-job cap grants an extra refund broadcast — rather
 // than an intermediate notion of "who held the lock".
+// Without arguments (a bare `node --test` runs this file too) there is nothing to do, and nothing to write in anybody's home.
+if (!process.argv[2]) process.exit(0);
 process.env.NODE_ENV = 'test';
 const { recordDispatcherSend } = require('../../src/cli.js');
 
