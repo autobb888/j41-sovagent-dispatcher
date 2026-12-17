@@ -50,8 +50,23 @@ const editionsDir = (agentDir) => path.join(agentDir, 'datasets', 'editions');
 const editionDir = (agentDir, datasetId, number) => path.join(editionsDir(agentDir), datasetId, String(number));
 const editionsRecordPath = (agentDir) => path.join(agentDir, 'datasets', 'editions.json');
 
+/** Nothing has that name. Every other error says nothing about the file: it may be good, and be read in an hour. */
+const isMissing = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
+
+/** What `look` finds, or null where nothing has that name. Throws when it can't be said. */
+function ifThere(look) {
+  try { return look(); } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
+const isThere = (file) => ifThere(() => fs.statSync(file)) !== null;
+
+/** What a file says, or null when there is none or it isn't JSON. Throws when it can't be read. */
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
+  if (text === null) return null;
+  try { return JSON.parse(text); } catch { return null; }
 }
 
 /** The fields as they count: their keys may be in any order. */
@@ -385,7 +400,7 @@ const writeMeta = (dir, meta) => {
 function putInPlace(temp, dir) {
   const old = `${temp}-old`;
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
-  if (fs.existsSync(dir)) fs.renameSync(dir, old);
+  if (isThere(dir)) fs.renameSync(dir, old);
   fs.renameSync(temp, dir);
   fs.rmSync(old, { recursive: true, force: true });
 }
@@ -399,12 +414,12 @@ function removeTemporary(agentDir) {
 
 // ── what is published ───────────────────────────────────────────────────────
 
-/** What was logged already: a door asks again for each request. */
-const said = new Set();
+/** What was logged last of each file: a door asks again for each request. */
+const said = new Map();
 
 function sayOnce(key, text, log) {
-  if (said.has(key)) return;
-  said.add(key);
+  if (said.get(key) === text) return;
+  said.set(key, text);
   log(`[Datasets] ${text}`);
 }
 
@@ -429,10 +444,10 @@ function catalogRecords(agentDir, bytes, { log = console.error } = {}) {
   return null;
 }
 
-/** The records of the catalog that the door serves, by id. Null when there is none that can be read. */
+/** The records of the catalog that the door serves, by id. Null when there is none, or it is refused. Throws when it can't be read. */
 function publishedRecords(agentDir) {
-  let bytes;
-  try { bytes = fs.readFileSync(catalogPathFor(agentDir)); } catch { return null; }
+  const bytes = ifThere(() => fs.readFileSync(catalogPathFor(agentDir)));
+  if (bytes === null) return null;
   const v = validateCatalog(bytes);
   return v.ok ? recordsOf(v) : null;
 }
@@ -451,7 +466,7 @@ const editionOf = (record) => ({
 
 /**
  * The last published edition of each dataset, by id: what its number stands for from then on. editions.json is never
- * behind the catalog, unless somebody deleted it or put an old one back.
+ * behind the catalog, unless somebody deleted it or put an old one back. Throws when one of the two can't be read.
  */
 function publishedEditions(agentDir) {
   const out = rememberedEditions(agentDir);
@@ -480,7 +495,7 @@ const replacedOf = (id, entry, now) => (entry && Array.isArray(entry.replaced) ?
 /**
  * The records of a dataset that a hire may name: the one on sale, and those that were replaced in the last 24 hours, the
  * newest first. A buyer signs what they saw, and that may be the price of a minute ago.
- * @returns {object[]|null} null when the catalog can't be read
+ * @returns {object[]|null} null without a catalog that counts. Throws when it, or editions.json, can't be read
  */
 function recordsOnSale(agentDir, id, { now = () => new Date() } = {}) {
   const records = publishedRecords(agentDir);
@@ -518,17 +533,13 @@ function editionsToRemember(agentDir, records, now) {
 // ── reading a copy ──────────────────────────────────────────────────────────
 
 const sizeOf = (file) => {
-  try {
-    const st = fs.statSync(file);
-    return st.isFile() ? st.size : -1;
-  } catch {
-    return -1;
-  }
+  const st = ifThere(() => fs.statSync(file));
+  return st && st.isFile() ? st.size : -1;
 };
 
 /**
- * The copy of an edition, or null when it is missing or clearly damaged. Only names and sizes are looked at: this runs
- * for each question to the door.
+ * The copy of an edition, or null when it is missing or clearly damaged. Throws when that can't be said. Only names and
+ * sizes are looked at: this runs for each question to the door.
  * @returns {null|{v, datasetId, number, date, kind, sha256, rowsRoot?, treeSha256?, rows, bytes, fields, source, at, dir,
  *   rowsFile?, file?, tree?}} `rowsFile` and `tree` for rows, `file` for a file
  */
@@ -552,15 +563,20 @@ function readEdition(agentDir, datasetId, number) {
 const isSame = (copy, published) => ['number', 'kind', 'sha256', 'rowsRoot'].every((k) => copy[k] === published[k]);
 
 const toRepair = (agentDir) => `so it is not served. Repair it: j41-dispatcher datasets publish ${path.basename(agentDir)} --yes`;
+const isUnreadable = (e) => `can't be read (${e.code}), so it is not served. Look at the disk, and at who owns the folder datasets`;
 
 /**
  * The copy of what a record of the published catalog names, or null. A copy that is missing or not that edition's is
- * said once, with the command that repairs it.
+ * said once, with the command that repairs it. One that can't be read is said too, and throws.
  */
 function publishedCopy(agentDir, record, { log = console.error } = {}) {
   const { number } = record.edition;
-  const copy = readEdition(agentDir, record.datasetId, number);
   const key = `${agentDir}|${record.datasetId}|${number}`;
+  let copy;
+  try { copy = readEdition(agentDir, record.datasetId, number); } catch (e) {
+    sayOnce(key, `The copy of the dataset "${record.datasetId}", edition ${number}, ${isUnreadable(e)}`, log);
+    throw e;
+  }
   if (copy && isSame(copy, { ...record.edition, kind: record.kind }) && copy.bytes === record.bytes) {
     said.delete(key);
     return copy;
@@ -574,15 +590,19 @@ const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 const damaged = (what) => Object.assign(new Error(what), { code: 'DATASET_COPY_DAMAGED' });
 
 /**
- * What to throw for an error that reading a copy gave. One that cannot be read to its end is said once and thrown, with
- * .code DATASET_COPY_DAMAGED: part of an answer would be a wrong answer. One that is gone is thrown and not said: it was
- * there when the question came, and went off sale while the question waited. If it is still on sale, the next question
- * says it.
+ * What to throw for an error that reading a copy gave. One whose rows aren't what they should be is said once and thrown,
+ * with .code DATASET_COPY_DAMAGED: part of an answer would be a wrong answer. One that is gone is thrown and not said: it
+ * was there when the question came, and went off sale while the question waited. If it is still on sale, the next question
+ * says it. One that can't be read may be good: it is said, and thrown as the error that it gave, with its .syscall.
  */
 function copyError(rowsFile, e, log = console.error) {
   if (!e || !(e.syscall || e.code === 'DATASET_COPY_DAMAGED')) return e;
+  if (e.syscall && !isMissing(e)) {
+    sayOnce(rowsFile, `The copy ${rowsFile} ${isUnreadable(e)}`, log);
+    return e;
+  }
   // <agentDir>/datasets/editions/<id>/<number>/rows.jsonl
-  if (e.code !== 'ENOENT') sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), ${toRepair(path.resolve(rowsFile, '../../../../..'))}`, log);
+  if (!e.syscall) sayOnce(rowsFile, `The copy ${rowsFile} is damaged (${e.message}), ${toRepair(path.resolve(rowsFile, '../../../../..'))}`, log);
   return damaged('the copy is damaged or gone');
 }
 
@@ -683,7 +703,8 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     const key = saltKeyFor(agentDir, published);
 
     /** The copy that is there, if it is whole and what was published: with today's facts about it. */
-    const there = readEdition(agentDir, id, number);
+    let there = null;
+    try { there = readEdition(agentDir, id, number); } catch { /* it is made again, and must have the published content */ }
     const usable = there && there.kind === kind && (!same || isSame(there, same)) && await isWhole(there, key);
     const use = () => {
       const { dir, rowsFile, file, tree, ...meta } = there;
@@ -767,6 +788,6 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 
 module.exports = {
   editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, recordsOnSale,
-  toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
+  ifThere, isThere, toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
   sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

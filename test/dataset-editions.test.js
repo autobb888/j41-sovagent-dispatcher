@@ -14,7 +14,8 @@ const { hashes } = require('../src/sovdata-hashes');
 const { buildCatalog, validateCatalog } = require('../src/dataset-catalog');
 const { catalogPathFor } = require('../src/data-setup');
 const {
-  buildEdition, readEdition, publishedCopy, rowSalts, makeSaltKey, editionsToRemember, recordsOnSale, editionsRecordPath, pruneEditions, linesOf, scanRows,
+  buildEdition, readEdition, publishedCopy, publishedEditions, rowSalts, makeSaltKey, editionsToRemember, recordsOnSale, editionsRecordPath, pruneEditions, linesOf,
+  scanRows,
 } = require('../src/dataset-editions');
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -655,6 +656,81 @@ test('a folder name never leaves the editions: only a dataset id and a whole num
   for (const [id, n] of [['..', 1], ['../..', 1], ['apples', '../1'], ['Apples', 1], ['apples', 0], ['apples', 1.5], [undefined, 1], ['apples', undefined], ['', 1], ['-', 1]]) {
     assert.equal(readEdition(agentDir, id, n), null, `${id} ${n}`);
   }
+});
+
+// ── what can't be read for the moment ───────────────────────────────────────
+
+/** The next time that this file is read, the program has too many files open. */
+function tooManyFiles(t, file) {
+  const { readFileSync } = fs;
+  const mock = t.mock.method(fs, 'readFileSync', (f, ...more) => {
+    if (f !== file) return readFileSync(f, ...more);
+    mock.mock.restore();
+    throw Object.assign(new Error(`EMFILE: too many open files, open '${file}'`), { code: 'EMFILE', syscall: 'open' });
+  });
+}
+
+test('a copy that can\'t be read is neither missing nor damaged: it is thrown, said once, and there again when it can be read', async (t) => {
+  const agentDir = agent(t);
+  const good = await build(agentDir, put(agentDir, 'a.jsonl', '{"n":1}\n{"n":2}\n'));
+  publish(agentDir, good);
+  const said = [];
+  const ask = () => publishedCopy(agentDir, recordOf(good), { log: (line) => said.push(line) });
+  for (const dir of [editionsDir(agentDir), path.dirname(good.dir), good.dir]) {
+    fs.chmodSync(dir, 0);
+    for (let i = 0; i < 2; i++) assert.throws(ask, { code: 'EACCES' }, dir);
+    fs.chmodSync(dir, 0o700);
+    assert.equal(said.length, 1, dir);
+    assert.match(said.pop(), /^\[Datasets\] The copy of the dataset "apples", edition 1, can't be read \(EACCES\), so it is not served\. Look at the disk/);
+    assert.deepEqual(ask(), good);
+  }
+  tooManyFiles(t, path.join(good.dir, 'meta.json'));
+  assert.throws(ask, { code: 'EMFILE' });
+  assert.deepEqual(ask(), good);
+  assert.throws(() => { tooManyFiles(t, path.join(good.dir, 'meta.json')); readEdition(agentDir, 'apples', 1); }, { code: 'EMFILE' });
+
+  // Its rows: what they say isn't known, so nothing is said of repairing them.
+  said.length = 0;
+  const scan = () => scanRows(good.rowsFile, () => true, () => {}, { log: (line) => said.push(line) });
+  fs.chmodSync(good.rowsFile, 0);
+  for (let i = 0; i < 2; i++) await assert.rejects(scan(), { code: 'EACCES', syscall: 'open' });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /rows\.jsonl can't be read \(EACCES\), so it is not served\. Look at the disk/);
+  fs.chmodSync(good.rowsFile, 0o600);
+  await scan();
+});
+
+test('what was published can\'t be read: nobody is told that there is nothing, and nothing is deleted', async (t) => {
+  const agentDir = agent(t);
+  const [one, two] = [await build(agentDir, put(agentDir, 'a.jsonl', '{"n":1}\n')), await build(agentDir, put(agentDir, 'b.jsonl', '{"n":2}\n'), { edition: 2 })];
+  publish(agentDir, one);
+  publish(agentDir, two);
+  const now = at(`${DAY}T13:00:00.000Z`);
+  const records = [recordOf(two)];
+  const asks = {
+    publishedEditions: () => publishedEditions(agentDir), recordsOnSale: () => recordsOnSale(agentDir, 'apples', { now }),
+    editionsToRemember: () => editionsToRemember(agentDir, records, now), pruneEditions: () => pruneEditions(agentDir, { now }),
+  };
+  for (const file of [editionsRecordPath(agentDir), catalogPathFor(agentDir)]) {
+    for (const [name, ask] of Object.entries(asks)) {
+      fs.chmodSync(file, 0);
+      assert.throws(ask, { code: 'EACCES' }, `${name} ${file}`);
+      fs.chmodSync(file, 0o600);
+    }
+  }
+  assert.deepEqual(recordsOnSale(agentDir, 'apples', { now }).map((r) => r.edition.number), [2, 1]);
+  assert.deepEqual(fs.readdirSync(path.dirname(one.dir)), ['1', '2']);
+});
+
+test('a publish makes a copy that can\'t be read again: it has to have the published content', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"n":1}\n');
+  const good = await build(agentDir, source);
+  publish(agentDir, good);
+  fs.chmodSync(path.join(good.dir, 'meta.json'), 0);
+  const again = await build(agentDir, source);
+  assert.deepEqual([again.sha256, again.rowsRoot], [good.sha256, good.rowsRoot]);
+  assert.deepEqual(readEdition(agentDir, 'apples', 1), again);
 });
 
 // ── reading the copy ────────────────────────────────────────────────────────

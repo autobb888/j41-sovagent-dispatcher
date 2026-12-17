@@ -1185,6 +1185,57 @@ test('a copy that is missing or damaged: not quoted, not served, not contracted,
   }
 });
 
+test('a file that can\'t be read for a moment: the publish stops, and what was published stays as it was', async (t) => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    fs.writeFileSync(path.join(h.dir, 'data', 'orchard.json'), JSON.stringify({ items: apples(20) }));
+    declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+    h.client.getUtxos = async () => { throw new Error('no coins'); };
+    const files = [catalogPathFor(h.dir), path.join(h.dir, 'datasets', 'editions.json')];
+    const before = files.map((f) => fs.readFileSync(f, 'utf8'));
+    const { readFileSync } = fs;
+    for (let nth = 1, isOver = false; !isOver; nth++) {
+      let reads = 0;
+      const mock = t.mock.method(fs, 'readFileSync', (f, ...more) => {
+        if (files.includes(f) && ++reads === nth) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE', syscall: 'open' });
+        return readFileSync(f, ...more);
+      });
+      const r = await h.run();
+      mock.mock.restore();
+      isOver = reads < nth;
+      assert.equal(r.ok, false);
+      assert.match(r.message, isOver ? /no coins/ : /EMFILE.*Nothing was published|no coins/, `read ${nth}`);
+      assert.deepEqual(files.map((f) => fs.readFileSync(f, 'utf8')), before, `read ${nth}`);
+    }
+  } finally {
+    h.done();
+  }
+});
+
+test('datasets list says what can\'t be read, and the rest', async () => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    const lines = async () => datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+    const copy = path.join(h.dir, 'datasets', 'editions', 'orchard-2026');
+    fs.chmodSync(copy, 0);
+    const one = await lines();
+    fs.chmodSync(copy, 0o700);
+    assert.match(one, /orchard-2026: the copy of edition 1 can't be read \(EACCES\)/);
+    assert.match(one, /pears .*edition 1.*30 rows/);
+    const numbers = path.join(h.dir, 'datasets', 'editions.json');
+    fs.chmodSync(numbers, 0);
+    const none = await lines();
+    fs.chmodSync(numbers, 0o600);
+    assert.match(none, /EACCES.*editions\.json/);
+    assert.match(none, /orchard-2026/);
+  } finally {
+    h.done();
+  }
+});
+
 test('a catalog from before editions serves none of its datasets, and says once what to do; the legacy dataset goes on', async (t) => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [BY_CONTRACT] });
   try {

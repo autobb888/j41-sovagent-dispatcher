@@ -419,9 +419,15 @@ test('fix round 1 (M5): 503 dataset_unavailable has one shape: a content-free re
   assert.equal(unreadable.receipt, null, 'no receipt');
   assert.equal(b.ledger().calls || 0, 0, 'not a call, not charged');
   shapes.push(unreadable.refusal);
+  // One that may be good, and can't be opened for the moment.
+  const log = t.mock.method(console, 'error', () => {});
+  b.ds.file = writeRows([row(1)]);
+  fs.chmodSync(b.ds.file, 0);
+  shapes.push((await b.query(RED)).refusal);
+  assert.match(log.mock.calls[0].arguments[0], /rows\.jsonl can't be read \(EACCES\)/);
+  log.mock.resetCalls();
   // A copy that is there but is damaged after its first rows: no part of it is an answer.
   b.ds.file = writeRows([row(1), row(2), '{"id":3,"color":"re']);
-  const log = t.mock.method(console, 'error', () => {});
   const broken = await b.query(RED);
   assert.match(log.mock.calls[0].arguments[0], /rows\.jsonl is damaged \(row 3 .*datasets publish/);
   log.mock.restore();
@@ -682,6 +688,17 @@ test('N2: what could not be read is dataset_unavailable; what was read fine is u
   const none = await agentDir({ records: [catalogRecord()], local: [] });
   fs.writeFileSync(path.join(none, CONFIG), '{"publicUrl":"https://x.example"}');
   assert.equal(unservableReason(agentDatasets(none).resolve(DATASET)), 'dataset_undeclared', 'a config that declares no datasets at all');
+});
+
+test('a copy that can\'t be read for the moment is dataset_unavailable', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const dir = await agentDir({ records: [catalogRecord()], local: [localEntry()] });
+  const ds = agentDatasets(dir);
+  fs.chmodSync(copyDir(dir), 0);
+  assert.equal(unservableReason(ds.resolve(DATASET)), 'dataset_unavailable');
+  fs.chmodSync(copyDir(dir), 0o700);
+  assert.equal(unservableReason(ds.resolve(DATASET)), null);
+  assert.match(log.mock.calls[0].arguments[0], /can't be read \(EACCES\)/);
 });
 
 test('N2: a failed read is not kept: a file put right with the same size, time and inode is read again', async () => {

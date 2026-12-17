@@ -31,7 +31,7 @@ const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
   buildEdition, readEdition, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
-  saltKeyPath, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
+  saltKeyPath, ifThere, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
@@ -421,7 +421,10 @@ async function publishDatasets({
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
   const catalogPath = catalogPathFor(agentDir);
   // The catalog first: with the numbers behind it, one that is on sale could be given to another content.
-  const before = [catalogPath, editionsRecordPath(agentDir)].map((file) => [file, readOrNull(file)]);
+  let before;
+  try { before = [catalogPath, editionsRecordPath(agentDir)].map((file) => [file, ifThere(() => fs.readFileSync(file))]); } catch (e) {
+    return fail('CATALOG_NOT_WRITTEN', `What was published before can't be read (${e.message}). Nothing was published.`);
+  }
   let wrote = false;
   let attempted = false;
   let snapshotPath = null;
@@ -527,10 +530,6 @@ async function publishDatasets({
   };
 }
 
-function readOrNull(file) {
-  try { return fs.readFileSync(file); } catch { return null; }
-}
-
 /** Put the files back as they were, in their order. null when done; the reason when not (the caller says it). */
 function restore(files) {
   try {
@@ -545,7 +544,7 @@ function restore(files) {
 }
 
 /** What is still to do for a dataset before it is published as agent-config.json has it, or null. */
-function datasetNote(d, { last, copy, source }) {
+function datasetNote(d, { last, copy, source, unreadable }) {
   const isKept = !source && d.status === 'retired' && last && last.number === d.edition && copy && copy.sha256 === last.sha256;
   if (!source && !isKept) return `its file ${d.file} does not exist`;
   if (!last || d.edition > last.number) return `edition ${d.edition} is not published yet`;
@@ -553,6 +552,7 @@ function datasetNote(d, { last, copy, source }) {
   const changed = (what) => `its ${what} changed since edition ${d.edition} was published. To sell the new content, ${toNext(d.edition)}`;
   if (last.kind !== d.kind) return changed('kind');
   if (last.fieldsSha256 !== fieldsHash(d.fields)) return changed('fields');
+  if (unreadable) return `the copy of edition ${d.edition} can't be read (${unreadable}), so it is not served. Look at the disk, and at who owns the folder datasets`;
   if (!copy || copy.sha256 !== last.sha256) return `the copy of edition ${d.edition} is missing or damaged, so it is not served. Publishing repairs it`;
   if (!source || sameSource(copy.source, source)) return null;
   const isAnother = copy.source && copy.source.path !== source.path;
@@ -565,15 +565,20 @@ function listDeclared({ agentDir, agentConfig }) {
   if (!declared.ok) return { error: `${declared.code}: ${declared.message}`, datasets: [] };
   const early = catalogFor(declared.datasets, declared.datasets.map((d) => recordBefore(d, 1)));
   if (!early.ok) return { error: `${early.code}: ${early.message}`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
-  const published = publishedEditions(agentDir);
+  let published;
+  try { published = publishedEditions(agentDir); } catch (e) {
+    return { error: `What was published can't be read (${e.message}). Look at the disk, and at who owns the folder datasets.`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
+  }
   const datasets = declared.datasets.map((d) => {
     const last = published.get(d.id);
-    const copy = readEdition(agentDir, d.id, d.edition);
+    let copy = null;
+    let unreadable = null;
+    try { copy = readEdition(agentDir, d.id, d.edition); } catch (e) { unreadable = e.code; }
     let source;
     try { source = sourceOf(d.file, fs.statSync(d.file)); } catch { source = null; }
     const isSameFile = source ? copy && sameSource(copy.source, source) : copy && d.status === 'retired';
     const record = isSameFile ? recordOf(d, { ...copy, date: last && last.number === d.edition ? last.date : copy.date }) : null;
-    return { record, shown: { ...summaryOf(d, copy || {}), note: datasetNote(d, { last, copy, source }) } };
+    return { record, shown: { ...summaryOf(d, copy || {}), note: datasetNote(d, { last, copy, source, unreadable }) } };
   });
   const shown = datasets.map((d) => d.shown);
   if (!datasets.every((d) => d.record)) return { datasets: shown };

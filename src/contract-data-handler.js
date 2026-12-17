@@ -258,7 +258,7 @@ function createDataHandler({ datasets, scanGate, countCache = null, now = Date.n
       } catch (e) {
         // 2B final fix wave (I1): the time is the file's to read, whatever the filter; a narrower one is no faster.
         if (e === TIMEOUT) return reply(504, 'query_timeout', `The seller could not read this dataset within ${Math.round(timeoutMs / 1000)} s. Ask again later; this query is not charged.`);
-        if (e && e.code === 'DATASET_COPY_DAMAGED') return UNAVAILABLE;
+        if (e && (e.syscall || e.code === 'DATASET_COPY_DAMAGED')) return UNAVAILABLE;
         throw e;
       }
       if (p.counted !== undefined) counts.set(key, p.counted);
@@ -352,7 +352,8 @@ function agentDatasets(agentDir) {
       // Published as a file now: the rows that were sold are no longer there.
       if (!rec || !own || rec.kind !== 'rows') return null;
       if (rec.status !== 'active' || own.status !== 'active') return { file: null, fields: rec.fields, status: 'retired' };
-      const copy = publishedCopy(agentDir, rec);
+      let copy;
+      try { copy = publishedCopy(agentDir, rec); } catch { return UNREADABLE; }
       return copy ? { file: copy.rowsFile, fields: rec.fields, status: 'active' } : UNREADABLE;
     },
   };

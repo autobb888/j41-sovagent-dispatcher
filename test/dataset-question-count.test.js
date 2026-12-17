@@ -242,6 +242,41 @@ test('a copy that turns out to be damaged gives no number, and none is kept', as
   assert.equal(gate.asked, 2);
 });
 
+test('a copy that can\'t be read for the moment: the seller\'s trouble, whether the edition is on sale or not, and no edition that changed', async (t) => {
+  const { a, port } = await serve(t);
+  await a.publish(rowsTo(30));
+  const said = [];
+  t.mock.method(console, 'error', (line) => said.push(line));
+  for (const edition of [1, 2]) {
+    const rows = path.join(a.copyOf(edition), 'rows.jsonl');
+    for (const [file, mode] of [[a.copyOf(edition), 0o700], [rows, 0o600]]) {
+      fs.chmodSync(file, 0);
+      const r = await price(port, ROWS, { edition });
+      fs.chmodSync(file, mode);
+      assert.deepEqual([r.status, r.json.error], [404, 'DATASET_UNAVAILABLE'], r.text);
+      assert.equal(r.text.includes('EACCES'), false);
+    }
+    assert.equal((await price(port, ROWS, { edition })).status, 200);
+  }
+  assert.match(said.join('\n'), /can't be read \(EACCES\)/);
+  assert.doesNotMatch(said.join('\n'), /datasets publish|failed/);
+});
+
+test('a catalog that couldn\'t be read once is read again', async (t) => {
+  const { a, port } = await serve(t);
+  const { readFileSync } = fs;
+  const file = catalogPathFor(a.dir);
+  const mock = t.mock.method(fs, 'readFileSync', (f, ...more) => {
+    if (f !== file) return readFileSync(f, ...more);
+    mock.mock.restore();
+    throw Object.assign(new Error('too many open files'), { code: 'EMFILE', syscall: 'open' });
+  });
+  const whole = { buy: 'whole' };
+  assert.equal((await price(port, whole, { dataset: 'book', edition: 1 })).status, 200);
+  const card = await new Promise((resolve) => { http.get({ host: '127.0.0.1', port, path: `/j41/datasets/${IA}/book`, agent: false }, (res) => { res.resume(); resolve(res.statusCode); }); });
+  assert.equal(card, 200);
+});
+
 // ── what can be asked ───────────────────────────────────────────────────────
 
 test('a question that does not fit is refused, with the reason, before anything is read', async (t) => {

@@ -331,15 +331,18 @@ const unavailable = (message) => ({ error: 'DATASET_UNAVAILABLE', message });
 const NO_COPY = unavailable('The seller cannot serve this dataset at the moment. Try again later.');
 const NO_ROW_PRICE = { error: 'DATASET_UNIT_PRICE', message: 'This dataset has no price per row. Its card says what the whole of it costs.' };
 
-/** A scan of a published copy. One that turns out to be damaged gives NO_COPY, not a part of the answer. */
+/** A look at a published copy. One that is damaged or can't be read gives NO_COPY, not a part of the answer. */
 async function scanned(scan) {
   try {
     return await scan();
   } catch (e) {
-    if (e && e.code === 'DATASET_COPY_DAMAGED') return NO_COPY;
+    if (e && (e.syscall || e.code === 'DATASET_COPY_DAMAGED')) return NO_COPY;
     throw e;
   }
 }
+
+/** The copy that a record of the catalog names, or NO_COPY. */
+const copyOf = (seller, record) => scanned(() => publishedCopy(seller.agentDir, record) || NO_COPY);
 
 /** Whether a row fits, by the rules of the SDK, or why the question doesn't fit these fields. */
 function matcherFor({ where, q }, fields) {
@@ -665,7 +668,7 @@ function createOrchardDoor({
     return limitedCount(key, clientIp, () => matchCount(normalized));
   }
 
-  /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable. */
+  /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable, and that isn't kept. */
   function cachedFile(p, parse) {
     let st;
     try { st = fs.statSync(p); } catch { fileCache.delete(p); return null; }
@@ -674,7 +677,7 @@ function createOrchardDoor({
     const hit = fileCache.get(p);
     if (hit && hit.key === key) return hit.value;
     let value;
-    try { value = parse(fs.readFileSync(p)); } catch { value = null; }
+    try { value = parse(fs.readFileSync(p)); } catch { fileCache.delete(p); return null; }
     fileCache.set(p, { key, value });
     return value;
   }
@@ -861,8 +864,8 @@ function createOrchardDoor({
       if (!checked.ok) return { error: 'DATASET_TERMS', message: checked.message };
       const m = matcherFor(checked.terms, rec.fields);
       if (m.error) return m;
-      const copy = publishedCopy(seller.agentDir, rec);
-      if (!copy) return NO_COPY;
+      const copy = await copyOf(seller, rec);
+      if (copy === NO_COPY) return NO_COPY;
       const counted = await quoteCount(copy, m.match, rec, checked.hash, clientIp);
       if (counted.error) return counted;
       // Final fix wave (I-1 d): one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows, so a larger question has no price.
@@ -896,8 +899,9 @@ function createOrchardDoor({
       const rec = recordOf(seller, datasetId);
       // publishedCopy tells the seller about a copy that is missing or damaged; one that went off sale may be gone.
       const isOnSale = rec !== null && rec.edition.number === edition;
-      const copy = isOnSale ? publishedCopy(seller.agentDir, rec) : readEdition(seller.agentDir, datasetId, edition);
-      if (!copy) return isOnSale ? NO_COPY : { error: 'DATASET_EDITION_CHANGED', message: `Edition ${edition} of this dataset is not on sale any more.` };
+      const copy = isOnSale ? await copyOf(seller, rec) : await scanned(() => readEdition(seller.agentDir, datasetId, edition));
+      if (copy === NO_COPY) return NO_COPY;
+      if (!copy) return { error: 'DATASET_EDITION_CHANGED', message: `Edition ${edition} of this dataset is not on sale any more.` };
       const checked = checkQuestion(question, copy.fields);
       if (!checked.ok) return refused(checked.message);
       if (copy.kind === 'file' && checked.question.buy === 'rows') return refused('This dataset is sold as one file and has no rows.');
@@ -935,8 +939,8 @@ function createOrchardDoor({
       if (rec.kind !== 'rows') return unavailable('This dataset is a file and has no rows.');
       const m = matcherFor(terms, rec.fields);
       if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
-      const copy = publishedCopy(seller.agentDir, rec);
-      if (!copy) return NO_COPY;
+      const copy = await copyOf(seller, rec);
+      if (copy === NO_COPY) return NO_COPY;
       // Fix round 1 (I2): the job bought floor(amount / per-row price) rows, in the dataset's currency. It is served the
       // first that many matching rows in file order, so rows the seller adds later never make a paid job short. The
       // price is the one the job was hired at (final fix wave, M-3), else the catalog's now (a job from before it was
