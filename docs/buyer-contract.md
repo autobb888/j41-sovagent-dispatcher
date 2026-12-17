@@ -135,10 +135,23 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 | Command | Retry |
 |---|---|
 | `hire` | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. |
-| `pay` | `PAY_ALREADY_PAID` spends nothing. If the process dies after broadcast, `wallet-pending.json` is still in flight. Run `pay --wait` on that same job id. |
+| `pay` | Safe to repeat. If it was stopped, or ended with `PAY_UNKNOWN`, run the same command again: it looks for the transaction, sends that same one again if the network doesn't have it, and reports it. It never makes a second one by itself. |
 | `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
-| `extend` | A new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+| `extend` | Run again, it first finishes a payment that was cut off, as `pay` does. After that it is a new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+
+How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
+
+| Code | When |
+|---|---|
+| `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
+| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the network said three times, at different heights, that it doesn't know it. `--pay-again` sends a new one |
+| `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
+| `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
+| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+
+`--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
+its transaction, it sends a new one after two hours: look in the wallet first.
 
 ## Labour that never delivers
 

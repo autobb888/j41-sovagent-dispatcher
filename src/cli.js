@@ -3714,7 +3714,7 @@ program
           paid = await payJobOnce({
             ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
             outputs,
-            send: () => agent.sendMultiPayment(outputs),
+            send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
             force: !!options.force,
           });
         } catch (e) {
@@ -3938,7 +3938,7 @@ program
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
-  .option('--pay-again', 'Send a new payment when an earlier one for this job never went out (check the wallet first)')
+  .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
   .action(buyerAction('PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
@@ -3955,12 +3955,14 @@ program
     at.jobId = job.id;
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
     if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
-    // A payment this machine already started for the job is finished first: it is reported, never sent a second time.
-    // Before the status check: a hire cancelled meanwhile still takes the report, and Junction41 files it as owed back.
-    const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount);
+    const autonomous = !!(options.json || headlessMainnetPay);
+    const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount, { ledger: autonomous });
+    const fromBefore = (txid) => `✅ The payment that was started before (${String(txid).substring(0, 16)}…) has gone out and is reported. No second one was sent.`;
+    // A payment this machine already started for the job is finished first: reported, and before that the same one sent again
+    // if the network doesn't know it. Before the status check: a hire cancelled meanwhile still takes the report, and Junction41 files it as owed back.
     const earlier = options.txid ? await adoptPayment({ ...parts, txid: options.txid }) : await resumeJobPayment(parts);
     if (earlier && earlier.ok) {
-      say(`✅ This job's payment had already gone out (${earlier.txid.substring(0, 16)}…). It is reported; nothing new was sent.`);
+      say(fromBefore(earlier.txid));
       if (earlier.otherTxid) console.warn(otherPaymentWarning(earlier));
       if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...(earlier.otherTxid ? { otherTxid: earlier.otherTxid } : {}) });
       return;
@@ -3992,7 +3994,6 @@ program
       const ok = await confirmHire({ amountText: String(amount), pay: true });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
-    const autonomous = !!(options.json || headlessMainnetPay);
     if (autonomous) {
       const sellerId = job.sellerVerusId || job.seller;
       let payInfo = null;
@@ -4017,9 +4018,9 @@ program
     let sent;
     try {
       sent = await payJobOnce({
-        ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
+        ...parts,
         outputs,
-        send: () => agent.sendMultiPayment(outputs),
+        send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
         again: replaces,
         force: !!options.force,
       });
@@ -4028,7 +4029,7 @@ program
     }
     if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid });
     const { txid } = sent;
-    say(sent.resumed ? `✅ This job's payment had already gone out (${String(txid).substring(0, 16)}…). It is reported; nothing new was sent.`
+    say(sent.resumed ? fromBefore(txid)
       : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
     if (sent.otherTxid) console.warn(otherPaymentWarning(sent));
     let stillPending = false;
@@ -5008,7 +5009,7 @@ program
   .option('--no-pay', 'Request the extension without broadcasting payment')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
-  .option('--pay-again', 'Send a new payment when an earlier one for an extension of this job never went out (check the wallet first)')
+  .option('--pay-again', 'Send a new payment once an earlier one for an extension of this job can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -5069,7 +5070,7 @@ program
       console.log('Cancelled.');
       process.exit(0);
     }
-    if (result.resumed) say('An earlier extension payment had already gone out. It is reported; nothing new was requested or sent.');
+    if (result.resumed) say('An extension payment that was started before has gone out and is reported. Nothing new was requested, and no second one was sent.');
     say(`✅ Extension ${result.extensionId} on job ${result.jobId}${result.paid ? ' paid' : ' requested (unpaid)'}`);
     if (result.txid) say(`   tx ${String(result.txid).substring(0, 16)}…`);
     if (pay && options.wait && result.pending) {
@@ -19372,6 +19373,8 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
     stamps: walletStamps(agentId),
     askPlatform: () => paidByNow(client, job.id),
     lookup: (txid) => client.getTxStatus(txid),
+    resend: (rawhex) => client.broadcast(rawhex),
+    height: async () => (await client.getChainInfo()).blockHeight,
     report: (txid) => client.recordPaymentCombined(job.id, txid),
     recordSend: (txid) => {
       if (ledger) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });

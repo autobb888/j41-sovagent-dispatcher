@@ -202,12 +202,12 @@ test('an extension whose broadcast ended unclear is not reported as paid, and th
   }
 });
 
-test('--pay-again pays the same extension anew, once ten minutes are over', async () => {
+test('--pay-again pays the same extension anew, once two hours are over', async () => {
   const a = await extend({ sendMultiPayment: unclear(undefined) });
   const note = path.join(a.p.notesDir, 'ext-1.json');
   const soon = await extend({ client: a.client, p: a.p, payAgain: true });
   assert.equal(soon.r.code, 'PAY_UNKNOWN');
-  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 121 * 60_000 }));
   const b = await extend({ client: a.client, p: a.p, payAgain: true });
   assert.equal(b.r.ok, true, b.r.message);
   assert.equal(b.r.extensionId, 'ext-1');
@@ -301,7 +301,7 @@ test('the amount the owner typed is paid, or nothing: another amount from Juncti
   // An unfinished payment of 5 is not replaced by a command that says 1.
   const c = await extend({ sendMultiPayment: unclear(undefined) });
   const note = path.join(c.p.notesDir, 'ext-1.json');
-  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 121 * 60_000 }));
   const d = await extend({ client: c.client, p: c.p, amount: 1, payAgain: true });
   assert.deepEqual([d.r.code, d.sent.length], ['EXTEND_AMOUNT', 0]);
   assert.match(d.r.message, /--amount 5/);
@@ -551,7 +551,7 @@ test('a headless extension has room beside the hire and what is still on its way
   assert.deepEqual(seen, [GPU.amount + 2 + 5]);
   assert.deepEqual(recorded.map((x) => [x.jobId, x.amount, x.txid]), [[GPU.id, 5, null]]);
   const note = path.join(a.p.notesDir, 'ext-2.json');
-  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 11 * 60_000 }));
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), at: Date.now() - 121 * 60_000 }));
   const b = await extend({ client, p: a.p, autonomous: true, gateExternalSend, payAgain: true });
   assert.equal(b.r.ok, true, b.r.message);
   assert.deepEqual(seen, [12, 17]);
@@ -716,4 +716,66 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   assert.match(extendSrc, /waitWalletPendingUnlink/);
   assert.doesNotMatch(extendSrc, /sendMultiPayment\(/, 'broadcast belongs in buyer-extend.js, not cli.js');
   assert.doesNotMatch(extendSrc, /keys\.wif/, 'never print WIFs');
+});
+
+const RAW = '0400008085202f89'.padEnd(400, 'c3');
+/** A wallet that hands over its transaction before it sends it, on a network that doesn't take it. */
+function lostWallet(client, over = {}) {
+  const sent = [];
+  Object.assign(client, {
+    height: 1000,
+    broadcast: async (raw) => { sent.push(raw); if (!client.takes) throw Object.assign(new Error('refused'), { code: 'TX_REJECTED', statusCode: 400 }); },
+    getChainInfo: async () => ({ blockHeight: client.height }),
+    getTxStatus: async () => { throw Object.assign(new Error('unknown'), { code: 'TX_NOT_FOUND', statusCode: 404 }); },
+    ...over,
+  });
+  const send = async (_outputs, onBuilt) => { await onBuilt(TX, { rawhex: RAW, expiryHeight: 1060 }); throw Object.assign(new Error('lost'), { broadcastAmbiguous: true, txid: TX }); };
+  return { sent, send };
+}
+
+test('an extension that was cut off is sent again, the same transaction, and reported', async () => {
+  const client = mockClient(GPU);
+  const { sent, send } = lostWallet(client);
+  const a = await extend({ client, sendMultiPayment: send });
+  assert.equal(a.r.code, 'PAY_UNKNOWN');
+  assert.ok(!JSON.stringify(a.r).includes(RAW));
+  client.takes = true;
+  const b = await extend({ client, p: a.p });
+  assert.deepEqual([b.r.ok, b.r.resumed, b.r.txid, b.r.extensionId, b.sent.length], [true, true, TX, 'ext-1', 0], b.r.message);
+  assert.deepEqual([sent, asked(client)], [[RAW], 1]);
+});
+
+test('cut off, and the extension has expired since: no other one is bought before its payment can never go through', async () => {
+  const client = mockClient(GPU);
+  const { sent, send } = lostWallet(client);
+  const a = await extend({ client, sendMultiPayment: send });
+  a.p.stamps.clear();
+  client.list[0].status = 'expired';
+  for (const height of [1000, 1069, 1070, 1071]) {
+    client.height = height;
+    const { r, sent: anew } = await extend({ client, p: a.p, payAgain: true });
+    assert.deepEqual([r.code, anew.length, asked(client)], ['PAY_UNKNOWN', 0, 1], r.message);
+    assert.match(r.message, /That extension is expired\.$/);
+    assert.doesNotMatch(r.message, /Nothing was paid/);
+  }
+  assert.deepEqual(sent, [], 'nobody takes a payment for it any more, so it is not sent again');
+  client.height = 1072;
+  const dead = await extend({ client, p: a.p });
+  assert.deepEqual([dead.r.code, dead.sent.length], ['PAY_EXPIRED', 0]);
+  a.p.stamps.save({ txid: 'cd'.repeat(32), at: Date.now(), kind: 'sweep' });
+  const held = await extend({ client, p: a.p, payAgain: true });
+  assert.deepEqual([held.r.code, asked(client)], ['PAY_PENDING', 1], 'another payment is leaving the wallet: nothing is asked for yet');
+  a.p.stamps.clear();
+  const b = await extend({ client, p: a.p, payAgain: true });
+  assert.deepEqual([b.r.ok, b.r.extensionId, b.sent.length], [true, 'ext-2', 1], b.r.message);
+  a.p.stamps.clear();
+  assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-3', 'the old one is finished for good');
+});
+
+test('a request of this machine that cannot be read is not a missing one', { skip: process.getuid() === 0 }, async () => {
+  const { client, p } = await notApprovedInTime();
+  Object.assign(client.list[0], PAID);
+  fs.chmodSync(path.join(p.notesDir, 'requested'), 0);
+  await assert.rejects(extend({ client, p }), /EACCES/);
+  assert.equal(asked(client), 1);
 });

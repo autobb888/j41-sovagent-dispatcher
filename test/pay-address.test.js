@@ -26,7 +26,7 @@ test('every pay path checks its outputs immediately before sendMultiPayment: the
   const sites = [];
   let from = 0;
   while (from < cli.length) {
-    const at = cli.indexOf('agent.sendMultiPayment(outputs)', from);
+    const at = cli.indexOf('agent.sendMultiPayment(outputs', from);
     if (at < 0) break;
     sites.push(at);
     from = at + 1;

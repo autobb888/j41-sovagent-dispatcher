@@ -40,6 +40,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
   It pays nothing yet: `--pay` is refused for data (`PAY_SEPARATELY`). `default` datasets are bought as before. See
   "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+- A payment that was cut off is finished by the next run of `pay`, `extend` or `scripts/pay-jobs.js`: the signed transaction
+  is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
+  with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
+  names the block. For a payment that an older version started, `--pay-again` works after two hours instead of ten minutes.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when the keystore is
   unlocked, `decrypt-keys` writes it back as plain text, and one that is missing is never replaced while there are
   purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.

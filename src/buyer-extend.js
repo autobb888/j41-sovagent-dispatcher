@@ -76,7 +76,10 @@ function extensionOutputs(job, amount) {
 /** The request this machine made for a job and nobody was told the end of: it may be paid on the website meanwhile. */
 const requestFile = (dir) => path.join(dir, 'requested');
 function openRequest(dir) {
-  try { return fs.readFileSync(requestFile(dir), 'utf8'); } catch { return null; }
+  try { return fs.readFileSync(requestFile(dir), 'utf8'); } catch (e) {
+    if (e.syscall && e.code !== 'ENOENT') throw e;
+    return null;
+  }
 }
 function keepRequest(dir, id) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -166,7 +169,7 @@ async function runBuyerExtend({
     ok: true, jobId: job.id, extensionId: ext.id, amount: Number(ext.amount), gpu, paid: false, txid: null, outputs: [], pending: false, ...extra,
   });
   const send = typeof sendMultiPayment === 'function' ? sendMultiPayment
-    : (agent && typeof agent.sendMultiPayment === 'function' ? (outputs) => agent.sendMultiPayment(outputs) : null);
+    : (agent && typeof agent.sendMultiPayment === 'function' ? (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }) : null);
   if (pay && !send) return refuse('EXTEND_FAILED', 'No sendMultiPayment available to pay the extension.');
   if (pay && (typeof client.getExtensions !== 'function' || typeof client.payExtension !== 'function')) {
     return refuse('EXTEND_FAILED', 'This client cannot pay an extension.');
@@ -195,6 +198,7 @@ async function runBuyerExtend({
       },
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
+      ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight } : {}),
       report: (id) => {
         const legs = dualPayTxids(outputs, id);
         return client.payExtension(job.id, ext.id, legs.agentTxid, legs.feeTxid);
@@ -239,7 +243,7 @@ async function runBuyerExtend({
     const note = openPayments(notesDir)[0];
     const started = note && (list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount });
     const over = Boolean(started) && OVER.has(started.status);
-    if (over && payAgain) {
+    if (over && payAgain && !note.rawhex) {
       told(started)(); // nobody takes a payment for it any more: a new one is asked for below
     } else if (over && started.agentTxid && started.agentTxid === note.txid) {
       return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${started.agentTxid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
@@ -251,13 +255,15 @@ async function runBuyerExtend({
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
         if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }));
         if (!(payAgain && r.mayPayAgain)) {
-          return refuse(r.code, `${r.message}${over ? ` That extension is ${started.status}. To buy a new one anyway, add --pay-again.` : ''}`, started, { txid: r.txid, retryable: r.retryable });
+          const newOne = note.rawhex && !r.mayPayAgain ? '' : ' To buy a new one anyway, add --pay-again.';
+          return refuse(r.code, `${r.message}${over ? ` That extension is ${started.status}.${newOne}` : ''}`, started, { txid: r.txid, retryable: r.retryable });
         }
+        if (over) told(started)(); // as above: its payment can never go through any more
       } catch (e) {
         return refuseThrown(refuse, e, started);
       }
-      ext = started;
-      replaces = true;
+      ext = over ? null : started;
+      replaces = !over;
     } else {
       const asked = openRequest(notesDir);
       const mine = asked && list.find((e) => e.id === asked);
@@ -322,7 +328,7 @@ async function runBuyerExtend({
       const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
       if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
     }
-    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: () => send(outputs) });
+    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: (onBuilt) => send(outputs, onBuilt) });
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable });
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {
