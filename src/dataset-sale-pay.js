@@ -18,7 +18,7 @@ const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/m
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, PAYMENT_DIED, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
 } = require('./dataset-sale-buyer');
 const { sameCurrency } = require('./dataset-price');
 const { loadSellerRecipientSet, printableText } = require('./hire');
@@ -186,7 +186,7 @@ async function agree(o, { sale }) {
   const { amount, fee } = costOf(o.state);
   const atMost = fee ? '' : 'at most ';
   o.say(`  ${printableText(record.title, 120)}: ${amount} ${price.currency} to the seller, and ${atMost}${price.fee} ${price.currency} for Junction41.`);
-  if (sale.stage === 'released') o.say('  Your payment before didn\'t arrive, and it can\'t any more. You have the data already, so please pay for it now.');
+  if (sale.stage === 'released') o.say(`  ${PAYMENT_DIED}.`);
   else if (Date.parse(o.payBy) <= o.now()) o.say(`  The hour to pay is over, but you can still complete this order until ${minute(Date.parse(o.payBy) + DAY_MS)}.`);
   return !o.confirm || o.confirm(`${atMost}${totalOf({ amount, fee: price.fee })} ${price.currency}`);
 }
@@ -242,6 +242,19 @@ async function goOn(o, tell) {
 
 // ── the program ─────────────────────────────────────────────────────────────
 
+/**
+ * What became of a payment whose purchase isn't known here any more. Its note is enough to look for it and to report it.
+ * Nothing is sent, not even the same one again: what it would pay for can't be looked at. Returns if the note says nothing.
+ */
+async function findPayment(o, job, why) {
+  const parts = { ...o.parts(job, job.amount), askPlatform: async () => { throw new Error('what it was for isn\'t known here any more'); } };
+  const found = await (o.txid ? adoptPayment({ ...parts, txid: o.txid }) : resumeJobPayment(parts));
+  if (!found) return;
+  throw Object.assign(no(found.ok ? 'PURCHASE_FILE_DAMAGED' : found.code, why, found.ok
+    ? `Your payment for it went out (transaction ${found.txid}), and Junction41 has it on record. Don't pay again, and don't order the same again. Put the file back from a backup, and run this again: the data is opened with it. Without a backup, tell support.`
+    : `${found.message} Put the file back from a backup before that. Without one, tell support.`), { txid: found.txid });
+}
+
 /** The purchase that this job is. What was ordered elsewhere can't be checked here, and can't be opened here either. */
 async function purchaseOf(o) {
   const all = readPurchases(o.agentDir);
@@ -256,7 +269,9 @@ async function purchaseOf(o) {
   const isDamaged = damagedPurchases(o.agentDir, sellerVerusId).includes(file);
   const wasPaidHere = attemptsOf(o.parts(job, 0).dir, job.id) > 0;
   if (isDamaged || wasPaidHere) {
-    throw no('PURCHASE_FILE_DAMAGED', `${file} ${isDamaged ? 'can\'t be read' : 'is gone'}, so this computer doesn't know any more what you ordered.`, wasPaidHere || isOnRecord(job)
+    const why = `${file} ${isDamaged ? 'can\'t be read' : 'is gone'}, so this computer doesn't know any more what you ordered.`;
+    if (wasPaidHere) await findPayment(o, job, why);
+    throw no('PURCHASE_FILE_DAMAGED', why, wasPaidHere || isOnRecord(job)
       ? 'A payment for this order may be on its way, so don\'t pay in another way, and don\'t order the same again. Put the file back from a backup, and run this again: it finds out what became of the payment. Without a backup, tell support.'
       : 'Nothing was paid here, as far as this computer can see. Don\'t pay in another way either: the data opens only with this computer\'s key. Put the file back from a backup, and run this again. Without one, move it away, and run the same `hire` command again: it goes on with this order if that is still open.');
   }
@@ -308,7 +323,7 @@ async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { se
   } catch (e) {
     const goOnWith = o.state ? ` Go on with: ${payAgainWith(o)}` : '';
     const words = hasBegun(o.state ?? {}) ? `${reasonOf(e)} A payment for this order may be on its way, so don't pay in another way.${goOnWith}` : `Nothing was sent now. ${reasonOf(e)}${goOnWith}`;
-    return end({ ok: false, code: e.code || 'PAY_FAILED', message: e.why ? e.message : words });
+    return end({ ok: false, code: e.code || 'PAY_FAILED', message: e.why ? e.message : words, txid: e.txid });
   }
 }
 

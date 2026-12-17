@@ -63,6 +63,7 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `DATA_READY` | the data is stored for this buyer; pay with the command in `next`. After `payBy` the order can still be completed for one more day |
 | `PAYMENT_BEGUN` | a payment for this order may be on its way; go on with the command in `next`, and don't pay in another way |
 | `ALREADY_PAID` | this edition was bought with the same question; `next` opens it |
+| `PAYMENT_MISSING` | the data was handed over, and then its payment didn't arrive and can't any more; `next` pays for it |
 | `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and nothing is owed; the message says why |
 | `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in full in time; don't pay for it any more |
 | `DATASET_PRICE_CHANGED` | the price or the fee rose between the question and the order; nothing was ordered |
@@ -99,7 +100,7 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 | `PAY_PART_MISSING` | only the seller or only the fee is paid; pay the other part on the website |
 | `PAY_CURRENCY` | it is priced in a currency that this program doesn't pay in |
 | `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer; go on with it there |
-| `PURCHASE_FILE_DAMAGED` | the file of this order in `data-purchases` can't be read, or is gone although a payment was begun here; nothing was sent, and the message says what to do: don't pay in another way |
+| `PURCHASE_FILE_DAMAGED` | the file of this order in `data-purchases` can't be read, or is gone although a payment was begun here; nothing was sent, and the message says what to do: don't pay in another way. With a `txid`, that payment was found and reported. If it wasn't found, the code is the one for that (`PAY_UNKNOWN`, `PAY_EXPIRED`) |
 | `PAY_ORDER_UNFINISHED` | `hire` was stopped before it knew that the order arrived; run that `hire` again |
 | `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one, so this computer couldn't open the data; nothing was paid |
 | `PAY_SEPARATELY` | another command than `pay` or `hire` was asked to pay for data |

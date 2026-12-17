@@ -3553,7 +3553,7 @@ program
           return;
         }
         if (options.json) emitBuyerJson({ ok, code, message, ...more });
-        else say(`${code === 'NOT_ORDERED' ? '' : '✅ '}${message}`);
+        else say(`${['NOT_ORDERED', 'PAYMENT_MISSING'].includes(code) ? '' : '✅ '}${message}`);
         return;
       }
       const amount = Number(options.amount);

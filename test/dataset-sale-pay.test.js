@@ -559,11 +559,12 @@ test('the file of an order that may be paid for is damaged or gone: nobody reads
   const file = path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]);
   const right = fs.readFileSync(file);
   const notes = path.join(world.home, '.j41/dispatcher/payments');
-  const held = async (isGone, why) => {
+  const held = async (isGone, why, hasNote = true) => {
     const { result, asked } = await pay(world, id, { payAgain: true });
     assert.deepEqual([result.ok, result.code, asked, network.broadcasts.length], [false, 'PURCHASE_FILE_DAMAGED', [], 1], `${why}: ${result.message}`);
     assert.ok(result.message.startsWith(`${file} ${isGone ? 'is gone' : 'can\'t be read'}, so`), result.message);
-    assert.match(result.message, /A payment for this order may be on its way, so don't pay in another way, and don't order the same again\. Put the file back from a backup, and run this again: it finds out what became of the payment\. Without a backup, tell support\./);
+    assert.match(result.message, hasNote ? /Your payment for it went out .* Don't pay again, and don't order the same again\. Put the file back from a backup, and run this again: the data is opened with it\. Without a backup, tell support\.$/
+      : /A payment for this order may be on its way, so don't pay in another way, and don't order the same again\. Put the file back from a backup, and run this again: it finds out what became of the payment\. Without a backup, tell support\.$/);
     assert.doesNotMatch(result.message, /[Nn]othing was paid|Pay for it|`hire`/);
   };
   const { txid: ours, platformFeeTxid } = payment;
@@ -580,7 +581,7 @@ test('the file of an order that may be paid for is damaged or gone: nobody reads
   fs.writeFileSync(file, '{');
   for (const there of [{ txid: ours }, { platformFeeTxid }]) {
     Object.assign(payment, { txid: null, platformFeeTxid: null }, there);
-    await held(false, `Junction41 has ${Object.keys(there)}`);
+    await held(false, `Junction41 has ${Object.keys(there)}`, false);
   }
   Object.assign(payment, { txid: ours, platformFeeTxid });
 
@@ -591,6 +592,53 @@ test('the file of an order that may be paid for is damaged or gone: nobody reads
   const { result } = await pay(world, id);
   assert.deepEqual([result.code, result.txid], ['PAID', txid], result.message);
   paidOnce(world);
+});
+
+test('the file of an order that was paid for here is gone: the note is enough to look the payment up and to report it, and nothing is sent', async (t) => {
+  const { world, id, payment, network, txid } = await paying(t);
+  const file = path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]);
+  fs.rmSync(file);
+  Object.assign(payment, { txid: null, platformFeeTxid: null });
+  const reported = world.j41.reports.length;
+  const look = async (txidFound = txid, over = {}) => {
+    const { result, asked } = await pay(world, id, { payAgain: true, askPlatform: async () => null, ...over });
+    assert.deepEqual([result.ok, result.txid, asked, network.broadcasts.length], [false, txidFound, [], 1], result.message);
+    assert.ok(result.message.startsWith(`${file} is gone, so this computer doesn't know any more what you ordered. `), result.message);
+    assert.equal(result.message.split(file).length, 2, 'it is said once');
+    assert.match(result.message, /Put the file back from a backup/);
+    assert.doesNotMatch(result.message, /--pay-again|Send a new one/);
+    return result;
+  };
+  const found = await look();
+  assert.deepEqual([found.code, payment.txid, world.j41.reports.length], ['PURCHASE_FILE_DAMAGED', txid, reported + 1]);
+  assert.ok(found.message.includes(`Your payment for it went out (transaction ${txid}), and Junction41 has it on record. Don't pay again, and don't order the same again.`), found.message);
+
+  // The network has lost it. Without the file nobody can check what it is for, so not even the same one is sent again.
+  Object.assign(payment, { txid: null, platformFeeTxid: null });
+  network.txs.clear();
+  const { expiryHeight } = noteOf(world, id);
+  const codes = [];
+  for (const height of [expiryHeight, expiryHeight + 10, expiryHeight + 11, expiryHeight + 12]) {
+    world.identities.height = height;
+    codes.push((await look()).code);
+  }
+  assert.deepEqual(codes, ['PAY_UNKNOWN', 'PAY_UNKNOWN', 'PAY_UNKNOWN', 'PAY_EXPIRED']);
+
+  // The owner finds another one in the wallet.
+  const theirs = 'ee'.repeat(32);
+  network.txs.set(theirs, 1);
+  assert.deepEqual([(await look(theirs, { txid: theirs })).code, payment.txid], ['PURCHASE_FILE_DAMAGED', theirs]);
+});
+
+test('the file is gone, and what is left of the payment is one that was given up: nothing is said of it but that it may be on its way', async (t) => {
+  const { world, id, payment, network } = await paying(t);
+  const notes = path.join(world.home, '.j41/dispatcher/payments');
+  fs.rmSync(path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]));
+  fs.renameSync(path.join(notes, `${id}.json`), path.join(notes, `${id}.before-1.json`));
+  Object.assign(payment, { txid: null, platformFeeTxid: null });
+  const { result } = await pay(world, id, { payAgain: true });
+  assert.deepEqual([result.code, result.txid, network.broadcasts.length], ['PURCHASE_FILE_DAMAGED', undefined, 1]);
+  assert.match(result.message, /A payment for this order may be on its way, so don't pay in another way/);
 });
 
 test('while the question is on the screen, another program pays and its payment dies: it isn\'t paid again unasked', async (t) => {

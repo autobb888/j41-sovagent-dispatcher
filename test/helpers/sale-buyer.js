@@ -91,7 +91,7 @@ function paysOf(rawhex) {
 const paymentsOf = ({ j41 }) => [...new Set(j41.network.broadcasts)].map((raw) => ({ txid: idOf(raw), pays: paysOf(raw) }));
 
 /** The wallet's stamp and the notes of payments, as cli.js keeps them. */
-function partsIn(world, client) {
+function partsIn(world, client, askPlatform) {
   const dispatcher = path.join(world.home, '.j41', 'dispatcher');
   const stamp = path.join(world.buyerDir, 'wallet-pending.json');
   const stamps = {
@@ -106,7 +106,7 @@ function partsIn(world, client) {
     stamps, recorded,
     parts: (job, amount) => ({
       dir: path.join(dispatcher, 'payments'), jobId: job.id, buyer: 'buyer-1', amount, platformTxid: job.payment.txid || null, stamps,
-      askPlatform: () => { throw new Error('a sale has a look of its own'); },
+      askPlatform,
       lookup: (txid) => client.getTxStatus(txid), resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight,
       report: (txid) => client.recordPaymentCombined(job.id, txid), recordSend: (txid) => recorded.push({ txid, amount }),
     }),
@@ -114,13 +114,13 @@ function partsIn(world, client) {
 }
 
 /** The program that pays, as buy() runs the one that orders. `sent`: what the spend ledger got. */
-async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), ...over } = {}) {
+async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), askPlatform = () => { throw new Error('a sale has a look of its own'); }, ...over } = {}) {
   const { wif, identity, iAddress } = world.buyer;
   const agent = new J41Agent({ apiUrl: world.j41.url, wif, identityName: identity, iAddress });
   await agent.authenticate();
   const { client } = agent;
   client.maxRetries = 1; // the SDK asks again by itself, after real seconds
-  const { parts, stamps, recorded } = partsIn(world, client);
+  const { parts, stamps, recorded } = partsIn(world, client, askPlatform);
   const lines = [];
   const [asked, naps] = [[], []];
   let clock = start;

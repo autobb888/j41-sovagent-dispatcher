@@ -400,6 +400,18 @@ test('what is paid already isn\'t ordered again, but its next edition is', async
   assert.deepEqual((({ code, edition, sale }) => ({ code, edition, sale }))((await buy(world)).result), { code: 'DATA_READY', edition: 2, sale: 2 });
 });
 
+test('the data was handed over and its payment died: it says what `pay` says, and not that it is paid', async (t) => {
+  const world = await setUp(t);
+  await buy(world);
+  const [job] = world.j41.jobs.values();
+  answer(job, 'released');
+  job.view.status = 'failed'; // as Junction41 has it: the stage stays `released`
+  const { result } = await buy(world);
+  const next = `j41-dispatcher pay buyer-1 ${result.jobId}`;
+  assert.deepEqual([result.ok, result.code, result.next, jobsOf(world).length], [true, 'PAYMENT_MISSING', next, 1]);
+  assert.equal(result.message, `Your payment before didn't arrive, and it can't any more. You have the data already, so please pay for it now: ${next}`);
+});
+
 test('what stands in the folder from before: a number that nobody ordered with is used, and a damaged file is in nobody\'s way', async (t) => {
   const world = await setUp(t);
   await buy(world, { whole: true });

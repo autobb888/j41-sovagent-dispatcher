@@ -382,13 +382,17 @@ function declinedWords({ buy, declineReason, declineNote }) {
   return [what, `${then}${declineNote ? ` The seller's note: "${declineNote}"` : ''}`];
 }
 
+/** The data was handed over, and then its payment didn't arrive: the job is `failed`, and its sale stays `released`. */
+const PAYMENT_DIED = 'Your payment before didn\'t arrive, and it can\'t any more. You have the data already, so please pay for it now';
+
 /** What an order that doesn't wait for the seller any more has come to. `over`: it ended without data. */
-function outcome({ buyerId, now, state }, { id, sale }) {
+function outcome({ buyerId, now, state }, { id, sale, status }) {
+  const payIt = `j41-dispatcher pay ${buyerId} ${id}`;
   const ready = (next, code, words) => ({ ok: true, code, message: `${words}: ${next}`, next });
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
   // What became of a payment is for `pay` to find out. Until then nobody reads that nothing is owed, or that they may order again.
   if (['paying', 'paid'].includes(state.step) && sale.stage !== 'released') {
-    return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'PAYMENT_BEGUN', 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with');
+    return ready(payIt, 'PAYMENT_BEGUN', 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with');
   }
   switch (sale.stage) {
     // `expired`: the hour to pay is over, and for one more day a payment still completes the order.
@@ -399,10 +403,11 @@ function outcome({ buyerId, now, state }, { id, sale }) {
         return { ok: false, code: 'ORDER_EXPIRED', message: 'This order wasn\'t paid in full in time, and it ends now. Don\'t pay for it any more: what arrives now is owed back to you. To order the data again, run this again in an hour.' };
       }
       const inTime = sale.stage === 'sealed' && Date.parse(sale.payBy) > now();
-      return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'DATA_READY', inTime ? `The data is ready. Pay for it by ${minute(sale.payBy)}`
+      return ready(payIt, 'DATA_READY', inTime ? `The data is ready. Pay for it by ${minute(sale.payBy)}`
         : `The data is ready. The hour to pay is over, but you can still complete this order until ${minute(end)}`);
     }
-    case 'released': return ready(`j41-dispatcher data-open ${buyerId} ${id}`, 'ALREADY_PAID', 'You have paid for this already. Open it with');
+    case 'released': return status === 'failed' ? ready(payIt, 'PAYMENT_MISSING', PAYMENT_DIED)
+      : ready(`j41-dispatcher data-open ${buyerId} ${id}`, 'ALREADY_PAID', 'You have paid for this already. Open it with');
     case 'declined': return over('SELLER_DECLINED', declinedWords(sale).join(' You owe nothing. '));
     case 'unanswered': return over('SELLER_DIDNT_ANSWER', 'The seller didn\'t answer within 24 hours, so the order has ended. You owe nothing. Order again later, or look for another seller.');
     default: return sale.payBy ? over('ORDER_EXPIRED', 'This order wasn\'t paid in full in time, so it has ended. You owe nothing, and what arrived of a payment for it is owed back to you. To get the data, order it again.')
@@ -492,5 +497,5 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
 }
 
 module.exports = {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, inWords, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, PAYMENT_DIED, buyData, costOf, declinedWords, exact, factsOf, inWords, isNo, jobById, locked, minute, refuse, save, totalOf,
 };
