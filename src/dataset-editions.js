@@ -615,13 +615,10 @@ function stillOnSale(agentDir, old, now) {
   const listOf = (entry, key) => (isObject(entry) && Array.isArray(entry[key]) ? entry[key].filter(isObject) : []);
   for (const [id, entry] of remembered) {
     const before = isObject(saved) ? saved[id] : null;
-    /** The entries of both, once each. `nameOf` says which are the same. */
+    /** The entries of both, once each. What the older list says counts: `isOver` there was so when the update was sent. */
     const again = (key, nameOf) => {
       const out = new Map();
-      for (const e of [...listOf(entry, key), ...listOf(before, key)]) {
-        if (!e.isOver) out.set(nameOf(e), { ...e, since });
-        else if (!out.has(nameOf(e))) out.set(nameOf(e), e);
-      }
+      for (const e of [...listOf(entry, key), ...listOf(before, key)]) out.set(nameOf(e), e.isOver ? e : { ...e, since });
       return [...out.values()];
     };
     remembered.set(id, { ...entry, offSale: again('offSale', (e) => e.number), replaced: again('replaced', (e) => JSON.stringify(e.record)) });

@@ -1583,6 +1583,32 @@ test('an update that never arrived: what the chain went on selling stays for two
   }
 });
 
+test('an update that never arrived doesn\'t bring back an edition that was over when it was sent', async () => {
+  const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
+  const publish = async (edition, iso) => {
+    writeApples(h.dir, 10 + edition);
+    declare(h.dir, [{ ...ORCHARD, edition }]);
+    const r = await h.run({ now: at(iso) });
+    assert.equal(r.ok, true, r.message);
+  };
+  try {
+    await publish(1, '2026-12-16T12:00:00Z');
+    h.confirm();
+    await publish(2, '2026-12-17T12:00:00Z');
+    h.confirm();
+    await publish(3, '2026-12-18T18:00:00Z'); // no block ever has it
+    await publish(4, '2026-12-18T20:00:00Z');
+    h.confirm();
+    assert.deepEqual(editionsIn(h.dir), ['1', '2', '3', '4']);
+    await publish(4, '2026-12-19T12:00:00Z');
+    assert.deepEqual(editionsIn(h.dir), ['2', '3', '4'], '1 went 48 hours ago');
+    await publish(4, '2026-12-20T20:00:00Z');
+    assert.deepEqual(editionsIn(h.dir), ['4']);
+  } finally {
+    h.done();
+  }
+});
+
 test('an update that never arrived doesn\'t bring back a price that was over when it was sent', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const publish = async (amount, iso) => {
@@ -1627,16 +1653,18 @@ test('an order that waited while the dispatcher was off is answered with what wa
     };
     const order = (hours) => hire({ ...world, agentDir: h.dir }, { dataset: 'orchard-2026', change: (view) => { view.timestamps.created = ago(hours)().toISOString(); } });
     await publish(datasets[0], 30);
-    const [inTime, late, unknown, future] = [await order(1), await order(0.2), await order(90), await order(-90)];
+    const [inTime, late, unknown] = [await order(1), await order(0.2), await order(90)];
     unknown.view.timestamps = {};
     await publish(datasets[1], 24.5);
+    const ahead = await order(-90); // by Junction41's clock
     await publish(datasets[2], 0);
     const seller = createSaleSeller({ ...world.options(), agentDir: () => h.dir, bus: {}, log: () => {} });
-    for (const job of [inTime, late, unknown, future]) seller.offer(world.agent, job.view);
+    for (const job of [inTime, late, unknown, ahead]) seller.offer(world.agent, job.view);
     await seller.idle();
     assert.equal(inTime.view.sale.stage, 'sealed', `${what}: ${inTime.view.sale.declineReason} ${inTime.view.sale.declineNote}`);
     assert.equal((await openSale(inTime)).manifest.edition, 1);
-    for (const job of [late, unknown, future]) assert.equal(job.view.sale.declineReason, ended, `${what}: 24 hours are over when the buyer hires, or it isn't known when that was`);
+    assert.equal(ahead.view.sale.stage, 'sealed', `${what}: ${ahead.view.sale.declineReason}`);
+    for (const job of [late, unknown]) assert.equal(job.view.sale.declineReason, ended, `${what}: 24 hours are over when the buyer hires, or it isn't known when that was`);
   }
 });
 
@@ -1655,7 +1683,7 @@ test('two more editions are published while a sale of the first one waits: the b
   const job = await hire({ ...world, agentDir: h.dir }, { dataset: 'orchard-2026' });
   let wake = null;
   const seller = createSaleSeller({
-    ...world.options(), agentDir: () => h.dir, bus: { emitEvent: () => {} }, log: () => {}, allowRefund: () => {},
+    ...world.options(), agentDir: () => h.dir, bus: { emitEvent: () => {} }, log: () => {},
     sleep: () => new Promise((resolve) => { wake = resolve; }),
   });
   world.chain.down = true; // whether the key is the buyer's can't be checked now
