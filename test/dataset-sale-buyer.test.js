@@ -560,7 +560,7 @@ test('Junction41 doesn\'t say how the order stands: it ends with that, and the o
     world.j41.after = async (what) => (what === 'order' ? lie(jobsOf(world)[0]) : undefined);
     const { result } = await buy(world);
     assert.deepEqual([result.ok, result.code, result.step, result.retryable], [false, 'RESPONSE_INVALID', 'keyed', true], why);
-    assert.match(result.message, /Run the same command again/, why);
+    assert.match(result.message, /^Junction41 didn't say how this order stands\. Nobody can say yet whether the order arrived\. Run the same command again/, why);
     // To the question whether it arrived.
     world.j41.after = async (what) => (what === 'list' ? { data: [lie(jobsOf(world)[0]).data] } : undefined);
     if (why !== 'nothing') assert.deepEqual([(await buy(world)).result.code, stateOf(world).step], ['RESPONSE_INVALID', 'keyed'], why);
@@ -572,6 +572,7 @@ test('Junction41 doesn\'t say how the order stands: it ends with that, and the o
     const kept = fs.readFileSync(path.join(world.buyerDir, 'data-purchases', file), 'utf8');
     const next = await buy(world, { whole: true });
     for (const r of [waits.result, next.result]) assert.deepEqual([r.ok, r.code, r.step, r.jobId, r.retryable], [false, 'RESPONSE_INVALID', 'hired', jobsOf(world).at(-1).id, true], why);
+    assert.match(next.result.message, /^Junction41 didn't say how this order stands\. Your order stays as it is/, why);
     assert.deepEqual([waits.naps.length, fs.readFileSync(path.join(world.buyerDir, 'data-purchases', file), 'utf8')], [1, kept], why);
     // Another job than the one that was asked for.
     world.j41.after = async (what) => (what === 'job' ? { data: jobsOf(world)[0] } : undefined);
@@ -587,7 +588,7 @@ test('Junction41 doesn\'t know the order any more: it says which file is in the 
   const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
   for (const r of [result, (await buy(world)).result]) {
     assert.deepEqual([r.ok, r.code, r.step, r.jobId, 'retryable' in r], [false, 'ORDER_UNKNOWN', 'hired', jobId, false]);
-    assert.ok(r.message.includes(file) && /If you haven't paid for it, move .* away.*If you have, keep it, and tell support/.test(r.message), r.message);
+    assert.ok(r.message.includes(file) && /If you haven't paid for it, move .* away, and order again\. If you have, keep it, and tell support/.test(r.message), r.message);
   }
   fs.renameSync(file, path.join(world.home, 'away.json'));
   world.j41.ordered = (job) => answer(job);

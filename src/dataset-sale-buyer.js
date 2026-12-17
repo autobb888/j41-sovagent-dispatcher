@@ -56,6 +56,8 @@ const CONDITIONS = {
 const FEE_ROUNDED = 10_000n;
 
 const refuse = (code, message, more) => Object.assign(new Error(message), { code, more });
+/** Something isn't as it should be, and may be in a few minutes. `reason` is all that it says: what that means depends on who asked. */
+const fault = (code, reason) => Object.assign(new Error(reason), { code, isFault: true });
 /** Did Junction41 say no? Every other failure leaves open what it has done, also 408, which the SDK says itself when an answer is too slow. */
 const isNo = (e) => e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 408;
 
@@ -69,13 +71,13 @@ function inWords(e, state) {
   const hasWords = 'more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_)/.test(code);
   if (hasWords) return { code, message: e.message, more: e.more };
   const isAway = e.statusCode !== undefined || e.cause !== undefined;
-  const what = isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
+  const what = e.isFault ? e.message : isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
     : e.syscall ? `This computer can't use ${e.path || 'its disk'} (${e.message.split(',')[0]}). Put that right first`
       : `Something went wrong (${e.message})`;
   const then = state?.jobId ? `Your order stays as it is (job ${state.jobId}). Run the same command again: it goes on from there.`
     : state?.step === 'keyed' ? 'Nobody can say yet whether the order arrived. Run the same command again: it looks for it first, and doesn\'t order twice.'
       : 'Nothing was ordered. Run the same command again in a few minutes.';
-  return { code, message: `${what}. ${then}`, more: (isAway || e.syscall) && { retryable: true } };
+  return { code, message: `${what}. ${then}`, more: (e.isFault || isAway || e.syscall) && { retryable: true } };
 }
 
 const minute = (time) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -168,35 +170,39 @@ function costOf({ terms, price }) {
 /** The newest purchase for this question that hasn't ended. */
 const newest = (o) => readPurchases(o.agentDir).filter((s) => s?.asked === o.asked && !s.over).sort((a, b) => b.sale - a.sale)[0];
 
-/** One program at a time works on the order for this question. Where another one does, `o.state` is what its file says now. */
+/** One program at a time works on the order for this question, or on its payment. Where another one does, `o.state` is what its file says now. */
 async function locked(o, work) {
   makeFolder(purchasesDir(o.agentDir));
   const unlock = await holdFile(path.join(purchasesDir(o.agentDir), `${o.asked}.lock`), { timeoutMs: o.lockWaitMs, staleMs: 50 });
   if (!unlock) {
     if (!o.state?.jobId) o.state = newest(o) || o.state;
-    throw refuse('ORDER_IN_PROGRESS', 'Another program is ordering the same just now. Run this again in a few minutes: it goes on from there.', { retryable: true });
+    throw refuse('ORDER_IN_PROGRESS', 'Another program is working on this order just now. Run this again in a few minutes: it goes on from there.', { retryable: true });
   }
   try { return await work(); } finally { unlock(); }
 }
 
 // ── the order ───────────────────────────────────────────────────────────────
 
-/** A job as Junction41 tells it, if it says how the order stands. Its id goes into commands, and its times into sentences. */
-function checkJob(job, id = job?.id) {
-  const sale = job?.sale || {};
-  const until = STAGES[sale.stage];
-  const isKnown = Object.hasOwn(STAGES, sale.stage) && (until === null || Date.parse(sale[until]) > 0);
-  if (isKnown && JOB_ID.test(id) && job.id === id) return job;
-  throw refuse('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands. Run the same command again later: it goes on from there, and doesn\'t order twice.', { retryable: true });
-}
+const UNSAID = ['RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands'];
 
 async function jobById(o, id) {
   let job;
   try { job = await o.client.getJob(id); } catch (e) {
-    if (e.statusCode !== 404) throw e;
-    throw refuse('ORDER_UNKNOWN', `Junction41 doesn't know this order any more (job ${id}). If you haven't paid for it, move ${purchaseFile(o.agentDir, o.state)} away, and run the same command again to order anew. If you have, keep it, and tell support.`);
+    if (e.statusCode !== 404 || !o.state) throw e;
+    const { statusCode } = e;
+    throw Object.assign(refuse('ORDER_UNKNOWN', `Junction41 doesn't know this order any more (job ${id}). If you haven't paid for it, move ${purchaseFile(o.agentDir, o.state)} away, and order again. If you have, keep it, and tell support.`), { statusCode });
   }
-  return checkJob(job, id);
+  if (!job?.sale || job.id !== id) throw fault(...UNSAID);
+  return job;
+}
+
+/** A job that says how its order stands. Its id goes into commands, and its times into sentences. */
+function checkJob(job) {
+  const sale = job?.sale || {};
+  const until = STAGES[sale.stage];
+  const isKnown = Object.hasOwn(STAGES, sale.stage) && (until === null || Date.parse(sale[until]) > 0);
+  if (!isKnown || !JOB_ID.test(job.id)) throw fault(...UNSAID);
+  return job;
 }
 
 /** How an order can be ended that stands in the way. */
@@ -241,7 +247,7 @@ function checkNotDearer(o, { amount, currency }, job, price) {
 
 /** The job of a purchase, or null if it was never ordered. */
 async function jobOf(o, state) {
-  if (state.jobId) return jobById(o, state.jobId);
+  if (state.jobId) return checkJob(await jobById(o, state.jobId));
   if (state.step !== 'keyed') return null;
   const { jobs } = await readPages(async (page) => (await o.client.getMyJobs({ role: 'buyer', ...page })).data, { pageSize: PAGE, maxPages: MAX_PAGES });
   const job = jobs.find((j) => j.sellerVerusId === state.seller && j.sale?.sale === state.sale);
@@ -404,11 +410,11 @@ async function waitForSeller(o, job) {
     await o.sleep(nap);
     nap = Math.min(nap * SLOWER, LAST_NAP_MS);
     try {
-      job = await jobById(o, job.id);
+      job = checkJob(await jobById(o, job.id));
       isDown = false;
     } catch (e) {
       // A session that is over is begun anew with the next question.
-      if ('more' in e || (isNo(e) && ![401, 429].includes(e.statusCode))) throw e;
+      if (e.isFault || (isNo(e) && ![401, 429].includes(e.statusCode))) throw e;
       if (!isDown) o.say('  Junction41 doesn\'t answer. It is asked again.');
       isDown = true;
     }
