@@ -18,7 +18,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment } = require('../src/hire-payment.js');
-const { buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { isSealedSale } = require('../src/job-payment.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -98,6 +99,7 @@ async function main() {
   for (const jobId of jobIds) {
     try {
       const job = await agent.client.getJob(jobId);
+      if (isSealedSale(job)) { console.error(`  ${jobId.slice(0, 8)}: refused — ${PAY_SEPARATELY}`); continue; }
       if (job.payment?.verified) { console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
       if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
 

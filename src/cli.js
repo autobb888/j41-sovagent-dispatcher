@@ -67,7 +67,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
 }
-const { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
+const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf, extensionNotes } = require('./hire-payment');
 const rq = require('./reactivation-queue.js');
 const {
@@ -3516,16 +3516,32 @@ program
       if (!gate.ok) {
         fail(gate.code, gate.message);
       }
+      // Headless mainnet payment is opt-in through its own env var, deliberately NOT --yes:
+      // --yes is a general "skip the prompt" flag a script sets once and forgets, and it must
+      // never be the thing that authorises real money with nobody watching. Setting this also
+      // routes the send through the spend gate below.
+      const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
+      if (options.pay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
+        fail('MAINNET_TTY_REQUIRED',
+          '--yes cannot skip hire payment confirmation on mainnet without a TTY. ' +
+          'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
+      }
+
       if (datasetPlan && datasetPlan.version === 2) {
-        if (options.pay) fail('PAY_SEPARATELY', 'Data is paid for when it is ready, with a command of its own that `hire` names then. Leave --pay out.');
+        let agreed = false;
         const { buyData } = require('./dataset-sale-buyer');
         const { record, question, notes } = datasetPlan;
         const { ok, code, message, ...more } = await buyData({
           client: agent.client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, record, question, notes,
           amount: options.amount, currency: options.currency, description: options.description, say,
-          confirm: options.yes ? null : (amountText) => confirmHire({ amountText, pay: false }),
+          confirm: options.yes ? null : async (amountText) => { agreed = await confirmHire({ amountText, pay: !!options.pay }); return agreed; },
         });
         if (!ok) fail(code, message, more);
+        // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
+        if (options.pay && code !== 'NOT_ORDERED') {
+          await payDataOrder({ agent, keys, buyerAgentId, jobId: more.jobId, options, autonomous: !!(options.json || headlessMainnetPay), agreed, say, fail });
+          return;
+        }
         if (options.json) emitBuyerJson({ ok, code, message, ...more });
         else say(`${code === 'NOT_ORDERED' ? '' : '✅ '}${message}`);
         return;
@@ -3593,17 +3609,6 @@ program
       say(`  Amount: ${amount} ${options.currency}`);
       say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
       say('');
-
-      // Headless mainnet payment is opt-in through its own env var, deliberately NOT --yes:
-      // --yes is a general "skip the prompt" flag a script sets once and forgets, and it must
-      // never be the thing that authorises real money with nobody watching. Setting this also
-      // routes the send through the spend gate below.
-      const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
-      if (options.pay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
-        fail('MAINNET_TTY_REQUIRED',
-          '--yes cannot skip hire payment confirmation on mainnet without a TTY. ' +
-          'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
-      }
 
       // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
       // PAY_PENDING left unpaid marketplace rows (tester fb6c7f62-…).
@@ -3932,6 +3937,27 @@ async function loadBuyerSession(buyerAgentId, options) {
   return { keys, agent };
 }
 
+/** Pays for an order of data, and says what came of it (dataset-sale-pay.js). `pay` and `hire --pay` end here. */
+async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonomous, agreed = false, say, fail }) {
+  const { createKeyChecker, j41Source, chainSourceFromConfig } = require('./access-contract-keycheck');
+  const { paySale } = require('./dataset-sale-pay');
+  const { client } = agent;
+  const { ok, code, message, ...more } = await paySale({
+    client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, jobId, say,
+    send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+    checker: createKeyChecker({ j41: j41Source(client), chainvue: chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), client, state: null, network: J41_NETWORK }),
+    parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
+    freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
+    gate: autonomous ? gateExternalSend : null,
+    confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true }),
+    txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
+  });
+  if (more.otherTxid) console.warn(otherPaymentWarning(more));
+  if (!ok) fail(code, message, more);
+  if (options.json) emitBuyerJson({ ok, code, message, ...more });
+  else say(`${code === 'PAID' ? '✅ ' : ''}${message}`);
+}
+
 program
   .command('pay <buyer-agent-id> <job-id>')
   .description('Pay an existing job (dual seller + platform fee). Honours wallet-pending.json.')
@@ -3955,8 +3981,12 @@ program
     if (!job || !job.id) fail('PAY_NOT_PAYABLE', `Job ${jobId} not found.`);
     at.jobId = job.id;
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
-    if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
     const autonomous = !!(options.json || headlessMainnetPay);
+    if (isSealedSale(job)) {
+      await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
+      return;
+    }
+    if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
     const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount, { ledger: autonomous });
     const fromBefore = (txid) => `✅ The payment that was started before (${String(txid).substring(0, 16)}…) has gone out and is reported. No second one was sent.`;
     // A payment this machine already started for the job is finished first: reported, and before that the same one sent again
@@ -10265,6 +10295,10 @@ program
         if (!(error && (error.statusCode === 404 || error.code === 'Z_ADDRESS_NOT_SET'))) throw error;
       }
       const job = await agent.client.getJob(jobId);
+      if (isSealedSale(job)) {
+        if (!options.json) console.error(PAY_SEPARATELY);
+        finish({ ok: false, code: 'PAY_SEPARATELY', message: PAY_SEPARATELY });
+      }
       const qrBody = await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/payment-qr?type=combined`);
       const qr = qrBody && qrBody.data ? qrBody.data : qrBody;
       let sellerAddress = qr && qr.agentPayment && qr.agentPayment.address;

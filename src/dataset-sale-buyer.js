@@ -296,9 +296,13 @@ function declinedWords({ buy, declineReason, declineNote }) {
 }
 
 /** What an order that doesn't wait for the seller any more has come to. `over`: it ended without data. */
-function outcome({ buyerId, now }, { id, sale }) {
+function outcome({ buyerId, now, state }, { id, sale }) {
   const ready = (next, code, words) => ({ ok: true, code, message: `${words}: ${next}`, next });
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
+  // What became of a payment is for `pay` to find out. Until then nobody reads that nothing is owed, or that they may order again.
+  if (['paying', 'paid'].includes(state.step) && sale.stage !== 'released') {
+    return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'PAYMENT_BEGUN', 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with');
+  }
   switch (sale.stage) {
     // `expired`: the hour to pay is over, and for one more day a payment still completes the order.
     case 'sealed':

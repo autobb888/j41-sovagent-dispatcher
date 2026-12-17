@@ -21,7 +21,7 @@ test('paymentOutputs and the pay guard keep job.payment.address', () => {
   assert.throws(() => assertPaysJobAddress(outputs, { payment: {} }), /PAY_ADDRESS_MISMATCH/);
 });
 
-test('every pay path checks its outputs immediately before sendMultiPayment: the two job paths the job address, the contract wallet its outputs', () => {
+test('every pay path checks its outputs immediately before sendMultiPayment: the two job paths the job address, the contract wallet its outputs, and an order of data in paySale', () => {
   const cli = fs.readFileSync('src/cli.js', 'utf8');
   const sites = [];
   let from = 0;
@@ -31,14 +31,15 @@ test('every pay path checks its outputs immediately before sendMultiPayment: the
     sites.push(at);
     from = at + 1;
   }
-  assert.equal(sites.length, 3);
+  assert.equal(sites.length, 4);
   const kinds = sites.map((at) => {
     const window = cli.slice(Math.max(0, at - 500), at);
     if (/assertPaysJobAddress\(outputs, job\)/.test(window)) return 'job';
     if (/assertContractOutputs\(outputs\);\s*const txid = await agent\.sendMultiPayment\(outputs\)$/.test(window + 'agent.sendMultiPayment(outputs)')) return 'contract';
+    if (/await paySale\(\{[^}]*send: \(outputs, onBuilt\) => $/.test(window)) return 'sale'; // checkInvoice: test/dataset-sale-pay.test.js
     return 'unchecked';
   });
-  assert.deepEqual(kinds.sort(), ['contract', 'job', 'job']);
+  assert.deepEqual(kinds.sort(), ['contract', 'job', 'job', 'sale']);
 });
 
 test('a contract payment is one seller output and at most one fee output, each to a Verus address with a positive amount', () => {

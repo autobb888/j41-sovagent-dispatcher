@@ -1,9 +1,9 @@
 'use strict';
 /**
  * What the programs of a seller and a buyer meet in the sale of a dataset: Junction41 over loopback HTTP, as its routes for
- * prices, orders, stored parts, seal and decline behave (backend dataset-price.ts, dataset-sales.ts, dataset-hire.ts,
- * sealed-parts.ts and seal-sale.ts), a Verus node as the chain source, a seller with published datasets, and a buyer with a
- * key of their own for what they buy.
+ * prices, orders, stored parts, seal, decline and payments behave (backend dataset-price.ts, dataset-sales.ts,
+ * dataset-hire.ts, sealed-parts.ts, seal-sale.ts, dataset-sale.ts and sale-payment.ts), a Verus node as the chain source, a
+ * seller with published datasets, and a buyer with a key of their own for what they buy.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -11,7 +11,7 @@ const http = require('node:http');
 const path = require('node:path');
 const bs58check = require('bs58check');
 const {
-  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, toHex,
+  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, sealDelivery, proofSize, fromHex, toHex,
 } = require('@junction41/sovagent-sdk/sovdata');
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { iAddressHash } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/keys.js');
@@ -106,8 +106,8 @@ function createSaleRoutes(identities) {
     ['POST', /^\/v1\/jobs\/([^/]+)\/seal$/, 'seal', seal],
     ['POST', /^\/v1\/jobs\/([^/]+)\/decline$/, 'decline', decline],
   ];
-  const viewOf = (job) => structuredClone(job.view);
-  routes.unshift(...orderRoutes(j41, identities, { refusal, viewOf }));
+  const viewOf = (job) => { releasePaid(j41, job); return structuredClone(job.view); };
+  routes.unshift(...orderRoutes(j41, identities, { refusal, viewOf }), ...payRoutes(j41, identities, { refusal, viewOf }));
 
   function tooLate(job) {
     const { stage } = job.view.sale;
@@ -154,7 +154,8 @@ function createSaleRoutes(identities) {
     if (missing.length > 0) return refusal(409, 'PARTS_MISSING', { parts: missing });
     Object.assign(job.view, { status: 'accepted' });
     Object.assign(job.view.sale, { stage: 'sealed', manifestHash: hash });
-    job.manifest = checked.manifest;
+    Object.assign(job.view.payment, { address: identities.get(job.view.sellerVerusId).primaryaddresses[0] });
+    Object.assign(job, { manifest: checked.manifest, signature, signedAt: timestamp });
     j41.seals.push({ id, hash });
     return { data: viewOf(job) };
   }
@@ -180,9 +181,9 @@ function createSaleRoutes(identities) {
     const send = (a) => {
       if (a === 'drop') { res.destroy(); return; }
       if (a === 'broken') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":'); return; }
-      const { status = 200, code, retryAfter, cookie, data, ...more } = a;
+      const { status = 200, code, retryAfter, cookie, data, meta, ...more } = a;
       res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }), ...(cookie && { 'set-cookie': cookie }) });
-      res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data }));
+      res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data, meta }));
     };
     const early = await j41.before(what, id, no, body);
     if (early) { send(early); return; }
@@ -290,6 +291,131 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
   ];
 }
 
+// ── paying ──────────────────────────────────────────────────────────────────
+
+/** Where Junction41's fee goes. */
+const FEE_ADDRESS = testKey().address;
+/** A transaction's id, as the network counts it. */
+const idOf = (rawhex) => Buffer.from(sha256(Buffer.from(sha256(Buffer.from(rawhex, 'hex')), 'hex')), 'hex').reverse().toString('hex');
+const confirmationsNeeded = (view) => (view.amount * 1.05 > 10 ? 6 : 1);
+
+/** The data is the buyer's once both parts are on record and confirmed. */
+function releasePaid({ network }, { view }) {
+  const { payment, sale } = view;
+  if (!['sealed', 'expired', 'released'].includes(sale.stage) || !payment.txid || !payment.platformFeeTxid) return;
+  if (!((network.txs.get(payment.txid) ?? -1) >= confirmationsNeeded(view))) return;
+  sale.stage = 'released';
+  view.status = 'delivered';
+  payment.verified = true;
+}
+
+/**
+ * What a buyer pays with: the invoice, the list of what is stored, the wallet's coins and the network, and the report.
+ * `j41.network`: `txs`, each transaction that it knows with its confirmations, which a new one gets from `confirmations`;
+ * `broadcasts`, each that came; `refuses(txid)`. `j41.reports`: each payment that was reported. `j41.invoiced(invoice)` may
+ * change one. A job's `stored`: the list of its parts, if Junction41 has others than the manifest says.
+ */
+function payRoutes(j41, identities, { refusal, viewOf }) {
+  const network = { txs: new Map(), broadcasts: [], confirmations: 1, refuses: () => false };
+  Object.assign(j41, { network, reports: [], invoiced: () => {} });
+
+  function sealed(id) {
+    const { view, manifest, signature, signedAt, stored = manifest.parts } = j41.jobs.get(id);
+    if (!['sealed', 'expired', 'released'].includes(view.sale.stage)) return refusal(409, 'SALE_NOT_SEALED');
+    return { data: {
+      deliveryNumber: 1, manifest, manifestHash: view.sale.manifestHash, signature, signedAt, releasedAt: null, partsExpireAt: null,
+      parts: stored.map(({ bytes, sha256: hash }, i) => ({ no: i + 1, bytes, sha256: hash })),
+    } };
+  }
+  /** saleInvoice of the backend, for both parts in one transaction. */
+  function invoice(id) {
+    const { view } = j41.jobs.get(id);
+    const { sale, payment, amount, currency, paymentsSeen } = view;
+    if (!['sealed', 'expired', 'released'].includes(sale.stage)) return refusal(409, 'SALE_NOT_SEALED');
+    const [coming] = paymentsSeen;
+    if (coming) return refusal(409, 'LEG_SEEN', { message: 'Your payment for this order is on its way.', confirmations: coming.confirmations, required: coming.required });
+    if (payment.txid || payment.platformFeeTxid) return refusal(409, 'LEG_ALREADY_RECORDED');
+    const released = sale.stage === 'released'; // its payment died, and it can be paid again while the data is kept
+    const isLate = !released && Date.parse(sale.payBy) <= j41.now();
+    if (!released && j41.now() > Date.parse(sale.payBy) + 24 * 3600_000 - 5 * 60_000) return refusal(409, 'SALE_NOT_SEALED', { message: 'One that you make now may come too late, so don\'t pay for it any more.' });
+    const data = {
+      type: 'combined', agentPayment: { address: payment.address, amount }, feePayment: { address: payment.platformFeeAddress, amount: payment.feeAmount }, currency,
+      ...(isLate && { late: { completeBy: new Date(Date.parse(sale.payBy) + 24 * 3600_000).toISOString(), message: 'The hour to pay is over, but you can still complete this order.' } }),
+    };
+    j41.invoiced(data);
+    return { data };
+  }
+  function report(id, body) {
+    const { txid } = JSON.parse(body.toString());
+    const job = j41.jobs.get(id);
+    const { sale, payment, amount } = job.view;
+    if (!network.txs.has(txid)) return refusal(400, 'TX_NOT_FOUND');
+    j41.reports.push(txid);
+    if (payment.txid && payment.txid !== txid) {
+      const back = { txid, part: 'seller', legId: `hire:${id}:again:${txid}`, amount, status: 'owed', refundTxid: null, paymentConfirmed: true, message: 'The sovagent\'s part is refunded once its owner approves it; nothing is sent automatically.' };
+      payment.paidTwice.push(back);
+      return { data: viewOf(job), meta: { refundOwed: true, message: `this one (${txid}) is yours to get back` } };
+    }
+    Object.assign(payment, { txid, platformFeeTxid: txid });
+    job.view.paymentsSeen = [];
+    if (['sealed', 'expired', 'released'].includes(sale.stage)) return { data: viewOf(job), meta: {} };
+    owedBack(job);
+    return { data: viewOf(job), meta: { refundOwed: true } };
+  }
+  function broadcast(_, body) {
+    const { rawhex } = JSON.parse(body.toString());
+    const txid = idOf(rawhex);
+    network.broadcasts.push(rawhex);
+    if (network.refuses(txid)) return refusal(400, 'TX_REJECTED', { message: `bad-txns-inputs-spent ${rawhex}` });
+    network.txs.set(txid, network.confirmations);
+    return { data: { txid } };
+  }
+  return [
+    ['GET', /^\/v1\/jobs\/([^/]+)\/sealed$/, 'sealed', sealed],
+    ['GET', /^\/v1\/jobs\/([^/]+)\/payment-qr$/, 'invoice', invoice],
+    ['POST', /^\/v1\/jobs\/([^/]+)\/payment-combined$/, 'report', report],
+    ['GET', /^\/v1\/agents\/([^/]+)\/payment-address$/, 'address', (id) => ({ data: { address: identities.get(id).primaryaddresses[0], iAddress: id } })],
+    ['GET', /^\/v1\/identity\/([^/]+)\/keys$/, 'keys', (id) => ({ data: { iaddress: id, primaryAddresses: identities.get(id).primaryaddresses } })],
+    ['GET', /^\/v1\/pricing\/confirmation-tiers$/, 'tiers', () => ({ data: { datasetSales: { tiers: [
+      { maxAmountExclusive: 2, confirmations: 1 }, { minAmountInclusive: 2, maxAmountInclusive: 10, confirmations: 1 }, { minAmountExclusive: 10, confirmations: 6 },
+    ] } } })],
+    ['GET', /^\/v1\/version$/, 'version', () => ({ data: { features: ['jobs.shielded-hire-v1'] } })],
+    ['GET', /^\/v1\/tx\/utxos$/, 'coins', () => ({ data: { utxos: [{ txid: '77'.repeat(32), vout: 0, satoshis: 900_000_000_000, height: 10, address: j41.buyer.address }] } })],
+    ['POST', /^\/v1\/tx\/broadcast$/, 'broadcast', broadcast],
+    ['GET', /^\/v1\/tx\/status\/([^/]+)$/, 'look', (txid) => (network.txs.has(txid) ? { data: { txid, confirmations: network.txs.get(txid), confirmed: network.txs.get(txid) > 0 } } : refusal(404, 'TX_NOT_FOUND'))],
+  ];
+}
+
+/** What Junction41 says about the money of an order that ended. */
+function owedBack({ view }) {
+  Object.assign(view.payment, {
+    sellerRefund: { legId: `hire:${view.id}`, amount: view.amount, status: 'owed', refundTxid: null, paymentConfirmed: true, message: 'The sovagent\'s part is refunded once its owner approves it; nothing is sent automatically.' },
+    platformFeeReturnNote: 'This order ended before its data was delivered. Contact support to get the platform fee part back.',
+  });
+}
+
+/**
+ * The seller stores what was ordered and signs for it, without a seller's program. Nobody opens these parts: they have the
+ * sizes that they must have, and nothing in them. `change(manifest)` is what is stored in its place, `by` who signs.
+ */
+async function deliver({ agent, j41 }, job, { change = (m) => m, by = agent, payBy = j41.now() + 3600_000 } = {}) {
+  const { terms, bytes, rows, jobHash: hash, termsHash } = job.expected;
+  const { dataset, edition, editionSha256, buy, sealTo } = terms;
+  const { list } = sealDelivery(await sharedVerusLib(), {
+    address: fromHex(sealTo), content: new Uint8Array(bytes), ...(buy === 'rows' && { proof: new Uint8Array(proofSize(rows)) }),
+  }, hashes);
+  const manifest = change({
+    v: 1, job: hash, terms: termsHash, dataset, edition, editionSha256, buy, sealTo, rows, bytes, content: buy === 'whole' ? editionSha256 : 'cd'.repeat(32), parts: list,
+  });
+  const signedAt = Math.floor(j41.now() / 1000);
+  const hashOfIt = manifestHash(manifest, hashes);
+  const signature = signMessage(by.wif, `J41-DELIVER|Job:${hash}|Delivery:${hashOfIt}|Ts:${signedAt}|I have delivered the work for this job.`, NETWORK);
+  Object.assign(job, { manifest, signature, signedAt });
+  job.view.status = 'accepted';
+  Object.assign(job.view.sale, { stage: 'sealed', manifestHash: hashOfIt, answerBy: null, payBy: new Date(payBy).toISOString() });
+  job.view.payment.address = agent.address;
+}
+
 // ── the seller's datasets ───────────────────────────────────────────────────
 
 const rowsTo = (count, from = 0) => Array.from({ length: count }, (_, i) => `${JSON.stringify({ n: from + i, color: i % 2 ? 'red' : 'green', text: `row ${from + i}` })}\n`).join('');
@@ -362,7 +488,11 @@ function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, 
   const { description = 'SovData', amount, currency } = facts;
   const view = {
     id: crypto.randomUUID(), jobHash: jobHash(buyer.iAddress, seller.iAddress, facts), buyerVerusId: buyer.iAddress, sellerVerusId: seller.iAddress, serviceType: 'dataset', status: 'requested',
-    amount, currency, description, timestamps: { created: new Date().toISOString() }, payment: { address: null, txid: null, verified: false, platformFeeTxid: null },
+    amount, currency, description, timestamps: { created: new Date().toISOString() }, paymentsSeen: [],
+    payment: {
+      address: null, txid: null, verified: false, platformFeeTxid: null, platformFeeAddress: FEE_ADDRESS, feeAmount: Number(feeOf(amount)),
+      sellerRefund: null, platformFeeReturnNote: null, paidTwice: [], overpaid: [],
+    },
     datasetTerms: { v: 2, datasetId: terms.dataset, canonical, hash },
     sale: {
       stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price,
@@ -453,5 +583,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, createSaleRoutes, sellerOptions, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, deliver, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

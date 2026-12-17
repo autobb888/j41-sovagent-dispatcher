@@ -38,8 +38,10 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 - `hire --dataset` buys data in the new way: it asks the price, says what is bought and for how much, orders once you
   agree, and waits until the data is ready. Run again, it goes on with the same order. New: `--sort`, `--limit`, and
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
-  It pays nothing yet: `--pay` is refused for data (`PAY_SEPARATELY`). `default` datasets are bought as before. See
-  "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+  `default` datasets are bought as before. See "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+- `pay` pays for data once it has checked that what the seller stored is what was ordered, that the seller signed for it, and
+  that this computer can open it. It waits until the payment is confirmed. `hire --dataset ... --pay` orders, waits and pays
+  in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`).
 - A payment that was cut off is finished by the next run of `pay`, `extend` or `scripts/pay-jobs.js`: the signed transaction
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
