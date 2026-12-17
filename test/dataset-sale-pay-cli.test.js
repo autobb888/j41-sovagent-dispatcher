@@ -89,6 +89,46 @@ test('pay for a person: it asks once, and a no is a no', async (t) => {
   paidOnce(world, 'a person');
 });
 
+test('what `pay` is told reaches the payment: the spend limits, a wallet that is free again, --force, --pay-again and --txid', async (t) => {
+  const payAs = async ({ world, id }, more = [], env = {}) => {
+    let timer;
+    const out = await run(world, ['pay', 'buyer-1', id, '--json', '--yes', ...more], { env, hasStarted: (child) => { timer = setTimeout(() => child.kill('SIGKILL'), 45_000); } });
+    clearTimeout(timer);
+    assert.equal(out.signal, null, `it waits for ever: ${more}`);
+    return { status: out.code, ...said(out, more.join(' ')) };
+  };
+  const spent = (world, txid) => fs.writeFileSync(path.join(world.buyerDir, 'wallet-pending.json'), JSON.stringify({ txid, at: Date.now(), jobId: 'another' }));
+  const OTHER = 'ab'.repeat(32);
+
+  const first = await ordered(t);
+  const denied = await payAs(first, [], { J41_REFUND_MAX_VALUE_MULT: '0.5' });
+  assert.deepEqual([denied.status, denied.code, first.world.j41.network.broadcasts.length], [1, 'SPEND_DENIED', 0], denied.message);
+  first.world.j41.network.txs.set(OTHER, 1);
+  spent(first.world, OTHER);
+  assert.equal((await payAs(first)).txid, paidOnce(first.world, 'the wallet\'s last payment has arrived'));
+
+  const forced = await ordered(t);
+  spent(forced.world, OTHER);
+  assert.equal((await payAs(forced, ['--force'])).txid, paidOnce(forced.world, '--force'));
+
+  // A payment was begun, and its note is gone.
+  const begun = async () => {
+    const order = await ordered(t);
+    const dir = path.join(order.world.buyerDir, 'data-purchases');
+    const file = path.join(dir, fs.readdirSync(dir).find((name) => name.endsWith('.json')));
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), step: 'paying' }));
+    return order;
+  };
+  const again = await begun();
+  assert.deepEqual([(await payAs(again)).code, again.world.j41.network.broadcasts.length], ['PAY_UNKNOWN', 0]);
+  assert.equal((await payAs(again, ['--pay-again'])).txid, paidOnce(again.world, '--pay-again'));
+
+  const found = await begun();
+  found.world.j41.network.txs.set(OTHER, 1);
+  const named = await payAs(found, ['--txid', OTHER]);
+  assert.deepEqual([named.status, named.code, named.txid, found.world.j41.reports, found.world.j41.network.broadcasts.length], [0, 'PAID', OTHER, [OTHER], 0], named.message);
+});
+
 test('hire without --pay orders, and pays nothing', async (t) => {
   const world = await scene(t);
   const args = hireArgs(world).filter((arg) => arg !== '--pay');
