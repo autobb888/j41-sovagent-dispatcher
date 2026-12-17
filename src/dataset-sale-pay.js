@@ -16,7 +16,7 @@
 const { checkManifest, manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { purchasesDir, purchaseFile, readPurchase, readPurchases } = require('./data-purchase-files');
+const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
 } = require('./dataset-sale-buyer');
@@ -30,6 +30,8 @@ const { networkCurrency } = require('./wallet');
 
 /** A payment of this purchase may have gone out. */
 const hasBegun = ({ step }) => ['paying', 'paid'].includes(step);
+/** Junction41 knows of a payment of this job, or of a part of one. */
+const isOnRecord = ({ payment, paymentsSeen }) => Boolean(payment.txid || payment.platformFeeTxid || paymentsSeen?.length > 0);
 const payAgainWith = ({ buyerId, state }) => `j41-dispatcher pay ${buyerId} ${state.jobId}`;
 /** A number of coins in hundred-millionths; null if it is none. */
 const coins = (n) => exact(Number(n).toFixed(8));
@@ -165,11 +167,10 @@ function moneyBack({ payment, currency }) {
 
 /** An order that takes no payment: why, what becomes of the money, and what to do. */
 async function ended(o, job, why) {
-  const { payment, sale, paymentsSeen } = job;
+  const { payment, sale } = job;
   if (why.isOver) await keep(o, { over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
   const back = moneyBack(job);
-  const mayHavePaid = hasBegun(o.state) || payment.txid || payment.platformFeeTxid || paymentsSeen?.length > 0;
-  if (back.length === 0 && why.isOver) back.push(mayHavePaid ? 'What arrived of your payment is owed back to you.' : 'You owe nothing.');
+  if (back.length === 0 && why.isOver) back.push(hasBegun(o.state) || isOnRecord(job) ? 'What arrived of your payment is owed back to you.' : 'You owe nothing.');
   return { ok: false, code: why.code, message: [why.message, ...back, why.then].join(' '), ...(payment.txid && { txid: payment.txid }) };
 }
 
@@ -246,12 +247,21 @@ async function purchaseOf(o) {
   const all = readPurchases(o.agentDir);
   const state = all.find((s) => s?.jobId === o.jobId);
   if (state) return state;
-  const { sellerVerusId, sale } = await jobById(o, o.jobId);
+  const job = await jobById(o, o.jobId);
+  const { sellerVerusId, sale } = job;
   if (all.some((s) => s?.step === 'keyed' && s.seller === sellerVerusId && s.sale === sale.sale)) {
     throw no('PAY_ORDER_UNFINISHED', 'This order was made here, but this computer doesn\'t know yet that it arrived.', 'Nothing was paid now. Run the same `hire` command again: it finds the order, and names the command to pay.');
   }
+  const file = purchaseFile(o.agentDir, { seller: sellerVerusId, sale: sale.sale });
+  const isDamaged = damagedPurchases(o.agentDir, sellerVerusId).includes(file);
+  const wasPaidHere = attemptsOf(o.parts(job, 0).dir, job.id) > 0;
+  if (isDamaged || wasPaidHere) {
+    throw no('PURCHASE_FILE_DAMAGED', `${file} ${isDamaged ? 'can\'t be read' : 'is gone'}, so this computer doesn't know any more what you ordered.`, wasPaidHere || isOnRecord(job)
+      ? 'A payment for this order may be on its way, so don\'t pay in another way, and don\'t order the same again. Put the file back from a backup, and run this again: it finds out what became of the payment. Without a backup, tell support.'
+      : 'Nothing was paid here, as far as this computer can see. Don\'t pay in another way either: the data opens only with this computer\'s key. Put the file back from a backup, and run this again. Without one, move it away, and run the same `hire` command again: it goes on with this order if that is still open.');
+  }
   throw no('PAY_ORDERED_ELSEWHERE', `This computer has no file of this order in ${purchasesDir(o.agentDir)}: it was made on the website, with a phone or on another computer.`,
-    'Nothing was paid now, because only there can be checked what the seller stored, and only there can the data be opened. Pay for it there.');
+    'Nothing was paid now, because only there can be checked what the seller stored, and only there can the data be opened. Go on with it there.');
 }
 
 /** Until when it waits for what passes by itself: the hour to pay. The extra day, if that hour was over before, or if a payment has begun. */

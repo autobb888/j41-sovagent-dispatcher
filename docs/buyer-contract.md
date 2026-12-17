@@ -98,7 +98,8 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 | `PAY_INVOICE_DIFFERS`, `PAY_ADDRESS_MISMATCH` | Junction41 asks for another amount, or for another address, than it should; nothing was paid: tell support |
 | `PAY_PART_MISSING` | only the seller or only the fee is paid; pay the other part on the website |
 | `PAY_CURRENCY` | it is priced in a currency that this program doesn't pay in |
-| `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer, and is paid for there |
+| `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer; go on with it there |
+| `PURCHASE_FILE_DAMAGED` | the file of this order in `data-purchases` can't be read, or is gone although a payment was begun here; nothing was sent, and the message says what to do: don't pay in another way |
 | `PAY_ORDER_UNFINISHED` | `hire` was stopped before it knew that the order arrived; run that `hire` again |
 | `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one, so this computer couldn't open the data; nothing was paid |
 | `PAY_SEPARATELY` | another command than `pay` or `hire` was asked to pay for data |
