@@ -404,8 +404,9 @@ test('the answer to the broadcast is lost: the same run looks again, and finds i
     const { j41 } = world;
     let n = 0;
     j41[arrived ? 'after' : 'before'] = async (what) => (what === 'broadcast' && (n += 1) === 1 ? 'drop' : undefined);
-    const { result, asked } = await pay(world, id);
+    const { result, text, asked } = await pay(world, id);
     assert.deepEqual([result.code, result.txid, asked.length, j41.network.broadcasts.length], ['PAID', paidOnce(world), 1, 1], result.message);
+    assert.doesNotMatch(text, /Payment sent/, 'nobody knew that it was');
   }
 });
 
