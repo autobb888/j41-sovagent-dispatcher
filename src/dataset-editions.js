@@ -62,11 +62,19 @@ function ifThere(look) {
 }
 const isThere = (file) => ifThere(() => fs.statSync(file)) !== null;
 
+/** A whole file, or null when there is none. The error when it can't be read names it: one from a bad sector doesn't by itself. */
+function readWhole(file) {
+  try { return ifThere(() => fs.readFileSync(file)); } catch (e) {
+    e.path ??= file;
+    throw e;
+  }
+}
+
 /** What a file says, or null when there is none or it isn't JSON. Throws when it can't be read. */
 function readJson(file) {
-  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
-  if (text === null) return null;
-  try { return JSON.parse(text); } catch { return null; }
+  const bytes = readWhole(file);
+  if (bytes === null) return null;
+  try { return JSON.parse(bytes.toString('utf8')); } catch { return null; }
 }
 
 /** The fields as they count: their keys may be in any order. */
@@ -386,7 +394,10 @@ async function copyFile({ source, dir, maxBytes }) {
 async function hashFile(file) {
   const sha = crypto.createHash('sha256');
   const fd = fs.openSync(file, 'r');
-  try { for await (const piece of piecesOf(fd)) sha.update(piece); } finally { fs.closeSync(fd); }
+  try { for await (const piece of piecesOf(fd)) sha.update(piece); } catch (e) {
+    e.path ??= file;
+    throw e;
+  } finally { fs.closeSync(fd); }
   return sha.digest('hex');
 }
 
@@ -436,8 +447,17 @@ function catalogTrouble(agentDir, bytes, v = validateCatalog(bytes)) {
 
 const recordsOf = (v) => new Map(v.datasets.map((d) => [d.datasetId, d]));
 
+/** Says once that a catalog is there and can't be read: which file it is, and what to do. */
+function sayUnreadable(agentDir, e, { log = console.error } = {}) {
+  if (isMissing(e)) return;
+  const name = path.basename(agentDir);
+  sayOnce(`${agentDir}|unreadable`, `${catalogPathFor(agentDir)} can't be read (${e.code}), so none of the datasets of ${name} is served. Look at the disk, and at who owns the file. `
+    + `If it can't be mended, this makes a new one: j41-dispatcher datasets publish ${name} --yes`, log);
+}
+
 /** The records in the bytes of a published catalog, by id. Null when it is refused, which is said once. */
 function catalogRecords(agentDir, bytes, { log = console.error } = {}) {
+  said.delete(`${agentDir}|unreadable`);
   const v = validateCatalog(bytes);
   if (v.ok) return recordsOf(v);
   sayOnce(`${agentDir}|${toHex(hashes.sha256(bytes))}`, catalogTrouble(agentDir, bytes, v), log);
@@ -446,17 +466,46 @@ function catalogRecords(agentDir, bytes, { log = console.error } = {}) {
 
 /** The records of the catalog that the door serves, by id. Null when there is none, or it is refused. Throws when it can't be read. */
 function publishedRecords(agentDir) {
-  const bytes = ifThere(() => fs.readFileSync(catalogPathFor(agentDir)));
+  const bytes = readWhole(catalogPathFor(agentDir));
   if (bytes === null) return null;
   const v = validateCatalog(bytes);
   return v.ok ? recordsOf(v) : null;
 }
 
-/** What editions.json says, also of datasets that the catalog no longer has. */
+/**
+ * What editions.json says, also of datasets that the catalog no longer has.
+ * @throws {Error} with .code DATASET_EDITIONS_UNREADABLE when it is there and can't be read, or was damaged: what it says
+ *   isn't known then. `check` is why.
+ */
 function rememberedEditions(agentDir) {
-  const saved = readJson(editionsRecordPath(agentDir));
+  const file = editionsRecordPath(agentDir);
+  const unknown = (check) => Object.assign(new Error(`${file} can't be read (${check})`), { code: 'DATASET_EDITIONS_UNREADABLE', check, path: file });
+  let bytes;
+  try { bytes = readWhole(file); } catch (e) { throw unknown(e.code); }
+  let saved;
+  try { saved = bytes && JSON.parse(bytes.toString('utf8')); } catch { throw unknown('NOT_JSON'); }
   const entries = isObject(saved) ? Object.entries(saved) : [];
   return new Map(entries.filter(([id, e]) => isDatasetId(id) && isObject(e) && isNumber(e.number)));
+}
+
+/** Errors that say nothing about the file: there was too much to do at once. The next try can read it. */
+const TOO_BUSY = new Set(['EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'EINTR', 'ENOMEM']);
+
+/**
+ * What the two files say: {records, remembered, broken}. Throws when one can't be read. With `withoutBroken` one that is
+ * broken counts as none, as if somebody had deleted it, and is in `broken` ({file, why}): so a publish can make it again.
+ */
+function whatIsPublished(agentDir, { withoutBroken = false } = {}) {
+  const broken = [];
+  const look = (read, none) => {
+    try { return read(agentDir); } catch (e) {
+      const why = e.check || e.code;
+      if (!withoutBroken || TOO_BUSY.has(why)) throw e;
+      broken.push({ file: e.path, why });
+      return none;
+    }
+  };
+  return { records: look(publishedRecords, null), remembered: look(rememberedEditions, new Map()), broken };
 }
 
 const editionOf = (record) => ({
@@ -468,9 +517,9 @@ const editionOf = (record) => ({
  * The last published edition of each dataset, by id: what its number stands for from then on. editions.json is never
  * behind the catalog, unless somebody deleted it or put an old one back. Throws when one of the two can't be read.
  */
-function publishedEditions(agentDir) {
-  const out = rememberedEditions(agentDir);
-  for (const [id, record] of publishedRecords(agentDir) || []) {
+function publishedEditions(agentDir, { records, remembered } = whatIsPublished(agentDir)) {
+  const out = new Map(remembered);
+  for (const [id, record] of records || []) {
     if (!out.has(id) || out.get(id).number < record.edition.number) out.set(id, editionOf(record));
   }
   return out;
@@ -492,16 +541,23 @@ const sameSale = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const replacedOf = (id, entry, now) => (entry && Array.isArray(entry.replaced) ? entry.replaced : [])
   .filter((e) => isObject(e) && isObject(e.record) && e.record.datasetId === id && isObject(e.record.edition) && now().getTime() - Date.parse(e.since) < DAY_MS);
 
+/** The record of a dataset that is on sale now, in a list, or an empty one. Null without a catalog that counts. Throws when it can't be read. */
+function recordsNow(agentDir, id) {
+  const records = publishedRecords(agentDir);
+  return records && [saleOf(records.get(id))].filter((r) => r !== null);
+}
+
+/** The records of a dataset that were replaced in the last 24 hours, the newest first. Throws when editions.json can't be read. */
+const recordsBefore = (agentDir, id, { now = () => new Date() } = {}) => replacedOf(id, rememberedEditions(agentDir).get(id), now).map((e) => e.record).reverse();
+
 /**
- * The records of a dataset that a hire may name: the one on sale, and those that were replaced in the last 24 hours, the
- * newest first. A buyer signs what they saw, and that may be the price of a minute ago.
+ * The records of a dataset that a hire may name: the one on sale and those before it. A buyer signs what they saw, and
+ * that may be the price of a minute ago.
  * @returns {object[]|null} null without a catalog that counts. Throws when it, or editions.json, can't be read
  */
-function recordsOnSale(agentDir, id, { now = () => new Date() } = {}) {
-  const records = publishedRecords(agentDir);
-  if (!records) return null;
-  const before = replacedOf(id, rememberedEditions(agentDir).get(id), now).map((e) => e.record).reverse();
-  return [saleOf(records.get(id)), ...before].filter((r) => r !== null);
+function recordsOnSale(agentDir, id, options) {
+  const onSale = recordsNow(agentDir, id);
+  return onSale && [...onSale, ...recordsBefore(agentDir, id, options)];
 }
 
 /**
@@ -509,10 +565,10 @@ function recordsOnSale(agentDir, id, { now = () => new Date() } = {}) {
  * that one names and the new one doesn't was on sale until now, and joins its dataset's `offSale`. So does a price that
  * the new one doesn't have, in `replaced`.
  */
-function editionsToRemember(agentDir, records, now) {
-  const out = publishedEditions(agentDir);
+function editionsToRemember(agentDir, records, now, known = whatIsPublished(agentDir)) {
+  const out = publishedEditions(agentDir, known);
   const onSale = new Map(records.map((r) => [r.datasetId, r]));
-  const before = publishedRecords(agentDir) || new Map();
+  const before = known.records || new Map();
   for (const id of new Set([...out.keys(), ...onSale.keys()])) {
     const record = onSale.get(id);
     const was = before.has(id) ? before.get(id).edition.number : null;
@@ -704,8 +760,14 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
 
     /** The copy that is there, if it is whole and what was published: with today's facts about it. */
     let there = null;
-    try { there = readEdition(agentDir, id, number); } catch { /* it is made again, and must have the published content */ }
-    const usable = there && there.kind === kind && (!same || isSame(there, same)) && await isWhole(there, key);
+    let usable = false;
+    try {
+      there = readEdition(agentDir, id, number);
+      usable = there && there.kind === kind && (!same || isSame(there, same)) && await isWhole(there, key);
+    } catch (e) {
+      // One that can't be read is made again, and must have the published content. Without its file it can't be.
+      if (!source) throw e;
+    }
     const use = () => {
       const { dir, rowsFile, file, tree, ...meta } = there;
       const next = { ...meta, ...finished, source: source || meta.source, at: same ? meta.at : at };
@@ -764,9 +826,8 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
  * @returns {{datasetId: string, number: number}[]} what was deleted
  */
 function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
-  const records = publishedRecords(agentDir);
+  const { records, remembered } = whatIsPublished(agentDir);
   if (!records) return [];
-  const remembered = rememberedEditions(agentDir);
   const folders = (dir) => {
     try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
   };
@@ -787,7 +848,8 @@ function pruneEditions(agentDir, { keep = [], now = () => new Date() } = {}) {
 }
 
 module.exports = {
-  editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, recordsOnSale,
+  editionDir, buildEdition, readEdition, publishedCopy, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, editionsRecordPath,
+  recordsOnSale, recordsNow, recordsBefore,
   ifThere, isThere, toNext, rowSalts, checkNewSaltKey, makeSaltKey, saltKeyPath, pruneEditions, removeTemporary, linesOf, scanRows, SCAN_YIELD_ROWS,
-  sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
+  sameSource, sourceOf, fieldsHash, catalogRecords, catalogTrouble, sayUnreadable, lineListsOf, readPiece, yieldToLoop, copyError, damaged, notARow,
 };

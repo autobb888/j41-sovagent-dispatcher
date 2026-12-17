@@ -27,7 +27,7 @@ const {
 const { formatVrsc } = require('./wallet');
 const { checkQuestion, rowTest } = require('@junction41/sovagent-sdk/sovdata');
 const { checkV2Terms, normalizeV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
-const { catalogRecords, publishedCopy, readEdition, scanRows } = require('./dataset-editions');
+const { catalogRecords, sayUnreadable, publishedCopy, readEdition, scanRows } = require('./dataset-editions');
 const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
@@ -669,15 +669,15 @@ function createOrchardDoor({
   }
 
   /** A small file read again only when it changes (atomic replace: a new inode). null when absent or unreadable, and that isn't kept. */
-  function cachedFile(p, parse) {
+  function cachedFile(p, parse, failed = () => {}) {
     let st;
-    try { st = fs.statSync(p); } catch { fileCache.delete(p); return null; }
+    try { st = fs.statSync(p); } catch (e) { fileCache.delete(p); failed(e); return null; }
     if (!st.isFile()) return null;
     const key = `${st.size}:${st.mtimeMs}:${st.ino}`;
     const hit = fileCache.get(p);
     if (hit && hit.key === key) return hit.value;
     let value;
-    try { value = parse(fs.readFileSync(p)); } catch { fileCache.delete(p); return null; }
+    try { value = parse(fs.readFileSync(p)); } catch (e) { fileCache.delete(p); failed(e); return null; }
     fileCache.set(p, { key, value });
     return value;
   }
@@ -692,7 +692,7 @@ function createOrchardDoor({
 
   /** The published catalog: its exact bytes, and its records by id when it validates. */
   function catalogOf(seller) {
-    return cachedFile(catalogPathFor(seller.agentDir), (bytes) => ({ bytes, records: catalogRecords(seller.agentDir, bytes) }));
+    return cachedFile(catalogPathFor(seller.agentDir), (bytes) => ({ bytes, records: catalogRecords(seller.agentDir, bytes) }), (e) => sayUnreadable(seller.agentDir, e));
   }
 
   function recordOf(seller, datasetId) {

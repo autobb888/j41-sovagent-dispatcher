@@ -35,7 +35,7 @@ const { Worker } = require('node:worker_threads');
 const { saleTerms, saleAmount, checkQuestion, manifestHash, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { recordsOnSale, publishedCopy, publishedEditions, editionDir, isThere, ifThere } = require('./dataset-editions');
+const { recordsNow, recordsBefore, publishedCopy, publishedEditions, editionDir, isThere, ifThere } = require('./dataset-editions');
 const { sameCurrency } = require('./dataset-price');
 const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
@@ -58,6 +58,8 @@ const LONGEST_WAIT_MS = 5 * 60_000;
 /** Junction41 may ask for more patience than that, but not for any amount of it. */
 const MAX_PATIENCE_S = 900;
 const TELL_AGAIN_MS = 3600 * 1000;
+/** A sale's own file that couldn't be read at any try for so long is broken, and not only out of reach for a moment. */
+const BROKEN_MS = 3600 * 1000;
 /** A part that Junction41 lost right after it had looked is "there" for a minute more. */
 const LOST_PART_S = 60;
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
@@ -94,11 +96,14 @@ const WAITING = {
   DATASET_ROW_KEY_MISSING: () => `datasets/row-salt.key is missing, ${ROW_KEY}`,
   DATASET_ROW_KEY_DAMAGED: () => `datasets/row-salt.key is damaged, ${ROW_KEY}`,
   DATASET_ROW_KEY_UNREADABLE: () => 'datasets/row-salt.key can\'t be read, so the rows can\'t be proved. Give this program the right to read it',
+  DATASET_EDITIONS_UNREADABLE: (id, detail) => `this order isn't for what is on sale now, and datasets/editions.json, where the editions and prices before are, can't be read (${detail}). `
+    + `Mend that file or put it back from a backup. If you can't, j41-dispatcher datasets publish ${id} --yes makes a new one, and orders at an earlier price are then declined`,
   DISK_FULL: () => 'the disk is full. Make room on it',
   DISK_ERROR: (id, detail) => `a file can't be read or written (${detail}). Look at the disk, and at who owns the folder datasets`,
+  SALE_FILE_UNREADABLE: (id, detail) => `this program's note of it can't be read (${detail}). Look at the disk, and at who owns the file. If it can't be mended, delete it: the order is then answered from the start`,
   SALE_PART_DAMAGED: () => 'the prepared data was damaged on the disk. Look at the disk',
   SALE_SELF_CHECK_FAILED: (id, detail) => `the prepared data didn't pass the check that the buyer's program makes (${detail}), so nothing was sent. ${REPAIR(id)}. If it stays, tell support`,
-  SALE_WORKER_FAILED: (id, detail) => `preparing the data was cut short ${detail} times. This computer may be out of memory, or its disk may not answer`,
+  SALE_WORKER_FAILED: (id, detail) => `preparing the data was cut short ${detail === 1 ? 'once' : `${detail} times`}. This computer may be out of memory, or its disk may not answer`,
   SALE_LOCKED: () => 'another program on this computer is answering it. If there is none, delete the file that ends in .lock in the folder datasets/sales',
   SALE_PROGRAM_ERROR: (id, detail) => `this program made a mistake (${detail}). Please tell support`,
   STORAGE_FULL: () => 'Junction41 has no room for the data at the moment. Nothing to do',
@@ -139,11 +144,17 @@ function refusedCall(e) {
   return wait(isNoAnswer && code !== 'INVALID_SIGNATURE' ? 'JUNCTION41_UNAVAILABLE' : 'JUNCTION41_REFUSES', more);
 }
 
-/** Everything else that stops a step. */
-function failedStep(e) {
+/** The code of an error from the disk, and which file it was, seen from the agent's folder. */
+function diskDetail({ code, path: file }, dir) {
+  const name = typeof file === 'string' ? path.relative(dir, file) : '';
+  return name && !name.startsWith('..') ? `${shownCode(code)}, ${name}` : shownCode(code);
+}
+
+/** Everything else that stops a step. `dir` is the agent's folder. */
+function failedStep(e, dir) {
   if (e.why || e.decline) return e;
   if (e.code === 'ENOSPC' || e.code === 'EDQUOT') return wait('DISK_FULL');
-  if (e.syscall) return wait('DISK_ERROR', { detail: shownCode(e.code) });
+  if (e.syscall) return wait('DISK_ERROR', { detail: diskDetail(e, dir) });
   if (WAITING[e.code]) return wait(e.code, { detail: e.check });
   return wait('SALE_PROGRAM_ERROR', { detail: shownCode(e.code || e.name) });
 }
@@ -188,6 +199,17 @@ const plainName = (name) => String(name).toLowerCase().replace(/@$/, '').replace
 const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(identity) && plainName(to) === plainName(identity));
 
 const priceOf = (record, buy) => (buy === 'whole' ? record.wholePrice : record.pricing);
+const isAtPrice = (record, { buy, price }, currency) => {
+  const asked = priceOf(record, buy);
+  return Boolean(asked) && asked.amount === price && sameCurrency(asked.currency, currency);
+};
+
+/** Is the order for this record, as far as its text says before it is checked? */
+function isFor(record, job) {
+  let terms;
+  try { terms = JSON.parse(job.datasetTerms.canonical); } catch { return false; }
+  return Boolean(terms) && terms.edition === record.edition.number && isAtPrice(record, terms, job.currency);
+}
 
 /** What the checks need of a job. Where one is missing, Junction41 has answered by half. */
 const NEEDED = ['jobHash', 'buyerVerusId', 'amount', 'currency', 'datasetTerms.datasetId', 'datasetTerms.canonical', 'sale.hire.text', 'sale.hire.signature',
@@ -197,7 +219,7 @@ const missingIn = (job) => NEEDED.find((name) => name.split('.').reduce((o, key)
 /**
  * The order that was signed: its terms, and the record of the edition at the price of then. Throws if it isn't one that
  * this seller can fill.
- * @param {object[]} records - recordsOnSale, of the dataset that Junction41 names
+ * @param {object[]} records - what the dataset that Junction41 names could be ordered from when the hire came
  */
 function readOrder(job, agentInfo, records) {
   const invalid = () => decline('terms_invalid');
@@ -215,10 +237,7 @@ function readOrder(job, agentInfo, records) {
   const { ok, terms, canonical, hash } = saleTerms(input, ofEdition[0], hashes);
   if (!ok || canonical !== text || terms.editionSha256 !== ofEdition[0].edition.sha256) throw invalid();
 
-  const record = ofEdition.find((r) => {
-    const price = priceOf(r, terms.buy);
-    return price && price.amount === terms.price && sameCurrency(price.currency, signed.currency);
-  });
+  const record = ofEdition.find((r) => isAtPrice(r, terms, signed.currency));
   if (!record) throw decline('terms_invalid', PRICE_CHANGED);
   const amount = Number(saleAmount(terms));
   if (signed.amount !== amount.toFixed(4) || Number(job.amount) !== amount || !sameCurrency(job.currency, signed.currency)) throw invalid();
@@ -415,9 +434,10 @@ function createSaleSeller({
    */
   function noCopy(sale, { datasetId, edition }) {
     const dir = agentDir(sale.agentInfo);
-    const last = publishedEditions(dir).get(datasetId);
+    const isOnSale = (recordsNow(dir, datasetId) || []).some((r) => r.edition.number === edition.number);
+    const isLast = isOnSale || (publishedEditions(dir).get(datasetId) || {}).number === edition.number;
     const isAway = !isThere(editionDir(dir, datasetId, edition.number));
-    if (!last || last.number !== edition.number || (isAway && sale.wasAway)) return decline('edition_gone');
+    if (!isLast || (isAway && sale.wasAway)) return decline('edition_gone');
     sale.wasAway = isAway;
     return wait('DATASET_COPY_DAMAGED');
   }
@@ -474,20 +494,29 @@ function createSaleSeller({
     return { copy, picks: found.picks };
   }
 
+  /**
+   * What the dataset could be ordered from when the hire came: what was on sale, and what was replaced within 24 hours
+   * before, however long the sale waits then. The catalog forgets it, and the sale keeps it. Only an order that isn't for
+   * what is on sale needs editions.json.
+   */
+  function takeRecords(sale) {
+    const { agentInfo, job, state: { records, since } } = sale;
+    const { datasetId } = (job && job.datasetTerms) || {};
+    if (!datasetId || records) return;
+    const dir = agentDir(agentInfo);
+    const onSale = recordsNow(dir, datasetId);
+    if (!onSale) throw wait('CATALOG_UNREADABLE');
+    const earlier = onSale.some((r) => isFor(r, job)) ? [] : recordsBefore(dir, datasetId, { now: () => new Date(since) });
+    sale.state = { ...sale.state, records: [...onSale, ...earlier] };
+  }
+
   async function check(sale) {
     const { agentInfo, jobId, job } = sale;
     const dir = agentDir(agentInfo);
     if (network !== SEAL_NETWORK) throw decline('seller_cannot_sell');
     const missing = missingIn(job);
     if (missing) throw wait('JUNCTION41_UNAVAILABLE', { detail: `its answer has no ${missing}` });
-    // An earlier price or edition counts for hires that came within 24 hours, however long they wait then. The catalog
-    // forgets it, and the sale keeps it.
-    if (!sale.state.records) {
-      const cameAt = new Date(sale.state.since);
-      const records = recordsOnSale(dir, job.datasetTerms.datasetId, { now: () => cameAt });
-      if (!records) throw wait('CATALOG_UNREADABLE');
-      sale.state = { ...sale.state, records };
-    }
+    takeRecords(sale);
     await checkSignature(sale);
     return checks(async () => {
       const { order, record } = readOrder(job, agentInfo, sale.state.records);
@@ -585,7 +614,7 @@ function createSaleSeller({
 
   /** What a step that failed leads to: another step, or an error with `why`. */
   async function afterFailure(sale, error) {
-    const e = failedStep(error);
+    const e = failedStep(error, agentDir(sale.agentInfo));
     const { step, sealedAgain } = sale.state;
     if (e.decline) return { step: 'declining', ...e.decline };
     if (e.isGone && sale.job) {
@@ -625,7 +654,7 @@ function createSaleSeller({
     if (state.step === 'posted' || (state.step === 'declined' && wasPaid(job))) {
       try { allowRefund(agentInfo, job); } catch (e) { log(`[Sale] ${jobId}: the buyer's address could not be noted for a refund (${shownCode(e.code || e.name)})`); }
     }
-    try { await save(sale, state); } catch (e) { throw Object.assign(failedStep(e), { reached: state.step }); }
+    try { await save(sale, state); } catch (e) { throw Object.assign(failedStep(e, agentDir(agentInfo)), { reached: state.step }); }
     sale.state = state;
     sale.tries = 0;
     if (state.step === 'posted') {
@@ -639,22 +668,28 @@ function createSaleSeller({
     }
   }
 
-  /** The end that the sale has come to at Junction41, or null as long as it waits for its seller. */
-  async function endOf(sale) {
+  /** How Junction41 says that the sale ended, {step}, or null as long as it waits for its seller. `step`: how far it is here. */
+  async function endAtJunction41(sale, { since, step }) {
     if (!sale.job) {
       try { sale.job = await ask(sale, (j41) => j41.getJob(sale.jobId)); } catch (e) {
         // It doesn't know the job. Nobody waits for that longer than any sale lasts.
-        if (e.isGone && now().getTime() - Date.parse(sale.state.since) > SALE_MS) return { step: 'over' };
+        if (e.isGone && now().getTime() - Date.parse(since) > SALE_MS) return { step: 'over' };
         throw e;
       }
     }
-    const step = isSealedSale(sale.job) ? endedAs(sale.job.sale, sale.state.step) : undefined;
-    if (step === undefined) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'its answer has no sale.stage' });
+    const end = isSealedSale(sale.job) ? endedAs(sale.job.sale, step) : undefined;
+    if (end === undefined) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'its answer has no sale.stage' });
+    return end && { step: end };
+  }
+
+  /** The end that the sale has come to, or null as long as it waits for its seller. */
+  async function endOf(sale) {
+    const end = await endAtJunction41(sale, sale.state);
     const { manifest } = sale.state;
-    if (step === 'posted' && !(manifest && manifestHash(manifest, hashes) === sale.job.sale.manifestHash)) {
+    if (end && end.step === 'posted' && !(manifest && manifestHash(manifest, hashes) === sale.job.sale.manifestHash)) {
       log(`[Sale] ${sale.jobId}: another program has answered this hire with the key of ${sale.agentInfo.id}. The buyer pays for what that one stored.`);
     }
-    return step && { step };
+    return end;
   }
 
   /** One step after the other, until the sale is done or something stops it. */
@@ -678,13 +713,8 @@ function createSaleSeller({
   async function rest(sale, e) {
     sale.tries += 1;
     sale.job = null;
-    const { why } = e;
-    if (why === 'SALE_WORKER_FAILED') {
-      sale.workersLost += 1;
-      if (sale.workersLost >= TELL_OF_WORKERS) tellWaiting(sale, { why, detail: sale.workersLost });
-    } else if (!e.quiet || sale.tries > 1) {
-      tellWaiting(sale, e);
-    }
+    const isWorthTelling = e.why === 'SALE_WORKER_FAILED' ? sale.workersLost >= TELL_OF_WORKERS : !e.quiet || sale.tries > 1;
+    if (isWorthTelling) tellWaiting(sale, e);
     const ms = Math.max(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (sale.tries - 1)), Math.min(MAX_PATIENCE_S, e.after || 0) * 1000);
     fallAsleep();
     await sleep(ms);
@@ -698,12 +728,36 @@ function createSaleSeller({
     resting = [];
   }
 
-  /** For whoever asks what this sale waits for. If it can't be written, the sale waits all the same. */
-  async function noteWaiting(sale, why) {
-    const { state } = sale;
-    if (!state || (state.waiting && state.waiting.why === why)) return;
-    const noted = { ...state, waiting: { why, since: now().toISOString() } };
+  /**
+   * For whoever asks what this sale waits for, and with what it could be ordered from when it came. If that can't be
+   * written, the sale waits all the same.
+   */
+  async function noteWaiting(sale, { why, detail }) {
+    if (!sale.state) return; // what the file says isn't known, and may be more
+    if (sale.state.step === 'offered') try { takeRecords(sale); } catch { /* the next note has them */ }
+    const { state, savedRecords } = sale;
+    if (state.waiting && state.waiting.why === why && state.waiting.detail === detail && state.records === savedRecords) return;
+    const noted = { ...state, waiting: { why, detail, since: now().toISOString() } };
     try { await save(sale, noted); sale.state = noted; } catch { /* as it was */ }
+  }
+
+  /**
+   * The sale's own file can't be read. It knows more than Junction41 does, so nothing is written over it as long as that
+   * may pass. But a sale that is over at Junction41 needs no file: after an hour in which every try failed, what
+   * Junction41 says is noted in its place. So the sale doesn't wait for ever, and its edition isn't kept for ever.
+   */
+  async function withoutFile(sale, error) {
+    const time = now().getTime();
+    sale.unreadableSince ??= time;
+    const unreadable = wait('SALE_FILE_UNREADABLE', { detail: diskDetail(error, agentDir(sale.agentInfo)) });
+    let end;
+    try { end = await endAtJunction41(sale, { since: sale.since, step: null }); } catch (e) { throw Object.assign(unreadable, { after: e.after }); }
+    if (!end || time - sale.unreadableSince < BROKEN_MS) throw unreadable;
+    sale.state = newState(sale);
+    try { await moveTo(sale, end); } catch (e) {
+      sale.state = null;
+      throw e;
+    }
   }
 
   /** Goes as far as can be gone now, with the lock. Returns what stopped it, or null when there is nothing more to do. */
@@ -711,15 +765,26 @@ function createSaleSeller({
     let unlock = null;
     try {
       unlock = await lockSale(sale.paths.lock);
-      sale.state = stateOf(sale);
+      const known = sale.state;
+      sale.state = null;
+      let saved;
+      try { saved = readSale(sale.paths.file); } catch (e) {
+        sale.known = known || sale.known;
+        await withoutFile(sale, e);
+        return null;
+      }
+      sale.unreadableSince = null;
+      sale.savedRecords = saved && saved.records;
+      sale.state = stateOf(sale, saved || known || sale.known);
       if (!sale.state) return null;
       await answer(sale);
       // Over already, but its parts are still there: a program before this one was killed over the last step.
       if (isThere(sale.paths.folder)) await save(sale, sale.state);
       return null;
     } catch (e) {
-      const stopped = failedStep(e);
-      if (unlock) await noteWaiting(sale, stopped.why);
+      const stopped = failedStep(e, agentDir(sale.agentInfo));
+      if (stopped.why === 'SALE_WORKER_FAILED') stopped.detail = (sale.workersLost += 1);
+      if (unlock) await noteWaiting(sale, stopped);
       return stopped;
     } finally {
       if (unlock) unlock();
@@ -732,23 +797,25 @@ function createSaleSeller({
     fallAsleep();
   }
 
-  /**
-   * How far the sale is. The file comes first: another program may have gone on with it while this one waited. Null: it had
-   * ended before this program heard of it.
-   */
-  function stateOf({ paths, jobId, agentInfo, job, state, since }) {
-    const known = readSale(paths.file) || state;
-    if (known) return known;
-    if (job && endedAs(job.sale, 'offered')) return null;
-    // Dataset and edition as Junction41 says them, until the checks have read the order.
+  /** A sale that nothing is known of yet. Dataset and edition as Junction41 says them, until the checks have read the order. */
+  function newState({ jobId, agentInfo, job, since }) {
     const { datasetTerms, sale } = job || {};
     return { v: 1, jobId, agentId: agentInfo.id, step: 'offered', since, dataset: datasetTerms && datasetTerms.datasetId, edition: sale && sale.edition };
+  }
+
+  /**
+   * How far the sale is. What is `known` comes first, and of that the file: another program may have gone on with it while
+   * this one waited. Null: it had ended before this program heard of it.
+   */
+  function stateOf(sale, known) {
+    if (known) return known;
+    return sale.job && endedAs(sale.job.sale, 'offered') ? null : newState(sale);
   }
 
   function start(agentInfo, jobId, job) {
     if (open.has(jobId)) return;
     const sale = {
-      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, tries: 0, workersLost: 0, wasAway: false, told: new Map(),
+      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, known: null, savedRecords: null, unreadableSince: null, tries: 0, workersLost: 0, wasAway: false, told: new Map(),
     };
     open.set(jobId, sale);
     awake += 1;

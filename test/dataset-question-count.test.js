@@ -277,6 +277,29 @@ test('a catalog that couldn\'t be read once is read again', async (t) => {
   assert.equal(card, 200);
 });
 
+test('a catalog that can\'t be read for longer: the seller reads which file it is and what makes it again, once; editions.json isn\'t needed', async (t) => {
+  const { a, b, port } = await serve(t);
+  const said = [];
+  t.mock.method(console, 'error', (line) => said.push(line));
+  const file = catalogPathFor(a.dir);
+  fs.writeFileSync(path.join(a.dir, 'datasets', 'editions.json'), '{');
+  assert.deepEqual([(await price(port, ROWS)).status, said], [200, []]);
+  for (const times of [1, 2]) {
+    fs.chmodSync(file, 0);
+    fs.utimesSync(file, 1, times); // it isn't the one that was read before
+    for (let i = 0; i < 2; i++) await price(port, ROWS);
+    assert.equal(said.length, 1);
+    assert.ok(said[0].includes(`${file} can't be read (EACCES)`) && said[0].includes('j41-dispatcher datasets publish a --yes'), said.pop());
+    said.length = 0;
+    fs.chmodSync(file, 0o600);
+    assert.equal((await price(port, ROWS)).status, 200);
+  }
+  // A seller who never published is told nothing.
+  fs.rmSync(catalogPathFor(b.dir));
+  await price(port, ROWS, { seller: IB, secret: SECRET.b });
+  assert.deepEqual(said, []);
+});
+
 // ── what can be asked ───────────────────────────────────────────────────────
 
 test('a question that does not fit is refused, with the reason, before anything is read', async (t) => {

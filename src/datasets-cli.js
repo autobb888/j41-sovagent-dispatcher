@@ -16,7 +16,8 @@
  * puts the previous bytes back (the chain still names their hash). A failed broadcast keeps the new bytes, because it
  * may have landed; a rerun finds the hash on chain and writes nothing, or writes it. What the catalog on disk names is
  * published; an edition that was only copied is not, and its number may still stand for another file. editions.json,
- * which remembers the numbers, is written before the catalog and put back with it.
+ * which remembers the numbers, is written before the catalog and put back with it. One of the two that is broken counts
+ * as none: it is put aside, and the publish makes it again.
  *
  * list: the local datasets and whether each is published as it is now, the bytes served, the last publish, the hash on
  * chain, and J41's state (GET /v1/me/datasets/catalog). It makes no copies.
@@ -30,7 +31,7 @@ const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboardin
 const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
-  buildEdition, readEdition, copyWithoutFile, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
+  buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, editionsRecordPath, checkNewSaltKey, makeSaltKey,
   saltKeyPath, ifThere, toNext, pruneEditions, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
@@ -160,6 +161,10 @@ function limitOf(d) {
   return { maxBytes: MAX_SALE_BYTES, refusal: () => catalogFor([d], [{ ...recordBefore(d, 1), bytes: MAX_SALE_BYTES + 1 }]) };
 }
 
+/** What is said of catalog.json or editions.json when it is broken, before a publish makes it again. */
+const brokenLine = ({ file, why }) => `${file} can't be read (${why}). Publishing makes a new one and keeps this one beside it. If you have a backup of it, put that back first: `
+  + 'without it, orders at an earlier price or for an earlier edition are declined.';
+
 /** From this size on, making a copy takes long enough to be announced. */
 const LARGE_FILE = 20 * 1024 * 1024;
 
@@ -168,7 +173,12 @@ const LARGE_FILE = 20 * 1024 * 1024;
  * row-salt.key is replaced first. A preview of that stops before it: without the key there is no root and no catalog.
  */
 async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, isPreview = false }) {
-  const published = publishedEditions(agentDir);
+  let known;
+  try { known = whatIsPublished(agentDir, { withoutBroken: true }); } catch (e) {
+    return fail('DATASETS_NOT_READ', `${e.path} can't be read at the moment (${e.check || e.code}): this computer had too much to do at once. Nothing was published. Try again.`);
+  }
+  if (isPreview) for (const file of known.broken) say(`⚠️  ${brokenLine(file)}`);
+  const published = publishedEditions(agentDir, known);
   const files = datasets.map((d) => {
     try {
       const st = fs.statSync(d.file);
@@ -206,7 +216,8 @@ async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, is
     } catch (e) {
       if (e && e.code === 'DATASET_COPY_LIMIT') return limit.refusal();
       if (e && /^DATASET_/.test(e.code)) throw e;
-      return fail('DATASET_COPY_FAILED', `The copy of the dataset "${d.id}" could not be made: ${(e && e.message) || e}. Nothing was published.`);
+      const named = e && e.path && !String(e.message).includes(e.path) ? ` (${e.path})` : '';
+      return fail('DATASET_COPY_FAILED', `The copy of the dataset "${d.id}" could not be made: ${(e && e.message) || e}${named}. Nothing was published.`);
     }
     // One that was there already may be from before the dataset had this limit.
     if (limit && copy.bytes > limit.maxBytes) return limit.refusal();
@@ -215,7 +226,7 @@ async function makeCatalog({ agentDir, datasets, now, say, newRowKey = false, is
   const records = datasets.map((d, i) => recordOf(d, copies[i]));
   const built = catalogFor(datasets, records);
   if (!built.ok) return built;
-  return { ok: true, bytes: built.bytes, hash: built.hash, records, datasets: datasets.map((d, i) => summaryOf(d, copies[i])) };
+  return { ok: true, bytes: built.bytes, hash: built.hash, records, known, datasets: datasets.map((d, i) => summaryOf(d, copies[i])) };
 }
 
 /** makeCatalog, with a refusal of dataset-editions.js as its answer. */
@@ -420,19 +431,29 @@ async function publishDatasets({
   if (unasked) warn(unasked);
   const entryPricing = entryPricingFor(local.datasets, entryPrice);
   const catalogPath = catalogPathFor(agentDir);
+  const { known } = local;
+  const isBroken = (file) => known.broken.some((b) => b.file === file);
   // The catalog first: with the numbers behind it, one that is on sale could be given to another content.
   let before;
-  try { before = [catalogPath, editionsRecordPath(agentDir)].map((file) => [file, ifThere(() => fs.readFileSync(file))]); } catch (e) {
+  try { before = [catalogPath, editionsRecordPath(agentDir)].map((file) => [file, isBroken(file) ? null : ifThere(() => fs.readFileSync(file))]); } catch (e) {
     return fail('CATALOG_NOT_WRITTEN', `What was published before can't be read (${e.message}). Nothing was published.`);
   }
+  const aside = []; // the files that are broken: [where it is kept, where it was]
   let wrote = false;
   let attempted = false;
   let snapshotPath = null;
   let chosen = null;
-  if (!before[0][1] || !before[0][1].equals(local.bytes)) {
+  if (known.broken.length > 0 || !before[0][1] || !before[0][1].equals(local.bytes)) {
     try {
-      writeFiles([[editionsRecordPath(agentDir), JSON.stringify(editionsToRemember(agentDir, local.records, now), null, 2)], [catalogPath, local.bytes]]);
+      const numbers = JSON.stringify(editionsToRemember(agentDir, local.records, now, known), null, 2);
+      for (const { file } of known.broken) {
+        const kept = `${file}.unreadable-${now().toISOString().replace(/[:.]/g, '-')}`;
+        fs.renameSync(file, kept);
+        aside.push([kept, file]);
+      }
+      writeFiles([[editionsRecordPath(agentDir), numbers], [catalogPath, local.bytes]]);
     } catch (e) {
+      for (const [kept, file] of aside) fs.renameSync(kept, file);
       return fail('CATALOG_NOT_WRITTEN', `The new catalog could not be written to ${path.dirname(catalogPath)} (${e.message}). Nothing was published.`);
     }
     wrote = true;
@@ -482,7 +503,7 @@ async function publishDatasets({
         `The identity update was sent but did not report success: ${e.message}. It may still land. The new catalog `
         + `stays served; rerun datasets publish (it writes nothing once the chain names ${local.hash}).${extra ? ` ${extra}` : ''}`);
     }
-    const restoreError = wrote ? restore(before) : null;
+    const restoreError = wrote ? restore(before, aside) : null;
     wrote = false;
     const extra = writeFailureLines(e).join(' ');
     // Fix round 1 (M2): a restore that failed is said; the door serves the new bytes until the next publish.
@@ -502,8 +523,10 @@ async function publishDatasets({
       recordError = e;
     }
   }
-  // The publish is done: an old copy that cannot be deleted now is deleted after the next one.
-  try { pruneEditions(agentDir, { now }); } catch { /* as it was */ }
+  for (const [kept, file] of aside) warn(`${file} couldn't be read, so it was made again. What was there is kept as ${path.basename(kept)}.`);
+  // The publish is done: an old copy that cannot be deleted now is deleted after the next one. Without editions.json nobody
+  // knows what went off sale today.
+  if (aside.length === 0) try { pruneEditions(agentDir, { now }); } catch { /* as it was */ }
   const refresh = written.written ? await refreshListing(client, verusId) : {};
   if (recordError) {
     const how = written.written
@@ -530,13 +553,14 @@ async function publishDatasets({
   };
 }
 
-/** Put the files back as they were, in their order. null when done; the reason when not (the caller says it). */
-function restore(files) {
+/** Put the files back as they were, in their order, and those that were put `aside`. null when done; the reason when not (the caller says it). */
+function restore(files, aside) {
   try {
     for (const [file, bytes] of files) {
       if (bytes) writeFiles([[file, bytes]]);
       else fs.rmSync(file, { force: true });
     }
+    for (const [kept, file] of aside) fs.renameSync(kept, file);
     return null;
   } catch (e) {
     return (e && e.message) || String(e);
@@ -565,10 +589,12 @@ function listDeclared({ agentDir, agentConfig }) {
   if (!declared.ok) return { error: `${declared.code}: ${declared.message}`, datasets: [] };
   const early = catalogFor(declared.datasets, declared.datasets.map((d) => recordBefore(d, 1)));
   if (!early.ok) return { error: `${early.code}: ${early.message}`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
-  let published;
-  try { published = publishedEditions(agentDir); } catch (e) {
-    return { error: `What was published can't be read (${e.message}). Look at the disk, and at who owns the folder datasets.`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
+  let known;
+  try { known = whatIsPublished(agentDir, { withoutBroken: true }); } catch (e) {
+    return { error: `What was published can't be read at the moment (${e.message}). Try again.`, datasets: declared.datasets.map((d) => summaryOf(d, {})) };
   }
+  const published = publishedEditions(agentDir, known);
+  const broken = known.broken.map(brokenLine);
   const datasets = declared.datasets.map((d) => {
     const last = published.get(d.id);
     let copy = null;
@@ -581,9 +607,9 @@ function listDeclared({ agentDir, agentConfig }) {
     return { record, shown: { ...summaryOf(d, copy || {}), note: datasetNote(d, { last, copy, source, unreadable }) } };
   });
   const shown = datasets.map((d) => d.shown);
-  if (!datasets.every((d) => d.record)) return { datasets: shown };
+  if (!datasets.every((d) => d.record)) return { broken, datasets: shown };
   const built = catalogFor(declared.datasets, datasets.map((d) => d.record));
-  return built.ok ? { hash: built.hash, datasets: shown } : { error: `${built.code}: ${built.message}`, datasets: shown };
+  return built.ok ? { broken, hash: built.hash, datasets: shown } : { broken, error: `${built.code}: ${built.message}`, datasets: shown };
 }
 
 /** What `datasets list` shows; every part is read on its own and an error in one is said, not thrown. */
@@ -640,6 +666,7 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
   const local = r.local || {};
   lines.push(`Datasets of ${agentId} (agent-config.json):`);
   if (local.error) lines.push(`  ⚠️  ${local.error}`);
+  for (const line of local.broken || []) lines.push(`  ⚠️  ${line}`);
   for (const d of local.datasets || []) lines.push(`  ${datasetLine(d)}`);
   for (const d of (local.datasets || []).filter((x) => x.note)) lines.push(`  ⚠️  ${d.id}: ${d.note}.`);
   if (!local.error && (local.datasets || []).length === 0) lines.push('  (none declared)');
@@ -658,7 +685,7 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
     if (j41.lastError) lines.push(`  last error: ${j41.lastError}${j41.nextAttemptAt ? ` (next attempt ${j41.nextAttemptAt})` : ''}`);
   }
   if (r.served && r.served.trouble) lines.push(`⚠️  ${r.served.trouble}`);
-  if ((local.datasets || []).some((d) => d.note)) lines.push(`Publish: j41-dispatcher datasets publish ${agentId} --yes`);
+  if ((local.datasets || []).some((d) => d.note) || (local.broken || []).length > 0) lines.push(`Publish: j41-dispatcher datasets publish ${agentId} --yes`);
   else if (local.hash && chain.ok && local.hash !== chain.catalog) {
     lines.push(chain.catalog
       ? `The catalog of these files differs from the one on chain. Publish it: j41-dispatcher datasets publish ${agentId} --yes`

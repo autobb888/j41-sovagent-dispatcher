@@ -465,8 +465,6 @@ test('what can\'t be read for a moment is neither gone nor wrong: every order is
     'an earlier edition\'s folder': { ...earlier, ail: (w) => closed(path.dirname(editionFile(w, 'x')))() },
     'an earlier edition\'s meta.json, once': { ...earlier, ail: (w) => { tooManyFiles(t, editionFile(w, 'meta.json')); return () => {}; } },
     'an earlier edition\'s rows': { ...earlier, ail: (w) => closed(editionFile(w, 'rows.jsonl'), 0o600)() },
-    'editions.json, for the earlier price': { next: { price: '0.002' }, ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions.json'), 0o600)() },
-    'editions.json, for the earlier edition': { ...earlier, ail: (w) => closed(path.join(w.agentDir, 'datasets', 'editions.json'), 0o600)() },
     'the catalog, once': { ail: (w) => { tooManyFiles(t, path.join(w.agentDir, 'datasets', 'catalog.json')); return () => {}; } },
     'the sale\'s own folder': { ail: (w) => { fs.mkdirSync(path.join(w.agentDir, 'datasets', 'sales')); return closed(path.join(w.agentDir, 'datasets', 'sales'))(); } },
   };
@@ -480,26 +478,85 @@ test('what can\'t be read for a moment is neither gone nor wrong: every order is
     await seller.answer(job);
     mend();
     assert.deepEqual([outcome(job), waitingFor(seller, job)], ['hired', ['DISK_ERROR']], name);
-    assert.match(seller.lines.join('\n'), /\((?:EACCES|EMFILE)\)/, name);
+    assert.match(seller.lines.join('\n'), /\((?:EACCES|EMFILE), datasets\/[^)]+\)/, name);
     await seller.goOn();
     await delivered(job);
   }
 });
 
-test('a damaged copy of an earlier edition can\'t be told from a whole one while editions.json can\'t be read', async (t) => {
+const numbersOf = (world) => path.join(world.agentDir, 'datasets', 'editions.json');
+/** What can be wrong with editions.json, each with the code that is said of it. Each returns what mends it. */
+const BAD_NUMBERS = {
+  EACCES: (world) => { fs.chmodSync(numbersOf(world), 0); return () => fs.chmodSync(numbersOf(world), 0o600); },
+  EISDIR: (world) => {
+    fs.renameSync(numbersOf(world), `${numbersOf(world)}-kept`);
+    fs.mkdirSync(numbersOf(world));
+    return () => { fs.rmdirSync(numbersOf(world)); fs.renameSync(`${numbersOf(world)}-kept`, numbersOf(world)); };
+  },
+  NOT_JSON: (world) => { const text = fs.readFileSync(numbersOf(world)); fs.truncateSync(numbersOf(world), 20); return () => fs.writeFileSync(numbersOf(world), text); },
+};
+
+test('editions.json is bad: an order of what is on sale doesn\'t need it, and one at an earlier price waits for it by name', async (t) => {
+  for (const [code, spoil] of Object.entries(BAD_NUMBERS)) {
+    for (const next of [{ price: '0.002' }, { edition: 2, content: rowsTo(11), price: '0.001' }]) {
+      const world = await setUp(t);
+      const record = recordsOnSale(world.agentDir, 'apples')[0];
+      await publish(world.agentDir, [{ id: 'apples', ...next }]);
+      const [earlier, current] = [await hire(world, { record, question: RED }), await hire(world, { question: RED })];
+      const mend = spoil(world);
+      const seller = sellerOf(world);
+      const { readFileSync } = fs;
+      const read = [];
+      const mock = t.mock.method(fs, 'readFileSync', (file, ...more) => { read.push(file); return readFileSync(file, ...more); });
+      await seller.answer(current);
+      mock.mock.restore();
+      assert.equal(read.includes(numbersOf(world)), false, code);
+      assert.deepEqual([outcome(current), seller.events.length], ['sealed', 1], code);
+      await seller.answer(earlier);
+      assert.deepEqual([outcome(earlier), waitingFor(seller, earlier)], ['hired', ['DATASET_EDITIONS_UNREADABLE']], code);
+      const said = seller.lines.at(-1);
+      assert.ok(said.includes('datasets/editions.json, ') && said.includes(`can't be read (${code})`), said);
+      assert.match(said, /j41-dispatcher datasets publish agent-1 --yes/);
+      mend();
+      await seller.goOn();
+      await delivered(earlier);
+    }
+  }
+});
+
+test('a damaged copy while editions.json is bad: of the edition on sale it is repaired, of an earlier one nobody can say', async (t) => {
   const world = await setUp(t);
-  const record = recordsOnSale(world.agentDir, 'apples')[0];
-  const job = await hire(world, { question: RED });
+  const jobs = [await hire(world, { question: RED })];
   const seller = sellerOf(world);
   world.chain.down = true;
-  await seller.answer(job);
+  await seller.answer(jobs[0]);
+  await publish(world.agentDir, [{ id: 'apples', edition: 2, content: rowsTo(11), price: '0.001' }]);
+  jobs.push(await hire(world, { question: RED }));
+  await seller.answer(jobs[1]);
   world.chain.down = false;
-  fs.truncateSync(editionFile(world, 'rows.jsonl'), 20);
-  const numbers = path.join(world.agentDir, 'datasets', 'editions.json');
-  fs.chmodSync(numbers, 0);
+  for (const edition of [1, 2]) fs.truncateSync(editionFile(world, 'rows.jsonl', 'apples', edition), 20);
+  const mend = BAD_NUMBERS.EACCES(world);
   await seller.goOn();
-  fs.chmodSync(numbers, 0o600);
-  assert.deepEqual([outcome(job), waitingFor(seller, job), record.edition.number], ['hired', ['CHAIN_SOURCE', 'DISK_ERROR'], 1]);
+  assert.deepEqual(jobs.map((job) => [outcome(job), waitingFor(seller, job).at(-1)]), [['hired', 'DATASET_EDITIONS_UNREADABLE'], ['hired', 'DATASET_COPY_DAMAGED']]);
+  mend();
+  await seller.goOn();
+  assert.deepEqual(jobs.map(outcome), ['edition_gone', 'hired']);
+});
+
+test('an order of what was on sale when it came, with editions.json bad: what comes after that changes nothing', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  BAD_NUMBERS.EACCES(world);
+  world.chain.down = true;
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  // The price is changed, and the new editions.json knows nothing of the one before.
+  fs.rmSync(numbersOf(world));
+  fs.rmSync(path.join(world.agentDir, 'datasets', 'catalog.json'));
+  await publish(world.agentDir, [{ id: 'apples', price: '0.002' }]);
+  world.chain.down = false;
+  await seller.goOn();
+  await delivered(job);
 });
 
 test('too large: what can\'t be sorted, and more than 100 MB', async (t) => {
@@ -628,6 +685,66 @@ test('an order at the earlier price that waits longer than that price is remembe
   }
 });
 
+test('whatever a sale waits for first, its first note has what could be ordered when it came', async (t) => {
+  const halves = { amount: (view) => { delete view.amount; }, 'sale.stage': (view) => { delete view.sale.stage; }, nothing: () => {} };
+  for (const [missing, halve] of Object.entries(halves)) {
+    const world = await setUp(t);
+    const record = recordsOnSale(world.agentDir, 'apples')[0];
+    const job = await hire(world, { record, question: RED });
+    await publish(world.agentDir, [{ id: 'apples', price: '0.002' }], () => new Date(DAY));
+    const seller = sellerOf(world);
+    world.j41.now = () => DAY + seller.hour * HOUR;
+    // First it waits for the half that is missing, then for an answer about the buyer's identity: the same `why` twice.
+    world.j41.before = async (what) => (what === 'history' ? { status: 503, code: 'RPC_UNAVAILABLE' } : undefined);
+    seller.hour = 23;
+    const half = structuredClone(job.view);
+    halve(half);
+    seller.offer(world.agent, half);
+    await seller.idle();
+    assert.deepEqual(savedStep(world, job).records.map((r) => r.pricing.amount), ['0.002', '0.001'], missing);
+    await seller.goOn();
+    await publish(world.agentDir, [{ id: 'apples', price: '0.003' }], () => new Date(DAY + 25 * HOUR));
+    world.j41.before = async () => {};
+    seller.hour = 25.5;
+    await seller.goOn();
+    await delivered(job);
+  }
+});
+
+test('what could be ordered when the hire came isn\'t lost if it couldn\'t be known, or written down, the first time', async (t) => {
+  const troubles = {
+    // The catalog can't be read when the hire comes.
+    'not known': (w) => { tooManyFiles(t, path.join(w.agentDir, 'datasets', 'catalog.json')); return () => {}; },
+    // No file can be written beside this name.
+    'not written': (w, job) => { const next = `${fileOf(w, job)}.tmp`; fs.mkdirSync(next, { recursive: true }); return () => fs.rmdirSync(next); },
+  };
+  // And then the sale's own file can't be read once.
+  troubles['not written, not read'] = (w, job) => { const mend = troubles['not written'](w, job); return () => { mend(); tooManyFiles(t, fileOf(w, job)); }; };
+  for (const [what, ail] of Object.entries(troubles)) {
+    const world = await setUp(t);
+    const record = recordsOnSale(world.agentDir, 'apples')[0];
+    const job = await hire(world, { record, question: RED });
+    await publish(world.agentDir, [{ id: 'apples', price: '0.002' }], () => new Date(DAY));
+    const seller = sellerOf(world);
+    world.j41.now = () => DAY + seller.hour * HOUR;
+    seller.hour = 23;
+    const mend = ail(world, job);
+    delete job.view.sale.stage; // the same half of an answer each time: the sale waits for the other half
+    await seller.answer(job);
+    assert.equal(fs.existsSync(fileOf(world, job)), what === 'not known', what);
+    if (what !== 'not known') await publish(world.agentDir, [{ id: 'apples', price: '0.003' }], () => new Date(DAY + 25 * HOUR));
+    mend();
+    await seller.goOn();
+    if (what === 'not written, not read') await seller.goOn();
+    assert.deepEqual(new Set(waitingFor(seller, job)), new Set(what === 'not written, not read' ? ['JUNCTION41_UNAVAILABLE', 'SALE_FILE_UNREADABLE'] : ['JUNCTION41_UNAVAILABLE']), what);
+    assert.deepEqual(savedStep(world, job).records.map((r) => r.pricing.amount), ['0.002', '0.001'], what);
+    job.view.sale.stage = 'hired';
+    seller.hour = 25.5;
+    await seller.goOn();
+    await delivered(job);
+  }
+});
+
 // ── what waits ──────────────────────────────────────────────────────────────
 
 const PEARS = { id: 'pears', content: rowsTo(10), price: '0.001', wholePrice: '1' };
@@ -716,8 +833,19 @@ test('a catalog that nobody can read, a file that can\'t be read, and one that c
     fs.writeFileSync(file, '{');
     return () => fs.writeFileSync(file, bytes);
   }, { other: null });
-  // A file that the thread may not read.
-  await waitsFor(t, 'DISK_ERROR', (w) => { fs.chmodSync(editionFile(w, 'tree.bin'), 0); return () => fs.chmodSync(editionFile(w, 'tree.bin'), 0o600); });
+  // A file that the thread may not read. It is said which one.
+  const { said } = await waitsFor(t, 'DISK_ERROR', (w) => { fs.chmodSync(editionFile(w, 'tree.bin'), 0); return () => fs.chmodSync(editionFile(w, 'tree.bin'), 0o600); });
+  assert.ok(said.includes('(EACCES, datasets/editions/apples/1/tree.bin)'), said);
+  // A bad sector: the error that comes of it names no file.
+  const { said: sector } = await waitsFor(t, 'DISK_ERROR', (w) => {
+    const { readFileSync } = fs;
+    const mock = t.mock.method(fs, 'readFileSync', (file, ...more) => {
+      if (String(file).endsWith('catalog.json')) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO', syscall: 'read' });
+      return readFileSync(file, ...more);
+    });
+    return () => mock.mock.restore();
+  }, { other: null });
+  assert.ok(sector.includes('(EIO, datasets/catalog.json)'), sector);
   // Not allowed to write beside the sales' files at all.
   const world = await setUp(t);
   const seller = sellerOf(world);
@@ -727,7 +855,7 @@ test('a catalog that nobody can read, a file that can\'t be read, and one that c
   fs.chmodSync(sales, 0o500);
   await seller.answer(next);
   assert.deepEqual(waitingFor(seller, next), ['DISK_ERROR']);
-  assert.match(seller.lines.at(-1), /\(EACCES\)/);
+  assert.match(seller.lines.at(-1), /\(EACCES, datasets\/sales\/[^)]+\)/);
   fs.chmodSync(sales, 0o700);
   await seller.goOn();
   await delivered(next);
@@ -890,6 +1018,18 @@ test('Junction41 doesn\'t answer, has no room, or asks for patience', async (t) 
     const { seller, said } = await waitsFor(t, why, answers(what, answer), { other: what === 'info' ? null : { dataset: 'pears' } });
     assert.deepEqual(seller.naps[0], ms, JSON.stringify(answer));
     assert.doesNotMatch(said, /of Junction41|\u001b/);
+  }
+});
+
+test('what a sale waits for now is in its file, also when only the detail is another', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  const seller = sellerOf(world);
+  for (const code of ['RPC_UNAVAILABLE', 'RATE_LIMITED']) {
+    world.j41.before = async (what) => (what === 'history' ? { status: 503, code } : undefined);
+    if (code === 'RPC_UNAVAILABLE') await seller.answer(job); else await seller.goOn();
+    const { why, detail } = savedStep(world, job).waiting;
+    assert.deepEqual([why, detail], ['JUNCTION41_UNAVAILABLE', code]);
   }
 });
 
@@ -1248,6 +1388,33 @@ test('a sale that waits keeps no lock: another program can go on with it, and th
   await delivered(next);
 });
 
+test('a program that can\'t read the file of a sale writes nothing over it, however far another program has gone with it', async (t) => {
+  for (const step of ['sealed', 'uploaded', 'posted']) {
+    const world = await setUp(t);
+    const job = await hire(world, { question: RED });
+    const [first, second] = [sellerOf(world), sellerOf(world)];
+    const key = path.join(world.agentDir, 'datasets', 'row-salt.key');
+    fs.renameSync(key, `${key}.1`);
+    await first.answer(job);
+    assert.equal(savedStep(world, job).step, 'checked');
+    fs.renameSync(`${key}.1`, key);
+    const stopAt = { sealed: 'part', uploaded: 'seal' }[step];
+    world.j41.before = async (what) => (what === stopAt ? 'drop' : undefined);
+    await second.answer(job);
+    const left = () => [fs.readFileSync(fileOf(world, job), 'utf8'), fs.existsSync(folderOf(world, job)) && fs.readdirSync(folderOf(world, job)).sort()];
+    const before = left();
+    assert.deepEqual([savedStep(world, job).step, before[1]], [step, step === 'posted' ? false : ['1', '2']]);
+    tooManyFiles(t, fileOf(world, job));
+    await first.goOn();
+    assert.deepEqual(left(), before, step);
+    assert.equal(waitingFor(first, job).at(-1), 'SALE_FILE_UNREADABLE');
+    world.j41.before = async () => {};
+    await first.goOn();
+    await delivered(job);
+    assert.deepEqual([world.j41.seals.length, new Set(world.j41.puts.map((p) => `${p.no} ${p.sha256}`)).size], [1, 2], step);
+  }
+});
+
 test('a lock from before this computer was started, or whose number another program has since, has no owner', async (t) => {
   const world = await setUp(t);
   const lockOf = (job) => path.join(path.dirname(fileOf(world, job)), `${job.view.id}.lock`);
@@ -1310,7 +1477,7 @@ test('the sale\'s file can\'t be read after a restart: the same parts are sent, 
   tooManyFiles(t, fileOf(world, job));
   restarted.resume();
   await restarted.idle();
-  assert.deepEqual([outcome(job), waitingFor(restarted, job)], ['hired', ['DISK_ERROR']]);
+  assert.deepEqual([outcome(job), waitingFor(restarted, job)], ['hired', ['SALE_FILE_UNREADABLE']]);
   await restarted.goOn();
   await delivered(job);
   assert.equal(new Set(world.j41.puts.map((p) => `${p.no} ${p.sha256}`)).size, 2);
@@ -1318,6 +1485,103 @@ test('the sale\'s file can\'t be read after a restart: the same parts are sent, 
   fs.chmodSync(fileOf(world, job), 0);
   assert.throws(() => salesOf(world.agentDir), { code: 'EACCES' });
   fs.chmodSync(fileOf(world, job), 0o600);
+});
+
+test('the file of a sale can\'t be read for good: Junction41 is asked how the sale stands, and one that is over there stops nothing', async (t) => {
+  const ends = { sealed: 'posted', released: 'posted', expired: 'posted', unanswered: 'over', closed: 'over', declined: 'over' };
+  for (const [stage, step] of Object.entries(ends)) {
+    const world = await setUp(t);
+    const job = await hire(world, { question: RED });
+    world.j41.before = async (what) => (what === 'part' ? 'drop' : undefined);
+    await sellerOf(world).answer(job);
+    world.j41.before = async () => {};
+    const [file, text] = [fileOf(world, job), fs.readFileSync(fileOf(world, job), 'utf8')];
+    fs.chmodSync(file, 0);
+    const seller = sellerOf(world);
+    seller.hour = 0;
+    seller.resume();
+    await seller.idle();
+    assert.deepEqual([waitingFor(seller, job), asked(world, job).at(-1)], [['SALE_FILE_UNREADABLE'], 'job'], stage);
+    assert.ok(seller.lines[0].includes(`(EACCES, datasets/sales/${job.view.id}.json)`), seller.lines[0]);
+    // It is over there. But the file may only be away for a moment, and it knows more than Junction41 does.
+    Object.assign(job.view.sale, { stage });
+    seller.hour = 0.9;
+    await seller.goOn();
+    fs.chmodSync(file, 0o600);
+    assert.equal(fs.readFileSync(file, 'utf8'), text, stage);
+    fs.chmodSync(file, 0);
+    assert.throws(() => salesOf(world.agentDir), { code: 'EACCES' });
+    // For an hour now, at every try.
+    seller.hour = 1;
+    await seller.goOn();
+    assert.deepEqual(salesOf(world.agentDir).map((s) => [s.jobId, s.step, s.dataset, s.edition]), [[job.view.id, step, 'apples', 1]], stage);
+    assert.equal(fs.existsSync(folderOf(world, job)), false, stage);
+    assert.equal(seller.lines.some((line) => line.includes('another program')), false, 'who did it isn\'t known');
+    const { length } = world.j41.hits;
+    seller.resume();
+    await seller.idle();
+    assert.equal(world.j41.hits.length, length, 'nothing is left of it to do');
+  }
+});
+
+test('the file of a sale can\'t be read for hours while the buyer waits: it is told, and goes on from where it was once it can be read', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  world.j41.before = async (what, id, no) => (no === '2' ? 'drop' : undefined);
+  await sellerOf(world).answer(job);
+  fs.chmodSync(fileOf(world, job), 0);
+  const seller = sellerOf(world);
+  seller.hour = 0;
+  seller.resume();
+  await seller.idle();
+  world.j41.before = async () => 'drop'; // Junction41 doesn't answer either: the file is what the seller can mend
+  for (seller.hour of [2, 4]) await seller.goOn();
+  assert.deepEqual(waitingFor(seller, job), ['SALE_FILE_UNREADABLE', 'SALE_FILE_UNREADABLE', 'SALE_FILE_UNREADABLE']);
+  assert.match(seller.lines.at(-1), /delete it.*from the start/);
+  // It answers, and the buyer still waits for this seller: the file isn't given up.
+  world.j41.before = async () => {};
+  world.j41.now = () => DAY + seller.hour * HOUR;
+  const { mtimeMs } = fs.statSync(fileOf(world, job));
+  await seller.goOn();
+  assert.equal(fs.statSync(fileOf(world, job)).mtimeMs, mtimeMs);
+  // Read once, the hour begins again: this time Junction41 says that the sale is over, and that is believed an hour later.
+  fs.chmodSync(fileOf(world, job), 0o600);
+  world.j41.before = async (what) => (what === 'part' ? 'drop' : undefined);
+  await seller.goOn();
+  fs.chmodSync(fileOf(world, job), 0);
+  world.j41.before = async () => {};
+  job.view.sale.stage = 'unanswered';
+  await seller.goOn();
+  assert.equal(fs.statSync(fileOf(world, job)).mode & 0o777, 0, 'it is as it was');
+  job.view.sale.stage = 'hired';
+  fs.chmodSync(fileOf(world, job), 0o600);
+  await seller.goOn();
+  await delivered(job);
+  assert.equal(new Set(world.j41.puts.map((p) => `${p.no} ${p.sha256}`)).size, 2);
+});
+
+test('the file of a sale can\'t be read for good, and its parts can\'t be deleted: what is noted of its end stays', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED });
+  world.j41.before = async (what) => (what === 'part' ? 'drop' : undefined);
+  await sellerOf(world).answer(job);
+  world.j41.before = async () => {};
+  fs.chmodSync(fileOf(world, job), 0);
+  fs.chmodSync(folderOf(world, job), 0o500);
+  job.view.sale.stage = 'released';
+  const seller = sellerOf(world);
+  seller.hour = 0;
+  try {
+    seller.resume();
+    await seller.idle();
+    seller.hour = 1;
+    await seller.goOn();
+    assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job))], ['posted', true]);
+  } finally {
+    fs.chmodSync(folderOf(world, job), 0o700);
+  }
+  await seller.goOn();
+  assert.deepEqual([savedStep(world, job).step, fs.existsSync(folderOf(world, job))], ['posted', false]);
 });
 
 test('a file of a sale that says nothing: the hire is answered from the start', async (t) => {
@@ -1496,7 +1760,7 @@ test('the thread gives out nothing that doesn\'t pass its own checks', async (t)
   const { jobHash, termsHash, terms, rows, bytes } = job.expected;
   const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: world.agentDir, copy, picks, order: { jobHash, termsHash, terms, rows, bytes }, record: job.record };
   assert.equal((await inThread(task)).answer.parts.length, 2);
-  assert.deepEqual((await inThread({ ...task, order: { ...task.order, rows: 4 } })).failed, { code: 'SALE_SELF_CHECK_FAILED', syscall: undefined, check: 'MANIFEST_ROWS' });
+  assert.deepEqual((await inThread({ ...task, order: { ...task.order, rows: 4 } })).failed, { code: 'SALE_SELF_CHECK_FAILED', syscall: undefined, path: undefined, check: 'MANIFEST_ROWS' });
   // The disk keeps something else than it was given.
   const badDisk = 'const fs = require("node:fs"); const { writeFileSync } = fs; fs.writeFileSync = (file, bytes) => writeFileSync(file, Buffer.from(bytes).fill(0, 60, 70));';
   assert.equal((await inThread(task, badDisk)).failed.code, 'SALE_PART_DAMAGED');

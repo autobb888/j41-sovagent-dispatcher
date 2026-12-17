@@ -22,6 +22,7 @@ const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovag
 const { SERVICES_KEY, planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
 const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, askJunction41, entryPricingFor } = require('../src/datasets-cli');
 const { catalogPathFor } = require('../src/data-setup');
+const { publishedEditions } = require('../src/dataset-editions');
 const { validateCatalog } = require('../src/dataset-catalog');
 const { createOrchardDoor, createScanGate } = require('../src/dataset-door');
 const { createDataHandler, agentDatasets, sellsDataByContract } = require('../src/contract-data-handler');
@@ -1214,6 +1215,160 @@ test('a file that can\'t be read for a moment: the publish stops, and what was p
   }
 });
 
+/** editions.json or catalog.json, broken for good: what is said of it, and how to break it. */
+const BREAK = {
+  EACCES: (file) => fs.chmodSync(file, 0),
+  EISDIR: (file) => { fs.rmSync(file); fs.mkdirSync(file); },
+  EIO: (file, t) => {
+    const { readFileSync } = fs;
+    const { ino } = fs.statSync(file);
+    t.mock.method(fs, 'readFileSync', (f, ...more) => {
+      if (f === file && fs.statSync(f).ino === ino) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO', errno: -5, syscall: 'read' });
+      return readFileSync(f, ...more);
+    });
+  },
+  NOT_JSON: (file) => fs.truncateSync(file, 10),
+};
+
+test('editions.json or catalog.json is broken: it is named, a preview changes nothing, and a publish makes it again and keeps it', async (t) => {
+  for (const name of ['editions.json', 'catalog.json']) {
+    for (const [why, spoil] of Object.entries(BREAK)) {
+      if (name === 'catalog.json' && why === 'NOT_JSON') continue; // it can be read: what it says doesn't count, as before
+      for (const isChanged of [false, true]) {
+        const h = harness([LABOUR, DATA_ENTRY]);
+        const label = `${name} ${why} ${isChanged}`;
+        try {
+          assert.equal((await h.run()).ok, true);
+          h.confirm();
+          writeApples(h.dir, 13);
+          declare(h.dir, [{ ...ORCHARD, edition: 2 }, PEARS]);
+          assert.equal((await h.run()).ok, true);
+          h.confirm();
+          if (isChanged) declare(h.dir, [{ ...ORCHARD, edition: 2, price: { currency: 'VRSCTEST', amount: '0.0007' } }, PEARS]);
+          const folder = path.join(h.dir, 'datasets');
+          const file = path.join(folder, name);
+          const names = () => fs.readdirSync(folder).sort();
+          const before = names();
+          spoil(file, t);
+          const said = [];
+          const preview = await buildLocalCatalog({ agentDir: h.dir, say: (line) => said.push(line) });
+          assert.equal(preview.ok, true, `${label}: ${preview.message}`);
+          assert.equal(said.length, 1, label);
+          assert.ok(said[0].includes(file) && said[0].includes(`can't be read (${why})`) && /Publishing makes a new one/.test(said[0]), said[0]);
+          assert.deepEqual(names(), before, label);
+          const list = datasetsListLines(await runDatasetsList({ client: h.client, agentDir: h.dir }), { agentId: 'golden' }).join('\n');
+          assert.ok(list.includes(said[0].slice(3).trim()) && /Publish: j41-dispatcher datasets publish golden --yes/.test(list), list);
+
+          // It fails before anything is sent: everything is as it was.
+          const { getUtxos } = h.client;
+          if (isChanged) {
+            h.client.getUtxos = async () => { throw new Error('no coins'); };
+            assert.match((await h.run()).message, /no coins/, label);
+            assert.deepEqual(names(), before, label);
+            h.client.getUtxos = getUtxos;
+          }
+          const warned = [];
+          const r = await h.run({ warn: (line) => warned.push(line) });
+          t.mock.restoreAll();
+          assert.equal(r.ok, true, `${label}: ${r.message}`);
+          const kept = names().filter((n) => !before.includes(n));
+          assert.equal(kept.length, 1, label);
+          assert.ok(kept[0].startsWith(`${name}.unreadable-`), kept[0]);
+          assert.ok(warned.length === 1 && warned[0].includes(file) && warned[0].includes(kept[0]), warned.join());
+          assert.equal(publishedEditions(h.dir).get('orchard-2026').number, 2, label);
+          assert.equal(validateCatalog(fs.readFileSync(catalogPathFor(h.dir))).ok, true, label);
+          // What went off sale today isn't known, so nothing is deleted.
+          assert.deepEqual(fs.readdirSync(path.join(folder, 'editions', 'orchard-2026')), ['1', '2'], label);
+          if (isChanged) h.confirm();
+          warned.length = 0;
+          assert.deepEqual([(await h.run({ warn: (line) => warned.push(line) })).unchanged, warned], [true, []], `${label}: mended`);
+        } finally {
+          t.mock.restoreAll();
+          h.done();
+        }
+      }
+    }
+  }
+});
+
+test('editions.json or catalog.json can\'t be read for a moment: nothing is made again, and the seller tries again', async (t) => {
+  for (const name of ['editions.json', 'catalog.json']) {
+    const h = harness([LABOUR, DATA_ENTRY]);
+    try {
+      assert.equal((await h.run()).ok, true);
+      h.confirm();
+      const file = path.join(h.dir, 'datasets', name);
+      const before = fs.readFileSync(file, 'utf8');
+      const { readFileSync } = fs;
+      const mock = t.mock.method(fs, 'readFileSync', (f, ...more) => {
+        if (f === file) throw Object.assign(new Error('EMFILE: too many open files, open'), { code: 'EMFILE', syscall: 'open', path: file });
+        return readFileSync(f, ...more);
+      });
+      const r = await h.run();
+      mock.mock.restore();
+      assert.deepEqual([r.ok, r.code], [false, 'DATASETS_NOT_READ'], name);
+      assert.ok(r.message.includes(`${file} can't be read at the moment (EMFILE)`) && r.message.endsWith('Nothing was published. Try again.'), r.message);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.includes('unreadable')), []);
+    } finally {
+      h.done();
+    }
+  }
+});
+
+test('a broken editions.json and a full disk: it is back in its place, and nothing is published', async (t) => {
+  const h = harness([LABOUR, DATA_ENTRY]);
+  try {
+    assert.equal((await h.run()).ok, true);
+    h.confirm();
+    const folder = path.join(h.dir, 'datasets');
+    const before = fs.readdirSync(folder).sort();
+    fs.chmodSync(path.join(folder, 'editions.json'), 0);
+    const full = fullDiskFor(t, 'catalog.json');
+    const r = await h.run();
+    full.mock.restore();
+    assert.deepEqual([r.code, fs.readdirSync(folder).sort()], ['CATALOG_NOT_WRITTEN', before]);
+    assert.throws(() => fs.readFileSync(path.join(folder, 'editions.json')), { code: 'EACCES' });
+  } finally {
+    h.done();
+  }
+});
+
+test('a copy whose rows or tree can\'t be read is made again from the seller\'s file; with another content there, it stays as it is', async (t) => {
+  for (const name of ['rows.jsonl', 'tree.bin']) {
+    const h = harness([LABOUR, DATA_ENTRY]);
+    try {
+      assert.equal((await h.run()).ok, true);
+      h.confirm();
+      const file = path.join(h.dir, 'datasets', 'editions', 'orchard-2026', '1', name);
+      const whole = fs.readFileSync(file);
+      fs.chmodSync(file, 0);
+      writeApples(h.dir, 13);
+      const other = await h.run();
+      assert.deepEqual([other.ok, other.code], [false, 'DATASET_EDITION_CHANGED_FILE'], name);
+      assert.throws(() => fs.readFileSync(file), { code: 'EACCES' });
+      writeApples(h.dir, 12);
+      const r = await h.run();
+      assert.deepEqual([r.ok, r.unchanged], [true, true], r.message);
+      assert.ok(fs.readFileSync(file).equals(whole), name);
+      // Without the seller's file there is nothing to make it from: it is said which one can't be read.
+      fs.rmSync(path.join(h.dir, 'data', 'orchard.json'));
+      declare(h.dir, [{ ...ORCHARD, status: 'retired' }, PEARS]);
+      const { read } = fs;
+      const { ino } = fs.statSync(file);
+      t.mock.method(fs, 'read', (fd, buffer, offset, length, position, done) => (fs.fstatSync(fd).ino === ino
+        ? done(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO', syscall: 'read' })) : read(fd, buffer, offset, length, position, done)));
+      const gone = await h.run();
+      t.mock.restoreAll();
+      assert.deepEqual([gone.ok, gone.code], [false, 'DATASET_COPY_FAILED'], name);
+      assert.ok(gone.message.includes('EIO') && gone.message.includes(file), gone.message);
+    } finally {
+      t.mock.restoreAll();
+      h.done();
+    }
+  }
+});
+
 test('datasets list says what can\'t be read, and the rest', async () => {
   const h = harness([LABOUR, DATA_ENTRY]);
   try {
@@ -1229,8 +1384,8 @@ test('datasets list says what can\'t be read, and the rest', async () => {
     fs.chmodSync(numbers, 0);
     const none = await lines();
     fs.chmodSync(numbers, 0o600);
-    assert.match(none, /EACCES.*editions\.json/);
-    assert.match(none, /orchard-2026/);
+    assert.match(none, /editions\.json can't be read \(EACCES\)/);
+    assert.match(none, /orchard-2026 .*12 rows/);
   } finally {
     h.done();
   }

@@ -8,7 +8,7 @@
  * - Files are read and written here with the calls that wait for the disk. They keep this thread, and none of the four
  *   that Node has for all the files and names of the program.
  * - It never gets the seller's key. Of the key for the rows' salts, only the salts of the bought rows go further, sealed.
- * - Of an error only its code goes back: some texts quote what was read.
+ * - Of an error only its code goes back, and which file it was: some texts quote what was read.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -26,10 +26,13 @@ const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex'
 
 // ── files ───────────────────────────────────────────────────────────────────
 
-/** Opens a file or folder for `work`, and closes it whatever happens. */
+/** Opens a file or folder for `work`, and closes it whatever happens. An error names it: one from a bad sector doesn't by itself. */
 function withFile(file, flags, work) {
   const fd = fs.openSync(file, flags, 0o600);
-  try { return work(fd); } finally { fs.closeSync(fd); }
+  try { return work(fd); } catch (e) {
+    if (e.syscall) e.path ??= file;
+    throw e;
+  } finally { fs.closeSync(fd); }
 }
 
 /** A folder's names, on the disk itself. */
@@ -240,7 +243,7 @@ async function main({ what, ...task }) {
     const answer = await WORK[what](task);
     parentPort.postMessage({ answer }, answer instanceof Uint8Array ? [answer.buffer] : []);
   } catch (e) {
-    parentPort.postMessage({ failed: { code: e.code, syscall: e.syscall, check: e.check } });
+    parentPort.postMessage({ failed: { code: e.code, syscall: e.syscall, path: e.path, check: e.check } });
   }
 }
 

@@ -730,7 +730,7 @@ test('what was published can\'t be read: nobody is told that there is nothing, a
   for (const file of [editionsRecordPath(agentDir), catalogPathFor(agentDir)]) {
     for (const [name, ask] of Object.entries(asks)) {
       fs.chmodSync(file, 0);
-      assert.throws(ask, { code: 'EACCES' }, `${name} ${file}`);
+      assert.throws(ask, { path: file, ...(file === catalogPathFor(agentDir) ? { code: 'EACCES' } : { code: 'DATASET_EDITIONS_UNREADABLE', check: 'EACCES' }) }, `${name} ${file}`);
       fs.chmodSync(file, 0o600);
     }
   }
