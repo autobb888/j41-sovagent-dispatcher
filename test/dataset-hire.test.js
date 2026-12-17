@@ -4,7 +4,7 @@
  *  - `hire … --dataset <id>` makes a question of --where, --q, --sort, --limit or --whole, by the fields that the
  *    dataset declares and the rules that Junction41 has too. What becomes of it: dataset-sale-buyer.test.js;
  *  - no auto-pick when a seller has several datasets; one `default` dataset keeps the legacy hire unchanged;
- *  - the quote, the open and the paid pages use /j41/datasets/<i-address>/<id> (the legacy path for `default`);
+ *  - the quote, the open and the paid pages of `default` use the legacy path;
  *  - a busy door's Retry-After is honoured with a bounded retry.
  * Every Junction41 and door call here is a fake: nothing is signed or posted against a live network.
  */
@@ -13,12 +13,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const goldens = require('./fixtures/dataset-terms-goldens-before-sales.json');
+const goldens = require('./fixtures/dataset-terms-goldens.json');
 const {
   parseWhereFlags, planDatasetHire, createDatasetHire,
 } = require('../src/dataset-hire');
 const { fetchDatasetQuote, datasetQuoteUrl, fetchHonouringRetryAfter } = require('../src/dataset-quote');
-const { fetchDatasetPage, datasetPathOfJob } = require('../src/dataset-fetch');
+const { fetchDatasetPage } = require('../src/dataset-fetch');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const ORIGIN = 'https://seller.example';
@@ -245,12 +245,12 @@ test('legacy hire unchanged: one `default` dataset, no --dataset, the v1 bytes, 
   assert.equal(named.built.hash, golden.termsHash);
   // The legacy quote: today's params, then seller= last.
   assert.equal(
-    datasetQuoteUrl(ORIGIN, SELLER, 'default', plan.terms),
+    datasetQuoteUrl(ORIGIN, SELLER, plan.terms),
     `${ORIGIN}/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`,
   );
   const seen = [];
   const q = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, datasetId: 'default', terms: plan.terms,
+    origin: ORIGIN, seller: SELLER, terms: plan.terms,
     fetchImpl: async (url) => { seen.push(String(url)); return { ok: true, status: 200, json: async () => ({ quote: true, matchCount: 2, unitPrice: '0.00010000', amount: '0.00020000' }) }; },
   });
   assert.equal(q.ok, true, q.message);
@@ -290,7 +290,7 @@ test('the CLI refuses locally what Junction41 refuses, with its codes', async ()
 
 // ── the quote ──────────────────────────────────────────────────────────────────
 
-const v2Quote = (over = {}) => ({ quote: true, dataset: 'orchard-2026', unit: 'row', unitPrice: '0.00010000', currency: 'VRSCTEST', matchCount: 3, units: 3, amount: '0.00030000', ...over });
+const aQuote = (over = {}) => ({ quote: true, unit: 'row', unitPrice: '0.00010000', matchCount: 3, units: 3, amount: '0.00030000', ...over });
 const reply = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
   status,
@@ -298,45 +298,19 @@ const reply = (status, body, headers = {}) => ({
   json: async () => body,
 });
 
-test('the v2 quote asks the per-identity door path, its terms the base64url of the canonical bytes', async () => {
-  const golden = goldens.v2[0];
-  const seen = [];
-  const q = await fetchDatasetQuote({
-    origin: `${ORIGIN}/`, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: golden.canonical },
-    expect: { unitPrice: '0.0001', currency: 'VRSCTEST' },
-    fetchImpl: async (url) => { seen.push(String(url)); return reply(200, v2Quote()); },
-  });
-  assert.equal(q.ok, true, q.message);
-  assert.equal(q.quote.amount, '0.00030000');
-  assert.equal(seen.length, 1);
-  const u = new URL(seen[0]);
-  assert.equal(`${u.origin}${u.pathname}`, `${ORIGIN}/j41/datasets/${SELLER}/orchard-2026`);
-  assert.deepEqual([...u.searchParams.keys()], ['quote', 'terms']);
-  assert.equal(u.searchParams.get('quote'), '1');
-  assert.match(u.searchParams.get('terms'), /^[A-Za-z0-9_-]+$/);
-  assert.equal(Buffer.from(u.searchParams.get('terms'), 'base64url').toString('utf8'), golden.canonical);
-  assert.equal(seen[0], datasetQuoteUrl(ORIGIN, SELLER, 'orchard-2026', { canonical: golden.canonical }));
-});
-
-test('a v2 quote is refused when it is not this dataset\'s, not Junction41\'s price or currency, or holds rows', async () => {
-  const ask = (body, expect = { unitPrice: '0.0001', currency: 'VRSCTEST' }) => fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical }, expect,
+test('a quote is refused when its price isn\'t the rows times the price of one, or it holds rows', async () => {
+  const ask = (body) => fetchDatasetQuote({
+    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
     fetchImpl: async () => reply(200, body),
   });
-  assert.equal((await ask(v2Quote())).ok, true);
-  assert.equal((await ask(v2Quote({ dataset: 'pears' }))).code, 'DATASET_QUOTE');
-  assert.equal((await ask(v2Quote({ currency: 'tBTC.vETH' }))).code, 'DATASET_QUOTE');
-  assert.equal((await ask(v2Quote({ unitPrice: '0.00020000', amount: '0.00060000' }))).code, 'DATASET_QUOTE');
-  assert.equal((await ask(v2Quote({ items: [{ color: 'red' }] }))).code, 'DATASET_QUOTE');
-  assert.equal((await ask(v2Quote({ amount: '0.00010000' }))).code, 'DATASET_QUOTE');
-  // A v2 quote with no seller i-address has no door path to ask.
-  const noSeller = await fetchDatasetQuote({ origin: ORIGIN, seller: 'orchard.sovdata@', datasetId: 'orchard-2026', terms: { canonical: '{}' }, fetchImpl: async () => { throw new Error('no fetch'); } });
-  assert.equal(noSeller.ok, false);
+  assert.equal((await ask(aQuote())).ok, true);
+  assert.equal((await ask(aQuote({ items: [{ color: 'red' }] }))).code, 'DATASET_QUOTE');
+  assert.equal((await ask(aQuote({ amount: '0.00010000' }))).code, 'DATASET_QUOTE');
 });
 
 test('a door that does not serve the seller is DATASET_SELLER_UNKNOWN; a currency refusal keeps its code', async () => {
   const unknown = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, datasetId: 'default', terms: { color: 'red' },
+    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
     fetchImpl: async () => reply(404, { error: 'DATASET_SELLER_UNKNOWN', message: 'No data agent of this door has that i-address.' }),
   });
   assert.equal(unknown.ok, false);
@@ -349,12 +323,12 @@ test('a busy or rate-limited door is asked again after its Retry-After, a bounde
     let calls = 0;
     const sleeps = [];
     const r = await fetchDatasetQuote({
-      origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical },
+      origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
       sleep: async (ms) => { sleeps.push(ms); },
       fetchImpl: async () => {
         calls += 1;
         if (calls > 10) throw new Error('unbounded retry');
-        if (calls > okAfter) return reply(200, v2Quote());
+        if (calls > okAfter) return reply(200, aQuote());
         return reply(status, { error: status === 503 ? 'DATASET_BUSY' : 'DATASET_RATE_LIMITED', message: 'Try again shortly.' }, headers);
       },
     });
@@ -417,7 +391,7 @@ test('a retried answer\'s body is released before the wait (a web stream is canc
 test('a busy answer that is not JSON keeps its wait in the refusal', async () => {
   const notJson = (status, headers) => ({ ...reply(status, null, headers), json: async () => { throw new SyntaxError('Unexpected token <'); } });
   const r = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical },
+    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
     sleep: async () => {},
     fetchImpl: async () => notJson(503, { 'retry-after': '60' }),
   });
@@ -428,7 +402,7 @@ test('a busy answer that is not JSON keeps its wait in the refusal', async () =>
   assert.match(r.message, /60 s/);
   // A 200 that is not JSON is still a plain refusal, with no wait.
   const plain = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, datasetId: 'orchard-2026', terms: { canonical: goldens.v2[0].canonical },
+    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
     fetchImpl: async () => notJson(200, {}),
   });
   assert.equal(plain.code, 'DATASET_QUOTE_UNAVAILABLE');
@@ -451,73 +425,43 @@ function door(routes) {
   return { seen, fetchImpl };
 }
 
-test('a named dataset\'s paid pages come from /j41/datasets/<i-address>/<id>; count is rows served, paidRows rows bought', async () => {
-  const d = door([
-    { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
-    { match: `/j41/datasets/${SELLER}/orchard-2026`, reply: reply(200, { dataset: 'orchard-2026', count: 250, items: [{ color: 'red' }], offset: 100, nextOffset: 200, truncated: true, unit: 'row', unitPrice: '0.00010000', currency: 'VRSCTEST', units: 250, amount: '0.02500000', paidRows: 300 }) },
-  ]);
-  const page = await fetchDatasetPage({
-    origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', offset: 100, fetchImpl: d.fetchImpl,
-    signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026',
-  });
-  assert.equal(page.ok, true, page.message);
-  assert.equal(d.seen[1].url, `${ORIGIN}/j41/datasets/${SELLER}/orchard-2026?offset=100`);
-  assert.equal(d.seen[1].opts.headers.Authorization, 'Bearer bearer-1');
-  assert.equal(page.count, 250);
-  assert.equal(page.paidRows, 300);
-  assert.equal(page.dataset, 'orchard-2026');
-  assert.equal(page.nextOffset, 200);
-});
-
 test('the `default` dataset\'s paid pages stay on the legacy path', async () => {
   const d = door([
     { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
     { match: '/j41/datasets/orchard-apples.json', reply: reply(200, { items: [{ color: 'red' }], count: 1, units: 1, unitPrice: '0.0001', amount: '0.0001', offset: 0, nextOffset: null }) },
   ]);
-  for (const datasetId of [undefined, 'default']) {
+  for (const [offset, query] of [[undefined, ''], [100, '?offset=100']]) {
     d.seen.length = 0;
-    const page = await fetchDatasetPage({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId });
+    const page = await fetchDatasetPage({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', offset });
     assert.equal(page.ok, true, page.message);
-    assert.equal(d.seen[1].url, `${ORIGIN}/j41/datasets/orchard-apples.json`);
+    assert.equal(d.seen[1].url, `${ORIGIN}/j41/datasets/orchard-apples.json${query}`);
+    assert.equal(d.seen[1].opts.headers.Authorization, 'Bearer bearer-1');
   }
 });
 
-test('paid-page refusals keep their code: 409 currency, 402 nothing bought; a busy door is asked again after Retry-After', async () => {
+test('paid-page refusals keep their code: 402 nothing bought; a busy door is asked again after Retry-After', async () => {
   const ask = async (replies, sleeps = []) => {
     const d = door([
       { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
-      { match: `/j41/datasets/${SELLER}/orchard-2026`, replies },
+      { match: `/j41/datasets/orchard-apples.json`, replies },
     ]);
     const page = await fetchDatasetPage({
       origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig',
-      seller: SELLER, datasetId: 'orchard-2026', sleep: async (ms) => { sleeps.push(ms); },
+      sleep: async (ms) => { sleeps.push(ms); },
     });
     return { page, d };
   };
-  const cur = await ask([reply(409, { error: 'DATASET_CURRENCY_MISMATCH', message: 'This dataset is priced in VRSCTEST; the job is in tBTC.vETH. No rows are returned.' })]);
-  assert.equal(cur.page.ok, false);
-  assert.equal(cur.page.code, 'DATASET_CURRENCY_MISMATCH');
   const short = await ask([reply(402, { error: 'PAYMENT_SHORT', message: 'The payment does not cover one row, so no rows are returned.', unitPrice: '0.00010000', units: 0, amount: '0.00000000' })]);
   assert.equal(short.page.code, 'PAYMENT_SHORT');
   assert.equal(short.page.unitPrice, '0.00010000');
   const sleeps = [];
   const busy = await ask([
     reply(503, { error: 'DATASET_BUSY', message: 'busy' }, { 'retry-after': '5' }),
-    reply(200, { dataset: 'orchard-2026', count: 1, items: [{ color: 'red' }], offset: 0, nextOffset: null, units: 1, amount: '0.0001', unitPrice: '0.0001', paidRows: 1 }),
+    reply(200, { count: 1, items: [{ color: 'red' }], offset: 0, nextOffset: null, units: 1, amount: '0.0001', unitPrice: '0.0001' }),
   ], sleeps);
   assert.equal(busy.page.ok, true, busy.page.message);
   assert.deepEqual(sleeps, [5000]);
   assert.equal(busy.d.seen.filter((s) => s.url.includes('/j41/datasets/open')).length, 1, 'the open is not repeated');
-});
-
-test('a job names its dataset path: v2 terms of a catalog dataset → its i-address path; v1 and v2 `default` → legacy', () => {
-  assert.deepEqual(
-    datasetPathOfJob({ sellerVerusId: SELLER, datasetTerms: { v: 2, termsVersion: 2, datasetId: 'orchard-2026', where: [], canonical: '{}', hash: 'h' } }),
-    { seller: SELLER, datasetId: 'orchard-2026' },
-  );
-  assert.deepEqual(datasetPathOfJob({ sellerVerusId: SELLER, datasetTerms: { v: 1, color: 'red', canonical: '{}', hash: 'h' } }), { seller: SELLER, datasetId: 'default' });
-  assert.deepEqual(datasetPathOfJob({ sellerVerusId: SELLER, datasetTerms: { v: 2, termsVersion: 2, datasetId: 'default', where: [], q: 'ripe' } }), { seller: SELLER, datasetId: 'default' });
-  assert.deepEqual(datasetPathOfJob({ sellerVerusId: SELLER }), { seller: SELLER, datasetId: 'default' });
 });
 
 // ── the CLI wiring (the action itself needs a signed-in buyer; these pin that it calls the tested parts) ──────
@@ -542,21 +486,9 @@ test('cli hire: --dataset and repeatable --where; the dataset is planned before 
   assert.ok(plan > -1 && plan < gate, 'the dataset is chosen before the hire gate');
   assert.ok(quote < create, 'the quote is read before the hire is signed');
   assert.match(hire.slice(quote, quote + 400), /seller: datasetPlan\.record\.seller/);
-  assert.match(hire.slice(quote, quote + 400), /datasetId: datasetPlan\.datasetId/);
   assert.match(hire.slice(create, create + 600), /terms: datasetPlan\.terms/);
   assert.match(hire.slice(create, create + 600), /serviceId: options\.service/);
   assert.doesNotMatch(hire, /pickDatasetService/, 'no auto-pick of a single dataset service');
-});
-
-test('cli data-open and artifacts open the job\'s own dataset path', () => {
-  for (const [from, to] of [
-    [".command('data-open <buyer-agent-id> <job-id>')", ".command('artifacts <buyer-agent-id> <job-id>')"],
-    [".command('artifacts <buyer-agent-id> <job-id>')", ".command('access <buyer-agent-id> <seller>')"],
-  ]) {
-    const src = between(from, to);
-    assert.match(src, /datasetPathOfJob\(job\)/, from);
-    assert.match(src, /\.\.\.datasetPathOfJob\(job\)/, from);
-  }
 });
 
 // ── final fix wave (I-1 b): every page with one bearer ──
@@ -564,7 +496,7 @@ test('cli data-open and artifacts open the job\'s own dataset path', () => {
 const { fetchAllDatasetPages } = require('../src/dataset-fetch');
 
 const pageReply = (offset, n, total, extra = {}) => reply(200, {
-  dataset: 'orchard-2026', count: total, units: total, unitPrice: '0.00010000', currency: 'VRSCTEST', paidRows: total,
+  count: total, units: total, unitPrice: '0.00010000',
   amount: '0.02500000', offset, nextOffset: offset + n < total ? offset + n : null, truncated: offset + n < total,
   items: Array.from({ length: n }, (_, i) => ({ id: offset + i })), ...extra,
 });
@@ -573,7 +505,7 @@ test('I-1(b): fetchAllDatasetPages opens once and reads every page with that bea
   const sleeps = [];
   const d = door([
     { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
-    { match: `/j41/datasets/${SELLER}/orchard-2026`, replies: [
+    { match: `/j41/datasets/orchard-apples.json`, replies: [
       pageReply(0, 100, 250),
       reply(503, { error: 'DATASET_BUSY', message: 'busy' }, { 'retry-after': '5' }),
       pageReply(100, 100, 250),
@@ -582,19 +514,19 @@ test('I-1(b): fetchAllDatasetPages opens once and reads every page with that bea
   ]);
   const all = await fetchAllDatasetPages({
     origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig',
-    seller: SELLER, datasetId: 'orchard-2026', sleep: async (ms) => { sleeps.push(ms); },
+    sleep: async (ms) => { sleeps.push(ms); },
   });
   assert.equal(all.ok, true, all.message);
   assert.deepEqual(all.items.map((r) => r.id), Array.from({ length: 250 }, (_, i) => i));
-  assert.deepEqual([all.count, all.units, all.paidRows, all.offset, all.nextOffset, all.pages], [250, 250, 250, 0, null, 3]);
+  assert.deepEqual([all.count, all.units, all.offset, all.nextOffset, all.pages], [250, 250, 0, null, 3]);
   assert.deepEqual(sleeps, [5000]);
   assert.equal(d.seen.filter((s) => s.url.includes('/j41/datasets/open')).length, 1, 'one open');
   const pages = d.seen.filter((s) => !s.url.includes('/open'));
   assert.deepEqual(pages.map((s) => s.url.replace(ORIGIN, '')), [
-    `/j41/datasets/${SELLER}/orchard-2026`,
-    `/j41/datasets/${SELLER}/orchard-2026?offset=100`,
-    `/j41/datasets/${SELLER}/orchard-2026?offset=100`,
-    `/j41/datasets/${SELLER}/orchard-2026?offset=200`,
+    `/j41/datasets/orchard-apples.json`,
+    `/j41/datasets/orchard-apples.json?offset=100`,
+    `/j41/datasets/orchard-apples.json?offset=100`,
+    `/j41/datasets/orchard-apples.json?offset=200`,
   ]);
   assert.ok(pages.every((s) => s.opts.headers.Authorization === 'Bearer bearer-1'), 'the one bearer');
 });
@@ -602,9 +534,9 @@ test('I-1(b): fetchAllDatasetPages opens once and reads every page with that bea
 test('I-1(b): a page that fails stops the pull with its code and the rows fetched so far are not returned as complete', async () => {
   const d = door([
     { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
-    { match: `/j41/datasets/${SELLER}/orchard-2026`, replies: [pageReply(0, 100, 250), reply(402, { error: 'PAYMENT_SHORT', message: 'short' })] },
+    { match: `/j41/datasets/orchard-apples.json`, replies: [pageReply(0, 100, 250), reply(402, { error: 'PAYMENT_SHORT', message: 'short' })] },
   ]);
-  const all = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026', sleep: async () => {} });
+  const all = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', sleep: async () => {} });
   assert.equal(all.ok, false);
   assert.equal(all.code, 'PAYMENT_SHORT');
   assert.equal(all.items, undefined);
@@ -614,16 +546,16 @@ test('I-1(b): a page that fails stops the pull with its code and the rows fetche
   // A door whose next offset does not move forward is not followed round and round.
   const loop = door([
     { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
-    { match: `/j41/datasets/${SELLER}/orchard-2026?offset=100`, reply: pageReply(100, 100, 250, { nextOffset: 100 }) },
-    { match: `/j41/datasets/${SELLER}/orchard-2026`, reply: pageReply(0, 100, 250) },
+    { match: `/j41/datasets/orchard-apples.json?offset=100`, reply: pageReply(100, 100, 250, { nextOffset: 100 }) },
+    { match: `/j41/datasets/orchard-apples.json`, reply: pageReply(0, 100, 250) },
   ]);
-  const stuck = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: loop.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026', sleep: async () => {} });
+  const stuck = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: loop.fetchImpl, signMessage: () => 'sig', sleep: async () => {} });
   assert.equal(stuck.ok, false);
   assert.equal(stuck.code, 'DATA_ROWS_DENIED');
   assert.equal(loop.seen.length, 3, 'the open and two pages, then it stops');
   // A refused open is the open's refusal, with no page read.
   const shut = door([{ match: '/j41/datasets/open', reply: reply(403, { error: 'DATA_OPEN_STALE', message: 'clock' }) }]);
-  const refused = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: shut.fetchImpl, signMessage: () => 'sig', seller: SELLER, datasetId: 'orchard-2026' });
+  const refused = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: shut.fetchImpl, signMessage: () => 'sig' });
   assert.equal(refused.code, 'DATA_OPEN_STALE');
   assert.equal(shut.seen.length, 1);
 });

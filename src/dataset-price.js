@@ -6,14 +6,6 @@ const { parseVrscAmount, formatVrsc } = require('./wallet');
 // A unit price on that grid stays exact when the platform formats the amount.
 const MIN_UNIT_SATS = 10000;
 
-/**
- * Final fix wave ruling (I-1 d, 2026-12-15): one hire of a catalog dataset buys at most this many rows. The buyer pulls
- * them inside the job's review window (60 minutes for a dataset job) at 100 a page; Junction41 refuses a larger hire
- * (DATASET_HIRE_TOO_LARGE), and the seller's door a larger quote (DATASET_QUOTE_TOO_LARGE). The `default` dataset is
- * held to its listing's 10x ceiling instead. Larger access is stage 2B's.
- */
-const MAX_DATASET_ROWS_PER_HIRE = 20000;
-
 function satsOf(input) {
   if (typeof input === 'number') {
     if (!Number.isFinite(input) || input < 0) return { ok: false, error: 'amount is not a number' };
@@ -58,39 +50,6 @@ function quoteDataset({ matchCount, unitPrice } = {}) {
     units: matchCount,
     amountSats,
     amount: matchCount === 0 ? '0.00000000' : formatVrsc(amountSats),
-  };
-}
-
-/**
- * Stage 2A Task 7: a catalog dataset's price is its own (the catalog's `pricing`, per row), never the on-chain entry's.
- * The same quote as quoteDataset, at that price, carrying its currency. Junction41 checks at hire that the hire's
- * currency is this one and its amount at least one row's price; rows x price stays this quote's check.
- */
-function quoteDatasetPrice({ matchCount, pricing } = {}) {
-  if (!pricing || typeof pricing !== 'object' || typeof pricing.currency !== 'string' || !pricing.currency) {
-    return { ok: false, code: 'DATASET_UNIT_PRICE', message: 'The dataset names no price currency.' };
-  }
-  const quote = quoteDataset({ matchCount, unitPrice: pricing.amount });
-  return quote.ok ? { ...quote, currency: pricing.currency } : quote;
-}
-
-/**
- * Stage 2A Task 7 fix round 1 (I2): how many rows a catalog job's payment bought at the dataset's per-row price,
- * floor(paid / price) in whole satoshis (never a floating-point division). 0 when the payment does not cover a row.
- */
-function paidDatasetRows({ paid, pricing } = {}) {
-  const unit = quoteDatasetPrice({ matchCount: 0, pricing });
-  if (!unit.ok) return unit;
-  const got = satsOf(paid);
-  if (!got.ok) return { ok: false, code: 'PAYMENT_SHORT', message: 'The job names no amount this door can read, so no rows are returned.' };
-  const unitSats = unit.unitPriceSats;
-  return {
-    ok: true,
-    rows: (got.sats - (got.sats % unitSats)) / unitSats,
-    unit: unit.unit,
-    unitPrice: unit.unitPrice,
-    unitPriceSats: unitSats,
-    currency: unit.currency,
   };
 }
 
@@ -165,11 +124,8 @@ function paymentCoversQuote({ paid, quote } = {}) {
 
 module.exports = {
   MIN_UNIT_SATS,
-  MAX_DATASET_ROWS_PER_HIRE,
   satsOf,
   quoteDataset,
-  quoteDatasetPrice,
-  paidDatasetRows,
   sameCurrency,
   assertDatasetHireAmount,
   paymentCoversQuote,

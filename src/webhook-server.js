@@ -30,10 +30,8 @@ const DATASET_ERROR_STATUS = {
   DATASET_COUNT_STALLED: 503,
   DATASET_EDITION_CHANGED: 409,
   DATASET_TOO_LARGE: 413,
-  DATASET_QUOTE_TOO_LARGE: 413,
   PAYMENT_SHORT: 402,
   DATASET_UNAVAILABLE: 404,
-  DATASET_CURRENCY_MISMATCH: 409,
   DATASET_RATE_LIMITED: 429,
   DATASET_BUSY: 503,
   DATASET_SELLER_UNKNOWN: 404,
@@ -49,7 +47,7 @@ const OPEN_REFUSAL_STATUS = {
 function sendCatalogDatasetError(res, rows) {
   const status = DATASET_ERROR_STATUS[rows.error] || 400;
   const payload = { error: rows.error, message: rows.message };
-  for (const key of ['maxBytes', 'bytes', 'matchCount', 'maxRows', 'units', 'unit', 'unitPrice', 'currency', 'amount']) {
+  for (const key of ['maxBytes', 'bytes', 'matchCount', 'units', 'unit', 'unitPrice', 'amount']) {
     if (rows[key] != null) payload[key] = rows[key];
   }
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' };
@@ -68,8 +66,7 @@ function sendDatasetJson(res, status, body) {
 
 /**
  * GET /j41/datasets/<i-address>/catalog.json: the published catalog, its exact bytes (the chain names their sha256).
- * GET /j41/datasets/<i-address>/<datasetId>: a bearer gets the paid rows (100 a page); quote=1&terms=<base64url> a count
- * and a price, never a row; anything else the public card. An unknown agent or dataset is 404.
+ * GET /j41/datasets/<i-address>/<datasetId>: its public card, never a row of it. An unknown agent or dataset is 404.
  */
 async function serveDatasetAgentRoute(req, res, iAddress, segment) {
   const door = orchardDoor;
@@ -95,36 +92,6 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
     }
     if (!DATASET_ID_SEGMENT.test(segment)) {
       sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
-      return;
-    }
-    const query = new URL(req.url, 'http://127.0.0.1').searchParams;
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-    if (token) {
-      const rows = await door.rowsForDataset(iAddress, segment, token, query);
-      if (rows && rows.error) {
-        sendCatalogDatasetError(res, rows);
-        return;
-      }
-      if (rows) {
-        sendDatasetJson(res, 200, rows);
-        return;
-      }
-    } else if (query.get('quote') === '1') {
-      const quoted = await door.quoteDataset(iAddress, segment, query.get('terms'), { clientIp: req.socket && req.socket.remoteAddress });
-      if (!quoted) {
-        sendDatasetJson(res, 404, { error: 'DATASET_NOT_FOUND' });
-        return;
-      }
-      if (quoted.error) {
-        sendCatalogDatasetError(res, quoted);
-        return;
-      }
-      if (quoted.items) {
-        sendCatalogDatasetError(res, { error: 'DATASET_QUOTE', message: 'Quote refused because it contained rows.' });
-        return;
-      }
-      sendDatasetJson(res, 200, quoted);
       return;
     }
     const card = door.datasetCard(iAddress, segment);

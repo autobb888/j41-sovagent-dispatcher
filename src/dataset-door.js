@@ -1,18 +1,17 @@
 'use strict';
 /**
- * The seller's dataset door. One door per dispatcher serves every data agent (stage 2A Task 7, design 2026-12-15
- * §3.5 and §3.7):
- *  - the legacy `default` dataset at /j41/datasets/orchard-apples.json (docPath, the entry's price), unchanged;
- *  - per data agent, picked by i-address: the published catalog's exact bytes, and per catalog dataset the public
- *    card, the quote (a count and a price, never a row) and the paid rows (100 a page), at
- *    /j41/datasets/<i-address>/catalog.json and /j41/datasets/<i-address>/<datasetId>.
- * The routes are in webhook-server.js. POST /j41/datasets/open mints the bearer for any paid job (v1 or v2 terms).
+ * The seller's dataset door. One door per dispatcher serves every data agent:
+ *  - the legacy `default` dataset at /j41/datasets/orchard-apples.json (docPath, the entry's price): the card, a quote (a
+ *    count and a price, never a row), and the paid rows to the bearer that POST /j41/datasets/open gives;
+ *  - per data agent, picked by i-address: the published catalog's exact bytes, the public card of each of its datasets, and
+ *    for Junction41 how many rows and bytes a question is.
+ * The routes are in webhook-server.js. The rows of a catalog's dataset never come from here: what is sold is sealed to its
+ * buyer (dataset-sale-seller.js) and waits at Junction41.
  *
- * A catalog dataset is served from what the PUBLISHED catalog says of it (fields, per-row price): the bytes whose hash
- * the chain names and Junction41 verified, not the local agent-config.json (which may hold edits not yet published).
- * The rows come from the copy that `datasets publish` made of that edition (dataset-editions.js), never from the seller's
- * own file. Without a whole copy the dataset is not served. Which rows fit a question is decided by the SDK's shared
- * rules; the legacy dataset keeps its own. A page holds at most 100 rows.
+ * A catalog dataset is described by the PUBLISHED catalog: the bytes whose hash the chain names and Junction41 verified, not
+ * the local agent-config.json (which may hold edits not yet published). Its rows are counted in the copy that `datasets
+ * publish` made of that edition (dataset-editions.js), never in the seller's own file. Which rows fit a question is decided by
+ * the SDK's shared rules; the legacy dataset keeps its own, and a page of it holds at most 100 rows.
  */
 
 const fs = require('fs');
@@ -21,13 +20,10 @@ const crypto = require('crypto');
 const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
-const {
-  quoteDataset, quoteDatasetPrice, paymentCoversQuote, paidDatasetRows, sameCurrency, MAX_DATASET_ROWS_PER_HIRE,
-} = require('./dataset-price');
-const { formatVrsc } = require('./wallet');
-const { checkQuestion, rowTest } = require('@junction41/sovagent-sdk/sovdata');
-const { checkV2Terms, normalizeV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID } = require('./dataset-filter');
-const { catalogRecords, sayUnreadable, publishedCopy, readEdition, scanRows } = require('./dataset-editions');
+const { quoteDataset, paymentCoversQuote } = require('./dataset-price');
+const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
+const { DATASET_ID_RE } = require('./dataset-filter');
+const { catalogRecords, sayUnreadable, publishedCopy, readEdition } = require('./dataset-editions');
 const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
@@ -41,37 +37,11 @@ function windowExpiresMs(job) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-const sha256Hex = (text) => crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
-
-/**
- * v2 terms on a job (Junction41's formatJob: {v:2, termsVersion:2, datasetId, where, q?, canonical, hash}). The rows
- * follow the canonical text the buyer signed, and only when its sha256 is the hash (fail closed).
- */
-function v2TermsFromJob(terms) {
-  if (typeof terms.canonical !== 'string' || typeof terms.hash !== 'string') return null;
-  if (sha256Hex(terms.canonical) !== terms.hash) return null;
-  let parsed;
-  try { parsed = JSON.parse(terms.canonical); } catch { return null; }
-  const n = normalizeV2Terms(parsed);
-  if (!n) return null;
-  if (terms.datasetId != null && terms.datasetId !== n.dataset) return null;
-  return {
-    version: 2,
-    dataset: n.dataset,
-    where: n.where,
-    q: n.q,
-    canonical: terms.canonical,
-    hash: terms.hash,
-    // The legacy `default` dataset declares no fields, so a v2 hire of it is a question only: the legacy filter.
-    normalized: normalizeDatasetTerms({ q: n.q }),
-  };
-}
-
-/** The job's dataset terms: v1 (the legacy `default` dataset, as before stage 2A) or v2 (a named dataset). */
+/** The job's terms, if it is for the legacy `default` dataset. Newer terms are those of a sale, and the door has nothing for one. */
 function termsFromJob(job) {
   const terms = job && job.datasetTerms;
   if (!terms || typeof terms !== 'object') return null;
-  if (terms.v === 2 || terms.termsVersion === 2) return v2TermsFromJob(terms);
+  if (terms.v === 2 || terms.termsVersion === 2) return null;
   const source = { ...terms };
   if (typeof terms.canonical === 'string' && terms.canonical) {
     try {
@@ -85,18 +55,17 @@ function termsFromJob(job) {
   }
   const normalized = normalizeDatasetTerms(source);
   const hash = terms.hash || datasetTermsHash(normalized);
-  return { version: 1, dataset: DEFAULT_DATASET_ID, normalized, hash: String(hash) };
+  return { normalized, hash: String(hash) };
 }
 
 /**
- * Final fix wave (M-3, M-8): the per-row price and currency Junction41 recorded when the job was hired
- * (datasetTerms.unitPrice / unitCurrency: the catalog entry's, or for `default` the listing's), or null for a job hired
- * before they were recorded. A paid job is served at it, so a price change after the hire never makes it short.
+ * Final fix wave (M-8): the per-row price Junction41 recorded when the job was hired (datasetTerms.unitPrice: the listing's),
+ * or null for a job hired before it was recorded. A paid job is served at it, so a price change after the hire never makes it
+ * short.
  */
-function hiredPricing(job) {
+function hiredPrice(job) {
   const t = job && job.datasetTerms;
-  if (!t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '') return null;
-  return { amount: String(t.unitPrice), currency: typeof t.unitCurrency === 'string' ? t.unitCurrency : null };
+  return !t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '' ? null : String(t.unitPrice);
 }
 
 function idKey(value) {
@@ -114,9 +83,6 @@ const MAX_DATASET_ROWS = 100;
 
 // The legacy dataset as a JSON document above this is not parsed, and a dataset sold by contract is at most this large.
 const MAX_DATASET_BYTES = 32 * 1024 * 1024;
-
-// The v2 terms in a quote URL: base64url of canonical JSON that is at most 8 KiB (Junction41's CANONICAL_MAX_BYTES).
-const MAX_TERMS_PARAM_CHARS = 11000;
 
 function pageOffset(query) {
   if (!query || typeof query.get !== 'function') return 0;
@@ -235,8 +201,8 @@ async function countJsonl(file, match) {
 // A quote is anonymous and counts a whole dataset. The door's event loop also carries the money-path webhooks, so:
 //  - at most SCAN_MAX_IN_FLIGHT quote scans run at once, across every agent and dataset; SCAN_QUEUE_MAX wait; past
 //    that a quote is refused busy (503, Retry-After: 5);
-//  - a count is kept (QUOTE_COUNT_CACHE_MAX, least recently used first out) per content, published fields and
-//    terms hash, so a repeated quote, and Junction41's quote at hire time, cost no scan;
+//  - a count is kept (QUOTE_COUNT_CACHE_MAX, least recently used first out) per content and terms hash, so a repeated
+//    quote, and Junction41's quote at hire time, cost no scan;
 //  - one client (its address) may make QUOTE_MISSES_PER_MINUTE quotes a minute that need a scan (429); a counted one
 //    is never refused;
 //  - a scan yields to the event loop every 5,000 rows (dataset-editions.js scanRows).
@@ -275,7 +241,7 @@ function createScanGate({ max = SCAN_MAX_IN_FLIGHT, queue = SCAN_QUEUE_MAX } = {
   };
 }
 
-/** The counts kept per content, fields and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
+/** The counts kept per content and terms (QUOTE_COUNT_CACHE_MAX, least recently used out first). */
 function createCountCache() {
   return createLru(QUOTE_COUNT_CACHE_MAX);
 }
@@ -326,10 +292,8 @@ function createMissLimit({ perWindow = QUOTE_MISSES_PER_MINUTE, windowMs = QUOTE
 
 // ── catalog datasets ────────────────────────────────────────────────────────
 
-const unavailable = (message) => ({ error: 'DATASET_UNAVAILABLE', message });
 // The seller's log says which copy it is and how to repair it.
-const NO_COPY = unavailable('The seller cannot serve this dataset at the moment. Try again later.');
-const NO_ROW_PRICE = { error: 'DATASET_UNIT_PRICE', message: 'This dataset has no price per row. Its card says what the whole of it costs.' };
+const NO_COPY = { error: 'DATASET_UNAVAILABLE', message: 'The seller cannot serve this dataset at the moment. Try again later.' };
 
 /** A look at a published copy. One that is damaged or can't be read gives NO_COPY, not a part of the answer. */
 async function scanned(scan) {
@@ -343,30 +307,6 @@ async function scanned(scan) {
 
 /** The copy that a record of the catalog names, or NO_COPY. */
 const copyOf = (seller, record) => scanned(() => publishedCopy(seller.agentDir, record) || NO_COPY);
-
-/** Whether a row fits, by the rules of the SDK, or why the question doesn't fit these fields. */
-function matcherFor({ where, q }, fields) {
-  const checked = checkQuestion({ buy: 'rows', where, q }, fields);
-  return checked.ok ? { match: rowTest(checked.question, fields) } : { error: 'DATASET_TERMS', message: checked.message };
-}
-
-function decodeTermsParam(raw) {
-  if (typeof raw !== 'string' || raw === '') {
-    return { ok: false, message: 'quote=1 needs terms=<base64url of the canonical terms {"v":2,"dataset":…,"where":[…]}>.' };
-  }
-  if (raw.length > MAX_TERMS_PARAM_CHARS || !/^[A-Za-z0-9_-]+$/.test(raw)) return { ok: false, message: 'terms is not base64url.' };
-  let text;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(raw, 'base64url'));
-  } catch {
-    return { ok: false, message: 'terms is not UTF-8.' };
-  }
-  try {
-    return { ok: true, text, value: JSON.parse(text) };
-  } catch {
-    return { ok: false, message: 'terms is not JSON.' };
-  }
-}
 
 /**
  * getUnitPrice for a door over many data agents (fix round 1, M3): a job is priced at ITS seller's listed per-row
@@ -427,40 +367,11 @@ const OPEN_TS_SKEW_S = 300;
 const DATA_OPEN_BODY_LIMIT = 4096;
 
 // Final fix wave (I-2 residual): an open whose key is a primary address of the buyer it claims may be made this many
-// times a minute per buyer identity; and the door reads at most this many jobs a minute from Junction41 per data agent
-// (a kept view or a kept miss is not a read), so the rest of that agent's 30 a minute stays for its own accept and
-// deliver. Over it, the open or page is busy: 503 with Retry-After.
+// times a minute per buyer identity; and the door reads at most this many jobs a minute from Junction41 (a kept view or a
+// kept miss is not a read). It may ask each data agent for one, so the rest of an agent's 30 a minute stays for its own
+// accept and deliver. Over it, the open or page is busy: 503 with Retry-After.
 const OPEN_PER_BUYER_PER_MINUTE = 10;
 const JOB_READS_PER_MINUTE = 10;
-const JOB_READ_AGENTS_MAX = 1024;
-
-/**
- * Per data agent, job reads a window. admit(agents): when every agent named has a read left, each is charged one and
- * { ok: true }; else nothing is charged and { ok: false, retryAfter } (seconds until the last of them has one again).
- */
-function createJobReadLimit({ perWindow = JOB_READS_PER_MINUTE, windowMs = QUOTE_WINDOW_MS, now = Date.now } = {}) {
-  const agents = new Map();
-  return {
-    admit(names) {
-      const t = now();
-      const windows = [...new Set(names.map((n) => String(n || '')))].map((key) => {
-        let w = agents.get(key);
-        if (!w || t - w.start >= windowMs) {
-          if (!w && agents.size >= JOB_READ_AGENTS_MAX) agents.delete(agents.keys().next().value);
-          w = { start: t, n: 0 };
-          agents.set(key, w);
-        }
-        return w;
-      });
-      const spent = windows.filter((w) => w.n >= perWindow);
-      if (spent.length > 0) {
-        return { ok: false, retryAfter: Math.max(...spent.map((w) => Math.max(1, Math.ceil((w.start + windowMs - t) / 1000)))) };
-      }
-      for (const w of windows) w.n += 1;
-      return { ok: true };
-    },
-  };
-}
 
 function createOrchardDoor({
   getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
@@ -552,33 +463,20 @@ function createOrchardDoor({
     return { job, exp, terms };
   }
 
-  // The legacy calls read the job as before (getJob(jobId)); a catalog route names its seller, so the dispatcher
-  // reads the job through that data agent. A paid job's view is kept JOB_VIEW_TTL_MS (final fix wave, I-1 a): it is the
-  // same job whichever agent read it (each route still checks its seller), and it is checked again on every use (the
-  // review window closes while it is kept).
-  // A job not found or not paid is kept JOB_MISS_TTL_MS per route (I-2): the seller a route names is part of the key,
-  // so a miss through one data agent never hides the job from its own seller's route. A failed read is not kept.
-  // A read that is neither kept view nor kept miss spends one of JOB_READS_PER_MINUTE (I-2 residual): a route that
-  // names its seller, that data agent's; one that names none (the open, the legacy page), every data agent's, since
-  // the dispatcher may read it through each of them. Over it: { error: 'DATASET_BUSY', retryAfter }, and no read.
+  // A paid job's view is kept JOB_VIEW_TTL_MS (final fix wave, I-1 a), and is checked again on every use (the review window
+  // closes while it is kept). A job not found or not paid is kept JOB_MISS_TTL_MS (I-2). A failed read is not kept.
+  // A read that is neither kept view nor kept miss spends one of JOB_READS_PER_MINUTE (I-2 residual). Over it:
+  // { error: 'DATASET_BUSY', retryAfter }, and no read.
   const jobViews = createLru(JOB_CACHE_MAX);
   const jobMisses = createLru(JOB_CACHE_MAX);
-  const jobReads = createJobReadLimit({ now });
-  function readersOf(seller) {
-    if (seller) return [seller];
-    let list;
-    try { list = typeof sellers === 'function' ? sellers() : sellers; } catch { list = null; }
-    const named = Array.isArray(list) ? list.map((s) => s && s.iAddress).filter((a) => typeof a === 'string' && a) : [];
-    return named.length > 0 ? named : [''];
-  }
-  async function paidJob(jobId, seller) {
+  const jobReads = createMissLimit({ perWindow: JOB_READS_PER_MINUTE, now });
+  async function paidJob(jobId) {
     const id = String(jobId);
     const kept = jobViews.get(id);
     if (kept && now() - kept.at < JOB_VIEW_TTL_MS) return paidView(kept.job);
-    const missKey = `${seller || ''}|${id}`;
-    const missed = jobMisses.get(missKey);
+    const missed = jobMisses.get(id);
     if (missed !== undefined && now() - missed < JOB_MISS_TTL_MS) return null;
-    const allowed = jobReads.admit(readersOf(seller));
+    const allowed = jobReads.take('all');
     if (!allowed.ok) {
       return {
         error: 'DATASET_BUSY',
@@ -586,10 +484,10 @@ function createOrchardDoor({
         message: `The seller's door has read its share of jobs from Junction41 this minute. Try again in ${allowed.retryAfter} s.`,
       };
     }
-    const job = seller ? await getJob(jobId, { seller }) : await getJob(jobId);
+    const job = await getJob(jobId);
     const view = paidView(job);
     if (view) jobViews.set(id, { at: now(), job });
-    else jobMisses.set(missKey, now());
+    else jobMisses.set(id, now());
     return view;
   }
 
@@ -614,13 +512,8 @@ function createOrchardDoor({
   const quoteMisses = createMissLimit({ now });
   const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
   const openBuyerLimit = createMissLimit({ perWindow: OPEN_PER_BUYER_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
-  // A paid job's served-row count, min(matching, bought), per content, fields, terms and rows bought (I-1 c).
-  const paidCounts = createLru(QUOTE_COUNT_CACHE_MAX);
 
-  /** The key of a catalog dataset's count: the copy's content, the published fields, the terms. */
-  const countKeyOf = (copy, rec, termsHash) => ['rows', copy.sha256, sha256Hex(JSON.stringify(rec.fields)), termsHash].join('|');
-
-  /** Every scan of a dataset file (quote or paid page, catalog or legacy) holds one slot of the gate; full is busy. */
+  /** Every scan of a dataset file (a quote, a price or a paid page) holds one slot of the gate; full is busy. */
   async function gated(scan, gate = scanGate) {
     const slot = gate.acquire();
     if (!slot) return { error: 'DATASET_BUSY', retryAfter: SCAN_BUSY_RETRY_AFTER_S, message: 'The door is reading other requests. Try again shortly.' };
@@ -651,14 +544,6 @@ function createOrchardDoor({
       if (counted && !counted.error) quoteCounts.set(key, counted.count);
       return counted;
     });
-  }
-
-  async function quoteCount(copy, match, rec, termsHash, clientIp) {
-    return limitedCount(countKeyOf(copy, rec, termsHash), clientIp, () => scanned(async () => {
-      let count = 0;
-      await scanRows(copy.rowsFile, match, () => { count += 1; });
-      return { count };
-    }));
   }
 
   /** The legacy quote's count (the door's one legacy file; a missing file throws, as before, and the route answers the card). */
@@ -742,25 +627,15 @@ function createOrchardDoor({
       });
       return { token };
     },
-    /** The legacy route: the `default` dataset only (v1 terms, or v2 terms naming `default` with a question). */
+    /** The paid rows of the `default` dataset. */
     async rowsForToken(token, query) {
       const body = readDatasetToken(token, secret);
       if (!body || Date.now() > Number(body.exp)) return null;
       const paid = await paidJob(body.jobId);
       if (paid && paid.error) return paid;
       if (!paid) return null;
-      if (paid.terms.version === 2 && paid.terms.dataset !== DEFAULT_DATASET_ID) return null;
       if (paid.terms.hash !== body.hash) return null;
       if (!buyerMatches(paid.job, body.buyer)) return null;
-      // Task 8 fix round 1: a v2 job naming `default` is served by its question only. The legacy dataset declares no
-      // fields here, so conditions cannot be applied, and it is never sold whole (Junction41's rule): both are refused
-      // to the job's own bearer, never answered with every row.
-      if (paid.terms.version === 2 && paid.terms.where.length > 0) {
-        return { error: 'DATASET_TERMS', message: 'This job sets conditions on the legacy dataset, which declares no fields at this door. No rows are returned.' };
-      }
-      if (paid.terms.version === 2 && !paid.terms.normalized.q) {
-        return { error: 'DATASET_TERMS_REQUIRED', message: 'The legacy dataset is sold by a question or a condition, not whole. No rows are returned.' };
-      }
       if (query && typeof query.get === 'function') {
         const asked = normalizeDatasetTerms({
           color: query.get('color'), kind: query.get('kind'), taste: query.get('taste'), q: query.get('q'),
@@ -773,8 +648,7 @@ function createOrchardDoor({
       }
       // The price is the one the job was hired at (M-8), else read now (it may ask Junction41); the count and the page
       // then hold one slot of the scan gate.
-      const hired = hiredPricing(paid.job);
-      const price = hired ? hired.amount : await unitPriceNow({ job: paid.job });
+      const price = hiredPrice(paid.job) ?? await unitPriceNow({ job: paid.job });
       return gated(async () => {
         const counted = await matchCount(paid.terms.normalized);
         if (counted && counted.error) return counted;
@@ -848,39 +722,6 @@ function createOrchardDoor({
       const rec = recordOf(seller, datasetId);
       return rec ? publicDatasetCard({ seller: iAddress, record: rec }) : null;
     },
-    /**
-     * A count and a price for v2 terms (base64url of their canonical JSON), never a row. null when the agent or the
-     * dataset is unknown; { error } when the terms are refused, it has no price per row, or its copy cannot be read.
-     */
-    async quoteDataset(iAddress, datasetId, termsParam, { clientIp } = {}) {
-      const seller = sellerOf(iAddress);
-      if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
-      const rec = recordOf(seller, datasetId);
-      if (!rec) return null;
-      if (!rec.pricing) return NO_ROW_PRICE;
-      const decoded = decodeTermsParam(termsParam);
-      if (!decoded.ok) return { error: 'DATASET_TERMS', message: decoded.message };
-      const checked = checkV2Terms(decoded.value, { datasetId, fields: rec.fields });
-      if (!checked.ok) return { error: 'DATASET_TERMS', message: checked.message };
-      const m = matcherFor(checked.terms, rec.fields);
-      if (m.error) return m;
-      const copy = await copyOf(seller, rec);
-      if (copy === NO_COPY) return NO_COPY;
-      const counted = await quoteCount(copy, m.match, rec, checked.hash, clientIp);
-      if (counted.error) return counted;
-      // Final fix wave (I-1 d): one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows, so a larger question has no price.
-      if (counted.count > MAX_DATASET_ROWS_PER_HIRE) {
-        return {
-          error: 'DATASET_QUOTE_TOO_LARGE',
-          message: `This question matches ${counted.count.toLocaleString('en-US')} rows; one hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')}. Narrow the filter.`,
-          matchCount: counted.count,
-          maxRows: MAX_DATASET_ROWS_PER_HIRE,
-        };
-      }
-      const quote = quoteDatasetPrice({ matchCount: counted.count, pricing: rec.pricing });
-      if (!quote.ok) return { error: quote.code, message: quote.message };
-      return { quote: true, dataset: datasetId, unit: quote.unit, unitPrice: quote.unitPrice, currency: quote.currency, matchCount: quote.matchCount, units: quote.units, amount: quote.amount };
-    },
     /** Whose webhook secret signs what Junction41 asks this seller, or null when no data agent here has that i-address. */
     agentIdAt(iAddress) {
       const seller = sellerOf(iAddress);
@@ -908,110 +749,6 @@ function createOrchardDoor({
       const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question, { start: start !== false }));
       if (size.error || size.counting) return size;
       return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };
-    },
-    /**
-     * The paid rows of a v2 job for this dataset of this seller: the bearer's job must be paid, in its review window,
-     * sold by the agent at that i-address, for this dataset, with the hash the bearer carries. null otherwise (the
-     * route answers with the public card).
-     */
-    async rowsForDataset(iAddress, datasetId, token, query) {
-      const seller = sellerOf(iAddress);
-      if (!seller || !DATASET_ID_RE.test(String(datasetId))) return null;
-      const body = readDatasetToken(token, secret);
-      if (!body || Date.now() > Number(body.exp)) return null;
-      const paid = await paidJob(body.jobId, iAddress);
-      if (paid && paid.error) return paid;
-      if (!paid) return null;
-      if (paid.job.sellerVerusId !== iAddress) return null;
-      const terms = paid.terms;
-      if (terms.version !== 2 || terms.dataset !== datasetId) return null;
-      if (terms.hash !== body.hash) return null;
-      if (!buyerMatches(paid.job, body.buyer)) return null;
-      if (query && typeof query.get === 'function') {
-        const asked = query.get('terms');
-        if (asked != null && asked !== '') {
-          const decoded = decodeTermsParam(asked);
-          if (!decoded.ok || decoded.text !== terms.canonical) return null;
-        }
-      }
-      const rec = recordOf(seller, datasetId);
-      if (!rec) return unavailable('This dataset is not in the seller\'s published catalog.');
-      if (rec.kind !== 'rows') return unavailable('This dataset is a file and has no rows.');
-      const m = matcherFor(terms, rec.fields);
-      if (m.error) return { ...m, message: `The paid terms do not fit this dataset's published fields: ${m.message}` };
-      const copy = await copyOf(seller, rec);
-      if (copy === NO_COPY) return NO_COPY;
-      // Fix round 1 (I2): the job bought floor(amount / per-row price) rows, in the dataset's currency. It is served the
-      // first that many matching rows in file order, so rows the seller adds later never make a paid job short. The
-      // price is the one the job was hired at (final fix wave, M-3), else the catalog's now (a job from before it was
-      // recorded).
-      const pricing = hiredPricing(paid.job) || rec.pricing;
-      if (!pricing) return NO_ROW_PRICE;
-      if (!sameCurrency(paid.job.currency, pricing.currency)) {
-        return {
-          error: 'DATASET_CURRENCY_MISMATCH',
-          message: `This dataset is priced in ${pricing.currency}; the job is in ${paid.job.currency || 'no currency'}. No rows are returned.`,
-        };
-      }
-      const bought = paidDatasetRows({ paid: paid.job.amount, pricing });
-      if (!bought.ok) return { error: bought.code, message: bought.message };
-      if (bought.rows === 0) {
-        return {
-          error: 'PAYMENT_SHORT',
-          message: `This dataset is ${bought.unitPrice} ${bought.currency} a row. The payment does not cover one row, so no rows are returned.`,
-          unit: bought.unit, unitPrice: bought.unitPrice, currency: bought.currency, units: 0, amount: '0.00000000',
-        };
-      }
-      // How many of the paid rows there are (min(matching, bought)): from the quote's count of these terms or a kept
-      // paid count, both per content (final fix wave, I-1 c). Unknown, this page's pass counts them (it stops at the
-      // paid count) and keeps the number; known, the pass stops at this page's end, and a page past the paid rows reads
-      // nothing. Each pass holds one slot of the scan gate. A page that waits while another edition is published is
-      // served from the one it began with: the rows and the count are of one copy.
-      const countKey = countKeyOf(copy, rec, terms.hash);
-      const paidKey = `${countKey}|${bought.rows}`;
-      const knownTotal = () => {
-        const quoted = quoteCounts.get(countKey);
-        return quoted !== undefined ? Math.min(quoted, bought.rows) : paidCounts.get(paidKey);
-      };
-      let total = knownTotal();
-      const start = pageOffset(query);
-      const items = [];
-      if (total === undefined || start < total) {
-        let served = 0;
-        const failed = await gated(() => scanned(async () => {
-          total = knownTotal(); // another page may have counted while this one waited
-          if (total !== undefined && start >= total) return null;
-          const stopAt = total === undefined ? bought.rows : Math.min(start + MAX_DATASET_ROWS, total);
-          const end = Math.min(start + MAX_DATASET_ROWS, stopAt);
-          await scanRows(copy.rowsFile, m.match, (row) => {
-            if (served >= start && served < end) items.push(row);
-            served += 1;
-            return served < stopAt;
-          });
-          if (total === undefined) {
-            total = served;
-            paidCounts.set(paidKey, total);
-          }
-          return null;
-        }));
-        if (failed) return failed;
-      }
-      const offset = Math.min(start, total);
-      const next = offset + items.length;
-      return {
-        dataset: datasetId,
-        count: total,
-        items,
-        offset,
-        nextOffset: next < total ? next : null,
-        truncated: next < total,
-        unit: bought.unit,
-        unitPrice: bought.unitPrice,
-        currency: bought.currency,
-        units: total,
-        amount: formatVrsc(total * bought.unitPriceSats),
-        paidRows: bought.rows,
-      };
     },
   };
 }

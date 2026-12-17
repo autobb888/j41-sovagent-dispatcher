@@ -40,28 +40,6 @@ function datasetDeliveryHash(job) {
   return datasetTermsHash(terms || {});
 }
 
-// ── v2 terms (stage 2A Task 8, design 2026-12-15 §3.4) ─────────────────────────────────────────────────────────
-// A catalog dataset's terms: {"v":2,"dataset":id,"where":[{field,op,value}],"q":text}, q omitted when empty. The buyer
-// posts these terms as they are (v included); the hash is sha256 of their JCS text, built here only (the rules that
-// accept them are dataset-filter.js checkV2Terms, which calls this builder). Pinned by the backend's goldens
-// (test/fixtures/dataset-terms-goldens-before-sales.json). The v1 bytes above do not change.
-const DATASET_TERMS_V2 = 2;
-
-/**
- * The canonical v2 terms, their JCS text and its sha256. Takes the parts as given (check them first with
- * checkV2Terms): each condition is copied as {field, op, value}; q is left out when it is '' or absent.
- * @param {{dataset:string, where:Array<{field:string, op:string, value:*}>, q?:string}} input
- * @returns {{terms:object, canonical:string, hash:string}}
- */
-function datasetTermsV2(input = {}) {
-  const where = (Array.isArray(input.where) ? input.where : [])
-    .map((c) => ({ field: c.field, op: c.op, value: Array.isArray(c.value) ? [...c.value] : c.value }));
-  const terms = { v: DATASET_TERMS_V2, dataset: input.dataset, where };
-  if (typeof input.q === 'string' && input.q !== '') terms.q = input.q;
-  const canonical = canonicalize(terms);
-  return { terms, canonical, hash: crypto.createHash('sha256').update(canonical, 'utf8').digest('hex') };
-}
-
 /** What the hire of a `default` dataset posts as datasetTerms, without v, and the hash in its signed line, with the server's v:1. */
 function hireTerms(input = {}) {
   return {
@@ -103,7 +81,5 @@ module.exports = {
   hasDatasetFilter,
   descriptionCarriesFilter,
   jobLineWithDataFilter,
-  DATASET_TERMS_V2,
-  datasetTermsV2,
   hireTerms,
 };

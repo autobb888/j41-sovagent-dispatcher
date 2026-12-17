@@ -20,3 +20,9 @@ test('the public card is only the hire steps, even if the file still has rows', 
   assert.equal(blob.includes('Red Delicious'), false);
   assert.equal(blob.includes(doc.items[0].kind), false);
 });
+
+test('the card of a retired dataset says so, and names no command to buy it', () => {
+  const { publicDatasetCard } = require('../src/orchard-dataset');
+  const card = publicDatasetCard({ seller: 'iSeller', record: { datasetId: 'apples', status: 'retired', pricing: { currency: 'VRSCTEST', amount: '0.001' } } });
+  assert.deepEqual([card.dataset, card.hire, card.note], ['apples', undefined, 'This dataset is retired: it is not for sale.']);
+});

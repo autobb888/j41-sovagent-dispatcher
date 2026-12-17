@@ -7,6 +7,9 @@
   is never saved, and the message says what is wrong and how to open a dispute. `hire --pay` ends with the data.
 - New: `data-purchases <buyer>` lists what was ordered, and how to go on with it. `doctor` names what is paid and not opened.
   `start` goes on with a purchase whose command was stopped after the payment.
+- A seller's program gives out no rows of a catalog dataset at `/j41/datasets/<i-address>/<id>` any more, and no price for a
+  question there: that address has the dataset's public card. What is sold comes from Junction41, sealed to its buyer. The
+  older single dataset (`default`) is sold and read as before.
 
 ## Pending (not yet versioned) — datasets are published as numbered editions
 
@@ -15,7 +18,7 @@
 list` and the log say so. The older single dataset (`default`) is not affected.
 
 - `datasets publish` copies each dataset's file to `datasets/editions/<id>/<number>/` and the catalog names the number,
-  its day, its size and its hashes. Quotes, paid rows and data contracts are answered from that copy: editing the file
+  its day, its size and its hashes. Prices, sales and data contracts are answered from that copy: editing the file
   changes nothing until the next publish. A published number stands for one content, so a changed file or other
   `fields` need the next number (`DATASET_EDITION_CHANGED_FILE`), and a lower one is refused (`DATASET_EDITION_LOWER`).
   The edition that a publish takes off sale is kept for 48 hours more. If the identity update never arrives, they

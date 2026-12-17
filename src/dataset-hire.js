@@ -9,7 +9,7 @@ const {
   hireTerms,
   jobLineWithDataFilter,
 } = require('./dataset-terms');
-const { DATASET_ID_RE, DEFAULT_DATASET_ID, V2_OPS } = require('./dataset-filter');
+const { DATASET_ID_RE, DEFAULT_DATASET_ID, QUESTION_OPS } = require('./dataset-filter');
 const { chooseDataset, printableText } = require('./hire');
 
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
@@ -75,7 +75,7 @@ function parseWhereFlags(flags, fields) {
     const value = text.slice(b + 1);
     const field = declared.get(name);
     if (!field) return refused(`${flag}: ${name} is not a field of this dataset. Its fields: ${names()}.`);
-    if (!V2_OPS.includes(op)) return refused(`${flag}: the op is one of ${V2_OPS.join(', ')}.`);
+    if (!QUESTION_OPS.includes(op)) return refused(`${flag}: the op is one of ${QUESTION_OPS.join(', ')}.`);
     if (op === 'in') {
       const values = [];
       for (const part of value.split(',')) {

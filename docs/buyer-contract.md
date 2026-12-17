@@ -22,7 +22,7 @@ j41-dispatcher artifacts <buyer> <job-id> --out <dir> --yes --json
 
 Labour writes the delivery zip, its entries, and the full delivery message as `notice.txt`. Each file has `sha256` and `bytes`. A sealed zip is `README.txt` plus `seal.bin`. `sealed: true` means `seal.bin` was not decrypted.
 
-A dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job (a catalog hire buys at most 20,000 rows, 200 pages). The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
+The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job (a catalog hire buys at most 20,000 rows, 200 pages). The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
 
 A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bundle. `rental-access` is a different command and is the only one that writes the SSH private key.
 
@@ -38,11 +38,11 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `DATA_OPEN_DENIED` | the dataset door refused the buyer |
 | `DATA_OPEN_STALE` | the open's `Ts` is more than five minutes from the door's clock; check the clock |
 | `DATA_OPEN_RATE_LIMITED` | more than 30 opens a minute from this address, or more than 10 for this buyer identity; wait `Retry-After` (the message says how long) |
-| `DATASET_BUSY` (data-open) | the door has made its 10 job reads a minute from Junction41 for this seller; wait `Retry-After` (the message says how long) and open again. The open is not repeated for you |
+| `DATASET_BUSY` (data-open) | the door has made its 10 job reads a minute from Junction41; wait `Retry-After` (the message says how long) and open again. The open is not repeated for you |
 | `DATA_URL_MISSING` | the seller listing has no website |
 | `DATA_ROWS_DENIED` | the row read failed, or the door named a next page that does not move forward |
 
-A dataset row read the door refuses keeps the door's code: `DATASET_CURRENCY_MISMATCH` (a catalog dataset only: the job's currency is not the dataset's), `PAYMENT_SHORT` (a catalog dataset: the payment does not cover one row; the legacy `default` dataset: it does not cover every matching row, and no partial set is served), and `DATASET_BUSY` with `retryAfter` (the door is reading other requests; three asks were not enough).
+A dataset row read the door refuses keeps the door's code: `PAYMENT_SHORT` (the payment does not cover every matching row, and no partial set is served) and `DATASET_BUSY` with `retryAfter` (the door is reading other requests; three asks were not enough).
 
 ### Hiring a dataset
 
@@ -140,8 +140,6 @@ j41-dispatcher data-purchases <buyer> --json
 `data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
-
-A catalog dataset's `data-open --json` adds `dataset`, `paidRows` (the rows the payment bought) and `currency`; `count` is the rows served. `dataset.json` keeps the fields above.
 
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
 

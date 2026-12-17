@@ -3597,7 +3597,7 @@ program
         const { assertDatasetHireAmount } = require('./dataset-price');
         const origin = datasetDoorOrigin(listing);
         if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
-        const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, datasetId: datasetPlan.datasetId, terms: datasetPlan.terms });
+        const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, terms: datasetPlan.terms });
         if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
         const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
         if (!priced.ok) {
@@ -5293,9 +5293,8 @@ program
       }
       const seller = job && (job.sellerVerusId || job.seller);
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchDatasetPage, fetchAllDatasetPages, datasetPathOfJob } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchDatasetPage, fetchAllDatasetPages } = require('./dataset-fetch');
       const origin = datasetDoorOrigin(listing);
-      // Stage 2A Task 8: a catalog dataset's rows at /j41/datasets/<i-address>/<id>; `default` at the legacy path.
       // --all (final fix wave, I-1 b): every page with one open and its one bearer, honouring a busy door's wait.
       const fetchOpts = {
         origin,
@@ -5304,7 +5303,6 @@ program
         network: J41_NETWORK,
         offset: options.offset,
         signMessage,
-        ...datasetPathOfJob(job),
       };
       const page = await (options.all ? fetchAllDatasetPages(fetchOpts) : fetchDatasetPage(fetchOpts));
       if (!page.ok) {
@@ -5320,7 +5318,6 @@ program
           code: 'DATA_OPEN',
           jobId,
           token: page.token,
-          ...(page.dataset ? { dataset: page.dataset, paidRows: page.paidRows, currency: page.currency } : {}),
           count: page.count,
           units: page.units,
           unitPrice: page.unitPrice,
@@ -5330,11 +5327,8 @@ program
           items: page.items,
         });
       } else {
-        // A catalog page: the payment bought paidRows rows, and count of them match and are served.
         const here = page.pages != null ? `These ${page.pages} page(s) have ${page.items.length}.` : `This page has ${page.items.length}.`;
-        console.log(page.dataset
-          ? `Dataset ${page.dataset}: the payment bought ${page.paidRows} row(s) at ${page.unitPrice} each; ${page.count} are served. ${here}`
-          : `Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. ${here}`);
+        console.log(`Paid ${page.amount} for ${page.units} row(s) at ${page.unitPrice} each. ${here}`);
         console.log(JSON.stringify(page.items, null, 2));
         if (page.nextOffset != null) console.log(`Next page: j41-dispatcher data-open ${buyerAgentId} ${jobId} --offset ${page.nextOffset}`);
       }
@@ -5400,7 +5394,7 @@ program
       if (!plan.ok) fail(plan.code, plan.message, { jobId: job.id, status: plan.status, artifactsVersion: plan.artifactsVersion, sealed: false });
       const seller = job.sellerVerusId || job.seller;
       const listing = seller ? await agent.client.getAgent(seller) : null;
-      const { datasetDoorOrigin, fetchAllDatasetPages, datasetPathOfJob } = require('./dataset-fetch');
+      const { datasetDoorOrigin, fetchAllDatasetPages } = require('./dataset-fetch');
       const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
       // Final fix wave (I-1 b): every page of the paid rows, one open and its one bearer, honouring a busy door's wait.
       const page = await fetchAllDatasetPages({
@@ -5410,7 +5404,6 @@ program
         network: J41_NETWORK,
         offset: options.offset,
         signMessage,
-        ...datasetPathOfJob(job),
       });
       if (!page.ok) {
         fail(page.code, page.message, {
@@ -8933,18 +8926,11 @@ program
           dataAgents: () => state.agents.filter(isDataAgent),
           clientOf: async (dataAgent) => (await getAgentSession(state, dataAgent)).client,
         }),
-        // Stage 2A Task 7: one door serves every data agent; a catalog route picks the agent by its i-address.
+        // One door serves every data agent; a catalog route picks the agent by its i-address.
         sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
           .map((a) => ({ iAddress: a.iAddress, agentId: a.id, agentDir: path.join(AGENTS_DIR, a.id) })),
-        async getJob(jobId, opts) {
-          // A catalog route names the selling identity: the job is read through that data agent only.
-          if (opts && opts.seller) {
-            const named = state.agents.find((a) => isDataAgent(a) && a.iAddress === opts.seller);
-            if (!named) return null;
-            const seller = await getAgentSession(state, named);
-            return seller.client.getJob(jobId);
-          }
-          // The legacy route and data-open: each data agent in turn (one agent: exactly as before; its error is
+        async getJob(jobId) {
+          // Each data agent in turn (one agent: exactly as before; its error is
           // thrown). A job that is not an agent's is not found through it.
           const dataAgents = state.agents.filter(isDataAgent);
           if (dataAgents.length === 0) return null;

@@ -15,7 +15,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { canonicalize } = require('json-canonicalize');
 const P = require('verus-typescript-primitives');
 const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
@@ -670,7 +669,6 @@ test('cli.js registers datasets publish|list and serves every data agent through
   assert.doesNotMatch(publish, /go together/, 'no flag is required to create the entry');
   const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('}));', src.indexOf('createOrchardDoor({')));
   assert.match(door, /sellers:/, 'the door is told every data agent');
-  assert.match(door, /opts && opts\.seller/, 'a catalog route reads the job through the agent it names');
   assert.match(door, /getUnitPrice: unitPriceByAgent\(\{/, 'a legacy job is priced at its own agent\'s price (fix round 1, M3)');
   assert.match(door, /identityAddresses: primaryAddressesVia\(\{/, 'data-open checks the signer is the buyer (fix round 1, security)');
 });
@@ -1087,51 +1085,43 @@ const CONTRACT_TERMS = { modes: ['pass'], unit: 'query', termOptions: [{ days: 3
 const BY_CONTRACT = { ...ORCHARD, contract_terms: CONTRACT_TERMS };
 const REDS = [{ field: 'color', op: 'eq', value: 'red' }];
 
-/** A door and a contract handler on one agent's folder, as the dispatcher runs them, and a paid job for each dataset. */
-async function sellerAt(dir) {
-  const terms = (dataset, where, q) => ({ dataset, v: 2, where, ...(q ? { q } : {}) });
-  const canonical = (t) => canonicalize(t);
-  const jobs = Object.fromEntries(['orchard-2026', 'pears'].map((id) => [id, {
-    id, sellerVerusId: SELLER, buyerVerusId: 'buyer@', amount: '1', currency: 'VRSCTEST', payment: { verified: true },
-    reviewWindowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-    datasetTerms: { v: 2, datasetId: id, canonical: canonical(terms(id, REDS)), hash: sha256(canonical(terms(id, REDS))) },
-  }]));
+/** A door and a contract handler on one agent's folder, as the dispatcher runs them. */
+function sellerAt(dir) {
   const door = createOrchardDoor({
     docPath: path.join(__dirname, '../templates/orchard-apples.json'), unitPrice: '0.0001', secret: 'served', verifyMessage: () => true,
-    getJob: async (id) => jobs[id], sellers: [{ iAddress: SELLER, agentDir: dir }], identityAddresses: async () => ['Rbuyer'],
+    getJob: async () => null, sellers: [{ iAddress: SELLER, agentDir: dir }],
   });
-  const tokens = {};
-  for (const id of Object.keys(jobs)) {
-    tokens[id] = (await door.openGrant({ jobId: id, timestamp: Math.floor(Date.now() / 1000), signature: 's', address: 'Rbuyer', buyer: 'buyer@' })).token;
-  }
   const datasets = agentDatasets(dir);
   const handler = createDataHandler({ datasets: (id) => datasets.resolve(id), scanGate: createScanGate() });
   return {
     door,
-    quote: (id, where = REDS, q) => door.quoteDataset(SELLER, id, Buffer.from(canonical(terms(id, where, q))).toString('base64url')),
-    paid: (id) => door.rowsForDataset(SELLER, id, tokens[id], new URLSearchParams()),
+    /** How many rows a question is, for Junction41. The edition on sale, if none is named. */
+    async count(id, where = REDS, q) {
+      const r = await door.priceQuestion(SELLER, id, { edition: door.datasetCard(SELLER, id).edition.number, question: { buy: 'rows', where, ...(q ? { q } : {}) } });
+      return r.error || r.rows;
+    },
     async ask(id, where = REDS, q) {
       const r = await handler.answer({ kind: 'data', datasetId: id }, JSON.stringify({ where, ...(q ? { q } : {}) }));
       return r.bytes ? { status: r.status, ...JSON.parse(r.bytes.toString('utf8')) } : r;
     },
   };
 }
-const idsOf = (r) => (r.items || r.rows || []).map((row) => row.id);
+const idsOf = (r) => (r.rows || []).map((row) => row.id);
 
-test('an edit of the seller\'s file changes nothing for buyers until the next publish: not a quote, not paid rows, not a contract query', async () => {
+test('an edit of the seller\'s file changes nothing for buyers until the next publish: not a price, and not a contract query', async () => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [BY_CONTRACT, PEARS] });
   try {
     assert.equal((await h.run()).ok, true);
     h.confirm();
-    const now = async (s) => [(await s.quote('orchard-2026')).matchCount, idsOf(await s.paid('orchard-2026')), idsOf(await s.ask('orchard-2026'))];
-    const running = await sellerAt(h.dir);
-    const first = [4, [0, 3, 6, 9], [0, 3, 6, 9]];
+    const now = async (s) => [await s.count('orchard-2026'), idsOf(await s.ask('orchard-2026'))];
+    const running = sellerAt(h.dir);
+    const first = [4, [0, 3, 6, 9]];
     assert.deepEqual(await now(running), first);
     const live = path.join(h.dir, 'data', 'orchard.json');
     for (const edit of [() => fs.writeFileSync(live, JSON.stringify({ items: apples(24) })), () => fs.writeFileSync(live, 'half of a fi'), () => fs.rmSync(live)]) {
       edit();
       assert.deepEqual(await now(running), first);
-      assert.deepEqual(await now(await sellerAt(h.dir)), first, 'also in a program that starts now');
+      assert.deepEqual(await now(sellerAt(h.dir)), first, 'also in a program that starts now');
     }
     // A number and fields in the config that are not published yet change nothing either.
     fs.writeFileSync(live, JSON.stringify({ items: apples(24) }));
@@ -1140,18 +1130,18 @@ test('an edit of the seller\'s file changes nothing for buyers until the next pu
     declare(h.dir, [{ ...BY_CONTRACT, edition: 2 }, PEARS]);
     assert.equal((await h.run()).ok, true);
     const reds = [0, 3, 6, 9, 12, 15, 18, 21];
-    assert.deepEqual(await now(running), [8, reds, reds], 'the new edition, without a restart');
+    assert.deepEqual(await now(running), [8, reds], 'the new edition, without a restart');
   } finally {
     h.done();
   }
 });
 
-test('a copy that is missing or damaged: not quoted, not served, not contracted, and said once; the other datasets go on; publishing repairs it', async (t) => {
+test('a copy that is missing or damaged: not priced, not contracted, and said once; the other datasets go on; publishing repairs it', async (t) => {
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [BY_CONTRACT, { ...PEARS, contract_terms: CONTRACT_TERMS }] });
   try {
     assert.equal((await h.run()).ok, true);
     h.confirm();
-    const s = await sellerAt(h.dir);
+    const s = sellerAt(h.dir);
     const copy = path.join(h.dir, 'datasets', 'editions', 'orchard-2026', '1');
     const rows = path.join(copy, 'rows.jsonl');
     const cut = (bytes) => bytes.subarray(0, bytes.length - 1);
@@ -1167,20 +1157,18 @@ test('a copy that is missing or damaged: not quoted, not served, not contracted,
       const log = t.mock.method(console, 'error', () => {});
       for (let i = 0; i < 2; i++) {
         // Other questions each time: an answer that is remembered needs no copy.
-        assert.equal((await s.quote('orchard-2026', [{ field: 'weight_g', op: 'gte', value: i }], what.includes('size') ? 'a' : 'b')).error, 'DATASET_UNAVAILABLE', what);
-        assert.equal((await s.paid('orchard-2026')).error, 'DATASET_UNAVAILABLE', what);
+        assert.equal(await s.count('orchard-2026', [{ field: 'weight_g', op: 'gte', value: i }], what.includes('size') ? 'a' : 'b'), 'DATASET_UNAVAILABLE', what);
         assert.deepEqual(await s.ask('orchard-2026'), { unavailable: true }, what);
       }
       const said = log.mock.calls.map((c) => c.arguments.join(' '));
       log.mock.restore();
       assert.equal(said.length, 1, `${what}: ${said.join('\n')}`);
       assert.match(said[0], new RegExp(`orchard-2026.*j41-dispatcher datasets publish ${path.basename(h.dir)} --yes`));
-      assert.equal((await s.quote('pears')).matchCount, 10);
-      assert.equal((await s.paid('pears')).count, 10);
+      assert.equal(await s.count('pears'), 10);
       assert.equal((await s.ask('pears')).total, 10);
       const repaired = await h.run();
       assert.equal(repaired.unchanged, true, repaired.message);
-      assert.deepEqual(idsOf(await s.paid('orchard-2026')), [0, 3, 6, 9], `${what}, then repaired`);
+      assert.equal(await s.count('orchard-2026'), 4, `${what}, then repaired`);
       assert.deepEqual(idsOf(await s.ask('orchard-2026')), [0, 3, 6, 9]);
     }
   } finally {
@@ -1397,16 +1385,14 @@ test('a catalog from before editions serves none of its datasets, and says once 
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [BY_CONTRACT] });
   try {
     assert.equal((await h.run()).ok, true);
-    const s = await sellerAt(h.dir);
+    const s = sellerAt(h.dir);
     const doc = JSON.parse(fs.readFileSync(catalogPathFor(h.dir)));
     delete doc.datasets[0].edition;
     delete doc.datasets[0].kind;
     fs.writeFileSync(catalogPathFor(h.dir), JSON.stringify(doc));
     const log = t.mock.method(console, 'error', () => {});
     for (let i = 0; i < 2; i++) {
-      assert.equal(await s.quote('orchard-2026'), null);
       assert.equal(s.door.datasetCard(SELLER, 'orchard-2026'), null);
-      assert.equal((await s.paid('orchard-2026')).error, 'DATASET_UNAVAILABLE');
       assert.deepEqual(await s.ask('orchard-2026'), { unavailable: true });
       assert.equal(sellsDataByContract(h.dir), false);
     }
@@ -1418,30 +1404,24 @@ test('a catalog from before editions serves none of its datasets, and says once 
   }
 });
 
-test('a dataset without a price per row has no quote: the refusal says why, and nothing is counted', async () => {
+test('the card of a file, and of a dataset that is sold only as a whole', async () => {
   const whole = { ...ORCHARD, price: undefined, whole_price: { currency: 'VRSCTEST', amount: '25' } };
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [whole, GUIDE], files: { 'orchard.json': apples(12) } });
   try {
     fs.writeFileSync(path.join(h.dir, 'data', 'guide.pdf'), 'a guide');
     assert.equal((await h.run()).ok, true);
-    const s = await sellerAt(h.dir);
-    for (const id of ['orchard-2026', 'guide']) {
-      const r = await s.quote(id, []);
-      assert.deepEqual([r.error, r.matchCount], ['DATASET_UNIT_PRICE', undefined]);
-      assert.match(r.message, /no price per row/);
-    }
+    const s = sellerAt(h.dir);
     const card = s.door.datasetCard(SELLER, 'guide');
     assert.deepEqual([card.kind, card.wholePrice, card.pricing, card.edition.number], ['file', { currency: 'VRSCTEST', amount: '5' }, undefined, 1]);
     assert.deepEqual([card.fileName, card.mediaType, card.bytes], ['Apple guide.pdf', 'application/pdf', 7]);
     assert.doesNotMatch(JSON.stringify(card), /encrypt|seal/i);
-    assert.doesNotMatch(card.note, /quote=1|returns the rows/, 'nothing about rows that it has not');
-    assert.doesNotMatch(s.door.datasetCard(SELLER, 'orchard-2026').note, /per-row price/);
+    for (const id of ['orchard-2026', 'guide']) assert.equal(s.door.datasetCard(SELLER, id).hire, `j41-dispatcher hire <buyer> ${SELLER} --dataset ${id} --whole --pay`);
   } finally {
     h.done();
   }
 });
 
-test('which rows fit is decided by the SDK\'s shared rules, at the door and in a contract query alike', async () => {
+test('which rows fit is decided by the SDK\'s shared rules, for a price and in a contract query alike', async () => {
   const char = (code) => String.fromCodePoint(code);
   const greek = (...codes) => codes.map(char).join('');
   // The word "road", in capitals and in small letters that end on the other sigma. The sign for kelvin looks like a K.
@@ -1451,14 +1431,14 @@ test('which rows fit is decided by the SDK\'s shared rules, at the door and in a
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [BY_CONTRACT], files: { 'orchard.json': rows } });
   try {
     assert.equal((await h.run()).ok, true);
-    const s = await sellerAt(h.dir);
+    const s = sellerAt(h.dir);
     for (const [where, q, ids] of [
       [[{ field: 'variety', op: 'contains', value: road }], undefined, [1]],
       [[{ field: 'variety', op: 'contains', value: 'k' }], undefined, [3]],
       [[], 'k', [3]],
       [[], 'purple', [5]],
     ]) {
-      assert.equal((await s.quote('orchard-2026', where, q)).matchCount, ids.length, JSON.stringify([where, q]));
+      assert.equal(await s.count('orchard-2026', where, q), ids.length, JSON.stringify([where, q]));
       assert.deepEqual(idsOf(await s.ask('orchard-2026', where, q)), ids, JSON.stringify([where, q]));
     }
   } finally {
@@ -1492,8 +1472,8 @@ test('each edition that was on sale stays for two days, also when the answer abo
     h.confirm();
     assert.match((await publish(2, '2026-12-17T12:00:00Z', { answerIsLost: true })).message, /socket hang up/);
     h.confirm();
-    const s = await sellerAt(h.dir);
-    assert.equal((await s.quote('orchard-2026')).matchCount, 4, 'the door sells edition 2, of 12 apples');
+    const s = sellerAt(h.dir);
+    assert.equal(await s.count('orchard-2026'), 4, 'the door sells edition 2, of 12 apples');
     assert.equal((await publish(3, '2026-12-17T18:00:00Z')).ok, true);
     h.confirm();
     assert.deepEqual(editionsIn(h.dir), ['1', '2', '3']);
@@ -1985,7 +1965,7 @@ test('--new-row-key: only for a key that is gone or damaged, and only when every
     assert.ok(said[0].includes(key) && said[0].includes(kept), said[0]);
     assert.match(said[0], /Save a copy/);
     for (const d of recordsOf(h.dir)) assert.ok(!roots.includes(d.edition.rowsRoot));
-    assert.equal((await (await sellerAt(h.dir)).paid('pears')).count, 10);
+    assert.equal(await sellerAt(h.dir).count('pears'), 10);
 
     // Once it is there it is the key, also after a publish that went wrong further on.
     assert.equal((await h.run({ newRowKey: true })).code, 'DATASET_ROW_KEY_PRESENT');
