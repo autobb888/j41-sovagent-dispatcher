@@ -3,6 +3,9 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { needsKey } = require('./data-purchase-files');
+const { ifThere, makeFolder, create, replace } = require('./disk-files');
+const keystore = require('./keystore');
 
 const SEED_NAME = 'seal-seed.json';
 
@@ -26,25 +29,46 @@ function writeNew(file, obj) {
   fs.chmodSync(file, 0o600);
 }
 
+const seedFile = (agentDir) => path.join(agentDir, SEED_NAME);
+const isSeed = (hex) => /^[0-9a-f]{64}$/i.test(hex || '');
+
+/** The secret, or null if there is none. Throws when it is there and can't be used: no other may take its place. */
 function readSeed(agentDir) {
-  const file = path.join(agentDir, SEED_NAME);
-  if (!fs.existsSync(file)) return null;
-  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!parsed || parsed.v !== 1 || !/^[0-9a-f]{64}$/i.test(parsed.seedHex || '')) {
-    const err = new Error('Seal seed file is not usable');
-    err.code = 'SEAL_SEED';
-    throw err;
+  const file = seedFile(agentDir);
+  const text = ifThere(() => fs.readFileSync(file, 'utf8'));
+  if (text === null) return null;
+  let hex = null;
+  try {
+    const { v, seedHex, encrypted } = JSON.parse(text);
+    if (v === 1) hex = encrypted ? keystore.decryptSecret(keystore.getMasterKey(), encrypted).toString('hex') : seedHex;
+  } catch (e) {
+    if (e.code === 'ELOCKED') throw e;
   }
-  return Buffer.from(parsed.seedHex, 'hex');
+  if (!isSeed(hex)) throw Object.assign(new Error(`${file} is damaged. Put it back from a backup`), { code: 'SEAL_SEED' });
+  return Buffer.from(hex, 'hex');
 }
 
+/**
+ * The secret that the keys for what this agent gets are made from. It is written once, encrypted if the keystore is
+ * unlocked, as the other secrets are. Nobody can make it again, so it isn't replaced while a purchase needs the one before.
+ */
 function ensureSeed(agentDir) {
-  fs.mkdirSync(agentDir, { recursive: true });
-  const existing = readSeed(agentDir);
-  if (existing) return existing;
+  const there = readSeed(agentDir);
+  if (there) return there;
+  if (needsKey(agentDir)) {
+    throw Object.assign(new Error(`${seedFile(agentDir)} is missing, and what this agent bought only opens with it. Put it back from a backup. `
+      + 'If there is none, move the folder data-purchases beside it away, and order again'), { code: 'SEAL_SEED_MISSING' });
+  }
+  makeFolder(agentDir);
   const seed = crypto.randomBytes(32);
-  writeNew(path.join(agentDir, SEED_NAME), { v: 1, seedHex: seed.toString('hex') });
-  return seed;
+  const secret = keystore.isUnlocked() ? { encrypted: keystore.encryptSecret(keystore.getMasterKey(), seed) } : { seedHex: seed.toString('hex') };
+  return create(seedFile(agentDir), JSON.stringify({ v: 1, ...secret })) ? seed : readSeed(agentDir);
+}
+
+/** Reads an encrypted secret now, and returns what writes it plain: for decrypt-keys. */
+function plainSeed(agentDir) {
+  const seed = readSeed(agentDir);
+  return () => { if (seed) replace(seedFile(agentDir), JSON.stringify({ v: 1, seedHex: seed.toString('hex') })); };
 }
 
 /**
@@ -74,5 +98,6 @@ function storeJobKey(agentDir, jobId, addressHex, ivk) {
 
 module.exports = {
   ensureSeed,
+  plainSeed,
   storeJobKey,
 };

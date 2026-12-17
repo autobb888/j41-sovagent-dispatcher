@@ -62,40 +62,13 @@ function datasetTermsV2(input = {}) {
   return { terms, canonical, hash: crypto.createHash('sha256').update(canonical, 'utf8').digest('hex') };
 }
 
-/**
- * What a dataset hire posts as datasetTerms and the hash its signed line carries in DataFilter: v2 terms ({v:2, …})
- * as built by datasetTermsV2; anything else is the legacy filter (posted without v, hashed with the server's v:1).
- */
+/** What the hire of a `default` dataset posts as datasetTerms, without v, and the hash in its signed line, with the server's v:1. */
 function hireTerms(input = {}) {
-  if (input && input.v === DATASET_TERMS_V2) {
-    const built = datasetTermsV2(input);
-    return { version: 2, posted: built.terms, canonical: built.canonical, hash: built.hash };
-  }
   return {
-    version: 1,
     posted: postedDatasetTerms(input),
     canonical: datasetTermsCanonical(input),
     hash: datasetTermsHash(input),
   };
-}
-
-/**
- * Junction41's descriptionLeaksTerms for v2 terms: the public description must not carry the canonical text, the
- * hash, a `field=value` pair of the filter, or be one of its values.
- */
-function descriptionLeaksV2Terms(description, built) {
-  const text = String(description || '');
-  if (!built || !built.terms) return false;
-  if (text.includes(built.canonical) || text.includes(built.hash)) return true;
-  const pairs = [['q', built.terms.q]];
-  for (const c of built.terms.where || []) {
-    for (const v of Array.isArray(c.value) ? c.value : [c.value]) pairs.push([c.field, String(v)]);
-  }
-  for (const [name, value] of pairs) {
-    if (!value) continue;
-    if (text === value || text.includes(`${name}=${value}`)) return true;
-  }
-  return false;
 }
 
 function hasDatasetFilter(input) {
@@ -133,5 +106,4 @@ module.exports = {
   DATASET_TERMS_V2,
   datasetTermsV2,
   hireTerms,
-  descriptionLeaksV2Terms,
 };

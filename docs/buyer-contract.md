@@ -45,7 +45,38 @@ A dataset row read the door refuses keeps the door's code: `DATASET_CURRENCY_MIS
 
 ### Hiring a dataset
 
-`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, and `price` per row with its `currency`. `hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--q <text>] --amount <price> --currency <currency> --yes --json` buys one. `hire` asks the seller's door for the price of the question first: `--amount` must be exactly that price (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The hire's JSON adds `datasetId` and `termsHash`, the hash signed into the hire line. A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`). One hire of a catalog dataset buys at most 20,000 rows: an `--amount` that buys more is `DATASET_HIRE_TOO_LARGE` and a question that matches more `DATASET_QUOTE_TOO_LARGE`, both before anything is signed. The filter's rules are on the SovData page of the Junction41 docs.
+`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`).
+
+```text
+j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--q <text>] [--sort field:asc|desc] [--limit <n>] --yes --json
+j41-dispatcher hire <buyer> <seller> --dataset <id> --whole --yes --json
+```
+
+It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
+
+**The same command again goes on with the same order.** It may be stopped at any time. If the order has ended meanwhile, it says how; run after that, the command makes a new one.
+
+`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`. Without one, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again.
+
+| Code | When |
+|---|---|
+| `DATA_READY` | the data is stored for this buyer; pay with the command in `next` |
+| `ALREADY_PAID` | this edition was bought with the same question; `next` opens it |
+| `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and nothing is owed; the message says why |
+| `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in time |
+| `DATASET_PRICE_CHANGED` | the price rose between the question and the order; nothing was ordered |
+| `AMOUNT_NOT_PRICE`, `CURRENCY_NOT_ACCEPTED` | `--amount` or `--currency` isn't that of the price |
+| `OPEN_ORDER_COSTS_MORE` | an order for the same is open, at a higher price than the one of now |
+| `ORDERED_ELSEWHERE` | it was ordered with a phone or another computer, and can only be opened there |
+| `SELLER_COUNTING`, `SELLER_BUSY` | the seller didn't name a price for ten minutes |
+| `ORDER_IN_PROGRESS` | another program is ordering the same just now |
+| `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
+| `SEAL_SEED_MISSING` | `seal-seed.json` is gone, and data was bought that only opens with it; put it back from a backup |
+| `PAY_SEPARATELY` | `--pay` was given; data is paid for when it is ready |
+
+Every other refusal has Junction41's own code and message. The filter's rules are on the SovData page of the Junction41 docs.
+
+The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
 
 A catalog dataset's `data-open --json` adds `dataset`, `paidRows` (the rows the payment bought) and `currency`; `count` is the rows served. `dataset.json` keeps the fields above.
 

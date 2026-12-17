@@ -3394,15 +3394,18 @@ program
 program
   .command('hire <buyer-agent-id> <seller>')
   .description('Hire a listing as this fleet identity (create job; --pay broadcasts dual payment)')
-  .option('--amount <n>', 'Job price in the listing currency (required only when the listing is hireable)')
+  .option('--amount <n>', 'Job price in the listing currency. For data, leave it out, or give the price that you expect: at any other price nothing is ordered.')
   .option('--service <id>', 'Marketplace service id (required for compute gpu-rental and model api-endpoint)')
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
-  .option('--dataset <id>', 'Dataset hire: the dataset to buy (listings --kind data). Required when the seller sells more than its one default dataset.')
-  .option('--where <field:op:value>', 'Dataset hire filter on a field the dataset declares, repeatable: op is eq, in a,b,c, gte, lte or contains', (value, acc) => { acc.push(value); return acc; }, [])
+  .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
+  .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
+  .option('--sort <field:asc|desc>', 'The order of the rows that you buy')
+  .option('--limit <n>', 'Buy at most this many rows, after the sort')
+  .option('--whole', 'Buy the whole dataset, or the file')
   .option('--color <value>', 'Legacy dataset (default) hire term')
   .option('--kind <value>', 'Legacy dataset (default) hire term')
   .option('--taste <value>', 'Legacy dataset (default) hire term')
-  .option('--q <text>', 'Dataset hire question')
+  .option('--q <text>', 'Buy the rows that have this in one of their texts')
   .option('--currency <c>', 'Payment currency', NATIVE_COIN)
   .option('--pay', 'Broadcast dual payment (seller + platform fee) after create')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s) then create+pay')
@@ -3471,7 +3474,8 @@ program
         color: options.color, kind: options.kind, taste: options.taste, q: options.q,
       });
       const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
-        || (options.dataset != null && options.dataset !== '') || options.where.length > 0;
+        || (options.dataset != null && options.dataset !== '') || options.where.length > 0
+        || options.sort != null || options.limit != null || options.whole === true;
       // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
@@ -3483,10 +3487,13 @@ program
           dataset: options.dataset,
           where: options.where,
           q: options.q,
+          sort: options.sort,
+          limit: options.limit,
+          whole: options.whole,
           color: options.color,
           kind: options.kind,
           taste: options.taste,
-        });
+        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message }));
         if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message);
         const sold = datasetPlan.record.serviceId || null;
         if (options.service && sold && options.service !== sold) {
@@ -3508,25 +3515,31 @@ program
       if (!gate.ok) {
         fail(gate.code, gate.message);
       }
+      if (datasetPlan && datasetPlan.version === 2) {
+        if (options.pay) fail('PAY_SEPARATELY', 'Data is paid for when it is ready, with a command of its own that `hire` names then. Leave --pay out.');
+        const { buyData } = require('./dataset-sale-buyer');
+        const { record, question, notes } = datasetPlan;
+        const { ok, code, message, ...more } = await buyData({
+          client: agent.client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, record, question, notes,
+          amount: options.amount, currency: options.currency, description: options.description, say,
+          confirm: options.yes ? null : (amountText) => confirmHire({ amountText, pay: false }),
+        });
+        if (!ok) fail(code, message, more);
+        if (options.json) emitBuyerJson({ ok, code, message, ...more });
+        else say(`${code === 'NOT_ORDERED' ? '' : '✅ '}${message}`);
+        return;
+      }
       const amount = Number(options.amount);
       if (!Number.isFinite(amount) || amount <= 0) {
         fail('BAD_AMOUNT', '--amount must be a positive number');
       }
 
       if (datasetHire && descriptionCarriesFilter(options.description)) {
-        const { termsUseFlagsMessage } = require('./dataset-hire');
-        fail('DATASET_TERMS_USE_FLAGS', termsUseFlagsMessage(datasetPlan));
+        const { TERMS_USE_FLAGS } = require('./dataset-hire');
+        fail('DATASET_TERMS_USE_FLAGS', TERMS_USE_FLAGS);
       }
       if (datasetHire && amount < 0.0001) {
         fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
-      }
-      if (datasetHire) {
-        // A catalog dataset prices its own hire: its currency, at least its per-row price (Junction41's checks).
-        const { checkDatasetHirePrice } = require('./dataset-hire');
-        const priced = checkDatasetHirePrice({
-          plan: datasetPlan, amount: String(options.amount), currency: options.currency, description: options.description || 'Dataset hire',
-        });
-        if (!priced.ok) fail(priced.code, priced.message);
       }
       if (service && !datasetHire) {
         const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('./listing-price');
@@ -3551,25 +3564,12 @@ program
       let datasetQuote = null;
       if (datasetHire) {
         const { datasetDoorOrigin, fetchDatasetQuote } = require('./dataset-quote');
-        const { assertDatasetHireAmount, MAX_DATASET_ROWS_PER_HIRE } = require('./dataset-price');
+        const { assertDatasetHireAmount } = require('./dataset-price');
         const origin = datasetDoorOrigin(listing);
         if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
-        // The door's quote: the legacy path (naming its seller) for `default`, /j41/datasets/<i-address>/<id> with the
-        // v2 terms for a catalog dataset, at the price Junction41 lists for it.
-        const v2 = datasetPlan.version === 2;
-        const fetched = await fetchDatasetQuote({
-          origin,
-          seller: datasetPlan.record.seller,
-          datasetId: datasetPlan.datasetId,
-          terms: v2 ? { canonical: datasetPlan.built.canonical } : datasetPlan.terms,
-          ...(v2 ? { expect: { unitPrice: datasetPlan.record.pricing.amount, currency: datasetPlan.record.pricing.currency } } : {}),
-        });
+        const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, datasetId: datasetPlan.datasetId, terms: datasetPlan.terms });
         if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
-        // A catalog dataset: one hire buys at most MAX_DATASET_ROWS_PER_HIRE rows (final fix wave, I-1 d), refused
-        // here before anything is signed even when the door quoted more.
-        const priced = assertDatasetHireAmount({
-          amount: String(options.amount), quote: fetched.quote, maxUnits: v2 ? MAX_DATASET_ROWS_PER_HIRE : undefined,
-        });
+        const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
         if (!priced.ok) {
           fail(priced.code, priced.message, {
             units: fetched.quote.units,
@@ -3865,10 +3865,11 @@ program
         console.log('  Chat:   j41-dispatcher chat <buyer-id> <seller> --job <job-id> --message "..."');
       }
       if (datasetRows.length) {
-        console.log('\n  Dataset hire: the price is the matching rows times the per-row price. hire asks the seller for it first.');
-        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--q <text>] --amount <that price> [--pay]');
+        console.log('\n  Buy rows at the price for a row, or all of a dataset or a file at the price under WHOLE. hire names the price before it orders.');
+        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--q <text>] [--sort field:asc|desc] [--limit <n>]');
+        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> --whole');
         console.log('  ops: eq, in (a,b,c), gte, lte (number fields), contains (text fields). Each dataset\'s fields: listings --kind data --json');
-        console.log('  The legacy dataset (default) keeps --color/--kind/--taste/--q.');
+        console.log('  The legacy dataset (default) keeps --color/--kind/--taste/--q, and needs --amount.');
         console.log('  A data identity with no dataset for sale is not listed. Hiring one is refused (DATASET_NOT_AVAILABLE, or DATA_NOT_HIREABLE).');
         console.log('  Browse: j41-dispatcher browse <seller> [--query limit=50&offset=0]   the seller\'s public page, not a hire');
       }

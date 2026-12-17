@@ -9,8 +9,8 @@ const MIN_UNIT_SATS = 10000;
 /**
  * Final fix wave ruling (I-1 d, 2026-12-15): one hire of a catalog dataset buys at most this many rows. The buyer pulls
  * them inside the job's review window (60 minutes for a dataset job) at 100 a page; Junction41 refuses a larger hire
- * (DATASET_HIRE_TOO_LARGE), the seller's door a larger quote (DATASET_QUOTE_TOO_LARGE) and the buyer CLI both before
- * signing. The `default` dataset is held to its listing's 10x ceiling instead. Larger access is stage 2B's.
+ * (DATASET_HIRE_TOO_LARGE), and the seller's door a larger quote (DATASET_QUOTE_TOO_LARGE). The `default` dataset is
+ * held to its listing's 10x ceiling instead. Larger access is stage 2B's.
  */
 const MAX_DATASET_ROWS_PER_HIRE = 20000;
 
@@ -110,11 +110,8 @@ function sameCurrency(a, b) {
   return ka !== null && ka === currencyKey(b);
 }
 
-/**
- * The amount is exactly the door's quote. `maxUnits` (a catalog dataset: MAX_DATASET_ROWS_PER_HIRE) bounds the rows one
- * hire may buy, so a door that quotes more is refused here before anything is signed (final fix wave, I-1 d).
- */
-function assertDatasetHireAmount({ amount, quote, maxUnits } = {}) {
+/** The amount is exactly the door's quote. */
+function assertDatasetHireAmount({ amount, quote } = {}) {
   if (!quote || quote.ok !== true) {
     return {
       ok: false,
@@ -127,13 +124,6 @@ function assertDatasetHireAmount({ amount, quote, maxUnits } = {}) {
       ok: false,
       code: 'DATASET_NO_ROWS',
       message: 'This question matches nothing, so there is nothing to charge and no hire is created.',
-    };
-  }
-  if (Number.isInteger(maxUnits) && !(quote.units <= maxUnits)) {
-    return {
-      ok: false,
-      code: 'DATASET_QUOTE_TOO_LARGE',
-      message: `This question matches ${Number(quote.units).toLocaleString('en-US')} rows; one hire buys at most ${maxUnits.toLocaleString('en-US')}. Narrow the filter.`,
     };
   }
   const paid = satsOf(amount);

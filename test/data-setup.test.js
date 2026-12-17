@@ -236,11 +236,11 @@ test('TUI [5] diverts kind=data to data-setup and kind=model away from labour ad
   assert.match(svc, /\[18\] API Endpoint Setup/);
 });
 
-test('TUI Hire prints filled browse for data and access/chat --job for an unhireable model (no ECDH)', () => {
+test('TUI Hire prints the command that buys data, and access/chat --job for an unhireable model (no ECDH)', () => {
   const hireAt = DASH.indexOf('async function hireScreen');
   const hire = DASH.slice(hireAt, DASH.indexOf('\nasync function ', hireAt + 10));
-  assert.match(hire, /const seller = r\.seller \|\| r\.qualifiedName/);
-  assert.match(hire, /Browse: j41-dispatcher browse \$\{seller\}/);
+  assert.match(hire, /Buy: j41-dispatcher hire \$\{buyerId\} \$\{seller\} --dataset <dataset-id>/);
+  assert.ok(hire.indexOf("kindPick === 'data'") < hire.indexOf('r.hireable'), 'a dataset never gets to the questions of a labour hire');
   assert.match(hire, /Browse: j41-dispatcher browse \$\{sellerId\}/);
   assert.doesNotMatch(hire, /Browse: j41-dispatcher browse \$\{sellerName\}/);
   assert.match(hire, /access \$\{buyerId\} \$\{seller\}/);

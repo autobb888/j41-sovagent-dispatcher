@@ -211,9 +211,9 @@ from an ordinary failure.
 | `allowlist <agent-id> [action] [identity]` | Local `buyerAllowlist` for invite-only auto-accept: `list` (default), `add`, `remove`. **Not** `financial-allowlist.json` |
 | `sales-mode <agent-id> [mode]` | On-chain hire floodgate via the same `agent.status` VDXF key: `invite`, `open` (`active`), or omit to print |
 | `accept-job <agent-id> <job-id>` | One-shot accept a stacked stranger without changing sales-mode or `preferAllowlist`. Not for an order for a dataset: `start` answers those by itself, and the command says how the order stands |
-| `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm). Data listings are refused. `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes` |
+| `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes` |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
-| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). Data is browse-only |
+| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** request ECDH API access from a model / api-endpoint seller (not a labour hire). `--json` includes `apiKey` and requires `--yes` |
 | `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
@@ -323,6 +323,23 @@ A buyer who paid too late, or twice, is owed that money. It appears in `j41-disp
 **What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted about 9 days after the sale's last step, by the dispatcher while it runs. If one of these files can't be read, all of them stay, and the log names it. The prepared data itself is deleted as soon as Junction41 has it.
 
 Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be made again. `j41-dispatcher doctor` says what it means to lose each, and whether the chain can be read that the buyers' signatures are checked on.
+
+## Buying Data
+
+`j41-dispatcher listings --kind data` shows what is for sale. You buy the rows that you need, or the whole of a dataset or a file:
+
+```bash
+j41-dispatcher hire <buyer-id> <seller> --dataset <id> --where color:eq:red --where weight:gte:150 --sort weight:desc --limit 100
+j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
+```
+
+1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, and are asked whether to order. Until then nothing is ordered.
+2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.
+3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names. If the seller can't sell it, you read why and owe nothing.
+
+The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key.
+
+An order that you made with a phone or on another computer can only be opened there. `--json` is for programs: see [the buyer contract](docs/buyer-contract.md#hiring-a-dataset).
 
 ## Wallets & Fee Tank
 
@@ -977,7 +994,7 @@ Kind `data`. Mint is still `name.agentplatform@`; `config.kind` is `data`. You h
 
 Seller path: `j41-dispatcher data-setup <agent-id> --website <url>` (and/or `--network-endpoints`). VDXF rind — does **not** `registerService`. Do **not** use TUI `[5]` labour/API add. Do **not** `start` for browse-only.
 
-Buyer: `j41-dispatcher listings --kind data`, then `browse <seller>` for the raw document or `query <seller>` for rows. `hire` is `DATA_NOT_HIREABLE`.
+Buyer: `j41-dispatcher listings --kind data`, then `browse <seller>` for the raw document or `query <seller>` for rows. `hire` is `DATA_NOT_HIREABLE` for a seller without a published dataset; with one, see [Buying Data](#buying-data).
 
 The bytes are one public HTTPS JSON document: a top-level array, or an object with `items`, `data`, `rows`, or `results`. The apples listing is `{ "items": [ { "kind", "color", "taste" } ], "query": { "q", "color", "kind" } }`.
 

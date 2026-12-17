@@ -133,7 +133,7 @@ test('the dataset table: seller, dataset id, rows, price per row and title, in t
   assert.doesNotMatch(datasetTableLine({ ...row, title: 'X\u001b[31mY\u0085\u2028' }), /[\u001b\u0085\u2028]/);
 });
 
-test('a dataset priced only as a whole, or a file: listed with its price for the whole, and not to be hired by the row', async () => {
+test('a dataset priced only as a whole, or a file: listed with its price for the whole', async () => {
   const whole = { currency: 'VRSCTEST', amount: '0.5' };
   const client = datasetsClient([
     dataset({ kind: 'rows', wholePrice: whole, edition: { number: 3, date: '2026-12-16', sha256: 'ab'.repeat(32), rowsRoot: null } }),
@@ -143,8 +143,8 @@ test('a dataset priced only as a whole, or a file: listed with its price for the
   const { rows } = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'data', client });
   assert.deepEqual(rows.map((r) => [r.datasetId, r.datasetKind, r.price, r.wholePrice, r.currency, r.hireable, r.refuseCode, r.next]), [
     ['orchard-2026', 'rows', '0.0001', '0.5', 'VRSCTEST', true, null, 'hire'],
-    ['set', 'rows', null, '0.5', 'VRSCTEST', false, 'DATASET_UNIT_PRICE', 'browse'],
-    ['atlas', 'file', null, '0.5', 'VRSCTEST', false, 'DATASET_UNIT_PRICE', 'browse'],
+    ['set', 'rows', null, '0.5', 'VRSCTEST', true, null, 'hire'],
+    ['atlas', 'file', null, '0.5', 'VRSCTEST', true, null, 'hire'],
   ]);
   assert.equal(rows[0].edition, 3);
   assert.equal(rows[1].edition, null);

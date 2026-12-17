@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const keystore = require('./keystore.js');
 const { readKeysFile, writeKeysFile } = require('./keys-file.js');
+const { plainSeed } = require('./seal-address-store.js');
 
 function listAgentDirs(agentsDir) {
   if (!fs.existsSync(agentsDir)) return [];
@@ -53,8 +54,11 @@ function decryptAllKeys(agentsDir) {
   const loaded = ids
     .map((id) => ({ p: path.join(agentsDir, id, 'keys.json'), obj: readKeysFile(path.join(agentsDir, id, 'keys.json')) }))
     .filter(({ obj }) => obj.wif !== undefined);
+  // The secret for the data that was bought too: the master key is deleted next, and nobody can make that secret again.
+  const writeSeeds = ids.map((id) => plainSeed(path.join(agentsDir, id)));
   keystore.lock();
   for (const { p, obj } of loaded) writeKeysFile(p, obj); // locked → plaintext
+  for (const write of writeSeeds) write();
   return loaded.length;
 }
 

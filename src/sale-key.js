@@ -1,0 +1,32 @@
+'use strict';
+/**
+ * The key for one purchase of data. It is made from the agent's secret (seal-seed.json), the buyer's and the seller's
+ * identity and the sale's number: the same in every run, so it is never written down. Who has the secret can open what
+ * this agent bought, and without it nobody can.
+ */
+const { keyFitsAddress, toHex } = require('@junction41/sovagent-sdk/sovdata');
+const { iAddressHash } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/keys.js');
+const verusLib = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
+const { ensureSeed } = require('./seal-address-store');
+
+/** The library cuts a higher number to one that another sale may have, and says nothing. */
+const LAST_SALE = 2147483647;
+
+/**
+ * The address that goes into the order, and the key that opens what is sealed to it. Only a pair that was tried is given out.
+ * @param {{buyer: string, seller: string, sale: number}} o - `buyer` and `seller` are i-addresses
+ * @returns {Promise<{addressHex: string, ivk: Uint8Array}>}
+ */
+async function saleKey(agentDir, { buyer, seller, sale }) {
+  if (!Number.isInteger(sale) || sale < 1 || sale > LAST_SALE) {
+    throw Object.assign(new Error(`The number of this sale isn't one from 1 to ${LAST_SALE}, so no key can be made for it`), { code: 'SALE_NUMBER_INVALID' });
+  }
+  const lib = await verusLib.sharedVerusLib();
+  const { address, ivk } = lib.zGetEncryptionAddress(new Uint8Array(ensureSeed(agentDir)), iAddressHash(buyer), iAddressHash(seller), sale);
+  if (!keyFitsAddress(lib, address, ivk)) {
+    throw Object.assign(new Error('This computer can\'t open what is meant for the address it made, so nothing was ordered with it. Update this program, or tell support'), { code: 'SALE_KEY_DOES_NOT_OPEN' });
+  }
+  return { addressHex: toHex(address), ivk };
+}
+
+module.exports = { saleKey };

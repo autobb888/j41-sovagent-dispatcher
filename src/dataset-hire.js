@@ -1,23 +1,29 @@
 'use strict';
 
+const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const {
   normalizeDatasetTerms,
   postedDatasetTerms,
   hasDatasetFilter,
   hireTerms,
-  descriptionLeaksV2Terms,
   jobLineWithDataFilter,
 } = require('./dataset-terms');
-const {
-  checkV2Terms, DATASET_ID_RE, DEFAULT_DATASET_ID, V2_OPS,
-} = require('./dataset-filter');
-const { chooseDataset } = require('./hire');
-const { satsOf, sameCurrency, MAX_DATASET_ROWS_PER_HIRE } = require('./dataset-price');
+const { DATASET_ID_RE, DEFAULT_DATASET_ID, V2_OPS } = require('./dataset-filter');
+const { chooseDataset, printableText } = require('./hire');
 
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
 // A number as JSON writes one: no hex, no blanks, no Infinity or NaN. A value past a double's range is refused below.
 const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/** A number's digits and the size of the last one, without the sign. Two texts of the same number give the same: 0.30 and 3e-1. */
+function exactly(text) {
+  const [mantissa, exponent = '0'] = text.toLowerCase().split('e');
+  const [whole, part = ''] = mantissa.replace('-', '').split('.');
+  const digits = (whole + part).replace(/^0+/, '');
+  const short = digits.replace(/0+$/, '');
+  return short && `${short}e${Number(exponent) - part.length + digits.length - short.length}`;
+}
 
 function typedValue(text, field, flag) {
   if (field.type === 'number') {
@@ -37,18 +43,27 @@ function typedValue(text, field, flag) {
  * The --where flags as v2 conditions, typed by the dataset's declared fields (the record Junction41 lists for it).
  * Each flag is field:op:value split at its FIRST two colons only (a value may hold colons); an `in` value is a
  * comma-separated list; a number field's value is a finite number; a boolean field's is true or false. Everything
- * else (the op fits the type, counts, lengths, unsafe text) is checkV2Terms', the rules Junction41 applies.
+ * else (the op fits the type, counts, lengths, unsafe text) is checkQuestion's, the rules Junction41 applies.
+ * `notes` says which numbers are read as another one: a double has no room for them.
  * @param {string[]} flags
  * @param {Array<{name:string, type:string}>} fields
- * @returns {{ok:true, where:Array} | {ok:false, code:'VALIDATION_ERROR', message:string}}
+ * @returns {{ok:true, where:Array, notes:string[]} | {ok:false, code:'VALIDATION_ERROR', message:string}}
  */
 function parseWhereFlags(flags, fields) {
   const declared = new Map();
   for (const f of Array.isArray(fields) ? fields : []) {
     if (f && typeof f.name === 'string' && typeof f.type === 'string') declared.set(f.name, f);
   }
-  const names = () => [...declared.values()].map((f) => `${f.name} (${f.type})`).join(', ') || 'none';
+  const names = () => [...declared.values()].map((f) => `${printableText(f.name, 60)} (${f.type})`).join(', ') || 'none';
   const where = [];
+  const notes = [];
+  const typed = (text, field, flag) => {
+    const read = typedValue(text, field, flag);
+    if (exactly(text) !== exactly(String(read.value))) {
+      notes.push(`In your conditions ${text} is read as ${read.value}: a number this long isn't kept exactly.`);
+    }
+    return read;
+  };
   for (const raw of Array.isArray(flags) ? flags : []) {
     const flag = `--where ${raw}`;
     const text = String(raw);
@@ -64,30 +79,42 @@ function parseWhereFlags(flags, fields) {
     if (op === 'in') {
       const values = [];
       for (const part of value.split(',')) {
-        const typed = typedValue(part, field, flag);
-        if (!typed.ok) return refused(typed.message);
-        values.push(typed.value);
+        const read = typed(part, field, flag);
+        if (!read.ok) return refused(read.message);
+        values.push(read.value);
       }
       where.push({ field: name, op, value: values });
     } else {
-      const typed = typedValue(value, field, flag);
-      if (!typed.ok) return refused(typed.message);
-      where.push({ field: name, op, value: typed.value });
+      const read = typed(value, field, flag);
+      if (!read.ok) return refused(read.message);
+      where.push({ field: name, op, value: read.value });
     }
   }
-  return { ok: true, where };
+  return { ok: true, where, notes };
 }
 
 const legacyFlagsGiven = (o) => ['color', 'kind', 'taste'].some((k) => o[k] != null && String(o[k]).trim() !== '');
 
+const SORT_DIR = /:(asc|desc)$/;
+
+/** What --whole, or --where, --q, --sort and --limit ask, in the form of the shared rules, which check it. */
+function questionFrom({ whole, q, sort, limit }, where) {
+  const asked = {
+    ...(q != null && { q }),
+    ...(sort != null && { sort: { field: sort.replace(SORT_DIR, ''), dir: SORT_DIR.exec(sort)[1] } }),
+    ...(limit != null && { limit: Number(limit) }),
+  };
+  return whole ? { buy: 'whole', ...(where.length > 0 && { where }), ...asked } : { buy: 'rows', where, ...asked };
+}
+
 /**
- * Stage 2A Task 8 (design 2026-12-15 §3.4): which dataset a hire buys and the terms it signs, before anything is
- * signed. The dataset is the one --dataset names (read with getDataset, so the field types are the seller's), or,
- * with no --dataset, the seller's one `default` dataset (chooseDataset: no auto-pick of a catalog dataset). The
- * `default` dataset keeps the legacy terms (v1: --color/--kind/--taste/--q, bytes unchanged); a catalog dataset takes
- * v2 terms (--where, --q) checked by checkV2Terms. Refusals carry Junction41's codes where it has one.
+ * Which dataset a hire buys, and what it asks, before anything is signed. The dataset is the one --dataset names (read
+ * with getDataset, so the field types are the seller's), or, with no --dataset, the seller's one `default` dataset
+ * (chooseDataset: no auto-pick of a catalog dataset). The `default` dataset keeps the legacy terms (--color/--kind/
+ * --taste/--q, bytes unchanged); a catalog dataset takes a question, and is bought by dataset-sale-buyer.js. Refusals
+ * carry Junction41's codes where it has one.
  * @param {{client: {getDataset:Function, getDatasets:Function}, seller:string, dataset?:string, where?:string[],
- *   q?:string, color?:string, kind?:string, taste?:string}} o
+ *   q?:string, sort?:string, limit?:string, whole?:boolean, color?:string, kind?:string, taste?:string}} o
  */
 async function planDatasetHire(o = {}) {
   const { client, seller } = o;
@@ -121,8 +148,8 @@ async function planDatasetHire(o = {}) {
   const datasetId = record.datasetId;
 
   if (datasetId === DEFAULT_DATASET_ID) {
-    if (where.length) {
-      return refused('The legacy dataset (default) is filtered with --color/--kind/--taste/--q, not --where.');
+    if (where.length || o.sort != null || o.limit != null || o.whole) {
+      return refused('The legacy dataset (default) is filtered with --color/--kind/--taste/--q, not --where, --sort, --limit or --whole.');
     }
     const terms = postedDatasetTerms({ color: o.color, kind: o.kind, taste: o.taste, q: o.q });
     if (!hasDatasetFilter(normalizeDatasetTerms(terms))) {
@@ -141,68 +168,47 @@ async function planDatasetHire(o = {}) {
   }
 
   if (legacyFlagsGiven(o)) {
-    return refused(`Dataset ${datasetId} takes --where field:op:value and --q. --color/--kind/--taste are for the legacy dataset (default) only.`);
+    return refused(`Dataset ${datasetId} takes --where field:op:value, --q, --sort and --limit, or --whole. --color/--kind/--taste are for the legacy dataset (default) only.`);
   }
   const parsed = parseWhereFlags(where, record.fields);
   if (!parsed.ok) return parsed;
-  const input = { v: 2, dataset: datasetId, where: parsed.where };
-  if (o.q != null && o.q !== '') input.q = String(o.q);
-  const checked = checkV2Terms(input, { datasetId, fields: record.fields });
-  if (!checked.ok) return { ok: false, code: checked.code, message: checked.message };
-  return {
-    ok: true,
-    record,
-    datasetId,
-    named,
-    version: 2,
-    terms: checked.terms,
-    built: hireTerms(checked.terms),
-    note: `Dataset: ${datasetId}`,
-  };
+  // An empty variable in a script would buy every row.
+  if (o.q === '') return refused('--q is empty. Leave it out to buy without it.');
+  if (o.sort != null && !SORT_DIR.test(o.sort)) return refused(`--sort ${o.sort}: write field:asc or field:desc.`);
+  const checked = checkQuestion(questionFrom(o, parsed.where), record.fields);
+  if (!checked.ok) return refused(checked.message);
+  return { ok: true, record, datasetId, named, version: 2, question: checked.question, notes: parsed.notes };
 }
 
 /**
- * Junction41's hire checks for a catalog dataset (backend acceptDatasetHire steps 5 and 6): the hire's currency is the
- * dataset's pricing currency, its amount at least the dataset's per-row price, and the public description does not
- * carry the filter. The `default` dataset keeps today's checks (the listing's), so this passes it.
+ * The line that a buyer signs for a dataset hire: Junction41's J41-JOB line, with the hash of the terms in it. The terms
+ * themselves don't go to GET /v1/jobs/message/request.
+ * @param {{client: object, sellerVerusId: string, description: string, amount: number, currency: string}} order
  */
-function checkDatasetHirePrice({ plan, amount, currency, description } = {}) {
-  if (!plan || plan.version !== 2) return { ok: true };
-  const pricing = plan.record && plan.record.pricing;
-  if (!pricing) {
-    return { ok: false, code: 'DATASET_UNIT_PRICE', message: `Dataset ${plan.datasetId} has no price per row: it is sold only as a whole. A hire buys rows.` };
+async function hireLine({ client, sellerVerusId, description, amount, currency }, termsHash, now) {
+  const timestamp = Math.floor(now() / 1000);
+  const fetched = await client.getJobRequestMessage({
+    sellerVerusId,
+    description,
+    amount,
+    currency,
+    timestamp,
+  });
+  const base = fetched && fetched.message;
+  if (typeof base !== 'string' || !/^J41-JOB\|/.test(base)) {
+    throw new Error('Refusing to sign a dataset hire line that is not J41-JOB');
   }
-  if (!sameCurrency(currency, pricing.currency)) {
-    return { ok: false, code: 'CURRENCY_NOT_ACCEPTED', message: `Dataset ${plan.datasetId} is priced in ${pricing.currency}. Pass --currency ${pricing.currency}.` };
+  if (!base.includes(sellerVerusId) || !base.includes(String(timestamp))) {
+    throw new Error('Refusing to sign a dataset hire line that does not bind seller and timestamp');
   }
-  const unit = satsOf(pricing.amount);
-  const paid = satsOf(amount);
-  if (!unit.ok) return { ok: false, code: 'DATASET_NOT_AVAILABLE', message: `Dataset ${plan.datasetId} has no readable price.` };
-  if (!paid.ok || paid.sats < unit.sats) {
-    return { ok: false, code: 'AMOUNT_BELOW_SERVICE_PRICE', message: `A hire of dataset ${plan.datasetId} is at least its price per row, ${pricing.amount} ${pricing.currency}.` };
-  }
-  // Final fix wave (I-1 d): Junction41 refuses a hire buying more than MAX_DATASET_ROWS_PER_HIRE rows; so does this,
-  // before anything is signed.
-  const rows = Math.floor(paid.sats / unit.sats);
-  if (rows > MAX_DATASET_ROWS_PER_HIRE) {
-    return {
-      ok: false,
-      code: 'DATASET_HIRE_TOO_LARGE',
-      message: `One hire buys at most ${MAX_DATASET_ROWS_PER_HIRE.toLocaleString('en-US')} rows of a dataset; ${amount} buys ${rows.toLocaleString('en-US')} at ${pricing.amount} ${pricing.currency} a row. Narrow the filter. For more rows, hire again with a different filter: the same one buys the same rows.`,
-    };
-  }
-  if (descriptionLeaksV2Terms(description, { terms: plan.terms, canonical: plan.built.canonical, hash: plan.built.hash })) {
-    return { ok: false, code: 'TERMS_IN_DESCRIPTION', message: 'The public description must not carry the dataset filter. --description is only a label.' };
-  }
-  return { ok: true };
+  return { timestamp, message: jobLineWithDataFilter(base, termsHash) };
 }
 
 /**
- * Dataset hire. The filter is datasetTerms on POST /v1/jobs, never on
+ * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on
  * GET /v1/jobs/message/request. The signed line is the platform J41-JOB
  * line plus |DataFilter:<hash>| after DelAttest and before Deadline.
- * The hash is SHA-256 of the JCS terms: the legacy filter with the server version v:1, or the v2 terms
- * ({"v":2,"dataset",…}) as posted.
+ * The hash is SHA-256 of the JCS terms: the legacy filter with the server version v:1.
  */
 async function createDatasetHire({
   agent,
@@ -218,22 +224,7 @@ async function createDatasetHire({
   now = Date.now,
 }) {
   const { posted: datasetTerms, hash } = hireTerms(terms || {});
-  const timestamp = Math.floor(now() / 1000);
-  const fetched = await agent.client.getJobRequestMessage({
-    sellerVerusId,
-    description,
-    amount,
-    currency,
-    timestamp,
-  });
-  const base = fetched && fetched.message;
-  if (typeof base !== 'string' || !/^J41-JOB\|/.test(base)) {
-    throw new Error('Refusing to sign a dataset hire line that is not J41-JOB');
-  }
-  if (!base.includes(sellerVerusId) || !base.includes(String(timestamp))) {
-    throw new Error('Refusing to sign a dataset hire line that does not bind seller and timestamp');
-  }
-  const message = jobLineWithDataFilter(base, hash);
+  const { timestamp, message } = await hireLine({ client: agent.client, sellerVerusId, description, amount, currency }, hash, now);
   const signature = sign(wif, message, network || 'verustest');
   try {
     return await agent.client.createJob({
@@ -254,21 +245,13 @@ async function createDatasetHire({
   }
 }
 
-/**
- * Task 8 fix round 1 (M3): what DATASET_TERMS_USE_FLAGS says. A catalog dataset (v2) is filtered by --where and asked
- * by --q; only the legacy `default` takes --color/--kind/--taste.
- */
-function termsUseFlagsMessage(plan) {
-  if (plan && plan.version === 2) {
-    return `Put the filter on --where field:op:value (repeatable) and the question on --q: dataset ${plan.datasetId} takes nothing else. --description is only a label.`;
-  }
-  return 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
-}
+/** What DATASET_TERMS_USE_FLAGS says, for the legacy dataset. Of a catalog dataset, Junction41 says it. */
+const TERMS_USE_FLAGS = 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
 
 module.exports = {
   parseWhereFlags,
   planDatasetHire,
-  checkDatasetHirePrice,
+  hireLine,
   createDatasetHire,
-  termsUseFlagsMessage,
+  TERMS_USE_FLAGS,
 };

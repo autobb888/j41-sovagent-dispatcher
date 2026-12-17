@@ -1,22 +1,21 @@
 'use strict';
 /**
- * Stage 2A Task 8, fix round 1 (M1, M3): the real `hire --json --yes` (no --pay) against a fake Junction41 and a fake
- * seller door, in a child process with a throwaway HOME. When the door refuses the quote (409), asks for a wait past
- * the bound (429, Retry-After 60), or quotes a per-row price Junction41 does not list, the hire stops there: no
- * J41-JOB line is signed, the job message is never fetched and nothing is posted to /v1/jobs. A control run with a
- * good quote shows the same harness sees the signing and the POST when they do happen.
+ * The hire of a `default` dataset, with the real `hire --json --yes` (no --pay) against a fake Junction41 and a fake
+ * seller door, in a child process with a throwaway HOME. When the door refuses the quote (409) or asks for a wait past
+ * the bound (429, Retry-After 60), the hire stops there: no J41-JOB line is signed, the job message is never fetched and
+ * nothing is posted to /v1/jobs. A control run with a good quote shows what is signed and posted otherwise.
  *
  * The child signs through the SDK as always; test/fixtures/sign-spy.js (NODE_OPTIONS=--require) logs each message.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
-const goldens = require('./fixtures/dataset-terms-goldens-before-sales.json');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');
@@ -25,19 +24,14 @@ const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const DATASET = {
   seller: SELLER,
   sellerName: 'orchard.sovdata@',
-  datasetId: 'orchard-2026',
-  title: 'Orchard 2026',
-  description: 'Apples weighed at picking',
-  rows: 1200,
-  bytes: 50000,
-  fields: goldens.records['orchard-2026'].fields,
+  datasetId: 'default',
+  title: 'Orchard apples',
   pricing: { currency: 'VRSCTEST', amount: '0.0001' },
-  contractTerms: null,
-  contractTermsHash: null,
   serviceId: 'svc-orchard',
   catalogState: 'verified',
 };
-const GOOD_QUOTE = { quote: true, dataset: 'orchard-2026', unit: 'row', unitPrice: '0.00010000', currency: 'VRSCTEST', matchCount: 2, units: 2, amount: '0.00020000' };
+const GOOD_QUOTE = { quote: true, unit: 'row', unitPrice: '0.00010000', matchCount: 2, units: 2, amount: '0.00020000' };
+const RED_HASH = crypto.createHash('sha256').update('{"color":"red","v":1}').digest('hex');
 
 function listen(handler) {
   const hits = [];
@@ -60,14 +54,14 @@ const send = (res, status, body, headers = {}) => {
 /** The seller's door: every quote gets `answer` ({status, body, headers}). */
 const fakeDoor = (answer) => listen((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
-  if (req.method === 'GET' && u.pathname === `/j41/datasets/${SELLER}/orchard-2026` && u.searchParams.get('quote') === '1') {
+  if (req.method === 'GET' && u.pathname === '/j41/datasets/orchard-apples.json' && u.searchParams.get('quote') === '1') {
     send(res, answer.status, answer.body, answer.headers || {});
     return;
   }
   send(res, 404, { error: 'not found' });
 });
 
-const fakeJ41 = (doorUrl, dataset) => listen((req, res) => {
+const fakeJ41 = (doorUrl) => listen((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
     send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
@@ -81,8 +75,8 @@ const fakeJ41 = (doorUrl, dataset) => listen((req, res) => {
     send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind: 'data', status: 'active', website: doorUrl } });
     return;
   }
-  if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/orchard-2026`) {
-    send(res, 200, { data: dataset });
+  if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/default`) {
+    send(res, 200, { data: DATASET });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/jobs/message/request') {
@@ -129,9 +123,9 @@ function runHire(args, { home, apiUrl, signLog }) {
 
 const signedLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-async function hireAgainst(answer, args, dataset = DATASET) {
+async function hireAgainst(answer, args) {
   const door = await fakeDoor(answer);
-  const j41 = await fakeJ41(door.url, dataset);
+  const j41 = await fakeJ41(door.url);
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   try {
@@ -146,7 +140,7 @@ async function hireAgainst(answer, args, dataset = DATASET) {
   }
 }
 
-const HIRE_ARGS = ['--dataset', 'orchard-2026', '--where', 'color:eq:red', '--amount', '0.0002'];
+const HIRE_ARGS = ['--dataset', 'default', '--color', 'red', '--amount', '0.0002'];
 
 function assertNothingSignedOrPosted(run) {
   assert.equal(run.j41Hits.some((h) => h.method === 'POST' && h.url.startsWith('/v1/jobs')), false, 'no POST /v1/jobs');
@@ -162,10 +156,12 @@ test('control: a good quote is signed (J41-JOB with its DataFilter) and posted, 
   assert.equal(jobLines.length, 1);
   const post = run.j41Hits.find((h) => h.method === 'POST' && h.url === '/v1/jobs');
   assert.ok(post, 'POST /v1/jobs');
-  assert.equal(post.body.datasetTerms.v, 2);
-  assert.equal(post.body.datasetTerms.dataset, 'orchard-2026');
-  assert.match(jobLines[0], new RegExp(`\\|DelAttest:yes\\|DataFilter:${run.out.termsHash}\\|`));
-  assert.equal(run.doorHits.length, 1);
+  const { signature, timestamp, ...body } = post.body;
+  assert.deepEqual(body, { sellerVerusId: SELLER, description: 'Dataset hire', amount: 0.0002, currency: 'VRSCTEST', serviceId: 'svc-orchard', datasetTerms: { color: 'red' } });
+  assert.equal(typeof signature, 'string');
+  assert.equal(jobLines[0], `J41-JOB|Buyer:buyer.agentplatform@|Seller:${SELLER}|Amount:0.0002 VRSCTEST|Ts:${timestamp}|DelAttest:yes|DataFilter:${RED_HASH}|Deadline:none`);
+  assert.deepEqual([run.out.code, run.out.datasetId, run.out.termsHash, run.out.amount], ['HIRED', 'default', RED_HASH, 0.0002]);
+  assert.deepEqual(run.doorHits.map((h) => h.url), [`/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`]);
 });
 
 test('a 409 from the door: no hire line signed, nothing posted', async () => {
@@ -184,30 +180,11 @@ test('a 429 with Retry-After 60: one ask, the wait is said, no hire line signed,
   assertNothingSignedOrPosted(run);
 });
 
-test('a per-row price Junction41 does not list: no hire line signed, nothing posted', async () => {
-  const run = await hireAgainst({ status: 200, body: { ...GOOD_QUOTE, unitPrice: '0.00020000', amount: '0.00040000' } }, ['--dataset', 'orchard-2026', '--where', 'color:eq:red', '--amount', '0.0004']);
-  assert.equal(run.r.status, 1);
-  assert.equal(run.out.code, 'DATASET_QUOTE');
-  assert.match(run.out.message, /Junction41 lists this dataset at 0\.0001/);
-  assertNothingSignedOrPosted(run);
-});
-
-test('a dataset priced only as a whole: no price per row to hire at; the seller is not asked, nothing signed or posted', async () => {
-  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { ...DATASET, pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } });
-  assert.equal(run.r.status, 1);
-  assert.equal(run.out.code, 'DATASET_UNIT_PRICE');
-  assert.match(run.out.message, /no price per row/);
-  assert.equal(run.doorHits.length, 0);
-  assertNothingSignedOrPosted(run);
-});
-
-test('M3: a filter in --description of a catalog hire is told to use --where and --q (not --color/--kind/--taste)', async () => {
+test('a filter in --description is told to use the flags', async () => {
   const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...HIRE_ARGS, '--description', 'apples color=red']);
   assert.equal(run.r.status, 1);
   assert.equal(run.out.code, 'DATASET_TERMS_USE_FLAGS');
-  assert.match(run.out.message, /--where field:op:value/);
-  assert.match(run.out.message, /--q/);
-  assert.doesNotMatch(run.out.message, /--color/);
+  assert.equal(run.out.message, 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.');
   assert.equal(run.doorHits.length, 0, 'refused before the quote');
   assertNothingSignedOrPosted(run);
 });

@@ -328,16 +328,15 @@ function chooseDataset({ datasets, hasMore = false, catalogState = null } = {}) 
 }
 
 /**
- * A dataset for sale (GET /v1/datasets, DatasetView) as a listings row. A hire buys rows at a price each, so one with no
- * price per row (only a price for the whole: every `file`, and a `rows` one that says so) is shown and cannot be hired.
+ * A dataset for sale (GET /v1/datasets, DatasetView) as a listings row. It has a price per row, one for the whole (every
+ * `file` has only that), or both.
  */
 function listingRowFromDataset(d) {
   const pricing = d && d.pricing && typeof d.pricing === 'object' ? d.pricing : {};
-  const byRow = pricing.amount != null;
   return {
-    hireable: byRow,
-    refuseCode: byRow ? null : 'DATASET_UNIT_PRICE',
-    next: byRow ? 'hire' : 'browse',
+    hireable: true,
+    refuseCode: null,
+    next: 'hire',
     kind: 'data',
     seller: d.seller || null,
     qualifiedName: d.sellerName || null,

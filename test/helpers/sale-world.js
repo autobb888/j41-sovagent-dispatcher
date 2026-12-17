@@ -1,8 +1,9 @@
 'use strict';
 /**
- * What a seller's program meets when it answers the hire of a dataset: Junction41 over loopback HTTP, as its routes for
- * stored parts, seal and decline behave (backend sealed-parts.ts and seal-sale.ts), a Verus node as the chain source, a
- * seller with published datasets, and a buyer with a key of their own for what they buy.
+ * What the programs of a seller and a buyer meet in the sale of a dataset: Junction41 over loopback HTTP, as its routes for
+ * prices, orders, stored parts, seal and decline behave (backend dataset-price.ts, dataset-sales.ts, dataset-hire.ts,
+ * sealed-parts.ts and seal-sale.ts), a Verus node as the chain source, a seller with published datasets, and a buyer with a
+ * key of their own for what they buy.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -10,7 +11,7 @@ const http = require('node:http');
 const path = require('node:path');
 const bs58check = require('bs58check');
 const {
-  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, openDelivery, toHex,
+  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, toHex,
 } = require('@junction41/sovagent-sdk/sovdata');
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { iAddressHash } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/keys.js');
@@ -106,6 +107,7 @@ function createSaleRoutes(identities) {
     ['POST', /^\/v1\/jobs\/([^/]+)\/decline$/, 'decline', decline],
   ];
   const viewOf = (job) => structuredClone(job.view);
+  routes.unshift(...orderRoutes(j41, identities, { refusal, viewOf }));
 
   function tooLate(job) {
     const { stage } = job.view.sale;
@@ -177,16 +179,115 @@ function createSaleRoutes(identities) {
     j41.hits.push([what, id, no].filter(Boolean).join(' '));
     const send = (a) => {
       if (a === 'drop') { res.destroy(); return; }
-      const { status = 200, code, retryAfter, data, ...more } = a;
-      res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }) });
+      if (a === 'broken') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":'); return; }
+      const { status = 200, code, retryAfter, cookie, data, ...more } = a;
+      res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }), ...(cookie && { 'set-cookie': cookie }) });
       res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data }));
     };
     const early = await j41.before(what, id, no, body);
     if (early) { send(early); return; }
-    const answer = run ? (no ? run(id, no, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
+    const answer = run ? await (no ? run(id, no, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
     send(await j41.after(what, id, no) || answer);
   };
   return j41;
+}
+
+/** Junction41's fee for a sale, exact (backend sale-fee.ts): '0.013' → '0.00065'. */
+function feeOf(amount) {
+  const millionths = BigInt(Number(amount).toFixed(4).replace('.', '')) * 5n;
+  return `${millionths / 1000000n}.${(millionths % 1000000n).toString().padStart(6, '0')}`.replace(/\.?0+$/, '');
+}
+
+const OPEN = ['hired', 'sealed'];
+
+/**
+ * What a buyer asks Junction41. `j41.shelf` has the datasets for sale by "<seller>/<id>": {view, size(question)}; `j41.buyer`
+ * is who is signed in. `ordered(job)` is called with each new order: there a test lets the seller answer.
+ */
+function orderRoutes(j41, identities, { refusal, viewOf }) {
+  const numbers = new Map(); // "<buyer> <seller>" → the last one that was given out
+  const counted = new Map(); // questions that have a price
+  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {} });
+  const lastNumber = (seller) => numbers.get(`${j41.buyer.iAddress} ${seller}`) || 0;
+  const mine = (test) => [...j41.jobs.values()].filter(({ view }) => view.buyerVerusId === j41.buyer.iAddress && test(view));
+
+  async function price(seller, id, body) {
+    const on = j41.shelf.get(`${seller}/${id}`);
+    if (!on) return refusal(409, 'DATASET_NOT_AVAILABLE');
+    const { edition, ...asked } = JSON.parse(body.toString());
+    const { view } = on;
+    const checked = checkQuestion(asked, view.fields);
+    if (!checked.ok) return refusal(400, 'VALIDATION_ERROR', { message: checked.message });
+    if (edition !== view.edition.number) return refusal(409, 'DATASET_EDITION_CHANGED');
+    const { question } = checked;
+    const from = question.buy === 'whole' ? view.wholePrice : view.pricing;
+    if (!from) return refusal(409, 'DATASET_NOT_PRICED');
+    const { rows, bytes } = await on.size(question);
+    if (question.buy === 'rows' && rows === 0) return refusal(409, 'DATASET_NO_ROWS');
+    const hash = questionHash(id, edition, question, hashes);
+    counted.set(hash, { rows, bytes });
+    const amount = saleAmount({ buy: question.buy, rows, price: from.amount });
+    return { data: { edition, editionSha256: view.edition.sha256, buy: question.buy, rows, bytes, price: from.amount, amount, fee: feeOf(amount), currency: from.currency, questionHash: hash } };
+  }
+  function number(_, body) {
+    const { seller } = JSON.parse(body.toString());
+    if (!identities.get(seller)) return refusal(404, 'SELLER_NOT_FOUND');
+    numbers.set(`${j41.buyer.iAddress} ${seller}`, lastNumber(seller) + 1);
+    return { data: { seller, sale: lastNumber(seller) } };
+  }
+  /** The checks of saleOf and hireTurn, in their order. */
+  function order(_, body) {
+    const d = JSON.parse(body.toString());
+    if (Math.abs(j41.now() / 1000 - d.timestamp) > 600) return refusal(400, 'INVALID_TIMESTAMP');
+    const on = j41.shelf.get(`${d.sellerVerusId}/${d.datasetTerms.dataset}`);
+    if (!on || d.serviceId !== on.view.serviceId) return refusal(409, 'DATASET_NOT_AVAILABLE');
+    const { view } = on;
+    const made = saleTerms(d.datasetTerms, view, hashes);
+    if (!made.ok) return refusal(400, 'VALIDATION_ERROR', { message: made.message });
+    const { terms } = made;
+    const asked = questionHash(terms.dataset, terms.edition, terms, hashes);
+    const toSeller = mine((v) => v.sellerVerusId === d.sellerVerusId);
+    const open = toSeller.find((j) => j.asked === asked && OPEN.includes(j.view.sale.stage));
+    if (open) return { data: { ...viewOf(open), existing: true } };
+    if (terms.edition !== view.edition.number || terms.editionSha256 !== view.edition.sha256) return refusal(409, 'DATASET_EDITION_CHANGED');
+    const from = terms.buy === 'whole' ? view.wholePrice : view.pricing;
+    if (!from || from.amount !== terms.price) return refusal(409, 'DATASET_PRICE_CHANGED');
+    const size = counted.get(asked);
+    if (!size) return refusal(409, 'DATASET_PRICE_UNKNOWN');
+    if (terms.buy === 'rows' && size.rows !== terms.rows) return refusal(409, 'DATASET_COUNT_MISMATCH');
+    if (d.currency !== from.currency) return refusal(400, 'CURRENCY_NOT_ACCEPTED');
+    if (d.amount !== Number(saleAmount(terms))) return refusal(400, 'DATASET_AMOUNT_MISMATCH');
+    if (terms.sale > lastNumber(d.sellerVerusId) || j41.forgotten?.has(terms.sale)) return refusal(400, 'SALE_NUMBER_UNKNOWN');
+    if (toSeller.some((j) => j.view.sale.sale === terms.sale)) return refusal(409, 'SALE_NUMBER_USED');
+    if (mine((v) => OPEN.includes(v.sale.stage)).length >= 3) return refusal(409, 'TOO_MANY_UNPAID_SALES');
+    const facts = { to: d.sellerVerusId, description: d.description, amount: d.amount, currency: d.currency, termsHash: made.hash, ts: d.timestamp };
+    const text = hireText({ ...facts, sovGuard: 'yes' });
+    if (!identities.get(j41.buyer.iAddress).primaryaddresses.some((a) => verifyVerusMessage(text, a, d.signature))) return refusal(401, 'INVALID_SIGNATURE');
+    const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, hire: { text, form: 'signmessage', signature: d.signature } });
+    j41.jobs.set(job.view.id, { ...job, record: view, asked });
+    const answer = viewOf(job);
+    j41.ordered(j41.jobs.get(job.view.id));
+    return { status: 201, data: answer };
+  }
+  const textToSign = (_, body, req) => {
+    const q = Object.fromEntries(new URL(req.url, 'http://loopback').searchParams);
+    return { data: { message: hireText({ to: q.sellerVerusId, description: q.description, amount: Number(q.amount), currency: q.currency, ts: q.timestamp, sovGuard: 'yes' }) } };
+  };
+  function list(_, body, req) {
+    const { searchParams: q } = new URL(req.url, 'http://loopback');
+    return { data: mine(() => true).map(viewOf).reverse().slice(Number(q.get('offset') || 0)).slice(0, Number(q.get('limit') || 20)) };
+  }
+  return [
+    ['GET', /^\/auth\/consent\/challenge$/, 'challenge', () => ({ data: { challengeId: crypto.randomUUID(), challengeHash: sha256(crypto.randomBytes(32)), expiresAt: new Date(Date.now() + 300_000).toISOString() } })],
+    ['POST', /^\/auth\/consent\/verify$/, 'login', () => ({ data: { success: true }, cookie: 'verus_session=test-session; Path=/' })],
+    ['GET', /^\/v1\/agents\/([^/]+)$/, 'agent', (id) => (identities.get(id) ? { data: { id, verusId: id, name: 'shop', qualifiedName: 'shop.sovdata@', kind: 'data', status: 'active' } } : refusal(404, 'NOT_FOUND'))],
+    ['GET', /^\/v1\/datasets\/([^/]+)\/([^/]+)$/, 'dataset', (seller, id) => (j41.shelf.has(`${seller}/${id}`) ? { data: structuredClone(j41.shelf.get(`${seller}/${id}`).view) } : refusal(404, 'DATASET_NOT_FOUND'))],
+    ['POST', /^\/v1\/datasets\/([^/]+)\/([^/]+)\/price$/, 'price', price],
+    ['POST', /^\/v1\/datasets\/sales$/, 'number', number],
+    ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
+    ['POST', /^\/v1\/jobs$/, 'order', order],
+    ['GET', /^\/v1\/me\/jobs$/, 'list', list],
+  ];
 }
 
 // ── the seller's datasets ───────────────────────────────────────────────────
@@ -231,10 +332,22 @@ async function publish(agentDir, datasets, now = () => new Date()) {
 
 // ── the hire ────────────────────────────────────────────────────────────────
 
+/** Puts a dataset of the seller's catalog onto Junction41's shelf, as GET /v1/datasets/:seller/:id shows it. */
+function shelve({ agent, agentDir, j41 }, id) {
+  const record = JSON.parse(fs.readFileSync(catalogPathFor(agentDir), 'utf8')).datasets.find((d) => d.datasetId === id);
+  const view = {
+    seller: agent.iAddress, sellerName: 'shop.sovdata@', contractTerms: null, contractTermsHash: null, serviceId: 'svc-data', catalogState: 'verified', ...record,
+    pricing: record.pricing || null, wholePrice: record.wholePrice || null, edition: { rowsRoot: null, ...record.edition },
+  };
+  const size = (question) => runQuestion({ edition: readEdition(agentDir, id, record.edition.number), question, fields: record.fields });
+  j41.shelf.set(`${agent.iAddress}/${id}`, { view, size });
+  return view;
+}
+
 /** The text that a buyer signs: the backend's generateJobRequestMessage. */
-function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', fee = amount * 0.05, termsHash, deadline = 'None', ts = Math.floor(Date.now() / 1000), payment = 'prepay' }) {
+function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', fee = amount * 0.05, termsHash, deadline = 'None', ts = Math.floor(Date.now() / 1000), payment = 'prepay', sovGuard = 'no' }) {
   const agree = { prepay: 'pay upfront before work begins.', postpay: 'pay upon delivery.', split: 'split payment (50% upfront, 50% on delivery).' }[payment];
-  return `J41-JOB|To:${to}|Desc:${description}|Amt:${Number(amount).toFixed(4)} ${currency}|Fee:${fee.toFixed(4)} ${currency}|Pay:${payment}|SovGuard:no`
+  return `J41-JOB|To:${to}|Desc:${description}|Amt:${Number(amount).toFixed(4)} ${currency}|Fee:${fee.toFixed(4)} ${currency}|Pay:${payment}|SovGuard:${sovGuard}`
     + `|Retain:none|Train:no|3rdParty:no|DelAttest:yes${termsHash ? `|DataFilter:${termsHash}` : ''}|Deadline:${deadline}|Ts:${ts}|I request this job and agree to ${agree}`;
 }
 
@@ -243,6 +356,21 @@ const jobHash = (buyer, seller, { description = 'SovData', amount, ts, termsHash
 
 /** An identity's `signdata` over a text, as Verus Mobile signs. */
 const signdata = ({ wif, iAddress }, text) => signDatahashOffline({ wif, signerIAddress: iAddress, datahashHex: sha256(text), blockHeight: CHAIN.blocks, network: NETWORK });
+
+/** A job as Junction41 has it when it is new, from what the buyer signed: `made` is what saleTerms made, `facts` is in the text. */
+function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, bytes, hire: signedHire }) {
+  const { description = 'SovData', amount, currency } = facts;
+  const view = {
+    id: crypto.randomUUID(), jobHash: jobHash(buyer.iAddress, seller.iAddress, facts), buyerVerusId: buyer.iAddress, sellerVerusId: seller.iAddress, serviceType: 'dataset', status: 'requested',
+    amount, currency, description, timestamps: { created: new Date().toISOString() }, payment: { address: null, txid: null, verified: false, platformFeeTxid: null },
+    datasetTerms: { v: 2, datasetId: terms.dataset, canonical, hash },
+    sale: {
+      stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price,
+      hire: signedHire, manifestHash: null, answerBy: new Date(Date.now() + 24 * 3600_000).toISOString(), sealedAt: null, payBy: null, declineReason: null, declineNote: null,
+    },
+  };
+  return { view, parts: new Map(), expected: { jobHash: view.jobHash, termsHash: hash, terms, rows, bytes } };
+}
 
 /**
  * A buyer's hire, as Junction41 has it when it is new. `signed` changes the text's parts before it is signed, `terms` the
@@ -269,18 +397,15 @@ async function hire(world, { dataset = 'apples', question = { buy: 'rows', where
   const facts = { to: agent.iAddress, amount, currency, termsHash: hash, ts: Math.floor(Date.now() / 1000), ...signed };
   const text = hireText(facts);
   const by = signer || buyer;
-  const id = crypto.randomUUID();
-  const view = {
-    id, jobHash: jobHash(buyer.iAddress, agent.iAddress, facts), buyerVerusId: buyer.iAddress, sellerVerusId: agent.iAddress, serviceType: 'dataset', status: 'requested',
-    amount, currency, description: 'SovData', timestamps: { created: new Date().toISOString() }, payment: { address: null, txid: null, verified: false, platformFeeTxid: null },
-    datasetTerms: { v: 2, datasetId: dataset, canonical, hash },
-    sale: {
-      stage: 'hired', sale, sealTo: made.terms.sealTo, edition: made.terms.edition, editionSha256: made.terms.editionSha256, buy: made.terms.buy, rows, bytes, price: made.terms.price,
-      hire: { text, form, signature: form === 'signdata' ? signdata(by, text) : signMessage(by.wif, text, NETWORK) }, manifestHash: null, declineReason: null, declineNote: null,
-    },
-  };
-  change(view);
-  const job = { view, parts: new Map(), expected: { jobHash: view.jobHash, termsHash: made.hash, terms: made.terms, rows, bytes }, record: from, ivk: key.ivk };
+  const signedHire = { text, form, signature: form === 'signdata' ? signdata(by, text) : signMessage(by.wif, text, NETWORK) };
+  const job = { ...newJob({ buyer, seller: agent, made: { ...made, canonical, hash }, facts, rows, bytes, hire: signedHire }), record: from, ivk: key.ivk };
+  Object.assign(job.view, { amount, currency, description: 'SovData' });
+  Object.assign(job.view.datasetTerms, { datasetId: dataset });
+  job.view.sale.sale = sale;
+  const id = job.view.id;
+  change(job.view);
+  Object.assign(job.expected, { jobHash: job.view.jobHash, termsHash: made.hash });
+  job.asked = questionHash(dataset, from.edition.number, asked.question, hashes);
   j41.jobs.set(id, job);
   return job;
 }
@@ -319,6 +444,7 @@ async function createWorld(root) {
   const agentDir = path.join(root, agent.id);
   fs.mkdirSync(agentDir, { recursive: true });
   const [chain, j41] = [await serveChain(identities), await serveJunction41(identities)];
+  j41.buyer = buyer;
   return {
     agent, buyer, agentDir, identities, chain, j41,
     options: () => sellerOptions({ agent, agentDir, j41Url: j41.url, chainUrl: chain.url }),
@@ -327,5 +453,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, createSaleRoutes, sellerOptions, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

@@ -161,9 +161,12 @@ test('the files that cannot be made again are named for a backup, each with what
   assert.equal(named.status, 'pass');
   assert.match(named.detail, /datasets\/row-salt\.key \(orchard-1\): without it .*rows .*proved/);
   assert.match(named.detail, /datasets\/editions\.json \(orchard-1\): without it .*"edition" numbers/);
-  assert.match(named.detail, /seal-seed\.json \(orchard-1, scribe-1\): without it .*sealed/);
+  assert.match(named.detail, /seal-seed\.json \(orchard-1, scribe-1\): without it .*data that you bought/);
   assert.ok(named.detail.includes(agents), named.detail);
-  assert.doesNotMatch(named.detail, /secret/);
+  assert.doesNotMatch(named.detail, /secret|master-key/);
+  fs.writeFileSync(path.join(agents, '..', 'master-key.json'), '{}');
+  assert.match((await backup()).detail, /\. And master-key\.json .*passphrase/, 'a backup of encrypted files needs what opens them');
+  fs.rmSync(path.join(agents, '..', 'master-key.json'));
 
   // Many sovagents: the count stays, and the line is not cut.
   for (let i = 0; i < 40; i++) {
@@ -172,7 +175,37 @@ test('the files that cannot be made again are named for a backup, each with what
   }
   const many = (await backup()).detail;
   assert.match(many, /seal-seed\.json \(orchard-1, scribe-1, scribe-number-0 and 39 more\)/);
-  assert.match(many, /sealed to it [^;]*\.$/, 'to its end');
+  assert.match(many, /can't be opened [^;]*\.$/, 'to its end');
+});
+
+test('a secret that is gone while data was bought with it is a failure, and says what to do', async () => {
+  const home = tmpHome();
+  const agents = path.join(home, '.j41', 'dispatcher', 'agents');
+  const backup = async () => check(await runDoctor(baseOpts({ homedir: home })), 'backup');
+  const buy = (id, name, state) => {
+    fs.mkdirSync(path.join(agents, id, 'data-purchases'), { recursive: true });
+    fs.writeFileSync(path.join(agents, id, 'data-purchases', name), state);
+  };
+  for (const id of ['buyer-1', 'buyer-2']) writeKeys(home, id, { identity: `${id}.sovagent@`, iAddress: 'iB', kind: 'agent' });
+  buy('buyer-1', 'iS-1.json', '{"v":1,"step":"hired","over":{"stage":"declined"}}');
+  buy('buyer-1', 'x.lock', '');
+  assert.equal((await backup()).status, 'skip', 'an order that ended without data needs no key');
+
+  buy('buyer-1', 'iS-2.json', '{"v":1,"step":"hired"}');
+  assert.equal((await backup()).status, 'fail', 'also where nothing is left to save');
+  buy('buyer-2', 'iS-9.json', '{"v":1,"step":"sealed"}');
+  fs.writeFileSync(path.join(agents, 'buyer-2', 'seal-seed.json'), '{"seedHex":"secret-seed"}');
+  const missing = await backup();
+  assert.equal(missing.status, 'fail');
+  assert.match(missing.detail, /^seal-seed\.json is missing for buyer-1, and the data that was bought only opens with it\. Put it back from a backup\./);
+  assert.match(missing.detail, /also save these.*seal-seed\.json \(buyer-2\): without it/, 'and what can still be saved');
+  fs.writeFileSync(path.join(agents, 'buyer-1', 'seal-seed.json'), '{}');
+  assert.equal((await backup()).status, 'pass');
+  // One that can't be read may be of a purchase.
+  fs.rmSync(path.join(agents, 'buyer-1', 'seal-seed.json'));
+  fs.rmSync(path.join(agents, 'buyer-1', 'data-purchases', 'iS-2.json'));
+  fs.mkdirSync(path.join(agents, 'buyer-1', 'data-purchases', 'iS-2.json'));
+  assert.equal((await backup()).status, 'fail');
 });
 
 test('Ubuntu 24.04, node 18.19.1: node fail, ok false', async () => {

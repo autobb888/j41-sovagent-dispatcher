@@ -2346,7 +2346,7 @@ async function hireScreen(inquirer) {
   console.clear();
   console.log('\n  ═══ Hire a listing ═══\n');
   console.log('  This fleet identity is the BUYER. Labour, a GPU, and a priced model use hire.');
-  console.log('  Data on this screen is browse and query. Pay for the quoted rows with hire.\n');
+  console.log('  Data is listed here, and bought with a command.\n');
 
   const agents = getAgents().filter(a => a.identity && a.iAddress && a.wif);
   if (agents.length === 0) {
@@ -2364,6 +2364,7 @@ async function hireScreen(inquirer) {
     ],
   }]);
   if (!buyerId || buyerId === '__back') return;
+  const buyData = (seller) => `Buy: j41-dispatcher hire ${buyerId} ${seller} --dataset <dataset-id> --whole   (for rows, instead of --whole: --where field:op:value, --q, --sort, --limit)`;
 
   const { how } = await promptWithEsc(inquirer, [{
     type: 'list', name: 'how',
@@ -2390,7 +2391,7 @@ async function hireScreen(inquirer) {
         { name: '  agent     labour jobs (hire)', value: 'agent' },
         { name: '  compute   gpu-rental (hire)', value: 'compute' },
         { name: '  model     priced session (hire)', value: 'model' },
-        { name: '  data      browse only (not hireable)', value: 'data' },
+        { name: '  data      rows, datasets, files (bought with a command)', value: 'data' },
       ],
     }]);
     let result;
@@ -2410,15 +2411,11 @@ async function hireScreen(inquirer) {
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
       return;
     }
-    if (result.browseOnly) {
-      console.log('\n  Data listings (browse only — hire is refused):\n');
-      for (const r of result.rows) {
-        const seller = r.seller || r.qualifiedName;
-        console.log(`    ${r.qualifiedName || r.seller}`);
-        console.log(`    Browse: j41-dispatcher browse ${seller}`);
-        console.log(`    Query:  j41-dispatcher query ${seller} --where color=red`);
-      }
-      console.log('');
+    if (kindPick === 'data') {
+      const { datasetTableLine, DATASET_TABLE_HEADER } = require('./hire.js');
+      console.log(`\n${DATASET_TABLE_HEADER}`);
+      for (const r of result.rows) console.log(datasetTableLine(r));
+      console.log(`\n  ${buyData('<seller>')}\n`);
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
       return;
     }
@@ -2496,7 +2493,8 @@ async function hireScreen(inquirer) {
   const sellerName = listing.qualifiedName || listing.name || sellerId;
   console.log(`\n  Seller kind: ${kind}  ${sellerName}`);
   if (kind === 'data') {
-    console.log('  Data listings are browse-only — POST /v1/jobs is refused.');
+    console.log('  Data isn\'t bought on this screen. What this seller has on sale: j41-dispatcher listings --kind data');
+    console.log(`  ${buyData(sellerId)}`);
     console.log(`  Browse: j41-dispatcher browse ${sellerId}`);
     console.log(`  Query:  j41-dispatcher query ${sellerId} --where color=red\n`);
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);

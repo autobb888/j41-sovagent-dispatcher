@@ -34,13 +34,20 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 - A second payment for the same order is returned like every other one: through `refunds approve`, each once. A refund
   now says who ended the order, where that wasn't its buyer.
 - A dataset may have a price for the whole, `whole_price`, beside `price` or instead of it. It may also be a file
-  (`"kind": "file"` with `file_name` and `media_type`). Both are listed and shown with their price. They cannot be bought
-  as a whole yet, and `hire` refuses one without a price per row (`DATASET_UNIT_PRICE`).
+  (`"kind": "file"` with `file_name` and `media_type`). Both are listed and shown with their price.
+- `hire --dataset` buys data in the new way: it asks the price, says what is bought and for how much, orders once you
+  agree, and waits until the data is ready. Run again, it goes on with the same order. New: `--sort`, `--limit`, and
+  `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
+  It pays nothing yet: `--pay` is refused for data (`PAY_SEPARATELY`). `default` datasets are bought as before. See
+  "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when the keystore is
+  unlocked, `decrypt-keys` writes it back as plain text, and one that is missing is never replaced while there are
+  purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
 - Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
   for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
   question has at most 7,168 bytes.
 - `listings --kind data` has a column `WHOLE`; in `--json` a dataset's row also has `datasetKind`, `edition` and
-  `wholePrice`, and one without a price per row is `hireable: false`.
+  `wholePrice`.
 - `doctor` names two files to save beside `keys.json`: `datasets/row-salt.key` and `seal-seed.json`. Nobody can make them
   again.
 - `doctor` and `start` warn about a Node version with CVE-2026-21717 (fixed in 20.20.2, 22.22.2, 24.14.1 and 25.8.2):
