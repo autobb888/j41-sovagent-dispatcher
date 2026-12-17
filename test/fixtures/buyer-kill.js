@@ -1,7 +1,7 @@
 'use strict';
-// Preloaded into a buyer's program (NODE_OPTIONS=--require) by the tests that stop one in the middle. KILL_AT says when it is gone:
+// Preloaded into a program (NODE_OPTIONS=--require) by the tests that stop one in the middle. KILL_AT says when it is gone:
 //   "<step> before|after"          its purchase's file gets this step
-//   "write <n> before|after"       the n-th file that a payment or a purchase puts in its place
+//   "write <n> before|after"       the n-th file that a payment or a purchase puts in its place, or of those that KILL_FILES names
 //   "/v1/tx/broadcast before|after" a request whose path ends like this: before it leaves, or once its answer is there
 const fs = require('node:fs');
 
@@ -11,12 +11,13 @@ setTimeout(() => process.kill(process.pid, 'SIGKILL'), 90_000).unref();
 const at = (process.env.KILL_AT || '').split(' ');
 const when = at.at(-1);
 const die = () => process.kill(process.pid, 'SIGKILL');
+const files = new RegExp(process.env.KILL_FILES || '(/payments/.*|/wallet-pending|/data-purchases/.*)\\.json$');
 let writes = 0;
 for (const fn of ['renameSync', 'linkSync']) {
   const real = fs[fn];
   fs[fn] = function writeAndDie(from, to) {
     let isIt = false;
-    if (at[0] === 'write' && /(\/payments\/.*|\/wallet-pending|\/data-purchases\/.*)\.json$/.test(to)) {
+    if (at[0] === 'write' && files.test(to)) {
       writes += 1;
       isIt = writes === Number(at[1]);
     } else if (fn === 'renameSync' && /data-purchases\/[^/]+\.json$/.test(to)) isIt = JSON.parse(fs.readFileSync(from, 'utf8')).step === at[0];

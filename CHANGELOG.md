@@ -47,6 +47,9 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when the keystore is
   unlocked, `decrypt-keys` writes it back as plain text, and one that is missing is never replaced while there are
   purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
+- `decrypt-keys` writes every secret back that the master key locks, before it deletes that key: before, the keys of API
+  access that was bought, of sealed requests and of the harnesses were lost with it. A file that can't be read stops it
+  before anything changes, and so does a dispatcher that is running.
 - Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
   for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
   question has at most 7,168 bytes.

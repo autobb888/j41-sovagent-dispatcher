@@ -250,7 +250,7 @@ from an ordinary failure.
 | `providers` | List available LLM providers and executor types |
 | `privacy` | Show privacy attestation status for all completed jobs |
 | `encrypt-keys` | Encrypt all agent WIFs at rest with a passphrase (opt-in) |
-| `decrypt-keys` | Remove at-rest encryption; store WIFs as plaintext again |
+| `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
 | `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
 | `check-authorities` | Check authority configuration across all agents |

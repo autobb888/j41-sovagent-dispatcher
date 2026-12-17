@@ -9888,7 +9888,7 @@ program
 
 program
   .command('decrypt-keys')
-  .description('Remove at-rest encryption; store WIFs as plaintext again')
+  .description('Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first')
   .option('-y, --yes', 'Skip confirmation prompt')
   .action(async (options) => {
     if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ Keys are not encrypted. (Use encrypt-keys to enable it first.)'); process.exit(1); }
@@ -9928,9 +9928,26 @@ program
     }
     try { keystore.unlock(pass, MASTER_KEY_PATH); }
     catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
-    const n = decryptAllKeys(AGENTS_DIR); // locks the keystore internally
+    // A running one has the master key in memory, and locks what it writes: after this, nobody could open that again.
+    const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
+    const pid = fs.existsSync(pidFile) ? parseInt(fs.readFileSync(pidFile, 'utf8'), 10) : 0;
+    let running = pid > 0;
+    if (running) { try { process.kill(pid, 0); } catch (e) { running = e.code === 'EPERM'; } }
+    if (running) {
+      console.error(`❌ The dispatcher is running (PID ${pid}). Nothing changed; your keys are still encrypted.`);
+      console.error('   Stop it with: j41-dispatcher ctl shutdown. Once it has ended, run decrypt-keys again.');
+      console.error(`   If that program isn't a dispatcher, delete ${pidFile} first.`);
+      process.exit(1);
+    }
+    let n;
+    try { n = decryptAllKeys(AGENTS_DIR); } catch (e) { // locks the keystore internally
+      console.error(`❌ ${e.message}`);
+      console.error(`   ${e.changed ? 'Some of your secrets are plain text now, and the rest are still encrypted.' : 'Nothing was changed.'} The master key stays, so your passphrase still opens them.`);
+      console.error('   Repair that file, or put it back from a backup, and run decrypt-keys again.');
+      process.exit(1);
+    }
     fs.rmSync(MASTER_KEY_PATH);
-    console.log(`\n🔓 Decrypted ${n} agent key file(s). WIFs are now plaintext at rest (mode 0600 only).`);
+    console.log(`\n🔓 Decrypted ${n} file(s). Your private keys and the other secrets are now plaintext at rest (mode 0600 only).`);
   });
 
 program
