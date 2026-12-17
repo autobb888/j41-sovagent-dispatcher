@@ -163,7 +163,8 @@ function rpcChainSource(opts) {
 /**
  * The chain source the [chain] settings name (resolveChainRpc). Not configured (mainnet with no rpc_url): an object
  * with no getIdentityAt, so callers see "not configured" exactly as before. Refused (an http URL off loopback, a URL
- * carrying credentials, an unknown network): every call throws CHAIN_RPC_CONFIG. Each says why through describe().
+ * carrying credentials, an unknown network): every call throws CHAIN_RPC_CONFIG, and there is no getIdentityNow. Each says
+ * why through describe().
  * `log` gets one line, never a credential.
  */
 function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log = () => {} } = {}) {
@@ -178,7 +179,7 @@ function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log
   log(`key checks: ${r.state === 'refused' ? 'chain source refused' : 'no chain source'}: ${r.reason}; every key check is refused`);
   if (r.state === 'not_configured') return { describe: () => ({ ...described }) };
   const refused = async () => { throw chainRpcError('CHAIN_RPC_CONFIG', r.reason); };
-  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused, getIdentityNow: refused, getTransaction: refused };
+  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused, getTransaction: refused };
 }
 
 /** A failure of the chain source, as checkIdentity names it: another chain, or not reachable/usable. */
@@ -338,7 +339,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
   }
 
   /** The identity before the change at `height`, by this computer's own chain source alone. Null if it had none. Throws when that doesn't answer. */
-  const stateBefore = async (iaddr, height) => (height > 1 ? chainvue.getIdentityAt(iaddr, height - 1) : null);
+  const stateBefore = async (iaddr, height) => chainvue.getIdentityAt(iaddr, height - 1);
 
   return { checkIdentity, stateBefore, checkSellerIntake };
 }

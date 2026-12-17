@@ -580,7 +580,7 @@ function wallet(dir, over = {}) {
       if (net.silent) throw new Error('502');
       if (net.orphaned) return { txid, confirmations: 0, orphaned: true };
       if (!net.knows.has(txid)) throw notFound();
-      return { txid, confirmations: 1 };
+      return { txid, confirmations: net.confirmations ?? 1 };
     },
     ...over.args,
   });
@@ -647,16 +647,16 @@ test('the order of a payment: the note is flushed, gets its name, its folder is 
   assert.deepEqual(steps.slice(0, 7), [...write, ...write, 'send']);
 });
 
-test('the folder cannot be flushed: nothing is sent, and what was there before the payment is there again', async () => {
+test('a note or its folder cannot be flushed: nothing is sent, and what was there before the payment is there again', async () => {
   for (const earlier of [null, { state: 'unclear', txid: TXID }]) {
-    for (const at of [1, 2]) { // the note before the transaction is built, and the one with it
+    for (const at of [1, 2, 3, 4]) { // the note before the transaction is built, and the one with it: each the file, then its folder
       const dir = tmp();
       if (earlier) cutOff(dir, OLD(), earlier);
       const before = earlier && fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8');
       const a = wallet(dir, { args: { again: true, lookup: async () => { throw notFound(); } }, tx: TX2 });
       const { fsyncSync } = fs;
       let n = 0;
-      fs.fsyncSync = (fd) => { if (fs.fstatSync(fd).isDirectory() && (n += 1) === at) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return fsyncSync(fd); };
+      fs.fsyncSync = (fd) => { if ((n += 1) === at) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return fsyncSync(fd); };
       try { await assert.rejects(payJobOnce(a.args), /EIO/); } finally { fs.fsyncSync = fsyncSync; }
       assert.deepEqual([a.log.includes('send'), fs.readdirSync(dir)], [false, earlier ? [`${JOB}.json`] : []], `${at}`);
       if (earlier) assert.equal(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8'), before);
@@ -716,6 +716,7 @@ test('a new payment is possible only 10 blocks after its last one, when the netw
   assert.equal(await at(LAST + 9), false, 'nor does a lower one');
   assert.equal(noteOf(dir).gone.times, 1);
   assert.equal(await at(LAST + 11, { orphaned: true }), false, 'a block that was dropped counts as not known');
+  assert.deepEqual([await at(LAST + 11), noteOf(dir).gone.times], [false, 2], 'asked twice in one block, the count stays');
   const { r, sent } = await again(dir, { height: LAST + 12 });
   assert.deepEqual([r.code, r.mayPayAgain, sent], ['PAY_EXPIRED', true, false], 'a plain pay sends nothing new');
   assert.match(r.message, /did not go through.*never.*--pay-again/);
@@ -863,6 +864,23 @@ test('a payment of ours that another one took the place of is looked for with ev
   }
 });
 
+test('one of ours beside another payment stays ours, whatever Junction41 names next; an older program\'s is looked for two hours', async () => {
+  const TX3 = '12'.repeat(32);
+  const others = (dir, net, platformTxid) => again(dir, net, { platformTxid }).then(({ r }) => [r.txid, r.otherTxid, r.openTxid]);
+  const open = tmp();
+  named(open);
+  assert.deepEqual(await others(open, {}, TX2), [TX2, undefined, TXID]);
+  assert.deepEqual(await others(open, {}, TX3), [TX3, undefined, TXID]);
+  assert.deepEqual(await others(open, { knows: new Set([TXID]) }, TX3), [TX3, TXID, undefined]);
+  assert.deepEqual(await others(open, {}, TX2), [TX2, TXID, undefined], 'the one that Junction41 named before is not ours');
+
+  for (const [at, net, openTxid] of [[Date.now(), {}, TXID], [OLD(), { silent: true }, TXID], [OLD(), {}, undefined]]) {
+    const dir = tmp();
+    cutOff(dir, at, { state: 'unclear', txid: TXID });
+    assert.deepEqual(await others(dir, net, TX2), [TX2, undefined, openTxid]);
+  }
+});
+
 test('the payment in place of ours is gone: no new one while ours may go through, and ours is the payment if it did', async () => {
   const begin = async () => {
     const dir = tmp();
@@ -883,6 +901,10 @@ test('the payment in place of ours is gone: no new one while ours may go through
   const ours = await begin();
   const back = await again(ours, { knows: new Set([TXID]) }, { again: true });
   assert.deepEqual([back.r.ok, back.r.txid, back.r.otherTxid, back.sent, back.log.at(-1)], [true, TXID, undefined, false, `report ${TXID}`]);
+
+  const both = await begin();
+  assert.equal((await again(both, { knows: new Set([TXID, TX2]) }, { platformTxid: TX2 })).r.otherTxid, TXID);
+  assert.deepEqual((await again(both, {})).r.ok, false, 'neither of them is there any more');
 });
 
 test('Junction41 says that the job is paid: one of ours beside that is still looked for, and the signed transaction is gone', async () => {
@@ -893,6 +915,11 @@ test('Junction41 says that the job is paid: one of ours beside that is still loo
   assert.equal((await look({})).openTxid, TXID);
   assert.deepEqual([noteOf(dir).txid, noteOf(dir).rawhex], [TX2, undefined]);
   assert.equal((await look({ knows: new Set([TXID]) })).otherTxid, TXID);
+
+  const broken = tmp();
+  fs.writeFileSync(path.join(broken, `${JOB}.json`), '{');
+  assert.equal(await settlePayment(wallet(broken).args), null);
+  assert.equal(fs.readFileSync(path.join(broken, `${JOB}.json`), 'utf8'), '{', 'a broken note says that something was begun');
 
   const same = tmp();
   named(same);
@@ -905,9 +932,11 @@ test('notes that somebody was told of: one of ours that did go out after all is 
   const dir = tmp();
   named(dir);
   const p = (net, args) => wallet(dir, { net: { knows: new Set([TX2]), ...net }, args }).args;
+  const questions = async (args) => { let n = 0; await settleTold({ ...args, jobId: undefined, lookup: (id) => { n += 1; return args.lookup(id); } }); return n; };
   await payJobOnce(p({}, { platformTxid: TX2 }));
+  assert.equal(await questions(p({})), 0, 'one that nobody was told of is finished as every other');
   markTold(dir, JOB);
-  await settleTold({ ...p({}), jobId: undefined });
+  assert.equal(await questions(p({})), 1);
   assert.deepEqual(openPayments(dir), []);
   await settleTold({ ...p({ knows: new Set([TXID, TX2]) }), jobId: undefined });
   assert.deepEqual(openPayments(dir).map((n) => [n.id, n.txid, n.otherTxid]), [[JOB, TX2, TXID]]);
@@ -917,6 +946,8 @@ test('the signed transaction leaves the disk once it is in a block or dead, or t
   const hasRaw = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile() && fs.readFileSync(path.join(dir, f), 'utf8').includes(RAW));
   const mined = tmp();
   named(mined);
+  assert.equal((await again(mined, { knows: new Set([TXID]), confirmations: 0 })).r.ok, true);
+  assert.deepEqual(hasRaw(mined), [`${JOB}.json`], 'one that waits for its block may still have to be sent again');
   await again(mined, { knows: new Set([TXID]) });
   assert.deepEqual(hasRaw(mined), []);
   const { r } = await again(mined, { height: LAST - 20 });
@@ -955,9 +986,25 @@ test('the signed transaction leaves the disk once it is in a block or dead, or t
   assert.ok(!hasRaw(root).includes('reported.json'), 'also when an extension is paid');
 });
 
+test('tidying up is never in the way of a payment, nor of another program\'s', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'extensions-1'), 'not a folder');
+  assert.equal((await payJobOnce(wallet(dir).args)).ok, true);
+
+  // Between the look at a note and its lock, that job was paid anew.
+  const busyDir = tmp();
+  const file = path.join(busyDir, 'other.json');
+  const note = (extra) => JSON.stringify({ v: 1, jobId: 'other', state: 'sent', txid: TX2, rawhex: RAW, expiryHeight: LAST, at: OLD(), ...extra });
+  fs.writeFileSync(file, note({ reportedAt: OLD() }));
+  const { readFileSync } = fs;
+  fs.readFileSync = (f, ...more) => { const text = readFileSync(f, ...more); if (f === file) fs.writeFileSync(file, note({ state: 'sending', at: Date.now() })); return text; };
+  try { assert.equal((await payJobOnce(wallet(busyDir).args)).ok, true); } finally { fs.readFileSync = readFileSync; }
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).rawhex, RAW);
+});
+
 test('a dead payment names the way out, also while the checks before a payment cannot be made', async () => {
   const outages = [
-    Object.assign(new Error('fetch failed'), {}), Object.assign(new Error('bad gateway'), { statusCode: 502 }), Object.assign(new Error('session'), { statusCode: 401 }),
+    Object.assign(new Error('fetch failed'), {}), Object.assign(new Error('bad gateway'), { statusCode: 502 }), Object.assign(new Error('session'), { statusCode: 401 }), Object.assign(new Error('too slow'), { statusCode: 408 }),
     Object.assign(new Error('slow down'), { statusCode: 429 }), Object.assign(new Error('The node gave no answer.'), { why: 'The node gave no answer.', passes: true }),
   ];
   const refusals = [new Error('PAY_NOT_PAYABLE: over. Order again.'), Object.assign(new Error('over. Order again.'), { why: 'over.' }), Object.assign(new Error('over'), { statusCode: 404 })];

@@ -72,9 +72,7 @@ async function checkDelivery(o) {
   const who = await ask(() => checker.checkIdentity(seller));
   if (!who.ok && who.reason !== 'revoked') throw notChecked(who.reason);
   const text = buildDeliverMessage({ jobHash, deliveryHash: manifestHash(checked.manifest, hashes), timestamp: signedAt });
-  const isSignedBy = (state) => {
-    try { return verifyIdentitySig(state, text, signature, 'signmessage', { signerIAddress: seller, network }); } catch { return false; /* what can't be read is no signature */ }
-  };
+  const isSignedBy = (state) => verifyIdentitySig(state, text, signature, 'signmessage', { signerIAddress: seller, network });
   let was = who.state;
   for (let i = 0; was && !isSignedBy(was); i++) {
     try { was = i < EARLIER_STATES ? await checker.stateBefore(seller, was.height) : null; } catch (e) { throw notChecked(e.code); }
@@ -156,7 +154,6 @@ function payNow(o, job) {
     await o.freeWallet();
     const parts = partsFor(o, job);
     const found = await check(o); // it may take long, and other payments may leave the wallet meanwhile
-    if (found.txid) return {};
     try {
       return await payJobOnce({
         ...parts, again: o.payAgain, force: o.force,

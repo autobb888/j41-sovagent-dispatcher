@@ -186,6 +186,13 @@ test('the seller has other keys than when they signed, or has revoked their iden
   world.chain.lie = (identity) => { asked += 1; world.chain.down = asked === 1; return identity; }; // after the identity of now
   const { result, text } = await pay(world, id, { onNap: () => { world.chain.down = false; } });
   assert.deepEqual([result.code, /couldn't be checked/.test(text)], ['PAY_SELLER_CHANGED', true], text);
+  // A seller who sells a lot changes their identity often. It isn't followed for ever.
+  for (const [changes, code] of [[10, 'PAY_SELLER_CHANGED'], [11, 'PAY_MANIFEST_WRONG']]) {
+    const often = await changed(...Array.from({ length: changes }, () => [next]));
+    let questions = 0;
+    often.world.chain.lie = (identity) => { questions += 1; return identity; };
+    assert.deepEqual([(await pay(often.world, often.id)).result.code, questions], [code, 11]);
+  }
   nothingSent(world);
 });
 
@@ -369,6 +376,26 @@ test('paid with a phone while the person is asked: the last look sees it, and no
   });
   assert.deepEqual([result.code, result.txid], ['PAID', other], result.message);
   nothingSent(world);
+
+  const late = await ordered(t);
+  const { result: ended } = await pay(late.world, late.id, { confirm: async () => { Object.assign(late.payment, { txid: other, platformFeeTxid: other }); late.sale.stage = 'closed'; return true; } });
+  assert.equal(ended.ok, false);
+  assert.doesNotMatch(ended.message, /Nothing was paid|owe nothing/, 'somebody has paid');
+  nothingSent(late.world);
+});
+
+test('Junction41 doesn\'t say how far the chain is: nothing is sent, and it is tried again', async (t) => {
+  const { world, id } = await ordered(t);
+  const asked = [];
+  world.j41.before = async (what) => {
+    asked.push(what);
+    const isFirstBuild = asked.filter((w) => w === 'coins').length === 1 && asked.at(-2) === 'coins'; // the coins are read, and then the height
+    return what === 'info' && isFirstBuild ? { data: { blockHeight: null } } : undefined;
+  };
+  const { result, text } = await pay(world, id);
+  assert.deepEqual([result.code, asked.filter((w) => w === 'coins').length], ['PAID', 2], result.message);
+  assert.match(text, /did not say how far the chain is.* It is tried again\./);
+  paidOnce(world);
 });
 
 test('the order ends while the person is asked: the last look sees it, and nothing is paid', async (t) => {
@@ -795,6 +822,15 @@ test('a payment may have gone out and its note is gone: no refusal says that not
     assert.match(result.message, new RegExp(`\\. A payment for this order may be on its way, so don't pay in another way\\. Go on with: j41-dispatcher pay buyer-1 ${id}$`), code);
     nothingSent(world);
   }
+  // These two are for somebody who has begun to pay, and say themselves what to do.
+  const { world, id, payment } = await ordered(t);
+  fs.writeFileSync(path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]), JSON.stringify({ ...stateOf(world), step: 'paying' }));
+  const unknown = (await pay(world, id)).result;
+  assert.deepEqual([unknown.code, unknown.message.includes('may be on its way')], ['PAY_UNKNOWN', false], unknown.message);
+  payment.platformFeeTxid = 'ab'.repeat(32);
+  const half = (await pay(world, id, { payAgain: true })).result;
+  assert.equal(half.code, 'PAY_PART_MISSING');
+  assert.match(half.message, /Pay the missing part on the website: [^.]*\.$/);
 });
 
 test('stopped between the note of a payment and the step of the purchase: the next run sets the step, so that `hire` doesn\'t say that nothing is owed', async (t) => {
@@ -850,6 +886,26 @@ test('cut off, then paid with a phone: ours may still arrive, and once it did Ju
   const { result } = await pay(world, id);
   assert.deepEqual([result.code, result.txid, result.openTxid, result.otherTxid, world.j41.reports.includes(txid)], ['PAID', theirs, undefined, txid, true]);
   assert.match(result.message, new RegExp(`You paid twice \\(transaction ${txid}\\)`));
+
+  // It dies while this run waits for the other one's confirmation: nothing of ours is open any more.
+  const dies = await paying(t);
+  dies.network.txs.clear();
+  dies.network.txs.set(theirs, 0);
+  Object.assign(dies.payment, { txid: theirs, platformFeeTxid: theirs });
+  const note = path.join(dies.world.home, '.j41/dispatcher/payments', `${dies.id}.json`);
+  const kept = JSON.parse(fs.readFileSync(note, 'utf8'));
+  dies.world.identities.height = kept.expiryHeight + 11;
+  fs.writeFileSync(note, JSON.stringify({ ...kept, gone: { times: 1, height: kept.expiryHeight + 10 } }));
+  const done = (await pay(dies.world, dies.id, { onNap: () => { dies.world.identities.height = kept.expiryHeight + 12; dies.network.txs.set(theirs, 1); } })).result;
+  assert.deepEqual([done.code, done.txid, done.openTxid], ['PAID', theirs, undefined]);
+});
+
+test('a disk that fails once it is paid keeps nobody from their data', { skip: process.getuid() === 0 }, async (t) => {
+  const { world, id, network, txid } = await paying(t);
+  const folder = path.join(world.home, '.j41/dispatcher/payments');
+  const { result } = await pay(world, id, { onNap: () => { fs.chmodSync(folder, 0o500); network.txs.set(txid, 1); } });
+  fs.chmodSync(folder, 0o700);
+  assert.deepEqual([result.code, result.txid], ['PAID', txid], result.message);
 });
 
 test('once the data is the buyer\'s, the signed transaction isn\'t on the disk any more', async (t) => {

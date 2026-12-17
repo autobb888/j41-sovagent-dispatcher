@@ -65,10 +65,15 @@ test('without a node there is nobody to ask: it says what to set, and the seller
   const refused = chainSourceFromConfig({ chain: { rpc_url: 'http://example.com' }, platform: { network: 'verustest' } });
   for (const [chain, says] of [[none, /set \[chain\] rpc_url/], [refused, /plain http/]]) {
     const r = await checkPaysSeller({ chain, seller: SELLER, payTo: KEY });
-    assert.deepEqual([r.ok, r.code], [false, 'PAY_NOT_CHECKED']);
+    assert.deepEqual([r.ok, r.code, r.retryable], [false, 'PAY_NOT_CHECKED', undefined], 'trying again changes nothing');
     assert.match(r.message, says);
     assert.match(r.message, /Nothing was paid\./);
     assert.deepEqual(await checkPaysSeller({ chain, seller: SELLER, payTo: SELLER }), { ok: true });
   }
-  assert.equal((await checkPaysSeller({ chain: none, seller: SELLER, payTo: KEY })).retryable, undefined, 'trying again changes nothing');
+});
+
+test('a node that was asked about an earlier height, and answers with the identity of today, isn\'t believed', async () => {
+  const { chain } = node();
+  assert.deepEqual((await chain.getIdentityAt(SELLER, 900)).primaryaddresses, [KEY, SECOND]);
+  await assert.rejects(chain.getIdentityAt(SELLER, 899), /above the height/);
 });
