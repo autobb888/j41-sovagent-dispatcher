@@ -39,6 +39,7 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   agree, and waits until the data is ready. Run again, it goes on with the same order. New: `--sort`, `--limit`, and
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
   `default` datasets are bought as before. See "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+  In an outage it names the order from before (`step`, `jobId`), if its files have one for the same command.
 - `pay` pays for data once it has checked that what the seller stored is what was ordered, that the seller signed for it, and
   that this computer can open it. It waits until the payment is confirmed. `hire --dataset ... --pay` orders, waits and pays
   in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`).

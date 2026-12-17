@@ -3460,7 +3460,10 @@ program
 
     // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
     const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
-    const inWords = (e) => require('./dataset-sale-buyer').inWords(e);
+    const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
+    // An i-address that was typed is the seller, whatever the listing says.
+    const flags = { ...options, client: agent.client, seller: I_ADDRESS_RE.test(seller) ? seller : null };
+    const inWords = (e) => require('./dataset-sale-buyer').inWordsBefore(e, path.join(AGENTS_DIR, buyerAgentId), flags);
 
     // `at` holds the job, once there is one: a failure after that names it.
     try {
@@ -3485,21 +3488,11 @@ program
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
       if (datasetHire) {
-        const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
-        datasetPlan = await planDatasetHire({
-          client: agent.client,
-          // An i-address that was typed is the seller, whatever the listing says.
-          seller: I_ADDRESS_RE.test(seller) ? seller : listing.id || listing.verusId || seller,
-          dataset: options.dataset,
-          where: options.where,
-          q: options.q,
-          sort: options.sort,
-          limit: options.limit,
-          whole: options.whole,
-          color: options.color,
-          kind: options.kind,
-          taste: options.taste,
-        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...(isSale && inWords(e)) }));
+        flags.seller ||= listing.id || listing.verusId || seller;
+        // Without a filter for a `default` dataset it is about one of a catalog, also where the list of them doesn't come.
+        datasetPlan = await planDatasetHire(flags).catch(async (e) => ({
+          ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...((isSale || !hasDatasetFilter(legacyTerms)) && await inWords(e)),
+        }));
         if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
         const sold = datasetPlan.record.serviceId || null;
         if (options.service && sold && options.service !== sold) {
@@ -3778,7 +3771,7 @@ program
       }
     } catch (e) {
       if (isSale) {
-        const { code, message, more } = inWords(e);
+        const { code, message, more } = await inWords(e);
         fail(code, message, more);
       }
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening

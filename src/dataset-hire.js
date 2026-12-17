@@ -9,7 +9,7 @@ const {
   hireTerms,
   jobLineWithDataFilter,
 } = require('./dataset-terms');
-const { DATASET_ID_RE, DEFAULT_DATASET_ID, V2_OPS } = require('./dataset-filter');
+const { DATASET_ID_RE, DEFAULT_DATASET_ID, I_ADDRESS_RE, V2_OPS } = require('./dataset-filter');
 const { chooseDataset, printableText } = require('./hire');
 
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
@@ -93,8 +93,6 @@ function parseWhereFlags(flags, fields) {
   return { ok: true, where, notes };
 }
 
-const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
-
 const legacyFlagsGiven = (o) => ['color', 'kind', 'taste'].some((k) => o[k] != null && String(o[k]).trim() !== '');
 
 const SORT_DIR = /:(asc|desc)$/;
@@ -107,6 +105,27 @@ function questionFrom({ whole, q, sort, limit }, where) {
     ...(limit != null && { limit: Number(limit) }),
   };
   return whole ? { buy: 'whole', ...(where.length > 0 && { where }), ...asked } : { buy: 'rows', where, ...asked };
+}
+
+/**
+ * The dataset as Junction41 lists it now. Everything that is bought comes in here, also when it is read again: its seller gets
+ * the money, so another one's is refused, and so is another dataset.
+ * @returns {Promise<{ok: true, record: object} | {ok: false, code: string, message: string}>}
+ */
+async function readDataset(client, seller, id) {
+  const notForSale = { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale. \`j41-dispatcher listings --kind data\` lists what is.` };
+  let record;
+  try {
+    record = await client.getDataset(seller, id);
+  } catch (e) {
+    if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) return notForSale;
+    throw e;
+  }
+  if (record?.datasetId !== id) return notForSale;
+  if (!I_ADDRESS_RE.test(seller) || record.seller !== seller) {
+    return { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
+  }
+  return { ok: true, record };
 }
 
 /**
@@ -126,17 +145,9 @@ async function planDatasetHire(o = {}) {
   if (named) {
     const id = String(o.dataset);
     if (!DATASET_ID_RE.test(id)) return refused(`--dataset ${id} is not a dataset id (lower-case letters, digits and -, at most 48).`);
-    try {
-      record = await client.getDataset(seller, id);
-    } catch (e) {
-      if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) {
-        return { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale. \`j41-dispatcher listings --kind data\` lists what is.` };
-      }
-      throw e;
-    }
-    if (!record || record.datasetId !== id) {
-      return { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale.` };
-    }
+    const read = await readDataset(client, seller, id);
+    if (!read.ok) return read;
+    record = read.record;
   } else {
     const resp = await client.getDatasets({ seller, limit: 100 });
     const chosen = chooseDataset({
@@ -169,10 +180,6 @@ async function planDatasetHire(o = {}) {
     };
   }
 
-  // It is who gets the money, and a part of the purchase's file name.
-  if (!I_ADDRESS_RE.test(seller) || record.seller !== seller) {
-    return { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
-  }
   if (legacyFlagsGiven(o)) {
     return refused(`Dataset ${datasetId} takes --where field:op:value, --q, --sort and --limit, or --whole. --color/--kind/--taste are for the legacy dataset (default) only.`);
   }
@@ -257,6 +264,7 @@ const TERMS_USE_FLAGS = 'Put color, kind, taste, and q on --color/--kind/--taste
 module.exports = {
   I_ADDRESS_RE,
   parseWhereFlags,
+  readDataset,
   planDatasetHire,
   hireLine,
   createDatasetHire,

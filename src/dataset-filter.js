@@ -20,6 +20,8 @@ const { datasetTermsV2 } = require('./dataset-terms');
 // 2B final fix wave (M3): `-` alone is refused: it is the contract text's "no dataset" (Dataset:-), so a dataset named
 // it could be published but never contracted.
 const DATASET_ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
+/** Who sells it. */
+const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
 const DEFAULT_DATASET_ID = 'default';
 const V2_MAX_CONDITIONS = 8;
 const V2_MAX_IN_VALUES = 32;
@@ -165,6 +167,7 @@ module.exports = {
   checkV2Terms,
   normalizeV2Terms,
   DATASET_ID_RE,
+  I_ADDRESS_RE,
   DEFAULT_DATASET_ID,
   V2_MAX_CONDITIONS,
   V2_MAX_IN_VALUES,

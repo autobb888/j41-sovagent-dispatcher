@@ -7,10 +7,17 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { I_ADDRESS_RE } = require('./dataset-filter');
 const { ifThere } = require('./disk-files');
 
 const purchasesDir = (agentDir) => path.join(agentDir, 'data-purchases');
-const purchaseFile = (agentDir, { seller, sale }) => path.join(purchasesDir(agentDir), `${seller}-${sale}.json`);
+/** Both parts of the name come from Junction41. Any other text than these could lead out of the folder. */
+function purchaseFile(agentDir, { seller, sale }) {
+  if (!I_ADDRESS_RE.test(seller) || !Number.isInteger(sale) || sale < 1) {
+    throw Object.assign(new Error('Junction41 named a seller or an order number that isn\'t one'), { code: 'RESPONSE_INVALID', isFault: true });
+  }
+  return path.join(purchasesDir(agentDir), `${seller}-${sale}.json`);
+}
 
 /** What the file says. Null when there is none, or it says nothing. Throws when it can't be read. */
 function readPurchase(file) {

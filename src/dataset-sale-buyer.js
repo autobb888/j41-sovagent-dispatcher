@@ -22,7 +22,7 @@ const {
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
-const { hireLine } = require('./dataset-hire');
+const { hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
 const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
 const { create, makeFolder, replace } = require('./disk-files');
@@ -65,20 +65,38 @@ const isNo = (e) => e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !=
 /**
  * A failure in words for whoever pays: {code, message, more}. A refusal, Junction41's or ours, has them already. Every other
  * one is about the line, the disk or the program, and needs what it means for the money, and what to do.
- * @param {object} [state] - the purchase, as far as it had come
+ * @param {object|null} [state] - the purchase, as far as it had come: null if there is none, undefined where nobody looked
  */
 function inWords(e, state) {
   const code = e.code || 'HIRE_FAILED';
   const hasWords = 'more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_)/.test(code);
-  if (hasWords) return { code, message: e.message, more: e.more };
+  const isUnordered = state === null || state?.step === 'priced';
+  if (hasWords) return { code, message: `${/^SEAL_SEED/.test(code) && isUnordered ? 'Nothing was ordered. ' : ''}${e.message}`, more: e.more };
   const isAway = e.statusCode !== undefined || e.cause !== undefined;
   const what = e.isFault ? e.message : isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
     : e.syscall ? `This computer can't use ${e.path || 'its disk'} (${e.message.split(',')[0]}). Put that right first`
       : `Something went wrong (${e.message})`;
   const then = state?.jobId ? `Your order stays as it is (job ${state.jobId}). Run the same command again: it goes on from there.`
     : state?.step === 'keyed' ? 'Nobody can say yet whether the order arrived. Run the same command again: it looks for it first, and doesn\'t order twice.'
-      : 'Nothing was ordered. Run the same command again in a few minutes.';
+      : `${isUnordered ? 'Nothing was ordered.' : 'This run ordered nothing. If you have ordered this already, that order stays as it is.'} Run the same command again in a few minutes.`;
   return { code, message: `${what}. ${then}`, more: (e.isFault || isAway || e.syscall) && { retryable: true } };
+}
+
+/**
+ * The same where Junction41 hasn't even said what is sold. Then the files here name the order from before, if there is one for
+ * what was typed: that is read by the fields that the dataset had when it was ordered.
+ * @param {object} flags - as for planDatasetHire, with the seller's i-address if it is known
+ */
+async function inWordsBefore(e, agentDir, flags) {
+  let state;
+  try {
+    for (const s of byNewest(readPurchases(agentDir)).filter(({ record }) => record?.datasetId === flags.dataset)) {
+      const plan = await planDatasetHire({ ...flags, client: { getDataset: () => s.record } });
+      if (plan.ok && askedOf(plan) === s.asked) { state = s; break; }
+    }
+  } catch { /* what can't be read says nothing */ }
+  const { more, ...said } = inWords(e, state);
+  return { ...said, more: { ...factsOf(state), ...more } };
 }
 
 const minute = (time) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -168,15 +186,18 @@ function costOf({ terms, price }) {
   return { currency: price.currency, bytes: price.bytes, amount, fee: amount === price.amount ? price.fee : undefined };
 }
 
-/** The newest purchase for this question that hasn't ended. */
-const newest = (o) => readPurchases(o.agentDir).filter((s) => s?.asked === o.asked && !s.over).sort((a, b) => b.sale - a.sale)[0];
+/** What names a question to a seller in the files here. */
+const askedOf = ({ record: { seller, datasetId }, question }) => toHex(hashes.sha256(Buffer.from(canonicalJson({ seller, dataset: datasetId, question }))));
+/** The purchases that haven't ended. */
+const byNewest = (states) => states.filter((s) => s && !s.over).sort((a, b) => b.sale - a.sale);
+const newest = (o) => byNewest(readPurchases(o.agentDir)).find((s) => s.asked === o.asked);
 
 /** One program at a time works on the order for this question, or on its payment. Where another one does, `o.state` is what its file says now. */
 async function locked(o, work) {
   makeFolder(purchasesDir(o.agentDir));
   const unlock = await holdFile(path.join(purchasesDir(o.agentDir), `${o.asked}.lock`), { timeoutMs: o.lockWaitMs, staleMs: 50 });
   if (!unlock) {
-    if (!o.state?.jobId) o.state = newest(o) || o.state;
+    if (!o.state?.jobId) o.state = newest(o);
     throw refuse('ORDER_IN_PROGRESS', 'Another program is working on this order just now. Run this again in a few minutes: it goes on from there.', { retryable: true });
   }
   try { return await work(); } finally { unlock(); }
@@ -353,7 +374,9 @@ async function order(o) {
     } catch (e) {
       if (hasChanged || !CHANGED.includes(e.code)) throw e;
       o.say('  The dataset has changed just now. Asking for its price again.');
-      o.record = await o.client.getDataset(o.record.seller, o.record.datasetId);
+      const read = await readDataset(o.client, o.record.seller, o.record.datasetId);
+      if (!read.ok) throw refuse(read.code, read.message);
+      o.record = read.record;
     }
   }
 }
@@ -429,8 +452,9 @@ async function waitForSeller(o, job) {
   return job;
 }
 
-/** What a program needs of a purchase to go on with it. */
+/** What a program needs of a purchase to go on with it. Nothing where nobody looked for one, or none was found to a job. */
 function factsOf(state) {
+  if (state === undefined) return {};
   if (!state?.terms) return { step: state?.step ?? null };
   const { terms, price } = state;
   const { amount, fee, bytes, currency } = costOf(state);
@@ -455,12 +479,13 @@ function factsOf(state) {
  * @returns {Promise<object>} never throws: {ok, code, message, step, ..., next?}
  */
 async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {
-  const o = { ...options, sign, now, sleep, lockWaitMs, asked: toHex(hashes.sha256(Buffer.from(canonicalJson({ seller: options.record.seller, dataset: options.record.datasetId, question: options.question })))) };
+  const o = { ...options, sign, now, sleep, lockWaitMs, asked: askedOf(options) };
   const end = ({ message, ...more }) => ({ message: printableText(message, 1000), ...more });
   try {
     if (o.network !== SEAL_NETWORK) throw refuse('DATA_ONLY_ON_TESTNET', 'Data is sold on the test network only, for now.');
     if (!o.keys.iAddress) throw refuse('BUYER_NOT_REGISTERED', `${o.buyerId} has no i-address in its keys.json, and the key for the data is made from it.`);
     let found = await locked(o, () => findOrder(o));
+    o.state ??= null;
     if (found.job) {
       o.state = found.state;
       const { record, terms, at } = found.state;
@@ -492,5 +517,5 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
 }
 
 module.exports = {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, inWords, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, inWordsBefore, isNo, jobById, locked, minute, refuse, save, totalOf,
 };
