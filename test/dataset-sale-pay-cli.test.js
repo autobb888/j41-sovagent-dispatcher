@@ -89,6 +89,15 @@ test('pay for a person: it asks once, and a no is a no', async (t) => {
   paidOnce(world, 'a person');
 });
 
+test('hire without --pay orders, and pays nothing', async (t) => {
+  const world = await scene(t);
+  const args = hireArgs(world).filter((arg) => arg !== '--pay');
+  for (const at of ['ordered', 'the same again']) {
+    const out = await run(world, [...args, '--json', '--yes']);
+    assert.deepEqual([out.code, said(out, at).code, jobsOf(world).length, world.j41.network.broadcasts.length], [0, 'DATA_READY', 1, 0], at);
+  }
+});
+
 test('hire --pay: orders, waits, pays and ends with the data; a person is asked once', async (t) => {
   const world = await scene(t);
   const out = await run(world, [...hireArgs(world), '--json', '--yes']);
