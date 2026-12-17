@@ -3963,7 +3963,11 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
-    confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true }),
+    confirm: options.yes || agreed ? null : async (amountText) => {
+      const answer = await confirmHire({ amountText, pay: true });
+      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was paid. Without a terminal, pass --yes.', { jobId });
+      return answer;
+    },
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
   if (more.otherTxid) console.warn(otherPaymentWarning(more));

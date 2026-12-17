@@ -72,7 +72,7 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `ORDER_UNKNOWN` | Junction41 doesn't know the order any more; the message names its file |
 | `PURCHASE_FILE_DAMAGED` | a file in `data-purchases` can't be read and may be of an order for the same data; nothing was ordered |
 | `SELLER_COUNTING`, `SELLER_BUSY` | the seller didn't name a price for ten minutes |
-| `ORDER_IN_PROGRESS` | another program is ordering the same just now |
+| `ORDER_IN_PROGRESS` | another program is working on this order just now |
 | `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS`, `SELLER_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
 | `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one than the data was ordered with; put the right one back from a backup, and don't pay before that |
 

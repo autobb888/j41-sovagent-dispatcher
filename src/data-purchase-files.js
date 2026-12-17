@@ -3,7 +3,7 @@
  * The files of an agent's purchases of data, as dataset-sale-buyer.js writes them. None of them holds a key.
  *
  *   <agentDir>/data-purchases/<seller>-<sale>.json   how far the purchase is, what was ordered, and at which price
- *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now
+ *   <agentDir>/data-purchases/<asked>.lock           a program is ordering the answer to this question just now, or paying for it
  */
 const fs = require('node:fs');
 const path = require('node:path');

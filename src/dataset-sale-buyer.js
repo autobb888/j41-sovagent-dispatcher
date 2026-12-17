@@ -11,6 +11,7 @@
  *   hired    Junction41 has it, and the seller has 24 hours to answer
  *   sealed   the data is ready, and there is an hour to pay
  *
+ * The steps after that are the payment's (dataset-sale-pay.js), which uses some of the helpers in here.
  * `over` says how it ended, if it ended without data. A purchase is written only by who holds the lock of its question.
  */
 const fs = require('node:fs');
@@ -183,25 +184,26 @@ async function locked(o, work) {
 
 // ── the order ───────────────────────────────────────────────────────────────
 
-const UNSAID = ['RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands'];
+/** Is the time there that this stage counts to? A stage that nobody knows here has none. */
+const hasItsTime = (sale) => !STAGES[sale.stage] || Date.parse(sale[STAGES[sale.stage]]) > 0;
+const isUnsaid = () => fault('RESPONSE_INVALID', 'Junction41 didn\'t say how this order stands');
 
+/** The job of an order, as Junction41 has it now. A refusal that stays one has a `statusCode`; what may be gone in a minute has none. */
 async function jobById(o, id) {
   let job;
   try { job = await o.client.getJob(id); } catch (e) {
     if (e.statusCode !== 404 || !o.state) throw e;
-    const { statusCode } = e;
-    throw Object.assign(refuse('ORDER_UNKNOWN', `Junction41 doesn't know this order any more (job ${id}). If you haven't paid for it, move ${purchaseFile(o.agentDir, o.state)} away, and order again. If you have, keep it, and tell support.`), { statusCode });
+    const why = `Junction41 doesn't know this order any more (job ${id}).`;
+    throw Object.assign(refuse('ORDER_UNKNOWN', `${why} If you haven't paid for it, move ${purchaseFile(o.agentDir, o.state)} away, and order again. If you have, keep it, and tell support.`), { why, statusCode: e.statusCode });
   }
-  if (!job?.sale || job.id !== id) throw fault(...UNSAID);
+  if (!job?.sale?.stage || job.id !== id || !hasItsTime(job.sale)) throw isUnsaid();
   return job;
 }
 
-/** A job that says how its order stands. Its id goes into commands, and its times into sentences. */
+/** A job whose stage is known here. Its id goes into commands, and its times into sentences. */
 function checkJob(job) {
   const sale = job?.sale || {};
-  const until = STAGES[sale.stage];
-  const isKnown = Object.hasOwn(STAGES, sale.stage) && (until === null || Date.parse(sale[until]) > 0);
-  if (!isKnown || !JOB_ID.test(job.id)) throw fault(...UNSAID);
+  if (!Object.hasOwn(STAGES, sale.stage) || !hasItsTime(sale) || !JOB_ID.test(job.id)) throw isUnsaid();
   return job;
 }
 
