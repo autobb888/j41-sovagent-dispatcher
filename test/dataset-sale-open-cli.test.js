@@ -54,7 +54,7 @@ test('data-open --json: one object on every end, and nothing else on stdout', as
   };
   await ends(['data-open', 'buyer-1', id, '--json'], 'JSON_REQUIRES_YES');
   await ends(['data-open', 'nobody', id, '--json', '--yes'], 'BUYER_NOT_FOUND');
-  await ends(json('11111111-1111-4111-8111-111111111111'), 'OPEN_FAILED');
+  await ends(json('11111111-1111-4111-8111-111111111111'), 'DATA_OPEN_FAILED');
   await ends(json(id, '--format', 'xml'), 'FORMAT_NOT_POSSIBLE');
   await ends(json(id, '--out', world.home), 'OUT_NOT_EMPTY');
   job.parts.get(2).bytes[7] ^= 1;
@@ -197,6 +197,9 @@ test('data-purchases: each with its step, its time, its file and the command tha
   assert.deepEqual([machine.ok, machine.code, machine.purchases[0].step, machine.purchases[0].jobId, machine.damaged.length], [true, 'DATA_PURCHASES', 'opened', id, 1]);
   const nobody = await run(world, ['data-purchases', 'nobody', '--json']);
   assert.deepEqual([nobody.code, said(nobody, 'nobody').code], [1, 'BUYER_NOT_FOUND']);
+  fs.mkdirSync(path.join(world.buyerDir, 'data-purchases', 'x.json'));
+  const unread = await run(world, ['data-purchases', 'buyer-1', '--json']);
+  assert.deepEqual([unread.code, said(unread, 'a folder').code], [1, 'EISDIR']); // one object too, with the error's own code
   fs.rmSync(path.join(world.buyerDir, 'data-purchases'), { recursive: true });
   assert.match((await run(world, ['data-purchases', 'buyer-1'])).stdout, /^Nothing was bought from here yet\.\n$/);
 });

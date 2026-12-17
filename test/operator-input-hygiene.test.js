@@ -162,14 +162,14 @@ for (const call of MONEY_CONFIRM_SITES) {
   });
 }
 
-test('walletConfirm guards before it opens a readline interface', () => {
+test('walletConfirm guards before it asks', () => {
   const start = CLI.indexOf('async function walletConfirm(');
   assert.ok(start > 0);
   const body = CLI.slice(start, start + 700);
   const guardAt = body.indexOf('requireInteractiveConfirm');
-  const rlAt = body.indexOf('createInterface');
+  const askAt = body.indexOf('askYes(');
   assert.ok(guardAt > 0, 'walletConfirm must guard');
-  assert.ok(guardAt < rlAt, 'the guard must run before a prompt is opened');
+  assert.ok(guardAt < askAt, 'the guard must run before a prompt is opened');
 });
 
 test('requireInteractiveConfirm exits 2, distinct from an ordinary failure', () => {

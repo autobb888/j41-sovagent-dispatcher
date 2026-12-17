@@ -15,6 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { decodeProof, encodeProof, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { nodeFix } = require('../src/doctor');
+const { holdFile } = require('../src/file-lock');
 const { RED, HOUR, answer, hitsOf, stateOf, bought, boughtBytes, open } = require('./helpers/sale-buyer');
 const { rowsTo, newIdentity } = require('./helpers/sale-world');
 
@@ -275,6 +276,20 @@ test('a part that Junction41\'s own disk has changed, or can\'t read: it is Junc
   const unread = await open(world, id);
   refused(unread, 'PART_UNREADABLE', /Contact support/, folder);
   assert.deepEqual([unread.naps, unread.result.retryable], [[], true]);
+});
+
+test('an outage, or another program at the same order: it names the command that goes on with it', async (t) => {
+  const { world, id, parts } = await bought(t);
+  const goOn = `Go on with: j41-dispatcher data-open buyer-1 ${id}`;
+  const away = (await open(world, id, gone)).result;
+  assert.deepEqual([away.ok, away.code, away.step, away.retryable, away.next], [false, 'NETWORK_ERROR', 'sealed', true, goOn.slice(12)], away.message);
+  assert.equal(away.message, `Junction41 doesn't answer right now (ECONNREFUSED). Your order stays as it is (job ${id}). ${goOn}`);
+  const strange = (await open(world, id, { connect: async () => { throw new Error('odd'); } })).result;
+  assert.deepEqual([strange.code, strange.message, strange.next, 'retryable' in strange], ['DATA_OPEN_FAILED', `Something went wrong (odd). Your order stays as it is (job ${id}). ${goOn}`, goOn.slice(12), false]);
+  t.after(await holdFile(path.join(path.dirname(parts), `${stateOf(world).asked}.lock`), { timeoutMs: 1000, staleMs: 50 }));
+  const { result } = await open(world, id, { lockWaitMs: 200, wishes: { format: 'csv' } });
+  assert.deepEqual([result.code, result.retryable, result.next], ['ORDER_IN_PROGRESS', true, `${goOn.slice(12)} --format csv`]);
+  assert.ok(result.message.endsWith(`${goOn} --format csv`), result.message);
 });
 
 test('after 7 days Junction41 has nothing left: what was fetched still opens, and of the rest it says so', async (t) => {

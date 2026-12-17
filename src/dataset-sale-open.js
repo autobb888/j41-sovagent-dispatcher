@@ -24,7 +24,7 @@ const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/m
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { purchaseFile, partsDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, PAYMENT_DIED, factsOf, inWords, isNo, jobById, locked, minute, refuse, save,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, PAYMENT_DIED, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
 } = require('./dataset-sale-buyer');
 const { fileNameOf, formatsOf } = require('./dataset-save-as');
 const { isMissing, ifThere, makeFolder, replace, cleanUp } = require('./disk-files');
@@ -56,6 +56,7 @@ const isFull = (e) => e.code === 'ENOSPC' || e.code === 'EDQUOT';
 const sized = (bytes) => (bytes < 100_000 ? `${bytes.toLocaleString('en-US')} bytes` : `${(bytes / 1e6).toFixed(1)} MB`);
 const commandOf = ({ buyerId, jobId }, name, more = '') => `j41-dispatcher ${name} ${buyerId} ${jobId}${more}`;
 const again = (o) => commandOf(o, 'data-open', `${o.wishes.out ? ` --out ${shellWord(o.wishes.out)}` : ''}${o.wishes.format ? ` --format ${shellWord(o.wishes.format)}` : ''}`);
+const toAnother = (o) => `Go on with: ${commandOf(o, 'data-open', ' --out <folder>')}`;
 const support = (o) => `Tell support, with the number of this order: ${o.jobId}.`;
 
 // ── the purchase ────────────────────────────────────────────────────────────
@@ -131,11 +132,11 @@ const folderFor = ({ agentDir, jobId, state }) => path.join(agentDir, 'data', `$
 function checkFolder(o) {
   let names = [];
   try { names = fs.readdirSync(o.out); } catch (e) {
-    if (e.code === 'ENOTDIR') throw refuse('OUT_NOT_A_FOLDER', `${o.out} isn't a folder. Name another one with --out. Nothing was fetched.`);
+    if (e.code === 'ENOTDIR') throw refuse('OUT_NOT_A_FOLDER', `${o.out} isn't a folder. Name another one with --out. Nothing was fetched. ${toAnother(o)}`);
     if (e.code !== 'ENOENT') throw e;
   }
   if (names.length === 0 || o.state.folders?.includes(o.out)) return;
-  throw refuse('OUT_NOT_EMPTY', `There is something in ${o.out} already, so nothing is saved there. Name a new folder with --out. Nothing was fetched.`);
+  throw refuse('OUT_NOT_EMPTY', `There is something in ${o.out} already, so nothing is saved there. Name a new folder with --out. Nothing was fetched. ${toAnother(o)}`);
 }
 
 /** What runs that were killed left. No other one is at work for this purchase now. */
@@ -356,11 +357,11 @@ function unfinished(o, { isLate, rows, failed }) {
       : `Run this again when this computer has less to do: ${again(o)}. If it stays like this, tell support.`}`, { retryable: true, next: again(o) });
   }
   if (isLate) return refuse('SAVE_TOO_SLOW', `The data is right, but saving it took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Look at the disk of ${o.out}, and run this again: ${again(o)}`, { retryable: true, next: again(o) });
-  if (code === 'FILE_EXISTS') return refuse('FILE_EXISTS', `${fileOf(o, o.formats[0])} is there already, and isn't this data. It stays as it is. Move it away, or name a new folder with --out.`);
+  if (code === 'FILE_EXISTS') return refuse('FILE_EXISTS', `${fileOf(o, o.formats[0])} is there already, and isn't this data. It stays as it is. Move it away, or name a new folder with --out. ${toAnother(o)}`);
   if (code === 'PART_CHANGED') return refuse('PART_CHANGED', `This computer's disk gave back part ${part} of the data differently than it came. Run this again: that part is fetched once more. If it happens again, look at the disk. ${again(o)}`, { retryable: true, next: again(o) });
   if (isFull({ code })) return noRoom(o, `The disk of ${o.out} is full. Nothing was saved, and what came is kept.`);
   if (syscall) return Object.assign(new Error(`${code}, ${syscall}`), { code, syscall, path: file });
-  if (failed && !['RangeError', 'ERR_MEMORY_ALLOCATION_FAILED', 'CANT_OPEN_HERE'].includes(code)) return Object.assign(new Error(code), { code: 'OPEN_FAILED' });
+  if (failed && !['RangeError', 'ERR_MEMORY_ALLOCATION_FAILED', 'CANT_OPEN_HERE'].includes(code)) return Object.assign(new Error(code), { code: 'DATA_OPEN_FAILED' });
   return tooLittle(o, isRight);
 }
 
@@ -534,9 +535,11 @@ async function openSale({
     o.asked = o.state.asked;
     return end(await locked(o, () => goOn(o)));
   } catch (e) {
-    if (!e.code) e.code = 'OPEN_FAILED';
-    const { code, message, more } = inWords(e, o.state ?? { jobId: o.jobId });
-    return end({ ok: false, code, message, ...more });
+    if (!e.code) e.code = 'DATA_OPEN_FAILED';
+    const { code, what, passes, ...said } = readFailure(e);
+    const { message, more: { next, ...more } = {} } = what ? { message: `${what}. Your order stays as it is (job ${o.jobId}).`, more: { next: again(o), ...(passes && { retryable: true }) } } : said;
+    // The command is named: `hire --pay` ends here too, and the same `hire` could order a newer edition.
+    return end({ ok: false, code, message: next && !message.includes(next) ? `${message} Go on with: ${next}` : message, ...more, next });
   }
 }
 

@@ -345,7 +345,7 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 
 `j41-dispatcher data-purchases <buyer-id>` shows everything that you ordered, how far it is, where it is, and the command that goes on with it. `doctor` reminds you of what is paid and not opened. While the dispatcher runs, it goes on by itself with a purchase whose command was stopped after the payment.
 
-`hire --pay` does all of it in one go, and asks you once. **You can stop a payment too, and run the command again:** it finds out what became of it, and never pays twice. Don't pay for the same order with your phone while it runs.
+`hire --pay` does all of it in one go, and asks you once. **You can stop a payment too, and run the command again:** it finds out what became of it, and never pays twice. Once the data is paid for, go on with `data-open`: the same `hire` could order a newer edition. Don't pay for the same order with your phone while it runs.
 
 The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key. If the seed is gone or another one, `hire` says so before you pay for an order that it couldn't open.
 

@@ -363,7 +363,7 @@ test('a purchase that isn\'t on this computer: nothing is paid, and it says wher
   assert.equal((await pay(world, id)).result.code, 'PAY_ORDERED_ELSEWHERE');
   fs.rmSync(dir, { recursive: true });
   const { result } = await pay(world, id);
-  assert.deepEqual([result.ok, result.code, result.step], [false, 'PAY_ORDERED_ELSEWHERE', null]);
+  assert.deepEqual([result.ok, result.code, 'step' in result], [false, 'PAY_ORDERED_ELSEWHERE', false]);
   assert.ok(result.message.includes(dir));
   // They may have paid for it there already.
   assert.match(result.message, /on the website, with a phone or on another computer\. Nothing was paid now, .* Go on with it there\.$/);
@@ -377,7 +377,7 @@ test('the file of this order can\'t be read: nothing is paid, nobody is sent els
   for (const damaged of ['', '{"v":1,"step":"sea', '{"v":2}']) {
     fs.writeFileSync(file, damaged);
     const { result, asked } = await pay(world, id);
-    assert.deepEqual([result.ok, result.code, result.step, asked], [false, 'PURCHASE_FILE_DAMAGED', null, []], result.message);
+    assert.deepEqual([result.ok, result.code, 'step' in result, asked], [false, 'PURCHASE_FILE_DAMAGED', false, []], result.message);
     assert.ok(result.message.startsWith(`${file} can't be read, so this computer doesn't know any more what you ordered. `), result.message);
     assert.match(result.message, /Nothing was paid here, as far as this computer can see\. Don't pay in another way either/);
     assert.match(result.message, /Put the file back from a backup, and run this again\. Without one, move it away, and run the same `hire` command again/);
@@ -417,7 +417,7 @@ test('Junction41 doesn\'t say how the order stands, or doesn\'t know it any more
   // Without a file of this order there is none to name.
   fs.rmSync(path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]));
   const none = (await pay(world, id)).result;
-  assert.deepEqual([none.ok, none.step, none.code], [false, null, 'NOT_FOUND']);
+  assert.deepEqual([none.ok, 'step' in none, none.code], [false, false, 'NOT_FOUND']);
   nothingSent(world);
 });
 

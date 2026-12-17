@@ -203,6 +203,22 @@ test('hire --pay: the money is gone and the data can\'t be opened: it says that 
   assert.deepEqual([unpaid.code, said(unpaid, '--out alone').code, jobsOf(without).length], [1, 'OUT_NOT_USED', 0]);
 });
 
+test('hire --pay: it is paid, and the data doesn\'t come: nobody is sent back to `hire`, which could order a newer edition', async (t) => {
+  const world = await sceneWithData(t);
+  for (const [what, code, answer] of [['sealed', 'HTTP_ERROR', { status: 502 }], ['get', 'PART_UNREADABLE', { status: 500, code: 'PART_UNREADABLE' }]]) {
+    world.j41.before = async (w) => (w === what && jobsOf(world)[0].sale.stage === 'released' ? answer : undefined);
+    const out = await run(world, [...hireArgs(world), '--json', '--yes']);
+    const { message, ...end } = said(out, what);
+    assert.deepEqual([out.code, end.ok, end.code, end.step, end.txid], [1, false, code, 'released', paidOnce(world, what)], message);
+    assert.deepEqual([end.next, 'retryable' in end], [`j41-dispatcher data-open buyer-1 ${end.jobId}`, false]);
+    assert.ok(message.startsWith('It is paid for, and the data is yours. ') && message.endsWith(`Go on with: ${end.next}`), message);
+  }
+  fs.writeFileSync(path.join(world.home, 'a file'), '');
+  const [{ id }] = jobsOf(world);
+  const person = await run(world, [...hireArgs(world), '--yes', '--out', path.join(world.home, 'a file')]);
+  assert.ok(person.stderr.includes(`Go on with: j41-dispatcher data-open buyer-1 ${id} --out <folder>`), person.stderr);
+});
+
 /** Every place where it can be cut off. How many files it writes is found out by going on until one run gets through. */
 async function cutOffEverywhere(t, begin, places, [endCode, endStep] = ['PAID', 'released']) {
   const one = async (at) => {

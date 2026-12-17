@@ -50,6 +50,8 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   agree, and waits until the data is ready. Run again, it goes on with the same order. New: `--sort`, `--limit`, and
   `--whole` for all of a dataset or a file. `--amount` is optional now, and the seller's own server isn't asked any more.
   `default` datasets are bought as before. See "Buying Data" in the README, and docs/buyer-contract.md for the codes.
+  In an outage it names the order from before (`step`, `jobId`), if its files have one for the same command, and once a
+  payment has begun the command to go on with (`next`): the same `hire` could order a newer edition.
 - `pay` pays for data once it has checked that what the seller stored is what was ordered, that the seller signed for it, and
   that this computer can open it. It waits until the payment is confirmed. `hire --dataset ... --pay` orders, waits and pays
   in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`).
@@ -57,8 +59,19 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
   names the block. For a payment that an older version started, `--pay-again` works after two hours instead of ten minutes.
-- `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with
-  0 and no word, for every kind of hire. An answer through a pipe (`echo y |`) counts as before.
+- Every command that asks for a yes ends with exit code 1 where nobody can answer, says that nothing was done, and names
+  `--yes`: `hire`, `pay`, `extend`, `complete`, `review`, `review-session`, `inbox`, `cancel`, `dispute`, `rework-accept`. They
+  used to end with 0, and a script went on as if all were well. An answer through a pipe (`echo y |`) counts as before.
+  Where a terminal is needed (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`), Ctrl-D or
+  Ctrl-C at the question ends with 1 too; without a terminal it is 2, as before. `quickstart` and the walkthroughs of `setup`,
+  `register` and `finalize` end with 1 as well when the terminal closes before the last question, and say how to go on.
+- `complete`, `review`, `review-session`, `cancel`, `dispute`, `rework-accept` and `extend` ask their own question: what is
+  done, to which job, and what can't be taken back. They used to ask "Create this job for cancel <job> without paying yet?".
+  `pay` names the total, and what of it goes to the seller and what is the fee; it used to name the seller's part alone.
+- `--json` gives its one object also where Junction41 refuses or doesn't answer: `complete`, `review`, `review-session`,
+  `inbox`, `cancel`, `dispute`, `rework-accept`, `reactivate`, `rental-access`, `data-open`, `artifacts`, `access`, `chat`,
+  `job-chat`, `inspect`, `seal-address`, `seal-chat` and `seal-open` printed nothing there. Without `--json` they say what
+  it was, and no longer show a stack trace.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
   the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
   one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if

@@ -188,6 +188,7 @@ const { refreshListing, registerServiceOrChainListed } = require('./onchain-list
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
+const { askLine, askYes, walkthrough } = require('./ask');
 const { collectServices, mergeServicesByName } = require('./profile-services');
 const crypto = require('crypto');
 
@@ -886,19 +887,16 @@ function parseSessionMinutes(v) {
 /**
  * Interactive walkthrough that prompts for every VDXF field.
  * Returns { profile, services } ready for buildAgentContentMultimap.
+ * `goOn`: the command to go on with, for whoever's terminal closes halfway.
  */
-async function interactiveProfileSetup(keys, soulContent, savedServices = []) {
+async function interactiveProfileSetup(keys, soulContent, savedServices = [], goOn = 'j41-dispatcher') {
   // B11 — this used to have no TTY guard: run headlessly (CI, `docker run`
   // without `-it`, piped stdin — or the SDK's own EOF, which never invokes
   // rl.question's callback), the ~15-prompt walkthrough hung forever with no
   // error and no exit code. This is also the exact prompt a first-timer
   // following the README's `register`/`finalize` flow is most likely to hit.
   requireInteractiveConfirm('interactive profile setup');
-  const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q, def) => new Promise(resolve => {
-    const prompt = def != null ? `${q} [${def}]: ` : `${q}: `;
-    rl.question(prompt, answer => resolve(answer.trim() || (def != null ? String(def) : '')));
-  });
+  const { ask, done } = walkthrough(`the profile wasn't saved or published. Go on with: ${goOn}`);
   const yesNo = async (q, def = 'Y') => {
     const a = (await ask(q, def)).toLowerCase();
     return a === 'y' || a === 'yes';
@@ -1065,7 +1063,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = []) {
     trustlevel = await ask('  Trust level (basic / verified / audited)', 'verified');
   }
 
-  rl.close();
+  done();
 
   // Auto-fill everything the user didn't need to think about
   const profile = {
@@ -1172,12 +1170,8 @@ function addServiceOptions(cmd) {
  */
 async function interactiveOnboarding(identityName, kind) {
   requireInteractiveConfirm('interactive onboarding'); // B11 — same TTY-hang class as interactiveProfileSetup
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q, def) => new Promise(resolve => {
-    const prompt = def != null ? `  ${q} [${def}]: ` : `  ${q}: `;
-    rl.question(prompt, answer => resolve(answer.trim() || (def != null ? String(def) : '')));
-  });
+  const { ask: askPlain, done } = walkthrough('nothing was saved. Run setup again.');
+  const ask = (q, def) => askPlain(`  ${q}`, def);
 
   console.log('\n── Agent Profile ──\n');
   const profileName = await ask('Display name', identityName);
@@ -1245,7 +1239,7 @@ async function interactiveOnboarding(identityName, kind) {
     console.log('  Labour services are for kind=agent only. Skipped.\n');
   }
 
-  rl.close();
+  done();
 
   return {
     profileName,
@@ -1665,12 +1659,7 @@ program
     // no exit code. This is the command the README recommends first, so it's
     // the single most likely place a newcomer's first invocation hangs.
     requireInteractiveConfirm('quickstart');
-    const readline = require('readline');
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const ask = (q, def) => new Promise(resolve => {
-      const prompt = def != null ? `${q} [${def}]: ` : `${q}: `;
-      rl.question(prompt, answer => resolve(answer.trim() || (def != null ? String(def) : '')));
-    });
+    const { ask, done } = walkthrough('nothing was saved. Run quickstart again.');
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║     J41 Dispatcher — Quick Start         ║');
@@ -1687,12 +1676,12 @@ program
     const kind = parseListingKind(kindRaw);
     if (!kind) {
       console.error('❌ Kind must be agent, compute, data, or model');
-      rl.close();
+      done();
       process.exit(1);
     }
 
     const name = await ask(`Choose a name (lowercase, no spaces — becomes ${advertisedIdentity('<name>', kind)})`, '');
-    if (!name) { console.error('❌ Name required'); rl.close(); process.exit(1); }
+    if (!name) { console.error('❌ Name required'); done(); process.exit(1); }
 
     let template = '';
     let provider = '';
@@ -1737,11 +1726,11 @@ program
     const runtime = persistableRuntime(await ask('Runtime mode (docker or local)', 'docker'));
     if (!runtime) {
       console.error('❌ Runtime must be docker or local');
-      rl.close();
+      done();
       process.exit(1);
     }
 
-    rl.close();
+    done();
 
     const preview = advertisedIdentity(name, kind);
     const localId = `${listingIdPrefix(kind)}-1`;
@@ -1981,7 +1970,7 @@ program
         serviceData = buildServiceFromOptions(options, profileData.description);
       } else {
         // Interactive walkthrough — prompt for every VDXF field
-        const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
+        const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
         profileData = result.profile;
         serviceData = result.services;
         disputePolicyData = result.disputePolicy;
@@ -2168,7 +2157,7 @@ program
     if (options.interactive) {
       const soulPath = path.join(AGENTS_DIR, agentId, 'SOUL.md');
       const soul = fs.existsSync(soulPath) ? fs.readFileSync(soulPath, 'utf-8').trim() : '';
-      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
       profile = result.profile;
       services = result.services;
       disputePolicy = result.disputePolicy;
@@ -2570,13 +2559,7 @@ program
 
     if (!options.yes) {
       requireInteractiveConfirm('deactivate');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise(resolve => {
-        rl.question('  Continue? (y/N) ', resolve);
-      });
-      rl.close();
-      if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+      if (!(await askYes('  Continue? (y/N) ', { undone: 'nothing was changed' }))) {
         console.log('\n  Cancelled.');
         process.exit(0);
       }
@@ -3424,12 +3407,7 @@ program
       process.exit(1);
     };
     const say = (line) => { if (!options.json) console.log(line); };
-    const confirmed = async (what) => {
-      const answer = await confirmHire(what);
-      // A script would take exit code 0 for an order.
-      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was ordered. Without a terminal, pass --yes.');
-      return answer;
-    };
+    const confirmed = (what) => confirmHire({ ...what, undone: 'nothing was ordered' });
 
     // confirmHire() reads stdin. Under --json nobody is there to answer it, so without --yes this
     // would block forever rather than fail.
@@ -3466,7 +3444,10 @@ program
 
     // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
     const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
-    const inWords = (e) => require('./dataset-sale-buyer').inWords(e);
+    const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
+    // An i-address that was typed is the seller, whatever the listing says.
+    const flags = { ...options, client: agent.client, seller: I_ADDRESS_RE.test(seller) ? seller : null };
+    const inWords = (e) => require('./dataset-sale-buyer').inWordsBefore(e, buyerAgentId, path.join(AGENTS_DIR, buyerAgentId), flags);
 
     // `at` holds the job, once there is one: a failure after that names it.
     try {
@@ -3491,21 +3472,11 @@ program
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
       if (datasetHire) {
-        const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
-        datasetPlan = await planDatasetHire({
-          client: agent.client,
-          // An i-address that was typed is the seller, whatever the listing says.
-          seller: I_ADDRESS_RE.test(seller) ? seller : listing.id || listing.verusId || seller,
-          dataset: options.dataset,
-          where: options.where,
-          q: options.q,
-          sort: options.sort,
-          limit: options.limit,
-          whole: options.whole,
-          color: options.color,
-          kind: options.kind,
-          taste: options.taste,
-        }).catch((e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...(isSale && inWords(e)) }));
+        flags.seller ||= listing.id || listing.verusId || seller;
+        // Without a filter for a `default` dataset it is about one of a catalog, also where the list of them doesn't come.
+        datasetPlan = await planDatasetHire(flags).catch(async (e) => ({
+          ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...((isSale || !hasDatasetFilter(legacyTerms)) && await inWords(e)),
+        }));
         if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
         const sold = datasetPlan.record.serviceId || null;
         if (options.service && sold && options.service !== sold) {
@@ -3539,7 +3510,7 @@ program
       }
 
       const opensHere = options.pay && datasetPlan && datasetPlan.version === 2;
-      if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. Nothing was ordered.');
+      if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.');
       if (datasetPlan && datasetPlan.version === 2) {
         let agreed = false;
         const { buyData } = require('./dataset-sale-buyer');
@@ -3786,7 +3757,7 @@ program
       }
     } catch (e) {
       if (isSale) {
-        const { code, message, more } = inWords(e);
+        const { code, message, more } = await inWords(e);
         fail(code, message, more);
       }
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
@@ -3977,11 +3948,7 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
-    confirm: options.yes || agreed ? null : async (amountText) => {
-      const answer = await confirmHire({ amountText, pay: true });
-      if (answer === null) fail('NOT_CONFIRMED', 'Nobody answered, so nothing was paid. Without a terminal, pass --yes.', { jobId });
-      return answer;
-    },
+    confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true, undone: 'nothing was paid' }),
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
   if (more.otherTxid) console.warn(otherPaymentWarning(more));
@@ -3990,7 +3957,8 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     const paid = ['It is paid for, and the data is yours.', ...(more.notes || [])].join(' ');
     say(`✅ ${paid}`);
     const opened = await openDataOrder({ signIn: async () => client, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
-    const all = { ...opened, txid: more.txid, notes: more.notes };
+    // `retryable` means the same command, and the same `hire` could order a newer edition by now. `next` goes on with this one.
+    const all = { ...opened, retryable: undefined, txid: more.txid, notes: more.notes };
     if (options.json && !opened.ok) all.message = `${paid} ${opened.message}`;
     if (!opened.ok) fail(opened.code, all.message, all);
     if (options.json) emitBuyerJson(all);
@@ -4065,7 +4033,10 @@ program
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const outputs = paymentOutputs(job, amount);
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: String(amount), pay: true });
+      const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
+      const [price, fee = 0] = outputs.map((o) => o.amount);
+      const amountText = fee ? `${coins(price + fee)} (${coins(price)} to the seller, and a fee of ${coins(fee)})` : coins(price);
+      const ok = await confirmHire({ amountText, pay: true, undone: 'nothing was paid' });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     if (autonomous) {
@@ -4191,20 +4162,9 @@ async function jobContentWatch(agent, jobId, types) {
   return { jobId: id, jobHash, types, required: true };
 }
 
-async function confirmBuyerPublish(buyerAgentId) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await new Promise((resolve) => rl.question(
-      `Publish pending job_record, review, and attestation items for ${buyerAgentId}? `
-      + 'This spends identity-update fees. Leave it running until the write confirms. (y/N) ',
-      resolve,
-    ));
-    const a = String(answer || '').trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+function confirmBuyerPublish(buyerAgentId) {
+  return askYes(`Publish pending job_record, review, and attestation items for ${buyerAgentId}? `
+    + 'This spends identity-update fees. Leave it running until the write confirms. (y/N) ');
 }
 
 // Seller accept path, run as the buyer. The platform does not update the
@@ -4306,16 +4266,6 @@ async function publishBuyerContentMaps({
   return result;
 }
 
-async function readlineAsk(question) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await new Promise((resolve) => rl.question(question, resolve));
-  } finally {
-    rl.close();
-  }
-}
-
 async function offerBuyerReview({
   options, say, keys, agent, buyerAgentId, mode, jobId, seller,
 }) {
@@ -4347,7 +4297,7 @@ async function offerBuyerReview({
   let rating = decision.rating;
   let message = (options && options.message) || '';
   if (decision.action === 'ask') {
-    const asked = await askReviewOnClose({ ask: readlineAsk });
+    const asked = await askReviewOnClose({ ask: askLine });
     if (asked.invalid) {
       say('Rating must be an integer 1-5.');
       say(next);
@@ -4466,7 +4416,8 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
     fail('COMPLETE_NOT_DELIVERED', `Job status is ${job.status}, not delivered.`, { jobId: job.id, status: job.status });
   }
   if (!already && !options.yes) {
-    const ok = await confirmHire({ amountText: `complete ${job.id}`, pay: false });
+    const ok = await askYes(`Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`
+      + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
     if (!ok) { console.log('Cancelled.'); process.exit(0); }
   }
   let warning = null;
@@ -4524,7 +4475,8 @@ program
   .requiredOption('--out <file>', 'File that receives the private key when --yes is set')
   .option('--yes', 'Write the private key to --out')
   .option('--json', 'One JSON object on stdout. Requires --yes. The key is not included.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('RENTAL_ACCESS_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4556,7 +4508,7 @@ program
     if (options.json) {
       console.log(JSON.stringify({ ok: true, code: 'RENTAL_ACCESS', jobId, ...pub, wrote: true, out: options.out }, null, 2));
     }
-  });
+  }));
 
 program
   .command('complete <buyer-agent-id> <job-id>')
@@ -4565,7 +4517,8 @@ program
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('COMPLETE_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4631,7 +4584,7 @@ program
     if (options.json) emitBuyerJson(body);
     else if (publish.txid) say(`Receipt ${publish.txid}`);
     if (decision.exitCode) process.exit(decision.exitCode);
-  });
+  }));
 
 program
   .command('review <buyer-agent-id> <job-id>')
@@ -4640,7 +4593,8 @@ program
   .option('--message <text>', 'Review text')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('REVIEW_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4662,7 +4616,8 @@ program
       fail('REVIEW_NOT_COMPLETED', reviewNotOpenMessage(job.status), { jobId: job.id, status: job.status });
     }
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `review ${job.id} rating ${rating}`, pay: false });
+      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.`
+        + `${isShieldedHire(job) ? '' : ' The seller can publish it, and it is then written to your identity on the chain, for a network fee.'} (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const {
@@ -4732,7 +4687,7 @@ program
         },
       }, null, 2));
     }
-  });
+  }));
 
 program
   .command('review-session <buyer-agent-id> <seller>')
@@ -4741,7 +4696,7 @@ program
   .option('--message <text>', 'Review text')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, seller, options) => {
+  .action(buyerAction('REVIEW_FAILED', async (at, buyerAgentId, seller, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4750,7 +4705,7 @@ program
     const rating = parseRating(options.rating);
     if (rating == null) fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `review-session ${seller} rating ${rating}`, pay: false });
+      const ok = await askYes(`Send a rating of ${rating} for your last session with ${seller}? It is public, and can't be changed later. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const {
@@ -4799,7 +4754,7 @@ program
         ...(result.inboxWarning ? { inboxWarning: result.inboxWarning } : {}),
       }, null, 2));
     }
-  });
+  }));
 
 program
   .command('inbox <buyer-agent-id>')
@@ -4808,7 +4763,7 @@ program
   .option('--timeout <seconds>', 'Stop after this many seconds (default 3000)')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, options) => {
+  .action(buyerAction('BUYER_INBOX_FAILED', async (at, buyerAgentId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4857,14 +4812,15 @@ program
         message: drainMessage(result),
       });
     }
-  });
+  }));
 
 program
   .command('seal-address <buyer-agent-id> <job-id>')
   .description('Derive a job z-address, keep the viewing key on this machine, and post only the 86-hex address.')
   .option('--yes', 'Derive, store the viewing key, and post the address')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('SEAL_ADDRESS_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -4899,7 +4855,7 @@ program
       say(`Posted seal address ${result.addressHex}`);
       say(`Viewing key stays in ${result.keyFile}`);
     }
-  });
+  }));
 
 program
   .command('seller-seal-address <seller-agent-id> <job-id>')
@@ -4950,7 +4906,8 @@ program
   .option('--read', 'Open sealed messages this machine can read')
   .option('--yes', 'Send or read')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (agentId, jobId, options) => {
+  .action(buyerAction('CHAT_SEAL_FAILED', async (at, agentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5026,7 +4983,7 @@ program
       for (const line of opened) say(`${line.senderVerusId}: ${line.text}`);
       if (!opened.length) say(unread ? 'No sealed message on this job opened with this key.' : 'No sealed messages on this job.');
     }
-  });
+  }));
 
 program
   .command('seal-open <agent-id> <job-id>')
@@ -5034,7 +4991,8 @@ program
   .requiredOption('--out <dir>', 'Directory that holds the fetched delivery.zip and receives the opened files')
   .option('--yes', 'Write the opened files')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (agentId, jobId, options) => {
+  .action(buyerAction('SEAL_OPEN_FAILED', async (at, agentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5072,7 +5030,7 @@ program
       say(`Opened ${result.jobId} into ${result.out}`);
       for (const name of result.files || []) say(name);
     }
-  });
+  }));
 
 program
   .command('extend <buyer-agent-id> <job-id>')
@@ -5124,7 +5082,9 @@ program
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
         ...opts,
       }),
-      confirm: () => confirmHire({ amountText: String(amount), pay }),
+      confirm: ({ amountText }) => askYes(pay
+        ? `Extend job ${jobId} for ${amountText}? If the seller approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
+        : `Ask the seller to extend job ${jobId} for ${amountText}? Nothing is paid yet. (y/N) `),
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
@@ -5176,21 +5136,22 @@ program
   .description('Buyer cancels a job that is still requested (SDK cancelJob).')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('CANCEL_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { cancelBuyerJob } = require('./buyer-dispute');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `cancel ${jobId}`, pay: false });
+      const ok = await askYes(`Cancel job ${jobId}? That can't be undone, and coins already paid don't come back by themselves. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await cancelBuyerJob({ client: agent.client, keys, jobId });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Job ${result.jobId} cancelled (status=${result.status})`);
     if (options.json) emitBuyerJson({ ok: true, code: 'CANCELLED', jobId: result.jobId, status: result.status });
-  });
+  }));
 
 program
   .command('dispute <buyer-agent-id> <job-id>')
@@ -5198,7 +5159,8 @@ program
   .requiredOption('--reason <text>', 'Dispute reason')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('DISPUTE_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5206,7 +5168,8 @@ program
     const { disputeBuyerJob } = require('./buyer-dispute');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `dispute ${jobId}`, pay: false });
+      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. `
+        + 'Until the seller answers you can withdraw it on the website, but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await disputeBuyerJob({
@@ -5220,14 +5183,15 @@ program
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Dispute opened on ${result.jobId} (status=${result.status})`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status });
-  });
+  }));
 
 program
   .command('rework-accept <buyer-agent-id> <job-id>')
   .description('Buyer accepts a seller rework offer (SDK acceptRework).')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('REWORK_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5235,7 +5199,8 @@ program
     const { acceptBuyerRework } = require('./buyer-dispute');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     if (!options.yes) {
-      const ok = await confirmHire({ amountText: `rework-accept ${jobId}`, pay: false });
+      const ok = await askYes(`Accept the seller's offer to redo job ${jobId}? That can't be taken back. `
+        + 'If the offer has a price, it comes on top of what you paid. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const result = await acceptBuyerRework({
@@ -5248,7 +5213,7 @@ program
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Rework accepted on ${result.jobId} (status=${result.status})`);
     if (options.json) emitBuyerJson({ ok: true, code: 'REWORK_ACCEPTED', jobId: result.jobId, status: result.status });
-  });
+  }));
 
 
 program
@@ -5262,7 +5227,8 @@ program
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--yes', 'Required with --json')
-  .action(buyerAction('OPEN_FAILED', async (at, buyerAgentId, jobId, options) => {
+  .action(buyerAction('DATA_OPEN_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5274,7 +5240,6 @@ program
       apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress,
     });
     const signIn = async () => { await agent.authenticate(); return agent.client; };
-    at.jobId = jobId;
     try {
       // What was bought from here is known without Junction41, and may open without it.
       const { readPurchases } = require('./data-purchase-files');
@@ -5354,7 +5319,7 @@ program
   .command('data-purchases <buyer-agent-id>')
   .description('The data that this buyer ordered from this computer: how far each order is, until when it can be opened and disputed, where it is, and the command that goes on with it.')
   .option('--json', 'One JSON object on stdout')
-  .action(buyerAction('PURCHASES_UNREADABLE', async (at, buyerAgentId, options) => {
+  .action(buyerAction('DATA_PURCHASES_FAILED', async (at, buyerAgentId, options) => {
     if (!fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'keys.json'))) buyerCliFail(options, 'BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
     const { listPurchases, purchaseLines } = require('./data-purchases');
     const found = listPurchases({ agentDir: path.join(AGENTS_DIR, buyerAgentId), buyerId: buyerAgentId });
@@ -5369,7 +5334,8 @@ program
   .option('--offset <n>', 'Dataset rows: start at this row of the rows already paid for (every page from it is written)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--yes', 'Required with --json')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('ARTIFACTS_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5442,14 +5408,14 @@ program
       const { token, ...safe } = result;
       emitBuyerJson(safe);
     }
-  });
+  }));
 
 program
   .command('access <buyer-agent-id> <seller>')
   .description('Request ECDH API access from a model / api-endpoint seller (not a labour hire)')
   .option('--json', 'One JSON object on stdout (includes apiKey). Requires --yes.')
   .option('--yes', 'Required with --json')
-  .action(async (buyerAgentId, seller, options) => {
+  .action(buyerAction('ACCESS_FAILED', async (at, buyerAgentId, seller, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
@@ -5542,7 +5508,7 @@ program
         signerDefaulted: !!opened.signerDefaulted,
       }, null, 2));
     }
-  });
+  }));
 
 program
   .command('chat <buyer-agent-id> <seller>')
@@ -5553,7 +5519,7 @@ program
   .option('--rating <n>', '1-5. Submits a session review after a paid chat. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout')
-  .action(async (buyerAgentId, seller, options) => {
+  .action(buyerAction('CHAT_FAILED', async (at, buyerAgentId, seller, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
@@ -5657,7 +5623,7 @@ program
         ...(review && !review.skipped ? { review } : {}),
       }, null, 2));
     }
-  });
+  }));
 
 program
   .command('browse <seller>')
@@ -5757,7 +5723,8 @@ program
   .option('--rating <n>', '1-5. Submits a review when the job is already delivered. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('JOB_CHAT_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
@@ -5808,26 +5775,13 @@ program
         ...(review && !review.skipped ? { review } : {}),
       });
     }
-  });
+  }));
 
 /** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
-async function confirmHire({ amountText, pay }) {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const q = pay
-      ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
-      : `Create this job for ${amountText} without paying yet? (y/N) `;
-    const answer = await new Promise((resolve) => {
-      rl.question(q, resolve);
-      rl.once('close', () => resolve(null));
-    });
-    if (answer === null) return null;
-    const a = answer.trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+function confirmHire({ amountText, pay, undone }) {
+  return askYes(pay
+    ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
+    : `Create this job for ${amountText} without paying yet? (y/N) `, { undone });
 }
 
 /**
@@ -6004,7 +5958,8 @@ program
   .option('--rating <n>', '1-5. Submits a review when this buyer owns a delivered job. --json does not ask.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--yes', 'Skip confirmation when --rating submits a review')
-  .action(async (agentId, jobId, options) => {
+  .action(buyerAction('INSPECT_FAILED', async (at, agentId, jobId, options) => {
+    at.jobId = jobId;
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -6293,7 +6248,7 @@ program
     }
 
     console.log('');
-  });
+  }));
 
 // Setup command — one-command agent onboarding
 program
@@ -6482,7 +6437,7 @@ program
 
     if (options.interactive || !options.profileName) {
       // Interactive walkthrough — prompt for every VDXF field
-      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
       profileData = result.profile;
       services = result.services;
       disputePolicyData = result.disputePolicy;
@@ -9997,11 +9952,7 @@ program
     console.log(`     (mode 0600, but plaintext — protects against nothing but a shared account.)\n`);
     if (!options.yes) {
       requireInteractiveConfirm('decrypt-keys');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise(resolve => rl.question('  Continue? (y/N) ', resolve));
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'y' && answer.trim().toLowerCase() !== 'yes') {
+      if (!(await askYes('  Continue? (y/N) ', { undone: 'the keys stay encrypted' }))) {
         console.log('\n  Cancelled. Keys remain encrypted.');
         process.exit(0);
       }
@@ -10244,7 +10195,8 @@ program
   .description('Buyer resumes a paused hire. A zero reactivation fee sends no payment.')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .action(async (buyerAgentId, jobId, options) => {
+  .action(buyerAction('REACTIVATE_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
     if (options.json && !options.yes) {
       emitBuyerJson({ ok: false, code: 'JSON_REQUIRES_YES', message: '--json requires --yes.' });
       process.exit(1);
@@ -10273,7 +10225,7 @@ program
       }
       process.exit(1);
     }
-  });
+  }));
 
 program
   .command('pay-shielded <agent-id> <job-id>')
@@ -18591,11 +18543,7 @@ program
       console.log(`    Message: ${message}`);
       if (!options.yes) {
         requireInteractiveConfirm('respond-dispute');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Submit this response? (y/N) ', resolve));
-        rl.close();
-        if (answer.trim().toLowerCase() !== 'y' && answer.trim().toLowerCase() !== 'yes') {
+        if (!(await askYes('\n  Submit this response? (y/N) ', { undone: 'nothing was submitted' }))) {
           console.log('\n  Cancelled. Nothing was submitted.');
           process.exit(0);
         }
@@ -19182,12 +19130,7 @@ program
       console.log(`    Amount: ${options.amount} ${options.currency}`);
       console.log(`    Winners: up to ${options.maxClaimants}`);
       requireInteractiveConfirm('post-bounty');
-      const readline = require('readline');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise((resolve) => rl.question('\n  Post this bounty? (y/N) ', resolve));
-      rl.close();
-      const a = answer.trim().toLowerCase();
-      if (a !== 'y' && a !== 'yes') {
+      if (!(await askYes('\n  Post this bounty? (y/N) ', { undone: 'nothing was posted' }))) {
         console.log('  Cancelled — no bounty posted.');
         return;
       }
@@ -20333,24 +20276,13 @@ function requireInteractiveConfirm(what) {
 /** Interactive confirmation. Typed-amount on mainnet, plain y/N otherwise. */
 async function walletConfirm(ctx) {
   requireInteractiveConfirm(ctx.requireTypedAmount ? 'wallet send on mainnet' : 'this wallet operation');
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    if (ctx.requireTypedAmount) {
-      console.log('\n  ⚠️  MAINNET — this moves real funds and cannot be undone.');
-      const typed = await new Promise(resolve => rl.question(`  Retype the exact amount (${ctx.amountText}) to confirm: `, resolve));
-      if (typed.trim() !== String(ctx.amountText).trim()) {
-        console.log('  Amount did not match.');
-        return false;
-      }
-      return true;
-    }
-    const answer = await new Promise(resolve => rl.question(`\n  ${ctx.question || 'Proceed?'} (y/N) `, resolve));
-    const a = answer.trim().toLowerCase();
-    return a === 'y' || a === 'yes';
-  } finally {
-    rl.close();
-  }
+  // Its caller has the wallet's lock, and ends by itself.
+  const how = { undone: 'nothing was sent', end: () => {} };
+  if (!ctx.requireTypedAmount) return askYes(`\n  ${ctx.question || 'Proceed?'} (y/N) `, how);
+  console.log('\n  ⚠️  MAINNET — this moves real funds and cannot be undone.');
+  const isSame = await askYes(`  Retype the exact amount (${ctx.amountText}) to confirm: `, { ...how, flag: null, isYes: (typed) => typed === String(ctx.amountText).trim() });
+  if (isSame === false) console.log('  Amount did not match.');
+  return isSame;
 }
 
 // Stage 1D Task 2: harnesses that buy through this dispatcher (src/harness-registry.js).
@@ -20651,10 +20583,7 @@ program
         process.exit(1);
       }
       requireInteractiveConfirm('refunds unblock');
-      const ok = await new Promise((resolve) => {
-        const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-        rl.question('  Verified it did NOT arrive? Type "yes" to unblock: ', (a) => { rl.close(); resolve(a.trim() === 'yes'); });
-      });
+      const ok = await askYes('  Verified it did NOT arrive? Type "yes" to unblock: ', { undone: 'it stays blocked', flag: null, isYes: (typed) => typed === 'yes' });
       if (!ok) { console.log('  Left blocked.'); return; }
       // Take the send lock: the drain runs every 5 minutes, and clearing a
       // marker while a send is in flight loses the blocked state — if that send
@@ -20693,11 +20622,7 @@ program
       console.log(`  Reason:  ${untrustedField(options.reason || 'owner-rejected', 300)}`);
       if (!options.yes) {
         requireInteractiveConfirm('refunds reject');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Reject this refund? (y/N) ', resolve));
-        rl.close();
-        if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+        if (!(await askYes('\n  Reject this refund? (y/N) ', { undone: 'nothing was rejected' }))) {
           console.log('[refunds] Cancelled — not rejected.');
           return;
         }
@@ -20732,11 +20657,7 @@ program
       async function confirmSingle(entry, target) {
         printWhyReport(entry, target);
         requireInteractiveConfirm('refunds approve');
-        const readline = require('readline');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise(resolve => rl.question('\n  Send refund? (y/N) ', resolve));
-        rl.close();
-        return answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes';
+        return askYes('\n  Send refund? (y/N) ', { undone: 'nothing was sent' });
       }
 
       if (options.all) {
@@ -20759,11 +20680,7 @@ program
             console.log(`  ${id.substring(0, 10)}  ${untrusted(e.buyerAddress, 60)}  ${e.refundAmount} ${e.orphan?.currency || NATIVE_COIN}`);
           }
           requireInteractiveConfirm('refunds approve --all');
-          const readline = require('readline');
-          const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-          const answer = await new Promise(resolve => rl.question('\n  Approve all? (y/N) ', resolve));
-          rl.close();
-          if (answer.toLowerCase() !== 'y' && answer.toLowerCase() !== 'yes') {
+          if (!(await askYes('\n  Approve all? (y/N) ', { undone: 'nothing was sent' }))) {
             console.log('[refunds] Cancelled — no funds sent.');
             return;
           }
