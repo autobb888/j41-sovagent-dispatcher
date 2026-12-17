@@ -51,6 +51,9 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   power cut the next run finds it, and can't pay a second time.
 - If a job was paid in another way while this machine's payment was cut off, `pay` and `extend` look for ours with every run
   until it can never go through (`openTxid`), and say so if both arrived (`otherTxid`).
+- `pay`, `hire --pay`, `extend` and `scripts/pay-jobs.js` ask this computer's own Verus node whether the address that
+  Junction41 names is the seller's, and pay nobody else (`PAY_ADDRESS_MISMATCH`). If the node doesn't answer, nothing is paid
+  (`PAY_NOT_CHECKED`). **On mainnet, set `rpc_url` under `[chain]`:** there is no default node for it.
 - A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
 - A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - `hire` without a terminal and without `--yes` ends with exit code 1 and says that nothing was ordered. It used to end with

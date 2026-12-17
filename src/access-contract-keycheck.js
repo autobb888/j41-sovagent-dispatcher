@@ -113,6 +113,24 @@ const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 function rpcChainSource(opts) {
   const rpc = createChainRpc(opts);
   const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
+  /** {iAddress, state} of an identity at a height, or as it is now; null if the node knows none. */
+  async function readIdentity(iaddr, height = null) {
+    let r;
+    try {
+      r = await rpc.call('getidentity', height === null ? [iaddr] : [iaddr, height]);
+    } catch (e) {
+      if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_IDENTITY_NOT_FOUND) return null;
+      throw e;
+    }
+    const id = r && r.identity;
+    if (!id || typeof id !== 'object' || Array.isArray(id) || !Number.isInteger(r.blockheight)) throw bad('a malformed identity');
+    // The entry in force at `height` is at or below it; a node that ignored the height gives today's entry.
+    if ((height !== null && r.blockheight > height) || r.blockheight <= 0) throw bad('an entry above the height asked');
+    if (I_ADDRESS_RE.test(String(iaddr)) && id.identityaddress !== iaddr) throw bad('another identity');
+    const state = normalState(id, r.blockheight, height);
+    if (r.status === 'revoked') state.revoked = true;
+    return { iAddress: id.identityaddress, state };
+  }
   return {
     describe: () => rpc.describe(),
     async getHeight() {
@@ -122,22 +140,11 @@ function rpcChainSource(opts) {
     },
     async getIdentityAt(iaddr, height) {
       if (!Number.isInteger(height) || height <= 0) throw bad('no height to read at');
-      let r;
-      try {
-        r = await rpc.call('getidentity', [iaddr, height]);
-      } catch (e) {
-        if (e && e.code === 'CHAIN_RPC_ERROR' && e.rpcCode === RPC_IDENTITY_NOT_FOUND) return null;
-        throw e;
-      }
-      const id = r && r.identity;
-      if (!id || typeof id !== 'object' || Array.isArray(id) || !Number.isInteger(r.blockheight)) throw bad('a malformed identity');
-      // The entry in force at `height` is at or below it; a node that ignored the height gives today's entry.
-      if (r.blockheight > height || r.blockheight <= 0) throw bad('an entry above the height asked');
-      if (I_ADDRESS_RE.test(String(iaddr)) && id.identityaddress !== iaddr) throw bad('another identity');
-      const s = normalState(id, r.blockheight, height);
-      if (r.status === 'revoked') s.revoked = true;
-      return s;
+      const found = await readIdentity(iaddr, height);
+      return found && found.state;
     },
+    /** As it is now, for one question: {iAddress, state}, or null. `who` may be a name. */
+    getIdentityNow: (who) => readIdentity(who),
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {
       let tx;
@@ -171,7 +178,7 @@ function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log
   log(`key checks: ${r.state === 'refused' ? 'chain source refused' : 'no chain source'}: ${r.reason}; every key check is refused`);
   if (r.state === 'not_configured') return { describe: () => ({ ...described }) };
   const refused = async () => { throw chainRpcError('CHAIN_RPC_CONFIG', r.reason); };
-  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused, getTransaction: refused };
+  return { describe: () => ({ ...described }), getHeight: refused, getIdentityAt: refused, getIdentityNow: refused, getTransaction: refused };
 }
 
 /** A failure of the chain source, as checkIdentity names it: another chain, or not reachable/usable. */

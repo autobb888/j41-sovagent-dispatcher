@@ -20,6 +20,7 @@ const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src/hire-payment.js');
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
+const { checkPaysSeller } = require('../src/seller-address.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -132,6 +133,8 @@ async function main() {
       if (no) { console.error(`  ${jobId.slice(0, 8)}: refused — ${no.message}`); continue; }
 
       if (!plan.gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: refused — ${plan.gate.reason}`); continue; }
+      const payee = await checkPaysSeller({ seller: job.sellerVerusId, payTo: job.payment.address });
+      if (!payee.ok) { console.error(`  ${jobId.slice(0, 8)}: refused — ${payee.message}`); continue; }
 
       // planPayJob already authorized every output against the expected recipients
       // (the per-output unit check). Here the gate enforces caps + hard ceilings + the

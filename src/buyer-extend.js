@@ -142,12 +142,12 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
  * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
  * What is paid is the amount asked for here, whatever an answer says. Call the result's `told()` once it has been
- * printed: until then the next run gives the same result instead of buying again.
+ * printed: until then the next run gives the same result instead of buying again. `checkPayee` is checkPaysSeller (seller-address.js).
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
-  notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  checkPayee, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
@@ -283,6 +283,10 @@ async function runBuyerExtend({
   if (pay && !replaces) {
     const held = await waitOldPending({ stamps, wait, force: Boolean(force), resolvePending, clock: now, pause: sleep, waitMs, pollMs });
     if (held) return refuse(held.code, held.reason, null, { retryable: true });
+  }
+  if (pay) {
+    const payee = await checkPayee({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    if (!payee.ok) return refuse(payee.code, payee.message, ext, { retryable: payee.retryable });
   }
   if (!yes && typeof confirm === 'function') {
     const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay) });

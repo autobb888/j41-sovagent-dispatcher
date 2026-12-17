@@ -597,6 +597,11 @@ transaction too and it pays the seller the amount. Until then the payment is not
 answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
 dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
 
+Before `pay`, `hire --pay`, `extend` or `scripts/pay-jobs.js` pays anybody, the same node is asked whether the address is
+the seller's: the identity's own or, while one key alone controls it, one of its primary addresses. Any other address isn't
+paid (`PAY_ADDRESS_MISMATCH`), and neither is anybody while the node doesn't answer (`PAY_NOT_CHECKED`). That is one
+request for each payment. The identity's own address needs none, so it is paid without a node too.
+
 When your node still does not show a payment, because it is behind or because the report is wrong:
 
 - **after 4 minutes** the event `contract.payment_unconfirmed` goes out once, and `contracts sold` says what is wrong and
@@ -623,8 +628,8 @@ rpc_password = ""
 ```
 
 - **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
-- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused and
-  no contract opens.
+- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused,
+  no contract opens, and only sellers who are paid at their identity's own address can be paid.
 - **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
   (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback by address (`127.0.0.1`
   or `[::1]`, not the name `localhost`); any other host must be `https`. Credentials go in `rpc_user` /

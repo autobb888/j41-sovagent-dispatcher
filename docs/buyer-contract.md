@@ -181,6 +181,8 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
 | `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+| `PAY_ADDRESS_MISMATCH` | the address that Junction41 names isn't the seller's, by this computer's own Verus node: neither the identity's own nor one of its primary addresses. Nothing was paid: ask support |
+| `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
 
 `--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
 its transaction, it sends a new one after two hours: look in the wallet first.

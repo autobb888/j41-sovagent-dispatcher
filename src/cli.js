@@ -69,6 +69,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
 }
 const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, extensionNotes, besides, othersOf } = require('./hire-payment');
+const { checkPaysSeller } = require('./seller-address');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -3681,6 +3682,12 @@ program
       let stillPending = false;
       if (options.pay) {
         outputs = paymentOutputs(job, amount);
+        // For the seller that was typed, whoever Junction41 says that is.
+        const payee = await checkPaysSeller({ seller, payTo: job.payment && job.payment.address });
+        if (!payee.ok) {
+          const goOn = payee.code === 'PAY_NOT_CHECKED' ? ` Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}` : '';
+          fail(payee.code, `Job ${job.id} is created, but not paid. ${payee.message}${goOn}`, { jobId: job.id, retryable: payee.retryable });
+        }
 
         // `hire --pay` is the ONLY money-broadcast site in the dispatcher with no spend gate
         // (refunds gate at cli.js:7669, the operator backfill at scripts/pay-jobs.js:107). Its
@@ -3690,7 +3697,7 @@ program
         // would silently break hires that work today. Gating that path too is filed, not done here.
         const autonomous = !!(options.json || headlessMainnetPay);
         if (autonomous) {
-          // expectedRecipients is resolved from the CHAIN, never from job.payment.address.
+          // expectedRecipients comes from Junction41's lookups of the seller, never from job.payment.address.
           // Deriving the expected set from the value under test is what makes the existing
           // kind:'payment' check a tautology (2026-09-01 review, S6). Resolving independently
           // means a payment address the platform returned that is NOT one of the seller's own
@@ -4043,6 +4050,8 @@ program
     const amount = job.amount;
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const outputs = paymentOutputs(job, amount);
+    const payee = await checkPaysSeller({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    if (!payee.ok) fail(payee.code, payee.message, { jobId: job.id, retryable: payee.retryable });
     if (!options.yes) {
       const ok = await confirmHire({ amountText: String(amount), pay: true });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
@@ -5107,6 +5116,7 @@ program
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
+      checkPayee: checkPaysSeller,
     });
     warnOfOthers(result);
     // Once the answer is written, and only if it was: one nobody could read is given again next time.

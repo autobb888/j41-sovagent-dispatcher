@@ -11,4 +11,37 @@ const payableAddresses = (iAddress, { primaryaddresses, minimumsignatures, revok
   iAddress, ...(revoked || minimumsignatures !== 1 ? [] : primaryaddresses),
 ];
 
-module.exports = { payableAddresses };
+/** The chain source of config.toml. */
+function ownChain() {
+  const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader');
+  const { resolveIsMainnet } = require('./mainnet-guard');
+  const cfg = loadDispatcherConfig();
+  return require('./access-contract-keycheck').chainSourceFromConfig(cfg, { mainnet: resolveIsMainnet(fileConfiguredNetwork(), cfg.platform.network) });
+}
+
+/**
+ * Is `payTo`, the address that Junction41 names for a payment, the seller's? For every payment that isn't checked otherwise:
+ * `pay`, `hire --pay`, `extend` and scripts/pay-jobs.js. Asks the chain source one question, and none about the identity's
+ * own address.
+ * @param {object} o
+ * @param {string} o.seller - the seller's i-address, or their full name
+ * @param {string} o.payTo
+ * @param {object} [o.chain] - chainSourceFromConfig's
+ * @returns {Promise<{ok: true} | {ok: false, code: string, message: string, retryable?: true}>} never throws
+ */
+async function checkPaysSeller({ seller, payTo, chain = ownChain() }) {
+  if (payTo && payTo === seller) return { ok: true };
+  const notChecked = (why, more) => ({ ok: false, code: 'PAY_NOT_CHECKED', message: `Whether this address is the seller's couldn't be checked: ${why}. Nothing was paid.${more ? ` ${more}` : ''}` });
+  if (typeof chain.getIdentityNow !== 'function') return notChecked(chain.describe().reason);
+  let found;
+  try {
+    found = await chain.getIdentityNow(seller);
+    if (!found) throw new Error('the chain source doesn\'t know the seller');
+  } catch (e) {
+    return { ...notChecked(e.message, 'Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.'), retryable: true };
+  }
+  if (payTo && payableAddresses(found.iAddress, found.state).includes(payTo)) return { ok: true };
+  return { ok: false, code: 'PAY_ADDRESS_MISMATCH', message: 'The address that Junction41 names isn\'t the seller\'s. Nothing was paid. Ask support.' };
+}
+
+module.exports = { payableAddresses, checkPaysSeller };
