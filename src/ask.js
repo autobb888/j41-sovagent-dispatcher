@@ -35,4 +35,22 @@ async function askYes(question, { undone = 'nothing was done', flag = '--yes', i
   return null;
 }
 
-module.exports = { askLine, askYes };
+/**
+ * Many questions, each with an answer for Enter: {ask, done}. Where the terminal closes before `done`, also between two of them,
+ * the command ends with exit code 1.
+ * @param {string} undone - what isn't done then, and how to go on
+ */
+function walkthrough(undone) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const closed = () => {
+    console.error(`\n❌ The terminal closed before the last question, so ${undone}`);
+    process.exit(1);
+  };
+  rl.once('close', closed);
+  return {
+    ask: (q, def) => new Promise((resolve) => { rl.question(`${q}${def == null ? '' : ` [${def}]`}: `, (typed) => resolve(typed.trim() || String(def ?? ''))); }),
+    done: () => { rl.off('close', closed); rl.close(); },
+  };
+}
+
+module.exports = { askLine, askYes, walkthrough };

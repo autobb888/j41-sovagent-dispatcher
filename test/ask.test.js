@@ -40,13 +40,14 @@ async function setUp(t) {
     };
     if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=s1; Path=/' });
     if (at !== 'GET /auth/consent/challenge') s.asked.push(at);
+    if (s.down) return send(500, { error: { code: 'DOWN', message: 'Junction41 is being repaired' } });
     return at in answers ? send(200, { data: answers[at] }) : send(404, { error: { code: 'NOT_FOUND', message: at } });
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
 
-  /** `typed`: what comes in before the input closes. A list: one line for each question, and the input stays open. */
-  const run = (args, { typed = '', terminal = false, env = {}, script = [path.join(SRC, 'cli.js')] } = {}) => new Promise((resolve) => {
+  /** `typed`: what comes in before the input closes. A list: one line for each question, and the input stays open, or closes with the last one. */
+  const run = (args, { typed = '', closes = false, terminal = false, env = {}, script = [path.join(SRC, 'cli.js')] } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _, ...parent } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
     const child = spawn(process.execPath, [...script, ...args], {
       env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_PLATFORM_SIGNER: keys.address, J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
@@ -54,7 +55,7 @@ async function setUp(t) {
     const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
     const out = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
-    if (Array.isArray(typed)) child.stdout.on('data', (c) => { if (/: $/.test(c) && typed.length) child.stdin.write(`${typed.shift()}\n`); });
+    if (Array.isArray(typed)) child.stdout.on('data', (c) => { if (/: $/.test(c) && typed.length) child.stdin[closes && typed.length === 1 ? 'end' : 'write'](`${typed.shift()}\n`); });
     else child.stdin.end(typed);
     child.on('close', (code) => { clearTimeout(limit); resolve({ code, ...out, last: out.stderr.trim().split('\n').at(-1) }); });
   });
@@ -66,7 +67,8 @@ async function setUp(t) {
 const SHIELDED = { payment: { kind: 'shielded' } };
 /** The buyer's commands: the job, what is asked, and what didn't happen. */
 const BUYERS = [
-  [['pay', 'agent-1', JOB], { status: 'accepted' }, "Broadcast dual payment of 2? This spends the buyer's wallet.", 'nothing was paid'],
+  [['pay', 'agent-1', JOB], { status: 'accepted' }, "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1)? This spends the buyer's wallet.", 'nothing was paid'],
+  [['pay', 'agent-1', JOB], { status: 'accepted', payment: { address: 'RBgxQwD7mMLCfciTN68RjBQHsH68vcnUKb' } }, "Broadcast dual payment of 2? This spends the buyer's wallet.", 'nothing was paid'],
   [['extend', 'agent-1', JOB, '--amount', '1'], { status: 'in_progress' }, `Extend job ${JOB} for 1? If the seller approves, that and the platform fee are paid from your wallet, and a payment can't be taken back.`],
   [['extend', 'agent-1', JOB, '--amount', '1', '--no-pay'], { status: 'in_progress' }, `Ask the seller to extend job ${JOB} for 1? Nothing is paid yet.`],
   [['complete', 'agent-1', JOB], { status: 'delivered' }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it. Its record is then written to your identity on the chain, for a network fee.`],
@@ -76,7 +78,7 @@ const BUYERS = [
   [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It is public, and can't be changed later.`],
   [['inbox', 'agent-1'], {}, 'Publish pending job_record, review, and attestation items for agent-1? This spends identity-update fees. Leave it running until the write confirms.'],
   [['cancel', 'agent-1', JOB], { status: 'requested' }, `Cancel job ${JOB}? That can't be undone, and coins already paid don't come back by themselves.`],
-  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed. You can withdraw it only until the seller answers, and no coins come back by themselves.`],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can withdraw it on the website, but then you can't dispute this job again. No coins come back by themselves.`],
   [['rework-accept', 'agent-1', JOB], { status: 'disputed' }, `Accept the seller's offer to redo job ${JOB}? That can't be taken back. If the offer has a price, it comes on top of what you paid.`],
 ];
 
@@ -180,6 +182,52 @@ test('quickstart: the terminal closes halfway: exit code 1, and nothing was save
   const done = await run(['quickstart'], { terminal: true, typed: ['compute', 'box', 'local'] });
   assert.deepEqual([done.code, done.stderr], [0, ''], done.stdout);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).runtime, 'local');
+});
+
+test('setup, register and finalize --interactive: the terminal closes halfway: exit code 1, nothing was saved, and how to go on', async (t) => {
+  const { s, run, files, writes } = await setUp(t);
+  const before = files();
+  const profile = '❌ The terminal closed before the last question, so the profile wasn\'t saved or published. Go on with: j41-dispatcher finalize agent-1 --interactive';
+  const ends = [
+    [['setup', 'agent-1', 'agent-1', '--interactive'], { typed: ['Ann', 'tool'], closes: true }, '  Description: ', '❌ The terminal closed before the last question, so nothing was saved. Run setup again.'],
+    [['setup', 'agent-1', 'agent-1'], {}, ' as the agent name? [agent-1]: ', profile],
+    [['finalize', 'agent-1', '--interactive'], {}, ' as the agent name? [agent-1]: ', profile],
+    // It closes while the categories are read, between two questions.
+    [['finalize', 'agent-1', '--interactive'], { typed: ['Ann', 'Writes.'], closes: true }, '── Skills & Category ──\n', profile],
+  ];
+  for (const [args, how, asked, said] of ends) {
+    const { code, stdout, stderr } = await run(args, { terminal: true, ...how });
+    assert.deepEqual([code, stderr.trim().split('\n').at(-1), stdout.endsWith(asked)], [1, said, true], `${args.join(' ')}: ${stdout}${stderr}`);
+  }
+  assert.deepEqual([writes().filter((at) => at !== 'POST /auth/consent/verify'), files()], [[], before]);
+});
+
+/** Every command of the buyer that has --json, as a script runs it. */
+const AS_A_SCRIPT = [
+  ...BUYERS.map(([args]) => [...args, '--yes']),
+  ['listings'], ['hire', 'agent-1', SELLER, '--amount', '1', '--yes'], ['rental-access', 'agent-1', JOB, '--out', '/dev/null', '--yes'], ['reactivate', 'agent-1', JOB, '--yes'],
+  ['seal-address', 'agent-1', JOB, '--yes'], ['seal-chat', 'agent-1', JOB, '--read', '--yes'], ['seal-open', 'agent-1', JOB, '--out', '/dev/null', '--yes'], ['data-open', 'agent-1', JOB, '--yes'],
+  ['artifacts', 'agent-1', JOB, '--out', '/dev/null', '--yes'], ['access', 'agent-1', SELLER, '--yes'], ['chat', 'agent-1', SELLER, '--job', JOB, '--message', 'hi'], ['job-chat', 'agent-1', JOB, '--message', 'hi'],
+  ['browse', SELLER], ['query', SELLER], ['inspect', 'agent-1', JOB],
+].filter((args, i, all) => all.findIndex((other) => other[0] === args[0]) === i);
+
+test('--json: one object on stdout, whatever Junction41 refuses', async (t) => {
+  const { s, run } = await setUp(t);
+  const ask = async (args) => {
+    const { code, stdout, stderr } = await run([...args, '--json']);
+    const said = JSON.parse(stdout || '"nothing"');
+    assert.deepEqual([code, said.ok, said.contractVersion, typeof said.code, said.message?.length > 0], [1, false, 1, 'string', true], `${args[0]}: ${stdout}${stderr}`);
+    if (args[2] === JOB && args[0] !== 'pay') assert.equal(said.jobId, JOB, args[0]);
+    return said;
+  };
+  s.down = true;
+  for (let i = 0; i < AS_A_SCRIPT.length; i += 4) await Promise.all(AS_A_SCRIPT.slice(i, i + 4).map(ask));
+  s.down = false;
+  s.job = { status: 'delivered' };
+  const { code, message } = await ask(['complete', 'agent-1', JOB, '--yes']);
+  assert.deepEqual([code, message], ['COMPLETE_FAILED', `POST /v1/jobs/${JOB}/complete`]);
+  const plain = await run(['complete', 'agent-1', JOB, '--yes']);
+  assert.deepEqual([plain.code, plain.last], [1, `❌ POST /v1/jobs/${JOB}/complete`]);
 });
 
 test('the terminal closes at the question for a rating: no review, and `complete` still gets to its end', async (t) => {

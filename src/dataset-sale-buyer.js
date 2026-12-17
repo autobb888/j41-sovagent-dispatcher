@@ -62,12 +62,28 @@ const fault = (code, reason) => Object.assign(new Error(reason), { code, isFault
 /** Did Junction41 say no? Every other failure leaves open what it has done, also 408, which the SDK says itself when an answer is too slow. */
 const isNo = (e) => e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 408;
 
+/** Once a payment has begun, the same `hire` could order a newer edition. What to do instead: {words, next}, or null. */
+function afterPayment(buyerId, state) {
+  const { step, jobId, terms } = state || {};
+  if (step === 'released') {
+    return {
+      words: `You have bought edition ${terms.edition} of this already (job ${jobId}). The same command again orders a newer edition, if there is one. Open what you have with`,
+      next: `j41-dispatcher data-open ${buyerId} ${jobId}`,
+    };
+  }
+  return ['paying', 'paid'].includes(step) ? {
+    words: 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with',
+    next: `j41-dispatcher pay ${buyerId} ${jobId}`,
+  } : null;
+}
+
 /**
  * A failure in words for whoever pays: {code, message, more}. A refusal, Junction41's or ours, has them already. Every other
  * one is about the line, the disk or the program, and needs what it means for the money, and what to do.
+ * @param {string} buyerId - the buyer's name on this computer
  * @param {object|null} [state] - the purchase, as far as it had come: null if there is none, undefined where nobody looked
  */
-function inWords(e, state) {
+function inWords(e, buyerId, state) {
   const code = e.code || 'HIRE_FAILED';
   const hasWords = 'more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_)/.test(code);
   const isUnordered = state === null || state?.step === 'priced';
@@ -76,6 +92,8 @@ function inWords(e, state) {
   const what = e.isFault ? e.message : isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
     : e.syscall ? `This computer can't use ${e.path || 'its disk'} (${e.message.split(',')[0]}). Put that right first`
       : `Something went wrong (${e.message})`;
+  const begun = afterPayment(buyerId, state);
+  if (begun) return { code, message: `${what}. ${begun.words}: ${begun.next}`, more: { next: begun.next } };
   const then = state?.jobId ? `Your order stays as it is (job ${state.jobId}). Run the same command again: it goes on from there.`
     : state?.step === 'keyed' ? 'Nobody can say yet whether the order arrived. Run the same command again: it looks for it first, and doesn\'t order twice.'
       : `${isUnordered ? 'Nothing was ordered.' : 'This run ordered nothing. If you have ordered this already, that order stays as it is.'} Run the same command again in a few minutes.`;
@@ -87,7 +105,7 @@ function inWords(e, state) {
  * what was typed: that is read by the fields that the dataset had when it was ordered.
  * @param {object} flags - as for planDatasetHire, with the seller's i-address if it is known
  */
-async function inWordsBefore(e, agentDir, flags) {
+async function inWordsBefore(e, buyerId, agentDir, flags) {
   let state;
   try {
     for (const s of byNewest(readPurchases(agentDir)).filter(({ record }) => record?.datasetId === flags.dataset)) {
@@ -95,7 +113,7 @@ async function inWordsBefore(e, agentDir, flags) {
       if (plan.ok && askedOf(plan) === s.asked) { state = s; break; }
     }
   } catch { /* what can't be read says nothing */ }
-  const { more, ...said } = inWords(e, state);
+  const { more, ...said } = inWords(e, buyerId, state);
   return { ...said, more: { ...factsOf(state), ...more } };
 }
 
@@ -280,11 +298,12 @@ async function jobOf(o, state) {
 /**
  * The order for this question, by the files here: {state, job}. Without a job, `state` has a number that can still be
  * used, or there is none. What was paid counts only while that edition is on sale: the next one is something else.
+ * The newest comes first: if Junction41 doesn't answer, that is the one to speak of.
  */
 async function findOrder(o) {
   let unused = null;
-  for (const state of readPurchases(o.agentDir)) {
-    if (state?.asked !== o.asked || state.over) continue;
+  for (const state of byNewest(readPurchases(o.agentDir))) {
+    if (state.asked !== o.asked) continue;
     o.state = state; // what there is to say if Junction41 doesn't answer
     const job = await jobOf(o, state);
     if (!job) unused = state;
@@ -353,7 +372,10 @@ function checkDamaged(o) {
   const [file] = damagedPurchases(o.agentDir, o.record.seller);
   if (!file) return;
   if (o.confirm) o.say(`  Note: ${file} can't be read. It may be of an order for the same data: look under your jobs at Junction41 whether you have bought this already.`);
-  else throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read. It may be of an order for the same data, so nothing was ordered. Put it back from a backup. Without one, look under your jobs at Junction41 whether you have bought this already, then move the file away and run this again.`);
+  else {
+    o.state = undefined; // it may be ordered
+    throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read. It may be of an order for the same data, so nothing was ordered. Put it back from a backup. Without one, look under your jobs at Junction41 whether you have bought this already, then move the file away and run this again.`);
+  }
 }
 
 /** Shows the price, asks whether to order, and orders. One that changes in between is shown and asked about again, once. */
@@ -411,7 +433,8 @@ function outcome({ buyerId, now, state }, { id, sale }) {
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
   // What became of a payment is for `pay` to find out. Until then nobody reads that nothing is owed, or that they may order again.
   if (['paying', 'paid'].includes(state.step) && sale.stage !== 'released') {
-    return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'PAYMENT_BEGUN', 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with');
+    const { words, next } = afterPayment(buyerId, state);
+    return ready(next, 'PAYMENT_BEGUN', words);
   }
   switch (sale.stage) {
     // `expired`: the hour to pay is over, and for one more day a payment still completes the order.
@@ -511,7 +534,7 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
     });
     return end({ ...ended, ...factsOf(o.state) });
   } catch (e) {
-    const { code, message, more } = inWords(e, o.state);
+    const { code, message, more } = inWords(e, o.buyerId, o.state);
     return end({ ok: false, code, message, ...factsOf(o.state), ...more });
   }
 }
