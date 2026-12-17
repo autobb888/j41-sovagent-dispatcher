@@ -2,6 +2,14 @@
 const test = require('node:test');
 const assert = require('node:assert');
 process.env.NODE_ENV = 'test';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// A home of its own, before cli.js is loaded: it writes the queue to ~/.j41/dispatcher, over the one that is there.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-reactivation-schedule-'));
+test.after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
+
 const { respawnReadyResumes } = require('../src/cli.js');
 
 test('respawns ready resumes oldest-first, respects capacity, dequeues on success', async () => {
