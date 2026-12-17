@@ -374,15 +374,20 @@ const DECLINED_WHOLE = {
   too_large: [DECLINED.too_large[0], 'Order only the rows that you need, if the dataset is sold by the row too, or look for another seller.'],
 };
 
+/** Why the seller declined, and what to do now. What that means for the money is said in between: the buyer may have paid already. */
 function declinedWords({ buy, declineReason, declineNote }) {
   const [what, then] = (buy === 'whole' ? DECLINED_WHOLE : DECLINED)[declineReason] || ['The seller declined the order.', 'Look at the dataset again, or look for another seller.'];
-  return `${what} You owe nothing. ${then}${declineNote ? ` The seller's note: "${declineNote}"` : ''}`;
+  return [what, `${then}${declineNote ? ` The seller's note: "${declineNote}"` : ''}`];
 }
 
 /** What an order that doesn't wait for the seller any more has come to. `over`: it ended without data. */
-function outcome({ buyerId, now }, { id, sale }) {
+function outcome({ buyerId, now, state }, { id, sale }) {
   const ready = (next, code, words) => ({ ok: true, code, message: `${words}: ${next}`, next });
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
+  // What became of a payment is for `pay` to find out. Until then nobody reads that nothing is owed, or that they may order again.
+  if (['paying', 'paid'].includes(state.step) && sale.stage !== 'released') {
+    return ready(`j41-dispatcher pay ${buyerId} ${id}`, 'PAYMENT_BEGUN', 'A payment for this order may be on its way. Don\'t pay for it in another way, and don\'t order it again. Go on with');
+  }
   switch (sale.stage) {
     // `expired`: the hour to pay is over, and for one more day a payment still completes the order.
     case 'sealed':
@@ -396,7 +401,7 @@ function outcome({ buyerId, now }, { id, sale }) {
         : `The data is ready. The hour to pay is over, but you can still complete this order until ${minute(end)}`);
     }
     case 'released': return ready(`j41-dispatcher data-open ${buyerId} ${id}`, 'ALREADY_PAID', 'You have paid for this already. Open it with');
-    case 'declined': return over('SELLER_DECLINED', declinedWords(sale));
+    case 'declined': return over('SELLER_DECLINED', declinedWords(sale).join(' You owe nothing. '));
     case 'unanswered': return over('SELLER_DIDNT_ANSWER', 'The seller didn\'t answer within 24 hours, so the order has ended. You owe nothing. Order again later, or look for another seller.');
     default: return sale.payBy ? over('ORDER_EXPIRED', 'This order wasn\'t paid in full in time, so it has ended. You owe nothing, and what arrived of a payment for it is owed back to you. To get the data, order it again.')
       : over('ORDER_CANCELLED', 'This order was cancelled. You owe nothing. To get the data, order it again.');
@@ -484,4 +489,6 @@ async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new
   }
 }
 
-module.exports = { buyData, inWords };
+module.exports = {
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, buyData, costOf, declinedWords, exact, factsOf, inWords, isNo, jobById, locked, minute, refuse, save, totalOf,
+};

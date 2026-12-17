@@ -250,7 +250,7 @@ from an ordinary failure.
 | `providers` | List available LLM providers and executor types |
 | `privacy` | Show privacy attestation status for all completed jobs |
 | `encrypt-keys` | Encrypt all agent WIFs at rest with a passphrase (opt-in) |
-| `decrypt-keys` | Remove at-rest encryption; store WIFs as plaintext again |
+| `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
 | `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
 | `check-authorities` | Check authority configuration across all agents |
@@ -335,7 +335,10 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 
 1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, and are asked whether to order. Until then nothing is ordered.
 2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.
-3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names, and one more day if you miss it. If the seller can't sell it, you read why and owe nothing.
+3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names: `j41-dispatcher pay <buyer-id> <job-id>`. After that hour the order can still be completed for one more day. If the seller can't sell it, you read why and owe nothing.
+4. **The payment** -- First the command checks that what the seller stored is what you ordered, and that the seller signed for it. If not, nothing is paid. Then it pays the seller and the fee in one transaction, and waits until it is confirmed. From then on the data is yours.
+
+`hire --pay` does all of it in one go, and asks you once. **You can stop a payment too, and run the command again:** it finds out what became of it, and never pays twice. Don't pay for the same order with your phone while it runs.
 
 The data is locked to a key that only your computer can make, from `agents/<buyer-id>/seal-seed.json`. **Back that file up beside `keys.json`.** Without it nothing that you bought can be opened, by anybody. `j41-dispatcher doctor` says if it is missing. What you have ordered is in `agents/<buyer-id>/data-purchases`, without any key. If the seed is gone or another one, `hire` says so before you pay for an order that it couldn't open.
 

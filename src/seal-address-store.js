@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { needsKey } = require('./data-purchase-files');
-const { ifThere, makeFolder, create, replace } = require('./disk-files');
+const { ifThere, makeFolder, create } = require('./disk-files');
 const keystore = require('./keystore');
 
 const SEED_NAME = 'seal-seed.json';
@@ -65,12 +65,6 @@ function ensureSeed(agentDir) {
   return create(seedFile(agentDir), JSON.stringify({ v: 1, ...secret })) ? seed : readSeed(agentDir);
 }
 
-/** Reads an encrypted secret now, and returns what writes it plain: for decrypt-keys. */
-function plainSeed(agentDir) {
-  const seed = readSeed(agentDir);
-  return () => { if (seed) replace(seedFile(agentDir), JSON.stringify({ v: 1, seedHex: seed.toString('hex') })); };
-}
-
 /**
  * Store the viewing key once. A second call for the same job keeps the first
  * address. The returned object has no viewing key.
@@ -99,6 +93,5 @@ function storeJobKey(agentDir, jobId, addressHex, ivk) {
 module.exports = {
   SEED_NAME,
   ensureSeed,
-  plainSeed,
   storeJobKey,
 };

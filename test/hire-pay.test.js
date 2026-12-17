@@ -87,7 +87,7 @@ test('hire --pay --wait also waits after broadcast; planHirePayment stays before
 test('extend pays through payJobOnce only', () => {
   const ext = fs.readFileSync(path.join(__dirname, '../src/buyer-extend.js'), 'utf8');
   assert.match(ext, /payJobOnce\(/);
-  assert.match(ext, /send: \(\) => send\(outputs\)/);
+  assert.match(ext, /send: \(onBuilt\) => send\(outputs, onBuilt\)/);
   assert.equal(ext.match(/\bsend\(/g).length, 1, 'one place sends: what payJobOnce is given');
 });
 

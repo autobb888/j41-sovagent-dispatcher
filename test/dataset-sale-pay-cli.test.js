@@ -1,0 +1,189 @@
+'use strict';
+/**
+ * Part 3 of SovData sales, Task 8b: `pay` and `hire --pay` for an order of data as they are run, each a process of its own,
+ * against helpers/sale-world.js. Whatever kills them, one transaction pays: it is counted at the network.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setUp, jobsOf, stateOf, buy, run, paymentsOf } = require('./helpers/sale-buyer');
+const { deliver, FEE_ADDRESS } = require('./helpers/sale-world');
+
+const ASK = ['--dataset', 'apples', '--where', 'color:eq:red'];
+const PAID = [1_300_000, 65_000];
+
+/** The seller answers each order at once, in the time of now. */
+async function scene(t) {
+  const world = await setUp(t);
+  world.j41.ordered = (job) => deliver(world, job);
+  return world;
+}
+/** The same, with an order that waits for its payment. */
+async function ordered(t) {
+  const world = await scene(t);
+  const { result } = await buy(world, undefined, { start: Date.now(), now: Date.now });
+  world.j41.now = Date.now;
+  assert.equal(result.code, 'DATA_READY', result.message);
+  return { world, id: result.jobId };
+}
+/** The network confirms a payment when it was looked at for the third time, so that the program waits for it. */
+function slowly(world) {
+  const { network } = world.j41;
+  let looks = 0;
+  network.confirmations = 0;
+  world.j41.before = async (what) => { if (what === 'job' && network.txs.size > 0 && (looks += 1) >= 3) for (const txid of network.txs.keys()) network.txs.set(txid, 1); };
+  return world;
+}
+const hireArgs = (world) => ['hire', 'buyer-1', world.agent.iAddress, ...ASK, '--pay'];
+const paidOnce = (world, at) => {
+  const all = paymentsOf(world);
+  assert.equal(all.length, 1, `${at}: ${all.length} transactions that pay`);
+  assert.deepEqual([all[0].pays[world.agent.address], all[0].pays[FEE_ADDRESS]], PAID, at);
+  return all[0].txid;
+};
+/** The one JSON object that came out. */
+function said({ stdout, stderr }, at) {
+  try { return JSON.parse(stdout); } catch { return assert.fail(`${at}: one JSON object, got ${stdout.slice(0, 600)}\n${stderr.slice(0, 600)}`); }
+}
+/** No key, no secret and no signed payment in anything that was printed. */
+function hidesSecrets(world, ...outs) {
+  const { seedHex } = JSON.parse(fs.readFileSync(path.join(world.buyerDir, 'seal-seed.json'), 'utf8'));
+  const text = outs.map(({ stdout, stderr }) => stdout + stderr).join('\n');
+  for (const secret of [seedHex, world.buyer.wif, ...world.j41.network.broadcasts]) assert.ok(!text.includes(secret), 'a secret was printed');
+}
+
+test('pay --json: one object, and one payment; the same again says the same', async (t) => {
+  const { world, id } = await ordered(t);
+  const args = ['pay', 'buyer-1', id, '--json', '--yes'];
+  const first = await run(world, args);
+  const out = said(first, 'first');
+  const txid = paidOnce(world, 'first');
+  assert.deepEqual([first.code, out.ok, out.code, out.step, out.jobId, out.txid, out.next], [0, true, 'PAID', 'released', id, txid, `j41-dispatcher data-open buyer-1 ${id}`]);
+  const history = JSON.parse(fs.readFileSync(path.join(world.home, '.j41/dispatcher/send-history.json'), 'utf8'));
+  assert.equal(history.perJob[`payment:${id}`].length, 1, 'the spend limits know it');
+  const second = await run(world, args);
+  assert.deepEqual([second.code, said(second, 'second').code, said(second, 'second').txid], [0, 'PAID', txid]);
+  paidOnce(world, 'second');
+  hidesSecrets(world, first, second);
+});
+
+test('pay for a person: it asks once, and a no is a no', async (t) => {
+  const { world, id } = await ordered(t);
+  const no = await run(world, ['pay', 'buyer-1', id], { stdin: 'n\n' });
+  assert.deepEqual([no.code, world.j41.network.broadcasts.length], [0, 0], no.stderr);
+  assert.match(no.stdout, /Nothing was paid\./);
+  const yes = await run(world, ['pay', 'buyer-1', id], { stdin: 'y\n' });
+  assert.equal(yes.code, 0, yes.stderr);
+  assert.equal(yes.stdout.split('(y/N)').length, 2, yes.stdout);
+  assert.match(yes.stdout, /0\.01365 VRSCTEST.*\(y\/N\)/);
+  assert.match(yes.stdout, /It is paid for, and the data is yours\. Open it with: j41-dispatcher data-open buyer-1/);
+  paidOnce(world, 'a person');
+});
+
+test('hire --pay: orders, waits, pays and ends with the data; a person is asked once', async (t) => {
+  const world = await scene(t);
+  const out = await run(world, [...hireArgs(world), '--json', '--yes']);
+  const { ok, code, step, txid } = said(out, 'hire --pay');
+  assert.deepEqual([out.code, ok, code, step, txid], [0, true, 'PAID', 'released', paidOnce(world, 'hire --pay')]);
+  // The same again pays nothing: it is bought.
+  const again = await run(world, [...hireArgs(world), '--json', '--yes']);
+  assert.deepEqual([again.code, said(again, 'again').code, said(again, 'again').txid, jobsOf(world).length], [0, 'PAID', paidOnce(world, 'again'), 1]);
+  hidesSecrets(world, out, again);
+
+  const other = await scene(t);
+  const person = await run(other, hireArgs(other), { stdin: 'y\ny\n' });
+  assert.equal(person.code, 0, person.stderr);
+  assert.equal(person.stdout.split('(y/N)').length, 2, person.stdout);
+  paidOnce(other, 'a person');
+
+  // An order from before: nobody has agreed to pay for it yet.
+  const { world: third } = await ordered(t);
+  const asked = await run(third, hireArgs(third), { stdin: 'n\n' });
+  assert.deepEqual([asked.code, asked.stdout.split('(y/N)').length, third.j41.network.broadcasts.length], [0, 2, 0], asked.stdout);
+
+  const without = await scene(t);
+  const nobody = await run(without, hireArgs(without), { stdin: 'n\n' });
+  assert.deepEqual([nobody.code, jobsOf(without).length, without.j41.network.broadcasts.length], [0, 0, 0], nobody.stderr);
+});
+
+test('what the seller stored is wrong: both commands end with 1, and nothing is paid', async (t) => {
+  const world = await setUp(t);
+  world.j41.ordered = (job) => deliver(world, job, { change: (m) => ({ ...m, parts: m.parts.slice(1) }) });
+  const hired = await run(world, [...hireArgs(world), '--json', '--yes']);
+  const first = said(hired, 'hire');
+  assert.deepEqual([hired.code, first.ok, first.code, first.step], [1, false, 'PAY_MANIFEST_WRONG', 'sealed']);
+  const paid = await run(world, ['pay', 'buyer-1', first.jobId, '--json', '--yes']);
+  assert.deepEqual([paid.code, said(paid, 'pay').code, world.j41.network.broadcasts.length], [1, 'PAY_MANIFEST_WRONG', 0]);
+});
+
+/** Every place where it can be cut off. How many files it writes is found out by going on until one run gets through. */
+async function cutOffEverywhere(t, begin, places) {
+  const one = async (at) => {
+    const { world, args } = await begin(t);
+    const first = await run(world, args, { killAt: at });
+    if (first.signal !== 'SIGKILL') {
+      paidOnce(world, at);
+      return false;
+    }
+    const second = await run(world, args);
+    const out = said(second, at);
+    assert.deepEqual([out.ok, out.code, out.step, out.txid], [true, 'PAID', 'released', paidOnce(world, at)], `${at}: ${out.message}`);
+    // `sale`: a number that was given out and never written down is lost.
+    assert.deepEqual([jobsOf(world).length, stateOf(world, out.sale).step, [...new Set(world.j41.reports)]], [1, 'released', [out.txid]], at);
+    hidesSecrets(world, first, second);
+    return true;
+  };
+  const both = (what) => ['before', 'after'].map((when) => `${what} ${when}`);
+  for (let i = 0; i < places.length; i += 4) {
+    const points = places.slice(i, i + 4).flatMap(both);
+    const went = await Promise.all(points.map(one));
+    assert.deepEqual(points.filter((_, n) => !went[n]), [], 'each is reached');
+  }
+  let writes = 0;
+  for (let more = true; more;) {
+    const went = await Promise.all([1, 2, 3, 4].flatMap((n) => both(`write ${writes + n}`)).map(one));
+    writes += went.filter(Boolean).length / 2;
+    more = went.every(Boolean);
+  }
+  return writes;
+}
+const CALLS = ['/sealed', '/payment-qr', '/v1/tx/utxos', '/v1/tx/broadcast', '/payment-combined'];
+
+test('pay: killed before and after every write and every call: the next run ends with the data and one payment', async (t) => {
+  const begin = async () => {
+    const { world, id } = await ordered(t);
+    return { world: slowly(world), args: ['pay', 'buyer-1', id, '--json', '--yes'] };
+  };
+  const writes = await cutOffEverywhere(t, begin, ['paying', 'paid', 'released', ...CALLS]);
+  assert.ok(writes >= 9, `the purchase, the payment's note and the wallet's stamp, ${writes} writes`);
+});
+
+test('hire --pay: killed before and after every write and every call: one order and one payment', async (t) => {
+  const begin = async () => {
+    const world = slowly(await scene(t));
+    return { world, args: [...hireArgs(world), '--json', '--yes'] };
+  };
+  const writes = await cutOffEverywhere(t, begin, ['priced', 'keyed', 'hired', 'sealed', 'paying', 'paid', 'released', '/v1/jobs', ...CALLS]);
+  assert.ok(writes >= 13, `${writes} writes`);
+});
+
+test('no other way pays for data: pay-shielded and scripts/pay-jobs.js', async (t) => {
+  const { world, id } = await ordered(t);
+  const shielded = await run(world, ['pay-shielded', 'buyer-1', id, '--json', '--yes']);
+  const { code, message } = said(shielded, 'pay-shielded');
+  assert.deepEqual([shielded.code, code], [1, 'PAY_SEPARATELY']);
+  assert.match(message, /j41-dispatcher pay <buyer> <job>/);
+  assert.match((await run(world, ['pay-shielded', 'buyer-1', id, '--yes'])).stderr, /j41-dispatcher pay <buyer> <job>/);
+  const { wif, identity, iAddress } = world.buyer;
+  const script = await new Promise((resolve) => {
+    const env = { ...process.env, HOME: world.home, J41_API_URL: world.j41.url, J41_WIF: wif, J41_IDENTITY: identity, J41_IADDRESS: iAddress, J41_PLATFORM_FEE_ADDRESS: FEE_ADDRESS };
+    execFile(process.execPath, [path.join(__dirname, '..', 'scripts', 'pay-jobs.js'), id], { env, timeout: 60_000 }, (_, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
+  });
+  assert.match(script, /refused.*j41-dispatcher pay <buyer> <job>/);
+  assert.equal(world.j41.hits.filter((h) => h.startsWith('invoice') || h.startsWith('look')).length, 0);
+  assert.equal(world.j41.network.broadcasts.length, 0);
+});

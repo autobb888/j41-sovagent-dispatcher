@@ -1,6 +1,10 @@
 'use strict';
 
 const { SWEEP_PENDING_BACKSTOP_MS } = require('./fee-tank');
+const { isSealedSale } = require('./job-payment');
+
+/** What every other way to pay says to an order of data. */
+const PAY_SEPARATELY = 'This is an order of data. It is paid with `j41-dispatcher pay <buyer> <job>`, which first checks what the seller stored. Nothing was paid.';
 
 function planHirePayment({ pending, now, force, backstopMs } = {}) {
   if (force) return { ok: true, code: null, reason: null };
@@ -67,8 +71,27 @@ const RETRY_REASONS = new Set(['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED']);
 
 const feeAlreadyPaid = (what) => ({ code: 'PAY_FEE_ALREADY_PAID', message: `The platform fee of this ${what} is already paid, and this command would pay it again. Pay the seller on the website.` });
 
+/**
+ * The same for an order of data. Its stage says it, and not its status: that is `cancelled` in the extra day, in which the
+ * order can still be paid. Also `then`, what to do, and `isOver`. Nothing in here says whether something is owed: they may
+ * have paid already.
+ */
+function whySaleNotPayable(sale) {
+  const { declinedWords, minute } = require('./dataset-sale-buyer');
+  const over = (code, message, then) => ({ code, message, then, isOver: true });
+  switch (sale.stage) {
+    case 'sealed': case 'expired': case 'released': return null;
+    case 'hired': return { code: 'PAY_NOT_SEALED', message: 'The seller is still getting the data ready, so there is nothing to pay yet.', then: `The seller has until ${minute(sale.answerBy)} for that. Run this again when the data is ready.` };
+    case 'declined': return over('PAY_DECLINED', ...declinedWords(sale));
+    case 'unanswered': return over('PAY_TOO_LATE', 'The seller didn\'t answer within 24 hours, so the order has ended.', 'Order again later, or look for another seller.');
+    case 'closed': return over('PAY_TOO_LATE', sale.payBy ? 'This order wasn\'t paid in full in time, so it has ended.' : 'This order was cancelled.', 'To get the data, order it again.');
+    default: return { code: 'RESPONSE_INVALID', message: `This program doesn't know how this order stands (${String(sale.stage).slice(0, 40)}).`, then: 'Nothing was sent now. Update this program, or ask support.' };
+  }
+}
+
 /** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. */
 function whyNotPayable(job) {
+  if (isSealedSale(job)) return whySaleNotPayable(job.sale);
   const status = String(job.status || '');
   const p = job.payment || {};
   if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
@@ -80,6 +103,7 @@ function whyNotPayable(job) {
 /** The last look before the money goes: the transaction Junction41 has for the job by now, or null. Throws when the job takes no payment any more. */
 async function paidByNow(client, jobId) {
   const job = await client.getJob(jobId);
+  if (isSealedSale(job)) throw new Error(`PAY_SEPARATELY: ${PAY_SEPARATELY}`);
   if (job.payment && job.payment.txid) return job.payment.txid;
   const no = whyNotPayable(job);
   if (no) throw new Error(`${no.code}: ${no.message}`);
@@ -110,4 +134,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };
+module.exports = { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };

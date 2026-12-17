@@ -18,7 +18,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment } = require('../src/hire-payment.js');
-const { buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { isSealedSale } = require('../src/job-payment.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -98,15 +99,23 @@ async function main() {
   for (const jobId of jobIds) {
     try {
       const job = await agent.client.getJob(jobId);
+      if (isSealedSale(job)) { console.error(`  ${jobId.slice(0, 8)}: refused — ${PAY_SEPARATELY}`); continue; }
       if (job.payment?.verified) { console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
       if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
 
+      const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
+      const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
+      const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
+      const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
       const parts = {
         dir: PAYMENT_NOTES, jobId, buyer: IDENTITY, platformTxid: job.payment?.txid || null,
         stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
         askPlatform: () => paidByNow(agent.client, jobId),
         lookup: (txid) => agent.client.getTxStatus(txid),
+        resend: (rawhex) => agent.client.broadcast(rawhex),
+        height: async () => (await agent.client.getChainInfo()).blockHeight,
         report: (txid) => agent.client.recordPaymentCombined(jobId, txid),
+        recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
         hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(PAYMENT_NOTES, `${jobId}.json`)} and run this script again` },
       };
       // Finished before the spend gate, which would refuse a second payment for the job.
@@ -120,16 +129,12 @@ async function main() {
       const no = buyerOwnsJob({ identity: IDENTITY, iAddress: I_ADDRESS }, job) ? whyNotPayable(job) : { message: `${IDENTITY} is not the buyer` };
       if (no) { console.error(`  ${jobId.slice(0, 8)}: refused — ${no.message}`); continue; }
 
-      const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
-      const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
       if (!plan.gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: refused — ${plan.gate.reason}`); continue; }
 
       // planPayJob already authorized every output against the expected recipients
       // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
       // ledger for the whole tx. Pass the EXACT integer-sats sum for the absolute cap —
       // never the float VRSC sum (that is what lets a dusty amount slip the cap).
-      const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
-      const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
       const gate = gateExternalSend({
         jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
         jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
@@ -141,8 +146,7 @@ async function main() {
       console.log(`  ${jobId.slice(0, 8)}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
       const paid = await payJobOnce({
         ...parts, outputs, amount: totalVrsc,
-        send: () => agent.sendMultiPayment(outputs),
-        recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats, txid }),
+        send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
       });
       if (!paid.ok) { console.error(`  ${jobId.slice(0, 8)}: ❌ ${paid.code}: ${paid.message}`); continue; }
       console.log(`  ${jobId.slice(0, 8)}: ✅ ${paid.txid}`);

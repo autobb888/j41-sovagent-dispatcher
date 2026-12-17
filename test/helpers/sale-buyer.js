@@ -1,0 +1,167 @@
+'use strict';
+/** A buyer of data for the tests: their home, the order, and the program itself, against helpers/sale-world.js. */
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const utxolib = require('@bitgo/utxo-lib');
+const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
+const { buyData } = require('../../src/dataset-sale-buyer');
+const { paySale } = require('../../src/dataset-sale-pay');
+const { planDatasetHire } = require('../../src/dataset-hire');
+const { saleKey } = require('../../src/sale-key');
+const { createWorld, publish, shelve, rowsTo, idOf, NETWORK } = require('./sale-world');
+
+process.env.J41_ALLOW_INSECURE = '1'; // the SDK's agent takes no http without it, and everything here is on this computer
+const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
+const KILL = path.join(__dirname, '..', 'fixtures', 'buyer-kill.js');
+const HOUR = 3600 * 1000;
+const RED = { where: ['color:eq:red'] }; // 13 of the 26 rows
+const READY_BY = '2099-12-17T15:04:00.000Z';
+
+/** A world with a buyer's home, and the seller's apples on sale. */
+async function setUp(t, datasets = [{ id: 'apples', content: rowsTo(26), price: '0.001', wholePrice: '0.5' }]) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buy-'));
+  const world = await createWorld(root);
+  t.after(async () => {
+    await world.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  world.home = path.join(root, 'home');
+  world.buyerDir = path.join(world.home, '.j41', 'dispatcher', 'agents', 'buyer-1');
+  fs.mkdirSync(world.buyerDir, { recursive: true });
+  const { address, wif, identity, iAddress } = world.buyer;
+  fs.writeFileSync(path.join(world.buyerDir, 'keys.json'), JSON.stringify({ address, wif, identity, iAddress }), { mode: 0o600 });
+  await publish(world.agentDir, datasets);
+  for (const { id } of datasets) shelve(world, id);
+  world.j41.ordered = (job) => answer(job);
+  return world;
+}
+
+/** What the seller answers to an order, as Junction41 says it then. */
+function answer({ view }, stage = 'sealed', more = {}) {
+  Object.assign(view.sale, { stage, answerBy: null, ...(stage === 'sealed' && { payBy: READY_BY }), ...more });
+  view.status = { sealed: 'accepted', released: 'delivered' }[stage] || 'cancelled';
+}
+
+const shelfOf = ({ j41, agent }, id = 'apples') => j41.shelf.get(`${agent.iAddress}/${id}`);
+const jobsOf = ({ j41 }) => [...j41.jobs.values()].map((j) => j.view);
+const hitsOf = ({ j41 }, what) => j41.hits.filter((h) => h.split(' ')[0] === what).length;
+const filesOf = ({ buyerDir }) => {
+  const dir = path.join(buyerDir, 'data-purchases');
+  return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
+};
+const stateOf = (world, sale = 1) => JSON.parse(fs.readFileSync(path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-${sale}.json`), 'utf8'));
+const addressOf = async (world, sale) => (await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale })).addressHex;
+
+/**
+ * The buyer's program, with a clock that only its naps move (`onNap` runs in each). {result, text, asked, naps}: what came
+ * out, what it said, the totals it asked about, and how long it wanted to wait.
+ */
+async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(READY_BY) - HOUR, ...over } = {}) {
+  const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 });
+  const plan = await planDatasetHire({ client, seller: world.agent.iAddress, dataset: 'apples', ...flags });
+  assert.equal(plan.ok, true, plan.message);
+  const lines = [];
+  const [asked, naps] = [[], []];
+  let clock = start;
+  world.j41.now = () => clock;
+  const result = await buyData({
+    client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, ...plan, currency: 'VRSCTEST',
+    say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
+    sleep: async (ms) => {
+      if (naps.push(ms) > 500) throw new Error('it waits for ever');
+      clock += ms;
+      await onNap(naps.length);
+    },
+    ...over,
+  });
+  return { result, text: lines.join('\n'), asked, naps };
+}
+/** What a transaction pays, to whom: {address: satoshis}. Change goes to the buyer. */
+function paysOf(rawhex) {
+  const network = utxolib.networks.verustest;
+  return Object.fromEntries(utxolib.Transaction.fromHex(rawhex, network).outs.map(({ script, value }) => [utxolib.address.fromOutputScript(script, network), value]));
+}
+/** The transactions that left, each once. */
+const paymentsOf = ({ j41 }) => [...new Set(j41.network.broadcasts)].map((raw) => ({ txid: idOf(raw), pays: paysOf(raw) }));
+
+/** The wallet's stamp and the notes of payments, as cli.js keeps them. */
+function partsIn(world, client) {
+  const dispatcher = path.join(world.home, '.j41', 'dispatcher');
+  const stamp = path.join(world.buyerDir, 'wallet-pending.json');
+  const stamps = {
+    load: () => (fs.existsSync(stamp) ? JSON.parse(fs.readFileSync(stamp, 'utf8')) : null),
+    save: (record) => fs.writeFileSync(stamp, JSON.stringify(record)),
+    clear: () => fs.rmSync(stamp, { force: true }),
+    lockPath: `${stamp}.lock`,
+  };
+  fs.mkdirSync(path.join(dispatcher, 'payments'), { recursive: true });
+  const recorded = [];
+  return {
+    stamps, recorded,
+    parts: (job, amount) => ({
+      dir: path.join(dispatcher, 'payments'), jobId: job.id, buyer: 'buyer-1', amount, platformTxid: job.payment.txid || null, stamps,
+      askPlatform: () => { throw new Error('a sale has a look of its own'); },
+      lookup: (txid) => client.getTxStatus(txid), resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight,
+      report: (txid) => client.recordPaymentCombined(job.id, txid), recordSend: (txid) => recorded.push({ txid, amount }),
+    }),
+  };
+}
+
+/** The program that pays, as buy() runs the one that orders. `sent`: what the spend ledger got. */
+async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), ...over } = {}) {
+  const { wif, identity, iAddress } = world.buyer;
+  const agent = new J41Agent({ apiUrl: world.j41.url, wif, identityName: identity, iAddress });
+  await agent.authenticate();
+  const { client } = agent;
+  client.maxRetries = 1; // the SDK asks again by itself, after real seconds
+  const { parts, stamps, recorded } = partsIn(world, client);
+  const lines = [];
+  const [asked, naps] = [[], []];
+  let clock = start;
+  world.j41.now = () => clock;
+  const result = await paySale({
+    client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, jobId, parts, gate: null,
+    checker: createKeyChecker({ j41: j41Source(client), chainvue: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), client, state: null, network: NETWORK }),
+    freeWallet: async () => { if (world.j41.network.txs.has(stamps.load()?.txid)) stamps.clear(); },
+    send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+    say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
+    sleep: async (ms) => {
+      if (naps.push(ms) > 500) throw new Error('it waits for ever');
+      clock += ms;
+      await onNap(naps.length);
+    },
+    ...over,
+  });
+  agent.stop();
+  for (const raw of world.j41.network.broadcasts) assert.ok(!`${JSON.stringify(result)}${lines.join()}`.includes(raw), 'the signed payment is in no text');
+  return { result, text: lines.join('\n'), asked, naps, recorded };
+}
+
+/**
+ * A command as it is run. `killAt` is for fixtures/buyer-kill.js, `stdin` what the person types, `hasStarted` gets the
+ * process. Everything that it could ask is in this world.
+ */
+function run(world, args, { killAt = '', stdin = '', env = {}, hasStarted = () => {} } = {}) {
+  // With NODE_ENV=test, cli.js is a module and runs nothing.
+  const { NODE_ENV: _, ...parent } = process.env;
+  const child = spawn(process.execPath, [CLI, ...args], {
+    env: {
+      ...parent, HOME: world.home, J41_API_URL: world.j41.url, J41_CHAIN_RPC_URL: world.chain.url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1',
+      KILL_AT: killAt, NODE_OPTIONS: `--require ${KILL}`, ...env,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const out = { stdout: '', stderr: '' };
+  for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { out[name] += c; });
+  child.stdin.write(stdin); // and stays open, as a terminal does
+  hasStarted(child);
+  return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
+}
+
+module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, paysOf, paymentsOf, run };

@@ -1146,7 +1146,6 @@ test('--json: one object on every end, and nothing else on stdout', async (t) =>
     return said;
   };
   await one([...RED_ARGS, '--json'], 'JSON_REQUIRES_YES', 1);
-  await one([...JSON_ARGS, '--pay'], 'PAY_SEPARATELY', 1);
   await one(['--where', 'color:eq:blue', '--json', '--yes'], 'VALIDATION_ERROR', 1);
   const dear = await one([...JSON_ARGS, '--amount', '1'], 'AMOUNT_NOT_PRICE', 1);
   assert.equal(dear.amount, '0.013');

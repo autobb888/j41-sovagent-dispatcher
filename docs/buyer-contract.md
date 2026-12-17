@@ -52,15 +52,16 @@ j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... 
 j41-dispatcher hire <buyer> <seller> --dataset <id> --whole --yes --json
 ```
 
-It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
+It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. With `--pay` it goes on and pays, and ends like `pay`: see [Paying for data](#paying-for-data). `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
 
 **The same command again goes on with the same order.** It may be stopped at any time. If the order has ended meanwhile, it says how; run after that, the command makes a new one.
 
-`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`. Without one, and at `priced`, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order.
+`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record) and `released` (the data can be opened). Without one, and at `priced`, nothing was ordered. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order.
 
 | Code | When |
 |---|---|
 | `DATA_READY` | the data is stored for this buyer; pay with the command in `next`. After `payBy` the order can still be completed for one more day |
+| `PAYMENT_BEGUN` | a payment for this order may be on its way; go on with the command in `next`, and don't pay in another way |
 | `ALREADY_PAID` | this edition was bought with the same question; `next` opens it |
 | `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and nothing is owed; the message says why |
 | `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in full in time; don't pay for it any more |
@@ -74,9 +75,35 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `ORDER_IN_PROGRESS` | another program is ordering the same just now |
 | `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS`, `SELLER_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
 | `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one than the data was ordered with; put the right one back from a backup, and don't pay before that |
-| `PAY_SEPARATELY` | `--pay` was given; data is paid for when it is ready |
 
 Every other refusal has Junction41's own code and message. The filter's rules are on the SovData page of the Junction41 docs.
+
+#### Paying for data
+
+```text
+j41-dispatcher pay <buyer> <job-id> --yes --json
+```
+
+It checks what the seller stored, pays the seller and the fee in one transaction, and waits until that is confirmed. It ends with `PAID` and the `txid`, and `next` opens the data. Before that it waits for whatever passes by itself, until the hour to pay is over. The fields are those of `hire`. `--wait` changes nothing here.
+
+**Run the same command again after any other end.** It looks for the payment first, sends that same one again if the network doesn't have it, and never makes a second one by itself. With a `txid` in the answer, or `step` at `paying` or `paid`, a payment may be on its way: don't pay in another way. `otherTxid` is a second payment that this computer made: Junction41 is told of it, and the message says what comes back.
+
+| Code | When |
+|---|---|
+| `PAID` | it is paid and confirmed; `next` opens the data |
+| `PAY_NOT_SEALED` | the seller is still getting the data ready |
+| `PAY_DECLINED`, `PAY_TOO_LATE` | the order takes no payment any more; the message says why, and what comes back to you |
+| `PAY_MANIFEST_WRONG` | what the seller stored isn't what was ordered, or the seller didn't sign for it; nothing was paid |
+| `PAY_NOT_CHECKED` | the Verus node didn't say whose signature that is; nothing was paid |
+| `PAY_INVOICE_DIFFERS`, `PAY_ADDRESS_MISMATCH` | Junction41 asks for another amount, or for another address, than it should; nothing was paid: tell support |
+| `PAY_PART_MISSING` | only the seller or only the fee is paid; pay the other part on the website |
+| `PAY_CURRENCY` | it is priced in a currency that this program doesn't pay in |
+| `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer, and is paid for there |
+| `PAY_ORDER_UNFINISHED` | `hire` was stopped before it knew that the order arrived; run that `hire` again |
+| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one, so this computer couldn't open the data; nothing was paid |
+| `PAY_SEPARATELY` | another command than `pay` or `hire` was asked to pay for data |
+
+What can become of a payment itself (`PAY_UNKNOWN`, `PAY_EXPIRED`, `PAY_NOT_REPORTED`, `TX_REJECTED`, `SPEND_DENIED`) is the same as for every other job.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
 
@@ -136,11 +163,24 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 | Command | Retry |
 |---|---|
-| `hire` | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. |
-| `pay` | `PAY_ALREADY_PAID` spends nothing. If the process dies after broadcast, `wallet-pending.json` is still in flight. Run `pay --wait` on that same job id. |
+| `hire` | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. Only the hire of a dataset goes on with its order. |
+| `pay` | Safe to repeat. If it was stopped, or ended with `PAY_UNKNOWN`, run the same command again: it looks for the transaction, sends that same one again if the network doesn't have it, and reports it. It never makes a second one by itself. |
 | `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
-| `extend` | A new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+| `extend` | Run again, it first finishes a payment that was cut off, as `pay` does. After that it is a new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+
+How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
+
+| Code | When |
+|---|---|
+| `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
+| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the network said three times, at different heights, that it doesn't know it. `--pay-again` sends a new one |
+| `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
+| `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
+| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+
+`--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
+its transaction, it sends a new one after two hours: look in the wallet first.
 
 ## Labour that never delivers
 
