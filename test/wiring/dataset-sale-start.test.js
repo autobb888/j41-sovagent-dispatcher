@@ -193,6 +193,7 @@ test('a complaint about a sale: said once to the seller, with what to do, and no
     const lines = said.filter((line) => line.startsWith('[Dispute]') && line.includes(sale.id));
     assert.equal(lines.length, 1, lines.join('\n'));
     assert.ok(lines[0].includes(`j41-dispatcher respond-dispute ${sale.id} --agent ${w.agent.id}`), lines[0]);
+    assert.match(lines[0], /--message "\.\.\." --action rejected, or with --action refund --refund-percent <1-100>$/, 'a refund needs its percentage');
     assert.deepEqual(w.events.filter(([type]) => /^dispute\.(unresolved|reconcile)/.test(type)), []);
   }
 });
@@ -445,4 +446,16 @@ test('every other job asks Junction41 the same, in the same order, as before the
     assert.deepEqual(w.events.map(([type]) => type).filter((type) => type !== 'dispute.unresolved_agent'), events, what);
     assert.deepEqual([w.sales.offered, w.sales.sold], [[], []], what);
   }
+});
+
+test('several jobs in one poll: each has its turn where it had it before there were sales', async () => {
+  const legacy = { serviceType: 'dataset', datasetTerms: { v: 1, canonical: '{}', hash: 'cd'.repeat(32) } };
+  const [paid, order] = [job({ ...legacy, status: 'accepted', payment: PAID }), job(legacy)];
+  const w = setUp([paid, order]);
+  const { getMyJobs } = w.answers;
+  // The three lists are asked for at once, and one of them may still have the job as it was.
+  const asItWas = { ...paid, status: 'requested', payment: { verified: false } };
+  w.answers.getMyJobs = async (asked) => (asked.status === 'requested' ? { data: [asItWas, order] } : getMyJobs(asked));
+  await pollForJobs(w.state);
+  assert.deepEqual(w.calls.filter((call) => /^(deliver|accept)Job/.test(call)), ['deliverJob the job', 'acceptJob the job']);
 });

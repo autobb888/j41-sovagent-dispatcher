@@ -14403,9 +14403,9 @@ async function pollForJobs(state) {
         console.error(`[Poll] ${agentInfo.id}: platform returned more than ${MAX_JOBS_PER_RESPONSE} jobs in a single response — truncating. Set J41_MAX_JOBS_PER_POLL to raise.`);
       }
       const _merged = new Map();
-      for (const j of safeRequested) _merged.set(j.id, j);
       for (const j of safeDefault) _merged.set(j.id, j);
       for (const j of safeInProg) _merged.set(j.id, j);
+      for (const j of safeRequested) if (!_merged.has(j.id)) _merged.set(j.id, j);
       const allJobs = [..._merged.values()];
       const jobs = allJobs.filter(j =>
         j.status === 'requested' || j.status === 'accepted' || j.status === 'in_progress'
@@ -15060,7 +15060,7 @@ function tellSaleDispute(state, agentInfo, job) {
   if (state._saleDisputesTold.has(job.id)) return;
   state._saleDisputesTold.add(job.id);
   console.log(`[Dispute] The buyer complained about the data of job ${job.id}. Look at it on Junction41, and answer: `
-    + `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --action refund|rejected --message "..."`);
+    + `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --message "..." --action rejected, or with --action refund --refund-percent <1-100>`);
 }
 
 /** An agent's signed-in Junction41 client, followed lazily (re-login included): src/session-client.js. */
