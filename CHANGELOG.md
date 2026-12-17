@@ -8,7 +8,7 @@
 - New: `data-purchases <buyer>` lists what was ordered, and how to go on with it. `doctor` names what is paid and not opened.
   `start` goes on with a purchase whose command was stopped after the payment.
 - A seller's program gives out no rows of a catalog dataset at `/j41/datasets/<i-address>/<id>` any more, and no price for a
-  question there: that address has the dataset's public card. What is sold comes from Junction41, sealed to its buyer. The
+  question there: that address has the dataset's public card. What is sold comes from Junction41. The
   older single dataset (`default`) is sold and read as before.
 
 ## Pending (not yet versioned) — datasets are published as numbered editions
