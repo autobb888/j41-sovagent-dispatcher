@@ -350,10 +350,11 @@ function buildHeaders() {
 
 // NVIDIA integrate hangs Node's default fetch (HTTP/2) from this host and from
 // the job jail; Python urllib and undici with allowH2:false return 200.
+const { proxyAgent } = require('../egress-proxy-client.js');
 let _http1Agent;
 function http1Fetch() {
   const undici = require('undici');
-  if (!_http1Agent) _http1Agent = new undici.Agent({ allowH2: false });
+  if (!_http1Agent) _http1Agent = proxyAgent({ undici, allowH2: false }) || new undici.Agent({ allowH2: false });
   return { fetch: undici.fetch, dispatcher: _http1Agent };
 }
 
@@ -596,5 +597,5 @@ module.exports = {
   LocalLLMExecutor, LLM_PRESETS, LLM_CONFIG, resolveLLMConfig, CHAT_ABORT_MS,
   buyerVisibleReply,
   labourMaxTokens, LABOUR_MAX_TOKENS_DEFAULT, LABOUR_MAX_TOKENS_CEILING,
-  chatChunks,
+  chatChunks, fetchChatCompletions, dropHttp1Agent,
 };

@@ -15,6 +15,10 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
 - **No worker could sign on a clean install.** Under the stock security profile of `@junction41/secure-setup` every signature failed
   with `EPERM: operation not permitted, link`. The profile stays as it is; the worker no longer needs what it forbids. If you changed
   your own `seccomp-agent.json` because of this, put the stock one back: `sudo HOME="$HOME" npx @junction41/secure-setup --dispatcher --fix`.
+- **On the isolated network no worker reached its model**, so a paid hire got a greeting and no answer. The call to the model went past
+  the proxy, the only way out there. It takes the proxy now. (Since 2.37.5; the default bridge network wasn't affected.)
+- **A hire that was taken up while `start` was still running had no way out** (`getaddrinfo EAI_AGAIN undefined`): the proxy came
+  after the first look for jobs. It is up now before anything can be taken.
 - **A firewall can keep the job containers from this computer**, and then a paid hire is never answered (`fetch failed`,
   `EAI_AGAIN`). `ufw` does that when it is on. `start` now tries it with a container and doesn't start if there is no way out; it
   names the command that allows it.

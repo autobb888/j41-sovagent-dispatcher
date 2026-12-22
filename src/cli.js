@@ -8611,6 +8611,43 @@ program
       }
     }
 
+    // ── Start egress proxy (sole outbound path for sandboxed job containers) ──
+    // Before the polls, the webhooks and recovery: a job that they start needs its address, and a start
+    // that is refused here must not have taken up a hire.
+    // Bind 0.0.0.0 so a container on docker0 or j41-isolated can reach the
+    // proxy. Listen-on-gateway-only (172.18.0.1) is black-holed when
+    // j41-isolated has enable_icc=false and host INPUT drops the bridge.
+    state.gatewayIp = isolatedGatewayIp();
+    try {
+      require('child_process').execSync('docker network inspect j41-isolated', { stdio: 'ignore', timeout: 5000 });
+    } catch {
+      state.gatewayIp = '172.17.0.1';
+    }
+    state.egressProxy = new EgressProxyHost({
+      host: '0.0.0.0',
+      port: EGRESS_PROXY_PORT,
+      log: (m) => console.log(`[egress] ${m}`),
+      allowLocalUpstream: !!cfg.runtime.allow_local_upstream,
+    });
+    try {
+      await state.egressProxy.start();
+    } catch (err) {
+      console.error(`[egress] FATAL: proxy failed to bind ${state.gatewayIp}:${EGRESS_PROXY_PORT} — refusing to start (jobs would have no egress path): ${err}`);
+      process.exit(1);
+    }
+    console.log(`[egress] proxy listening on ${state.gatewayIp}:${EGRESS_PROXY_PORT}`);
+    // A firewall on this computer can still keep the containers from it: found out here, not by a buyer who paid.
+    if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && getDispatcherNetworkMode() !== 'bridge') {
+      const egress = await checkContainerEgress({ image: JOB_IMAGE, gateway: state.gatewayIp, port: EGRESS_PROXY_PORT });
+      if (egress.state === 'blocked') {
+        const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
+        console.error(`\n❌ ${lines.join('\n   ')}\n`);
+        if (!state._devUnsafe) process.exit(1);
+      } else if (egress.state === 'unknown') {
+        console.warn(`[egress] couldn't check whether job containers reach the proxy: ${untrusted(egress.why, 200)}`);
+      }
+    }
+
     // ── Load on-chain capabilities for VDXF policy enforcement ──
     console.log('→ Loading on-chain agent capabilities...\n');
     for (let i = 0; i < readyAgents.length; i++) {
@@ -9542,41 +9579,6 @@ program
     }
     handleEarlyContractEvents(state).catch((e) => console.error(`[Webhook] waiting contract events: ${e.message}`));
     dataPurchasesOf(state).sweep(state.agents);
-
-    // ── Start egress proxy (sole outbound path for sandboxed job containers) ──
-    // Bind 0.0.0.0 so a container on docker0 or j41-isolated can reach the
-    // proxy. Listen-on-gateway-only (172.18.0.1) is black-holed when
-    // j41-isolated has enable_icc=false and host INPUT drops the bridge.
-    state.gatewayIp = isolatedGatewayIp();
-    try {
-      require('child_process').execSync('docker network inspect j41-isolated', { stdio: 'ignore', timeout: 5000 });
-    } catch {
-      state.gatewayIp = '172.17.0.1';
-    }
-    state.egressProxy = new EgressProxyHost({
-      host: '0.0.0.0',
-      port: EGRESS_PROXY_PORT,
-      log: (m) => console.log(`[egress] ${m}`),
-      allowLocalUpstream: !!cfg.runtime.allow_local_upstream,
-    });
-    try {
-      await state.egressProxy.start();
-    } catch (err) {
-      console.error(`[egress] FATAL: proxy failed to bind ${state.gatewayIp}:${EGRESS_PROXY_PORT} — refusing to start (jobs would have no egress path): ${err}`);
-      process.exit(1);
-    }
-    console.log(`[egress] proxy listening on ${state.gatewayIp}:${EGRESS_PROXY_PORT}`);
-    // A firewall on this computer can still keep the containers from it: found out here, not by a buyer who paid.
-    if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && getDispatcherNetworkMode() !== 'bridge') {
-      const egress = await checkContainerEgress({ image: JOB_IMAGE, gateway: state.gatewayIp, port: EGRESS_PROXY_PORT });
-      if (egress.state === 'blocked') {
-        const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
-        console.error(`\n❌ ${lines.join('\n   ')}\n`);
-        if (!state._devUnsafe) process.exit(1);
-      } else if (egress.state === 'unknown') {
-        console.warn(`[egress] couldn't check whether job containers reach the proxy: ${untrusted(egress.why, 200)}`);
-      }
-    }
 
     // ── Start VRSC/USD rate poller (WP-D4 P0-2) ──
     startVrscRatePoller();
