@@ -50,7 +50,7 @@ if (what === 'screen') {
   } else {
     const facts = { id: 'a', identity: 'golden.agentplatform@', iAddress: ME, address: g.GOLDEN_ADDRESS };
     done(cli.checkPendingInbox({
-      agents: [{ ...facts, wif: g.goldenWif(), key: keyOf({ ...facts, wif: g.goldenWif() }) }], agentSessions: new Map(), _agentErrors: new Map(), startupComplete: true, startedAt: Date.now(), emitEvent() {},
+      agents: [{ ...facts, key: keyOf({ ...facts, wif: g.goldenWif() }) }], agentSessions: new Map(), _agentErrors: new Map(), startupComplete: true, startedAt: Date.now(), emitEvent() {},
     }));
   }
 } else {

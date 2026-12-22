@@ -167,7 +167,6 @@ const {
   MAX_STRANDED_REVIVES,
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
-const { readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
@@ -701,15 +700,9 @@ function ensureDirs() {
   } catch {}
 }
 
+/** What is public about a sovagent, with its key handle as `key`; null if there is none. An id that could leave the folder is refused. */
 function loadAgentKeys(agentId) {
-  // P2-4: Validate agentId format to prevent path traversal
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(agentId) || agentId.includes('..')) {
-    throw new Error(`Invalid agent ID format: ${agentId}`);
-  }
-  const keysPath = path.join(AGENTS_DIR, agentId, 'keys.json');
-  if (!fs.existsSync(keysPath)) return null;
-  const key = door.key(agentId); // first: its errors never have a part of the file
-  return Object.defineProperty(readKeysFile(keysPath), 'key', { value: key });
+  return door.load(agentId);
 }
 
 // When the pool is encrypted (master-key.json exists), ensure the keystore is
@@ -2809,7 +2802,7 @@ program
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
-        return k && k.identity && k.iAddress && k.wif;
+        return k && k.identity && k.iAddress && k.key;
       } catch { return false; }
     });
 
@@ -2977,7 +2970,7 @@ program
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
-        return k && k.identity && k.iAddress && k.wif;
+        return k && k.identity && k.iAddress && k.key;
       } catch { return false; }
     });
 
@@ -3055,7 +3048,7 @@ async function resolveAllowlistIdentity(pasted, keys) {
   if (/^i[1-9A-HJ-NP-Za-km-z]{25,}$/.test(pasted)) return null; // already an i-address
   try {
     const agent = sessionOf(keys);
-    if (keys.wif && keys.identity) await agent.authenticate();
+    if (keys.key && keys.identity) await agent.authenticate();
     const resolved = await resolveAllowlistEntries(
       [pasted],
       (id) => agent.client.getIdentityKeys(id).then(k => ({ identityaddress: k.iaddress, iAddress: k.iaddress, iaddress: k.iaddress })),
@@ -3155,7 +3148,7 @@ program
       console.error(`❌ Agent ${agentId} not found.`);
       process.exit(1);
     }
-    if (!keys.identity || !keys.iAddress || !keys.wif) {
+    if (!keys.identity || !keys.iAddress || !keys.key) {
       console.error(`❌ Agent ${agentId} is not registered on-chain. Register first.`);
       process.exit(1);
     }
@@ -6167,7 +6160,7 @@ program
     }
 
     // ── On-chain + platform (requires identity) ──
-    if (keys.identity && keys.wif) {
+    if (keys.identity && keys.key) {
       const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/index.js');
       const agent = sessionOf(keys);
 
@@ -6755,11 +6748,8 @@ program
       process.exit(1);
     }
 
-    const keysPathEarly = path.join(agentDir, 'keys.json');
     let apiKindKeys = {};
-    try {
-      if (fs.existsSync(keysPathEarly)) apiKindKeys = readKeysFile(keysPathEarly, { allowLocked: true });
-    } catch {}
+    try { apiKindKeys = door.facts(agentId) || {}; } catch {}
     try {
       assertApiSetupKind({ kind: apiKindKeys.kind, identity: apiKindKeys.identity });
     } catch (e) {
@@ -6883,7 +6873,7 @@ program
     }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.identity || !keys.wif) {
+    if (!keys || !keys.identity || !keys.key) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
@@ -6976,7 +6966,7 @@ listingCmd
     }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.identity || !keys.wif) {
+    if (!keys || !keys.identity || !keys.key) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
@@ -7016,7 +7006,7 @@ program
   .action(async (agentId, serviceName, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.identity || !keys.wif) {
+    if (!keys || !keys.identity || !keys.key) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
@@ -7217,7 +7207,7 @@ datasetsCmd
         signIn: async () => {
           if (unlocked) throw unlocked;
           const keys = loadAgentKeys(agentId);
-          if (!keys || !keys.identity || !keys.wif || !keys.iAddress) throw new Error(`${agentId} is not registered`);
+          if (!keys || !keys.identity || !keys.key || !keys.iAddress) throw new Error(`${agentId} is not registered`);
           agent = sessionOf(keys);
           await agent.authenticate();
           return agent.client;
@@ -7233,7 +7223,7 @@ datasetsCmd
     }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.identity || !keys.wif || !keys.iAddress) {
+    if (!keys || !keys.identity || !keys.key || !keys.iAddress) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
@@ -7295,7 +7285,7 @@ datasetsCmd
     }
     await ensureKeystoreUnlockedIfEncrypted();
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.identity || !keys.wif) {
+    if (!keys || !keys.identity || !keys.key) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
@@ -8743,7 +8733,7 @@ program
       });
       state._proxyStarted = apiAgents.length > 0; // the proxy is wired here, once, from this boot-time snapshot
       if (apiAgents.length > 0) {
-        const { mintAccessEnvelope, verifyAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
+        const { verifyAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
         const { validateEnvelope, canonicalBytes, verifyCanonicalSignatures, CanonicalError } = require('@junction41/sovagent-sdk/dist/crypto/canonical.js');
         const { mintApiKey } = require('./api-key-manager');
         const { mintBuyerProxyBase, hostsEqual, codedError } = require('./buyer-proxy-url');
@@ -8998,7 +8988,7 @@ program
               rateLimits: cfg.rateLimits,
             };
 
-            const envelope = mintAccessEnvelope(accessRequest, sellerAgent.wif, payload, J41_NETWORK);
+            const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload });
             console.log(`[Discovery] Minted key for ${untrusted(accessRequest.buyerVerusId, 60)} → ${sellerAgent.id}`);
             return envelope;
           },
@@ -18916,7 +18906,7 @@ async function runInboxSweep(state) {
 
   for (let i = 0; i < state.agents.length; i++) {
     const agentInfo = state.agents[i];
-    if (!agentInfo.identity || !agentInfo.wif || !agentInfo.iAddress) continue;
+    if (!agentInfo.identity || !agentInfo.key || !agentInfo.iAddress) continue;
     if (i > 0) await new Promise(r => setTimeout(r, 500));
 
     try {
@@ -19032,7 +19022,7 @@ function loadAgentConfig(agentId) {
     if (fs.existsSync(configPath)) {
       config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     } else {
-      const keys = readKeysFile(path.join(agentDir, 'keys.json'), { allowLocked: true });
+      const keys = door.facts(agentId);
       if (keys.executor) config = keys;
     }
   } catch {
@@ -21368,8 +21358,7 @@ async function mainMenu() {
   }
 
   async function viewAgentProfile(agent) {
-    const keysPath = path.join(AGENTS_DIR, agent.id, 'keys.json');
-    const keys = readKeysFile(keysPath, { allowLocked: true });
+    const keys = loadAgentKeys(agent.id);
 
     if (!keys.identity || !keys.iAddress) {
       console.log('\n  Agent not registered on-chain yet.\n');

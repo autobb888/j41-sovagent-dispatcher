@@ -56,6 +56,13 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
     return known;
   }
 
+  function key(id) {
+    const file = fileOf(id);
+    if (!file) return null;
+    const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
+    return wif ? lightKey({ id, wif, network, iAddress, identity }) : null;
+  }
+
   return Object.freeze({
     /** Which mode signs, and the words for it. */
     state: () => ({
@@ -74,11 +81,19 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
     facts,
 
     /** Its key handle, or null if it has no key. Throws ELOCKED if the pool is encrypted and can't be opened without asking. */
-    key(id) {
-      const file = fileOf(id);
-      if (!file) return null;
-      const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
-      return wif ? lightKey({ id, wif, network, iAddress, identity }) : null;
+    key,
+
+    /**
+     * Its facts, with its key handle as `key` (null if it has no key). No copy, print or JSON shows `key`: whoever copies them
+     * says `key: keys.key`. Reading `wif` throws, so that a reader that was forgotten doesn't go on without one. Throws as `key`.
+     */
+    load(id) {
+      const handle = key(id);
+      const known = facts(id);
+      return known && Object.defineProperties(known, {
+        key: { value: handle },
+        wif: { get() { throw refuse('KEY_IS_BEHIND_THE_DOOR', `The key of ${id} isn't given out. Its key handle signs with it: \`key\`, from src/signer/.`); } },
+      });
     },
 
     /**

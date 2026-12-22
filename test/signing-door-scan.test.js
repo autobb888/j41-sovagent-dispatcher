@@ -27,6 +27,7 @@ const TOUCHES_A_KEY = [
 const BEHIND = 'behind the door: only src/signer/ hands out what it gives';
 const HIDES = 'a list of words that must not be shown: it hides a key and reads none';
 const CHECKS = 'checks signatures of others and needs no key for it';
+const LOCAL = 'local mode (--dev-unsafe, development only): the job runs as a process on the host and reads the key itself; the same file runs in the job image, where there is none';
 const NAMED = [
   { file: 'src/signer/index.js', reason: 'the door itself: it reads keys.json and hands out handles' },
   { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
@@ -43,17 +44,18 @@ const NAMED = [
   { file: 'src/access-contract-keycheck.js', line: "const { verifySigndataOffline, verifyIdentityMessageOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');", reason: CHECKS },
   { file: 'src/access-contract-keycheck.js', line: "const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');", reason: CHECKS },
   { file: 'src/dataset-sale-buyer.js', line: "const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');", reason: CHECKS },
+  { file: 'src/cli.js', line: "const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');", reason: CHECKS },
+  { file: 'src/job-signer.js', reason: LOCAL },
+  { file: 'src/job-agent.js', line: 'wif: keys?.wif,', reason: LOCAL },
+  { file: 'src/job-agent.js', line: ': { wif: keys.wif }),', reason: LOCAL },
+  { file: 'src/job-agent.js', line: ": createJobSigner({ wif: JSON.parse(fs.readFileSync(KEYS_FILE, 'utf8')).wif, network: J41_NETWORK, brokerEnabled: false });", reason: LOCAL },
+  { file: 'src/job-agent.js', line: ': createJobSigner({ wif: keys.wif, network: J41_NETWORK, brokerEnabled: false });', reason: LOCAL },
+  { file: 'src/job-agent.js', line: ': { apiUrl: API_URL, wif: keys.wif, identityName: IDENTITY, iAddress: keys.iAddress };', reason: LOCAL },
+  { file: 'scripts/pay-jobs.js', line: 'const agent = new J41Agent({ app: APP, apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });', reason: 'pays with the key in its own environment (J41_WIF), which belongs to no sovagent of this dispatcher' },
 ];
 
-const OPEN = {
-  'scripts/live-full-flow.js': 5,
-  'scripts/pay-jobs.js': 1,
-  'src/cli.js': 20,
-  'src/dashboard.js': 4,
-  'src/job-agent.js': 5,
-  'src/job-signer.js': 9,
-  'src/tunnel-setup.js': 1,
-};
+/** Empty since everything goes through the door: new code asks it for a key handle, and an exception goes into NAMED with its reason. */
+const OPEN = {};
 
 const jsFiles = (root) => ['src', 'scripts'].filter((d) => fs.existsSync(path.join(root, d)))
   .flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.posix.join(d, String(f).split(path.sep).join('/'))))

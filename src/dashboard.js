@@ -33,7 +33,6 @@ const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
 // service-pricing surface, which is the mainnet mirror of the bug the CLI had.
 const NATIVE_COIN = networkCurrency(loadDispatcherConfig().platform.network);
-const { readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const MASTER_KEY_PATH = path.join(DISPATCHER_DIR, 'master-key.json');
 keystore.setMasterKeyPath(MASTER_KEY_PATH);
@@ -151,11 +150,8 @@ function extractVdxfValue(entry) {
 
 // ── Agent factory (suppress SDK logs) ──
 
-/** A sovagent with what its keys.json has, and its key handle as `key`. ELOCKED if the pool is encrypted and locked. */
-function loadKeys(id) {
-  const key = door.key(id); // first: its errors never have a part of the file
-  return { id, ...readKeysFile(path.join(AGENTS_DIR, id, 'keys.json')), key };
-}
+/** What is public about a sovagent, with its key handle as `key`. ELOCKED if the pool is encrypted and locked. */
+const loadKeys = (id) => door.load(id);
 
 async function createAgent(keys) {
   const { newAgent } = require('./signer/session');
@@ -422,7 +418,7 @@ async function agentListScreen(inquirer) {
 
 async function agentDetailScreen(inquirer, agentId) {
   const agentDir = path.join(AGENTS_DIR, agentId);
-  const keys = readKeysFile(path.join(agentDir, 'keys.json'), { allowLocked: true });
+  const keys = door.facts(agentId);
 
   console.clear();
   console.log(`\n  ═══ ${keys.identity || agentId} ═══\n`);
@@ -3352,8 +3348,8 @@ async function batchActivateScreen(inquirer, activate) {
 
   const agents = getAgents()
     .filter(a => a.identity && a.iAddress)
-    .map(a => ({ ...a, ...loadKeys(a.id) }))
-    .filter(a => a.wif);
+    .map(a => loadKeys(a.id))
+    .filter(a => a.key);
   if (agents.length === 0) {
     console.log('  No registered agents found.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -3472,7 +3468,7 @@ async function browseBountiesScreen(inquirer) {
 
   const agents = getAgents()
     .filter(a => a.identity && a.iAddress)
-    .map(a => ({ ...a, ...loadKeys(a.id) }))
+    .map(a => loadKeys(a.id))
     .filter(a => a.key);
   if (agents.length === 0) {
     console.log('  No agents registered. Add an agent first.\n');
@@ -4376,8 +4372,7 @@ async function main() {
         const agents = getAgents();
         for (const a of agents) {
           try {
-            const keys = { ...a, ...loadKeys(a.id) };
-            const agent = await createAgent(keys);
+            const agent = await createAgent(loadKeys(a.id));
             let bal, result, utxoRes = null;
             try {
               bal = await agent.client.getBalance();

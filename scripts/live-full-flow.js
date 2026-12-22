@@ -118,20 +118,9 @@ Be concise and confirm that you are operational.`;
     });
   } catch {}
 
-  // Create agent dir manually if init didn't
-  if (!fs.existsSync(agentDir)) {
-    fs.mkdirSync(agentDir, { recursive: true });
-  }
-
-  // Generate keys if not present
-  if (!fs.existsSync(path.join(agentDir, 'keys.json'))) {
-    const { J41Agent } = require('@junction41/sovagent-sdk');
-    const agent = new J41Agent({ apiUrl: 'https://api.junction41.io' });
-    const keys = agent.generateKeys('verustest');
-    keys.network = 'verustest';
-    fs.writeFileSync(path.join(agentDir, 'keys.json'), JSON.stringify(keys, null, 2));
-    agent.stop();
-  }
+  // The door makes the key if init didn't, and says what is public about it. The key itself stays there.
+  const door = require('../src/signer').createDoor({ agentsDir: AGENTS_DIR, network: 'verustest' });
+  if (!door.facts(agentId)) await door.create(agentId);
 
   check('Agent directory exists', fs.existsSync(agentDir));
   check('keys.json exists', fs.existsSync(path.join(agentDir, 'keys.json')));
@@ -143,9 +132,9 @@ Be concise and confirm that you are operational.`;
   // Verify keys.json is valid
   let keys;
   try {
-    keys = JSON.parse(fs.readFileSync(path.join(agentDir, 'keys.json'), 'utf8'));
-    check('keys.json valid', !!keys.wif && !!keys.address);
-    check('keys has WIF', typeof keys.wif === 'string' && keys.wif.length > 40);
+    keys = door.facts(agentId);
+    check('keys.json valid', !!keys.address);
+    check('keys has a key', keys.hasKey);
     check('keys has address', typeof keys.address === 'string' && keys.address.startsWith('R'));
     check('keys has network', keys.network === 'verustest');
   } catch (e) {
@@ -174,7 +163,7 @@ Be concise and confirm that you are operational.`;
   }
 
   // Reload keys (may have been updated with identity)
-  try { keys = JSON.parse(fs.readFileSync(path.join(agentDir, 'keys.json'), 'utf8')); } catch {}
+  try { keys = door.facts(agentId); } catch {}
 
   if (registered) {
     check('keys has identity', !!keys.identity);

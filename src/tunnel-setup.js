@@ -127,7 +127,7 @@ async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, ap
     return updateProfile({ agentId, publicUrl, keys });
   }
   if (process.env.NODE_ENV === 'test') return { skipped: 'test' };
-  if (!keys || !keys.identity || !keys.iAddress || !keys.wif) {
+  if (!keys || !keys.identity || !keys.iAddress || !keys.key) {
     return { skipped: 'not-registered' };
   }
   const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');

@@ -275,3 +275,24 @@ for (const pool of POOLS) {
     return assert.equal(keyHolder.address, g.GOLDEN_ADDRESS);
   });
 }
+
+for (const pool of ['plain', 'unlocked']) {
+  test(`the earnings screen asks for each sovagent with its own key (${pool})`, async (t) => {
+    for (const id of fs.readdirSync(AGENTS)) fs.rmSync(path.join(AGENTS, id), { recursive: true });
+    const ids = [sovagent(t, pool), sovagent(t, pool)];
+    const sessions = dashboardSessions(t, { getBalance: async () => ({}), getMyJobs: async () => ({ data: [] }), getUtxos: async () => ({ utxos: [] }) });
+    const { default: inquirer } = await import('inquirer');
+    const choices = ['earnings', 'quit'];
+    t.mock.method(inquirer, 'prompt', async ([q]) => ({ [q.name]: q.name === 'choice' ? choices.shift() : '' }));
+    t.mock.method(process, 'exit', () => { throw new Error('quit'); });
+    const lines = [];
+    t.mock.method(console, 'log', (line) => { lines.push(String(line)); });
+    t.mock.method(console, 'clear', () => {});
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    t.after(() => (tty ? Object.defineProperty(process.stdin, 'isTTY', tty) : delete process.stdin.isTTY));
+    await assert.rejects(require('../src/dashboard').main(), { message: 'quit' });
+    assert.deepEqual(sessions.map((s) => [s.keyHolder?.id, s.keyHolder?.address]).sort(), ids.map((id) => [id, g.GOLDEN_ADDRESS]).sort());
+    assert.equal(lines.some((line) => line.includes('Error:')), false, lines.join('\n'));
+  });
+}

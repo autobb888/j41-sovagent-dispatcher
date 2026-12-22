@@ -10,9 +10,8 @@ const cli = require('../../src/cli.js');
 
 const [, , what, iAddress, buyer] = process.argv;
 const facts = { id: 'agent-1', identity: 'golden.agentplatform@', iAddress, address: g.GOLDEN_ADDRESS };
-const wif = g.goldenWif();
 const state = {
-  agents: [{ ...facts, wif, key: keyOf({ ...facts, wif }) }],
+  agents: [{ ...facts, key: keyOf({ ...facts, wif: g.goldenWif() }) }],
   agentSessions: new Map(), _agentErrors: new Map(), startupComplete: true, startedAt: Date.now(), emitEvent() {},
 };
 

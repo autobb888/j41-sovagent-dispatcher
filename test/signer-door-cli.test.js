@@ -169,6 +169,31 @@ for (const pool of ['plain', 'encrypted']) {
     for (const s of [signature, body.signature, posted.signature]) assert.equal((taken.said + applied.said + off.said).includes(s), false);
   });
 
+  test(`what only looks signs in with the sovagent's key too (${pool})`, (t) => {
+    const h = home(t, pool, { a: REGISTERED });
+    const { address: owner } = h.keys.a;
+    const answers = { getIdentityRaw: { data: { identity: { contentmultimap: {} } } }, getAgent: { status: 'active' }, getIdentityKeys: { iaddress: BUYER }, getMyDatasetCatalog: null, getAgentServices: { data: [] } };
+    const looks = [
+      [['sales-mode', 'a'], /Sales mode for a: /],
+      [['inspect', 'a'], /VDXF fields:  0/],
+      [['allowlist', 'a', 'add', 'friend@'], new RegExp(`resolved friend@ → ${BUYER}`)],
+      [['datasets', 'list', 'a'], /./],
+    ];
+    for (const [args, shows] of looks) {
+      const run = h.run(args, { owner, answers });
+      assert.match(run.said, shows, args.join(' '));
+      assert.doesNotMatch(run.said, /not the key of this identity|not registered/, args.join(' '));
+      assert.match(h.run(args, { owner: 'R-another', answers }).said, /not the key of this identity/, `${args.join(' ')} signs in`);
+    }
+  });
+
+  test(`api-setup is refused for a seller of data (${pool})`, (t) => {
+    const h = home(t, pool, { a: { ...REGISTERED, kind: 'data' } });
+    const run = h.run(['api-setup', 'a', '--no-register', '--upstream-url', 'http://localhost:11434/v1', '--public-url', 'https://proxy.example.com', '--model', 'llama:1:2']);
+    assert.equal(run.status, 1, run.said);
+    assert.match(run.said, /API_SETUP_WRONG_KIND/);
+  });
+
   test(`a file of an old version, without address and network, is recovered as it is (${pool})`, (t) => {
     const h = home(t, pool, { a: {} });
     const { wif, address } = h.keys.a;

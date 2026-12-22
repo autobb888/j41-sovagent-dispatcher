@@ -13,6 +13,7 @@ const keystore = require('../src/keystore');
 const { writeKeysFile } = require('../src/keys-file');
 const { createDoor } = require('../src/signer');
 const { assertHandleGives } = require('./helpers/golden-handle');
+const { keyOf } = require('./helpers/key-of');
 const { identityOfTx, randomZAddress, realIdentityData, utxosFor } = require('./helpers/real-identity');
 const g = require('./helpers/signing-goldens');
 
@@ -187,16 +188,58 @@ test('signing.mode in config.toml: one that isn\'t known ends the program before
   assert.equal(light.stdout.trim().split('\n').pop(), 'null', light.stderr);
 });
 
-test('loadAgentKeys gives what it gave, and the handle beside it where no print or copy shows it', (t) => {
-  const doc = { wif: WIF, ...PUBLIC };
+test('loadAgentKeys gives what is public, and the handle beside it where no print or copy shows it', (t) => {
   const run = inHome(t, {
-    agents: { a: doc },
+    agents: { a: { wif: WIF, ...PUBLIC } },
     script: `const keys = cli.loadAgentKeys('a');
       console.log(JSON.stringify({ keys, copy: { ...keys }, signature: await keys.key.signMessage('t'), id: keys.key.id, printed: require('util').inspect(keys.key, { depth: 9, getters: true }) }));`,
   });
   assert.equal(run.status, 0, run.stderr);
   const { keys, copy, signature, id, printed } = JSON.parse(run.stdout.trim().split('\n').pop());
-  assert.deepEqual([keys, copy, id], [doc, doc, 'a']);
+  const known = { ...PUBLIC, id: 'a', hasKey: true };
+  assert.deepEqual([keys, copy, id], [known, known, 'a']);
   assert.ok(signature.length > 80);
   showsNone(printed, 'the handle in a print of keys');
+});
+
+/** Everything that somebody might do with what `load` gives, beside asking for the key. */
+const everyView = (keys) => [JSON.stringify(keys), JSON.stringify({ ...keys }), JSON.stringify(structuredClone({ ...keys })), JSON.stringify(Object.entries(keys)),
+  inspect(keys), inspect(keys, { depth: 9, showHidden: true, getters: false }), inspect({ ...keys, key: keys.key }, { depth: 9 }), `${keys}`];
+
+test('reading keys.wif is loud, and nothing that is made of keys holds the key', async (t) => {
+  for (const w of [world(t, { a: { wif: WIF, ...PUBLIC }, b: PUBLIC }), (() => { const l = locked(t, { a: { wif: WIF, ...PUBLIC }, b: PUBLIC }); keystore.unlock('a passphrase', l.masterKey); return l; })()]) {
+    for (const [id, hasKey] of [['a', true], ['b', false]]) {
+      const keys = w.door.load(id);
+      assert.deepEqual({ ...keys }, { ...PUBLIC, id, hasKey });
+      assert.throws(() => keys.wif, (e) => e.code === 'KEY_IS_BEHIND_THE_DOOR' && e.message.includes(id) && !e.message.includes(WIF), 'also when there is none');
+      assert.throws(() => { const { wif } = keys; return wif; }, { code: 'KEY_IS_BEHIND_THE_DOOR' });
+      assert.equal('wif' in { ...keys } || 'encrypted' in { ...keys } || 'key' in { ...keys }, false);
+      assert.equal(Boolean(keys.key), hasKey);
+      for (const [i, text] of everyView(keys).entries()) showsNone(text, `view ${i}`);
+    }
+    assert.equal(await w.door.load('a').key.signMessage('t'), await keyOf({ wif: WIF }).signMessage('t'));
+    assert.equal(w.door.load('nobody'), null);
+    assert.throws(() => w.door.load('../a'), /Invalid agent ID format/);
+  }
+  const l = locked(t, { a: { wif: WIF, ...PUBLIC } });
+  assert.throws(() => l.door.load('a'), { code: 'ELOCKED' });
+});
+
+test('the executor that an old version wrote into keys.json is still found, and the key isn\'t in what is found', (t) => {
+  const run = inHome(t, {
+    agents: { a: { wif: WIF, ...PUBLIC, executor: 'webhook', executorUrl: 'https://worker.example.com' }, b: { wif: WIF, ...PUBLIC } },
+    script: "console.log(JSON.stringify([cli.loadAgentConfig('a'), cli.loadAgentConfig('b'), cli.loadAgentConfig('nobody')]))",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout.trim().split('\n').pop()), [{ ...PUBLIC, id: 'a', hasKey: true, executor: 'webhook', executorUrl: 'https://worker.example.com' }, {}, {}]);
+});
+
+test('the dashboard gets the same', (t) => {
+  const run = inHome(t, {
+    agents: { a: { wif: WIF, ...PUBLIC } },
+    script: `const keys = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'dashboard.js'))}).loadKeys('a');
+      let code; try { keys.wif; } catch (e) { code = e.code; }
+      console.log(JSON.stringify({ keys, code, signs: (await keys.key.signMessage('t')).length > 80 })); process.exit(0);`,
+  });
+  assert.deepEqual(JSON.parse(run.stdout.trim().split('\n').pop() || 'null'), { keys: { ...PUBLIC, id: 'a', hasKey: true }, code: 'KEY_IS_BEHIND_THE_DOOR', signs: true }, run.stderr);
 });
