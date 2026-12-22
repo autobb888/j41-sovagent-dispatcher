@@ -1,0 +1,88 @@
+'use strict';
+/**
+ * Junction41 hears which version this dispatcher is, because an older one can't answer orders for datasets, and what
+ * Junction41 says about that reaches whoever runs it.
+ */
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { APP } = require('../src/app-id');
+const { createNotices } = require('../src/seller-notices');
+
+const ROOT = path.join(__dirname, '..');
+
+test('every client says that it is the dispatcher, and which version', () => {
+  assert.deepEqual(APP, { name: 'dispatcher', version: require('../package.json').version });
+  const files = [...fs.readdirSync(path.join(ROOT, 'src')).filter((name) => name.endsWith('.js')).map((name) => `src/${name}`), 'scripts/pay-jobs.js'];
+  let found = 0;
+  for (const file of files) {
+    // It runs in the job's container, which has no package.json of ours. What it asks for doesn't count for this.
+    if (file === 'src/job-agent.js') continue;
+    for (const [, options] of fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/new J41(?:Agent|Client)\(([\s\S]{0,30})/g)) {
+      found += 1;
+      assert.match(options, /^\{\s*app: APP,/, `${file}: ${options}`);
+    }
+  }
+  assert.ok(found > 50, String(found));
+});
+
+test('the version is in what is sent, and nothing else about this computer', async (t) => {
+  const heads = [];
+  const server = http.createServer((req, res) => {
+    heads.push(req.headers);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"data":[]}');
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  await new J41Client({ app: APP, apiUrl: `http://127.0.0.1:${server.address().port}` }).getMyJobs({ role: 'seller' });
+  assert.match(heads[0]['x-j41-client'], new RegExp(`^sovagent-sdk/\\d+\\.\\d+\\.\\d+ dispatcher/${APP.version.replaceAll('.', '\\.')}$`));
+});
+
+test('what Junction41 says about the seller\'s side is shown once, and again when it changes', () => {
+  const lines = [];
+  const notices = createNotices({ log: (line) => lines.push(line) });
+  const [a, b] = [{ id: 'agent-1' }, { id: 'agent-2' }];
+  const old = { code: 'DISPATCHER_TOO_OLD', version: '2.38.0', needs: '2.39.0', message: 'Your dispatcher is version 2.38.0.' };
+  const unknown = { code: 'DISPATCHER_VERSION_UNKNOWN', version: null, needs: '2.39.0', message: 'Which version is it?\u001b[31m' };
+  for (let i = 0; i < 3; i++) for (const agent of [a, b]) notices.heard(agent, { notices: [old] });
+  assert.deepEqual(lines.splice(0), ['[Junction41] agent-1: Your dispatcher is version 2.38.0.']);
+  notices.heard(a, { notices: [unknown] });
+  assert.equal(lines.length, 1);
+  assert.match(lines.splice(0)[0], /^\[Junction41\] agent-1: Which version is it\?/);
+  // As long as it is true for one of them it isn't said again; once it was over for all of them it is.
+  notices.heard(a, { notices: [old] });
+  assert.deepEqual(lines, []);
+  for (const agent of [a, b]) notices.heard(agent, {});
+  notices.heard(b, { notices: [old] });
+  assert.deepEqual(lines.splice(0), ['[Junction41] agent-2: Your dispatcher is version 2.38.0.']);
+  // An answer that isn't one says nothing, and a very long one isn't kept.
+  for (const meta of [undefined, null, 'x', { notices: 'x' }, { notices: [null, {}, { message: 5 }, { message: '' }] }]) notices.heard(a, meta);
+  assert.deepEqual(lines, []);
+  notices.heard(a, { notices: Array(500).fill(0).map((_, i) => ({ message: `${i} ${'x'.repeat(5000)}` })) });
+  assert.equal(lines.length, 5);
+  for (const line of lines) assert.ok(line.length < 700 && !line.includes('\u001b'));
+});
+
+test('the poll shows it', async () => {
+  const { pollForJobs } = require('../src/cli.js');
+  const client = { getMyJobs: async ({ status }) => ({ data: [], meta: status ? {} : { notices: [{ code: 'DISPATCHER_TOO_OLD', message: 'Update your dispatcher.' }] } }) };
+  const agent = { id: 'agent-1', identity: 'a@', iAddress: 'iA' };
+  const state = {
+    agents: [agent], available: [agent], reactivationQueue: [], active: new Map(), seen: new Map(), queue: [], pendingPayment: new Map(), agentSessions: new Map(), retries: new Map(),
+    _lastSentStatus: new Map(), _testAgentSession: { client }, startupComplete: false,
+  };
+  const said = [];
+  const { log, error, warn } = console;
+  Object.assign(console, { log: (line) => said.push(String(line)), error: (line) => said.push(`ERROR ${line}`), warn: () => {} });
+  try {
+    await pollForJobs(state);
+    await pollForJobs(state);
+  } finally { Object.assign(console, { log, error, warn }); }
+  assert.deepEqual(said.filter((line) => line.includes('[Junction41]')), ['[Junction41] agent-1: Update your dispatcher.'], said.join('\n'));
+});

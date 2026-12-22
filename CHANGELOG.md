@@ -21,6 +21,12 @@
   `PAY_PENDING` and `PAY_EXPIRED`. An answer from an earlier payment has `resumed: true`, not `resubmitted`.
 - If the money left and this machine couldn't write that down, the answer is `PAY_LOCAL_WRITE_FAILED`, with the transaction.
 
+### Junction41 knows which version you run
+
+- Every request to Junction41 says the name and the version of this program, and nothing else about you or your computer.
+  Junction41 lists no datasets of a seller whose dispatcher is known to be too old to answer orders.
+- What Junction41 says about your side, such as that you should update, is shown once by `start` and in the dashboard's jobs.
+
 ### Data that was wrong comes a second time
 
 - When a buyer disputes the data of a sale and Junction41 finds it wrong, the seller's `start` sends it again by itself, once,

@@ -25,6 +25,7 @@ const { isSealedSale } = require('../src/job-payment.js');
 const { payeeOf } = require('../src/seller-address.js');
 const { isFeeTooHigh } = require('../src/platform-fee.js');
 const { foldersOf } = require('../src/older-payments.js');
+const { APP } = require('../src/app-id.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -179,7 +180,7 @@ async function main() {
     process.exit(1);
   }
 
-  const agent = new J41Agent({ apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });
+  const agent = new J41Agent({ app: APP, apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });
   await agent.authenticate();
   console.log(`✅ Authenticated as ${IDENTITY}`);
 

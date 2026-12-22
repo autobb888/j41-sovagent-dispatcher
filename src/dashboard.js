@@ -58,6 +58,7 @@ const { renderActiveJobs, runLiveScreen } = require('./tui/live-screen.js');
 const ownerScreens = require('./tui/owner-screens.js');
 const { formatUpstreamHealthTag } = require('./tui/health-tag.js');
 const { seekLogEnd, waitForDispatcherReady } = require('./tui/start-ready.js');
+const { APP } = require('./app-id');
 const {
   classifyIdentities,
   formatIdentitySummary,
@@ -150,6 +151,7 @@ async function createAgent(keys) {
   console.log = () => {};
   try {
     const agent = new J41Agent({
+      app: APP,
       apiUrl: loadCfg().platform.api_url,
       wif: keys.wif,
       identityName: keys.identity,
@@ -887,6 +889,7 @@ async function jobsScreen(inquirer, keys, agentId) {
     const agent = await createAgent(keys);
     let result;
     try { result = await agent.client.getMyJobs({ role: 'seller' }); } finally { agent.stop(); }
+    require('./seller-notices').createNotices({ log: (line) => console.log(`  ${line}\n`) }).heard({ id: agentId }, result.meta);
 
     const jobs = (result.data || []).slice(0, 15);
     if (jobs.length === 0) {

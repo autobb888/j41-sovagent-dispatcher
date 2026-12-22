@@ -3,6 +3,7 @@
 // Token compute.outbound-ssh-v1 is the only advertise/accept gate. No LAN fallback.
 const net = require('net');
 const { assertPublicSshHost } = require('./ssh-host');
+const { APP } = require('./app-id');
 
 const COMPUTE_OUTBOUND_SSH_V1 = 'compute.outbound-ssh-v1';
 
@@ -30,7 +31,7 @@ async function fetchOutboundSshV1(opts = {}) {
       const apiUrl = opts.apiUrl;
       if (!apiUrl) return false;
       const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-      version = await new J41Client({ apiUrl }).request('GET', '/v1/version');
+      version = await new J41Client({ app: APP, apiUrl }).request('GET', '/v1/version');
     }
     return hasOutboundSshV1(version);
   } catch {

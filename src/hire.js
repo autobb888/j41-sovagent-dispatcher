@@ -9,6 +9,7 @@
 const { parseListingKind } = require('./listing-kind');
 const { DEFAULT_DATASET_ID } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
+const { APP } = require('./app-id');
 
 function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
   const kind = parseListingKind(sellerKind);
@@ -376,7 +377,7 @@ async function fetchDatasetRows({ client, q, lim }) {
 
 function publicDatasetsClient(base) {
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-  return new J41Client({ apiUrl: base });
+  return new J41Client({ app: APP, apiUrl: base });
 }
 
 async function fetchMarketplaceListings({

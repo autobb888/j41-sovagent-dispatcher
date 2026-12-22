@@ -28,6 +28,7 @@ const {
   verifyWitness,
 } = require('@junction41/sovagent-sdk/dist/index.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
+const { APP } = require('./app-id');
 
 /**
  * Maximum JSON byte size allowed for a container-supplied on-chain record.
@@ -104,6 +105,7 @@ function makeClientFactory(cfg) {
   return async () => {
     if (cached) return cached;
     const agent = new J41Agent({
+      app: APP,
       apiUrl: cfg.apiUrl,
       wif: cfg.wif,
       identityName: cfg.identityName,
