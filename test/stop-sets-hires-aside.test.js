@@ -393,6 +393,7 @@ for (const webhook of [false, true]) {
     await s.start();
     await answered(s, A, 'after');
     assert.strictEqual(answersTo(s, A, 'after'), 1);
+    assert.ok(!fs.existsSync(path.join(s.dir, 'jobs', A, 'set-aside')), 'the mark of the last stop is gone with it');
     assert.deepStrictEqual(s.st.backend.filter((e) => e.event === 'job_cleanup' || e.resumed), [], 'their session goes on');
     untouched(s, A);
   });

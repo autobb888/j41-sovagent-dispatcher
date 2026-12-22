@@ -10,6 +10,7 @@ const { createSdkStub } = require('./sdk-stub');
 
 const URL_ = process.env.J41_STANDIN_URL;
 const role = process.env.J41_STANDIN_ROLE || 'dispatcher';
+const realDocker = process.env.J41_STANDIN_DOCKER === '1'; // workers in containers (test/docker)
 const agents = JSON.parse(process.env.J41_STANDIN_AGENTS || '[]');
 
 async function rpc(who, method, args) {
@@ -87,14 +88,15 @@ Module._load = function (rawRequest, parent, isMain) {
   if (request === '@junction41/sovagent-sdk/dist/index.js' || request === '@junction41/sovagent-sdk') {
     return { ...realLoad.call(this, rawRequest, parent, isMain), ...stub.modules, J41Agent };
   }
+  if (request === '@junction41/sovagent-sdk/dist/agent.js') return { ...realLoad.call(this, rawRequest, parent, isMain), J41Agent };
   if (request === '@junction41/sovagent-sdk/dist/chat/client.js') {
     return { ChatClient: class { onJobStatusChanged() {} async connect() {} async disconnect() {} } };
   }
   if (request === '@junction41/secure-setup') {
     return { setup: async () => ({ success: true, score: 10, mode: 'stand-in', log: [] }), quickCheck: async () => ({ passed: true, score: 10, mode: 'stand-in', checks: [] }) };
   }
-  if (request === 'dockerode') return function Docker() { throw new Error('stand-in: no Docker'); };
-  if (request === 'child_process') {
+  if (request === 'dockerode' && !realDocker) return function Docker() { throw new Error('stand-in: no Docker'); };
+  if (request === 'child_process' && !realDocker) {
     const real = realLoad.call(this, request, parent, isMain);
     return { ...real, execFileSync: (file, args, ...rest) => {
       if (file === 'docker') return '127.0.0.1\n';
