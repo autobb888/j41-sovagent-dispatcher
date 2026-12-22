@@ -279,6 +279,7 @@ function chunkMessage(text, maxLen = CHAT_MAX_LEN) {
 const CHUNK_SEND_GAP_MS = 750;
 async function sendChatChunked(agent, jobId, text, maxLen = CHAT_MAX_LEN, gapMs = CHUNK_SEND_GAP_MS) {
   const chunks = chunkMessage(text, maxLen);
+  if (agent.chatClient && !agent.chatClient.isConnected) await ensureChatConnected(agent, jobId);
   for (let i = 0; i < chunks.length; i++) {
     const prefix = chunks.length > 1 ? `(part ${i + 1}/${chunks.length})\n` : '';
     // Sequential so the buyer sees the parts in order.
@@ -371,6 +372,28 @@ async function ensureChatConnected(agent, jobId) {
   await agent.connectChat();
   if (!inRoom()) join('reconnected');
   return true;
+}
+
+const CHAT_AGAIN_MS = 60_000;
+/**
+ * After an outage of some minutes the SDK stops trying to reach the chat and says so. A hire goes on for days, so this tries on,
+ * every minute until the chat is back. Messages are fetched without it (MESSAGE_POLL_MS); answers need it.
+ */
+function keepChatAlive(agent, jobId) {
+  let timer = null;
+  const again = () => {
+    timer = setTimeout(async () => {
+      try {
+        await ensureChatConnected(agent, jobId);
+        timer = null;
+      } catch (err) {
+        console.error(`[CHAT] Still not connected (${err.message}); next try in a minute`);
+        again();
+      }
+    }, CHAT_AGAIN_MS);
+    timer.unref?.();
+  };
+  agent.on('chat:reconnectFailed', () => { if (!timer) again(); });
 }
 
 // A worker spawned for an already-delivered or disputed job must NOT redo the
@@ -1123,6 +1146,8 @@ async function main() {
       process.exit(1);
     }
   }
+
+  keepChatAlive(agent, job.id);
 
   // Note: connectChat() auto-joins all active job rooms including this one.
   // Explicit joinJobChat removed to prevent double room join → duplicate messages.
@@ -3079,7 +3104,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
+  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }
