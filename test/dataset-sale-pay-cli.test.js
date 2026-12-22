@@ -79,7 +79,7 @@ test('pay --json: one object, and one payment; the same again says the same', as
 });
 
 test('before the money for data leaves, the order, the note and the wallet\'s stamp are on the disk itself', async (t) => {
-  for (const [what, args, begin] of [['pay', ({ id }) => ['pay', 'buyer-1', id], ordered], ['hire --pay', ({ world }) => hireArgs(world), async (tt) => ({ world: await scene(tt) })]]) {
+  for (const [what, args, begin] of [['pay', ({ id }) => ['pay', 'buyer-1', id], ordered], ['hire --pay', ({ world }) => hireArgs(world), async (tt) => ({ world: await sceneWithData(tt) })]]) {
     const order = await begin(t);
     const { world } = order;
     const report = path.join(world.home, 'on-disk.json');
