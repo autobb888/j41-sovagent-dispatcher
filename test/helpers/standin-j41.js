@@ -41,10 +41,10 @@ function freePort() {
   });
 }
 
-async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false } = {}) {
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false };
   let seq = 0;
   let last = 0;
 
@@ -53,7 +53,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   }));
 
   function say(jobId, senderVerusId, content) {
-    last = Math.max(Date.now(), last + 1); // two lines never share a time
+    last = Math.max(Date.now() - clockBehindMs, last + 1); // two lines never share a time
     const message = { id: `m${++seq}`, jobId, senderVerusId, content, createdAt: pgTime(last), type: 'text' };
     st.chat.push({ seq, jobId, message });
     return message;
@@ -97,12 +97,15 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       const asked = messages[messages.length - 1].content;
       st.prompts.push({ asked, messages });
       if (st.modelHold && asked.includes(st.modelHold)) await until('the model to answer', () => !st.modelHold, 120000).catch(() => {});
+      if (st.modelCut) return req.socket.destroy(); // the worker's way to the model is gone
       if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
       return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
     }
     if (req.url.endsWith('/backend')) { // the seller's own backend, for an agent with executor `webhook`
       const event = JSON.parse(body);
       st.backend.push(event);
+      if (st.modelHold && event.message && event.message.content.includes(st.modelHold)) await until('the backend to answer', () => !st.modelHold, 120000).catch(() => {});
+      if (st.backendBad) return send(500, { error: 'their server is down' });
       if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
       return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
     }
@@ -112,8 +115,10 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     if (!['chatSocket', 'getMyJobs'].includes(method)) st.calls.push({ role, who, method, args });
     try { send(200, { result: rpc[method](who, args) }); } catch (e) { send(e.status || 500, { error: e.message }); }
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
+  // `docker`: { image, url } — the workers are containers. They may not reach this host (a firewall
+  // drops that on many machines), so the server listens on a socket file and `url` puts it on the bridge.
+  await new Promise((r) => (docker ? server.listen(path.join(home, 'standin.sock'), r) : server.listen(0, '127.0.0.1', r)));
+  const url = docker ? await docker.url(path.join(home, 'standin.sock')) : `http://127.0.0.1:${server.address().port}`;
 
   // The dispatcher starts its workers with `node` from PATH: this one loads the stand-in first.
   const bin = path.join(home, 'bin');
@@ -131,6 +136,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ identity: a.identity, iAddress: a.iAddress, address: keys.address, wif: keys.wif }), { mode: 0o600 });
     fs.writeFileSync(path.join(d, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
+    fs.writeFileSync(path.join(d, 'SOUL.md'), 'You write haiku.\n');
     const how = webhook ? { executor: 'webhook', executorUrl: `${url}/backend` } : {};
     fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none', ...how }), { mode: 0o600 });
   }
@@ -142,15 +148,16 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     fs.writeFileSync(path.join(dir, 'config.toml'), [
       '[platform]', `api_url = "${url}"`, 'network = "verustest"',
       '[runtime]', `health_port = ${await freePort()}`, `control_api_port = ${await freePort()}`,
-      'require_finalize = false', `max_concurrent = ${places}`, 'mode = "local"',
+      'require_finalize = false', `max_concurrent = ${places}`, `mode = "${docker ? 'docker' : 'local'}"`,
       '[poll]', 'interval_ms = 1000', '',
     ].join('\n'), { mode: 0o600 });
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local' }));
-    const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', '--dev-unsafe'], {
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: docker ? 'docker' : 'local' }));
+    const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', ...(docker ? [] : ['--dev-unsafe'])], {
       cwd: home,
       detached: true, // its own process group, as under a service manager
       env: {
-        PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home, J41_SIGNING_BROKER: '0',
+        PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home,
+        ...(docker ? { J41_STANDIN_DOCKER: '1', J41_JOB_IMAGE: docker.image } : { J41_SIGNING_BROKER: '0' }),
         J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(await freePort()),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -173,7 +180,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const j = {
       id, status: 'in_progress', jobHash: `hash-${id}`, sellerVerusId: recs[0].iAddress, buyerVerusId: BUYER,
       buyerPayAddress: 'RBuyerStandin', description: 'Write a haiku about rain', amount: 5, currency: 'VRSCTEST',
-      createdAt: pgTime(Date.now()), payment: { verified: true, status: 'confirmed' }, session: null, ...over,
+      createdAt: pgTime(Date.now() - clockBehindMs), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
     };
     st.jobs.set(id, j);
     return j;

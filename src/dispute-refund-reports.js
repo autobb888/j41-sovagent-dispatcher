@@ -24,16 +24,16 @@ const fs = require('fs');
 const path = require('path');
 const { submitSameTxid } = require('./money-outcome');
 const { withFileLockSync } = require('./file-lock');
+const { replace, ownTmp } = require('./disk-files');
 
 const TXID_RE = /^[0-9a-f]{64}$/i;
 /** After this long without J41 seeing the transaction, say so loudly (once). It keeps being submitted. */
 const STALE_DISPUTE_REPORT_MS = 2 * 60 * 60 * 1000;
 
-function writeJsonAtomic(file, value) {
+/** Synced: right after it the in-flight marker of the send goes, and then this file is all that names the txid. */
+function writeJsonDurable(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  replace(file, JSON.stringify(value, null, 2), { tmp: ownTmp(file) });
 }
 
 /** The queue, keyed by job id. Throws when the file is there and cannot be read (it records money already sent). */
@@ -59,8 +59,9 @@ function queueDisputeReport(file, jobId, report) {
     const prior = all[jobId];
     // The same txid queued again keeps its first date (the age of the wait).
     const queuedAt = prior && prior.txid === report.txid && prior.queuedAt ? prior.queuedAt : (report.queuedAt || new Date().toISOString());
-    all[jobId] = { txid: String(report.txid).toLowerCase(), agentInfoId: report.agentInfoId || null, queuedAt };
-    writeJsonAtomic(file, all);
+    // byHand: the owner paid it from another wallet (`refunds report`); this dispatcher sent nothing.
+    all[jobId] = { txid: String(report.txid).toLowerCase(), agentInfoId: report.agentInfoId || null, queuedAt, ...(report.byHand ? { byHand: true } : {}) };
+    writeJsonDurable(file, all);
   });
 }
 
@@ -72,7 +73,17 @@ function settleDisputeReport(file, jobId, patch) {
     if (!all[jobId]) return;
     if (patch) all[jobId] = { ...all[jobId], ...patch };
     else delete all[jobId];
-    writeJsonAtomic(file, all);
+    writeJsonDurable(file, all);
+  });
+}
+
+/** Remove a report J41 refused, and only that one: `txid` is what the owner was shown. A newer one stays. */
+function clearRefusedDisputeReport(file, jobId, txid) {
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadDisputeReports(file);
+    if (!all[jobId] || !all[jobId].refusedAt || all[jobId].txid !== txid) return;
+    delete all[jobId];
+    writeJsonDurable(file, all);
   });
 }
 
@@ -132,6 +143,6 @@ async function submitDisputeRefund(client, jobId, txid, { attempts = 1, delayMs 
 
 module.exports = {
   STALE_DISPUTE_REPORT_MS,
-  loadDisputeReports, queueDisputeReport, settleDisputeReport, reportAgeMs,
+  loadDisputeReports, queueDisputeReport, settleDisputeReport, clearRefusedDisputeReport, reportAgeMs,
   classifyDisputeRefundAnswer, submitDisputeRefund,
 };

@@ -20,7 +20,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'j41-guard-'));
 
 test('(d) probeControlSocket: a socket a daemon listens on is live', async () => {
   const sock = path.join(tmp(), 'control.sock');
-  const server = net.createServer((c) => c.end()).listen(sock);
+  const server = net.createServer((c) => c.resume().end()).listen(sock);
   await new Promise((r) => server.once('listening', r));
   try {
     const r = await probeControlSocket(sock, { timeoutMs: 2000 });
@@ -133,7 +133,7 @@ test('(d) `start` refuses while another dispatcher answers on control.sock; it w
     agents: AGENTS,
     beforeStart: async (home) => {
       sock = path.join(home, '.j41', 'dispatcher', 'control.sock');
-      server = net.createServer((c) => c.end()).listen(sock);
+      server = net.createServer((c) => c.resume().end()).listen(sock);
       await new Promise((res) => server.once('listening', res));
     },
   });
@@ -182,7 +182,7 @@ test('F1.6: a pid file naming pid 1 with a LIVE control socket: `start` refuses 
       pidFile = path.join(home, '.j41', 'dispatcher', 'dispatcher.pid');
       fs.writeFileSync(pidFile, '1');
       sock = path.join(home, '.j41', 'dispatcher', 'control.sock');
-      server = net.createServer((c) => c.end()).listen(sock);
+      server = net.createServer((c) => c.resume().end()).listen(sock);
       await new Promise((res) => server.once('listening', res));
     },
   });
@@ -499,4 +499,105 @@ test('F1: in a harnessed start, the socket is bound before the pid file is writt
     assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
     assert.deepEqual(seen.slice(0, 2), [{ what: 'pid', socket: true, lock: false }, { what: 'boot', socket: true, lock: false }], JSON.stringify(seen));
   } finally { fs.writeFileSync = realWrite; fs.renameSync = realRename; await r.teardown(); }
+});
+
+// ── The first upgrade: the stop of a dispatcher older than 2.38.0 delivers every live hire at once ──
+
+/** A running dispatcher whose `status` answer is `status` (null: it answers nothing), with two live hires and a rental. */
+async function startBeside(status, argv = [], hires = ['h1', 'h2']) {
+  let child = null;
+  const r = await runStart({
+    agents: AGENTS,
+    argv,
+    env: { J41_STOP_WAIT_MS: String(6 * 60 * 60 * 1000) },
+    beforeStart: async (home) => {
+      const dir = path.join(home, '.j41', 'dispatcher');
+      const rows = Object.fromEntries([...hires, 'rental'].map((id) => [id, { agentId: 'agent-1', startedAt: 1 }]));
+      fs.writeFileSync(path.join(dir, 'active-jobs.json'), JSON.stringify(rows));
+      fs.writeFileSync(path.join(dir, 'leases.json'), JSON.stringify({ rental: { jobId: 'rental', agentId: 'agent-1' } }));
+      const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-fake-disp-')), 'cli.js');
+      fs.writeFileSync(fake, `
+        const answer = ${JSON.stringify(status)};
+        process.on('SIGTERM', () => { require('fs').writeFileSync(${JSON.stringify(path.join(dir, 'active-jobs.json'))}, '{}'); process.exit(0); });
+        require('net').createServer((c) => c.on('error', () => {}).on('data', () => { if (answer) c.write(JSON.stringify(answer) + '\\n'); else c.destroy(); }))
+          .listen(${JSON.stringify(path.join(dir, 'control.sock'))}, () => console.log('up'));`);
+      child = spawn(process.execPath, [fake, 'start'], { stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise((res) => child.stdout.once('data', res));
+      fs.writeFileSync(path.join(dir, 'dispatcher.pid'), String(child.pid));
+    },
+  });
+  const alive = child.exitCode === null && child.signalCode === null;
+  await r.teardown();
+  try { child.kill('SIGKILL'); } catch { /* gone */ }
+  return { r, alive };
+}
+const OLD_STATUS = { uptime: '1m', active: 3, queue: 0 };
+
+for (const [name, status] of [['an older one', OLD_STATUS], ['one that does not say what it is', null]]) {
+  test(`first upgrade: \`start\` stops nothing while ${name} has live hires, and says how many would end`, async () => {
+    const { r, alive } = await startBeside(status);
+    assert.deepEqual(r.exits, [1], r.output.slice(-20).join('\n'));
+    assert.equal(alive, true, 'it still runs');
+    assert.match(r.stderr, /2 live hires/);
+    assert.match(r.stderr, /--end-live-hires/);
+  });
+}
+
+test('first upgrade: `start --end-live-hires` stops the older one and starts', async () => {
+  const { r, alive } = await startBeside(OLD_STATUS, ['--end-live-hires']);
+  assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+  assert.equal(alive, false);
+});
+
+test('first upgrade: an older one without a live hire, and one that sets hires aside, are stopped as before', async () => {
+  for (const [status, hires] of [[OLD_STATUS, []], [{ ...OLD_STATUS, setAside: [] }, ['h1', 'h2']]]) {
+    const { r, alive } = await startBeside(status, [], hires);
+    assert.deepEqual(r.exits, [], r.output.slice(-20).join('\n'));
+    assert.equal(alive, false);
+  }
+});
+
+test('first upgrade: an older one in a container is not stopped from here; the refusal says what stopping it does', async () => {
+  let server = null;
+  const r = await runStart({
+    agents: AGENTS,
+    beforeStart: async (home) => {
+      const dir = path.join(home, '.j41', 'dispatcher');
+      fs.writeFileSync(path.join(dir, 'active-jobs.json'), JSON.stringify({ h1: { agentId: 'agent-1' } }));
+      fs.writeFileSync(path.join(dir, 'dispatcher.pid'), '1');
+      server = net.createServer((c) => c.on('error', () => {}).on('data', () => c.end(JSON.stringify(OLD_STATUS) + '\n'))).listen(path.join(dir, 'control.sock'));
+      await new Promise((res) => server.once('listening', res));
+    },
+  });
+  try {
+    assert.deepEqual(r.exits, [1]);
+    assert.match(r.stderr, /1 live hire\b/);
+  } finally { await r.teardown(); await new Promise((res) => server.close(res)); }
+});
+
+test('first upgrade: `ctl shutdown` to an older one with live hires asks for --finish, which is all it can do', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-ctl-'));
+  const dir = path.join(home, '.j41', 'dispatcher');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'active-jobs.json'), JSON.stringify({ h1: { agentId: 'agent-1' }, h2: { agentId: 'agent-1' } }));
+  const got = [];
+  const server = net.createServer((c) => c.on('data', (b) => {
+    const cmd = JSON.parse(String(b)); got.push(cmd.action);
+    c.end(JSON.stringify(cmd.action === 'status' ? OLD_STATUS : { message: 'stopping' }) + '\n');
+  })).listen(path.join(dir, 'control.sock'));
+  await new Promise((res) => server.once('listening', res));
+  const ctl = (...args) => new Promise((res) => {
+    const env = { ...process.env, HOME: home }; delete env.NODE_ENV;
+    const c = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'ctl', 'shutdown', ...args], { env });
+    let out = ''; c.stdout.on('data', (b) => { out += b; }); c.stderr.on('data', (b) => { out += b; });
+    c.on('close', (code) => res({ code, out }));
+  });
+  try {
+    const bare = await ctl();
+    assert.equal(bare.code, 1, bare.out);
+    assert.match(bare.out, /2 live hires[\s\S]*--finish/);
+    assert.ok(!got.includes('shutdown'), 'nothing was stopped');
+    await ctl('--finish');
+    assert.ok(got.includes('shutdown'));
+  } finally { await new Promise((res) => server.close(res)); fs.rmSync(home, { recursive: true, force: true }); }
 });

@@ -187,11 +187,9 @@ hire.
   hook, even one its owner disabled through the API. To stop deliveries, run the dispatcher in
   poll mode (no `--webhook-url`) or stop it.
 - **Rebuild the job image** after upgrading, **before you start the new dispatcher**:
-  `j41-dispatcher build-image --force`. Nothing detects a stale image; an old one runs the old
-  worker. With 2.38.0 that is not harmless: the old worker knows nothing of hire length, so its
-  own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
-  exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
-  and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
+  `j41-dispatcher build-image`. The image now says which dispatcher it was built from, and `start`
+  refuses one of another version, or one that does not say, before anything goes online. An old
+  worker knows nothing of hire length: it would kill every hire longer than 60 minutes.
 - **2.38.0 is the oldest dispatcher that runs a hire to its listed length.** An older one's worker
   still pauses a hire when its chat goes idle (the buyer must resume it, possibly for a
   reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
@@ -199,11 +197,21 @@ hire.
 - **A stop keeps live hires; the next start continues them.** Hires now last up to 7 days, so a
   restart must not end them. A stop (`ctl shutdown`, `docker stop`, Ctrl+C) sets every live hire
   aside on disk, and the next start gives each a worker again: the buyer talks on in the same chat.
-  Nothing is delivered early and nothing is refunded because of the stop. Two limits: a hire's end
-  time does not move during the break, and the stop of a dispatcher **older** than 2.38.0 still
-  delivers every live hire at once, so choose the moment of this one upgrade. A crash, or a kill with
-  no stop before it, still queues a refund for each live hire at the next start, for the seller to
-  approve (the agent's `systemCrashRefund` policy, default 100%).
+  Nothing is delivered early and nothing is refunded because of the stop. **The hire's paid time goes
+  on during the break**: Junction41 gives none back, and does not decide about it afterwards. Keep
+  the break short. The buyer is told so in the chat.
+- **The stop of a dispatcher older than 2.38.0 still delivers every live hire at once**, so choose the
+  moment of this one upgrade. `start` and `ctl shutdown` of 2.38.0 stop nothing when they find an
+  older dispatcher with live hires: they say how many hires would end, and do it only with
+  `start --end-live-hires` or `ctl shutdown --finish`. `docker stop` and a service manager ask
+  nothing: look at `ctl jobs` first.
+- **After a crash or a kill the hires go on too.** They used to become a refund for the seller to
+  approve. A refund is queued now only where the hire cannot go on (see "Start and shutdown"), and a
+  crash refund nobody approved yet is withdrawn when its hire goes on.
+- **Prepaid credit of an older dispatcher is not carried over.** If a buyer still had credit there
+  (`agents/<id>/credit-meters.json`), 2.38.0 does not read that file: nothing is charged against it,
+  and nothing is paid back by itself. Look at it before you upgrade, and settle what is left with the
+  buyer yourself (`wallet send`).
 - SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
   resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
   in transit"), so moving the pin later is a no-op for them.
@@ -278,19 +286,27 @@ hire.
   exits.
 - A stop writes its live hires to `reactivation-queue.json` first, with a flush: a second Ctrl+C or a
   kill after that loses none. Each worker gets the new message `set_aside`, finishes the answer it is
-  writing (up to 20 s), tells the buyer that the hire goes on after the restart, and leaves without
-  delivering or attesting a deletion. A worker image from before 2.38.0 does not know the message
-  and is stopped after about 45 s. A stop no longer waits for rented machines: they keep running.
+  writing (up to 20 s), tells the buyer that the hire goes on after the restart and that its paid time
+  keeps running, and leaves without delivering or attesting a deletion. That also holds when a service
+  manager signals the workers together with the dispatcher: the job folder carries a mark, and a worker
+  that is stopped looks for it first. A stop no longer waits for rented machines: they keep running.
+- After a crash or a kill, a live hire is set aside the same way and goes on. A refund is queued for the
+  seller to approve (the agent's `systemCrashRefund` policy, default 100%) only when Junction41 no
+  longer knows the job, when its sovagent is gone from this machine, when a rental was still being set
+  up, or when no worker lasts after three starts. Never both: the hire is started only once its
+  unapproved crash refund is withdrawn, and not at all once that refund is approved, being sent or
+  reported as paid.
 - At start, Junction41 is asked about each hire that was set aside: it goes on, waits as a paused or
   payment-held hire, or is dropped when it is over. With no answer it stays and is asked about again.
   With more hires than places the oldest goes first, and no new hire is accepted before them.
 - The worker keeps `answered.json` in the job folder: which messages it has answered. The next worker
   answers what the buyer wrote in the break, answers nothing twice and does not repeat the first
-  piece of work. The same now holds for a hire that goes on after a pause.
+  piece of work. A message whose answer failed on the way out stays open for it. The same now holds for a hire that goes on after a pause.
 - A sovagent with its own backend (webhook, A2A, LangGraph, LangServe, MCP) goes on too, also after a
   pause, and the buyer is not greeted again. A stop does not send the backend its clean-up call: the
   hire goes on in the same session. Where the session is over (a pause ends it), the backend gets a
   new one with the conversation so far; a webhook sees that as `job_started` with `resumed: true`.
+- `doctor` removes what killed processes left beside the lock files, when no dispatcher runs.
 - `ctl shutdown --finish` keeps the old way: deliver every live hire now, then stop. `ctl jobs`,
   `ctl status` and `status` list the hires that are set aside.
 
@@ -487,6 +503,9 @@ Review fixes (round 1):
 Final review fixes (owner-decisions round):
 
 - **A dispute refund's txid is submitted again until J41 records it** (final review A, I-1). J41 records a refund only once it is in a block (at least one confirmation). The dispatcher used to submit the txid once, straight after the send, hear `REFUND_UNCONFIRMED` and never submit it again; recording then depended on J41's payment watcher alone, and a sovagent could be defaulted for a refund it had paid. The txid is now written to `~/.j41/dispatcher/dispute-refund-reports.json` before the first submit, and the dispute sweep (every 5 minutes and at start) submits it again until J41 answers 200 or `ALREADY_SUBMITTED`. `NO_REFUND_PENDING` (J41's watcher recorded it and the job is resolved) also ends it. A refusal for good (`TXID_REUSED`, `INSUFFICIENT_REFUND`, `REFUND_NOT_SELLER_FUNDED`, ...) is kept, printed in red and shown by `refunds list`; it is never re-submitted. Nothing here sends money: the paid key and the in-flight marker gate every send as before.
+- **A refund you paid by hand and reported is never sent again by itself**, also when J41 refuses the
+  transaction. Only `refunds approve <id>` at a terminal clears a refused report: it shows the
+  transaction and asks. `refunds report` also works for a dispute refund whose ledger entry is gone.
 - `refunds report <job-id> <txid>` on a dispute refund that J41 answers "not yet" for now queues the txid the same way, and says so. A send blocked in flight stays blocked until J41 has recorded the transaction; the sweep then lifts the block.
 - `refunds list` prints dispute refunds that were paid and are not yet recorded by J41, with how long each has waited.
 - **A publish no longer silently puts back a service that was removed on chain elsewhere** (final review B, I-2). A service that is in the last publish and in profile.json but no longer on chain (removed or renamed with J41's "Edit on chain", or from another machine) is listed as a revival and needs the same yes as a removal: `y` at a terminal, or `--confirm-removals`; otherwise the publish is refused before any UTXO is read. `service-remove <agent-id> "<name>" --yes` takes it out of profile.json and the publish record.

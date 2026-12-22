@@ -295,3 +295,22 @@ test('the chat is read page by page from the stop on, and a chat that cannot be 
   assert.strictEqual((await aj.readChatSince(flaky, 'j', 999999, { sleep: async () => {} })).length, 230);
   await assert.rejects(aj.readChatSince({ getChatMessages: async () => { throw new Error('503'); } }, 'j', 0, { sleep: async () => {} }), /could not be read/);
 });
+
+test('the look-back starts at the newest buyer message the journal knows, in the platform\'s time, not at the seller\'s clock', () => {
+  const dir = jobDir();
+  const ahead = aj.platformMs(at(0)) + 3600000;
+  const j = aj.AnswerJournal.open(dir, ahead);
+  const since = () => aj.resumeSince({ journal: aj.AnswerJournal.open(dir), setAsideAt: ahead, hireFrom: aj.platformMs(at(0)) });
+  j.answered(aj.GREETING);
+  assert.ok(since() <= aj.platformMs(at(0)), 'no message yet: from the beginning of the hire');
+  j.saw(at(10)); j.take('m1', at(10)); j.answered('m1');
+  assert.ok(since() <= aj.platformMs(at(10)));
+  assert.ok(since() > aj.platformMs(at(10)) - 3600000, 'and not from the beginning any more');
+});
+
+test('park: a mark goes into each job folder, after the queue is on disk', () => {
+  const order = [];
+  const s = mkState(['a', 'b'].map((id) => [id, { agentId: 'agent-1', job: { id }, startedAt: 1 }]));
+  sa.parkLiveHires(s, { persist: () => { order.push('queue'); return true; }, mark: (id) => order.push(id), log: quiet });
+  assert.deepStrictEqual(order, ['queue', 'a', 'b']);
+});

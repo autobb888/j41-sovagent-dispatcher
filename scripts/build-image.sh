@@ -132,7 +132,10 @@ fi
 
 # Build. Set J41_BUILD_NO_CACHE=1 to force a clean rebuild (avoids stale/partial
 # layer-cache reuse, e.g. after a mid-build failure).
+# The label says which dispatcher this worker belongs to; `start` refuses any other.
+VERSION="$(sed -n 's/^  "version": "\(.*\)",*$/\1/p' "$DISPATCHER_DIR/package.json" | head -1)"
 docker build \
+    --build-arg "J41_DISPATCHER_VERSION=${VERSION}" \
     ${J41_BUILD_NO_CACHE:+--no-cache} \
     -f .build-temp/Dockerfile \
     -t "${IMAGE_NAME}:${IMAGE_TAG}" \

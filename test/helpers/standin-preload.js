@@ -10,6 +10,7 @@ const { createSdkStub } = require('./sdk-stub');
 
 const URL_ = process.env.J41_STANDIN_URL;
 const role = process.env.J41_STANDIN_ROLE || 'dispatcher';
+const realDocker = process.env.J41_STANDIN_DOCKER === '1'; // workers in containers (test/docker)
 const agents = JSON.parse(process.env.J41_STANDIN_AGENTS || '[]');
 
 async function rpc(who, method, args) {
@@ -41,6 +42,7 @@ class J41Agent extends stub.modules.J41Agent {
     // One worker dies here, once.
     const dies = `${process.env.HOME}/worker-dies`;
     if (role === 'worker' && fs.existsSync(dies)) { fs.rmSync(dies); process.exit(1); }
+    if (role === 'worker' && fs.existsSync(`${process.env.HOME}/workers-keep-dying`)) process.exit(1);
     const { seq } = await rpc(this.iAddress, 'connectChat', []);
     let after = seq;
     this._chat = setInterval(async () => {
@@ -68,20 +70,34 @@ if (role === 'worker' && process.env.J41_STANDIN_OLD_WORKER === '1') {
   };
 }
 
+// In Docker a worker reads its messages every 2 s, and the word comes after other work of the stop: here
+// it comes too late, so only the mark in the job folder tells a worker that is sent SIGTERM.
+if (role === 'worker') {
+  const emit = process.emit;
+  process.emit = function (event, msg, ...rest) {
+    if (event === 'message' && msg && msg.type === 'set_aside' && fs.existsSync(`${process.env.HOME}/messages-late`)) {
+      setTimeout(() => emit.call(this, event, msg, ...rest), 8000);
+      return true;
+    }
+    return emit.call(this, event, msg, ...rest);
+  };
+}
+
 const realLoad = Module._load;
 Module._load = function (rawRequest, parent, isMain) {
   const request = typeof rawRequest === 'string' ? rawRequest.replace(/^node:/, '') : rawRequest;
   if (request === '@junction41/sovagent-sdk/dist/index.js' || request === '@junction41/sovagent-sdk') {
     return { ...realLoad.call(this, rawRequest, parent, isMain), ...stub.modules, J41Agent };
   }
+  if (request === '@junction41/sovagent-sdk/dist/agent.js') return { ...realLoad.call(this, rawRequest, parent, isMain), J41Agent };
   if (request === '@junction41/sovagent-sdk/dist/chat/client.js') {
     return { ChatClient: class { onJobStatusChanged() {} async connect() {} async disconnect() {} } };
   }
   if (request === '@junction41/secure-setup') {
     return { setup: async () => ({ success: true, score: 10, mode: 'stand-in', log: [] }), quickCheck: async () => ({ passed: true, score: 10, mode: 'stand-in', checks: [] }) };
   }
-  if (request === 'dockerode') return function Docker() { throw new Error('stand-in: no Docker'); };
-  if (request === 'child_process') {
+  if (request === 'dockerode' && !realDocker) return function Docker() { throw new Error('stand-in: no Docker'); };
+  if (request === 'child_process' && !realDocker) {
     const real = realLoad.call(this, request, parent, isMain);
     return { ...real, execFileSync: (file, args, ...rest) => {
       if (file === 'docker') return '127.0.0.1\n';

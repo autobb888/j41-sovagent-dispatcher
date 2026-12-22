@@ -54,7 +54,7 @@ function check(report, id) {
   return report.checks.find((c) => c.id === id);
 }
 
-function dockerExec({ version = 'Docker version 27.0.0', infoOk = true, infoErr, images = {}, driver = 'overlay2' } = {}) {
+function dockerExec({ imageVersion = require('../package.json').version, version = 'Docker version 27.0.0', infoOk = true, infoErr, images = {}, driver = 'overlay2' } = {}) {
   return (cmd) => {
     const c = String(cmd);
     if (c.includes('docker --version') || c === 'docker --version') return version;
@@ -67,6 +67,7 @@ function dockerExec({ version = 'Docker version 27.0.0', infoOk = true, infoErr,
       if (c.includes('.Driver')) return `${driver}\n`;
       return 'Server Version: 27.0.0\n';
     }
+    if (c.includes('dispatcher-version')) return `${imageVersion}\n`;
     if (c.includes('docker image inspect')) {
       const name = c.includes('gpu-jail') ? 'gpu-jail' : 'job-agent';
       if (images[name]) return '';
@@ -1025,4 +1026,13 @@ test('who sells datasets and has no chain source at all reads that every order i
   assert.equal(row.status, 'fail');
   assert.match(row.detail, /^orders for your datasets are declined, .*\[chain\] rpc_url/);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a job image of another version is a fail that names the one command, as `start` refuses it', async () => {
+  for (const [imageVersion, want] of [['2.37.5', 'fail'], ['', 'fail'], [require('../package.json').version, 'pass']]) {
+    const report = await runDoctor(baseOpts({ homedir: tmpHome(), execSync: dockerExec({ images: { 'job-agent': true }, imageVersion }) }));
+    const row = check(report, 'image.job-agent');
+    assert.equal(row.status, want, imageVersion);
+    if (want === 'fail') assert.equal(row.nextCommand, 'j41-dispatcher build-image');
+  }
 });

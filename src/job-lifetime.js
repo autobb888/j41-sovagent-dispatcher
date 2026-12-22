@@ -7,6 +7,8 @@
 // The generation is stamped on the container that owns the timer. A callback
 // whose generation is no longer on the live entry returns without killing.
 
+const { isLabour } = require('./hire-or-refund.js');
+
 const MAX_STRANDED_REVIVES = 3;
 
 function jobTimeoutStillOwns(active, generation) {
@@ -61,13 +63,7 @@ function shouldReviveStrandedJob(job, ctx = {}) {
   if (!job || !job.id) return { revive: false, why: 'malformed' };
   if (job.status !== 'in_progress') return { revive: false, why: `status ${job.status}` };
 
-  const type = job.serviceType || job.service_type || '';
-  if (type === 'gpu-rental' || type === 'dataset' || type === 'api-endpoint' || type === 'data' || type === 'model') {
-    return { revive: false, why: 'not a labour job' };
-  }
-  if (job.datasetTerms || job.kind === 'gpu-rental' || job.kind === 'dataset' || job.kind === 'data' || job.kind === 'model') {
-    return { revive: false, why: 'not a labour job' };
-  }
+  if (!isLabour(job)) return { revive: false, why: 'not a labour job' };
   if (jobHasDelivery(job)) return { revive: false, why: 'already delivered' };
   if (deliveryFieldMissing(job)) return { revive: false, confirm: true, why: 'delivery not on this row' };
 

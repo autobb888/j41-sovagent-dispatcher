@@ -114,6 +114,11 @@ USER node
 # CONTAINER CONFIG
 # ─────────────────────────────────────────
 
+# Which dispatcher this worker was built from (scripts/build-image.sh passes it). `start` refuses an
+# image without it or of another version. Last, so a new version alone reuses every layer above.
+ARG J41_DISPATCHER_VERSION=""
+LABEL io.junction41.dispatcher-version="${J41_DISPATCHER_VERSION}"
+
 # Environment (overridden at runtime)
 ENV J41_API_URL=https://api.junction41.io
 ENV NODE_ENV=production

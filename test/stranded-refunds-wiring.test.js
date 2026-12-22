@@ -590,7 +590,7 @@ test('W23 (I-1): J41 not ready, or refusing: the block STAYS, nothing names unbl
   await quiet(() => sweepStrandedRefunds(state));
   await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
 
-  // Refused for good (the owner typed some other transaction): nothing kept, still blocked.
+  // Refused for good (the owner typed some other transaction): kept as refused, still blocked.
   j.reportAnswer = j41Error(400, 'REFUND_WRONG_RECIPIENT', 'does not pay the buyer');
   const no = await quiet(() => refundsReport(state, KEY_A, TX('d')));
   assert.equal(no.out.recorded, false);
@@ -598,7 +598,8 @@ test('W23 (I-1): J41 not ready, or refusing: the block STAYS, nothing names unbl
   assert.match(no.text, /stays BLOCKED: that send may have landed/);
   assert.doesNotMatch(no.text, /unblock/);
   assert.ok(readRefundInflight(KEY_A));
-  assert.deepEqual(reports(), {});
+  assert.equal(reports()[KEY_A].txid, TX('d'));
+  assert.equal(reports()[KEY_A].refusedCode, 'REFUND_WRONG_RECIPIENT');
   assert.doesNotMatch(refunded(), new RegExp(KEY_A));
 
   // Not yet (one block short): the txid is kept, the block stays.
