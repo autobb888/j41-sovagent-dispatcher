@@ -5,39 +5,17 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { execFile } = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const utxolib = require('@bitgo/utxo-lib');
 const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { identityOfTx } = require('./helpers/real-identity');
 const g = require('./helpers/signing-goldens');
-const { ME } = require('./helpers/write-scenes');
+const { homeOf, runWrites } = require('./helpers/write-run');
 
 const stored = (kind) => g.readGoldens().writes.find((w) => w.kind === kind).sent[0];
-const ORCHARD = { id: 'orchard-2026', file: 'data/orchard.json', title: 'Orchard 2026', description: 'Apples of 2026.', edition: 1, fields: [{ name: 'name', type: 'string' }], price: { currency: 'VRSCTEST', amount: '0.5' } };
 
 /** Runs the driver (test/fixtures/write-driver.js) in a home of its own with the sovagent `a`; gives what was broadcast. */
-async function run(t, args, { kind = 'agent', env = {} } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'writes-cli-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'a');
-  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: g.goldenWif(), address: g.GOLDEN_ADDRESS, network: 'verustest', identity: 'golden.agentplatform@', iAddress: ME, kind }), { mode: 0o600 });
-  fs.writeFileSync(path.join(dir, ORCHARD.file), JSON.stringify({ items: [{ name: 'Elstar' }] }));
-  if (kind === 'data') fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ kind, datasets: [ORCHARD] }));
-  const SENT = path.join(home, 'sent');
-  fs.writeFileSync(SENT, '');
-  const said = await new Promise((resolve) => {
-    const child = execFile(process.execPath, ['--require', path.join(__dirname, 'helpers', 'no-network.js'), path.join(__dirname, 'fixtures', 'write-driver.js'), ...args], {
-      timeout: 60_000,
-      env: { ...process.env, HOME: home, SENT, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_NETWORK: 'verustest', J41_CONTRACT_MODES: 'pass', J41_ACTIVATE_CONFIRM_MS: '0', ...env },
-    }, (e, out, err) => resolve(`${e ? `${e.message}\n` : ''}${out}${err}`));
-    child.stdin.end();
-  });
-  assert.equal(said.includes(g.goldenWif()), false, 'shows no key');
-  const sent = fs.readFileSync(SENT, 'utf8').split('\n').filter(Boolean);
+async function run(t, args, { kind, env } = {}) {
+  const { said, sent } = await runWrites(homeOf(t, kind), args, { env });
   assert.equal(sent.length, 1, `${args.join(' ')} sends one transaction\n${said}`);
   return sent[0];
 }

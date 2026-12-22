@@ -37,7 +37,7 @@ const {
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const {
-  SERVICES_KEY, readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
+  readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
 const { identityInTx } = require('./identity-update');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
@@ -299,9 +299,8 @@ function entryInTx(txHex, network, entryName) {
   } catch {
     return null;
   }
-  const values = identity && identity.contentmultimap ? identity.contentmultimap[SERVICES_KEY] : null;
-  if (!Array.isArray(values) || values.length === 0) return null;
-  const read = readOnChainServices({ identity: { contentmultimap: { [SERVICES_KEY]: values.map(decodeValue) } } });
+  const contentmultimap = Object.fromEntries(Object.entries(identity.contentmultimap || {}).map(([key, values]) => [key, values.map(decodeValue)]));
+  const read = readOnChainServices({ identity: { ...identity, contentmultimap } });
   if (!read.ok || !read.present) return null;
   const found = findOne(read.all, entryName);
   return found.ok && found.index >= 0 ? read.all[found.index] : null;

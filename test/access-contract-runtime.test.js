@@ -16,7 +16,7 @@ const path = require('node:path');
 
 const { keyOf } = require('./helpers/key-of');
 const { createContractRuntime, sellsByContract, sellerListing } = require('../src/access-contract-runtime');
-const { SERVICES_KEY } = require('../src/onchain-listing');
+const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').VDXF_KEYS.agent;
 const { termsFromFlags } = require('../src/access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');

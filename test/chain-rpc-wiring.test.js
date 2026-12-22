@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { keyOf } = require('./helpers/key-of');
-const { SERVICES_KEY } = require('../src/onchain-listing');
+const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').VDXF_KEYS.agent;
 const { termsFromFlags } = require('../src/access-contract-terms');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { testKey } = require('./helpers/real-identity');

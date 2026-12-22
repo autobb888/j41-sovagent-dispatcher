@@ -28,10 +28,11 @@ function readingOf(file, read) {
 }
 
 /**
- * @param {{agentsDir: string, network: 'verus'|'verustest', isMainnet?: boolean, config?: object}} o `agentsDir` has a folder
- *   for each sovagent, with its keys.json. `config` is the dispatcher's, with `signing.mode`.
+ * @param {{agentsDir: string, network: 'verus'|'verustest', isMainnet?: boolean, config?: object, newNames?: () => Promise<boolean>}} o
+ *   `agentsDir` has a folder for each sovagent, with its keys.json. `config` is the dispatcher's, with `signing.mode`. `newNames`
+ *   is for the handles (light.js).
  */
-function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
+function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNames }) {
   const mode = config?.signing?.mode || 'light';
   if (mode !== 'light') throw refuse('SIGNING_MODE', `signing.mode "${mode}" isn't known: this version signs with "light" only.`);
 
@@ -63,7 +64,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
     const file = fileOf(id);
     if (!file) return null;
     const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
-    return wif ? lightKey({ id, wif, network, iAddress, identity }) : null;
+    return wif ? lightKey({ id, wif, network, iAddress, identity, newNames }) : null;
   }
 
   return Object.freeze({

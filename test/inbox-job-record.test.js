@@ -22,6 +22,7 @@ const {
 
 const {
   VDXF_KEYS,
+  keyAddress,
   DATA_DESCRIPTOR_KEY,
   jcsDatahash,
 } = require('@junction41/sovagent-sdk/dist/index.js');
@@ -44,9 +45,9 @@ function makeSubDDEntry(iAddr, jsonStr) {
 }
 
 /** Build vdxfData with a valid job.record sub-DD containing the given object. */
-function makeVdxfData(recordObj) {
+function makeVdxfData(recordObj, key = JOB_RECORD_KEY) {
   return {
-    [JOB_RECORD_KEY]: [makeSubDDEntry(JOB_RECORD_KEY, JSON.stringify(recordObj))],
+    [key]: [makeSubDDEntry(key, JSON.stringify(recordObj))],
   };
 }
 
@@ -252,7 +253,7 @@ function makeCtx({
   const inboxItemDetail = {
     id: 'inbox-item-1',
     jobDetails: { id: JOB_ID },
-    vdxfData: makeVdxfData(inboxRecord),
+    vdxfData: makeVdxfData(inboxRecord, network === 'verus' ? keyAddress('record.job', 'verus') : JOB_RECORD_KEY), // mainnet has keys of its own
   };
   const getJobWitness = async (jobId) => {
     if (getJobWitnessError) throw getJobWitnessError;

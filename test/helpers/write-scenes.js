@@ -7,6 +7,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Transaction, networks } = require('@bitgo/utxo-lib');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { makeSubDD, VDXF_KEYS, buildAgentContentMultimap, removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { inspectChainSalesStatus } = require('../../src/buyer-allowlist');
 const { runListingTerms } = require('../../src/access-contract-terms');
@@ -14,12 +16,12 @@ const { expectedStatusMessage } = require('../../src/availability');
 const { runDatasetsPublish } = require('../../src/datasets-cli');
 const { runListingPause, shouldWriteChainActiveOnActivate } = require('../../src/listing-pause');
 const { runProfilePublish } = require('../../src/profile-publish');
-const { reputationTallyKeys, writeReputationTallyAdditions } = require('../../src/reputation-tally-inbox');
+const { writeReputationTallyAdditions } = require('../../src/reputation-tally-inbox');
 const { runServicePrice } = require('../../src/service-price');
 const { runServiceRemove } = require('../../src/service-remove');
 const { keyOf } = require('./key-of');
 const g = require('./signing-goldens');
-const { realIdentityData, utxosFor } = require('./real-identity');
+const { identityOfTx, realIdentityData, utxosFor } = require('./real-identity');
 
 const ME = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
 const TIP = 1371134;
@@ -30,20 +32,30 @@ const TERMS = { modes: ['pass'], termOptions: [{ days: 30, passPrice: '20' }], c
 const ORCHARD = { id: 'orchard-2026', file: 'data/orchard.json', title: 'Orchard 2026', description: 'Apples of 2026.', edition: 1, fields: [{ name: 'name', type: 'string' }, { name: 'color', type: 'string' }], price: { currency: 'VRSCTEST', amount: '0.5' } };
 
 const keys = { address: g.GOLDEN_ADDRESS };
-const content = {
+/** The names of a tally and its prose on an identity with the old key names. */
+const [TALLY, PROSE] = ['record.reviewTally', 'record.reviewProse'].map((name) => keyAddress(name, 'verustest', 'before'));
+/** What stands on the identity of all scenes, under the old key names. */
+const HELD = {
   [VDXF_KEYS.agent.status]: [makeSubDD(VDXF_KEYS.agent.status, 'active')],
   [VDXF_KEYS.agent.description]: [makeSubDD(VDXF_KEYS.agent.description, 'made up')],
   [VDXF_KEYS.agent.services]: [makeSubDD(VDXF_KEYS.agent.services, JSON.stringify([LISTING, MODEL, DATA]))],
 };
 
-/** Junction41 for one write: it says what is on chain, and keeps what is broadcast. */
-function junction41(sent) {
+/** Junction41 for one write: it says what is on chain, and keeps what is broadcast. `mines`: that is in a block at once. */
+function junction41(sent, content = HELD, { mines = false } = {}) {
+  let data = realIdentityData(content, keys, { name: 'golden', blockHeight: TIP - 900 });
   return {
-    getIdentityRaw: async () => ({ data: realIdentityData(content, keys, { name: 'golden', blockHeight: TIP - 900 }) }),
+    getIdentityRaw: async () => ({ data: structuredClone(data) }),
     getUtxos: async () => utxosFor(keys),
     getChainInfo: async () => ({ blockHeight: TIP }),
-    broadcast: async (hex) => { sent.push(hex); return { txid: 'cd'.repeat(32) }; },
-    getTxStatus: async (txid) => ({ txid, confirmations: 1 }),
+    broadcast: async (hex) => {
+      sent.push(hex);
+      if (!mines) return { txid: 'cd'.repeat(32) };
+      const tx = Transaction.fromHex(hex, networks.verustest);
+      data = { identity: identityOfTx(hex), blockHeight: TIP + 1, prevOutput: { txid: tx.getId(), vout: 0, value: 0, scriptHex: tx.outs[0].script.toString('hex') } };
+      return { txid: tx.getId() };
+    },
+    getTxStatus: async (txid) => ({ txid, confirmations: !mines || txid === data.prevOutput.txid ? 1 : 0 }),
     refreshAgent: async () => ({}),
     getMyServices: async () => ({ data: [LISTING, MODEL].map((s, i) => ({ id: `s-${i}`, name: s.name, serviceType: s.serviceType, currency: 'VRSCTEST', status: 'active', source: 'chain' })) }),
     checkMyDatasetCatalog: async () => ({ ok: true }),
@@ -78,20 +90,20 @@ const scenes = {
     fs.writeFileSync(path.join(agentDir, 'agent-config.json'), JSON.stringify({ kind: 'data', datasets: [ORCHARD] }));
     return runDatasetsPublish({ ...o, agentDir, now: () => new Date('2026-12-14T00:00:00.000Z') });
   }),
-  'a tally': (o) => writeReputationTallyAdditions({ [reputationTallyKeys().tally]: ['7b2276223a317d'], [reputationTallyKeys().prose]: ['7b2270223a317d'] }, { id: 'in-1', type: 'reputation_tally' }, o),
+  'a tally': (o) => writeReputationTallyAdditions({ [TALLY]: ['7b2276223a317d'], [PROSE]: ['7b2270223a317d'] }, { id: 'in-1', type: 'reputation_tally' }, o),
   'profile fields, by the SDK': (o) => removeAndRewriteVdxfFields({ keyHolder: o.key, agent: { client: o.client }, identityName: 'golden.agentplatform@', fieldsToUpdate: { profileWebsite: 'https://example.com' } }),
 };
 const WRITES = Object.keys(scenes);
 
-/** Runs one, with the golden key or another handle: { sent: what was broadcast, answer: what the function gave, or { threw } }. */
-async function write(kind, key = keyOf({ wif: g.goldenWif() })) {
+/** Runs one, with the golden key or another handle, on that content: { sent: what was broadcast, answer: what the function gave, or { threw } }. */
+async function write(kind, key = keyOf({ wif: g.goldenWif() }), content = HELD) {
   const sent = [];
   const said = { log: console.log, warn: console.warn };
   const sold = process.env.J41_CONTRACT_MODES;
   console.log = console.warn = () => {};
   process.env.J41_CONTRACT_MODES = 'pass';
   try {
-    const answer = await scenes[kind]({ client: junction41(sent), key, verusId: ME, expiryForIdentity: (tip) => tip + 200 }).catch((e) => ({ threw: e }));
+    const answer = await scenes[kind]({ client: junction41(sent, content), key, verusId: ME, expiryForIdentity: (tip) => tip + 200 }).catch((e) => ({ threw: e }));
     return { sent, answer };
   } finally {
     Object.assign(console, said);
@@ -99,4 +111,4 @@ async function write(kind, key = keyOf({ wif: g.goldenWif() })) {
   }
 }
 
-module.exports = { WRITES, write, junction41, ME };
+module.exports = { WRITES, write, junction41, HELD, ME, PROSE, TALLY };

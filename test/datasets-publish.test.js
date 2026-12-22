@@ -18,7 +18,8 @@ const { spawnSync } = require('node:child_process');
 const P = require('verus-typescript-primitives');
 const { makeSubDD, VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
-const { SERVICES_KEY, planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
+const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').VDXF_KEYS.agent;
+const { planCatalogWrite, datasetEntryOf } = require('../src/onchain-listing');
 const { runDatasetsPublish, runDatasetsList, datasetsListLines, buildLocalCatalog, askJunction41, entryPricingFor } = require('../src/datasets-cli');
 const { catalogPathFor } = require('../src/data-setup');
 const { publishedEditions, recordsBefore } = require('../src/dataset-editions');

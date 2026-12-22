@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { runServicePrice } = require('../src/service-price');
-const { SERVICES_KEY } = require('../src/onchain-listing');
+const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').VDXF_KEYS.agent;
 const { keyOf } = require('./helpers/key-of');
 const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 

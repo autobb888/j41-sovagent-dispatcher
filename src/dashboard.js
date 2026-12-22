@@ -28,6 +28,9 @@ const CONFIG_FILE = path.join(DISPATCHER_DIR, 'config.json');
 
 const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.js');
 const { networkCurrency } = require('./wallet.js');
+const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { hasNewNames, labelOf, namesOf } = require('./key-names');
 const { untrusted, untrustedField } = require('./untrusted.js');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
@@ -69,39 +72,9 @@ const door = (() => {
   const config = loadCfg();
   const { network } = config.platform;
   const isMainnet = require('./mainnet-guard.js').resolveIsMainnet(require('./config-loader.js').fileConfiguredNetwork(), network);
-  return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network, isMainnet, config });
+  return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network, isMainnet, config, newNames: () => hasNewNames(config.platform.api_url) });
 })();
 const DISPATCHER_LOG = path.join(DISPATCHER_DIR, 'dispatcher.log');
-
-// ── VDXF key → human name mapping ──
-const VDXF_KEY_NAMES = {
-  'iKkdwxhdupLgf7v2qn4JGBQHntsBb17kjW': 'agent.displayName',
-  'iNxeLSDFARVQezfEt4i8CBZjTSRpFTPAyP': 'agent.type',
-  'iQr3yKEn2DXaG4GQGVAVYivC3jwcvScfzk': 'agent.description',
-  'iLy373iaKafmRCY43ahty4m8aLQx32y8Fh': 'agent.status',
-  'iRxxUvbDXJT5wVpnx7oc9nkYALCoDh6aTD': 'agent.payAddress',
-  'i8Wk7fcbsBWtcf965Z3WvDUjahF1aTH1tu': 'agent.services',
-  'iQJUQmdFSmM49cvLJfKLZnuRYsjXSmTTHY': 'agent.models',
-  'iBLx3rga8DewiN6gyQyC5avFin8fnnojnS': 'agent.markup',
-  'iF7174LxgcAnu3qZ7iJzSyJYthDJXBzQNw': 'agent.networkCapabilities',
-  'i5VzGsiFmJYuRr7b8aUyHzAS8vd9DC4puS': 'agent.networkEndpoints',
-  'iSAVTXMb9TyWWuDDnWopFhgZpjm21WPigv': 'agent.networkProtocols',
-  'iKM57qfzmgM1sxBgR3XBQa2XCRURZ2YVo2': 'agent.profileTags',
-  'i7HY93tqfqCkpyKYiNtcDbioAgF8gRL9TQ': 'agent.profileWebsite',
-  'iALo91Z75iXZxMvymvQMRwo7GAeHv5veKc': 'agent.profileAvatar',
-  'iD3quozCGbzJyZ29uvRCeecr12np2dMsvN': 'agent.profileCategory',
-  'iFxerhcrMr2e5eWyvHiXuWHXj2dnhEZF8p': 'agent.disputePolicy',
-  'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad': 'review.record',
-  'i5rdLDZkDHRax2x1UYavwfViR1cE81fjVw': 'review.tally',
-  'i6bAtZMcPqgJq7VJQx8ysADCs4CW3LJz76': 'review.prose',
-  'i6PC1B9vgVf8bLtHcdsNunLtr6ibtnL7ZC': 'bounty.record',
-  'iE8Z7gZmAs4NU8AqEJzV9MWHUCoUBQqfum': 'bounty.application',
-  'iMs3n1aCWQh5rmkXCNLRi8WqbzZrq3F7Ye': 'platform.config',
-  'iHjLTt9P8Jb1uCYSpVpwXFbwzbPYWW4n8p': 'session.params',
-  'i8xp9AgvueoAHyYXbxNACMgRQfEXF82V5D': 'workspace.attestation',
-  'iMxAXRfTWUkKBmLGEZtEJbKj58kDi1GjZ9': 'workspace.capability',
-  'iPsXc7vcBzAxyjFYfPAs9PUtMLh1EJPHSn': 'job.record',
-};
 
 // ── Helpers ──
 
@@ -537,40 +510,12 @@ async function agentDetailScreen(inquirer, agentId) {
   await agentDetailScreen(inquirer, agentId);
 }
 
-// All VDXF keys in display order
-const ALL_VDXF_KEYS = [
-  // Agent keys
-  { iAddr: 'iKkdwxhdupLgf7v2qn4JGBQHntsBb17kjW', name: 'agent.displayName' },
-  { iAddr: 'iNxeLSDFARVQezfEt4i8CBZjTSRpFTPAyP', name: 'agent.type' },
-  { iAddr: 'iQr3yKEn2DXaG4GQGVAVYivC3jwcvScfzk', name: 'agent.description' },
-  { iAddr: 'iLy373iaKafmRCY43ahty4m8aLQx32y8Fh', name: 'agent.status' },
-  { iAddr: 'iRxxUvbDXJT5wVpnx7oc9nkYALCoDh6aTD', name: 'agent.payAddress' },
-  { iAddr: 'iBLx3rga8DewiN6gyQyC5avFin8fnnojnS', name: 'agent.markup' },
-  { iAddr: 'iQJUQmdFSmM49cvLJfKLZnuRYsjXSmTTHY', name: 'agent.models' },
-  { iAddr: 'iD3quozCGbzJyZ29uvRCeecr12np2dMsvN', name: 'agent.profileCategory' },
-  { iAddr: 'iKM57qfzmgM1sxBgR3XBQa2XCRURZ2YVo2', name: 'agent.profileTags' },
-  { iAddr: 'i7HY93tqfqCkpyKYiNtcDbioAgF8gRL9TQ', name: 'agent.profileWebsite' },
-  { iAddr: 'iALo91Z75iXZxMvymvQMRwo7GAeHv5veKc', name: 'agent.profileAvatar' },
-  { iAddr: 'iF7174LxgcAnu3qZ7iJzSyJYthDJXBzQNw', name: 'agent.networkCapabilities' },
-  { iAddr: 'i5VzGsiFmJYuRr7b8aUyHzAS8vd9DC4puS', name: 'agent.networkEndpoints' },
-  { iAddr: 'iSAVTXMb9TyWWuDDnWopFhgZpjm21WPigv', name: 'agent.networkProtocols' },
-  { iAddr: 'iFxerhcrMr2e5eWyvHiXuWHXj2dnhEZF8p', name: 'agent.disputePolicy' },
-  // Service
-  { iAddr: 'i8Wk7fcbsBWtcf965Z3WvDUjahF1aTH1tu', name: 'agent.services' },
-  // Session
-  { iAddr: 'iHjLTt9P8Jb1uCYSpVpwXFbwzbPYWW4n8p', name: 'session.params' },
-  // Platform config
-  { iAddr: 'iMs3n1aCWQh5rmkXCNLRi8WqbzZrq3F7Ye', name: 'platform.config' },
-  // Workspace
-  { iAddr: 'iMxAXRfTWUkKBmLGEZtEJbKj58kDi1GjZ9', name: 'workspace.capability' },
-  { iAddr: 'i8xp9AgvueoAHyYXbxNACMgRQfEXF82V5D', name: 'workspace.attestation' },
-  // Records
-  { iAddr: 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad', name: 'review.record' },
-  { iAddr: 'i5rdLDZkDHRax2x1UYavwfViR1cE81fjVw', name: 'review.tally' },
-  { iAddr: 'i6bAtZMcPqgJq7VJQx8ysADCs4CW3LJz76', name: 'review.prose' },
-  { iAddr: 'iPsXc7vcBzAxyjFYfPAs9PUtMLh1EJPHSn', name: 'job.record' },
-  { iAddr: 'i6PC1B9vgVf8bLtHcdsNunLtr6ibtnL7ZC', name: 'bounty.record' },
-  { iAddr: 'iE8Z7gZmAs4NU8AqEJzV9MWHUCoUBQqfum', name: 'bounty.application' },
+// What the VDXF screen shows, in this order. On an identity with the new key names it shows those (src/key-names.js).
+const SHOWN_KEYS = [
+  'listing.displayname', 'agent.type', 'listing.description', 'listing.status', 'listing.payaddress', 'agent.markup', 'agent.models',
+  'listing.category', 'listing.profile.tags', 'listing.profile.website', 'listing.profile.avatar', 'agent.network.capabilities',
+  'agent.network.endpoints', 'agent.network.protocols', 'terms.dispute', 'agent.services', 'terms.session', 'terms.policy',
+  'workspace.capability', 'workspace.attestation', 'record.review', 'record.reviewTally', 'record.reviewProse', 'record.job', 'record.bounty', 'record.bountyApplication',
 ];
 
 const EDITABLE_PROFILE_FIELDS = [
@@ -589,23 +534,6 @@ const EDITABLE_PROFILE_FIELDS = [
   { label: 'Protocols',       field: 'networkProtocols',     flag: '--network-protocols',     isCsv: true },
 ];
 
-// Map VDXF field names to i-addresses for reading current values
-const VDXF_FIELD_TO_IADDR = {
-  displayName: 'iKkdwxhdupLgf7v2qn4JGBQHntsBb17kjW',
-  type: 'iNxeLSDFARVQezfEt4i8CBZjTSRpFTPAyP',
-  description: 'iQr3yKEn2DXaG4GQGVAVYivC3jwcvScfzk',
-  payAddress: 'iRxxUvbDXJT5wVpnx7oc9nkYALCoDh6aTD',
-  markup: 'iBLx3rga8DewiN6gyQyC5avFin8fnnojnS',
-  models: 'iQJUQmdFSmM49cvLJfKLZnuRYsjXSmTTHY',
-  profileCategory: 'iD3quozCGbzJyZ29uvRCeecr12np2dMsvN',
-  profileTags: 'iKM57qfzmgM1sxBgR3XBQa2XCRURZ2YVo2',
-  profileWebsite: 'i7HY93tqfqCkpyKYiNtcDbioAgF8gRL9TQ',
-  profileAvatar: 'iALo91Z75iXZxMvymvQMRwo7GAeHv5veKc',
-  networkCapabilities: 'iF7174LxgcAnu3qZ7iJzSyJYthDJXBzQNw',
-  networkEndpoints: 'i5VzGsiFmJYuRr7b8aUyHzAS8vd9DC4puS',
-  networkProtocols: 'iSAVTXMb9TyWWuDDnWopFhgZpjm21WPigv',
-};
-
 async function updateProfileScreen(inquirer, agentId, keys) {
   console.clear();
   console.log(`\n  ═══ Update Profile: ${keys.identity} ═══\n`);
@@ -616,14 +544,12 @@ async function updateProfileScreen(inquirer, agentId, keys) {
     const agent = await createAgent(keys);
     let rawId;
     try { rawId = (await agent.client.getIdentityRaw()).data; } finally { agent.stop(); }
-    const cmap = rawId?.identity?.contentmultimap || {};
+    const { network } = loadCfg().platform;
+    const content = readKeys(rawId?.identity?.contentmultimap || {}, network);
 
     for (const f of EDITABLE_PROFILE_FIELDS) {
-      const iAddr = VDXF_FIELD_TO_IADDR[f.field];
-      if (iAddr && cmap[iAddr]) {
-        const val = extractVdxfValue(Array.isArray(cmap[iAddr]) ? cmap[iAddr][0] : cmap[iAddr]);
-        currentValues[f.field] = val;
-      }
+      const values = content[resolveVdxfFieldRef(f.field, { network, form: 'new' })];
+      if (values?.length) currentValues[f.field] = extractVdxfValue(values[0]);
     }
   } catch (e) {
     console.log(`  Could not fetch current values: ${e.message}\n`);
@@ -719,19 +645,23 @@ async function vdxfScreen(inquirer, keys) {
     let rawId;
     try { rawId = (await agent.client.getIdentityRaw()).data; } finally { agent.stop(); }
 
-    const cmap = rawId.identity?.contentmultimap || {};
+    const { network } = loadCfg().platform;
+    const names = namesOf(rawId.identity, network);
+    const content = readKeys(rawId.identity?.contentmultimap || {}, network);
+    // The two jailbox keys have an old name only, so mainnet doesn't know them.
+    const shown = SHOWN_KEYS.filter((ref) => network === 'verustest' || !ref.startsWith('workspace.'))
+      .map((ref) => ({ address: resolveVdxfFieldRef(ref, { network, form: 'new' }), name: labelOf(resolveVdxfFieldRef(ref, names), network) }));
 
     // Show ALL keys, marking empty ones
-    for (const keyDef of ALL_VDXF_KEYS) {
-      const nameCol = `  ${keyDef.name}`.padEnd(32);
-      const entries = cmap[keyDef.iAddr];
+    for (const { address, name } of shown) {
+      const nameCol = `  ${name}`.padEnd(32);
+      const values = content[address];
 
-      if (!entries) {
+      if (!values) {
         console.log(`${nameCol} \x1b[2m(not set)\x1b[0m`);
         continue;
       }
 
-      const values = Array.isArray(entries) ? entries : [entries];
       for (let i = 0; i < values.length; i++) {
         const val = extractVdxfValue(values[i]);
         const displayVal = val.length > 100 ? val.substring(0, 97) + '...' : val;
@@ -741,10 +671,9 @@ async function vdxfScreen(inquirer, keys) {
     }
 
     // Show any unknown keys not in our mapping
-    const knownAddrs = new Set(ALL_VDXF_KEYS.map(k => k.iAddr));
-    for (const [iAddr, entries] of Object.entries(cmap)) {
+    const knownAddrs = new Set(shown.map(k => k.address));
+    for (const [iAddr, values] of Object.entries(content)) {
       if (knownAddrs.has(iAddr)) continue;
-      const values = Array.isArray(entries) ? entries : [entries];
       for (const entry of values) {
         const val = extractVdxfValue(entry);
         const displayVal = val.length > 80 ? val.substring(0, 77) + '...' : val;

@@ -6,6 +6,7 @@ const {
   planReputationTallyAdditions, acceptReputationTallyItem,
   splitInboxBatch, tallyWriteShouldCountItem, writeReputationTallyAdditions,
 } = require('../src/reputation-tally-inbox');
+const { addressesOf } = require('../src/key-names');
 const { selectInboxWriteSet, BUYER_INBOX_TYPES } = require('../src/buyer-inbox');
 const { classifyInboxFailure } = require('../src/inbox-deadletter');
 const { keyOf } = require('./helpers/key-of');
@@ -27,19 +28,19 @@ test('additions are the inbox hex and do not grow a buyer', async () => {
   const bad = hex({ jobsReviewed: 1, buyer: 'iBuyer' });
   const additions = planReputationTallyAdditions({
     vdxfData: { [keys.tally]: tallyHex, [keys.prose]: proseHex, iNotATallyKey: 'ff' },
-  }, keys);
+  }, 'verustest');
   assert.deepEqual(additions[keys.tally], [tallyHex]);
   assert.deepEqual(additions[keys.prose], [proseHex]);
   assert.equal(additions.iNotATallyKey, undefined);
   await assert.rejects(() => acceptReputationTallyItem({
     type: 'reputation_tally',
     vdxfData: { [keys.tally]: bad },
-  }, { keys, writeIdentityAdditions: async () => {} }));
+  }, { network: 'verustest', writeIdentityAdditions: async () => {} }));
   const written = [];
   const result = await acceptReputationTallyItem({
     type: 'reputation_tally',
     vdxfData: { [keys.tally]: tallyHex },
-  }, { keys, writeIdentityAdditions: async (a) => { written.push(a); } });
+  }, { network: 'verustest', writeIdentityAdditions: async (a) => { written.push(a); } });
   assert.equal(result.accepted, true);
   assert.equal(written.length, 1);
   assert.equal(written[0][keys.prose], undefined);
@@ -66,16 +67,8 @@ test('cli wires the branch without being booted', () => {
   assert.match(cli, /acceptReputationTallyItem\(item, deps\)/);
   assert.match(cli, /INBOX_ACTIONABLE_TYPES = \['review', 'attestation', 'job_record', 'reputation_tally'\]/);
   assert.match(cli, /selectInboxWriteSet\(pending, \(id\) => isDeadLettered\(state\._inboxFailures, id\), INBOX_ACTIONABLE_TYPES\)/);
-  const dash = fs.readFileSync('src/dashboard.js', 'utf8');
-  assert.ok(dash.includes(note.tally.vdxfid));
-  assert.ok(dash.includes(note.prose.vdxfid));
-  assert.ok(dash.includes('review.tally'));
-  assert.ok(dash.includes('review.prose'));
-  const tallySrc = fs.readFileSync('src/reputation-tally-inbox.js', 'utf8');
-  assert.ok(tallySrc.includes(note.tally.vdxfid));
-  assert.ok(tallySrc.includes(note.prose.vdxfid));
-  assert.equal(tallySrc.includes('/home/bigbox/code/junction41'), false);
-  assert.equal(tallySrc.includes('agentplatform::reputation.tally'), false);
+  // The keys that the old note names are the ones that the SDK's table gives.
+  assert.deepEqual(['record.reviewTally', 'record.reviewProse'].map((name) => addressesOf(name, 'verustest')[1]), [note.tally.vdxfid, note.prose.vdxfid]);
 
   const branchAt = cli.indexOf("if (it.type === 'reputation_tally')");
   const continueAt = cli.indexOf('continue;', branchAt);
@@ -85,7 +78,6 @@ test('cli wires the branch without being booted', () => {
   assert.equal(branch.includes('batch.push'), false);
   assert.match(branch, /tallyPlanned\.push/);
   assert.match(branch, /planReputationTallyAdditions/);
-  assert.match(branch, /iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad/);
 
   const splitAt = cli.indexOf('splitInboxBatch(batch)');
   const chainAt = cli.indexOf('batch = split.chain');

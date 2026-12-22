@@ -20,11 +20,11 @@
  */
 
 const {
-  VDXF_KEYS,
   DATA_DESCRIPTOR_KEY,
   jcsDatahash,
 } = require('@junction41/sovagent-sdk/dist/index.js');
 
+const { addressesOf } = require('./key-names');
 const {
   decideWitnessWrite,
 } = require('./broker-executors.js');
@@ -33,19 +33,25 @@ const {
  * Decode the `job.record` value from an inbox item's `vdxfData`.
  *
  * The platform stores:
- *   vdxfData[VDXF_KEYS.job.record] = [ makeSubDD(iAddr, JSON.stringify({...record, witness})) ]
+ *   vdxfData[iAddr] = [ makeSubDD(iAddr, JSON.stringify({...record, witness})) ]
+ * where iAddr is the old or the new address of the key. An item that has it under both is refused, as the SDK does: only one of
+ * the two would be looked at here.
  *
  * Returns the parsed JS object `{ ...record, witness }`, or throws if the
  * key is absent / malformed.
  *
  * @param {Record<string, unknown> | null} vdxfData
+ * @param {'verus'|'verustest'} [network]
  * @returns {{ [key: string]: unknown }}
  */
-function decodeInboxJobRecord(vdxfData) {
-  const jobRecordKey = VDXF_KEYS.job.record; // 'iPsXc7vcBzAxyjFYfPAs9PUtMLh1EJPHSn'
+function decodeInboxJobRecord(vdxfData, network = 'verustest') {
+  const names = addressesOf('record.job', network);
+  const held = names.filter((address) => vdxfData && vdxfData[address] != null);
+  if (held.length > 1) throw new Error(`inbox job_record: vdxfData has the job record under two names (${held.join(', ')}); refusing`);
+  const jobRecordKey = held[0] || names[0];
   if (!vdxfData || !vdxfData[jobRecordKey]) {
     throw new Error(
-      `inbox job_record: vdxfData is missing key ${jobRecordKey} (job.record) — cannot verify`,
+      `inbox job_record: vdxfData is missing key ${names.join(' or ')} (job.record) — cannot verify`,
     );
   }
 
@@ -234,7 +240,7 @@ async function verifyInboxJobRecord({
   }
 
   // ── Decode the inbox vdxfData to get the object the platform intends to write ─
-  const inboxRecord = decodeInboxJobRecord(inboxItemDetail.vdxfData);
+  const inboxRecord = decodeInboxJobRecord(inboxItemDetail.vdxfData, network);
 
   // ── Resolve jobId ────────────────────────────────────────────────────────────
   // Primary: inboxItemDetail.jobDetails.id. Fallback: the platform sometimes

@@ -297,10 +297,12 @@ const signerPlan = applyPlatformSigner(planPlatformSigner({
   signer: (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER,
 }));
 const IS_MAINNET = resolveIsMainnet(fileConfiguredNetwork(), J41_NETWORK);
+/** Whether this Junction41 reads the new names of the keys. Asked before a sovagent's first write, and by `keys move`. */
+const newNames = () => require('./key-names').hasNewNames(J41_API_URL);
 /** Whatever needs a sovagent's key asks here (src/signer). A mode that this version doesn't know ends the program. */
 const door = (() => {
   try {
-    return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network: J41_NETWORK, isMainnet: IS_MAINNET, config: cfg });
+    return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network: J41_NETWORK, isMainnet: IS_MAINNET, config: cfg, newNames });
   } catch (e) {
     console.error(`❌ ${e.message}`);
     return process.exit(1);
@@ -1404,7 +1406,6 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
   return {
     publishVdxf: async () => {
       const {
-        VDXF_KEYS,
         buildAgentContentMultimap,
         buildCanonicalAgentUpdate,
         buildUpdateIdentityCommand,
@@ -1451,39 +1452,46 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         profileCategory: profile.profile?.category || '',
       };
 
-      const payload = buildCanonicalAgentUpdate({
-        fullName: identityName,
-        parent: 'agentplatform',
-        primaryaddresses,
-        minimumsignatures: keys.minimumsignatures || 1,
-        vdxfKeys: VDXF_KEYS.agent,
-        fields,
-      });
+      const savePlan = (names) => {
+        const payload = buildCanonicalAgentUpdate({
+          fullName: identityName,
+          parent: 'agentplatform',
+          primaryaddresses,
+          minimumsignatures: keys.minimumsignatures || 1,
+          fields,
+          names,
+        });
 
-      // Save plan for reference
-      fs.writeFileSync(planPath, JSON.stringify({
-        generatedAt: new Date().toISOString(),
-        identity: identityName,
-        canonicalDefinitionCount: getCanonicalVdxfDefinitionCount(),
-        payload,
-      }, null, 2));
+        // Save plan for reference
+        fs.writeFileSync(planPath, JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          identity: identityName,
+          canonicalDefinitionCount: getCanonicalVdxfDefinitionCount(),
+          payload,
+        }, null, 2));
 
-      // Also save the verus CLI command for manual fallback
-      const commandArgs = buildUpdateIdentityCommand(payload, J41_NETWORK);
-      const commandStr = commandArgs.map(a => a.includes(' ') || a.includes('{') ? `'${a}'` : a).join(' ');
-      // B-m5: this file is a record of what was planned, kept for reading. Run by hand it REPLACES the identity's
-      // whole content map (reviews, job records and every key written since are lost), so it says so first.
-      fs.writeFileSync(cmdPath, `${VDXF_CMD_WARNING}${commandStr}\n`);
-      fs.chmodSync(cmdPath, 0o700);
+        // Also save the verus CLI command for manual fallback
+        const commandArgs = buildUpdateIdentityCommand(payload, J41_NETWORK);
+        const commandStr = commandArgs.map(a => a.includes(' ') || a.includes('{') ? `'${a}'` : a).join(' ');
+        // B-m5: this file is a record of what was planned, kept for reading. Run by hand it REPLACES the identity's
+        // whole content map (reviews, job records and every key written since are lost), so it says so first.
+        fs.writeFileSync(cmdPath, `${VDXF_CMD_WARNING}${commandStr}\n`);
+        fs.chmodSync(cmdPath, 0o700);
+      };
+      const oldNames = { network: J41_NETWORK, form: 'before' }; // on mainnet: the only ones
+      savePlan(oldNames);
 
       // Offline signing: authenticate, get identity data + UTXOs, build tx, broadcast
       console.log(`   ↳ Building offline identity update for ${identityName}...`);
 
       const agent = sessionOf({ key: keys.key, identity: identityName, iAddress: keys.iAddress });
       await agent.authenticate();
+      const held = await agent.client.getIdentityRaw();
+      const names = await require('./key-names').namesToWrite((held.data || held).identity, J41_NETWORK, newNames);
+      if (names.form === 'new') savePlan(names);
 
-      // Build VDXF contentmultimap from profile
-      const vdxfAdditions = buildAgentContentMultimap(profile, services, disputePolicy);
+      // Build VDXF contentmultimap from profile. It is written under the names that the identity has.
+      const vdxfAdditions = buildAgentContentMultimap(profile, services, disputePolicy, oldNames);
 
       // Read-merge-write through the guarded builder, carrying the chain where profile.json is stale (review I-2):
       // the agent status on chain is kept (never invite -> active), services on chain but not in the file are kept,
@@ -3159,7 +3167,7 @@ program
     try {
       await agent.authenticate();
       const raw = await agent.client.getIdentityRaw();
-      const current = readChainSalesStatus(raw && (raw.data || raw));
+      const current = readChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
       const m = String(mode || '').trim().toLowerCase();
       if (!m || m === 'status') {
         const label = current === 'active' ? 'open (on-chain active)' : (current || '(unset)');
@@ -6041,7 +6049,10 @@ program
       let resolved;
       try {
         resolved = Object.fromEntries(Object.entries(fieldsToUpdate).map(
-          ([f, v]) => [`${f} (${resolveVdxfFieldRef(f)})`, v]));
+          ([f, v]) => {
+            const [before, after] = ['before', 'new'].map((form) => resolveVdxfFieldRef(f, { network: J41_NETWORK, form }));
+            return [`${f} (${before}${after === before ? '' : `, or ${after} if this sovagent has the new key names`})`, v];
+          }));
       } catch (e) {
         console.error(`\n❌ ${e.message}`);
         process.exit(1);
@@ -6188,7 +6199,7 @@ program
             // Decode VDXF content
             if (id.contentmultimap && typeof decodeContentMultimap === 'function') {
               try {
-                const decoded = decodeContentMultimap(id.contentmultimap);
+                const decoded = decodeContentMultimap(id.contentmultimap, J41_NETWORK);
                 result.chain.decodedProfile = decoded.profile || null;
                 result.chain.decodedServices = decoded.services || [];
               } catch {
@@ -9386,7 +9397,7 @@ program
             _profileHashes.set(agentInfo.id, hash);
 
             // Decode and push to platform
-            const decoded = decodeContentMultimap(cmm);
+            const decoded = decodeContentMultimap(cmm, J41_NETWORK);
             const profile = decoded.profile || {};
             await agent.client.updateAgent(agentInfo.iAddress || agentInfo.identity, {
               displayName: profile.name,
@@ -11352,10 +11363,10 @@ async function loadAgentCapabilities(state, agentInfo) {
     const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
     if (id?.contentmultimap) {
-      const decoded = decodeContentMultimap(id.contentmultimap);
+      const decoded = decodeContentMultimap(id.contentmultimap, J41_NETWORK);
       const hasWorkspace = !!decoded.profile?.workspaceCapability;
-      const { VDXF_KEYS: VK, PARENT_KEYS: PK } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      const hasWorkspaceKey = !!id.contentmultimap[VK.workspace.capability] || !!id.contentmultimap[PK.workspace];
+      const { offersJailbox, valuesOf } = require('./key-names');
+      const hasWorkspaceKey = offersJailbox(id.contentmultimap, J41_NETWORK);
       // Merge on-chain services with platform services
       const services = platformServices.length > 0 ? platformServices : (decoded.services || []);
       // Check if this agent has api-endpoint capabilities.
@@ -11375,12 +11386,11 @@ async function loadAgentCapabilities(state, agentInfo) {
         }
       } catch {}
       if (agentType === 'api-provider' || hasEndpoints || hasApiService || hasConfiguredUpstream) {
-        const { VDXF_KEYS: VK2 } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-        const endpointsRaw = id.contentmultimap[VK2.agent.networkEndpoints];
+        const endpointsRaw = valuesOf(id, 'agent.network.endpoints', J41_NETWORK);
         let onChainEndpoint = '';
         if (endpointsRaw) {
           try {
-            const epEntry = Array.isArray(endpointsRaw) ? endpointsRaw[0] : endpointsRaw;
+            const epEntry = endpointsRaw[0];
             const dd = epEntry['i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv'];
             const endpoints = JSON.parse(dd?.objectdata?.message || '[]');
             onChainEndpoint = endpoints[0] || '';
@@ -11442,7 +11452,7 @@ async function loadAgentDisputePolicy(state, agentInfo) {
     const identity = await agent.client.getMyIdentity();
     if (identity?.contentmultimap) {
       const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      const decoded = decodeContentMultimap(identity.contentmultimap);
+      const decoded = decodeContentMultimap(identity.contentmultimap, J41_NETWORK);
       if (decoded.disputePolicy) {
         state.disputePolicy.set(agentInfo.id, decoded.disputePolicy);
         console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (default=${decoded.disputePolicy.defaultAction})`);
@@ -12531,7 +12541,7 @@ async function readDisputePolicyFor(agent) {
   const identity = await agent.client.getMyIdentity();
   if (!identity?.contentmultimap) return null;
   const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-  const decoded = decodeContentMultimap(identity.contentmultimap);
+  const decoded = decodeContentMultimap(identity.contentmultimap, J41_NETWORK);
   return decoded?.disputePolicy || null;
 }
 
@@ -16430,7 +16440,7 @@ async function pollForJobs(state) {
               let inspect;
               try {
                 const raw = await agent.client.getIdentityRaw(agentInfo.iAddress || agentInfo.identity);
-                inspect = inspectChainSalesStatus(raw && (raw.data || raw));
+                inspect = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
               } catch {
                 inspect = { status: null, present: false, unparseable: false, unread: true };
               }
@@ -17534,7 +17544,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           let inspect;
           try {
             const raw = await agent.client.getIdentityRaw(agentInfo.iAddress || agentInfo.identity);
-            inspect = inspectChainSalesStatus(raw && (raw.data || raw));
+            inspect = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
           } catch {
             inspect = { status: null, present: false, unparseable: false, unread: true };
           }
@@ -18332,15 +18342,10 @@ async function dispatchInboxAccept(agent, item, deps) {
     return { accepted: true };
   }
   if (item.type === 'reputation_tally') {
-    const { acceptReputationTallyItem, reputationTallyKeys } = require('./reputation-tally-inbox');
-    const loaded = reputationTallyKeys();
-    if (!loaded || loaded.recordId !== 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad') {
-      throw new Error('reputation tally note record id is not iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad');
-    }
+    const { acceptReputationTallyItem } = require('./reputation-tally-inbox');
     if (!deps || typeof deps !== 'object') {
       throw new Error('reputation_tally write is not wired');
     }
-    if (!deps.keys) deps.keys = { tally: loaded.tally, prose: loaded.prose };
     console.log(`[Inbox] Processing reputation tally ${item.id}`);
     const accepted = await acceptReputationTallyItem(item, deps);
     console.log(`[Inbox] ✅ Reputation tally accepted`);
@@ -18474,17 +18479,13 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
     // A buyer, address, job, or amount still never enters the identity update.
     if (it.type === 'reputation_tally') {
       try {
-        const { planReputationTallyAdditions, reputationTallyKeys } = require('./reputation-tally-inbox');
-        const loaded = reputationTallyKeys();
-        if (!loaded || loaded.recordId !== 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad') {
-          throw new Error('reputation tally note record id is not iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad');
-        }
+        const { planReputationTallyAdditions } = require('./reputation-tally-inbox');
         let detail = it;
         if (agent.client && typeof agent.client.getInboxItem === 'function') {
           const res = await agent.client.getInboxItem(it.id);
           detail = (res && res.data) || it;
         }
-        const additions = planReputationTallyAdditions(detail, loaded);
+        const additions = planReputationTallyAdditions(detail, deps.network);
         tallyPlanned.push({
           id: it.id,
           type: 'reputation_tally',
@@ -21382,23 +21383,17 @@ async function mainMenu() {
     }
 
     try {
-      const { VDXF_KEYS, PARENT_KEYS, decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+      const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+      const { labelOf } = require('./key-names');
 
       const a = sessionOf(keys);
       await a.login();
       const { data } = await a.client.getIdentityRaw();
       const cmm = data.identity?.contentmultimap || {};
 
-      // Build reverse map
-      const keyNames = {};
-      for (const [group, gkeys] of Object.entries(VDXF_KEYS)) {
-        for (const [field, iAddr] of Object.entries(gkeys)) { keyNames[iAddr] = group + '.' + field; }
-      }
-      for (const [group, iAddr] of Object.entries(PARENT_KEYS)) { keyNames[iAddr] = 'LEGACY:' + group; }
-
       console.log(`\n  On-chain: ${Object.keys(cmm).length} keys\n`);
       for (const [iAddr, values] of Object.entries(cmm)) {
-        const name = keyNames[iAddr] || '??? ' + iAddr;
+        const name = labelOf(iAddr, J41_NETWORK) || '??? ' + iAddr;
         let val = '(complex)';
         if (Array.isArray(values) && values.length > 0) {
           const dd = values[values.length - 1];
@@ -21408,7 +21403,7 @@ async function mainMenu() {
         console.log(`  ${name.padEnd(28)} = ${val}`);
       }
 
-      const decoded = decodeContentMultimap(cmm);
+      const decoded = decodeContentMultimap(cmm, J41_NETWORK);
       if (decoded.services.length) {
         console.log(`\n  Services: ${decoded.services.map(s => s.name).join(', ')}`);
       }
@@ -21466,7 +21461,7 @@ async function mainMenu() {
 
       const a = sessionOf(keys);
       await a.login();
-      const newCmm = buildAgentContentMultimap(profile, services || [], disputePolicy);
+      const newCmm = buildAgentContentMultimap(profile, services || [], disputePolicy, { network: J41_NETWORK, form: 'before' });
       // Read-merge-write: the profile's keys replace their own values; every other key on the identity (reviews,
       // job records, attestations, anything this profile does not write) is carried as read. Never cleared. The
       // chain wins where profile.json is stale (review I-2): the agent status on chain is kept, services on chain
@@ -23044,6 +23039,76 @@ program
 
     console.error(`❌ Unknown wallet action '${action}'. Use: list | show | sweep | send`);
     process.exit(1);
+  });
+
+/** What `keys move` (src/keys-move.js) needs from this machine. */
+function keysMoveParts(state) {
+  return {
+    network: J41_NETWORK,
+    agentDir: (id) => path.join(AGENTS_DIR, id),
+    newNames,
+    clientOf: async (agent) => (await getAgentSession(state, agent)).client,
+    async olderDispatcher() {
+      const { SOCKET_PATH, sendCommand } = require('./control');
+      if (!(await require('./daemon-guard').probeControlSocket(SOCKET_PATH)).live) return null;
+      const said = await sendCommand({ action: 'inbox' }).catch((e) => ({ error: e.message }));
+      if (said.error) return `The dispatcher that runs now can't say whether it knows the new names (${said.error}). Try again in a minute.`;
+      return said.knowsNewKeyNames ? null : 'The dispatcher that runs now is older than 2.41.0 and wouldn\'t find the new names. Restart it first.';
+    },
+    async writing(id) {
+      const age = (await walletPendingWrites()).byAgent.get(id);
+      const left = age === undefined ? 0 : SWEEP_PENDING_BACKSTOP_MS - age;
+      return left <= 0 ? null : `the dispatcher wrote on its identity just now, and that may not be in a block yet. Run this again later (after ${Math.ceil(left / 60000)} minutes at the latest).`;
+    },
+    /** The same lock and stamp as `wallet send`: no payment takes the coin that this one pays its fee with. */
+    async coins(client, id, ours) {
+      if (!acquireWalletLock(id)) return { no: 'another command is using its wallet right now. Run this again when that one is done.' };
+      const letGo = (no) => { releaseWalletLock(id); return { no }; };
+      try {
+        const stamp = await resolveWalletPending(client, id, loadWalletPending(id));
+        const isOurs = ours && stamp?.txid === ours;
+        if (!isOurs && isPendingBlocked(stamp, Date.now(), SWEEP_PENDING_BACKSTOP_MS)) return letGo('a transaction of its wallet isn\'t in a block yet. Run this again in a few minutes.');
+        let why;
+        const payments = await holdOffPayments(id, stamp, 'busy', (what, then) => { why = `${what}. ${then}.`; });
+        if (payments.no) return letGo(why);
+        return {
+          stamp: (record) => saveWalletPending(id, record),
+          unstamp: (txid) => { if (loadWalletPending(id)?.txid === txid) fs.rmSync(walletPendingPath(id), { force: true }); },
+          release: () => { payments.release(); releaseWalletLock(id); },
+        };
+      } catch (e) { letGo(); throw e; }
+    },
+    expiryForIdentity,
+    refresh: (client, agent) => require('./onchain-listing').refreshListing(client, agent.iAddress),
+    confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was changed', end: () => {} }),
+    say: (line) => console.log(line),
+  };
+}
+
+program
+  .command('keys [action] [sovagent]')
+  .description('The names of the keys on a sovagent\'s identity — action: move <sovagent>|--all. It gives them the new names, once Junction41 reads those; '
+    + 'the values stay as they are. It shows what changes, asks, sends one transaction and waits for its block. If it is stopped, run it again.')
+  .option('--all', 'every sovagent that is registered here')
+  .option('--dry-run', 'show what would change, and send nothing')
+  .option('--yes', 'don\'t ask')
+  .action(async (action, sovagent, options) => {
+    if (action !== 'move' || Boolean(sovagent) === Boolean(options.all)) {
+      console.error('❌ Usage: keys move <sovagent> | keys move --all   (with --dry-run it only shows what would change)');
+      process.exit(1);
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const state = buildWalletState();
+    const registered = state.agents.filter(walletIsRegistered);
+    const agents = options.all ? registered : registered.filter((a) => [a.id, a.identity, a.iAddress].includes(sovagent));
+    if (agents.length === 0) {
+      const names = registered.map((a) => a.id).join(', ');
+      console.error(`❌ ${options.all ? 'No sovagent is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
+      process.exit(1);
+    }
+    const isDone = await require('./keys-move').runKeysMove({ agents, dryRun: options.dryRun, yes: options.yes, deps: keysMoveParts(state) });
+    process.exit(isDone ? 0 : 1);
   });
 
 // ── Refunds management commands ───────────────────────────────────────────────

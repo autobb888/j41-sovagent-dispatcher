@@ -13,19 +13,24 @@ const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-h
 const envelope = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const identityUpdate = require('../identity-update');
 const { generateKeypair } = require('../keygen');
+const { namesToWrite } = require('../key-names');
 const saplingSign = require('../sapling-sign');
 
 /**
- * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string}} o
+ * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, newNames?: () => Promise<boolean>}} o
+ *   `newNames` says whether Junction41 reads the new names of the keys. It is asked before the first write on an identity that has
+ *   none of them yet; without it, that identity gets the old names. Mainnet has new ones only.
  * @returns {object} the key handle, frozen
  */
-function lightKey({ id, wif, network, iAddress, identity }) {
+function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false }) {
   const handle = Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(localKeyHolder(wif, network))), {
     id,
     iAddress,
     identity,
     /** The guarded builder: it refuses an update that would change what the write doesn't own. */
-    buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({ ...p, wif, network }),
+    buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({
+      ...p, wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,
+    }),
     /** Signs the transparent inputs of a payment to our own z-address: { ok, hex } or { ok: false, code, message }. */
     signShieldedInputs: async ({ hex, prevouts }) => saplingSign.signTransparentInputs({ hex, prevouts, wif, networkName: network }),
     /** A buyer's request for API access, signed. `ephPub` belongs to a key that is made for this one request. */

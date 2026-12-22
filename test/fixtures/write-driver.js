@@ -3,15 +3,13 @@
  * One command of the real cli.js, or one screen of the real dashboard, that writes on a sovagent's identity. Only the SDK's
  * agent is a stand-in: it has the Junction41 of test/helpers/write-scenes.js, and what is broadcast goes to the file SENT.
  * Started by test/identity-writes-cli.test.js, with the arguments of cli.js, or `screen <name> <answers>`, or `function <name>`:
- * what a running dispatcher calls.
+ * what a running dispatcher calls. HELD is what stands on the identity, if not what stands there in all scenes. With MINES what
+ * is broadcast is in a block at once.
  */
 const fs = require('node:fs');
-const { reputationTallyKeys } = require('../../src/reputation-tally-inbox');
 const { keyOf } = require('../helpers/key-of');
 const g = require('../helpers/signing-goldens');
-const { junction41, ME } = require('../helpers/write-scenes');
-
-const { tally, prose } = reputationTallyKeys();
+const { junction41, HELD, ME, PROSE, TALLY } = require('../helpers/write-scenes');
 
 const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
 const real = require(at);
@@ -19,8 +17,8 @@ class J41Agent {
   constructor(o) {
     if (!o.keyHolder) throw new Error('a session without a key handle');
     const sent = { push: (hex) => fs.appendFileSync(process.env.SENT, `${hex}\n`) };
-    this.client = this._client = Object.assign(junction41(sent), {
-      getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [tally]: '7b2276223a317d', [prose]: '7b2270223a317d' } }] }),
+    this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES) }), {
+      getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
       getAgent: async () => ({ status: 'active' }), getAgentServices: async () => ({ data: [] }), checkMyDatasetCatalog: async () => ({ ok: true }),
     });
   }

@@ -1,8 +1,7 @@
 'use strict';
 
-const RECORD_ID = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad';
-const TALLY_ID = 'i5rdLDZkDHRax2x1UYavwfViR1cE81fjVw';
-const PROSE_ID = 'i6bAtZMcPqgJq7VJQx8ysADCs4CW3LJz76';
+const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { addressesOf, networkOf } = require('./key-names');
 
 const FORBIDDEN_FIELDS = [
   'buyer',
@@ -13,13 +12,6 @@ const FORBIDDEN_FIELDS = [
   'amount',
   'completedAt',
 ];
-
-function reputationTallyKeys() {
-  if (RECORD_ID !== 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad') {
-    throw new Error('reputation tally note record id is not iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad');
-  }
-  return { tally: TALLY_ID, prose: PROSE_ID, recordId: RECORD_ID };
-}
 
 function readVdxfMap(item) {
   if (item && item.vdxfData != null && typeof item.vdxfData !== 'string') {
@@ -58,25 +50,25 @@ function assertPublishable(hex, label) {
   }
 }
 
-function planReputationTallyAdditions(item, keys) {
-  if (!keys || typeof keys.tally !== 'string' || keys.tally.length === 0) {
-    throw new Error('reputation_tally keys.tally is required');
-  }
+/**
+ * One key of the item with its hex, as additions, or null. Junction41 gives it the name that the identity has, old or new. Under
+ * both it is refused: only one of the two would have been checked.
+ */
+function takeHex(data, name, network, label) {
+  const held = addressesOf(name, network).filter((address) => data[address] != null);
+  if (held.length > 1) throw new Error(`reputation_tally inbox item has the ${label} under two names (${held.join(', ')})`);
+  const hex = data[held[0]];
+  if (typeof hex !== 'string' || hex.length === 0) return null;
+  assertPublishable(hex, label);
+  return { [held[0]]: [hex] };
+}
+
+/** What an item adds to the identity: the tally, and the prose if it has one. */
+function planReputationTallyAdditions(item, network) {
   const data = readVdxfMap(item);
-  const tallyHex = data[keys.tally];
-  if (typeof tallyHex !== 'string' || tallyHex.length === 0) {
-    throw new Error('reputation_tally inbox item is missing the tally hex');
-  }
-  assertPublishable(tallyHex, 'tally');
-  const additions = { [keys.tally]: [tallyHex] };
-  if (typeof keys.prose === 'string' && keys.prose.length > 0) {
-    const proseHex = data[keys.prose];
-    if (typeof proseHex === 'string' && proseHex.length > 0) {
-      assertPublishable(proseHex, 'prose');
-      additions[keys.prose] = [proseHex];
-    }
-  }
-  return additions;
+  const tally = takeHex(data, 'record.reviewTally', network, 'tally');
+  if (!tally) throw new Error('reputation_tally inbox item is missing the tally hex');
+  return { ...tally, ...takeHex(data, 'record.reviewProse', network, 'prose') };
 }
 
 async function acceptReputationTallyItem(item, deps) {
@@ -85,7 +77,7 @@ async function acceptReputationTallyItem(item, deps) {
   if (!deps || typeof deps.writeIdentityAdditions !== 'function') {
     throw new Error('reputation_tally write is not wired');
   }
-  const additions = planReputationTallyAdditions(item, deps.keys);
+  const additions = planReputationTallyAdditions(item, deps.network);
   await deps.writeIdentityAdditions(additions);
   return { accepted: true };
 }
@@ -148,8 +140,10 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
     || require('@junction41/sovagent-sdk/dist/index.js').valueAlreadyOnChain;
   const idRes = await client.getIdentityRaw();
   const identityData = idRes && idRes.data ? idRes.data : idRes;
-  const onChain = (identityData && identityData.identity && identityData.identity.contentmultimap) || {};
-  if (sameHexOnIdentity(onChain, additions, valueAlreadyOnChain)) {
+  const identity = identityData && identityData.identity;
+  const network = networkOf(identity, opts.key && opts.key.network);
+  // Compared under the new names on both sides: the item and the identity can each have either.
+  if (sameHexOnIdentity(readKeys((identity && identity.contentmultimap) || {}, network), readKeys(additions, network), valueAlreadyOnChain)) {
     const ack = await ackTallyItem(client, item, null);
     return {
       accepted: !!ack.acked,
@@ -214,7 +208,6 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
 module.exports = {
   planReputationTallyAdditions,
   acceptReputationTallyItem,
-  reputationTallyKeys,
   splitInboxBatch,
   tallyWriteShouldCountItem,
   writeReputationTallyAdditions,

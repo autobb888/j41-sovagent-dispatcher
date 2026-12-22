@@ -95,7 +95,7 @@ function planTerms(identityData, { name, raw, listingType = null }) {
   const limitErr = serviceLimitsError(next);
   if (limitErr) return limitErr;
   const services = read.all.map((s, i) => (i === found.index ? next : s));
-  return { ok: true, vdxfAdditions: servicesAdditions(services), before: entry, after: next, termsHash: hash, terms };
+  return { ok: true, vdxfAdditions: servicesAdditions(services, identityData), before: entry, after: next, termsHash: hash, terms };
 }
 
 const POSITIVE_INT = /^[1-9][0-9]*$/;

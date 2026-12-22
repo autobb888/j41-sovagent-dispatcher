@@ -28,6 +28,7 @@ const {
 } = require('@junction41/sovagent-sdk/dist/index.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { APP } = require('./app-id');
+const { namesOf } = require('./key-names');
 
 /**
  * Maximum JSON byte size allowed for a container-supplied on-chain record.
@@ -238,7 +239,9 @@ function jobCompletionUpdateExecutor({ getClient }) {
 
     // reviewRecord and workspaceAttestation are legitimately container-authored
     // but must pass validateContainerRecord (called above) before reaching here.
+    // With names, so that a job record on mainnet has an address of mainnet.
     const additions = buildJobCompletionAdditions({
+      names: namesOf(identityData.identity, network),
       jobRecord: jobRecordToWrite,
       reviewRecord: safeReview,
       workspaceAttestation: safeWorkspace,

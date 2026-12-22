@@ -17,7 +17,6 @@
  */
 
 const {
-  STATUS_KEY,
   planPauseWrite,
   writeIdentityUpdate,
   refreshListing,
@@ -109,7 +108,7 @@ async function runListingPause({
         }
         const p = planPauseWrite(identityData, { paused, keepServices, writeStatus, onlyNames: only });
         if (p.ok) {
-          result.statusWritten = !!(p.vdxfAdditions && p.vdxfAdditions[STATUS_KEY]);
+          result.statusWritten = p.statusWritten;
           result.chainChanged = p.changed;
           result.leftPaused.push(...p.leftAsIs);
           onChainNames = p.onChainNames;

@@ -21,11 +21,15 @@ const { nameClashGroups } = require('./listing-names');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // assertContentmultimapValueSizes: the chain truncates a value past 5,000 bytes; the SDK's check refuses it (fix round 1,
 // M6: never a no-op stand-in; the vendored SDK exports it).
-const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes } = sdkVdxf;
+const { DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
+const { keyAddress, namesOf, valuesOf } = require('./key-names');
 
-const SERVICES_KEY = VDXF_KEYS.agent.services;
-const STATUS_KEY = VDXF_KEYS.agent.status;
+/** Additions of one text under one of our keys, by its name, for an identity with these names (key-names.js: namesOf). */
+function textAdditions(name, text, { network, form }) {
+  const key = keyAddress(name, network, form);
+  return { [key]: [makeSubDD(key, text)] };
+}
 
 /** J41's price rule (wt-j41-ar src/indexer/service-pricing.ts): 0 only for these service types. */
 const ZERO_PRICE_SERVICE_TYPES = new Set(['api-endpoint', 'dataset']);
@@ -132,15 +136,11 @@ function valueText(value) {
  * be read fails closed: writing over it would drop what it holds.
  */
 function readOnChainServices(identityData) {
-  const cmm = identityData && identityData.identity && identityData.identity.contentmultimap;
   if (!identityData || !identityData.identity) {
     return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
   }
-  if (!cmm || typeof cmm !== 'object' || !Object.prototype.hasOwnProperty.call(cmm, SERVICES_KEY)) {
-    return { ok: true, present: false, services: [] };
-  }
-  const values = Array.isArray(cmm[SERVICES_KEY]) ? cmm[SERVICES_KEY] : [cmm[SERVICES_KEY]];
-  if (values.length === 0) return { ok: true, present: false, services: [] };
+  const values = valuesOf(identityData.identity, 'agent.services');
+  if (!values || values.length === 0) return { ok: true, present: false, services: [] };
   const text = valueText(values[values.length - 1]);
   let parsed;
   try {
@@ -174,9 +174,8 @@ function findOne(all, name) {
   return { ok: true, index: at.length === 1 ? at[0] : -1 };
 }
 
-function servicesAdditions(services) {
-  return { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] };
-}
+/** The services value for this identity, under the name that it has. */
+const servicesAdditions = (services, identityData) => textAdditions('agent.services', JSON.stringify(services), namesOf(identityData.identity));
 
 // ── the price rule ─────────────────────────────────────────────────────────
 
@@ -306,7 +305,7 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
   const limitErr = serviceLimitsError(next);
   if (limitErr) return limitErr;
   const services = read.all.map((s, i) => (i === idx ? next : s));
-  return { ok: true, vdxfAdditions: servicesAdditions(services), before: entry, after: next };
+  return { ok: true, vdxfAdditions: servicesAdditions(services, identityData), before: entry, after: next };
 }
 
 // ── pause / unpause ────────────────────────────────────────────────────────
@@ -343,12 +342,14 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
       changed.push(s.name);
       return { ...s, status: to };
     });
-    if (changed.length > 0) Object.assign(additions, servicesAdditions(services));
+    if (changed.length > 0) Object.assign(additions, servicesAdditions(services, identityData));
   }
-  if (paused || writeStatus) additions[STATUS_KEY] = [makeSubDD(STATUS_KEY, paused ? 'inactive' : 'active')];
+  const statusWritten = paused || writeStatus;
+  if (statusWritten) Object.assign(additions, textAdditions('listing.status', paused ? 'inactive' : 'active', namesOf(identityData && identityData.identity)));
   return {
     ok: true,
     vdxfAdditions: Object.keys(additions).length > 0 ? additions : null,
+    statusWritten,
     changed,
     leftAsIs,
     onChainNames,
@@ -426,13 +427,14 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   if (!identityData || !identityData.identity) {
     return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
   }
-  const out = { ...additions };
-  const cmm = identityData.identity.contentmultimap || {};
+  const names = namesOf(identityData.identity);
+  const servicesKey = keyAddress('agent.services', names.network, names.form);
+  const out = renameKeys(additions, names);
   let statusCarried = null;
-  if (Object.prototype.hasOwnProperty.call(cmm, STATUS_KEY)) {
-    delete out[STATUS_KEY]; // the builder carries the chain's value, byte-for-byte
-    const values = Array.isArray(cmm[STATUS_KEY]) ? cmm[STATUS_KEY] : [cmm[STATUS_KEY]];
-    statusCarried = values.length ? (valueText(values[values.length - 1]) || '(unreadable)') : '(empty)';
+  const status = valuesOf(identityData.identity, 'listing.status');
+  if (status) {
+    delete out[keyAddress('listing.status', names.network, names.form)]; // the builder carries the chain's value, byte-for-byte
+    statusCarried = status.length ? (valueText(status[status.length - 1]) || '(unreadable)') : '(empty)';
   }
   const hasRecord = Array.isArray(baseline);
   const result = {
@@ -441,9 +443,9 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
   };
 
   let profileServices = [];
-  if (out[SERVICES_KEY]) {
+  if (out[servicesKey]) {
     try {
-      profileServices = JSON.parse(valueText(out[SERVICES_KEY][0]));
+      profileServices = JSON.parse(valueText(out[servicesKey][0]));
     } catch {
       profileServices = null;
     }
@@ -552,7 +554,7 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     }
     result.nameClashes.push(group);
   }
-  out[SERVICES_KEY] = servicesAdditions(finalAll)[SERVICES_KEY];
+  Object.assign(out, servicesAdditions(finalAll, identityData));
   result.record = record;
   return result;
 }
@@ -572,7 +574,7 @@ function planRemoveService(identityData, { name }) {
     return fail('NOT_ON_CHAIN', `Your identity's services list no service named "${name}", so there is nothing to remove on chain.`);
   }
   const services = read.all.filter((_, i) => i !== found.index);
-  return { ok: true, vdxfAdditions: servicesAdditions(services), removed: read.all[found.index] };
+  return { ok: true, vdxfAdditions: servicesAdditions(services, identityData), removed: read.all[found.index] };
 }
 
 // ── the dataset catalog (stage 2A Task 7, design 2026-12-15 §3.1) ───────────
@@ -676,7 +678,7 @@ function planCatalogWrite(identityData, { entryName, catalogHash, listingType = 
         + '(--entry with its name). Nothing was written.');
     }
   }
-  const vdxfAdditions = servicesAdditions(all);
+  const vdxfAdditions = servicesAdditions(all, identityData);
   try {
     assertContentmultimapValueSizes(vdxfAdditions);
   } catch (e) {
@@ -793,8 +795,6 @@ function chainSourcedHint(agentId, svc) {
 }
 
 module.exports = {
-  SERVICES_KEY,
-  STATUS_KEY,
   MIN_SERVICE_PRICE,
   MAX_SERVICE_PRICE,
   priceCeilingError,

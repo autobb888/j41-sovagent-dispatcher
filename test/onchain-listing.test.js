@@ -10,8 +10,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const {
-  SERVICES_KEY,
-  STATUS_KEY,
   readOnChainServices,
   parsePriceText,
   priceRuleError,
@@ -23,6 +21,7 @@ const {
 } = require('../src/onchain-listing');
 
 const K = VDXF_KEYS.agent;
+const { services: SERVICES_KEY, status: STATUS_KEY } = K;
 
 /** The exact shape the dispatcher's finalize publishes (buildServiceFromOptions + serializeServiceArray). */
 function dispatcherService(over = {}) {
@@ -508,14 +507,12 @@ test('finalize and the setup flows route service registration through the CHAIN_
   assert.equal((cli.match(/registerServiceOrChainListed\(profileAgent, svc\)/g) || []).length, 2);
 });
 
-test('no dispatcher identity write clears the contentmultimap', () => {
+test('no dispatcher identity write clears the contentmultimap, but `keys move`, which the builder checks', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const dir = path.join(__dirname, '..', 'src');
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
-    const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    assert.doesNotMatch(text, /clearContentmultimap\s*:\s*true/, `${f} must never clear the contentmultimap`);
-  }
+  const clears = fs.readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.js') && /clearContentmultimap\s*:\s*true/.test(fs.readFileSync(path.join(dir, n), 'utf8')));
+  assert.deepEqual(clears, ['keys-move.js']);
 });
 
 test('the CHAIN_SOURCED hint names the on-chain commands for that listing', () => {

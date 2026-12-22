@@ -52,8 +52,8 @@ function removeBuyerAllowlistEntry(cfg, entry) {
   return next;
 }
 
-const { VDXF_KEYS, DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const STATUS_KEY = VDXF_KEYS.agent.status;
+const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { valuesOf } = require('./key-names');
 
 function messageFromObjectdata(od) {
   if (od == null) return null;
@@ -104,18 +104,14 @@ function unwrapStatusValue(entry) {
   return null;
 }
 
-function inspectChainSalesStatus(identityRaw) {
+/** `network` when the caller knows it; else the one that the identity names itself. */
+function inspectChainSalesStatus(identityRaw, network) {
   if (identityRaw == null || typeof identityRaw !== 'object') {
     return { status: null, present: false, unparseable: false, unread: true };
   }
-  const cmm = identityRaw.contentmultimap || identityRaw.identity?.contentmultimap;
-  if (cmm == null || typeof cmm !== 'object') {
-    return { status: null, present: false, unparseable: false, unread: false };
-  }
-  if (!Object.prototype.hasOwnProperty.call(cmm, STATUS_KEY) || cmm[STATUS_KEY] == null) {
-    return { status: null, present: false, unparseable: false, unread: false };
-  }
-  const raw = unwrapStatusValue(cmm[STATUS_KEY]);
+  const values = valuesOf(identityRaw.contentmultimap ? identityRaw : identityRaw.identity, 'listing.status', network);
+  if (!values) return { status: null, present: false, unparseable: false, unread: false };
+  const raw = unwrapStatusValue(values);
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'active' || s === 'inactive' || s === 'invite') {
     return { status: s, present: true, unparseable: false, unread: false };
@@ -123,8 +119,8 @@ function inspectChainSalesStatus(identityRaw) {
   return { status: null, present: true, unparseable: true, unread: false };
 }
 
-function readChainSalesStatus(identityRaw) {
-  return inspectChainSalesStatus(identityRaw).status;
+function readChainSalesStatus(identityRaw, network) {
+  return inspectChainSalesStatus(identityRaw, network).status;
 }
 
 function iAddressFromLookup(record) {

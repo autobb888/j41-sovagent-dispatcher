@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 require('./helpers/all-contract-modes'); // these contracts are metered
 
-const { SERVICES_KEY } = require('../src/onchain-listing');
+const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').VDXF_KEYS.agent;
 const { planTerms, termsFromFlags, TERMS_ENTRY_MAX_BYTES } = require('../src/access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
