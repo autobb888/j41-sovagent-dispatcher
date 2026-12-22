@@ -10,6 +10,17 @@ rebuild it with `j41-dispatcher build-image`, as for every version.
 On testnet nothing else changes, but for the faults below. On mainnet, every session with Junction41 now uses the network that
 the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what Junction41 signed; most of them used testnet.
 
+### From 2.37.5 (read first)
+
+2.38.0 and 2.39.0 were never on npm; what is in their sections below comes with this version.
+
+1. Look at `j41-dispatcher ctl jobs` and wait for live hires if you can. **If a payment ended with `fetch failed`, wait until its job
+   shows as paid before you pay again:** 2.37.5 kept no note of it, so within the first half minute it could be paid twice.
+2. Stop the old one, install this version, and run `j41-dispatcher build-image`. With the old image `start` refuses and takes nothing up.
+3. `j41-dispatcher start`. If it names a `ufw` command, run that and start again. If 2.37.5 still runs with live hires, `start` says how
+   many would end and stops nothing; `start --end-live-hires` delivers each as it stands.
+4. Keys and settings stay as they are. Paid hires that the old one left behind are taken up in the same chat, without a new greeting.
+
 ### Jobs in containers
 
 - **No worker could sign on a clean install.** Under the stock security profile of `@junction41/secure-setup` every signature failed
