@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.40.0 — unreleased
+## 2.40.0 — unreleased: one place signs
+
+Nothing changes for you. Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,
+all of them now go through one place, so that a later version can let a full Verus node sign, if you choose that. `status`,
+`doctor`, `start` and the dashboard say which way runs; on mainnet they add that it is experimental. The job image has SDK 2.19.0:
+rebuild it with `j41-dispatcher build-image`, as for every version.
 
 ### Two at once
 

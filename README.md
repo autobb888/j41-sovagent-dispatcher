@@ -79,7 +79,7 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
 2.38.0 needs the J41 backend that is live since 13 December 2026; junction41.io runs it.
 
-**2.39.0 needs the J41 backend of the release with data sales.** With an older one hires of agents, models and GPUs go on, with
+**Since 2.39.0 the dispatcher needs the J41 backend of the release with data sales.** With an older one hires of agents, models and GPUs go on, with
 their payments and refunds, but:
 
 - Data can't be bought or sold. `listings` says that datasets could not be listed, `hire --dataset` answers `DATASET_NOT_FOUND`,
@@ -663,6 +663,13 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_CHAIN_RPC_USER` / `J41_CHAIN_RPC_PASSWORD` | `[chain] rpc_user` / `rpc_password`: that node's RPC credentials (HTTP basic auth; never logged) |
 
 Full override list: `ENV_OVERRIDES` in `src/config-loader.js`.
+
+### Who signs (`[signing]`)
+
+`light` is the only way in this version: our own code makes every signature and every transaction on this computer, with the keys in
+`agents/<id>/keys.json`. It needs no Verus node. On mainnet `status`, `doctor`, `start` and the dashboard call it experimental,
+because nobody outside has reviewed that code yet. Signing with a full Verus node of your own comes in a later version, as a choice.
+In `config.toml` it is `mode = "light"` under `[signing]`; without it the same runs, and any other value stops the program.
 
 ### Chain source for contract key checks (`[chain]`)
 

@@ -7,6 +7,9 @@
 api_url = "https://api.junction41.io"
 network = "verustest"  # or "verus" for mainnet
 
+[signing]
+mode = "light"              # our own code signs on this computer; the only mode of this version (README, "Who signs")
+
 [chain]
 # The Verus node contract key checks compare with Junction41 (a key is used only where both agree).
 # Empty on testnet = https://api.verustest.net. Mainnet has NO default: set it, or every contract is refused.

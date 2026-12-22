@@ -636,6 +636,9 @@ async function runDoctor(opts = {}) {
       `@junction41/dispatcher ${deps.packageVersion}`));
   }
 
+  // signing: which way runs, in the door's own words (src/signer). Information, never a fault.
+  if (opts.signing) checks.push(mkCheck('signing', 'Keys', 'pass', opts.signing.line));
+
   // docker
   let dockerClass = null;
   let dockerHost = deps.env && deps.env.DOCKER_HOST;

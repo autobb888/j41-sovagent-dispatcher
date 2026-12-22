@@ -1622,7 +1622,7 @@ async function doctorLiveInputs() {
     const { fetchOutboundSshV1 } = require('./compute-edge');
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl: J41_API_URL });
   } catch { outboundSshV1 = false; }
-  return { llm, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  return { llm, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -8067,6 +8067,7 @@ program
     }
 
     console.log(`Runtime: ${RUNTIME} mode`);
+    console.log(door.state().line);
     console.log(`Agents: ${formatIdentitySummary(classifyIdentities(AGENTS_DIR))}`);
     for (const id of agents) {
       const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();
@@ -10778,6 +10779,7 @@ program
     console.log('╚══════════════════════════════════════════╝\n');
     
     const finalized = identityRows.filter(a => a.finalized).length;
+    console.log(door.state().line);
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
     if (activeJobs) {
