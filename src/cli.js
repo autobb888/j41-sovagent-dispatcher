@@ -5299,6 +5299,16 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { cancelBuyerJob } = require('./buyer-dispute');
+    // A payment of this job that J41 has not recorded (sent, or perhaps sent): J41 would cancel the job
+    // as unpaid, and that money would belong to no job. It is recorded first; then the cancel leaves
+    // the seller a refund to make.
+    let onFile = null;
+    try { onFile = unrecordedPayments(buyerAgentId).get(jobId); } catch (e) {
+      fail('PAY_PENDING', `${UNRECORDED_FILE} cannot be read (${e.message}). Not cancelled: it may name a payment for this job.`, { jobId });
+    }
+    if (onFile && !isRefused(onFile)) {
+      fail('PAY_PENDING', `Not cancelled: a payment for this job is on file and J41 has not recorded it (${onFile.txid ? `txid ${onFile.txid}` : 'its outcome is not known'}). Record it first: j41-dispatcher pay ${buyerAgentId} ${jobId}${onFile.txid ? '' : ' --txid <txid>, or --force once you are sure it never left'}. Then cancel; the seller owes the refund.`, { jobId, ...(onFile.txid ? { txid: onFile.txid } : {}) });
+    }
     if (!options.yes) {
       const ok = await confirmHire({ amountText: `cancel ${jobId}`, pay: false });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
