@@ -83,14 +83,23 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
 }
 
 /**
- * May the dispatcher AUTO-accept this hire? (payment-gaming review D2, 2026-12-04)
+ * May the dispatcher AUTO-accept this hire? (payment-gaming review D2, 2026-12-04;
+ * payment-integrity Task 1.3, 2026-12-05)
  *
- * One gate for every auto-accept path. The webhook path had no price check at all, and
- * the poll path skipped its check whenever the listing was not resolved — so a 1-sat hire
- * against a priced listing was accepted and worked. Fails closed: no listing named, or the
+ * One gate for every auto-accept path: poll, webhook job.requested and webhook
+ * bounty.awarded. The backend refuses a hire with no listing and a bounty job carries the
+ * winner's listing, so every real hire names one. Fails closed: no listing named, or the
  * named listing not in `services`, is refused. The caller re-reads that one listing from J41
- * before holding (held-hires.js); `accept-job` accepts by hand.
+ * before holding, and a held hire stays visible until it ends (held-hires.js); `accept-job`
+ * accepts by hand.
+ * The amount is compared against job.minAcceptableAmount (the floor the backend enforced,
+ * signed data-sharing discount included) when present, else the listed price. A GPU period
+ * is accepted between that floor and its listed price (exactly the listed price when there
+ * is no floor).
  */
+/** The backend accepts a hire up to 1 sat under its floor (float slack); so does the gate. */
+const FLOOR_SLACK_SATS = 1;
+
 function acceptPriceGate({ job, services } = {}) {
   const serviceId = job && (job.serviceId || job.service_id);
   if (!serviceId) {
@@ -104,10 +113,48 @@ function acceptPriceGate({ job, services } = {}) {
   // The listing names the kind. When its row carries none, the job's own kind decides, so a
   // model hire is still held to the model rule (a session price must be set and paid).
   const jobType = job.serviceType || job.service_type || (job.kind === 'model' ? 'api-endpoint' : null);
+  const serviceType = svc.serviceType || svc.service_type || jobType || 'agent';
+  const floor = job.minAcceptableAmount;
+  const hasFloor = floor !== null && floor !== undefined && Number.isFinite(Number(floor)) && Number(floor) > 0;
+  const isGpu = serviceType === 'gpu-rental' || serviceType === 'compute';
+  // Wave 2 (owner ruling): a GPU period discounted by the buyer's signed data-sharing terms is
+  // accepted at or above the backend floor, and never above the listed price (more would buy
+  // the wrong rate). The lease still runs the full listed period: the discount is a price cut.
+  // Fix round 2: a GPU floor that is present but unreadable is refused, never skipped.
+  if (isGpu && floor !== null && floor !== undefined && floor !== '' && !hasFloor) {
+    return { ok: false, code: 'COMPUTE_PRICE', message: `This GPU period's floor (${floor}) cannot be read; the hire is not accepted.` };
+  }
+  if (isGpu && hasFloor) {
+    const paid = satsOf(job.amount);
+    const lo = satsOf(Number(floor));
+    const hi = satsOf(svc.price);
+    if (!paid.ok || paid.sats <= 0) {
+      return { ok: false, code: 'BAD_AMOUNT', message: (paid && paid.error) || '--amount must be a positive number' };
+    }
+    // Fix round: the floor is enforced whenever it parses, even if the listed price is
+    // unreadable or 0, with the backend's 1 sat of float slack (budget-limits.ts hireAmountError).
+    if (lo.ok && paid.sats < lo.sats - FLOOR_SLACK_SATS) {
+      return { ok: false, code: 'COMPUTE_PRICE', message: `This GPU period's floor is ${formatVrsc(lo.sats)}. The hire paid ${formatVrsc(paid.sats)}.` };
+    }
+    if (hi.ok && hi.sats > 0 && paid.sats > hi.sats) {
+      return {
+        ok: false,
+        code: 'COMPUTE_PRICE',
+        message: `This GPU period is listed at ${formatVrsc(hi.sats)}. The hire paid ${formatVrsc(paid.sats)}, more than the period price.`,
+      };
+    }
+    return { ok: true };
+  }
+  const useFloor = hasFloor && !isGpu;
+  if (useFloor) {
+    const paid = satsOf(job.amount);
+    const lo = satsOf(Number(floor));
+    if (paid.ok && lo.ok && paid.sats > 0 && paid.sats >= lo.sats - FLOOR_SLACK_SATS) return { ok: true };
+  }
   return assertPaysListing({
-    serviceType: svc.serviceType || svc.service_type || jobType || 'agent',
+    serviceType,
     amount: job.amount,
-    listedPrice: svc.price,
+    listedPrice: useFloor ? Number(floor) : svc.price,
   });
 }
 

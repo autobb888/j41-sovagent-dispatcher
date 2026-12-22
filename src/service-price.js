@@ -1,6 +1,6 @@
 'use strict';
 /**
- * `service-price`: set one listing's price.
+ * `service-price`: set one listing's price, and with --turnaround how long a hire of it lasts.
  *
  * The chain always wins (owner decision 2026-12-11). A listing the sovagent's identity lists in its on-chain services
  * is repriced ON CHAIN (one identity update that carries everything else), then J41 re-reads the identity. Only a
@@ -19,6 +19,7 @@ const {
   isChainSourcedError,
 } = require('./onchain-listing');
 const { writeFailureLines } = require('./listing-pause');
+const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
 
 function fail(code, message, extra) {
   return { ok: false, code, message, ...(extra || {}) };
@@ -29,10 +30,14 @@ function fail(code, message, extra) {
  *   refreshError?:string, listing:object} | {ok:false, code:string, message:string}>}
  */
 async function runServicePrice({
-  client, wif, network, verusId, serviceId, priceRaw, buildIdentityUpdateTx, expiryForIdentity,
+  client, wif, network, verusId, serviceId, priceRaw, turnaround, buildIdentityUpdateTx, expiryForIdentity,
 }) {
   const price = parsePriceText(priceRaw);
   if (!price.ok) return price;
+  // The hire length (--turnaround) travels with the price, on the same path: on chain for a chain listing.
+  if (turnaround !== undefined && sessionMinutesFromTurnaround(turnaround) === null) {
+    return fail('SESSION_LENGTH_REQUIRED', `--turnaround "${turnaround}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+  }
 
   const mine = await client.getMyServices();
   const rows = Array.isArray(mine && mine.data) ? mine.data : (Array.isArray(mine) ? mine : []);
@@ -56,6 +61,7 @@ async function runServicePrice({
           priceText: price.text,
           listingType: listing.serviceType,
           listingCurrency: listing.currency,
+          turnaround,
         });
         if (!p.ok && p.code === 'NOT_ON_CHAIN') {
           notOnChain = true;
@@ -97,7 +103,7 @@ async function runServicePrice({
   const ruleErr = priceRuleError(price.value, listing.serviceType || 'agent');
   if (ruleErr) return ruleErr;
   try {
-    await client.updateService(serviceId, { price: price.value });
+    await client.updateService(serviceId, turnaround !== undefined ? { price: price.value, turnaround } : { price: price.value });
     return { ok: true, via: 'api', listing };
   } catch (e) {
     if (isChainSourcedError(e)) {

@@ -93,7 +93,37 @@ async function deliverSealed({ client, signDeliver, signer, job, deliverable }) 
   if (noticeLeaksSecret(notice, deliverable)) {
     throw new Error('RENTAL_NOTICE_LEAK: notice contained SSH secret; refusing deliverJob');
   }
-  return client.deliverJob(job.id, hash, signed.signature, signed.timestamp, notice);
+  return deliverConfirmed(client, job.id, () => client.deliverJob(job.id, hash, signed.signature, signed.timestamp, notice));
+}
+
+// A job in one of these states has its delivery recorded.
+const DELIVERED_STATES = new Set(['delivered', 'completed']);
+
+/**
+ * Final review I8: a delivery whose answer was lost. deliverJob is not idempotent on the platform
+ * (a second one answers INVALID_STATUS), and SDK 2.17 does not resend it on a 5xx, so a failed
+ * call is judged by the job itself: delivered (or later) means it landed, and its answer was lost.
+ * The caller releases the lease on a throw, so treating a landed delivery as failed would take the
+ * box from a buyer whose job reads delivered. A 5xx, 429 or network error on a job still not
+ * delivered is sent once more (the same signed body; a landed first answers INVALID_STATUS and the
+ * read decides). A 4xx on a job not delivered is the platform's answer: thrown.
+ */
+async function deliverConfirmed(client, jobId, deliver, { attempts = 2 } = {}) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await deliver();
+    } catch (e) {
+      lastErr = e;
+      let after = null;
+      try { after = client && typeof client.getJob === 'function' ? await client.getJob(jobId) : null; } catch { after = null; }
+      if (after && DELIVERED_STATES.has(String(after.status))) return after;
+      const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
+      const mayNotHaveLanded = !Number.isFinite(s) || s >= 500 || s === 429 || s === 408;
+      if (!mayNotHaveLanded) throw e;
+    }
+  }
+  throw lastErr;
 }
 
 module.exports = {
@@ -101,5 +131,6 @@ module.exports = {
   hashRentalDeliverable,
   noticeRentalDeliverable,
   deliverSealed,
+  deliverConfirmed,
   postRentalSecret,
 };

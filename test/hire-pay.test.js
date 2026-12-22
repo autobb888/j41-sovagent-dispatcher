@@ -61,7 +61,7 @@ test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', (
   const start = cli.indexOf(".command('pay <buyer-agent-id> <job-id>')");
   const end = cli.indexOf(".command('complete <buyer-agent-id> <job-id>')", start);
   const paySrc = cli.slice(start, end);
-  const save = paySrc.indexOf('saveWalletPending(');
+  const save = paySrc.indexOf('saveJobPaymentStamp('); // wallet-pending + unrecorded list (item 18)
   assert.ok(save > -1, 'pay must stamp wallet-pending.json after broadcast');
   const waitAfter = paySrc.indexOf('waitWalletPendingUnlink(', save);
   assert.ok(waitAfter > save, 'pay --wait must poll the NEW tx after saveWalletPending');
@@ -76,7 +76,7 @@ test('hire --pay --wait also waits after broadcast; planHirePayment stays before
   const hireSrc = cli.slice(start, end);
   const plan = hireSrc.indexOf('planHirePayment(');
   const create = hireSrc.indexOf('createJob(');
-  const save = hireSrc.indexOf('saveWalletPending(');
+  const save = hireSrc.indexOf('saveJobPaymentStamp('); // wallet-pending + unrecorded list (item 18)
   assert.ok(plan > -1 && plan < create, 'PAY_PENDING gate stays before createJob');
   assert.ok(save > create, 'stamp is after create+broadcast');
   const waitAfter = hireSrc.indexOf('waitWalletPendingUnlink(', save);
@@ -94,7 +94,10 @@ test('extend source plans hire payment BEFORE sendMultiPayment', () => {
   assert.match(ext, /kind:\s*'extension'/);
   assert.match(ext, /payExtension\(/);
   assert.match(ext, /requestExtension\(/);
-  const req = ext.indexOf('requestExtension(');
-  const pay = ext.indexOf('payExtension(');
+  // In runBuyerExtend a NEW extension is requested before its payment is recorded (the resubmit
+  // path for one already on file comes earlier and requests nothing).
+  const body = ext.slice(ext.indexOf('async function runBuyerExtend('));
+  const req = body.indexOf('requestExtension(');
+  const pay = body.indexOf('recordExtensionTxid({', req);
   assert.ok(req > -1 && pay > -1 && req < pay, 'requestExtension then payExtension');
 });

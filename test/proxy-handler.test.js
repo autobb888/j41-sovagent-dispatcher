@@ -688,3 +688,76 @@ test('a call in flight when the session file is damaged still answers, and the f
   assert.equal(fs.readFileSync(file, 'utf8'), torn);
   assert.equal(inflight._count(agentId, buyer), 0);
 });
+
+// ── D4 / D9 (payment-gaming review 2026-12-04), through the handler ─────────────────────
+// These replace source scans in test/proxy-reservation.test.js.
+
+test('D4: n>1 is refused before anything is reserved or forwarded', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  lastUpstreamBody = null;
+  const agentId = 'agent-d4-n';
+  const buyer = 'iBuyerD4N';
+  const key = mintApiKey(agentId, buyer).key;
+  const jobId = creditDeposit(agentId, buyer, 1000);
+  const r = await runProxy(agentId, key, { model: MODEL, n: 2, max_tokens: 50, messages: [] });
+  assert.equal(r.statusCode, 400, r.body);
+  assert.match(r.body, /n must be 1/);
+  assert.equal(lastUpstreamBody, null, 'never forwarded');
+  assert.equal(readSession(agentId, jobId).reservedSats, 0, 'nothing reserved');
+  assert.equal(readSession(agentId, jobId).spentSats, 0, 'nothing billed');
+  const one = await runProxy(agentId, key, { model: MODEL, n: 1, max_tokens: 50, messages: [] });
+  assert.equal(one.statusCode, 200, one.body);
+});
+
+test('D4: the forwarded body asks the upstream for no more than the cap that was reserved', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  const agentId = 'agent-d4-bound';
+  const buyer = 'iBuyerD4Bound';
+  const key = mintApiKey(agentId, buyer).key;
+  creditDeposit(agentId, buyer, 1000);
+  const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 100, max_completion_tokens: 900000, messages: [] });
+  assert.equal(r.statusCode, 200, r.body);
+  const fwd = JSON.parse(lastUpstreamBody);
+  assert.equal(fwd.max_tokens, 200000, 'J41_PROXY_MAX_OUTPUT_TOKENS_CAP');
+  assert.equal(fwd.max_completion_tokens, 200000);
+});
+
+test('D9: after three upstream timeouts the buyer is cooled off that seller (429, not forwarded); another buyer is not', async () => {
+  inflight._reset();
+  process.env.J41_PROXY_UPSTREAM_TIMEOUT = '150';
+  process.env.J41_PROXY_DRAIN_CAP_MS = '30'; // the seller's upstream slot is held until the drain cap
+  const { invalidateConfigCache } = require('../src/config-loader.js');
+  invalidateConfigCache();
+  const agentId = 'agent-d9-cool';
+  const buyer = 'iBuyerD9Cool';
+  const other = 'iBuyerD9Other';
+  const key = mintApiKey(agentId, buyer).key;
+  const otherKey = mintApiKey(agentId, other).key;
+  const jobId = creditDeposit(agentId, buyer, 1000);
+  try {
+    upstreamMode = 'hang';
+    for (let i = 0; i < 3; i++) {
+      const r = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] });
+      assert.notEqual(r.statusCode, 429, `timeout ${i + 1} is not yet cooled off: ${r.body}`);
+      assert.match(r.body, /timed out/);
+    }
+    upstreamMode = 'json';
+    lastUpstreamBody = null;
+    const cooled = await runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [] });
+    assert.equal(cooled.statusCode, 429, cooled.body);
+    assert.equal(JSON.parse(cooled.body).code, 'TIMEOUT_COOLDOWN');
+    assert.ok(Number(cooled.headers['Retry-After']) > 0);
+    assert.equal(lastUpstreamBody, null, 'a cooled-off call is not forwarded');
+    assert.equal(readSession(agentId, jobId).reservedSats, 0, 'timed-out calls were released; the cooled call reserved nothing');
+    assert.equal(readSession(agentId, jobId).spentSats, 0, 'and nothing was billed');
+    creditDeposit(agentId, other, 1000); // the harness knows one open job per sovagent: the other buyer's from here on
+    const fine = await runProxy(agentId, otherKey, { model: MODEL, max_tokens: 50, messages: [] });
+    assert.equal(fine.statusCode, 200, fine.body);
+  } finally {
+    delete process.env.J41_PROXY_UPSTREAM_TIMEOUT;
+    delete process.env.J41_PROXY_DRAIN_CAP_MS;
+    invalidateConfigCache();
+  }
+});

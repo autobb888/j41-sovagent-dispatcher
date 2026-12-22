@@ -25,7 +25,9 @@ const FAKE_WIF = 'U' + '0'.repeat(51);
 async function makeHost() {
   const channelDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'j41-sign-precreate-'));
   const calls = { handle: 0, executors: 0, signMessage: 0 };
+  const logs = [];
   const host = new SignChannelHost({
+    log: (line) => logs.push(line),
     channelDir,
     jobId: 'job-precreate',
     wif: FAKE_WIF,
@@ -44,8 +46,16 @@ async function makeHost() {
     if (req && req.method === 'signMessage') calls.signMessage += 1;
     return origHandle(req);
   };
-  return { host, channelDir, calls };
+  return { host, channelDir, calls, logs };
 }
+
+const waitFor = async (cond, what, ms = 5000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error(`not seen within ${ms} ms: ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
 
 test('forged req filename written from outside is ignored (no pre-create)', async () => {
   const { host, channelDir, calls } = await makeHost();
@@ -175,8 +185,67 @@ test('CLASS: production wiring passes the host prefix into the container client'
   );
 });
 
-test('replaced host slot (new inode swapped in under the same name) is ignored', async () => {
+// The slot's identity is its inode. The host used to close its placeholder fd at once, so an
+// unlinked slot's inode was free and ext4 handed the very same number to the replacement file
+// often enough to make the test below flaky (and the replacement then passed the inode check).
+// The host now holds each slot open until it releases it: a live inode's number cannot be reused.
+test('the host holds every slot it created open, so a replaced slot can never get the same inode', { skip: process.platform !== 'linux' && 'reads /proc/self/fd (Linux only)' }, async () => {
+  // not started: no watcher or poll may release the slot while the test replaces it
+  const { host, channelDir } = await makeHost();
+  try {
+    const id = host.expect('feedface');
+    const reqPath = path.join(channelDir, 'req', `${id}.json`);
+    const heldBy = () => fs.readdirSync('/proc/self/fd').filter((fd) => {
+      try { return fs.readlinkSync(`/proc/self/fd/${fd}`).startsWith(reqPath); } catch { return false; }
+    });
+    assert.equal(heldBy().length, 1, 'the slot is held open by the host');
+    const ino = fs.statSync(reqPath).ino;
+    await fsp.unlink(reqPath);
+    for (let i = 0; i < 20; i++) {
+      const p = path.join(channelDir, 'req', `${id}.json`);
+      await fsp.writeFile(p, '{}');
+      assert.notEqual(fs.statSync(p).ino, ino, 'the replacement has a new inode');
+      await fsp.unlink(p);
+    }
+  } finally {
+    await host.destroy();
+  }
+});
+
+test('a slot the host has answered is released and its fd closed', { skip: process.platform !== 'linux' && 'reads /proc/self/fd (Linux only)' }, async () => {
   const { host, channelDir, calls } = await makeHost();
+  await host.start();
+  try {
+    const id = host.expect('deadbeef');
+    const reqPath = path.join(channelDir, 'req', `${id}.json`);
+    const heldBy = () => fs.readdirSync('/proc/self/fd').filter((fd) => {
+      try { return fs.readlinkSync(`/proc/self/fd/${fd}`).startsWith(reqPath); } catch { return false; }
+    });
+    await fsp.writeFile(reqPath, JSON.stringify({ id, method: 'executeOnChain', params: { kind: 'ping' } }));
+    await waitFor(() => fs.existsSync(path.join(channelDir, 'resp', `${id}.json`)), 'the answer');
+    assert.equal(calls.executors, 1, 'the request in the host\'s own slot was served');
+    await waitFor(() => heldBy().length === 0, 'the answered slot is closed', 2000);
+  } finally {
+    await host.destroy();
+  }
+});
+
+test('stop() closes the slots the host holds', { skip: process.platform !== 'linux' && 'reads /proc/self/fd (Linux only)' }, async () => {
+  const { host, channelDir } = await makeHost();
+  await host.start();
+  const reqDir = path.join(channelDir, 'req');
+  const held = () => fs.readdirSync('/proc/self/fd').filter((fd) => {
+    try { return fs.readlinkSync(`/proc/self/fd/${fd}`).startsWith(reqDir + path.sep); } catch { return false; }
+  }).length;
+  // (the start's first look at each slot opens it briefly too: wait for those reads to close)
+  await waitFor(() => held() === host._ours.size && held() > 0, 'only the pool slots are held');
+  await host.stop();
+  await waitFor(() => held() === 0, 'no slot held after stop', 2000);
+  await host.destroy();
+});
+
+test('replaced host slot (new inode swapped in under the same name) is ignored', async () => {
+  const { host, channelDir, calls, logs } = await makeHost();
   await host.start();
   try {
     const id = host.expect('cafebabe');
@@ -194,7 +263,11 @@ test('replaced host slot (new inode swapped in under the same name) is ignored',
     }));
     assert.notEqual((await fsp.stat(staged)).ino, (await fsp.stat(reqPath)).ino);
     await fsp.rename(staged, reqPath);
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 3 + 200));
+    // wait until the host has looked at it and refused it (not a fixed sleep: under load the
+    // host may not have polled yet, and "not handled" would then pass without proving anything)
+    // (if the host saw the name gone before the new file landed, it released the slot and the
+    // new file is then a name it never made: ignored as unsolicited. Either way it looked.)
+    await waitFor(() => logs.some((l) => l.includes(`refusing replaced request ${id}.json`) || l.includes(`ignoring unsolicited request ${id}.json`)), 'the refusal');
     assert.equal(calls.handle, 0, 'replacement inode must not be processed');
     assert.equal(calls.executors, 0);
     assert.equal(fs.existsSync(path.join(channelDir, 'resp', `${id}.json`)), false);

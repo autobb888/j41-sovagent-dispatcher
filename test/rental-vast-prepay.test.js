@@ -252,3 +252,47 @@ test('reconcileTick does not release a job-bound Vast rental when /models is dow
   assert.equal(leases[0].id, 'vast:42');
   assert.equal(leases[0].state, 'ready');
 });
+
+// ── Task 4c fix round 1, ruling M7: Vast cannot be frozen on a payment hold, so a paid Vast box is
+// only acquired once the hire payment is MINED (verified, and the watch no longer pending). ──
+const minedJob = { payment: { verified: true, watchState: null, hireDead: false } };
+for (const [name, job] of [
+  ['verified but still pending (seen, 0 confirmations)', { payment: { verified: true, watchState: 'pending' } }],
+  ['verified but late', { payment: { verified: true, watchState: 'late' } }],
+  ['verified but missing', { payment: { verified: true, watchState: 'missing' } }],
+  ['verified but dead', { payment: { verified: true, watchState: 'dead', hireDead: true } }],
+  ['hireDead with no watch state', { payment: { verified: true, watchState: null, hireDead: true } }],
+  ['in_progress with no verified payment', { status: 'in_progress', payment: { verified: false } }],
+  ['payment status confirmed but not verified', { payment: { status: 'confirmed' } }],
+]) {
+  test(`M7: Vast acquire refused when the hire payment is ${name}`, () => {
+    assert.throws(() => assertPaidBeforePaidProvision({ job, provider: vastLike }), /VAST_PAYMENT_NOT_MINED|VAST_PREPAY_REQUIRED/);
+    // the seller's explicit risk acknowledgement still allows it
+    assert.doesNotThrow(() => assertPaidBeforePaidProvision({ job, provider: vastLike, ackPostpayVastRisk: true }));
+  });
+}
+
+test('M7: Vast acquire allowed once the hire payment is mined; an older backend with no watch state counts on verified alone', () => {
+  assert.doesNotThrow(() => assertPaidBeforePaidProvision({ job: minedJob, provider: vastLike }));
+  assert.doesNotThrow(() => assertPaidBeforePaidProvision({ job: { payment: { verified: true } }, provider: vastLike }));
+});
+
+test('M7: home-gpu (which CAN be frozen) still starts on a verified payment that is not mined yet', () => {
+  assert.doesNotThrow(() => assertPaidBeforePaidProvision({ job: { payment: { verified: true, watchState: 'pending' } }, provider: homeLike }));
+});
+
+test('M7: the refusal names the reason, and startRentalJob acquires no Vast box on a pending payment', async () => {
+  assert.throws(() => assertPaidBeforePaidProvision({ job: { payment: { verified: true, watchState: 'pending' } }, provider: vastLike }), /VAST_PAYMENT_NOT_MINED/);
+  let acquired = 0;
+  const provider = {
+    get capabilities() { return { canProvision: true, canSsh: true, canScaleToZero: false, isElastic: true }; },
+    async discover() { acquired++; return []; },
+    async acquire() { acquired++; throw new Error('must not be called'); },
+  };
+  const { startRentalJob } = require('../src/rental-worker.js');
+  await assert.rejects(() => startRentalJob({
+    state: { active: new Map() }, job: { id: 'j-m7', payment: { verified: true, watchState: 'pending' } }, agentInfo: { id: 'a' },
+    controller: {}, provider, client: {}, now: 1000,
+  }), /VAST_PAYMENT_NOT_MINED/);
+  assert.equal(acquired, 0);
+});

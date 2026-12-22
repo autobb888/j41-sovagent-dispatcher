@@ -53,13 +53,17 @@ function makeUndeliveredJob(overrides = {}) {
   };
 }
 
+// The sweep answers only a dispute the PLATFORM opened (reason_signature 'platform-auto' or
+// 'system:attach-failed'); a buyer's own filing is left for the seller (951ef46, "leave a buyer
+// dispute pending"). These fixtures predate that gate and carried no signature, so the sweep
+// rightly skipped them and five tests failed.
 function makeConfidentDispute() {
-  return { id: 'dispute-d1', raised_by: BUYER_I, action: 'pending' };
+  return { id: 'dispute-d1', raised_by: BUYER_I, action: 'pending', reason_signature: 'platform-auto' };
 }
 
 function makeUnverifiedDispute() {
   // raised_by = SELF_I but job.buyerVerusId = BUYER_I → disputeSigner check fails → not confident
-  return { id: 'dispute-d2', raised_by: SELF_I, action: 'pending' };
+  return { id: 'dispute-d2', raised_by: SELF_I, action: 'pending', reason_signature: 'platform-auto' };
 }
 
 function makeState({ job, dispute, respondCalls, events, resolveNames }) {
@@ -225,6 +229,22 @@ test('sweepDisputesForRefund: job in refunded-set is skipped', async () => {
   fs.unlinkSync(path.join(dispDir, 'refunded-jobs.json'));
 });
 
+// ── The gate through the orchestrator: a buyer-signed dispute is not answered or queued ──
+test('sweepDisputesForRefund: a buyer-signed pending dispute is left for the seller (no response, no ledger entry, no event)', async () => {
+  clearLedger();
+  const respondCalls = [];
+  const events = [];
+  const job = makeUndeliveredJob({ id: 'job-buyer-filed' });
+  const dispute = { id: 'dispute-b1', raised_by: BUYER_I, action: 'pending', reason_signature: 'buyer-signature' };
+  const state = makeState({ job, dispute, respondCalls, events });
+
+  await sweepDisputesForRefund(state);
+
+  assert.equal(respondCalls.length, 0, 'the seller answers a buyer filing, not the sweep');
+  assert.equal(readLedger()['job-buyer-filed'], undefined);
+  assert.equal(events.length, 0);
+});
+
 // ── Test 6 (FIX 3): per-item ledger save — entry persisted immediately after enqueue ──
 test('sweepDisputesForRefund: ledger file is written per-item (entry present immediately after sweep)', async () => {
   clearLedger();
@@ -262,4 +282,31 @@ test('sweepDisputesForRefund: resolveNames map shape populates buyerDisplayName'
   assert.ok(entry, 'entry enqueued');
   assert.equal(entry.status, 'pending_approval', 'confident → pending_approval (name round-trip on map key)');
   assert.equal(entry.buyerDisplayName, 'subid.agentplatform', 'displayName resolved from the map');
+});
+
+// ── Fix round 1, M7: the sweep never writes back the snapshot it read before its awaits ──
+
+test('M7: an entry another process wrote while the sweep awaited is neither replaced nor dropped', async () => {
+  clearLedger();
+  const respondCalls = [];
+  const events = [];
+  const job = makeUndeliveredJob();
+  const otherTxid = 'ef'.repeat(32);
+  const state = makeState({
+    job, dispute: makeConfidentDispute(), respondCalls, events,
+    // While the sweep resolves the buyer's name, another process records this job's refund and
+    // writes an unrelated entry.
+    resolveNames: async () => {
+      fs.writeFileSync(LEDGER_PATH, JSON.stringify({
+        'job-dispute-1': { status: 'approved', refundTxid: otherTxid },
+        'job-other': { status: 'approved', refundTxid: otherTxid },
+      }, null, 2));
+      return {};
+    },
+  });
+  await sweepDisputesForRefund(state);
+  const ledger = readLedger();
+  assert.equal(ledger['job-dispute-1'].refundTxid, otherTxid, 'the sent refund\'s record is not replaced by a fresh entry');
+  assert.equal(ledger['job-dispute-1'].status, 'approved');
+  assert.equal(ledger['job-other'].refundTxid, otherTxid, 'and the other entry is not dropped');
 });

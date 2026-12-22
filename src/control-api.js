@@ -198,9 +198,10 @@ function startControlApi(state, handlers, opts = {}) {
       }
       if (route === '/v1/leases') {
         // S5 — compute-supply leases. Empty array when [compute] is disabled.
-        const { getCurrentController } = require('./compute-supply');
+        const { getCurrentController, withoutSavedKeys } = require('./compute-supply');
         const ctrl = getCurrentController();
-        return sendJson(res, 200, { leases: ctrl ? ctrl.getLeases() : [] });
+        // Fix round 3 (M2): never serve the renter's saved authorized_keys copy.
+        return sendJson(res, 200, { leases: ctrl ? ctrl.getLeases().map(withoutSavedKeys) : [] });
       }
 
       return sendJson(res, 404, { error: `unknown endpoint: ${route}` });

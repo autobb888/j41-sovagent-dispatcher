@@ -19,23 +19,51 @@ const os = require('os');
 const { listHeldHires, dismissHeldHire } = require('./held-hires.js');
 const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
-const { listBlockedLocks } = require('./gate-reclaim.js');
+const { listBlockedLocks } = require('./steal-gate.js');
 const { sendHistoryUnserializedWrites } = require('./spend-policy.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
+/** What a daemon answers on its control socket between binding it and attaching its handlers. */
+const STARTING_ERROR = 'dispatcher is starting';
+/** A bind lock older than this was left by a process that died inside the bind. */
+const BIND_LOCK_STALE_MS = 30_000;
+
+function readFileOrNull(p) {
+  try { return String(fs.readFileSync(p, 'utf8')); } catch { return null; }
+}
+
 /**
- * Start the control plane server.
- * @param {object} state — dispatcher state (agents, active, available, queue, seen)
- * @param {object} handlers — { onShutdown: fn, getAgentSession: fn }
- * @returns {net.Server}
+ * Take the bind lock: `lockPath` holding `token`. A lock younger than `staleMs` is another
+ * dispatcher inside its own bind: refuse. An older one was left by a process that died there; it
+ * is replaced ONCE, through the shared takeover (steal-gate.takeOverStaleLock: inside a gate, by
+ * rename, and only while it still holds the bytes judged here), never by a bare unlink, which
+ * would let two starters each remove the other's fresh lock. Returns { ok } or { ok: false, reason }.
  */
-function startControlServer(state, handlers) {
-  // Clean up stale socket
-  try { if (fs.existsSync(SOCKET_PATH)) fs.unlinkSync(SOCKET_PATH); } catch {}
+function takeBindLock(lockPath, token, staleMs) {
+  const sg = require('./steal-gate');
+  if (sg.publishExclusive(lockPath, token)) return { ok: true };
+  const raw = readFileOrNull(lockPath);
+  let age = null;
+  try { age = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { age = null; }
+  if (raw === null || age === null || !Number.isFinite(age) || !(age >= staleMs)) {
+    return { ok: false, reason: `another dispatcher is starting (${lockPath} is held${age !== null && Number.isFinite(age) ? `, ${Math.max(0, Math.round(age / 1000))}s old` : ''})` };
+  }
+  // Still the lock judged above? Its bytes name its writer (a token is random): a lock another
+  // starter put there since is a live bind, however this one's age read.
+  const stillThatLock = (cur) => cur === raw;
+  if (sg.takeOverStaleLock(lockPath, token, stillThatLock, { label: 'control socket bind', log: { error() {} } })) return { ok: true };
+  return { ok: false, reason: `another dispatcher is starting (the old lock ${lockPath} was not ours to replace: another start is replacing it, or has)` };
+}
 
-  const startedAt = Date.now();
+/** Release the bind lock: remove it only while it is still ours. */
+function releaseBindLock(lockPath, token) {
+  if (readFileOrNull(lockPath) !== token) return;
+  try { fs.unlinkSync(lockPath); } catch { /* gone */ }
+}
 
+/** The control server. Until attachControlHandlers runs, every line is answered "starting". */
+function createControlServer() {
   // Audit 2026-06-02 M-DISPATCHER-ddos-1: bound the per-connection input
   // buffer. Without this a client could send 1 GB of arbitrary bytes with no
   // newline and OOM the dispatcher. Default 64 KB is way above the largest
@@ -58,6 +86,14 @@ function startControlServer(state, handlers) {
         buf = buf.slice(idx + 1);
         if (!line) continue;
 
+        const attached = server._j41Attached;
+        if (!attached) {
+          // Bound, not serving yet: `start` is still loading. Visible to a second `start` (its
+          // probe connects), and honest to `ctl`.
+          conn.write(JSON.stringify({ error: STARTING_ERROR }) + '\n');
+          continue;
+        }
+
         let cmd;
         try {
           cmd = JSON.parse(line);
@@ -66,7 +102,7 @@ function startControlServer(state, handlers) {
           continue;
         }
 
-        handleCommand(cmd, state, handlers, startedAt)
+        handleCommand(cmd, attached.state, attached.handlers, attached.startedAt)
           .then((result) => {
             conn.write(JSON.stringify(result) + '\n');
           })
@@ -77,16 +113,92 @@ function startControlServer(state, handlers) {
     });
     conn.on('error', () => {}); // ignore client disconnect
   });
+  server._j41Attached = null;
+  return server;
+}
 
-  server.listen(SOCKET_PATH, () => {
+/**
+ * Fix round 4, F1: bind the control socket, as the FIRST thing a daemon does to ~/.j41. A second
+ * `start` finds a running dispatcher by connecting here (daemon-guard.probeControlSocket), so the
+ * socket has to be up before the minutes of boot work (capability loads, the boot refund drain,
+ * crash recovery), not after them.
+ *
+ * Under a short exclusive lock (`<socket>.lock`):
+ *  1. probe the socket again: a daemon answering there is live → refuse;
+ *  2. only a stale socket (no file, or nobody listening) is unlinked, and only while the lock is
+ *     still ours;
+ *  3. listen, and wait for 'listening'. A listen error refuses.
+ * The lock check, the unlink and the listen run in one synchronous stretch.
+ *
+ * Resolves { ok: true, server } or { ok: false, code, reason }; never rejects. A caller that gets
+ * ok: false must not run (fail closed).
+ */
+async function bindControlSocket({
+  socketPath = SOCKET_PATH, lockPath = `${socketPath}.lock`, staleMs = BIND_LOCK_STALE_MS,
+  probe = null, probeTimeoutMs = 2000,
+} = {}) {
+  const token = require('./steal-gate').ownerToken();
+  let lock;
+  try {
+    lock = takeBindLock(lockPath, token, staleMs);
+  } catch (e) {
+    return { ok: false, code: 'LOCK_FAILED', reason: `the bind lock ${lockPath} could not be taken (${(e && e.message) || e})` };
+  }
+  if (!lock.ok) return { ok: false, code: 'STARTING', reason: lock.reason, lockPath };
+  try {
+    const probeFn = probe || require('./daemon-guard').probeControlSocket;
+    let seen;
+    try { seen = await probeFn(socketPath, { timeoutMs: probeTimeoutMs }); } catch (e) { seen = { live: true, code: (e && e.code) || 'PROBE_FAILED' }; }
+    if (!seen || seen.live !== false) {
+      const code = (seen && seen.code) || 'UNKNOWN';
+      return { ok: false, code: 'LIVE', probe: code, reason: `another dispatcher answers on ${socketPath} (${code})` };
+    }
+    // The probe was awaited. A lock that is no longer ours was judged stale and taken over (this
+    // process stood still for 30 s): its new holder may be binding right now.
+    if (readFileOrNull(lockPath) !== token) {
+      return { ok: false, code: 'LOCK_LOST', reason: `the bind lock ${lockPath} was taken over while this dispatcher checked the socket` };
+    }
+    try {
+      fs.unlinkSync(socketPath);
+    } catch (e) {
+      if (!(e && e.code === 'ENOENT')) {
+        return { ok: false, code: 'UNLINK_FAILED', reason: `the stale socket ${socketPath} could not be removed (${(e && e.message) || e})` };
+      }
+    }
+    const server = createControlServer();
+    const failure = await new Promise((resolve) => {
+      server.once('error', (e) => resolve(e || new Error('listen failed')));
+      server.once('listening', () => resolve(null));
+      try { server.listen(socketPath); } catch (e) { resolve(e || new Error('listen failed')); }
+    });
+    if (failure) {
+      try { server.close(); } catch { /* never bound */ }
+      return { ok: false, code: 'LISTEN_FAILED', reason: `could not listen on ${socketPath} (${failure.code || failure.message})` };
+    }
     // Restrict socket permissions to owner only
-    try { fs.chmodSync(SOCKET_PATH, 0o600); } catch {}
-    console.log(`[Control] Listening on ${SOCKET_PATH}`);
-  });
+    try { fs.chmodSync(socketPath, 0o600); } catch {}
+    server.on('error', (err) => {
+      console.error(`[Control] Server error: ${err.message}`);
+    });
+    console.log(`[Control] Listening on ${socketPath}`);
+    return { ok: true, server };
+  } finally {
+    releaseBindLock(lockPath, token);
+  }
+}
 
-  server.on('error', (err) => {
-    console.error(`[Control] Server error: ${err.message}`);
-  });
+/**
+ * Attach the dispatcher's state and handlers to a bound control server, and start the health
+ * endpoint. Until this runs the socket answers "dispatcher is starting".
+ * @param {net.Server} server — from bindControlSocket
+ * @param {object} state — dispatcher state (agents, active, available, queue, seen)
+ * @param {object} handlers — { onShutdown: fn, getAgentSession: fn }
+ * @returns {net.Server}
+ */
+function attachControlHandlers(server, state, handlers) {
+  if (!server || typeof server.listen !== 'function') throw new Error('attachControlHandlers: no bound control server');
+  const startedAt = Date.now();
+  server._j41Attached = { state, handlers, startedAt };
 
   // HTTP health check on port 9842 (for Docker/k8s/monitoring)
   const http = require('http');
@@ -655,9 +767,10 @@ async function handleCommand(cmd, state, handlers, startedAt) {
 
     case 'leases': {
       // S5 — compute-supply leases. Empty when [compute] is disabled.
-      const { getCurrentController } = require('./compute-supply');
+      // Task 4c item 9: never the renter's saved authorized_keys copy (as /v1/leases).
+      const { getCurrentController, withoutSavedKeys } = require('./compute-supply');
       const c = getCurrentController();
-      return { leases: c ? c.getLeases() : [] };
+      return { leases: c ? c.getLeases().map(withoutSavedKeys) : [] };
     }
 
     case 'inbox-redrive': {
@@ -829,14 +942,14 @@ async function handleCommand(cmd, state, handlers, startedAt) {
  * @param {object} cmd — command object (e.g. { action: 'status' })
  * @returns {Promise<object>} — response
  */
-function sendCommand(cmd) {
+function sendCommand(cmd, socketPath = SOCKET_PATH) {
   return new Promise((resolve, reject) => {
-    if (!fs.existsSync(SOCKET_PATH)) {
+    if (!fs.existsSync(socketPath)) {
       reject(new Error('Dispatcher is not running (no control socket)'));
       return;
     }
 
-    const client = net.createConnection(SOCKET_PATH, () => {
+    const client = net.createConnection(socketPath, () => {
       client.write(JSON.stringify(cmd) + '\n');
     });
 
@@ -867,7 +980,9 @@ function sendCommand(cmd) {
 }
 
 /**
- * Clean up the socket file on shutdown.
+ * Close the control server on shutdown. Closing a listening server removes its socket file
+ * (libuv unlinks it). Nothing else is unlinked here (fix round 4, F1): a path this process does
+ * not listen on may be another dispatcher's live socket.
  */
 function stopControlServer(server) {
   if (server) {
@@ -879,13 +994,15 @@ function stopControlServer(server) {
       try { server._healthServer.close(); } catch { /* never bound */ }
     }
   }
-  try { if (fs.existsSync(SOCKET_PATH)) fs.unlinkSync(SOCKET_PATH); } catch {}
 }
 
 module.exports = {
   SOCKET_PATH,
   CTL_COMMANDS,
-  startControlServer,
+  bindControlSocket,
+  attachControlHandlers,
+  STARTING_ERROR,
+  BIND_LOCK_STALE_MS,
   stopControlServer,
   sendCommand,
   // Read-model builders — shared with src/control-api.js (WP-D1)

@@ -11,7 +11,12 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
   - **Poll mode** (default) -- periodically polls the J41 API. Staggered 500ms between agents, with the
     interval scaling as `max(60s, agents x 1s)`. See [Scale](#scale) for the measured ceiling — the
     practical limit is API latency, not the interval.
-  - **Webhook mode** -- event-driven via HTTP webhooks. Requires a publicly reachable URL.
+  - **Webhook mode** -- event-driven via HTTP webhooks. Requires a publicly reachable URL. While it
+    runs in webhook mode, the dispatcher keeps each agent's J41 webhook enabled: at every start it
+    re-sends the agent's secret (`agents/<id>/webhook-config.json`) and re-enables the hook, even one
+    its owner disabled. To stop deliveries, run in poll mode (no `--webhook-url`) or stop the
+    dispatcher. A J41 backend older than the client-secret fix ignores the secret: the dispatcher
+    prints a WARNING and that agent runs on poll alone.
 - **PID file** -- prevents duplicate dispatcher processes. New instance auto-kills previous.
 - **TOML config** -- reads `~/.j41/dispatcher/config.toml` at startup (mode 0600). Legacy `.env` files are auto-migrated on first start.
 - **Workspace/jailbox (parked — opt-in)** -- the direct-file-access jailbox is **default-off** in favour of deliver-and-review; every entry point refuses to start a session until you set `JAILBOX_ENABLED=1` (see [JAILBOX_PARKED.md](JAILBOX_PARKED.md)). When re-enabled, the job-agent polls workspace status and connects automatically (no IPC required in Docker mode).
@@ -45,6 +50,60 @@ j41-dispatcher doctor
 ```
 
 Windows: Docker Desktop **WSL2**, then the Linux installer inside Ubuntu. See `scripts/install.ps1`.
+
+## Upgrading
+
+Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
+
+0. **Choose when to stop: a stop ends every live hire.** Since 2.38.0 a hire lasts its listing's
+   length (up to 7 days), and the dispatcher does not keep a hire across a restart:
+   - a **graceful stop** (`j41-dispatcher ctl shutdown`, `docker stop`, Ctrl+C) tells every worker
+     to deliver now. Each live hire ends early as delivered; the seller keeps the payment and the
+     buyer loses the time that was left;
+   - a **crash**, a kill, or a drain that does not finish within the drain timeout
+     (`drainTimeoutMin`, default 2 × `jobTimeoutMin`) leaves the hires in progress to crash
+     recovery at the next start, which queues a refund for each (the agent's `systemCrashRefund`
+     policy, default 100%).
+
+   Restart when no long hire is running (`j41-dispatcher ctl jobs` lists them).
+1. **Stop every dispatcher that shares this `~/.j41`**: the host process *and* every container
+   that mounts the same directory (`j41-dispatcher ctl shutdown`, or `docker stop` the
+   container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
+   `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
+   beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
+2. Install the new version (`npm install -g @junction41/dispatcher`).
+3. **Rebuild the job image**, before step 4: `j41-dispatcher build-image --force`. Nothing
+   detects a stale image; an old one runs the old worker. Since 2.38.0 a stale image costs
+   hires: the old worker's own 60-minute job timeout kills every hire that runs longer, it exits 1
+   every 60 minutes, and after 3 crashes the dispatcher refunds the job as abandoned.
+4. `j41-dispatcher start`.
+
+Platform operators: the backend is deployed **before** the dispatcher (the backend repo's
+`docs/deploy/2026-12-payment-integrity.md` has the order, the migrations and the rollback steps).
+
+**2.38.0 is the minimum dispatcher for the hire-duration backend.** An older dispatcher's worker
+still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
+reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out),
+and it does not run a hire to its listed length. Sellers should upgrade before the backend's hire
+clock is relied on.
+
+### Money left on file
+
+Every outbound payment is written to disk before it is sent and kept until the platform records
+it. A command that finds one on file refuses to pay again and says what to do. The tools:
+
+| On file | Where | Clear it with |
+|---|---|---|
+| A buyer payment, extension or rework payment whose outcome is unknown | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | `pay` / `extend` / `pay-rework` with `--txid <txid>` if it is in the wallet, `--force` only once you are sure it never left |
+| A payment the platform refused | same | `--clear-refused` (prints the txid, asks at a terminal) |
+| A deposit sent but not reported | same (`dep:<seller>`) | `report-deposit --txid <txid>`, or `deposit --clear-unreported` |
+| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds unblock <job>`, only after confirming on-chain it did not arrive |
+
+A lock left by a process in another pid namespace (a host CLI or another container) counts as
+running, because its pid cannot be checked from here. If one is held for more than a minute, the
+message names the file; delete it once no dispatcher command is running in that container or on
+that host. `~/.j41/dispatcher/daemon-boots.json` records each daemon boot so a restarted one can
+tell its own earlier locks from a live peer's; do not edit it.
 
 ## Quick Start
 
@@ -1104,7 +1163,10 @@ On `SIGINT` (Ctrl+C), `SIGTERM`, or `ctl shutdown`:
 3. Each job-agent delivers current work, notifies the buyer, submits attestation
 4. Waits up to 30s for clean exit, then SIGTERM -> SIGKILL
 5. Marks all agents offline on platform
-6. Clears active-jobs.json and exits
+6. Clears active-jobs.json, waits up to 2 s for the last-good leases copy, and exits
+
+A signal during boot (before the dispatcher is up) exits at once with 130 / 143: nothing is
+running yet that a drain could finish, and a refund cut short leaves its in-flight marker.
 
 ## Security
 

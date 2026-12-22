@@ -27,14 +27,44 @@ function assertProviderCanSsh(provider) {
 // Vast (canProvision && isElastic) starts billing Alice on acquire. Refuse until
 // the buyer payment is verified, unless she persisted rentalAckPostpayVastRisk.
 // home-gpu is canProvision true, isElastic false → skip (no outbound USD).
+//
+// Task 4c fix round 1 (ruling M7): a box that costs the seller money by the hour cannot be
+// frozen on a payment hold (Vast has no freeze and no access revoke here), so it is acquired
+// only once the hire payment is MINED: payment.verified, and the backend's payment watch no
+// longer shows it pending / late / missing / dead (payment.watchState, payment.hireDead). A
+// verified payment that is still unconfirmed waits; the poll starts the job once it is mined.
+// ackPostpayVastRisk is the seller's explicit acceptance of that risk.
+function hirePaymentMined(job) {
+  const pay = job && job.payment;
+  if (!pay || pay.verified !== true) return false;
+  if (pay.hireDead === true) return false;
+  return pay.watchState == null;
+}
+
 function assertPaidBeforePaidProvision({ job, provider, ackPostpayVastRisk, allowUnpriced }) {
   const { jobPaymentReady } = require('./job-payment');
-  if (jobPaymentReady(job, { allowUnpriced: !!allowUnpriced })) return;
   if (ackPostpayVastRisk) return;
   const outbound = !!(provider && provider.capabilities && provider.capabilities.canProvision && provider.capabilities.isElastic);
+  const ready = jobPaymentReady(job, { allowUnpriced: !!allowUnpriced });
   if (outbound) {
-    throw new Error('VAST_PREPAY_REQUIRED: refusing Vast acquire before payment_verified');
+    // Follow-ups round 2 (F4, F5): both refusals carry a code, and `noPayment` when the hire has
+    // no payment to wait for (free, or no payment record): the caller skips the start without
+    // throwing and tells the seller what to do. A free Vast rental is the seller's explicit
+    // choice (ackPostpayVastRisk): the seller would be paying Vast for it.
+    const refuse = (code, message) => {
+      const err = new Error(`${code}: ${message}`);
+      err.code = code;
+      err.noPayment = !(job && job.payment) || !(Number(job && job.amount) > 0);
+      return err;
+    };
+    if (!ready) throw refuse('VAST_PREPAY_REQUIRED', 'refusing Vast acquire before payment_verified');
+    if (!hirePaymentMined(job)) {
+      const pay = (job && job.payment) || {};
+      throw refuse('VAST_PAYMENT_NOT_MINED', `refusing Vast acquire until the hire payment is mined (verified=${pay.verified === true}, watch=${pay.hireDead === true ? 'dead' : (pay.watchState || 'none')}); a Vast box cannot be paused on a payment hold`);
+    }
+    return;
   }
+  if (ready) return;
   throw new Error('PREPAY_REQUIRED: refusing rental acquire before payment_verified');
 }
 
@@ -88,7 +118,32 @@ function rentalExtensionGrant({ amount, periodAmount, periodMin } = {}) {
 // Acquire a rental lease for a job: canSsh-gated, on-demand pinned (a Cat-1 rental
 // must not be reclaimed mid-hour), job-bound with an expiry. Returns the lease plus
 // the credentials deliverable the (owner-reviewed) worker hook will hand to the buyer.
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, periodAmount = null, providerName, now = Date.now(), waitOpts = {} }) {
+// WS4: the lease length is the job's lease hours (J41 jobs.lease_hours: listing period x
+// periods, grown by paid extensions) when present, else the listing period. Never the amount.
+function rentalLeaseMinutes(job, periodMin) {
+  const h = Number(job && job.leaseHours);
+  if (job && job.leaseHours != null && Number.isFinite(h) && h > 0) return Math.round(h * 60);
+  return periodMin;
+}
+
+// Item 23: the paid extensions the lease length (job.leaseHours) already counts, recorded as
+// applied, so extendLease (idempotent by id) never adds them again, and a reversal of one takes
+// its time back. [{ extensionId, ms }] → { appliedExtensions, extensionMs }; nothing → nothing.
+function countedExtensions(paid) {
+  const list = Array.isArray(paid) ? paid.filter((x) => x && x.extensionId) : [];
+  if (!list.length) return {};
+  const extensionMs = {};
+  for (const x of list) extensionMs[String(x.extensionId)] = Number(x.ms);
+  return { appliedExtensions: list.map((x) => String(x.extensionId)), extensionMs };
+}
+
+function leaseNotSaved() {
+  const err = new Error('RENTAL_LEASE_NOT_SAVED: the rental\'s lease could not be written to disk, so the rental was not started (a restart would have removed the box under the renter). No credential was sent; the box is released. Check the dispatcher directory (disk space, file ownership).');
+  err.code = 'RENTAL_LEASE_NOT_SAVED';
+  return err;
+}
+
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -99,23 +154,65 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   const pending = await controller.acquireUnderCeiling(provider, cand, {
     agentId, providerName, jobId, interruptible: false,
   });
-  const expiresAt = now + jobTimeoutMin * 60000;
-  const ready = await provider.waitReady(pending, { timeoutMs: 300000, readyFor: 'ssh', ...waitOpts });
+  // jobTimeoutMin is the listing PERIOD (extension pricing unit); leaseMin the bought length.
+  const leaseLenMin = Number(leaseMin) > 0 ? Number(leaseMin) : jobTimeoutMin;
+  const expiresAt = now + leaseLenMin * 60000;
+  // Round 4 (I-1b): when the lease file cannot be written at all, the start is refused HERE,
+  // before a jail is created (or a Vast box waited on for minutes): the `ready` write below
+  // could not succeed either. The pending lease is released (the card, a Vast instance).
+  if (controller.recordLeaseChecked(pending, provider, agentId, { providerName }).saved !== true) {
+    try { await controller.releaseLease(pending); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that could not be saved could not be released (${(re && re.message) || re})`);
+    }
+    throw leaseNotSaved();
+  }
+  // Follow-ups round 2 (F6a): a start that fails (the freezer self-test, a daemon error) releases
+  // its pending lease at once. Left for the reconcile, a dead pending lease counts against the
+  // spend ceiling until the next tick. A release that fails stays release-pending (retried).
+  let ready;
+  try {
+    ready = await provider.waitReady(pending, {
+      timeoutMs: 300000,
+      readyFor: 'ssh',
+      // Round 3 (P1): the jail's id is written to the lease file the moment the jail exists.
+      onContainerId: (containerId) => { if (typeof controller.noteLeaseContainer === 'function') controller.noteLeaseContainer(pending.id, containerId); },
+      ...waitOpts,
+    });
+  } catch (e) {
+    try { await controller.releaseLease(pending); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that failed could not be released (${(re && re.message) || re})`);
+    }
+    throw e;
+  }
   // rentalPeriodMin/rentalPeriodAmount travel ON THE LEASE (which is persisted), not in
   // process memory: a mid-session extension arriving after a dispatcher restart still needs
   // the exchange rate that was agreed at hire, and jobs.amount is mutated by every paid
   // extension so it cannot be read back as the original period price.
-  const lease = controller.recordLease(
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null },
+  const recorded = controller.recordLeaseChecked(
+    // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
+    // after a restart). They are recorded only: the dispatcher has no confidential compute or
+    // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
+    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions) },
     provider, agentId, { providerName },
   );
+  const lease = recorded.lease;
+  // Round 4 (I-1b): the `ready` lease must be ON DISK before any credential leaves. The file
+  // would otherwise still say `pending` (or nothing), and the next boot releases a pending
+  // lease and removes its jail: a delivered, paid box destroyed by a restart. A start whose
+  // ready write failed is refused and its box released now, while nobody holds a credential.
+  if (recorded.saved !== true) {
+    try { await controller.releaseLease(lease); } catch (re) {
+      console.error(`[Rental] ${jobId}: the lease of a start that could not be saved could not be released (${(re && re.message) || re})`);
+    }
+    throw leaseNotSaved();
+  }
   // M4 — never hand degraded / ssh:null / credential-less SSH to a paying buyer. Release + fail.
   if (lease.state !== 'ready' || !hasSshCredential(lease.ssh)) {
     await controller.releaseLease(lease);
     throw new Error('RENTAL_NOT_READY: the rental box did not come up in time (released; no charge should stand)');
   }
   try {
-    return { lease, deliverable: formatRentalDeliverable(lease, { jobTimeoutMin }) };
+    return { lease, deliverable: formatRentalDeliverable(lease, { jobTimeoutMin: leaseLenMin }) };
   } catch (e) {
     await controller.releaseLease(lease);
     throw e;
@@ -123,7 +220,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
 }
 
 module.exports = {
-  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision,
-  hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease,
+  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision, hirePaymentMined,
+  hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease, rentalLeaseMinutes,
   rentalExtensionGrant,
 };

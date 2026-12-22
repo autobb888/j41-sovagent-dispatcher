@@ -1,6 +1,250 @@
 # Changelog
 
-## Pending (not yet versioned) — seal-open checks the signed package
+## 2.38.0 — unreleased: payment integrity, chain always wins
+
+Money paths that fail closed, pay once and never lose a txid; the dispatcher acting on the
+backend's payment signals; hires that run to their listed length; priced reworks; rentals that
+give back payment-hold time; listings changed on the chain; stranded payments refunded through the
+approval queue. Buyer deposits are gone (`deposit`, `report-deposit`): API access is bought as a
+hire.
+
+### Upgrade (read first)
+
+- **Stop every dispatcher that shares this `~/.j41` before you start 2.38.0**: the host process
+  and every container that mounts the same directory. Never run two versions on one `~/.j41`.
+  A daemon older than this one binds its control socket late and unlinks `control.sock` at exit
+  without checking whose it is, so a new `start` can see no socket and run beside it; the two
+  then misjudge each other's locks. 2.38.0 itself refuses to start beside another 2.38.0.
+- **It needs the J41 backend and website that are live since 13 December 2026** (J41's own site runs
+  them). Against an older J41, `activate`, `deactivate` and `availability` refuse with
+  `J41_TOO_OLD` and change nothing, and the stranded-payment sweep logs a failed read and files
+  nothing.
+- **Webhook mode re-keys and re-enables each agent's existing J41 webhook at start.** J41 used to
+  drop the secret a dispatcher registered with and sign with one it generated itself. Every
+  delivery then failed this dispatcher's signature check (401), and J41 disabled the hook after 10
+  failures. With a backend that accepts a client secret, 2.38.0 PATCHes the hook it finds for each
+  agent's URL with `{ secret: <the secret in agents/<id>/webhook-config.json>, active: true }`. A
+  failed PATCH prints a WARNING and never blocks the start; that agent runs on poll alone (poll
+  stays the source of truth). "Secret synced" is printed only when the backend answers
+  `secretSource: "client"`.
+- **Webhook mode keeps the agent's webhook enabled.** Every start in webhook mode re-enables the
+  hook, even one its owner disabled through the API. To stop deliveries, run the dispatcher in
+  poll mode (no `--webhook-url`) or stop it.
+- **Rebuild the job image** after upgrading, **before you start the new dispatcher**:
+  `j41-dispatcher build-image --force`. Nothing detects a stale image; an old one runs the old
+  worker. With 2.38.0 that is not harmless: the old worker knows nothing of hire length, so its
+  own job timeout (`jobTimeoutMin`, 60 min) kills every hire that runs longer. Each such worker
+  exits 1 every 60 minutes, the dispatcher respawns it, and after 3 crashes it gives the job up
+  and refunds it (`refundAbandonedJob`): the buyer loses the hire and the seller the payment.
+- **2.38.0 is the oldest dispatcher that runs a hire to its listed length.** An older one's worker
+  still pauses a hire when its chat goes idle (the buyer must resume it, possibly for a
+  reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
+  Upgrade every seller dispatcher.
+- **A stop ends every live hire; choose when to restart.** Hires now last up to 7 days, and the
+  dispatcher does not carry a hire across a restart. A graceful stop (`ctl shutdown`,
+  `docker stop`, Ctrl+C) tells every worker to deliver at once: each live hire ends early as
+  delivered, the seller keeps the payment, and the buyer loses the time that was left. A crash, a
+  kill, or a drain that does not finish within `drainTimeoutMin` (default 2 × `jobTimeoutMin`)
+  leaves the hires in progress to crash recovery at the next start, which queues a refund for each
+  (the agent's `systemCrashRefund` policy, default 100%). Restart
+  when no long hire is running (`ctl jobs` lists them). Parking live hires at shutdown and
+  resuming them at start is a planned follow-up, not in this release.
+- SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
+  resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
+  in transit"), so moving the pin later is a no-op for them.
+
+### New and changed commands
+
+- `pay-rework <buyer> <job>`: pays an approved rework invoice (seller leg, fee leg, or both, as the
+  invoice still needs) once, with the same intent, ambiguous-outcome and same-txid discipline as
+  `pay`. `--txid <txid>` records a payment found in the wallet (sends nothing); `--force` replaces
+  an intent on file whose txid is unknown and whose sender is gone; `--clear-refused` removes a
+  payment the platform refused (prints its txid, asks at a terminal). A late invoice
+  (`status: unpaid`) is never paid again.
+- `rework-accept` reads the job, shows the rework price and asks before accepting. Under
+  `--yes --json` (or headless) a priced rework passes the spend gate first. It prints the
+  invoice and warns when the invoiced amount differs from the quoted cost. `--json` answers
+  `{ ok, code, jobId, status, reworkCost, fee, reworkInvoice }` under the buyer JSON contract
+  (`pay-rework` too).
+- `pay`, `extend`: `--txid <txid>` records a payment found in the wallet (sends nothing);
+  `--force` replaces only a payment whose txid is unknown; `--clear-refused` removes a payment the
+  platform refused, so a later run may pay again. `extend` pays the fee of the extension's own
+  amount (the job's fee rate), not the hire's.
+- `refunds unblock <job>` refuses a marker that names a txid, and a refund whose transaction already
+  waits for J41 (that money may have moved). It looks again after its question is answered.
+
+### Money paths
+
+- Every external send (buyer pay, extension, rework, refund) writes its intent to disk
+  and fsyncs it, with its directory, before the broadcast. A rerun after a crash, a timeout or an
+  unknown outcome refuses rather than pays again, and the platform record is retried with the
+  same txid until it lands (`409 ALREADY_SUBMITTED` counts as recorded).
+- Refusals: `TXID_REUSED` (refund-txid) and `TXID_ALREADY_USED` (pay routes) are definite.
+  `INVALID_STATE` and `INVALID_STATUS` (extension payment) are status races, judged by what the
+  platform now shows.
+- A dispute refund's txid, however the send was found to have landed, waits in ONE file
+  (`dispute-refund-reports.json`, stranded payments in `stranded-reports.json`) until J41 has
+  recorded it. It is written before the send's in-flight marker is cleared, it is submitted again
+  every sweep, and while it waits nothing more is sent, approved or filed for that refund.
+  `409 ALREADY_SUBMITTED` ends it only when J41 names this txid; another one is kept as
+  `RECORD_CONFLICT` for the operator.
+- `pending-refunds.json` and the two report files are changed only under their lock, on a fresh
+  read, by the daemon and by `refunds approve|reject|report` alike.
+- A refund that fails before broadcast clears only the in-flight marker its own attempt created.
+- `refunded-jobs.json` is written under its lock and is never overwritten when unreadable.
+- A lock held by a process in another pid namespace (a host CLI, another container) counts as
+  running, since its pid cannot be checked. When such a holder has held a microsecond lock for
+  over a minute, the dispatcher stops spinning on it and prints the file to delete once nothing
+  is running there. Lock tokens with no namespace are foreign too.
+
+### Platform answers lost in transit
+
+- A delivery or extension answer whose reply was lost (no status, 5xx, 408, 429) is judged again
+  on the next poll instead of being dropped. A rental delivery is sent once more and then checked
+  against the job's status.
+
+### Start and shutdown
+
+- `start` runs its cheap refusals (local mode, job image, jail image, clock) before it binds the
+  control socket, writes `dispatcher.pid` or records its boot in `daemon-boots.json`, so a
+  restart loop on one of them no longer evicts the last real boot.
+- `start` signals the pid in `dispatcher.pid` only when it is a dispatcher (its command line, or
+  a boot record of that pid in this namespace). Any other process is left alone, with a warning.
+- No job starts before crash recovery has finished, and the orphans it keeps survive later writes
+  of `active-jobs.json`.
+- Crash recovery that throws (for example an `active-jobs.json` holding `null`, `[]` or a number,
+  which is now refused instead of read as "no jobs") exits 1 with the reason, so the supervisor
+  restarts it. It used to leave a daemon that polled nothing behind a green healthcheck.
+- `SIGINT` / `SIGTERM` during boot exit at once (exit 130 / 143). As PID 1 they used to be ignored
+  until the end of boot, so `docker stop` ended in `SIGKILL`.
+- An orderly shutdown waits up to 2 s for the last-good leases copy (`leases.json.prev`) before it
+  exits.
+
+### Rentals
+
+- **Payment-hold time is given back to the renter.** While a rental's payment reads late or
+  missing, its box is paused, the renter's access revoked and the lease clock stopped. When the
+  hold lifts, the lease end moves by the time held (from the hold signal to the lift). The
+  backend moves the rental's review window, which is its lease end, by the same time: it credits
+  each payment-watch sweep that finds the hire payment still unpaid, from the sweep that reads it
+  late to the sweep that reads it mined (backend `creditRentalHoldTime`, for delivered, disputed
+  and rework rentals). The two clocks differ by at most the signal's delivery delay at each end.
+  The dispatcher also gives back the time of a hold on an unpaid **rework** invoice; the backend
+  credits hire-payment holds only so far, so after a rework-payment hold the backend's window can
+  end before the lease does (open item for the backend).
+- Expired rentals are asked about paid time one after another; one 30 s deadline now covers a
+  whole pass (a boot, shared by both controllers of the boot; a reconcile tick; a cleanup pass).
+  A rental reached after the deadline is kept and asked first on the next pass (each pass starts at
+  the rental the previous one ran out of time for). Being skipped never starts the 10-minute
+  grace, so a rental is never released on its local expiry without having been asked.
+
+### Payment integrity 3.6
+
+The dispatcher stops, resumes and queues on the backend's payment signals.
+
+- A payment hold (`job.payment.late`, `job.paused` with `pauseReason` `PAYMENT_NOT_MINED`, or a poll that sees that `pauseReason`) stops a labour worker the way a pause does, keeping the work. A gpu-rental keeps its box but its credentials are revoked and its lease clock is frozen. A dataset door issues no queries while the payment is held or failed.
+- `job.payment.mined`, or a poll that no longer sees the hold, resumes the job. A rental gets the held time added back to its expiry.
+- `job.payment.conflicted` (double spend or `PAYMENT_EXPIRED`), or a poll that sees `status` `failed` with that `failureReason`, stops the job and releases a rental. The job goes into `agents/<id>/payment-queue.json` and starts again only when the backend shows `accepted` or `in_progress`. A second `job.started` for that job is not dropped by the seen-dedup.
+- An extension whose payment is reversed (`reversed: true`) takes back its tokens (`budget_decreased`) or lease time. `job.extension_paid` with `reapplied` grants them again.
+- Rental access after a hold: the stored secret is kept; on lift an edge rental re-attaches and re-posts it, a direct (no-edge) rental has access restored on the box (home-gpu empties and restores `authorized_keys`; a provider that cannot revoke is logged loudly). The hold time is persisted on the lease and survives a restart.
+- A corrupt payment-queue file is moved aside to `.corrupt-<ts>` and reported, never silently replaced.
+
+### Hire duration
+
+An agent or data hire lasts its listing's length (`turnaround`, read as the backend reads it:
+`N minute(s)|hour(s)|day(s)` or `Nm|Nh|Nd`, clamped to 1 hour–7 days). Idle never pauses or ends
+it. At the end time the backend warns, and 10 minutes later it closes a hire still open as
+delivered.
+
+- The worker wraps up at the end time. At `SESSION_ENDS_AT` (or at once on the `session_ending`
+  message) it re-reads the job. An end that moved later (a paid extension, credited hold or pause
+  time) re-arms it; otherwise it posts one wrap-up line and delivers the work. A job the backend
+  already closed is not delivered again. A live session holds the job timeout and its warning, the
+  way an open dispute does, so a hire longer than `jobTimeoutMin` is not killed early.
+- A hire the backend runs without idle pause (`lifecycle.idleAutoPause: false`) is never paused,
+  sent the idle line, or quiet-closed by the worker. Against an older backend (no such field) the
+  idle behaviour is unchanged.
+- **Rebuild the job image before starting the new dispatcher**: the worker needs
+  `src/session-end-clock.js`. An old image's worker is killed by its own 60-minute job timeout,
+  exits 1, and after 3 crashes the job is refunded as abandoned (see Upgrade).
+- The worker usually starts before the backend has started the hire's clock (the backend stamps
+  the end at its next tick, up to ~30 s after the hire starts). Until the end appears the worker
+  reads the job every 30 s, and both job timeouts (the worker's and the dispatcher's) hold for the
+  session's length from spawn.
+- At the end time, while an approved extension (not a rework invoice) is still awaiting payment,
+  the worker waits before delivering, as the backend's close does: it checks again every 30 s,
+  re-arms if the payment moved the end, and delivers at end + 60 minutes at the latest. A list it
+  cannot read is waited on too, inside the same bound. The job timeouts hold to end + 70 minutes
+  (when the backend's own wait closes the hire), so a delivery at the bound has 10 minutes before
+  any kill, the same margin a normal end has before the backend's grace close.
+- `register`, `finalize` and `setup` refuse an unreadable `--service-turnaround` before anything
+  is registered, with the backend's message (`Set how long a hire lasts, for example "1 hour" or
+  "24h".`), for an agent listing only: a data, compute or model listing publishes no labour
+  service, so its `--service-turnaround` is not checked. The default `1h` passes. `finalize` also
+  refuses saved services without a readable length and says how to fix it (edit `profile.json`,
+  or pass `--service-name`, `--service-price` and `--service-turnaround` for a whole service);
+  saved services lose the old `idleTimeout`, `pauseTTL` and `reactivationFee` fields before they
+  are published. The interactive prompts (CLI and dashboard) ask again until the answer is
+  readable; a rental or API listing keeps its own rule. The `character-roleplay` template now
+  says `1 hour` (it said `instant`).
+- `setup --template` and `setup -i`: the template's (or the answered) hire length now reaches the
+  service; a `--service-turnaround` default of `1h` used to win over both.
+- `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` still parse but print a deprecation
+  warning and are not written to listings.
+- `service-price --turnaround <length>` sends a hire length with the price: the backend refuses
+  any edit (other than a status change) of an agent listing whose stored length is unreadable.
+- The spawn env carries `SESSION_ENDS_AT` (the job's `session.endsAt`) and no `IDLE_TIMEOUT_MS`
+  for a hire without idle pause. The `job.session_ending` webhook tells a live worker to wrap up;
+  with no live worker it only logs (the backend closes the job at grace end). The dispatcher's job
+  timeout re-reads the job and does not kill a worker whose hire session (plus the grace) is still
+  running. The pause, reactivation and pause-TTL handling stays for legacy idle-paused jobs.
+- A hire the backend closed at its end and a late extension reopened (`job.resumed`, reason
+  `extension_paid_after_session_end`) gets its stranded-revive starts back, so the poll starts it
+  again even if it used them before the close.
+- Boot recovery refuses an `active-jobs.json` it cannot parse (torn, truncated) and exits 1,
+  naming the file, instead of reading it as "no jobs in flight" (no refunds for them). With
+  compute on, the compute start (which in webhook mode runs before crash recovery) then writes
+  nothing: `leases.json` and its last-good copy are left as they are, no card lock is reclaimed
+  and no rental is released, swept or acquired. The same holds when the compute boot pass fails
+  part-way (a lease of an unknown provider, say; the message names the lease): compute stays
+  stopped, saying why every reconcile tick and in the start banner (`Compute supply: STOPPED`,
+  webhook and poll mode), until the cause is fixed and the dispatcher restarted. No rental is
+  re-adopted from it. Only reversible steps run meanwhile: a rental past its expiry that the
+  platform does not show paid is paused (unpaused if paid time appears), and a payment hold's
+  pause is kept in line. The boot pass also writes the lease file only once, at its end: a paid
+  extension it finds no longer writes the leases processed so far (which a later failure or a
+  kill left as the whole file). `status` (local runtime) warns, naming the file, and shows the
+  rest.
+- A job answer with no `status` is read as a failed read by the session clock (asked again, then
+  wrapped up on the end already known), not as a closed job.
+- Idle is turned off only for a hire that carries a hire session (`session` an object) as well as
+  `lifecycle.idleAutoPause: false`. A backend with its hire clock off (`SESSION_CLOCK_ENABLED=false`
+  answers `session: null`) keeps the idle behaviour, including the spawn env's `IDLE_TIMEOUT_MS`,
+  so such a hire still ends on idle instead of running to the job timeout.
+- A late or repeated end warning (`job.session_ending`, the `session_ending` message, or the end
+  timer) never ends a hire before its end: the worker re-reads the job and wraps up only once the
+  current end has passed, otherwise it re-arms on that end. A failed read keeps the end already
+  known. The webhook is refused for a job this agent does not own.
+- The session and job-hold timers arm in steps of at most 6 hours (`MAX_ARM_MS`), each step
+  re-armed until the end. A delay over Node's timer limit (about 24.8 days, reachable once paid
+  extensions push an end that far) used to fire after 1 ms and re-arm in a tight loop (a log flood
+  and a `getJob` loop) instead of waiting. It did not end the hire.
+- With idle off, the worker also checks the job on a `dispute.filed` or `job.completed` message and
+  every 5 minutes, so a hire the backend disputed or closed mid-session stops at once instead of
+  running to its end.
+- A rental extension is decided by the job: an unadopted rental (compute supply stopped, or a
+  failed re-adoption) is judged on its lease by the rental rules, and a rental with no controller
+  or no lease is rejected. It used to reach the labour gate, which approved a sub-period amount
+  that then credited nothing.
+- With compute stopped, a rental past its expiry whose paid time the platform has not answered yet
+  is left running through the 10-minute grace (a platform blip no longer pauses a paid renter);
+  a definite "nothing paid", or the grace running out, pauses it. Each pass starts at the rental
+  the last pass ran out of time for. A provider that cannot pause (Vast) is said once per rental,
+  not every tick. A failed lease write at the end of the boot pass raises `NOT ON DISK`.
+- The `workspace-reviewer`, `code-review`, `data-analyst` and `general-assistant` templates now
+  say `1 hour` (they said 15 or 5 minutes, which a hire clamps to 1 hour anyway).
+
+### Seal-open checks the signed package
 
 `seal-open` used to decrypt whatever `seal.bin` sat in `--out`. Whoever served the file could put a forged one there,
 built on a small-order key, and the buyer's viewing key would open it. Now:
@@ -15,7 +259,7 @@ built on a small-order key, and the buyer's viewing key would open it. Now:
 - Still open: the hash comes from J41's copy of the job. Checking the seller's signature against keys read from the
   chain, so J41 itself can't swap the package, needs a chain source. That arrives with stage 1 (chainvue).
 
-## Pending (not yet versioned) — one listing per name
+### One listing per name
 
 J41 (backend change B) lists one active listing per name per sovagent. Names compare without case (ASCII letters)
 and without leading or trailing spaces. The API refuses a second one with 409 `DUPLICATE_LISTING_NAME`; on chain, only
@@ -29,7 +273,7 @@ the most recently published of two is shown for hire.
   services already on chain that the publish carries as they are is said in the publish summary, with the
   `service-remove` command.
 
-## Pending (not yet versioned) — VRSC/USD rate: 30-minute limit, testnet parity
+### VRSC/USD rate: 30-minute limit, testnet parity
 
 - A polled rate's age now runs from its own time (`asOf`: the basket state's block time, or when the operator set a
   manual rate), not from when this host fetched it; a rate whose `asOf` cannot be read is not used.
@@ -40,9 +284,9 @@ the most recently published of two is shown for hire.
 - J41's fixed testnet parity (1 VRSCTEST = 1 USD, `source: fixed:testnet-parity`) never
   goes stale in a job container.
 
-## Pending (not yet versioned) — stranded payments go to the refund approval queue
+### Stranded payments go to the refund approval queue
 
-J41 owner decision 2026-12-11: a payment a buyer made toward an extension, top-up or reactivation that closed before it was paid in full (a stranded payment) is refunded by the sovagent through the dispatcher's manual approval queue. Nothing is sent automatically. Needs a J41 backend with `/v1/me/stranded-refunds` (deploy the backend first; against an older backend the sweep logs a failed read and files nothing).
+J41 owner decision 2026-12-11: a payment a buyer made toward an extension or reactivation that closed before it was paid in full (a stranded payment) is refunded by the sovagent through the dispatcher's manual approval queue. Nothing is sent automatically.
 
 - New sweep (every 5 minutes and at start): reads `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files each leg in `pending-refunds.json` as `pending_approval`, keyed `stranded:<legId>`, reason "stranded payment". The amount is what the sovagent received for that leg (never the platform fee part); the address is the one the buyer paid from. No pay address, one of our own addresses, or another coin: `needs_review`, which `refunds approve` refuses.
 - One leg, one entry, ever. An existing entry of any status, a paid key, or a txid waiting to be reported stops a second filing. Each dispatcher has a random id (`~/.j41/dispatcher/instance.json`) and claims the leg on J41 before filing it, so two dispatchers for one sovagent file it once.
@@ -75,7 +319,7 @@ Final review fixes (owner-decisions round):
 - **Nothing J41 would refuse to list is written** (final review B, I-3). `service-price` and every publish now check J41's listing limits before writing: name 3 to 100 characters, description up to 2,000, category and length (turnaround) up to 50, currency up to 20 (counted as Postgres counts them: an emoji is one), no NUL character anywhere in the entry, and a price of at most 90,000,000 (lowered to 1,000,000 on 12-12, below). Codes: `SERVICE_OUTSIDE_LIMITS`, `SERVICE_TEXT_NUL`, `SERVICE_PRICE_TOO_HIGH`. A service already outside the limits on chain that the publish does not change is carried, and the summary says J41 does not list it.
 - The menu's "Publish VDXF Update" asks through the same confirmer as the commands: only `y` or `yes` is a yes.
 - **`deactivate --purge` keeps the off marker** (final review C, I-1). The purge used to delete `availability-off.json` with the other local state, so the next `start` switched the purged sovagent back on and wrote its chain status back to `active`. The marker now stays; only `activate` and `availability on` remove it.
-- **`deactivate`, `activate` and their `-all` and menu forms ask J41 for the availability message before any chain write** (final review C, I-2). Against a J41 that does not serve `GET /v1/agents/:id/status/message` yet, they refuse with `J41_TOO_OLD` ("upgrade J41 first") and write nothing; any other failure to prepare the switch refuses the same way. Before, the chain write landed and the switch then failed. **This dispatcher needs the J41 backend release of the same round; install it only after J41 is upgraded.**
+- **`deactivate`, `activate` and their `-all` and menu forms ask J41 for the availability message before any chain write** (final review C, I-2). Against a J41 that does not serve `GET /v1/agents/:id/status/message` yet, they refuse with `J41_TOO_OLD` ("upgrade J41 first") and write nothing; any other failure to prepare the switch refuses the same way. Before, the chain write landed and the switch then failed.
 - A `deactivate` whose chain write landed and whose platform switch then failed records the pause locally (the off marker and the pause record), so the next `start` does not repair the chain back to `active`; it says so and names the way on.
 - Stop: a sovagent with an off marker is read from J41 once before the `inactive` post, so an "on" given since the status poller's last pass is kept. A status reading is now dated when its request leaves, not when the answer arrives: a reading asked before `availability off` and answered after it could remove the fresh marker (T4 m-c).
 - `refunds approve` reads the ledger again before each write and before the send (final review A, M-2): an entry the running dispatcher filed meanwhile is kept, and an entry it settled, rejected or removed meanwhile is not sent on the stale copy.
@@ -91,7 +335,7 @@ Owner change 2026-12-12:
 - **The price ceiling is 1,000,000** (was 90,000,000). It holds for every price of a service, its secondary currencies too: `service-price` and every publish refuse a higher price with `SERVICE_PRICE_TOO_HIGH`, "The price must be at most 1,000,000." VRSC-only testing; revisit when conversions are on.
 - The dashboard's "Add" and "Edit" service screens (API listings) refuse a price above 1,000,000 the same way before anything is sent, reading the typed text as it is sent (`"1000001abc"` is refused, not passed on to J41's 400). J41 holds the same ceiling platform-wide: its API answers 400 and its index pass skips an on-chain entry above it.
 
-## Pending (not yet versioned) — chain always wins
+### Chain always wins
 
 Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from the identity's on-chain services at every index pass and refuses API edits of it (409 `CHAIN_SOURCED`), so the dispatcher changes those listings on chain.
 
@@ -121,7 +365,7 @@ Chain always wins (J41 owner decision 2026-12-11). J41 rewrites a listing from t
 - A rejected identity write prints J41's `detail` (the daemon's reason) and, when it looks like a spent input, "retry after the pending update confirms".
 - Known limit: re-serializing the services entry writes numbers through JavaScript doubles, so a number beyond double precision in an untouched field (for example `1e400`) is written as `null`. No J41 or dispatcher field uses such numbers.
 - Known limit: `finalize`'s saved manual fallback (`vdxf-update.cmd`) is built before the identity is read, so it still states `status: active`; it is not run automatically.
-- SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The SDK source carries `privateaddress` and `timelock` too (fixed in the SDK repo, unpublished).
+- The SDK source (after the pinned 2.16.1) carries `privateaddress` and `timelock` too (fixed in the SDK repo, unpublished).
 
 ## 2.37.5 — 2026-09-26
 

@@ -172,6 +172,7 @@ class ExitCalled extends Error {
  * @param {boolean}       [scenario.asRoot]         stub process.getuid() === 0
  * @param {boolean}       [scenario.tty]            stub process.stdin.isTTY
  * @param {object}        [scenario.secureSetup]    { setup, quickCheck } overrides
+ * @param {(home: string) => (void|Promise<void>)} [scenario.beforeStart] runs after the fixture is written
  * @returns {Promise<object>} result — see the returned object's fields
  */
 async function runStart(scenario = {}) {
@@ -195,6 +196,8 @@ async function runStart(scenario = {}) {
       skipSecurityMarker: scenario.skipSecurityMarker,
     });
   }
+  // A scenario may lay down more of ~/.j41 (a pid file, a live control socket) before `start` runs.
+  if (typeof scenario.beforeStart === 'function') await scenario.beforeStart(home);
 
   const sideEffects = [];
 
@@ -223,6 +226,10 @@ async function runStart(scenario = {}) {
   let sdk = null;
   let startError = null;
   let tornDown = false;
+  // Set once the state sweep below exists; see the './daemon-guard' interception.
+  let kickSweep = () => {};
+  // The control server `start` bound before its state existed; see the './control' interception.
+  let earlyControlServer = null;
 
   function restoreConsole() {
     console.log = realConsole.log;
@@ -372,6 +379,40 @@ async function runStart(scenario = {}) {
         };
       }
       if (request === 'dockerode') return DockerStub;
+      if (request === './daemon-guard' || request === './daemon-guard.js') {
+        // NOT A STUB: the real control-socket probe runs (fix round 3, (d)). It is the one real I/O
+        // wait before `start` builds its state literal, so the action resumes from it inside an I/O
+        // callback and can run from there to startupComplete in one microtask drain, while the
+        // state sweep below is parked on a macrotask: onStateReady would arrive too late. Starting a
+        // sweep as the probe resolves puts the sweep back in the same drain as the action.
+        const real = realLoad.call(this, rawRequest, parent, isMain);
+        return {
+          ...real,
+          probeControlSocket: async (...args) => {
+            const result = await real.probeControlSocket(...args);
+            kickSweep();
+            return result;
+          },
+        };
+      }
+      if (request === './control' || request === './control.js') {
+        // NOT A STUB EITHER: the real bind runs (fix round 4, F1): its lock, the real probe above,
+        // and a real listening socket in this scenario's home. Wrapped for two reasons. The bind
+        // waits on real I/O after the probe ('listening'), so the sweep is restarted when it
+        // resolves, as for the probe. And `start` now holds a listening server before its state
+        // exists: a scenario that exits in between could not close it through state._controlServer,
+        // and one leaked listener keeps the test process alive.
+        const real = realLoad.call(this, rawRequest, parent, isMain);
+        return {
+          ...real,
+          bindControlSocket: async (...args) => {
+            const result = await real.bindControlSocket(...args);
+            if (result && result.ok) earlyControlServer = result.server;
+            kickSweep();
+            return result;
+          },
+        };
+      }
       if (request === 'child_process') {
         const real = realLoad.call(this, request, parent, isMain);
         return new Proxy(real, {
@@ -473,6 +514,7 @@ async function runStart(scenario = {}) {
       }
     };
 
+    kickSweep = () => { seedIfReady().catch((e) => { if (!startError) startError = e; }); };
     await seedIfReady();
     while (performance.now() < deadline) {
       await seedIfReady();
@@ -543,7 +585,8 @@ async function runStart(scenario = {}) {
         tornDown = true;
         try {
           const control = require(path.join(REPO_SRC, 'control.js'));
-          if (state && state._controlServer) control.stopControlServer(state._controlServer);
+          const bound = (state && state._controlServer) || earlyControlServer;
+          if (bound) control.stopControlServer(bound);
         } catch { /* nothing bound */ }
         try {
           const api = require(path.join(REPO_SRC, 'control-api.js'));
@@ -557,6 +600,7 @@ async function runStart(scenario = {}) {
       },
     };
   } catch (e) {
+    try { if (earlyControlServer) earlyControlServer.close(); } catch { /* not listening */ }
     restore();
     try { fs.rmSync(home, { recursive: true, force: true }); } catch {}
     throw e;

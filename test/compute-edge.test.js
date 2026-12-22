@@ -429,3 +429,35 @@ test('keepOutboundUntilBuyer re-attaches even after a failed SSH (buyer bytes th
   assert.deepEqual(reseal, [40001]);
   assert.equal(session.port, 40001);
 });
+
+// Fix round 3, P2: stopping the watch (a hold, a teardown: dropEdgeSockets) while a re-attach is
+// in flight must not leak the session that attach returns afterwards: it is closed, not adopted,
+// and nothing is re-posted.
+test('keepOutboundUntilBuyer: a re-attach that resolves after the watch was stopped is closed (sockets destroyed, hold stopped), not adopted or re-posted', async () => {
+  const { dropEdgeSockets } = require('../src/compute-edge');
+  const first = mockEdgeSock('edge-1');
+  const late = mockEdgeSock('edge-late');
+  const lateLocal = mockEdgeSock('local-late');
+  let lateHoldStopped = 0;
+  let finishAttach;
+  const session = { host: 'sovcompute.junction41.io', port: 40000, remote: first, stopHold() {} };
+  const reseal = [];
+  keepOutboundUntilBuyer(session, {
+    log() {},
+    attach: () => new Promise((r) => { finishAttach = r; }),
+    onReattached: async ({ port }) => { reseal.push(port); },
+  });
+  first.emit('close');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(typeof finishAttach, 'function', 'the re-attach is in flight');
+  dropEdgeSockets(session); // a hold or a teardown, meanwhile
+  finishAttach({ host: 'sovcompute.junction41.io', port: 40099, remote: late, local: lateLocal, stopHold() { lateHoldStopped += 1; } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(late.destroyed, true, 'the late remote socket is closed');
+  assert.equal(lateLocal.destroyed, true, 'and its local socket');
+  assert.equal(lateHoldStopped, 1, 'and its hold stopped');
+  assert.equal(session.port, 40000, 'not adopted');
+  assert.equal(session.remote, first);
+  assert.deepEqual(reseal, [], 'nothing re-posted');
+});
+

@@ -99,12 +99,13 @@ test('assertJailResources requires memory_mb >= 256 and disk_gb >= 1', () => {
   assert.deepEqual(assertJailResources({ memory_mb: '8192', disk_gb: '40' }), { memoryMb: 8192, diskGb: 40 });
 });
 
-function stubDocker({ publishedPort, startError, createError, createNetworkError } = {}) {
+function stubDocker({ publishedPort, startError, createError, createNetworkError, pauseError, unpauseError, pauseDoesNothing } = {}) {
   const created = []; const removed = []; const archives = [];
   const networks = new Set();
   const createdNetworks = [];
+  const calls = []; const st = { paused: false };
   return {
-    created, removed, archives, networks, createdNetworks,
+    created, removed, archives, networks, createdNetworks, calls, st,
     async createContainer(spec) {
       if (createError) throw createError;
       created.push(spec);
@@ -116,14 +117,23 @@ function stubDocker({ publishedPort, startError, createError, createNetworkError
       return {
         id,
         async putArchive(stream, opts) { archives.push({ id, opts, stream }); },
-        async start() { if (startError) throw startError; },
+        async start() { calls.push('start'); if (startError) throw startError; },
+        // Task 4c ruling C: the freezer self-test (dockerode pause / unpause / inspect State.Paused).
+        async pause() { calls.push('pause'); if (pauseError) throw pauseError; if (!pauseDoesNothing) st.paused = true; },
+        async unpause() { calls.push('unpause'); if (unpauseError) throw unpauseError; st.paused = false; },
         async inspect() {
-          return { NetworkSettings: { Ports: { '22/tcp': [{ HostIp: hip, HostPort: hp }] } } };
+          return { State: { Running: true, Paused: st.paused }, NetworkSettings: { Ports: { '22/tcp': [{ HostIp: hip, HostPort: hp }] } } };
         },
       };
     },
     getContainer(id) {
-      return { id, async inspect() { return { State: { Running: true } }; }, async remove(opts) { removed.push({ id, opts }); } };
+      return {
+        id,
+        async inspect() { return { State: { Running: true, Paused: st.paused } }; },
+        async remove(opts) { removed.push({ id, opts }); },
+        async pause() { calls.push('pause'); if (pauseError) throw pauseError; if (!pauseDoesNothing) st.paused = true; },
+        async unpause() { calls.push('unpause'); if (unpauseError) throw unpauseError; st.paused = false; },
+      };
     },
     getNetwork(name) {
       return {
@@ -558,3 +568,31 @@ test('reclaimStaleHomeGpuLocks unlinks a lock with no live lease, keeps one that
   assert.equal(fs.existsSync(lockPath(1)), true);
   fs.unlinkSync(lockPath(1));
 });
+
+// ── Task 4c fix round 1, ruling C: a box that cannot be frozen cannot honour a payment hold ──
+test('waitReady proves the jail can be paused and unpaused BEFORE any credential is returned', async () => {
+  const docker = stubDocker();
+  const p = new HomeGpuProvider(homeCfg({ docker }));
+  const lease = await p.waitReady(await p.acquire((await p.discover())[0]), { timeoutMs: 1000 });
+  assert.equal(lease.state, 'ready');
+  assert.deepEqual(docker.calls, ['start', 'pause', 'unpause']);
+  assert.equal(docker.st.paused, false, 'handed over running');
+  await p.release(lease);
+});
+
+for (const [name, opts, re] of [
+  ['the pause is refused', { pauseError: Object.assign(new Error('(HTTP code 500) server error - cgroup freezer not available'), { statusCode: 500 }) }, /HOME_GPU_NO_FREEZE.*freezer not available/],
+  ['the pause answers but the jail is not paused', { pauseDoesNothing: true }, /HOME_GPU_NO_FREEZE.*not paused/],
+  ['the jail cannot be unpaused again', { unpauseError: Object.assign(new Error('(HTTP code 500) server error - cannot thaw'), { statusCode: 500 }) }, /HOME_GPU_NO_FREEZE.*cannot thaw/],
+]) {
+  test(`waitReady refuses the rental when ${name}: no credentials, jail removed, card unlocked`, async () => {
+    const docker = stubDocker(opts);
+    const p = new HomeGpuProvider(homeCfg({ docker }));
+    const lease = await p.acquire((await p.discover())[0]);
+    let out = null;
+    await assert.rejects(async () => { out = await p.waitReady(lease, { timeoutMs: 1000 }); }, re);
+    assert.equal(out, null, 'no lease, so no ssh credentials');
+    assert.equal(docker.removed.length, 1, 'the jail is removed');
+    assert.equal((await p.discover()).length, 1, 'the card is free again');
+  });
+}

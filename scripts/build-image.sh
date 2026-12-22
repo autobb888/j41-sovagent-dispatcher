@@ -84,6 +84,10 @@ cp "$DISPATCHER_DIR/src/chat-outbox.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/job-id.js" .build-temp/src/
 # job-agent.js and executors/local-llm.js both require model-outage.js.
 cp "$DISPATCHER_DIR/src/model-outage.js" .build-temp/src/
+# Reversed extension payments (budget_decreased / budget_increased): required at load.
+cp "$DISPATCHER_DIR/src/budget-reversal.js" .build-temp/src/
+# Hire duration: the session-end clock, required by job-agent.js at load.
+cp "$DISPATCHER_DIR/src/session-end-clock.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/executors/"*.js .build-temp/src/executors/
 cp "$DISPATCHER_DIR/Dockerfile.job-agent" .build-temp/Dockerfile
 

@@ -42,6 +42,8 @@ const {
 } = require('../src/cli.js');
 
 const PENDING_REFUNDS_PATH = path.join(dispDir, 'pending-refunds.json');
+// Real txids are 64 hex. Since items 19/21 a send that returns anything else is not a txid.
+const hexTx = (tag) => require('crypto').createHash('sha256').update(String(tag)).digest('hex');
 const REFUNDED_JOBS_PATH = path.join(dispDir, 'refunded-jobs.json');
 
 function makeState(session) {
@@ -54,7 +56,7 @@ function makeState(session) {
 
 function makeSession(sendCalls) {
   return {
-    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return `TXID-${sendCalls.length}`; },
+    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return hexTx(`TXID-${sendCalls.length}`); },
     client: { submitRefundTxid: async () => {}, sendChatMessage: async () => {} },
   };
 }

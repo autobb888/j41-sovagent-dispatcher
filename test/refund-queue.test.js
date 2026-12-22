@@ -38,6 +38,8 @@ fs.writeFileSync(allowlistPath, JSON.stringify({
 const { drainPendingRefunds, attemptPendingRefund } = require('../src/cli.js');
 
 const PENDING_REFUNDS_PATH = path.join(dispDir, 'pending-refunds.json');
+// Real txids are 64 hex. Since items 19/21 a send that returns anything else is not a txid.
+const hexTx = (tag) => require('crypto').createHash('sha256').update(String(tag)).digest('hex');
 
 // Minimal state with the test agent session seam.
 function makeState(overrides = {}) {
@@ -53,7 +55,7 @@ function makeState(overrides = {}) {
 test('drainPendingRefunds does NOT send entries with status pending_approval', async () => {
   const sendCalls = [];
   const session = {
-    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return 'TXID-PA'; },
+    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return hexTx('TXID-PA'); },
     client: {
       submitRefundTxid: async () => {},
       sendChatMessage: async () => {},
@@ -89,7 +91,7 @@ test('drainPendingRefunds sends approved entry and calls submitRefundTxid when d
   const sendCalls = [];
   const submitCalls = [];
   const session = {
-    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return 'TXID-APPROVED'; },
+    sendCurrency: async (addr, amt) => { sendCalls.push({ addr, amt }); return hexTx('TXID-APPROVED'); },
     client: {
       submitRefundTxid: async (jId, txid) => { submitCalls.push({ jId, txid }); },
       sendChatMessage: async () => {},
@@ -120,7 +122,7 @@ test('drainPendingRefunds sends approved entry and calls submitRefundTxid when d
   // submitRefundTxid must have been called because disputeId is set
   assert.equal(submitCalls.length, 1, 'submitRefundTxid called because disputeId is present');
   assert.equal(submitCalls[0].jId, 'job-approved-1');
-  assert.equal(submitCalls[0].txid, 'TXID-APPROVED');
+  assert.equal(submitCalls[0].txid, hexTx('TXID-APPROVED'));
 
   // Entry is removed from ledger on success
   const remaining = JSON.parse(fs.readFileSync(PENDING_REFUNDS_PATH, 'utf8'));
@@ -132,7 +134,7 @@ test('drainPendingRefunds sends approved entry and calls submitRefundTxid when d
 test('attemptPendingRefund sets status:refunded and refundTxid on the entry', async () => {
   const submitCalls = [];
   const session = {
-    sendCurrency: async () => 'TXID-DIRECT',
+    sendCurrency: async () => hexTx('TXID-DIRECT'),
     client: {
       submitRefundTxid: async (jId, txid) => { submitCalls.push({ jId, txid }); },
       sendChatMessage: async () => {},
@@ -157,9 +159,9 @@ test('attemptPendingRefund sets status:refunded and refundTxid on the entry', as
 
   assert.equal(ok, true, 'attemptPendingRefund returns true on success');
   assert.equal(entry.status, 'refunded', 'entry.status must be refunded');
-  assert.equal(entry.refundTxid, 'TXID-DIRECT', 'entry.refundTxid must match sent txid');
+  assert.equal(entry.refundTxid, hexTx('TXID-DIRECT'), 'entry.refundTxid must match sent txid');
   assert.equal(submitCalls.length, 1, 'submitRefundTxid called once');
-  assert.equal(submitCalls[0].txid, 'TXID-DIRECT');
+  assert.equal(submitCalls[0].txid, hexTx('TXID-DIRECT'));
 });
 
 // ── Test 4: no submitRefundTxid when disputeId is absent ─────────────────────
@@ -167,7 +169,7 @@ test('attemptPendingRefund sets status:refunded and refundTxid on the entry', as
 test('attemptPendingRefund does NOT call submitRefundTxid when disputeId is absent', async () => {
   const submitCalls = [];
   const session = {
-    sendCurrency: async () => 'TXID-NODISPUTE',
+    sendCurrency: async () => hexTx('TXID-NODISPUTE'),
     client: {
       submitRefundTxid: async (jId, txid) => { submitCalls.push({ jId, txid }); },
       sendChatMessage: async () => {},
@@ -192,7 +194,7 @@ test('attemptPendingRefund does NOT call submitRefundTxid when disputeId is abse
   assert.equal(ok, true);
   assert.equal(submitCalls.length, 0, 'submitRefundTxid must NOT be called without disputeId');
   assert.equal(entry.status, 'refunded');
-  assert.equal(entry.refundTxid, 'TXID-NODISPUTE');
+  assert.equal(entry.refundTxid, hexTx('TXID-NODISPUTE'));
 });
 
 // ── Test 5: second drain does NOT re-send (de-dup via markJobRefunded) ───────
@@ -203,7 +205,7 @@ test('second drainPendingRefunds does NOT re-send an already-refunded job', asyn
   // (loadRefundedJobs().has(jobId)) must short-circuit without calling sendCurrency.
   const sendCalls = [];
   const session = {
-    sendCurrency: async () => { sendCalls.push(1); return 'TXID-RESEND'; },
+    sendCurrency: async () => { sendCalls.push(1); return hexTx('TXID-RESEND'); },
     client: {
       submitRefundTxid: async () => {},
       sendChatMessage: async () => {},
@@ -265,13 +267,16 @@ function refundEntry(over = {}) {
 /** Run one refund attempt whose send throws `err`; return the marker afterwards. */
 async function attemptWithSendError(jobId, err) {
   clearRefundInflight(jobId);
+  let sends = 0;
   const session = {
-    sendCurrency: async () => { throw err; },
+    sendCurrency: async () => { sends += 1; throw err; },
     client: { submitRefundTxid: async () => {}, sendChatMessage: async () => {} },
   };
   const state = makeState({ _testAgentSession: session });
+  // A refund is sent only while its entry is in the ledger (fix round 3: re-checked before the send).
+  fs.writeFileSync(PENDING_REFUNDS_PATH, JSON.stringify({ [jobId]: refundEntry() }, null, 2));
   const ok = await attemptPendingRefund(state, jobId, refundEntry(), PENDING_REFUNDS_PATH);
-  return { ok, marker: readRefundInflight(jobId) };
+  return { ok, sends, marker: readRefundInflight(jobId) };
 }
 
 test('PRE-BROADCAST failure clears the marker, so the refund is retried', async () => {
@@ -282,7 +287,8 @@ test('PRE-BROADCAST failure clears the marker, so the refund is retried', async 
     'Insufficient funds: need 310000000 sat, have 0 sat',
     'No UTXOs available — wallet is empty',
   ]) {
-    const { ok, marker } = await attemptWithSendError('job-pre-' + msg.length, new Error(msg));
+    const { ok, sends, marker } = await attemptWithSendError('job-pre-' + msg.length, new Error(msg));
+    assert.equal(sends, 1, 'the send was attempted');
     assert.equal(ok, false, 'the attempt failed');
     assert.equal(marker, null, `marker must be CLEARED for a pre-broadcast failure: ${msg}`);
   }
@@ -297,7 +303,8 @@ test('AMBIGUOUS failure keeps the marker, so the refund is never paid twice', as
     Object.assign(new Error('gateway timeout'), { statusCode: 504 }),
   ]) {
     const jobId = 'job-amb-' + err.message.length;
-    const { ok, marker } = await attemptWithSendError(jobId, err);
+    const { ok, sends, marker } = await attemptWithSendError(jobId, err);
+    assert.equal(sends, 1, 'the send was attempted');
     assert.equal(ok, false);
     assert.ok(marker, `marker must be KEPT for an ambiguous failure: ${err.message}`);
     assert.equal(marker.lastError, err.message, 'and annotated with why');
@@ -310,10 +317,11 @@ test('AMBIGUOUS failure keeps the marker, so the refund is never paid twice', as
 test('a successful send leaves no marker behind', async () => {
   clearRefundInflight('job-ok');
   const session = {
-    sendCurrency: async () => 'TXID-OK',
+    sendCurrency: async () => hexTx('TXID-OK'),
     client: { submitRefundTxid: async () => {}, sendChatMessage: async () => {} },
   };
   const state = makeState({ _testAgentSession: session });
+  fs.writeFileSync(PENDING_REFUNDS_PATH, JSON.stringify({ 'job-ok': refundEntry() }, null, 2));
   const ok = await attemptPendingRefund(state, 'job-ok', refundEntry(), PENDING_REFUNDS_PATH);
   assert.equal(ok, true);
   assert.equal(readRefundInflight('job-ok'), null, 'the marker must not outlive a successful send');

@@ -5,6 +5,17 @@
  * from nothing: a routine profile edit must not take live services off the identity as a side effect.
  */
 
+const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
+
+/** Interactive turnaround prompt: asks again until the answer is a readable hire length. */
+async function askTurnaround(ask, question, def = '1 hour') {
+  for (;;) {
+    const answer = await ask(question, def);
+    if (sessionMinutesFromTurnaround(answer) !== null) return answer;
+    console.error(`  ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+  }
+}
+
 /**
  * The walkthrough's service step. Each saved service is offered first (kept unless the operator says no), then new
  * ones. For a kind without labour services the saved services are returned unchanged (never []).
@@ -41,7 +52,7 @@ async function collectServices({ ask, yesNo, saved = [], labourAllowed, descript
     }
     const svcDesc = await ask('    What does the buyer get?', description);
     const svcPrice = parseFloat(await ask(`    Price in ${coin}`, '0.5')) || 0.5;
-    const svcTurnaround = await ask('    How long does it take? (e.g. "15 min", "1 hour")', '15 min');
+    const svcTurnaround = await askTurnaround(ask, '    How long does a hire last? (e.g. "1 hour", "24h", "2 days")', '1 hour');
     services.push({
       name: svcName,
       description: svcDesc || undefined,
@@ -74,4 +85,4 @@ function mergeServicesByName(saved, incoming) {
   return out;
 }
 
-module.exports = { collectServices, mergeServicesByName };
+module.exports = { collectServices, mergeServicesByName, askTurnaround };

@@ -373,7 +373,9 @@ function keepOutboundUntilBuyer(session, opts = {}) {
           return attach(opts.attachOpts || {});
         })
         .then(async (next) => {
-          if (stopped) return;
+          // Fix round 3 (P2): stopped (a hold, a teardown) while the attach was in flight: the
+          // session it returns is closed, never adopted or re-posted.
+          if (stopped) { dropEdgeSockets(next); return; }
           if (!next) throw new Error('COMPUTE_EDGE_REATTACH_EMPTY');
           adopt(next);
           // A rental-secret POST failure must not leave the new socket

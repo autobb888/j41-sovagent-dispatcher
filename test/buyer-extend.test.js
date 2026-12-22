@@ -2,12 +2,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   isGpuRentalJob,
   assertExtendOpen,
-  runBuyerExtend,
+  runBuyerExtend: runBuyerExtendRaw,
 } = require('../src/buyer-extend');
+const { unrecordedStore } = require('../src/unrecorded-payments');
+
+// Fix round 1: an extension payment's intent goes into the unrecorded-payments store before the
+// send, so runBuyerExtend needs one. Each call here gets a fresh one unless the test passes its own.
+const freshStore = () => unrecordedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-ext-store-')));
+const runBuyerExtend = (opts) => runBuyerExtendRaw({ store: freshStore(), ...opts });
 const { dualPayTxids } = require('../src/hire-pay');
 
 const BUYER = {
@@ -18,6 +25,9 @@ const BUYER = {
 };
 const PAY_ADDR = `R${'A'.repeat(33)}`;
 const FEE_ADDR = `i${'B'.repeat(33)}`;
+// Real txids are 64 hex: since item 20 anything else from the send is not a txid.
+const TXC = 'c0'.repeat(32);
+const TXW = 'e0'.repeat(32);
 
 const LABOUR = {
   id: 'job-labour-1',
@@ -51,13 +61,16 @@ function fakeClock(startMs = 1_000_000) {
 
 function mockClient(job, { extensionId = 'ext-1' } = {}) {
   const calls = [];
+  const requested = []; // fix round 2: the extension is read again before its send
   return {
     calls,
     getJob: async () => job,
     requestExtension: async (jobId, amount, reason) => {
       calls.push({ fn: 'requestExtension', jobId, amount, reason, at: calls.length });
+      requested.push({ id: extensionId, jobId, amount, status: 'pending', agentTxid: null });
       return { id: extensionId, jobId, amount, reason, status: 'pending' };
     },
+    getExtensions: async () => requested.map((x) => ({ ...x })),
     payExtension: async (jobId, extensionId, agentTxid, feeTxid) => {
       calls.push({ fn: 'payExtension', jobId, extensionId, agentTxid, feeTxid, at: calls.length });
       return { id: extensionId, status: 'paid' };
@@ -118,13 +131,13 @@ test('GPU path calls requestExtension then payExtension', async () => {
     now: 1_000_000,
     sendMultiPayment: async (outputs) => {
       sent.push(outputs);
-      return 'txid-combined';
+      return TXC;
     },
     savePending: (rec) => { stamps.push(rec); },
   });
   assert.equal(r.ok, true, r.message);
   assert.equal(r.extensionId, 'ext-1');
-  assert.equal(r.txid, 'txid-combined');
+  assert.equal(r.txid, TXC);
   const req = client.calls.find((c) => c.fn === 'requestExtension');
   const pay = client.calls.find((c) => c.fn === 'payExtension');
   assert.ok(req, 'GPU extend must call requestExtension');
@@ -135,13 +148,13 @@ test('GPU path calls requestExtension then payExtension', async () => {
   assert.equal(req.reason, 'another hour');
   assert.equal(pay.jobId, GPU.id);
   assert.equal(pay.extensionId, 'ext-1');
-  assert.equal(pay.agentTxid, 'txid-combined');
-  assert.equal(pay.feeTxid, 'txid-combined');
+  assert.equal(pay.agentTxid, TXC);
+  assert.equal(pay.feeTxid, TXC);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].length, 2, 'dual outputs when feeAmount is present');
   assert.equal(stamps.length, 1);
   assert.equal(stamps[0].kind, 'extension');
-  assert.equal(stamps[0].txid, 'txid-combined');
+  assert.equal(stamps[0].txid, TXC);
   assert.equal(JSON.stringify(r).includes(BUYER.wif), false, 'never print WIFs');
 });
 
@@ -274,13 +287,13 @@ test('--wait after broadcast polls waitUnlink; timeout is exit-0', async () => {
     pending: null,
     now: clock.now,
     sleep: clock.sleep,
-    sendMultiPayment: async () => 'txid-wait',
+    sendMultiPayment: async () => TXW,
     savePending: () => {},
-    waitUnlink: async () => ({ cleared: false, pending: { txid: 'txid-wait', at: clock.now() } }),
+    waitUnlink: async () => ({ cleared: false, pending: { txid: TXW, at: clock.now() } }),
   });
   assert.equal(r.ok, true);
   assert.equal(r.pending, true);
-  assert.equal(r.txid, 'txid-wait');
+  assert.equal(r.txid, TXW);
 });
 
 test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
@@ -292,7 +305,8 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   const extendSrc = cli.slice(start, next > -1 ? next : start + 2500);
   assert.match(extendSrc, /require\('\.\/buyer-extend'\)/);
   assert.match(extendSrc, /runBuyerExtend/);
-  assert.match(extendSrc, /\.requiredOption\('--amount/);
+  assert.match(extendSrc, /\.option\('--amount/);
+  assert.match(extendSrc, /\.option\('--txid/);
   assert.match(extendSrc, /\.option\('--reason/);
   assert.match(extendSrc, /\.option\('--pay', 'Broadcast dual payment after request \(default on\)', true\)/);
   assert.match(extendSrc, /\.option\('--no-pay', 'Request the extension without broadcasting payment'\)/);
@@ -304,4 +318,121 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   assert.match(extendSrc, /waitWalletPendingUnlink/);
   assert.doesNotMatch(extendSrc, /sendMultiPayment\(/, 'broadcast belongs in buyer-extend.js, not cli.js');
   assert.doesNotMatch(extendSrc, /keys\.wif/, 'never print WIFs');
+});
+
+// ── Item 20 (Task 5b): the extension payment, from broadcast to the platform's record ──
+
+const EXT_TX = 'ab'.repeat(32);
+const EXT_TX2 = 'cd'.repeat(32);
+
+function recordingClient(job, { pay = [], landsOn = [] } = {}) {
+  const calls = [];
+  let paidWith = null;
+  const plan = pay.slice();
+  return {
+    calls,
+    getJob: async () => job,
+    requestExtension: async (jobId, amount) => ({ id: 'ext-1', jobId, amount, status: 'pending' }),
+    getAgentPaymentAddress: async () => ({ address: PAY_ADDR }),
+    payExtension: async (jobId, extensionId, agentTxid, feeTxid) => {
+      calls.push({ fn: 'payExtension', agentTxid, feeTxid });
+      const step = plan.length ? plan.shift() : 'ok';
+      if (step === 'ok') { paidWith = agentTxid; return { id: extensionId, status: 'paid' }; }
+      if (landsOn.includes(calls.length)) paidWith = agentTxid;
+      throw step;
+    },
+    getExtensions: async () => [{ id: 'ext-1', status: paidWith ? 'paid' : 'approved', agentTxid: paidWith }],
+  };
+}
+
+function extendWith(client, over = {}) {
+  const stamps = [];
+  const spends = [];
+  let sends = 0;
+  const store = over.store || freshStore();
+  return runBuyerExtend({
+    store,
+    ...(over.opts || {}),
+    client,
+    keys: BUYER,
+    jobId: GPU.id,
+    amount: 5,
+    pay: true,
+    yes: true,
+    autonomous: true,
+    pending: null,
+    now: 1_000_000,
+    sleep: async () => {},
+    gateExternalSend: () => ({ allowed: true }),
+    sendMultiPayment: async () => { sends += 1; if (over.sendThrows) throw over.sendThrows; return over.sendReturns !== undefined ? over.sendReturns : EXT_TX; },
+    savePending: (s) => stamps.push(s),
+    recordSendOutcome: (l) => spends.push(l),
+  }).then((r) => ({ r, stamps, spends, sends: () => sends, store }));
+}
+
+const httpErr = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
+
+test('item 20: payExtension is retried with the SAME txid; the spend is ledgered first', async () => {
+  const client = recordingClient(GPU, { pay: [httpErr(503, 'X'), httpErr(504, 'Y')] });
+  const { r, spends, sends } = await extendWith(client);
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(client.calls.map((c) => c.agentTxid), [EXT_TX, EXT_TX, EXT_TX]);
+  assert.equal(sends(), 1);
+  assert.deepEqual(spends.map((l) => l.txid), [EXT_TX]);
+});
+
+test('item 20: a lost payExtension answer is confirmed from the job\'s extensions', async () => {
+  // The platform answers a resubmission of a paid extension with 400 INVALID_STATE, so only the
+  // extensions list can tell that the first call landed.
+  const client = recordingClient(GPU, { pay: [httpErr(502, 'BAD_GATEWAY'), httpErr(400, 'INVALID_STATE')], landsOn: [1] });
+  const { r } = await extendWith(client);
+  assert.equal(r.ok, true, r.message);
+  assert.equal(client.calls.length, 1, 'confirmed after the first failure, no second call');
+});
+
+test('item 20: a record that fails for good keeps the ledger line and reports the txid', async () => {
+  const client = recordingClient(GPU, { pay: [httpErr(409, 'TXID_ALREADY_USED')] });
+  const { r, spends, stamps } = await extendWith(client);
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'EXTEND_REFUSED', 'fix round 2, N1 (c): a non-retryable answer is a refusal, kept on file');
+  assert.equal(r.refused, true);
+  assert.equal(r.txid, EXT_TX);
+  assert.equal(r.retryable, false);
+  assert.equal(client.calls.length, 1);
+  assert.equal(spends.length, 1);
+  assert.equal(stamps[0].txid, EXT_TX);
+  assert.equal(stamps[0].extensionId, 'ext-1');
+});
+
+test('item 20: a next-SDK ambiguous send is recorded by err.txid', async () => {
+  const client = recordingClient(GPU);
+  const err = Object.assign(new Error('Broadcast outcome unknown'), { broadcastAmbiguous: true, txid: EXT_TX2, statusCode: 0 });
+  const { r, stamps, spends } = await extendWith(client, { sendThrows: err });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.txid, EXT_TX2);
+  assert.deepEqual(client.calls.map((c) => [c.agentTxid, c.feeTxid]), [[EXT_TX2, EXT_TX2]]);
+  assert.equal(stamps[0].ambiguous, true);
+  assert.equal(spends[0].txid, EXT_TX2);
+});
+
+test('item 20: a 2.16.1 throw or a non-hex result is ambiguous: stamped, ledgered, never recorded or resent', async () => {
+  for (const over of [{ sendThrows: new Error('socket hang up') }, { sendReturns: '{"error":"x"}' }]) {
+    const client = recordingClient(GPU);
+    const { r, stamps, spends, sends } = await extendWith(client, over);
+    assert.equal(r.code, 'EXTEND_PAY_AMBIGUOUS');
+    assert.equal(r.txid, null);
+    assert.equal(stamps[0].txid, null);
+    assert.equal(stamps[0].ambiguous, true);
+    assert.equal(spends.length, 1);
+    assert.equal(client.calls.length, 0);
+    assert.equal(sends(), 1);
+  }
+});
+
+test('item 20: a pre-broadcast failure leaves no stamp and no ledger line', async () => {
+  const client = recordingClient(GPU);
+  const { r, stamps, spends } = await extendWith(client, { sendThrows: new Error('Insufficient funds') });
+  assert.equal(r.code, 'EXTEND_FAILED');
+  assert.equal(stamps.length, 0);
+  assert.equal(spends.length, 0);
 });
