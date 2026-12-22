@@ -360,11 +360,12 @@ test('cli.js J41_FORCE_BRIDGE skips j41-isolated when set', () => {
 
 test('cli.js re-adopts live rentals on boot, after crash recovery and before the first poll', () => {
   const recovery = CLI.indexOf('await handleCrashRecovery(state);');
-  const adopt = CLI.indexOf('adoptLiveRentals({');
+  const adopt = CLI.indexOf('await readoptLiveRentals(state)', recovery);
   const firstPoll = CLI.indexOf('await pollForJobs(state);', recovery);
   assert.ok(adopt > recovery, 'crash recovery clears active-jobs.json — re-adopt after it, never before');
   assert.ok(adopt < firstPoll, 'the teardown sweep must already see the rental on the first pass');
-  const bootAdopt = CLI.slice(adopt, firstPoll);
+  const start = CLI.indexOf('function readoptLiveRentals(state) {');
+  const bootAdopt = CLI.slice(start, CLI.indexOf('\n}\n', start));
   assert.match(bootAdopt, /outboundSshV1:\s*!!state\.outboundSshV1/, 'restart must re-attach the public SSH door');
   assert.match(bootAdopt, /signMessage:/, 'attach challenge is J41-COMPUTE-ATTACH| signed by the seller');
 });
