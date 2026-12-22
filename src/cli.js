@@ -292,6 +292,15 @@ const signerPlan = applyPlatformSigner(planPlatformSigner({
   signer: (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER,
 }));
 const IS_MAINNET = resolveIsMainnet(fileConfiguredNetwork(), J41_NETWORK);
+/** Whatever needs a sovagent's key asks here (src/signer). A mode that this version doesn't know ends the program. */
+const door = (() => {
+  try {
+    return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network: J41_NETWORK, isMainnet: IS_MAINNET, config: cfg });
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    return process.exit(1);
+  }
+})();
 // The chain's native coin, derived once. Service registration used to default
 // to the literal 'VRSC' on every surface regardless of network, so a testnet
 // fleet listed VRSC-priced services — which is how our own signed J41-JOB
@@ -768,7 +777,8 @@ function loadAgentKeys(agentId) {
   }
   const keysPath = path.join(AGENTS_DIR, agentId, 'keys.json');
   if (!fs.existsSync(keysPath)) return null;
-  return readKeysFile(keysPath);
+  const key = door.key(agentId); // first: its errors never have a part of the file
+  return Object.defineProperty(readKeysFile(keysPath), 'key', { value: key });
 }
 
 // When the pool is encrypted (master-key.json exists), ensure the keystore is
@@ -792,11 +802,7 @@ async function ensureKeystoreUnlockedIfEncrypted() {
 }
 
 function listRegisteredAgents() {
-  if (!fs.existsSync(AGENTS_DIR)) return [];
-  return fs.readdirSync(AGENTS_DIR).filter(name => {
-    const keysPath = path.join(AGENTS_DIR, name, 'keys.json');
-    return fs.existsSync(keysPath);
-  });
+  return door.list();
 }
 
 function loadFinalizeState(agentId) {
@@ -23684,7 +23690,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    loadAgentKeys, pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
     };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.

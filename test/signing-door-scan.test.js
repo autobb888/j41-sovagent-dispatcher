@@ -28,6 +28,8 @@ const BEHIND = 'behind the door: only src/signer/ hands out what it gives';
 const HIDES = 'a list of words that must not be shown: it hides a key and reads none';
 const CHECKS = 'checks signatures of others and needs no key for it';
 const NAMED = [
+  { file: 'src/signer/index.js', reason: 'the door itself: it reads keys.json and hands out handles' },
+  { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },

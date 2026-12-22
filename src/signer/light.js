@@ -1,0 +1,40 @@
+'use strict';
+/**
+ * Light signing: this program's own code signs, with the key from keys.json. Here is the only place that calls the SDK's
+ * signing functions.
+ *
+ * A key handle is the SDK's KeyHolder (address, publicKey, signMessage, signDatahash, buildPayment, buildMultiPayment,
+ * buildIdentityUpdate) with the sovagent's names and three more functions. Plain data goes in and comes out, each answer is
+ * a promise, and no answer, error or print holds the key. Making one decodes nothing: a key that can't be read shows at the
+ * first use.
+ */
+const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
+// Asked for at each call, never copied: tests listen on these modules.
+const envelope = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
+const identityUpdate = require('../identity-update');
+const saplingSign = require('../sapling-sign');
+
+/**
+ * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string}} o
+ * @returns {object} the key handle, frozen
+ */
+function lightKey({ id, wif, network, iAddress, identity }) {
+  const handle = Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(localKeyHolder(wif, network))), {
+    id,
+    iAddress,
+    identity,
+    /** The guarded builder: it refuses an update that would change what the write doesn't own. */
+    buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({ ...p, wif, network }),
+    /** Signs the transparent inputs of a payment to our own z-address: { ok, hex } or { ok: false, code, message }. */
+    signShieldedInputs: async ({ hex, prevouts }) => saplingSign.signTransparentInputs({ hex, prevouts, wif, networkName: network }),
+    /** A buyer's request for API access, signed. `ephPub` belongs to a key that is made for this one request. */
+    requestAccess: async ({ sellerVerusId, ephPub }) => envelope.buildAccessRequest(wif, sellerVerusId, ephPub, network),
+    /** A seller's answer to one: `payload`, locked for that buyer and signed. */
+    mintAccess: async ({ request, payload }) => envelope.mintAccessEnvelope(request, wif, payload, network),
+  });
+  // What JSON shows of it. Reading `address` would decode the key.
+  Object.defineProperty(handle, 'toJSON', { value: () => ({ id, identity, iAddress, network }) });
+  return Object.freeze(handle);
+}
+
+module.exports = { lightKey };
