@@ -42,7 +42,7 @@ const {
 const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, identityInTx } = require('./identity-update');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
-const { NOT_SOLD, unsoldModes, soldText } = require('./contract-modes');
+const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { printableText } = require('./hire');
 const { reviewSales } = require('./dataset-sale-files');
 
@@ -104,7 +104,8 @@ function declaredDatasets({ agentDir, agentConfig = null, forPublish = false }) 
       'agent-config.json declares no datasets. Add a "datasets" list: [{"id", "file", "title", "description", "edition", "fields", '
       + '"price": {"currency", "amount"}}]. Nothing was written.');
   }
-  for (const d of forPublish ? declared.datasets.filter((x) => x.status === 'active') : []) {
+  // While no contract is sold at all, terms offer nothing, and they don't hold up the data: its rows are sold without them.
+  for (const d of forPublish && soldModes().length ? declared.datasets.filter((x) => x.status === 'active') : []) {
     const off = unsoldModes(d.contractTerms && d.contractTerms.modes);
     if (off.length) {
       return fail(NOT_SOLD, `The contract_terms of the dataset "${d.id}" name ${off.join(' and ')}. ${soldText()} Use "modes": ["pass"] `

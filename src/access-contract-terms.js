@@ -7,7 +7,7 @@
  * object. The write reads the whole services set, changes this one entry and writes the set back (updateidentity
  * replaces it), through writeIdentityUpdate and its guard.
  *
- * Refused before anything is written: terms naming a mode that is not sold now (contract-modes.js: passes only; terms
+ * Refused before anything is written: terms naming a mode that is not sold now (contract-modes.js; terms
  * already on chain are read as they are); a listing the identity does not list; terms the SDK cannot parse; a model
  * listing whose metered modes have no supported tokenizer (map §5 ruling 6: the parser would silently drop them); a
  * listing with SovGuard on (I8, sovguard_v2_unavailable); an entry past 5 KB (R14).
@@ -23,7 +23,7 @@ const {
   refreshListing,
 } = require('./onchain-listing');
 const { writeFailureLines } = require('./listing-pause');
-const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
+const { NOT_SOLD, OFF, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { parseContractTerms, termsHash, SUPPORTED_TOKENIZERS } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { canonicalize } = require('json-canonicalize');
 
@@ -42,10 +42,13 @@ function sovguardOn(entry) {
   return entry.sovguard === true || entry.sovguard === 'true';
 }
 
+const noContracts = () => fail(OFF, `${soldText()} Nothing was written.`);
+
 /** The refusal of terms naming a mode that is not sold now, or null. */
 function unsoldTerms(raw) {
   const off = unsoldModes(raw && raw.modes);
   if (!off.length) return null;
+  if (!soldModes().length) return noContracts();
   return fail(NOT_SOLD, `These terms name ${off.join(' and ')}. ${soldText()} Use --modes pass with --terms days:price (for example 30:10) `
     + 'and --daily-units. Nothing was written.');
 }
@@ -105,6 +108,7 @@ const DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
 function termsFromFlags(o) {
   const bad = (m) => fail('TERMS_FLAGS', m);
   const raw = {};
+  if (!soldModes().length) return noContracts();
   if (typeof o.modes !== 'string' || !o.modes.trim()) return bad(`--modes is required: ${soldModes().join(', ')}${soldModes().length > 1 ? ', comma separated' : ''}.`);
   raw.modes = o.modes.split(',').map((s) => s.trim()).filter(Boolean);
   const unsold = unsoldTerms(raw);

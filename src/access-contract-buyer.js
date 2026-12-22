@@ -58,7 +58,7 @@ const { pieces, responseText, requestMessages, declaredOutUnits, OUTCOME_OF } = 
 const { DATA_QUERY_PATH } = require('./contract-data-handler');
 const { limitsOf } = require('./access-contract-admission');
 const { createOwnCalls } = require('./contract-own-calls');
-const { MODES, NOT_SOLD, modeSold, modeNotSold } = require('./contract-modes');
+const { MODES, modeSold, saysNotSold, modeNotSold } = require('./contract-modes');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
@@ -834,7 +834,7 @@ function createBuyerEngine({
     } catch (e) {
       // 2B Task 4: the dataset withdrawn, or its terms gone, since the check. Junction41's answer is final, not a lapse
       // to try again for 15 minutes; anything else is (the step runs again).
-      if (e && e.code === NOT_SOLD) return finish(nonce, 'kind_not_available', 'mode_not_sold');
+      if (e && saysNotSold(e.code)) return finish(nonce, 'kind_not_available', 'mode_not_sold');
       if (dataset && e && e.code === 'DATASET_NOT_AVAILABLE') return finish(nonce, 'kind_not_available', 'dataset_not_for_sale');
       if (dataset && e && e.code === 'terms_unavailable') return finish(nonce, 'kind_not_available', 'terms_unavailable');
       throw e;
@@ -877,7 +877,7 @@ function createBuyerEngine({
       } else if (code === 'CONTRACT_TS_STALE') {
         save(nonce, { postTs: null });
         return undefined; // the next pass builds a fresh Ts
-      } else if (code === NOT_SOLD) {
+      } else if (saysNotSold(code)) {
         return finish(nonce, 'kind_not_available', 'mode_not_sold');
       } else if (code === 'kind_not_available' || code === 'sovguard_v2_unavailable') {
         return finish(nonce, code);

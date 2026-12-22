@@ -180,7 +180,7 @@ function createBuyLists({ dir = DEFAULT_DIR() } = {}) {
       const had = new Map((read()[harnessId] || []).map((r) => [r.id, r.modes || []]));
       checked.forEach((r, i) => {
         const off = unsoldModes(r.modes).filter((m) => !(had.get(r.id) || []).includes(m));
-        if (off.length) throw modeNotSold(`rule ${i + 1} names ${off.join(' and ')}. ${soldText()} Name ${soldModes().join(' or ')} instead.`);
+        if (off.length) throw modeNotSold(`rule ${i + 1} names ${off.join(' and ')}. ${soldText()}${soldModes().length ? ` Name ${soldModes().join(' or ')} instead.` : ''}`);
       });
       writeAtomic(dir, FILE, { v: 1, lists: { ...read(), [harnessId]: checked } });
       return checked;

@@ -45,7 +45,7 @@ const MODEL_TERMS = { modes: ['per_request', 'metered_term', 'pass'], termOption
   unitPrice: '0.0001', tokenizer: 'j41-utf8-4', fairUse: { rps: 100, concurrent: 64, dailyUnits: 100000000 } };
 const DATA_TERMS = { modes: ['per_request', 'metered_term', 'pass'], unit: 'query', unitPrice: '0.0001', minDeposit: '0', termOptions: [{ days: 30, passPrice: '1' }],
   fairUse: { rps: 100, concurrent: 64, dailyUnits: 1000 }, capacity: { maxContracts: 5, maxConcurrent: 2 } };
-// Every contract mode is sold in these runs: only passes are by default (src/contract-modes.js).
+// Every contract mode is sold in these runs: with nothing named, none is (src/contract-modes.js).
 const MODES = 'per_request,metered_term,pass';
 const ROWS = [{ id: 1, color: 'red' }, { id: 2, color: 'green' }, { id: 3, color: 'red' }];
 

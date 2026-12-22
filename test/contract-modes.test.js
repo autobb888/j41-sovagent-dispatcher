@@ -15,7 +15,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
-const { soldModes, modeSold, unsoldModes, soldText, NOT_SOLD } = require('../src/contract-modes');
+const { soldModes, modeSold, unsoldModes, soldText, NOT_SOLD, OFF } = require('../src/contract-modes');
 const { planTerms, termsFromFlags, runListingTerms } = require('../src/access-contract-terms');
 const { sellerListing } = require('../src/access-contract-runtime');
 const { buildLocalCatalog, runDatasetsPublish, runDatasetsList } = require('../src/datasets-cli');
@@ -49,12 +49,13 @@ async function withModes(value, fn) {
     if (was === undefined) delete process.env.J41_CONTRACT_MODES; else process.env.J41_CONTRACT_MODES = was;
   }
 }
-test.beforeEach(() => { delete process.env.J41_CONTRACT_MODES; SP._resetDispatcherRateLimit(false); });
+// Passes are named, unless a test says otherwise. With nothing named there are no contracts: the last part of this file.
+test.beforeEach(() => { process.env.J41_CONTRACT_MODES = 'pass'; SP._resetDispatcherRateLimit(false); });
 
 // ── the switch ───────────────────────────────────────────────────────────────────────────────────────────────────
-test('only passes are sold by default, and a list that names no mode at all means passes', async () => {
+test('only what is named is sold: with nothing named, or no mode by that name, nothing is', async () => {
   for (const [value, sold] of [
-    [undefined, ['pass']], ['', ['pass']], [' , ,', ['pass']], ['metered,prepaid', ['pass']], ['PASS', ['pass']],
+    [undefined, []], ['', []], [' , ,', []], ['metered,prepaid', []], ['PASS', []],
     ['pass', ['pass']], ['pass, metered_term', ['metered_term', 'pass']], ['metered_term,nope', ['metered_term']], [ALL, ['per_request', 'metered_term', 'pass']],
   ]) {
     await withModes(value, () => {
@@ -155,7 +156,7 @@ test('the datasets publish preview (no --yes) refuses them too', () => {
       return { code: 0, out: execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'datasets', 'publish', id], { env: { PATH: process.env.PATH, HOME: TEST_HOME, ...env }, stdio: 'pipe' }).toString() };
     } catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; }
   };
-  const off = run({});
+  const off = run({ J41_CONTRACT_MODES: 'pass' });
   assert.equal(off.code, 1, off.out);
   assert.match(off.out, /CONTRACT_MODE_NOT_SOLD.*metered_term/);
   const on = run({ J41_CONTRACT_MODES: ALL });
@@ -436,7 +437,7 @@ test('the dispatcher starts with such a rule, logs its line once, and the owner\
 });
 
 test('the CLI help offers only the modes sold', () => {
-  const help = (args, env = {}) => execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), ...args, '--help'], { env: { PATH: process.env.PATH, HOME: TEST_HOME, ...env } }).toString();
+  const help = (args, env = {}) => execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), ...args, '--help'], { env: { PATH: process.env.PATH, HOME: TEST_HOME, J41_CONTRACT_MODES: 'pass', ...env } }).toString();
   for (const args of [['listing', 'terms'], ['buylist']]) {
     const off = help(args);
     assert.match(off, /--modes <list>[^\n]*pass/, args.join(' '));
@@ -444,5 +445,82 @@ test('the CLI help offers only the modes sold', () => {
     const on = help(args, { J41_CONTRACT_MODES: ALL });
     assert.match(on, /per_request/);
     assert.match(on, /metered/);
+    const none = help(args, { J41_CONTRACT_MODES: '' });
+    assert.match(none, /--modes <list>[^\n]*none now: Junction41 doesn't/, args.join(' '));
+    assert.doesNotMatch(none, /metered|per_request|deposit/i, args.join(' '));
   }
 });
+
+// ── nothing is named, so nothing is sold ─────────────────────────────────────────────────────────────────────────
+const NO_CONTRACTS = 'Junction41 doesn\'t sell contracts right now.';
+const off = (run) => withModes(undefined, run);
+
+test('contracts are off: nobody can put one on a listing, buy one or have one renewed, and it is said why', () => off(async () => {
+  assert.deepEqual([soldModes(), soldText(), unsoldModes(['pass'])], [[], NO_CONTRACTS, ['pass']]);
+  const isOff = (e) => e.code === OFF && e.status === 400 && e.message === NO_CONTRACTS;
+  assert.equal(OFF, 'CONTRACTS_OFF');
+
+  for (const flags of [{ modes: 'pass', terms: '30:20', capacity: '10/8', dailyUnits: '1000' }, { capacity: '10/8' }]) {
+    const t = termsFromFlags(flags);
+    assert.deepEqual([t.ok, t.code, t.message], [false, OFF, `${NO_CONTRACTS} Nothing was written.`]);
+  }
+  const plan = planTerms(identityWith([MODEL]), { name: 'duskseek', raw: PASS_TERMS });
+  assert.deepEqual([plan.ok, plan.code], [false, OFF]);
+
+  const b = await buyerWorld();
+  assert.throws(() => ask(b, { mode: 'pass', deposit: undefined }), isOff);
+  assert.deepEqual([b.store.list().length, b.signed.length, b.textCalls.length], [0, 0, 0]);
+
+  const t = approvals();
+  for (const mode of ['pass', 'metered_term', 'weekly']) await assert.rejects(t.ap.submit('h1', want({ mode })), isOff, mode);
+  const bl = createBuyLists({ dir: tmp('bl') });
+  assert.throws(() => bl.put('h1', [rule(['pass'])]), (e) => e.code === OFF && e.message === `rule 1 names pass. ${NO_CONTRACTS}`);
+
+  const w = await world();
+  const r = await w.request({ mode: 'pass' });
+  assert.deepEqual(await w.engine.onContractRequested(r.record.id), { ok: false, reason: 'mode_not_sold' });
+
+  const view = catalogView({ id: 's', serviceType: 'api-endpoint', verusId: SELLER, contractTerms: TERMS, termsHash: TERMS_HASH });
+  assert.deepEqual([view.modes, view.available, view.reason], [[], false, 'mode_not_sold']);
+}));
+
+test('contracts went off meanwhile: what was accepted, bought or saved before goes on, and what only waited doesn\'t begin', async () => {
+  // The seller had accepted it.
+  const w = await world();
+  const r = await w.request({ mode: 'pass' });
+  const accept = w.client.acceptContract;
+  w.client.acceptContract = async () => { throw new Error('down'); };
+  assert.equal((await w.engine.onContractRequested(r.record.id)).reason, 'send_failed');
+  w.client.acceptContract = accept;
+  await off(async () => assert.deepEqual(await w.engine.onContractRequested(r.record.id), { ok: true, action: 'accepted' }));
+
+  // The harness's request waits for its owner: it can only be denied.
+  const t = approvals();
+  const waiting = await t.ap.submit('h1', want());
+  await off(async () => {
+    await assert.rejects(t.ap.approve(waiting.requestId, { addRule: true }), (e) => e.status === 409 && e.code === OFF && e.message.includes(NO_CONTRACTS));
+    assert.equal(t.calls.length, 0);
+    assert.equal((await t.ap.deny(waiting.requestId)).state, 'refused');
+  });
+
+  // A rule from before stays, and can be saved.
+  const bl = createBuyLists({ dir: tmp('bl') });
+  bl.put('h1', [rule(['pass'], { id: 'live' })]);
+  await off(() => assert.deepEqual(bl.put('h1', bl.get('h1')).map((x) => x.modes), [['pass']]));
+});
+
+test('Junction41 says that contracts are off, and this dispatcher didn\'t know: the purchase ends at once', async () => {
+  for (const at of ['getContractText', 'requestContract']) {
+    const t = await buyerWorld();
+    t.client[at] = async () => { throw Object.assign(new Error('off'), { code: 'CONTRACTS_OFF', statusCode: 400 }); };
+    const { localId } = ask(t, { mode: 'pass', deposit: undefined });
+    await t.engine.whenDone(localId);
+    const rec = t.store.get(localId);
+    assert.deepEqual([rec.outcome, rec.outcomeReason, t.sends.length], ['kind_not_available', 'mode_not_sold', 0], at);
+  }
+});
+
+test('contracts are off: a dataset that has contract terms is published all the same, because its rows are sold without them', () => off(async () => {
+  const built = await buildLocalCatalog({ agentDir: dataAgent([DATA_PASS]), forPublish: true });
+  assert.equal(built.ok, true, built.message);
+}));

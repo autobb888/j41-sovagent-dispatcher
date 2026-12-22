@@ -111,14 +111,17 @@ for the caller's own records only; another harness's request or contract is a `4
 | `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. When some of those may be gone (they are kept for 7 days), or the dispatcher does not know the id, the stream first sends a `stream.reset` event, then every event it still has: read your requests and contracts again. |
 | `GET /v1/harness/jobs/:id` | Not available yet: answers HTTP `404` with the code `not_available`. |
 
-**Passes are what is sold now.** A pass is one set price for a number of days. The two modes with a running prepaid
+**Contracts are switched off until Junction41 sells them.** Until then the catalog says `available: false` with the reason
+`mode_not_sold`, and a request is refused `400 CONTRACTS_OFF`. A contract that is already running goes on.
+
+**Passes come first.** A pass is one set price for a number of days. The two modes with a running prepaid
 balance, `per_request` and `metered_term`, are built and switched off until after launch: the catalog does not offer
 them, and a request for one is refused `400 CONTRACT_MODE_NOT_SOLD`. A contract already running in one of them goes on as before: its
 calls, top-ups, end and refund. It is not renewed, and the harness hears `contract.expiring` with the reason
 `mode_not_sold`. What this page says about metered contracts is for those. A buy-list rule that names one of these modes
 is kept and allows nothing in it; `buylist show` says so under the rule.
 
-`J41_CONTRACT_MODES`, a comma list of modes (default `pass`), switches them back on. The dispatcher reads it when it starts and
+`J41_CONTRACT_MODES`, a comma list of modes, names what is sold; with nothing named, nothing is. The dispatcher reads it when it starts and
 Junction41 reads its own, so a mode is sold only when both name it.
 
 A purchase request names the `kind`, `seller`, `listingId`, `mode` (`pass`), a `term` in days (one of the terms in the

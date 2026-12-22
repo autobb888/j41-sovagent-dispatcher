@@ -27,6 +27,13 @@
   Junction41 lists no datasets of a seller whose dispatcher is known to be too old to answer orders.
 - What Junction41 says about your side, such as that you should update, is shown once by `start` and in the dashboard's jobs.
 
+### Contracts are off unless they are named
+
+- With nothing in `J41_CONTRACT_MODES`, no contract is sold, bought or renewed (`CONTRACTS_OFF`). It used to mean passes.
+  To sell passes, set `J41_CONTRACT_MODES=pass`; Junction41 has to name them as well. A contract that is running goes on, and
+  one that the seller had accepted can still be paid.
+- `listing terms` refuses to offer a contract meanwhile. `datasets publish` doesn't: the rows of a dataset are sold without one.
+
 ### Data that was wrong comes a second time
 
 - When a buyer disputes the data of a sale and Junction41 finds it wrong, the seller's `start` sends it again by itself, once,
@@ -167,7 +174,7 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 
 Nothing with a running prepaid balance is sold before launch. A contract is sold, bought and renewed only as a `pass`
 (one set price for a number of days), for models and datasets alike. `per_request` and `metered_term` stay built and
-are switched off: `J41_CONTRACT_MODES`, a comma list that Junction41 reads too, names the modes sold (default `pass`).
+are switched off: `J41_CONTRACT_MODES`, a comma list that Junction41 reads too, names the modes sold.
 
 - `listing terms --modes …` and `datasets publish` refuse terms naming a mode that is not sold
   (`CONTRACT_MODE_NOT_SOLD`), before anything is written. Terms already published keep their hash and go on selling

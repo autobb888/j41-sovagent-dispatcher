@@ -7214,7 +7214,7 @@ program
 // Which contract modes are sold now (src/contract-modes.js). The options that only a prepaid mode uses are left out of the
 // help while both are switched off; they still parse.
 const contractModes = require('./contract-modes');
-const contractModesHelp = `${contractModes.soldModes().join(', ')}${contractModes.soldModes().length > 1 ? ', comma separated' : ''}`;
+const contractModesHelp = contractModes.soldModes().length ? `${contractModes.soldModes().join(', ')}${contractModes.soldModes().length > 1 ? ', comma separated' : ''}` : 'none now: Junction41 doesn\'t sell contracts';
 const prepaidOption = (flags, text) => new Option(flags, text).hideHelp(!['per_request', 'metered_term'].some(contractModes.modeSold));
 
 // Stage 1C Task 3: standing-access terms on a listing (written on chain inside the listing's entry).
