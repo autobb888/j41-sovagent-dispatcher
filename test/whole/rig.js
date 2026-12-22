@@ -304,4 +304,4 @@ function leftovers(home) {
   }).map(Number);
 }
 
-module.exports = { createRig, until, usage, canRun, HOUR, HERE, BACKEND };
+module.exports = { createRig, startProcess: start, until, usage, canRun, HOUR, HERE, BACKEND };

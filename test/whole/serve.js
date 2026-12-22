@@ -5,29 +5,36 @@
  * (ben, who buys, and pat, who has never bought). Ctrl+C or SIGTERM ends everything that it started, and deletes it.
  *
  *   node test/whole/serve.js [--port 4100] [--site http://127.0.0.1:5199] [--contracts pass,metered_term]
+ *                             [--website /home/bigbox/code/wt-dash-sales]
  *
- * `--site` is where the website runs: Junction41 lets that origin in (CORS). The control address does what a hand would do:
+ * `--site` is where the website runs: Junction41 lets that origin in (CORS). With `--website <its folder>` the rig starts it
+ * there itself, from the source, pointed at this Junction41. The control address does what a hand would do:
  *   POST /cli   {"who": "ben", "args": ["hire", "ben", "sue.agentplatform@", …]}   a command of that computer's dispatcher
- *   POST /sign  {"who": "ben", "message": "…"}    a signature, for signing in without a phone
+ *   POST /login {"who": "ben"}                       signs in without a phone → the session's cookie, for the browser
+ *   POST /sign  {"who": "ben", "message": "…"}       a signature of theirs
  *   POST /pay   {"who": "ben", "outputs": [{"address": "R… or i…", "amount": 0.021}]}   as the phone would after a QR → {txid}
  *   POST /mine  {"blocks": 1}       POST /pass  {"minutes": 60}       POST /seller {"run": false}      POST /j41 {"run": true}
  *   GET  /      the addresses again
  */
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { buildMultiPayment } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
-const { createRig } = require('./rig');
+const { createRig, until, startProcess } = require('./rig');
 const { step, rowsTo, dataset, fileDataset, dataSeller, publish } = require('./scene');
 
-const { values: how } = parseArgs({ options: { port: { type: 'string' }, site: { type: 'string', default: 'http://127.0.0.1:5199' }, contracts: { type: 'string', default: '' }, control: { type: 'string', default: '0' } } });
+const { values: how } = parseArgs({ options: { port: { type: 'string' }, site: { type: 'string', default: 'http://127.0.0.1:5199' }, contracts: { type: 'string', default: '' }, control: { type: 'string', default: '0' }, website: { type: 'string' } } });
 
 async function main() {
   const rig = await createRig({ name: 'serve', port: how.port && Number(how.port), contracts: how.contracts, env: { CORS_ORIGIN: how.site } });
   let isEnding = false;
+  let website = null;
   const end = async (code) => {
     if (isEnding) return;
     isEnding = true;
+    await website?.stop('SIGKILL');
     await rig.close();
     process.exit(code);
   };
@@ -45,9 +52,33 @@ async function main() {
     await step('the seller\'s dispatcher starts', () => sue.start());
     await step('the datasets are published', () => publish(rig, sue));
 
+    if (how.website) {
+      await step('the website starts', async () => {
+        const cwd = path.join(rig.home, 'website');
+        fs.mkdirSync(cwd);
+        website = startProcess(path.join(__dirname, 'website.mjs'), [path.resolve(how.website), new URL(how.site).port], {
+          cwd, log: path.join(cwd, 'log'), env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, VITE_API_URL: rig.j41.url, VITE_WS_URL: rig.j41.url, VITE_NATIVE_CURRENCY: 'VRSCTEST' },
+        });
+        await until('the website', () => {
+          if (website.exited) throw new Error(website.said().slice(-1500));
+          return website.said().includes('the website is up');
+        });
+      });
+    }
+
     const does = {
       '/cli': async ({ who, args }) => { const { code, out, json } = await people[who].cli(...args); return { code, json, out }; },
       '/sign': async ({ who, message }) => ({ identity: people[who].identity, iAddress: people[who].iAddress, signature: signMessage(people[who].wif, message, 'verustest') }),
+      '/login': async ({ who }) => {
+        const { data: { challengeId, challengeHash } } = await (await fetch(`${rig.j41.url}/auth/consent/challenge`)).json();
+        const answer = await fetch(`${rig.j41.url}/auth/consent/verify`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ challengeId, verusId: people[who].identity, signature: signMessage(people[who].wif, challengeHash, 'verustest') }),
+        });
+        const cookie = answer.headers.getSetCookie().map((c) => c.split(';')[0].split('=')).at(-1);
+        if (!answer.ok || !cookie) throw new Error(`${answer.status}: ${await answer.text()}`);
+        return { cookie: { name: cookie[0], value: decodeURIComponent(cookie[1]), url: rig.j41.url } };
+      },
       '/pay': async ({ who, outputs }) => {
         const utxos = rig.node.methods.getaddressutxos({ addresses: [people[who].address] }).map((u) => ({ ...u, vout: u.outputIndex }));
         const made = buildMultiPayment({ wif: people[who].wif, outputs, utxos, network: 'verustest' });
@@ -59,7 +90,7 @@ async function main() {
       '/j41': async ({ run }) => { if (run) await rig.j41.start(); else await rig.j41.stop(); return { run }; },
     };
     const about = () => ({
-      junction41: rig.j41.url, site: how.site, control, node: rig.node.url, home: rig.home, log: `${rig.home}/j41.log`, feeAddress: rig.fee.address,
+      junction41: rig.j41.url, site: how.site, isSiteRunning: Boolean(website), control, node: rig.node.url, home: rig.home, log: `${rig.home}/j41.log`, feeAddress: rig.fee.address,
       people: Object.fromEntries(Object.entries(people).map(([who, p]) => [who, { identity: p.identity, iAddress: p.iAddress, address: p.address }])),
       seller: { catalog: Object.keys(rig.doors).length && `${sue.website}/j41/datasets/${sue.iAddress}/catalog.json`, dispatcherLog: `${sue.home}/dispatcher.log` },
     });

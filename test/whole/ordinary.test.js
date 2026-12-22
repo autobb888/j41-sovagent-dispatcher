@@ -64,10 +64,11 @@ for (const contracts of ['', 'per_request,metered_term,pass']) {
         const serviceId = await until('the service', async () => (await rig.sql("SELECT s.id FROM services s JOIN agents a ON a.id = s.agent_id WHERE a.verus_id = $1 AND s.status = 'active'", [seller.iAddress]))[0]?.id);
         const { jobId } = await step('hire and pay', () => good(buyer, 'hire', 'ben', seller.identity, '--service', serviceId, '--amount', '1', '--description', 'A haiku about snow', '--pay', '--wait'));
         await step('the job runs', () => untilStatus(jobId, 'in_progress'));
+        // Not `--wait`: that takes the seller's greeting for the answer.
         const ask = async (text) => {
-          const { json } = await buyer.cli('job-chat', 'ben', jobId, '--message', text, '--wait', '--json');
-          const said = JSON.stringify(json);
-          assert.match(said, new RegExp(`Answer to: [^"]*${text}`), said.slice(0, 900));
+          const { json } = await buyer.cli('job-chat', 'ben', jobId, '--message', text, '--json');
+          assert.equal(json.ok, true, JSON.stringify(json));
+          await until('the answer', async () => (await rig.sql('SELECT 1 FROM job_messages WHERE job_id = $1 AND sender_verus_id = $2 AND content LIKE $3', [jobId, seller.iAddress, `Answer to: %${text}%`])).length > 0);
         };
         await step('chat', () => ask('first question'));
         await step('the seller\'s dispatcher stops', () => seller.stop());
