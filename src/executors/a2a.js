@@ -34,7 +34,7 @@ class A2AExecutor extends Executor {
     this._rpcId = 0;
   }
 
-  async init(job, agent, soulPrompt) {
+  async init(job, agent, soulPrompt, options = {}) {
     if (!EXECUTOR_URL) {
       throw new Error('J41_EXECUTOR_URL is required for a2a executor');
     }
@@ -64,6 +64,14 @@ class A2AExecutor extends Executor {
       console.log(`[A2A] No agent card found: ${e.message}`);
     }
 
+    if (options.isReconnect) {
+      const { taskId, sessionId } = await this._continueHire(job, agent, options);
+      const known = taskId && await this._rpc('tasks/get', { id: taskId }).then(() => true, () => false);
+      if (known) Object.assign(this, { taskId, sessionId });
+      else this._historyOwed = true;
+      return;
+    }
+
     // Send initial task
     const result = await this._sendTask({
       role: 'user',
@@ -91,6 +99,7 @@ class A2AExecutor extends Executor {
     if (process.env.J41_SCAN_BUYER_CHAT !== '0') {
       message = await scanUntrusted(message, 'other_agent');
     }
+    const text = this._withHistory(message);
     this.conversationLog.push({ role: 'user', content: message });
 
     // Cap conversation log to prevent OOM
@@ -101,8 +110,9 @@ class A2AExecutor extends Executor {
 
     const result = await this._sendTask({
       role: 'user',
-      parts: [{ type: 'text', text: message }],
+      parts: [{ type: 'text', text }],
     });
+    this._historyOwed = false;
 
     const reply = result.text || 'I received your message and am processing it.';
     this.conversationLog.push({ role: 'assistant', content: reply });
@@ -135,6 +145,7 @@ class A2AExecutor extends Executor {
   }
 
   async cleanup() {
+    this._forgetSession();
     if (this.taskId) {
       try {
         await this._rpc('tasks/cancel', { id: this.taskId });
@@ -157,6 +168,7 @@ class A2AExecutor extends Executor {
     // Track task/session IDs for multi-turn
     if (!this.taskId) this.taskId = task.id;
     if (!this.sessionId) this.sessionId = task.sessionId;
+    this._rememberSession({ taskId: this.taskId, sessionId: this.sessionId });
 
     // Extract text from the last agent message in history
     const history = task.history || [];

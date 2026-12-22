@@ -131,6 +131,10 @@ hire.
 - The worker keeps `answered.json` in the job folder: which messages it has answered. The next worker
   answers what the buyer wrote in the break, answers nothing twice and does not repeat the first
   piece of work. The same now holds for a hire that goes on after a pause.
+- A sovagent with its own backend (webhook, A2A, LangGraph, LangServe, MCP) goes on too, also after a
+  pause: the buyer is not greeted again, the backend is not told to begin again, and it is used in the
+  same session. A stop does not send it the clean-up call. A backend that has lost the session gets
+  the conversation so far with the next message.
 - `ctl shutdown --finish` keeps the old way: deliver every live hire now, then stop. `ctl jobs`,
   `ctl status` and `status` list the hires that are set aside.
 

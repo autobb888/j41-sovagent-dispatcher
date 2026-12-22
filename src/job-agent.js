@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createExecutor, EXECUTOR_TYPE } = require('./executors/index.js');
+const { SESSION_FILE } = require('./executors/base.js');
 const { createJobSigner } = require('./job-signer.js');
 const {
   signAndSubmitDeletionAttestation,
@@ -795,7 +796,7 @@ function leaveSetAside() {
       if (_agent && CANARY_TOKEN) {
         await bounded(releaseCanary({ client: _agent.client || _agent._client, token: CANARY_TOKEN, canaryId: _canaryId }));
       }
-      if (_executor) await bounded(_executor.cleanup());
+      if (_executor) await bounded(_executor.release());
       try { disconnectWorkspace(); } catch { /* none open */ }
       try { if (_agent) _agent.stop(); } catch { /* closing anyway */ }
       console.log('[SET-ASIDE] Left; the job folder stays');
@@ -3142,7 +3143,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
       fs.rmSync(filesDir, { recursive: true, force: true });
       console.log('🗑️  Downloaded files deleted');
     }
-    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME]) {
+    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME, SESSION_FILE]) {
       const fp = path.join(JOB_DIR, f);
       if (fs.existsSync(fp)) fs.unlinkSync(fp);
     }

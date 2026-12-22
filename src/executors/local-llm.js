@@ -17,7 +17,6 @@ const { Executor } = require('./base.js');
 const log = require('../logger.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { isModelOutageText, buyerGreeting } = require('../model-outage');
-const { isSetAsideLine } = require('../answer-journal');
 
 // ── LLM Provider Presets ──
 const LLM_PRESETS = {
@@ -161,71 +160,6 @@ class LocalLLMExecutor extends Executor {
     // A greeting is not the paid answer. finalize and the 90s close skip it.
     this.conversationLog.push({ role: 'assistant', content: greeting, greeting: true });
     console.log(`[CHAT] Sent greeting${sent > 1 ? ` in ${sent} parts` : ''}`);
-  }
-
-  /**
-   * Seed conversationLog from a flat array of platform ChatMessage objects.
-   * Called internally by _seedHistoryFromPlatform; also exported for unit tests.
-   *
-   * @param {Array<{senderVerusId: string, content: string, type?: string, createdAt?: string}>} messages
-   *   Platform ChatMessage list. Sorted oldest-first defensively before seeding —
-   *   the backend's ORDER BY for GET /v1/jobs/:id/messages is undocumented, so a
-   *   newest-first response would otherwise invert the conversation.
-   * @param {string} agentId  Agent's iAddress (identifies 'assistant' turns).
-   * @param {string} [agentName] Agent's identityName (secondary match).
-   * @param {object} [o]
-   * @param {string[]} [o.unansweredIds]  buyer messages the worker is about to answer: not seeded, they come next
-   * @param {boolean} [o.greetingOnly]    the seller has only greeted so far; its lines are not the paid answer
-   */
-  async seedConversationLog(messages, agentId, agentName, { unansweredIds = [], greetingOnly = false } = {}) {
-    const next = new Set(unansweredIds);
-    // Defensive oldest-first sort by createdAt (guarantees correct order
-    // regardless of backend sort, for conversations up to the fetch limit).
-    const ordered = (messages || []).slice()
-      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-    let seeded = 0;
-    for (const m of ordered) {
-      // Skip platform system/notification and file messages — the former aren't
-      // part of the conversation; the latter carry an opaque URL/ID, not text.
-      if (m.type === 'system' || m.type === 'file') continue;
-      if (next.has(m.id) || isSetAsideLine(m.content)) continue;
-      const isAgent =
-        (agentId && m.senderVerusId === agentId) ||
-        (agentName && m.senderVerusId === agentName);
-      // Respawn reloads the platform store, which still has the unstripped
-      // original. Match handleMessage: scan non-agent rows (default-on) so a
-      // pause-and-resume cannot reintroduce an injection that live chat already
-      // stripped. Agent-authored rows are our own prior output — leave them.
-      let content = m.content;
-      if (!isAgent && process.env.J41_SCAN_BUYER_CHAT !== '0') {
-        content = await scanUntrusted(m.content, 'other_agent');
-      }
-      this.conversationLog.push({ role: isAgent ? 'assistant' : 'user', content, ...(isAgent && greetingOnly ? { greeting: true } : {}) });
-      seeded++;
-    }
-    return seeded;
-  }
-
-  /**
-   * Fetch prior messages from the platform REST API and seed conversationLog.
-   * Non-fatal: if the fetch fails, logs a warning and continues with empty context.
-   */
-  async _seedHistoryFromPlatform(jobId, agent, options = {}) {
-    try {
-      let histRes = await agent.client.getChatMessages(jobId, { limit: 100 });
-      // The platform lists the oldest first. A long hire goes on from its latest messages.
-      const total = Number(histRes.meta && histRes.meta.total) || 0;
-      if (total > 100) histRes = await agent.client.getChatMessages(jobId, { limit: 100, offset: total - 100 });
-      const msgs = histRes.data || [];
-      const seeded = await this.seedConversationLog(msgs, agent.iAddress, agent.identityName, options);
-      console.log(`[CHAT] Seeded ${seeded} prior message(s) into conversation context`);
-    } catch (e) {
-      console.warn(`[CHAT] Could not fetch message history (${e.message}) — continuing with empty context`);
-      // Tell the buyer so a resumed agent doesn't appear to have silent amnesia.
-      try {
-        agent.sendChatMessage(jobId, 'Resuming this job — my earlier conversation history was temporarily unavailable, please recap if needed.');
-      } catch {}
-    }
   }
 
   async handleMessage(message, meta) {

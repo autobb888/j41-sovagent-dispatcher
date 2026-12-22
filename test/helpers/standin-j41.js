@@ -41,10 +41,10 @@ function freePort() {
   });
 }
 
-async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4 } = {}) {
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], down: false, modelDelayMs: 0, modelHold: null };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null };
   let seq = 0;
   let last = 0;
 
@@ -100,6 +100,12 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4 }
       if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
       return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
     }
+    if (req.url.endsWith('/backend')) { // the seller's own backend, for an agent with executor `webhook`
+      const event = JSON.parse(body);
+      st.backend.push(event);
+      if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
+      return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
+    }
     if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
     const { role, who, method, args } = JSON.parse(body);
     if (st.down) return send(503, { error: 'Service Unavailable' });
@@ -125,7 +131,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4 }
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ identity: a.identity, iAddress: a.iAddress, address: keys.address, wif: keys.wif }), { mode: 0o600 });
     fs.writeFileSync(path.join(d, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
-    fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none' }), { mode: 0o600 });
+    const how = webhook ? { executor: 'webhook', executorUrl: `${url}/backend` } : {};
+    fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none', ...how }), { mode: 0o600 });
   }
   fs.writeFileSync(path.join(home, '.j41', 'dispatcher-security-initialized'), 'stand-in');
 

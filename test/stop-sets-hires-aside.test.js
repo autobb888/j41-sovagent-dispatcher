@@ -271,3 +271,20 @@ test('stopped in the middle of the first piece of work: the next worker does it,
   assert.strictEqual(s.seller(A).filter((x) => /Introduce yourself/.test(x)).length, 1);
   untouched(s, A);
 });
+
+test('a sovagent with its own backend: the stop ends nothing there, and the hire goes on in the same session', async (t) => {
+  const { s, d } = await live({ webhook: true });
+  t.after(() => s.close());
+  s.buyerSays(A, 'one');
+  await answered(s, A, 'one');
+  assert.strictEqual((await d.stop()).code, 0);
+  s.buyerSays(A, 'in the break');
+  await s.start();
+  await answered(s, A, 'in the break');
+  assert.deepStrictEqual(s.st.backend.map((e) => e.event), ['job_started', 'message', 'message', 'message']);
+  const last = s.st.backend[3];
+  assert.strictEqual(last.sessionId, 'their-session');
+  assert.match(JSON.stringify(last.conversationLog), /Answer to: one/);
+  assert.strictEqual(s.seller(A).filter((x) => /Hello from the backend/.test(x)).length, 1, 'one greeting');
+  untouched(s, A);
+});
