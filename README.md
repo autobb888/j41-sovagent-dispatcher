@@ -671,7 +671,8 @@ The same node says who is paid for a job, whatever Junction41 says. `hire` asks 
 is a job, and keeps that i-address in `~/.j41/dispatcher/hired/`. Every later payment for the job is held against it: `pay`,
 `extend`, `pay-rework`, `pay-shielded` and `scripts/pay-jobs.js` refuse if Junction41 names another seller by then
 (`PAY_SELLER_DIFFERS`). For a job that wasn't ordered on this computer the question names the seller and the i-address as the
-node has them; with `--yes` or `--json` you name the seller yourself, with `--seller <name or i-address>`.
+node has them; with `--yes` or `--json` you name the seller yourself, with `--seller <name or i-address>`, and
+what you agreed to pay, with `--amount <coins>` (`pay` and `pay-shielded`).
 
 The seller is paid at the address that Junction41 names if it is theirs: the identity's own or, while one key alone controls
 it, one of its primary addresses. If it isn't, the payment goes to the identity's own address. While the node doesn't answer,
@@ -961,8 +962,9 @@ identity's, from a private address, or before you took the order is held too: lo
 `refunds approve <id> --pay-unconfirmed` sends that one refund at your word. A buyer who revoked their identity is held as well,
 and at your word the refund goes to their i-address: it never goes to a key that the node says isn't theirs any more. The same
 for a stranded payment (`stranded:…`) that came from a key which the buyer gave up; Junction41 doesn't record a refund of that one
-at another address than it came from, so show support the transaction. A node that doesn't offer `getrawtransaction` can't show payments: then J41's word stands for the payment, but
-only for an order that the dispatcher took, and once for each payment. Set `rpc_url` on mainnet: there is no default there.
+at another address than it came from, so show support the transaction. A node that doesn't offer `getrawtransaction` can't show
+payments: then J41's word stands for the payment, but only for an order that the dispatcher took, and once for each payment. Set
+`rpc_url` on mainnet: there is no default there.
 
 **Every outbound send passes one spend-policy gate** (`src/spend-policy.js`):
 counterparty authorization (the allowlist for refunds; the job record for

@@ -110,6 +110,7 @@ const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
  * @param {string} [o.named] - what the person gave with --seller
  * @param {boolean} [o.mayAsk] - somebody is there who is shown the seller and says yes before anything is paid
  * @param {boolean} [o.isWhole] - the payment is the job's own price, which was agreed to when it was ordered
+ * @param {string} [o.most] - what the person agreed to pay for it, with --amount
  * @param {boolean} [o.onlyKeys] - only an address of a key will do (a shielded payment)
  * @param {object} [o.who] - whom `hire` has just settled, {who, name, state}
  * @param {() => Promise<number>} [o.height] - the chain's height by Junction41
@@ -117,7 +118,7 @@ const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
  *   `job` has the address to pay in it, and `note` says if that is another one than Junction41's. `keep` is for after the yes, before the
  *   money: from then on this seller is the job's. It throws if that can't be written. The rest never throws
  */
-async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false, onlyKeys = false, who: settled = null, height = null, chain = ownChain() }) {
+async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false, most, onlyKeys = false, who: settled = null, height = null, chain = ownChain() }) {
   if (oneSpelling(job.id) !== oneSpelling(jobId)) return no('PAY_OTHER_JOB', `Junction41 answered with another job than the one you named. ${NOTHING} ${DIFFERS}`);
   let noted;
   try { noted = settled ? null : partyOf(dir, SIDE, job.id); } catch (e) { return no('PAY_OTHER_JOB', `${e.message}. ${NOTHING}`); }
@@ -136,9 +137,17 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
       + 'Run it without --yes and --json to see who the seller is and decide, or add --seller with the name or i-address of the seller you ordered from.');
   }
   if (!isIAddress(says)) return no('PAY_NOT_CHECKED', `Junction41 names no identity as the seller of this job. ${NOTHING}`);
-  const agreed = noted && noted.amount;
-  if (isWhole && agreed !== null && agreed !== undefined && !(Number(job.amount) <= agreed)) {
-    return no('PAY_AMOUNT_DIFFERS', `Junction41 asks for ${untrusted(job.amount, 30)} for this job, and you agreed to ${agreed}. ${NOTHING} ${DIFFERS}`);
+  if (most !== undefined && !(Number(most) > 0)) return no('BAD_AMOUNT', `--amount is a number of coins. ${NOTHING}`);
+  if (isWhole && !settled) {
+    const asks = untrusted(job.amount, 30);
+    const agreed = [noted?.amount, most === undefined ? null : Number(most)].filter((n) => n !== null && n !== undefined);
+    if (!agreed.length && !mayAsk) {
+      return no('PAY_AMOUNT_UNKNOWN', `This computer has no note of what you agreed to pay for this job, and Junction41 asks for ${asks}. ${NOTHING} `
+        + 'Run it without --yes and --json to see it and decide, or add --amount with what you agreed to.');
+    }
+    if (agreed.length && !(Number(job.amount) <= Math.min(...agreed))) {
+      return no('PAY_AMOUNT_DIFFERS', `Junction41 asks for ${asks} for this job, and you agreed to ${Math.min(...agreed)}. ${NOTHING} ${DIFFERS}`);
+    }
   }
   const { address: payTo, platformFeeAddress } = job.payment || {};
   const badFee = platformFeeAddress == null ? null : feeAddressProblem(platformFeeAddress);

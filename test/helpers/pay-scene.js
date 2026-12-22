@@ -136,7 +136,7 @@ async function scene(t, { noted = SELLER, ...over } = {}) {
       payment: { address: payTo, platformFeeAddress: generateKeypair('verustest').address, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
   };
-  if (noted) keepSeller(path.join(home, '.j41', 'dispatcher'), JOB, { who: noted, name: NAME });
+  if (noted) keepSeller(path.join(home, '.j41', 'dispatcher'), JOB, { who: noted, name: NAME, amount: s.job.amount }); // as `hire` does
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */

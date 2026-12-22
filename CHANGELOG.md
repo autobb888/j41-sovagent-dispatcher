@@ -46,7 +46,9 @@
 - A buyer who changed their key gets a refund at their identity's own address. One who revoked their identity waits for your word,
   and gets it there too. The key that they gave up is never paid.
 - The refund of a stranded payment for an extension no longer waits for ever once its job was refunded: both are held against all
-  that was paid for the job.
+  that was paid for the job. A refund that you rejected before it was sent doesn't stand in the way of another one either.
+- `pay` and `pay-shielded` with `--yes` or `--json`, and `scripts/pay-jobs.js`, need `--amount` with what you agreed to, besides
+  `--seller`, for a job that wasn't ordered on this computer. Without them a person sees the seller and the amount, and says yes.
 
 ### Data that was wrong comes a second time
 

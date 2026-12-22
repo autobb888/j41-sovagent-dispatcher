@@ -52,6 +52,7 @@ function noteOlderBuyer(dir, jobId, buyer) {
 // ── what went back already ────────────────────────────────────────────────
 
 const backDir = (dir) => path.join(dir, 'paid-back');
+const keyHash = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16);
 
 /** The refunds that return one of these payments, sent or about to be, without `except`: {key, sats} each. Throws if a note can't be read. */
 function wentBack(dir, txids, except = null) {
@@ -85,13 +86,21 @@ function notePaidBack(dir, key, { txids = [], all = txids, got = null }, amount,
     const sats = BigInt(amountSats(amount));
     if (txids.length) makeFolder(backDir(dir));
     for (const txid of txids) {
-      const file = path.join(backDir(dir), `${txid}-${createHash('sha256').update(key).digest('hex').slice(0, 16)}.json`);
+      const file = path.join(backDir(dir), `${txid}-${keyHash(key)}.json`);
       replace(file, JSON.stringify({ key, sats: String(sats) }), { tmp: ownTmp(file) });
     }
     return isOwnersWord ? null : whyTooMuch(wentBack(dir, all, key), sats, got);
   } catch (e) {
     return `what goes back couldn't be noted (${e.message})`;
   }
+}
+
+/** For a refund that will never be sent, and wasn't. */
+function dropPaidBack(dir, key) {
+  const mine = `-${keyHash(key)}.json`;
+  let names;
+  try { names = fs.readdirSync(backDir(dir)); } catch (e) { if (isMissing(e)) return; throw e; }
+  for (const name of names) if (name.endsWith(mine)) fs.rmSync(path.join(backDir(dir), name), { force: true });
 }
 
 // ── the check ─────────────────────────────────────────────────────────────
@@ -248,4 +257,4 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
   }
 }
 
-module.exports = { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, wentBack };
+module.exports = { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack };

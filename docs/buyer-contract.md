@@ -230,6 +230,7 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
 | `PAY_SELLER_DIFFERS` | Junction41 names another seller for this job than the one it was ordered from, or than `--seller`. Nothing was paid. Don't pay for it in another way either: tell support |
 | `PAY_SELLER_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so whom it was ordered from isn't known here. Nothing was paid: add `--seller <name or i-address>` with the seller that you ordered from. Don't take it from Junction41's answer about the job: that is what is checked |
+| `PAY_AMOUNT_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so what you agreed to isn't known here. Nothing was paid: add `--amount <coins>` with what you agreed to, without the fee |
 | `PAY_AMOUNT_DIFFERS` | Junction41 asks for more than the order was for. Nothing was paid: tell support |
 | `PAY_OTHER_JOB` | Junction41 answered with another job. Nothing was paid: tell support |
 | `PAY_SELLER_REVOKED` | the seller's identity is revoked, so somebody else may have its keys. Nothing was paid: ask support |

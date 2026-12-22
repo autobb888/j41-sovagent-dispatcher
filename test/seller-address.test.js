@@ -122,14 +122,16 @@ test('a job that nobody ordered here: a person is shown who it is, a script has 
   assert.deepEqual([lie.ok, lie.text], [true, `thief.VRSCTEST@ (${THIEF})`], 'whoever is asked sees who it is, as the node has it');
   assert.equal(partyOf(dir, 'hired', JOB), null, 'and nothing is settled before the yes');
   for (const named of ['shop.agentplatform@', ' shop.agentplatform ', SELLER]) {
-    assert.equal((await payee({ named })).ok, true, named);
+    assert.equal((await payee({ named, most: '2' })).ok, true, named);
+    assert.equal((await payee({ named })).code, 'PAY_AMOUNT_UNKNOWN', 'nor is what Junction41 asks for what was agreed to');
+    assert.equal((await payee({ named, most: '1.99' })).code, 'PAY_AMOUNT_DIFFERS');
     assert.equal((await payee({ named, job: job(OTHER, { sellerVerusId: THIEF }) })).code, 'PAY_SELLER_DIFFERS', named);
   }
   assert.equal((await payee({ named: 'nobody@' })).code, 'SELLER_NOT_FOUND');
   assert.equal((await payee({ named: '' })).ok, false);
   const yes = await payee({ mayAsk: true });
   yes.keep();
-  assert.deepEqual(partyOf(dir, 'hired', JOB), { who: SELLER, name: NAME, amount: 2 });
+  assert.deepEqual({ ...partyOf(dir, 'hired', JOB), at: null }, { who: SELLER, name: NAME, amount: 2, at: null });
   assert.equal((await payee({ job: job(OTHER, { sellerVerusId: THIEF }), mayAsk: true })).code, 'PAY_SELLER_DIFFERS', 'from the yes on it is this seller');
 });
 
@@ -139,6 +141,8 @@ test('the price that was agreed to is the most that is paid for the job itself',
     const r = await payee({ job: job(KEY, { amount }) });
     assert.deepEqual([r.ok, r.code], [false, 'PAY_AMOUNT_DIFFERS'], String(amount));
   }
+  assert.equal((await payee({ most: '900', job: job(KEY, { amount: 3 }) })).code, 'PAY_AMOUNT_DIFFERS', 'the note stands, whatever is typed');
+  assert.equal((await payee({ most: '1' })).code, 'PAY_AMOUNT_DIFFERS', 'and less may be typed');
   for (const amount of [2, '2', 1]) assert.equal((await payee({ job: job(KEY, { amount }) })).ok, true, String(amount));
   assert.equal((await payee({ job: job(KEY, { amount: 5 }), isWhole: false })).ok, true, 'an extension has a price of its own');
 });
@@ -229,7 +233,7 @@ test('whom a job was ordered from is written once: no later order can change it,
   assert.equal(keepSeller(dir, JOB, { who: SELLER, name: NAME, amount: 2 }), true);
   assert.equal(keepSeller(dir, JOB, { who: SELLER, name: null, amount: 900 }), true, 'the same one');
   assert.equal(keepSeller(dir, JOB, { who: THIEF, name: null, amount: 2 }), false);
-  assert.deepEqual(partyOf(dir, 'hired', JOB), { who: SELLER, name: NAME, amount: 2 });
+  assert.deepEqual({ ...partyOf(dir, 'hired', JOB), at: null }, { who: SELLER, name: NAME, amount: 2, at: null });
   const file = path.join(dir, 'hired', `${JOB}.json`);
   fs.writeFileSync(file, '{"v":1,"who":"iSe1');
   assert.equal(partyOf(dir, 'hired', JOB).broken, true);

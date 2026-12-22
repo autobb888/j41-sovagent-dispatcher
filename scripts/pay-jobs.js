@@ -9,9 +9,10 @@
  * through the spend-policy gate (caps + hard ceilings + ledger) before it can
  * broadcast.
  *
- * Usage: node scripts/pay-jobs.js [--seller <name or i-address>] <jobId1> <jobId2> ...
+ * Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] <jobId1> <jobId2> ...
  *   --seller: whom you ordered these jobs from. Needed for a job that wasn't ordered on this computer: nobody is asked here,
  *   and who the seller is, isn't taken from Junction41.
+ *   --amount: what you agreed to pay for each, without the fee. Needed for the same jobs: one that costs more isn't paid.
  * Env: J41_WIF, J41_IDENTITY, J41_IADDRESS, [J41_PLATFORM_FEE_ADDRESS], [J41_API_URL]
  */
 'use strict';
@@ -87,7 +88,7 @@ function planPayJob(job, opts = {}) {
  */
 async function payOneJob({
   client, send, jobId, identity, iAddress, platformFeeAddress = null, gateExternalSend, recordSendOutcome, sendHistoryReadable,
-  seller, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
+  seller, most, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
 }) {
   const short = String(jobId).slice(0, 8);
   const no = (code, reason, line = `refused — ${reason}`) => { logError(`  ${short}: ${line}`); return { ok: false, code, reason }; };
@@ -131,7 +132,7 @@ async function payOneJob({
     // Without it the limit of payments for one job can't be applied, and that is the other thing that stops a second one.
     const history = sendHistoryReadable();
     if (!history.ok) return no('REFUSED', `the record of what was sent can't be read (${history.error}), so its limits can't be applied`);
-    const payee = await payeeOf({ dir: path.dirname(notesDir), jobId, job, named: seller, isWhole: true, height: async () => (await client.getChainInfo()).blockHeight, ...(chain && { chain }) });
+    const payee = await payeeOf({ dir: path.dirname(notesDir), jobId, job, named: seller, most, isWhole: true, height: async () => (await client.getChainInfo()).blockHeight, ...(chain && { chain }) });
     if (!payee.ok) return no(payee.code, payee.message);
     if (payee.note) log(`  ${short}: ${payee.note}`);
     ({ job } = payee);
@@ -175,9 +176,9 @@ async function main() {
     console.error('Missing required env vars: J41_WIF, J41_IDENTITY, J41_IADDRESS');
     process.exit(1);
   }
-  const { values: { seller }, positionals: jobIds } = require('node:util').parseArgs({ options: { seller: { type: 'string' } }, allowPositionals: true });
+  const { values: { seller, amount: most }, positionals: jobIds } = require('node:util').parseArgs({ options: { seller: { type: 'string' }, amount: { type: 'string' } }, allowPositionals: true });
   if (jobIds.length === 0) {
-    console.log('Usage: node scripts/pay-jobs.js [--seller <name or i-address>] <jobId1> [jobId2] ...');
+    console.log('Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] <jobId1> [jobId2] ...');
     process.exit(1);
   }
 
@@ -192,6 +193,7 @@ async function main() {
       send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
       jobId,
       seller,
+      most,
       identity: IDENTITY,
       iAddress: I_ADDRESS,
       platformFeeAddress: PLATFORM_FEE_ADDRESS,

@@ -118,8 +118,8 @@ test('every buyer-authored field on the refund approval screen goes through untr
   assert.ok(start > 0, 'printWhyReport must exist');
   const body = CLI.slice(start, start + 1400);
 
-  for (const field of ['entry.buyerDisplayName', 'entry.reason', 'entry.buyerAddress']) {
-    const printed = new RegExp(`\\$\\{untrusted(Field)?\\(${field.replace('.', '\\.')}`);
+  for (const field of ['entry.buyerDisplayName', 'entry.reason', 'entry.payTo || entry.buyerAddress']) {
+    const printed = new RegExp(`\\$\\{untrusted(Field)?\\(${field.replace(/[.|]/g, '\\$&')}`);
     assert.match(body, printed, `${field} must be printed through untrusted()`);
   }
 });

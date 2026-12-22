@@ -433,6 +433,35 @@ test('--all with one payment named for two refunds: the first goes, the second i
   assert.deepEqual([sends, read()[again].held.reason], [[[BUYER, 5]], `${NODE} shows that you received 5 for this job, and 5 of it is in another refund (${s.id}): this refund asks for 5`], text);
 });
 
+test('a refund that was rejected and never sent doesn\'t stand in the way of another one of the same payment; one that may have left does', async () => {
+  const s = scene();
+  const again = `${s.id}-b`;
+  const { state, sends } = program(s, { [s.id]: crash(), [again]: crash() });
+  keepBuyer(DIR, { id: again, buyerVerusId: BUYER, amount: 5 });
+  state._testAgentSession.client.getJob = async (id) => ({ ...s.job, id });
+  const { sendCurrency } = state._testAgentSession;
+  const fails = (e) => { state._testAgentSession.sendCurrency = async () => { throw e; }; };
+  fails(new Error('Insufficient funds'));
+  await quiet(() => cli.refundsApprove(state, s.id, { yes: true }));
+  const inTheWay = async () => { await quiet(() => cli.refundsApprove(state, again, { yes: true })); return read()[again].held?.reason; };
+  assert.match(await inTheWay(), /5 of it is in another refund/, 'it is still to be sent');
+  const others = `${'ab'.repeat(32)}-${'0'.repeat(16)}.json`;
+  fs.writeFileSync(path.join(DIR, 'paid-back', others), '{}');
+  await quiet(() => cli.refundsReject(state, s.id, {}));
+  assert.deepEqual(fs.readdirSync(path.join(DIR, 'paid-back')), [others], 'only its own note goes');
+  fs.rmSync(path.join(DIR, 'paid-back', others));
+  state._testAgentSession.sendCurrency = sendCurrency;
+  assert.equal(await inTheWay(), undefined);
+  assert.deepEqual(sends, [[BUYER, 5]]);
+
+  const t = scene();
+  const two = program(t, { [t.id]: crash() });
+  two.state._testAgentSession.sendCurrency = async () => { throw Object.assign(new Error('The answer got lost'), { broadcastAmbiguous: true }); };
+  await quiet(() => cli.refundsApprove(two.state, t.id, { yes: true }));
+  await quiet(() => cli.refundsReject(two.state, t.id, {}));
+  assert.equal(fs.readdirSync(path.join(DIR, 'paid-back')).length, 1);
+});
+
 test('a payment for an access contract isn\'t returned for a job; and what can\'t be noted isn\'t sent', async () => {
   const s = scene();
   const { state, sends } = program(s, { [s.id]: crash({ status: 'approved' }) });

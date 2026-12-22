@@ -159,7 +159,7 @@ test('hire with a name: the Verus node says who that is, before there is a job',
   const good = await scene(t, { noted: null });
   const { out } = await good.run(named('--pay'));
   assert.deepEqual([out.ok, out.seller.id, out.seller.name, good.s.ordered.map((o) => o.sellerVerusId), good.s.broadcasts.length], [true, SELLER, NAME, [SELLER], 1], JSON.stringify(out));
-  assert.deepEqual(partyOf(path.join(good.home, '.j41', 'dispatcher'), 'hired', JOB), { who: SELLER, name: NAME, amount: 2 });
+  assert.deepEqual({ ...partyOf(path.join(good.home, '.j41', 'dispatcher'), 'hired', JOB), at: null }, { who: SELLER, name: NAME, amount: 2, at: null });
 
   // Junction41 gives the thief for this name, in the list and with every job.
   for (const more of [['--pay'], []]) {
@@ -247,7 +247,19 @@ test('a job that wasn\'t ordered here: a script has to name the seller, and a pe
 
     const script = await scene(t, { noted: null });
     script.s.job.status = status;
-    const said = await script.run([...command, '--seller', 'shop.agentplatform@']);
+    const whose = [...command, '--seller', 'shop.agentplatform@'];
+    if (what === 'pay') {
+      // What it costs is Junction41's word too.
+      const price = Number(script.s.job.amount);
+      const open = await script.run(whose);
+      assert.deepEqual([open.out.code, script.s.broadcasts], ['PAY_AMOUNT_UNKNOWN', []]);
+      assert.match(open.out.message, new RegExp(`Junction41 asks for ${price}\\. Nothing was paid\\. .*--amount`));
+      for (const [amount, code] of [[price - 0.01, 'PAY_AMOUNT_DIFFERS'], ['much', 'BAD_AMOUNT']]) {
+        assert.deepEqual([(await script.run([...whose, '--amount', String(amount)])).out.code, script.s.broadcasts], [code, []]);
+      }
+      whose.push('--amount', String(price));
+    }
+    const said = await script.run(whose);
     assert.deepEqual([said.out.ok, script.s.broadcasts.length], [true, 1], said.out.message);
     const thief = await scene(t, { noted: null });
     thief.s.job.status = status;
@@ -310,7 +322,9 @@ test('scripts/pay-jobs.js pays only the seller too', async (t) => {
   assert.match(await website.script('--seller', 'shop.agentplatform@'), /refused — Junction41 names another seller/);
   assert.deepEqual([thief.s.broadcasts, website.s.broadcasts], [[], []]);
   const named = await scene(t, { noted: null });
-  await named.script('--seller', 'shop.agentplatform@');
+  assert.match(await named.script('--seller', 'shop.agentplatform@'), /refused — This computer has no note of what you agreed to pay for this job/);
+  assert.equal(named.s.broadcasts.length, 0);
+  await named.script('--seller', 'shop.agentplatform@', '--amount', String(named.s.job.amount));
   assert.equal(named.s.broadcasts.length, 1);
 });
 

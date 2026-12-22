@@ -75,6 +75,7 @@ const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, paymentOnFile
 const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
+const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
 const { sellerTyped, payeeOf, ownNode, keepSeller, shownIdentity } = require('./seller-address');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
@@ -4203,6 +4204,7 @@ program
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
+  .option('--amount <coins>', AMOUNT_OPTION)
   .action(buyerAction('PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
@@ -4263,7 +4265,7 @@ program
     const amount = job.amount;
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const payee = await payeeOf({
-      dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: !options.yes, isWhole: true, height: chainHeightBy(agent.client),
+      dir: DISPATCHER_DIR, jobId, job, named: options.seller, most: options.amount, mayAsk: !options.yes, isWhole: true, height: chainHeightBy(agent.client),
     });
     if (!payee.ok) fail(payee.code, payee.message, { jobId: job.id, retryable: payee.retryable });
     if (payee.note) say(payee.note);
@@ -10870,6 +10872,7 @@ program
   .description('Pay an accepted hire from one shielded note when the API allows it')
   .option('--yes', 'Prove and broadcast')
   .option('--seller <name or i-address>', SELLER_OPTION)
+  .option('--amount <coins>', AMOUNT_OPTION)
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--lightwalletd <host:port>', 'Verus lightwalletd gRPC address')
   .option('--json', 'Print the result as JSON')
@@ -10980,7 +10983,7 @@ program
       const qrBody = await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/payment-qr?type=combined`);
       const qr = qrBody && qrBody.data ? qrBody.data : qrBody;
       // Who gets the money, and at which address, says the Verus node, as in `pay`. A shielded note can only pay the address of a key.
-      const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: options.yes !== true, isWhole: true, onlyKeys: true, height: chainHeightBy(agent.client) });
+      const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId, job, named: options.seller, most: options.amount, mayAsk: options.yes !== true, isWhole: true, onlyKeys: true, height: chainHeightBy(agent.client) });
       if (!payee.ok) finish({ ok: false, code: payee.code, message: payee.message });
       const { feeAddressProblem } = require('./platform-fee');
       const badFee = feeAddressProblem(qr && qr.feePayment && qr.feePayment.address);
@@ -14734,7 +14737,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, wentBack } = require('./refund-payee');
+const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 /** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
 const HOLD_CHECKS_PER_SWEEP = 200;
 
@@ -15574,6 +15577,10 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   const fields = { status: entry.status, rejectedReason: entry.rejectedReason, rejectedAt: entry.rejectedAt };
   if (!updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath)) {
     throw new Error(`Could not record the rejection of ${jobId} in pending-refunds.json`);
+  }
+  // What it was to return is free for another refund, unless it was sent or may have been.
+  if (!isTxid(entry.refundTxid) && !loadRefundedJobs().has(jobId) && !readRefundInflight(jobId)) {
+    try { dropPaidBack(DISPATCHER_DIR, jobId); } catch (e) { console.warn(`[refunds] ${refundKeyShort(jobId)}: its note in paid-back/ couldn't be removed (${e.message}). Another refund of the same payment waits until it is.`); }
   }
   console.log(`[refunds] Rejected ${refundKeyShort(jobId)}: ${entry.rejectedReason}`);
   return entry;
