@@ -18,10 +18,13 @@ const NOT_PUBLIC = ['wif', 'encrypted', 'v'];
 
 /** Node's own words for a file that isn't JSON have a part of it, and so of the key. */
 function readingOf(file, read) {
-  try { return read(); } catch (e) {
+  let doc;
+  try { doc = read(); } catch (e) {
     if (e instanceof SyntaxError) throw refuse('KEYS_FILE_UNREADABLE', `${file} can't be read (it isn't valid JSON).`);
     throw e;
   }
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) throw refuse('KEYS_FILE_UNREADABLE', `${file} can't be read (it holds no object).`);
+  return doc;
 }
 
 /**
@@ -113,7 +116,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
      * sets to undefined goes, and the key isn't touched, also in a locked pool. `id` and `hasKey` are no fields of the file.
      */
     saveFacts(id, patch) {
-      const secret = NOT_PUBLIC.find((name) => name in patch);
+      const secret = [...NOT_PUBLIC, 'key'].find((name) => name in patch); // `key`: load() has the handle there
       if (secret) throw refuse('KEY_IN_FACTS', `"${secret}" isn't a public field of ${id}, so nothing was saved. A key is only written when it is made.`);
       const file = fileOf(id);
       if (!file) throw refuse('NO_KEYS_FILE', `${id} has no ${pathOf(id)}, so nothing was saved.`);

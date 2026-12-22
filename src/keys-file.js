@@ -81,7 +81,7 @@ function writeKeysFile(p, obj) {
 
 function readKeysFile(p, { allowLocked = false } = {}) {
   const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-  if (raw.v !== 2) return raw; // v1 / no version → plaintext
+  if (raw?.v !== 2) return raw; // v1 / no version → plaintext, or no object at all
 
   const { v, encrypted, ...pub } = raw;
   // Default (secret-needed) path: try a non-interactive lazy unlock before

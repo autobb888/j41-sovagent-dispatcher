@@ -119,7 +119,7 @@ for (const pool of POOLS) {
   test(`a key is never saved as a fact (${pool})`, async (t) => {
     const id = sovagent(t, pool);
     const before = bytesOf(id);
-    for (const patch of [{ wif: 'x' }, { wif: undefined }, { encrypted: null }, { v: 1 }, { identity: 'new@', wif: g.goldenWif() }]) {
+    for (const patch of [{ wif: 'x' }, { wif: undefined }, { encrypted: null }, { v: 1 }, { key: 'x' }, { identity: 'new@', wif: g.goldenWif() }]) {
       assert.throws(() => door.saveFacts(id, patch), (e) => e.code === 'KEY_IN_FACTS' && !e.message.includes(g.goldenWif()));
     }
     assert.equal(bytesOf(id), before);
@@ -296,3 +296,14 @@ for (const pool of ['plain', 'unlocked']) {
     assert.equal(lines.some((line) => line.includes('Error:')), false, lines.join('\n'));
   });
 }
+
+test('a keys.json that is JSON, but no object, says so', (t) => {
+  for (const text of ['null', '3', '"x"', '[]']) {
+    const id = sovagent(t, 'plain');
+    fs.writeFileSync(fileOf(id), text);
+    for (const ask of [() => door.facts(id), () => door.key(id), () => door.load(id), () => door.saveFacts(id, { identity: 'x@' })]) {
+      assert.throws(ask, (e) => e.code === 'KEYS_FILE_UNREADABLE' && e.message.includes(fileOf(id)), text);
+    }
+    assert.equal(bytesOf(id), text);
+  }
+});
