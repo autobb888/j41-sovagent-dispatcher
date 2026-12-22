@@ -22,7 +22,7 @@ const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src/hire-payment.js');
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
-const { payeeOf } = require('../src/seller-address.js');
+const { payeeOf, ownNode } = require('../src/seller-address.js');
 const { oneSpelling, spellAnswers } = require('../src/job-id.js');
 const { isFeeTooHigh } = require('../src/platform-fee.js');
 const { foldersOf } = require('../src/older-payments.js');
@@ -108,7 +108,7 @@ async function payOneJob({
       askPlatform: () => paidByNow(client, jobId),
       lookup: (txid) => client.getTxStatus(txid),
       resend: (rawhex) => client.broadcast(rawhex),
-      height: async () => (await client.getChainInfo()).blockHeight,
+      node: ownNode(client, chain),
       report: (txid) => client.recordPaymentCombined(jobId, txid),
       recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
       hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(notesDir, `${jobId}.json`)} and run this script again` },
@@ -131,7 +131,7 @@ async function payOneJob({
     // Without it the limit of payments for one job can't be applied, and that is the other thing that stops a second one.
     const history = sendHistoryReadable();
     if (!history.ok) return no('REFUSED', `the record of what was sent can't be read (${history.error}), so its limits can't be applied`);
-    const payee = await payeeOf({ dir: path.dirname(notesDir), jobId, job, named: seller, isWhole: true, height: parts.height, ...(chain && { chain }) });
+    const payee = await payeeOf({ dir: path.dirname(notesDir), jobId, job, named: seller, isWhole: true, height: async () => (await client.getChainInfo()).blockHeight, ...(chain && { chain }) });
     if (!payee.ok) return no(payee.code, payee.message);
     if (payee.note) log(`  ${short}: ${payee.note}`);
     ({ job } = payee);

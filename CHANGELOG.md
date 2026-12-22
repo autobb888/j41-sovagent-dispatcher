@@ -37,6 +37,10 @@
 ### Who is paid, and what is paid again
 
 - A job's number in capital letters is the same job: its notes, its payment and its refund are found, whoever writes it so.
+- A payment only counts as dead when the Verus node that this computer asks (`[chain] rpc_url`) is past its last block, and
+  neither that node nor Junction41 knows it. While one of them doesn't answer, `--pay-again` sends nothing.
+- That node also says how far the chain is, and the last block of a new payment has to fit that. While it doesn't answer,
+  nothing is paid. On mainnet there is no default: until you set `rpc_url`, Junction41 alone is asked.
 
 ### Data that was wrong comes a second time
 

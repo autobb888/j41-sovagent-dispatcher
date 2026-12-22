@@ -171,6 +171,7 @@ const OTHER = { txid: 'cd'.repeat(32), at: 1, kind: 'sweep' };
 async function extend({ client = mockClient({ ...GPU, status: 'delivered' }), p = payer({ stamp: OTHER }), sent = [], killed = false, ...over } = {}) {
   const r = await runBuyerExtend({
     ...p, client, keys: BUYER, jobId: GPU.id, amount: 5, pay: true, yes: true,
+    node: { height: async () => client.height ?? 1000, lookup: (txid) => client.getTxStatus(txid) }, // our own node, which sees the same network
     sendMultiPayment: async (outputs) => { sent.push(outputs); return TX; }, ...over,
   });
   if (r.told && !killed) r.told(); // the command does this once its answer is printed
@@ -415,13 +416,21 @@ test('a paid extension whose payment fell late is still the one that was bought'
 });
 
 test('the payment of this machine died: that is said once, and the next extend buys a new one', async () => {
-  const a = await extend({ killed: true });
+  const client = mockClient(GPU);
+  const { send } = lostWallet(client);
+  const a = await extend({ client, sendMultiPayment: send });
   a.p.stamps.clear();
-  a.client.list[0].status = 'closed';
-  const b = await extend({ client: a.client, p: a.p });
+  Object.assign(client.list[0], { status: 'closed', agentTxid: TX });
+  for (const height of [1000, 1070, 1071]) { // by our own node, whatever Junction41 has made of it
+    client.height = height;
+    const { r, sent } = await extend({ client, p: a.p });
+    assert.deepEqual([r.code, r.txid, sent.length, asked(client)], ['PAY_UNKNOWN', TX, 0, 1], r.message);
+  }
+  client.height = 1072;
+  const b = await extend({ client, p: a.p });
   assert.deepEqual([b.r.code, b.r.extensionId, b.r.txid, b.sent.length], ['EXTEND_REJECTED', 'ext-1', TX, 0], b.r.message);
   assert.match(b.r.message, /did not go through/);
-  assert.equal((await extend({ client: a.client, p: a.p })).r.extensionId, 'ext-2');
+  assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-2');
 });
 
 test('another payment for the extension died, and this machine sent one too: that one may have gone out, so nothing is sent without --pay-again', async () => {

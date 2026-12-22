@@ -73,7 +73,7 @@ function createIdentities() {
   };
 }
 
-async function serveChain(identities) {
+async function serveChain(identities, network) { // our own node sees the same network
   const chain = { down: false, lie: (identity) => identity };
   const server = await listen((req, res, body) => {
     if (chain.down) { res.destroy(); return; }
@@ -81,6 +81,11 @@ async function serveChain(identities) {
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result, error: null })); };
     if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
     else if (method === 'getblockcount') answer(identities.height);
+    else if (method === 'getrawtransaction') {
+      const confirmations = network.txs.get(params[0]);
+      if (confirmations !== undefined) answer({ txid: params[0], confirmations, vin: [], vout: [] });
+      else { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result: null, error: { code: -5, message: 'No information available about transaction' } })); }
+    }
     else {
       const [who, ...height] = params;
       const iAddress = identities.names.get(who) ?? who;
@@ -724,7 +729,8 @@ async function createWorld(root) {
   for (const who of [agent, buyer]) identities.add(who);
   const agentDir = path.join(root, agent.id);
   fs.mkdirSync(agentDir, { recursive: true });
-  const [chain, j41] = [await serveChain(identities), await serveJunction41(identities)];
+  const j41 = await serveJunction41(identities);
+  const chain = await serveChain(identities, j41.network);
   j41.buyer = buyer;
   return {
     agent, buyer, agentDir, identities, chain, j41,

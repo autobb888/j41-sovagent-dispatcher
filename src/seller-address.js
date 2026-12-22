@@ -27,12 +27,35 @@ const payableAddresses = (iAddress, { primaryaddresses, minimumsignatures, revok
   iAddress, ...(revoked || minimumsignatures !== 1 ? [] : primaryaddresses),
 ];
 
-/** The chain source of config.toml. */
-function ownChain() {
+/** The chain source of config.toml. One for the whole run: it asks once which chain it is on. */
+let kept = null;
+const ownChain = () => { kept ??= openChain(); return kept; };
+function openChain() {
   const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader');
   const { resolveIsMainnet } = require('./mainnet-guard');
   const cfg = loadDispatcherConfig();
   return require('./access-contract-keycheck').chainSourceFromConfig(cfg, { mainnet: resolveIsMainnet(fileConfiguredNetwork(), cfg.platform.network) });
+}
+
+/**
+ * What a payment asks that node (hire-payment.js): how far the chain is, and what became of a transaction. Where no node is
+ * named, which only mainnet allows, Junction41 (`client`) is all there is to ask. `refused`: why a named one isn't used.
+ */
+function ownNode(client, chain = ownChain()) {
+  const { state, reason } = chain.describe();
+  if (state === 'not_configured') return { refused: null, height: async () => (await client.getChainInfo()).blockHeight, lookup: (txid) => client.getTxStatus(txid) };
+  return {
+    refused: state === 'refused' ? reason : null,
+    height: async () => chain.getHeight(),
+    async lookup(txid) {
+      const tx = await chain.getTransaction(txid);
+      if (!tx) throw Object.assign(new Error('The Verus node doesn\'t know this transaction'), { code: 'TX_NOT_FOUND' });
+      if (tx.txid !== txid) throw new Error('The Verus node answered with another transaction');
+      const confirmations = Number(tx.confirmations) || 0;
+      // One whose block was replaced still names that block, with height -1 and no confirmations. One in the mempool names none.
+      return { confirmations, orphaned: Boolean(tx.blockhash) && confirmations < 1 };
+    },
+  };
 }
 
 const no = (code, message, more = {}) => ({ ok: false, code, message, ...more });
@@ -147,4 +170,4 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
 /** Notes whom `hire` ordered from. False if this job id was somebody else's order. */
 const keepSeller = (dir, jobId, { who, name, amount }) => keepParty(dir, SIDE, jobId, { who, name, amount });
 
-module.exports = { payableAddresses, ownChain, sellerTyped, payeeOf, keepSeller, shownIdentity: shown };
+module.exports = { payableAddresses, ownChain, ownNode, sellerTyped, payeeOf, keepSeller, shownIdentity: shown };

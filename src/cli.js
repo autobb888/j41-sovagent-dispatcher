@@ -75,7 +75,7 @@ const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, paymentOnFile
 const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
-const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('./seller-address');
+const { sellerTyped, payeeOf, ownNode, keepSeller, shownIdentity } = require('./seller-address');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
@@ -4263,7 +4263,7 @@ program
     const amount = job.amount;
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const payee = await payeeOf({
-      dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: !options.yes, isWhole: true, height: parts.height,
+      dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: !options.yes, isWhole: true, height: chainHeightBy(agent.client),
     });
     if (!payee.ok) fail(payee.code, payee.message, { jobId: job.id, retryable: payee.retryable });
     if (payee.note) say(payee.note);
@@ -4310,7 +4310,7 @@ program
     } catch (e) {
       fail('PAY_FAILED', `Nothing was sent: ${e.message || e}`, { jobId: job.id });
     }
-    if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid, recorded: sent.recorded });
+    if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid, recorded: sent.recorded, ...(sent.retryable ? { retryable: true } : {}) });
     const { txid } = sent;
     say(sent.resumed ? fromBefore(txid)
       : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
@@ -5303,6 +5303,7 @@ program
     const { runBuyerExtend } = require('./buyer-extend');
     const result = await runBuyerExtend({
       client: agent.client,
+      node: ownNode(agent.client),
       agent,
       keys,
       jobId,
@@ -5541,6 +5542,7 @@ program
     const { runBuyerPayRework } = require('./buyer-rework');
     const result = await runBuyerPayRework({
       client: agent.client,
+      node: ownNode(agent.client),
       agent,
       keys,
       jobId,
@@ -10964,7 +10966,7 @@ program
       }
       const broadcast = (hex) => broadcastShieldedHex({ lightwalletdUrl, hex });
       const parts = shieldedParts({
-        dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, broadcast,
+        dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, node: ownNode(agent.client), broadcast,
         askPlatform: () => paidByNow(agent.client, job.id),
         sign: (line) => signMessage(keys.wif, line, 'verustest'),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
@@ -10978,7 +10980,7 @@ program
       const qrBody = await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/payment-qr?type=combined`);
       const qr = qrBody && qrBody.data ? qrBody.data : qrBody;
       // Who gets the money, and at which address, says the Verus node, as in `pay`. A shielded note can only pay the address of a key.
-      const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: options.yes !== true, isWhole: true, onlyKeys: true, height: parts.height });
+      const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: options.yes !== true, isWhole: true, onlyKeys: true, height: chainHeightBy(agent.client) });
       if (!payee.ok) finish({ ok: false, code: payee.code, message: payee.message });
       const { feeAddressProblem } = require('./platform-fee');
       const badFee = feeAddressProblem(qr && qr.feePayment && qr.feePayment.address);
@@ -22289,7 +22291,7 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
     askPlatform: () => paidByNow(client, job.id),
     lookup: (txid) => client.getTxStatus(txid),
     resend: (rawhex) => client.broadcast(rawhex),
-    height: async () => (await client.getChainInfo()).blockHeight,
+    node: ownNode(client),
     report: (txid) => client.recordPaymentCombined(job.id, txid),
     recordSend: (txid) => {
       if (ledger) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });

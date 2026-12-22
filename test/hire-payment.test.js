@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, openPayments, attemptsOf, markTold, besides } = require('../src/hire-payment');
+const { ownNode } = require('../src/seller-address');
 
 const JOB = '0b0f8c1e-2f5a-4c1d-9a51-6f5f0c1d2e3f';
 const TXID = 'ab'.repeat(32);
@@ -25,7 +26,7 @@ const notFound = () => Object.assign(new Error('not found'), { code: 'TX_NOT_FOU
 function rig(dir, over = {}) {
   const log = [];
   const stamps = { now: over.stamp || null };
-  return {
+  const rigged = {
     log, stamps,
     args: {
       dir, jobId: JOB, buyer: 'buyer-1', lockMs: 100, outputs: OUTPUTS, amount: 0.05,
@@ -37,6 +38,12 @@ function rig(dir, over = {}) {
       ...over.args,
     },
   };
+  // Our own Verus node knows what Junction41 knows, unless a test says otherwise. It is no line in the log.
+  rigged.args.node ??= {
+    height: async () => 1000,
+    lookup: async (txid) => { const { length } = log; try { return await rigged.args.lookup(txid); } finally { log.length = length; } },
+  };
+  return rigged;
 }
 
 test('a payment is sent once, written to the ledger and reported; asking again reports the same one and sends nothing', async () => {
@@ -571,8 +578,9 @@ const RAW = '0400008085202f89'.padEnd(400, 'a7');
 const LAST = 5000; // the last block that can take it
 /** A rig whose wallet hands over the transaction before it sends it, with a network that answers from `net`. */
 function wallet(dir, over = {}) {
-  const net = { knows: new Set(), height: LAST - 55, takes: true, ...over.net };
+  const net = { knows: new Set(), height: LAST - 55, takes: true, ...over.net }; // `own`: what our own node says, where that is something else
   const r = rig(dir, over);
+  const same = r.args.node;
   const named = (fn) => async (...a) => { const got = await fn(...a); return got; };
   Object.assign(r, { net });
   Object.assign(r.args, {
@@ -589,7 +597,15 @@ function wallet(dir, over = {}) {
       if (!net.takes) throw refusal('TX_REJECTED', `missing inputs of ${raw}`);
       net.knows.add(TXID);
     }),
-    height: async () => { if (net.height === null) throw new Error('502'); return net.height; },
+    node: {
+      height: async () => { const height = net.own?.height === undefined ? net.height : net.own.height; if (height === null) throw new Error('502'); return height; },
+      lookup: async (txid) => {
+        if (net.own?.silent) throw new Error('method not found');
+        if (net.own?.knows) return { confirmations: 1 };
+        if (net.own?.knows === false) throw notFound();
+        return same.lookup(txid);
+      },
+    },
     lookup: async (txid) => {
       r.log.push('look up');
       if (net.silent) throw new Error('502');
@@ -742,6 +758,122 @@ test('a new payment is possible only 10 blocks after its last one, when the netw
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, `${JOB}.before-1`), 'utf8')).txid, TXID);
 });
 
+test('Junction41 calls a payment dead: only our own Verus node decides that, and without its answer none is paid again', async () => {
+  const own = [
+    ['the chain isn\'t so far', { height: LAST - 50 }, /from block 5010 on, in about/],
+    ['the node doesn\'t answer', { height: null }, /from block 5010 on\. Only the Verus node that this computer asks can say that it never will, and it did not answer\. .*rpc_url under \[chain\]/],
+    ['the node looks up no transactions', { silent: true }, /Only the Verus node that this computer asks can say that it never will/],
+  ];
+  for (const [what, says, words] of own) {
+    const dir = tmp();
+    named(dir);
+    for (let n = 10; n < 16; n += 1) {
+      const { r, sent } = await again(dir, { height: LAST + n, own: says }, { again: true });
+      assert.deepEqual([r.code, r.mayPayAgain, sent, noteOf(dir).rawhex], ['PAY_UNKNOWN', false, false, RAW], what);
+      assert.match(r.message, words, what);
+      assert.doesNotMatch(r.message, /--pay-again/);
+    }
+  }
+  // Our node knows it: then it is the payment, whatever Junction41 says.
+  const dir = tmp();
+  named(dir, { gone: { times: 2, height: LAST + 11 } });
+  const { r, sent } = await again(dir, { height: LAST + 12, own: { knows: true } }, { again: true });
+  assert.deepEqual([r.ok, r.txid, sent], [true, TXID, false]);
+});
+
+test('dead is what both say: neither a node of ours on a wrong branch nor a Junction41 that is away makes a second payment', async () => {
+  for (const state of ['sent', 'sending']) {
+    // Our node is past the last block and never saw it. Junction41 did.
+    const wrong = tmp();
+    named(wrong, { state });
+    for (const n of [10, 11, 12, 13]) {
+      const { r, sent } = await again(wrong, { height: LAST + n, knows: new Set([TXID]), own: { knows: false } }, { again: true });
+      assert.deepEqual([r.ok, r.txid, sent, noteOf(wrong).gone], [true, TXID, false, undefined], state);
+    }
+    // It was known once more in between: the count starts again.
+    const twice = tmp();
+    named(twice, { state, gone: { times: 2, height: LAST + 11 } });
+    await again(twice, { height: LAST + 12, knows: new Set([TXID]), own: { knows: false } });
+    assert.equal(noteOf(twice).gone, undefined);
+    // Junction41 is away.
+    const alone = tmp();
+    named(alone, { state });
+    const away = { lookup: async () => { throw new Error('502'); }, report: async () => { throw new Error('502'); } };
+    for (const n of state === 'sent' ? [13] : [9, 10, 11, 12, 13]) { // the report of one that left is tried for some seconds
+      const { r, sent } = await again(alone, { height: LAST + n, own: { knows: false } }, { ...away, again: true });
+      assert.deepEqual([r.ok, Boolean(r.mayPayAgain), sent, noteOf(alone).gone], [false, false, false, undefined], state);
+      if (state === 'sending' && n > 9) assert.match(r.message, /\. Nothing new is paid while Junction41 does not answer\. Run this again in a few minutes: /);
+    }
+    // It is back: now both say so.
+    const back = [];
+    for (const n of [14, 15, 16]) back.push(Boolean((await again(alone, { height: LAST + n })).r.mayPayAgain));
+    assert.deepEqual(back, [false, false, true], state);
+  }
+});
+
+test('a payment whose block was replaced isn\'t seen, though the Verus node still gives it', async () => {
+  // src/rpc/rawtransaction.cpp of Verus: the block that it was in, height -1, 0 confirmations. In the mempool it names no block.
+  const node = (more) => ownNode(null, { describe: () => ({ state: 'configured' }), getHeight: async () => LAST + 10, getTransaction: async (txid) => ({ txid, vin: [], vout: [], ...more }) });
+  const last = async (more, junction41) => {
+    const dir = tmp();
+    named(dir, { gone: { times: 2, height: LAST + 9 } });
+    return (await again(dir, { height: LAST + 10 }, { node: node(more), lookup: async () => { if (junction41) return junction41; throw notFound(); } })).r;
+  };
+  const replaced = { blockhash: 'bb'.repeat(32), height: -1, confirmations: 0 };
+  assert.deepEqual([(await last(replaced)).code, (await last(replaced, { txid: TXID, confirmations: 0, orphaned: true })).mayPayAgain], ['PAY_EXPIRED', true]);
+  assert.equal((await last({ confirmations: 0 })).ok, true, 'it waits in the mempool');
+  assert.equal((await last({ ...replaced, height: 4990, confirmations: 3 })).ok, true, 'it is in a block again');
+  assert.equal((await last(replaced, { txid: TXID, confirmations: 2 })).ok, true, 'Junction41 has it in a block');
+});
+
+test('the last block of a new payment is by our own node: one that is far off, or that nobody can check, and nothing is sent', async () => {
+  for (const [last, height] of [[LAST, LAST - 71], [1_000_000, 1000]]) {
+    const dir = tmp();
+    const a = wallet(dir, { last, net: { height: 999_980, own: { height } } });
+    await assert.rejects(payJobOnce(a.args), (e) => e.passes === true && /Junction41 says that the chain is \d+ blocks or more ahead of the Verus node/.test(e.message));
+    assert.deepEqual([a.log, notesIn(dir), a.stamps.now], [[], [], null]);
+  }
+  assert.equal((await payJobOnce(wallet(tmp(), { net: { own: { height: LAST - 70 } } }).args)).ok, true);
+  for (const over of [{ net: { own: { height: null } } }, { net: { own: { height: '5000' } } }]) {
+    const dir = tmp();
+    const a = wallet(dir, over);
+    const r = await payJobOnce(a.args);
+    assert.deepEqual([r.code, r.retryable, a.log, notesIn(dir), a.stamps.now], ['PAY_NOT_CHECKED', true, [], [], null]);
+    assert.match(r.message, /Nothing was paid\. Try again in a few minutes\..*rpc_url under \[chain\]/);
+  }
+  const refused = wallet(tmp());
+  refused.args.node = { ...refused.args.node, refused: 'use https', height: async () => { throw new Error('refused'); } };
+  const r = await payJobOnce(refused.args);
+  assert.deepEqual([r.code, r.retryable, r.message], ['PAY_NOT_CHECKED', false, 'How far the chain is couldn\'t be checked: use https. Nothing was paid.']);
+  const none = wallet(tmp());
+  delete none.args.node;
+  assert.equal((await payJobOnce(none.args)).code, 'PAY_NOT_CHECKED', 'a caller that forgot it pays nothing');
+});
+
+test('ours stays in the note beside the payment that took its place until our own node says that it is dead', async () => {
+  const other = { platformTxid: TX2 };
+  for (const [last, says, stays] of [[LAST, { height: LAST - 50 }, true], [LAST, { silent: true }, true], [LAST, {}, false], [undefined, { silent: true }, true], [undefined, {}, false]]) {
+    const dir = tmp();
+    named(dir, { expiryHeight: last, at: OLD(), state: 'sent', rawhex: undefined });
+    for (let n = 10; n < 15; n += 1) await again(dir, { height: LAST + n, own: { knows: false, ...says } }, other);
+    assert.equal(noteOf(dir).ours?.txid, stays ? TXID : undefined, `${last} ${JSON.stringify(says)}`);
+  }
+});
+
+test('an older program\'s payment that Junction41 doesn\'t know: a new one only once our own node doesn\'t know it either', async () => {
+  const lost = async () => { throw notFound(); };
+  const of = async (lookup) => {
+    const dir = tmp();
+    cutOff(dir, OLD(), { state: 'sent', txid: TXID });
+    const a = rig(dir, { args: { again: true, lookup: lost, node: { height: async () => 1000, lookup }, send: async () => { a.log.push('send'); return TX2; } } });
+    const r = await payJobOnce(a.args);
+    return [r.ok, r.code, r.mayPayAgain, a.log.includes('send'), r.txid];
+  };
+  assert.deepEqual(await of(lost), [true, undefined, undefined, true, TX2]);
+  assert.deepEqual(await of(async () => { throw new Error('502'); }), [false, 'PAY_UNKNOWN', false, false, TXID]);
+  assert.deepEqual(await of(async () => ({ confirmations: 3 })), [true, undefined, undefined, false, TXID]);
+});
+
 test('one answer that it is known, or none at all, starts the count again', async () => {
   for (const [what, net] of [['no answer', { silent: true }], ['no height', { height: null }]]) {
     const dir = tmp();
@@ -807,7 +939,7 @@ test('an answer about the chain that is no height counts for nothing', async () 
   named(dir, { gone: { times: 2, height: LAST + 11 } });
   const { r } = await again(dir, { height: '9999999' }, { again: true });
   assert.deepEqual([r.code, noteOf(dir).gone], ['PAY_UNKNOWN', undefined]);
-  assert.match(r.message, /from block 5010 on\.$/);
+  assert.match(r.message, /from block 5010 on\. Only the Verus node/);
 });
 
 test('one that did go out is reported, and not sent again, while nobody answers where it is', async () => {
@@ -830,7 +962,9 @@ test('the first sending ended unclear: the message says what to run, and that it
   const b = wallet(dir);
   assert.equal((await payJobOnce(b.args)).ok, true);
   assert.ok(!b.log.some((l) => l.startsWith('ledger')), 'the first run wrote it into the ledger');
-  const c = wallet(tmp(), { cut: unclear(TXID), net: { height: null } });
+  const c = wallet(tmp(), { cut: unclear(TXID) });
+  const heights = [LAST - 55];
+  c.args.node.height = async () => heights.shift() ?? null;
   assert.equal((await payJobOnce(c.args)).code, 'PAY_UNKNOWN', 'also when the chain gives no height');
 });
 

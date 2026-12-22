@@ -36,6 +36,10 @@ async function platform(s) {
     if (s.chainIsDown) return send(503, {});
     if (method === 'getinfo') return send(200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null });
     if (method === 'getblockcount') return send(200, { id, result: s.chainHeight ?? s.height, error: null });
+    if (method === 'getrawtransaction') {
+      const isKnown = s.chainKnows ?? (s.known || (s.looks && s.network.has(params[0])));
+      return isKnown ? send(200, { id, result: { txid: params[0], confirmations: 1, vin: [], vout: [] }, error: null }) : send(500, { id, result: null, error: { code: -5, message: 'No information available about transaction' } });
+    }
     const who = s.names[params[0]] || params[0];
     if (!s.sellers[who]) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
     return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0 } }, error: null });

@@ -708,7 +708,12 @@ rpc_password = ""
 
 - **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
 - **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused,
-  no contract opens, and only sellers who are paid at their identity's own address can be paid.
+  no contract opens, only sellers who are paid at their identity's own address can be paid, and Junction41 alone says whether
+  a payment is dead.
+- **This node also says whether a payment is dead.** A payment can be mined up to a last block. A new one is possible only when
+  this node is past that block, and neither the node nor Junction41 knows the transaction; if one of them doesn't answer, nothing
+  is paid again. Junction41's word alone isn't enough: somebody who broke into it could call a payment dead, take a second one,
+  and send both. A node of your own needs its index of transactions for this (`txindex=1`).
 - **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
   (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback by address (`127.0.0.1`
   or `[::1]`, not the name `localhost`); any other host must be `https`. Credentials go in `rpc_user` /

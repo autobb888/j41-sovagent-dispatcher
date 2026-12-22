@@ -10,6 +10,7 @@ const utxolib = require('@bitgo/utxo-lib');
 const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
+const { ownNode } = require('../../src/seller-address');
 const { buyData } = require('../../src/dataset-sale-buyer');
 const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
@@ -108,7 +109,7 @@ function partsIn(world, client, askPlatform) {
     parts: (job, amount) => ({
       dir: path.join(dispatcher, 'payments'), jobId: job.id, buyer: 'buyer-1', amount, platformTxid: job.payment.txid || null, stamps,
       askPlatform,
-      lookup: (txid) => client.getTxStatus(txid), resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight,
+      lookup: (txid) => client.getTxStatus(txid), resend: (rawhex) => client.broadcast(rawhex), node: ownNode(client, rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 })),
       report: (txid) => client.recordPaymentCombined(job.id, txid), recordSend: (txid) => recorded.push({ txid, amount }),
     }),
   };

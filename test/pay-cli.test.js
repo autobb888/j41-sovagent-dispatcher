@@ -109,7 +109,7 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     s.job.status = status;
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
-    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`, 'getblockcount'], `${what}: one question, how far the node is, and once which chain it is`);
+    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`, 'getblockcount', 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
     const thief = await scene(t);
@@ -258,11 +258,14 @@ test('a job that wasn\'t ordered here: a script has to name the seller, and a pe
   }
 });
 
-test('a payment to the seller\'s own i-address asks nobody, and one that was cut off isn\'t checked again', async (t) => {
+test('a payment to the seller\'s own i-address asks only how far the chain is, and one that was cut off isn\'t checked again', async (t) => {
   const own = await scene(t);
   Object.assign(own.s, { chainIsDown: true, payTo: SELLER, job: { ...own.s.job, payment: { ...own.s.job.payment, address: SELLER } } });
+  const away = await own.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([away.out.code, away.out.retryable, own.s.broadcasts], ['PAY_NOT_CHECKED', true, []], away.out.message);
+  Object.assign(own.s, { chainIsDown: false, asked: [] });
   const { out } = await own.run(['pay', 'agent-1', JOB]);
-  assert.deepEqual([out.ok, own.s.asked, own.s.broadcasts.length], [true, [], 1], out.message);
+  assert.deepEqual([out.ok, own.s.asked, own.s.broadcasts.length], [true, ['getinfo', 'getblockcount'], 1], out.message);
   const cut = await scene(t);
   await cut.run(['pay', 'agent-1', JOB], { kill: true });
   cut.s.chainIsDown = true;
@@ -331,6 +334,38 @@ test('pay: a payment that the network never takes is sent again until it can nev
   assert.deepEqual([out.ok, s.network.size, s.network.has(out.txid), out.txid === idOf(raw)], [true, 1, true, false], JSON.stringify(out));
   assert.deepEqual(s.reported, [out.txid]);
   assert.equal(stamps().txid, out.txid);
+});
+
+test('Junction41 lies about the chain and about the payment: no second one, whatever command is run and however often', async (t) => {
+  const each = [
+    { command: ['pay', 'agent-1', JOB] },
+    { command: ['extend', 'agent-1', JOB, '--amount', '1'], prepare: (s) => { s.job.status = 'in_progress'; } },
+    { command: ['pay-rework', 'agent-1', JOB], prepare: askForRework },
+  ];
+  await Promise.all(each.map(async ({ command, prepare = () => {} }) => {
+    // It says that the chain is far ahead, so that the payment would be good for years. Our own node says where it is.
+    const far = await scene(t, { height: 999_980, chainHeight: 1000 });
+    prepare(far.s);
+    far.s.job.payment.address = SELLER; // their identity's own address asks the node nothing else
+    const none = await far.run(command);
+    assert.deepEqual([none.out.ok, far.s.broadcasts], [false, []], command[0]);
+    assert.match(none.out.message, /Junction41 says that the chain is/);
+
+    // It took the payment, says that it doesn't know it, and that its last block is over.
+    const { s, run } = await scene(t, { chainHeight: 1000 });
+    prepare(s);
+    await run(command, { kill: true });
+    s.onBroadcast = 'refused';
+    if (command[0] === 'extend') Object.assign(s.extensions[0], { status: 'closed', agentTxid: s.txid });
+    for (const height of [1080, 1081, 1082, 1083]) {
+      s.height = height;
+      const { out } = await run([...command, '--pay-again']);
+      assert.deepEqual([out.ok, out.code, out.txid], [false, 'PAY_UNKNOWN', s.txid], `${command[0]}: ${out.message}`);
+    }
+    s.chainIsDown = true;
+    assert.equal((await run([...command, '--pay-again'])).out.code, 'PAY_UNKNOWN');
+    paysOnce(s);
+  }));
 });
 
 test('pay: the answer to the broadcast is lost; once the network knows the transaction, pay only reports it', async (t) => {

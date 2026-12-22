@@ -224,7 +224,7 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | Code | When |
 |---|---|
 | `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
-| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the network said three times, at different heights, that it doesn't know it. `--pay-again` sends a new one |
+| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the Verus node that this computer asks (`rpc_url` under `[chain]`) and Junction41 both said three times, at different heights, that they don't know it. `--pay-again` sends a new one |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
 | `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
@@ -234,9 +234,9 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_OTHER_JOB` | Junction41 answered with another job. Nothing was paid: tell support |
 | `PAY_SELLER_REVOKED` | the seller's identity is revoked, so somebody else may have its keys. Nothing was paid: ask support |
 | `PAY_FEE_ADDRESS` | the fee is for an address that this computer doesn't know (`fee_address` under `[platform]`). Nothing was paid |
-| `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
+| `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is, or how far the chain is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
 
-`--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
+`--pay-again` before that sends nothing new, and neither does it while that node or Junction41 doesn't answer. Only for a payment that was started with an older version, which didn't keep
 its transaction, it sends a new one after two hours: look in the wallet first. One that 2.38.0 sent, with its transaction, is
 never paid again (`PAY_UNKNOWN` while the network doesn't know it): it has no last block, so it can still go through. Run the
 command again later, or report the transaction that your wallet shows with `--txid`. If it stays like that, ask support.

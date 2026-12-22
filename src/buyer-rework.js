@@ -157,7 +157,7 @@ function invoiceOutputs(job, invoice, legs) {
  */
 async function runBuyerPayRework({
   client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, force = false, txid: foundTxid,
-  payeeFor, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
+  payeeFor, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
   try { job = await client.getJob(jobId); } catch (e) { return fail('REWORK_PAY_FAILED', e.message || String(e)); }
@@ -186,7 +186,7 @@ async function runBuyerPayRework({
       return null;
     },
     lookup: (txid) => client.getTxStatus(txid),
-    ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight } : {}),
+    ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),
     report: (txid) => client.payExtension(job.id, id, legs.agent ? txid : undefined, legs.fee ? txid : undefined),
     recordSend: (txid) => {
       if (recordSendOutcome) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs && outputs[0] && outputs[0].address, amount: total, txid });

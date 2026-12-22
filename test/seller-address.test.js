@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { payeeOf, sellerTyped, keepSeller } = require('../src/seller-address');
+const { payeeOf, ownNode, sellerTyped, keepSeller } = require('../src/seller-address');
 const { partyOf, keepParty } = require('../src/job-parties');
 const { rpcChainSource, chainSourceFromConfig } = require('../src/access-contract-keycheck');
 
@@ -46,6 +46,26 @@ const asks = (t, chain, over = {}) => {
   keepSeller(dir, JOB, { who: SELLER, name: NAME, amount: 2 });
   return (more = {}) => payeeOf({ dir, jobId: JOB, job: job(), chain, height: async () => 1000, ...over, ...more });
 };
+
+test('what a payment asks our own node: how far the chain is, and whether it knows a transaction', async () => {
+  const [TX, OTHER_TX] = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const junction41 = { getChainInfo: async () => ({ blockHeight: 7 }), getTxStatus: async (txid) => ({ txid, confirmations: 4 }) };
+  const of = (tx) => ownNode(junction41, { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async () => tx });
+  assert.equal(await of(null).height(), 1000);
+  await assert.rejects(of(null).lookup(TX), { code: 'TX_NOT_FOUND' });
+  await assert.rejects(of({ txid: OTHER_TX, confirmations: 1 }).lookup(TX), (e) => e.code === undefined && /another transaction/.test(e.message));
+  assert.deepEqual(await of({ txid: TX, confirmations: 2, blockhash: 'b' }).lookup(TX), { confirmations: 2, orphaned: false });
+  assert.deepEqual(await of({ txid: TX }).lookup(TX), { confirmations: 0, orphaned: false }, 'it waits to be mined');
+  assert.deepEqual(await of({ txid: TX, confirmations: 0, height: -1, blockhash: 'b' }).lookup(TX), { confirmations: 0, orphaned: true }, 'its block was dropped');
+  assert.equal(of(null).refused, null);
+  const no = async () => { throw new Error('refused'); };
+  const refused = ownNode(junction41, { describe: () => ({ state: 'refused', reason: 'use https' }), getHeight: no, getTransaction: no });
+  assert.equal(refused.refused, 'use https');
+  for (const ask of [() => refused.height(), () => refused.lookup(TX)]) await assert.rejects(ask, /refused/, 'one that is named and can\'t be used is no answer');
+  // Mainnet without a node: only Junction41 can say anything.
+  const none = ownNode(junction41, { describe: () => ({ state: 'not_configured', reason: 'set rpc_url' }) });
+  assert.deepEqual([none.refused, await none.height(), (await none.lookup(TX)).confirmations], [null, 7, 4]);
+});
 
 test('the notes know a job by its number, also when somebody writes it in capital letters', async (t) => {
   const { chain } = node();

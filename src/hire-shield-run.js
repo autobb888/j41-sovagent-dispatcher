@@ -118,7 +118,7 @@ async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
  * @param {(hex: string) => Promise<*>} o.broadcast - hands a signed transaction to lightwalletd
  * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
  */
-function shieldedParts({ dir, buyer, job, client, askPlatform, broadcast, sign, post, more = '' }) {
+function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '' }) {
   const labourSats = satsFromCoins(job.amount);
   const feeSats = satsFromCoins(Number(job.amount) * FEE_RATE);
   const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
@@ -128,7 +128,7 @@ function shieldedParts({ dir, buyer, job, client, askPlatform, broadcast, sign, 
     stamps: { load: () => null, save: () => {}, clear: () => {} }, // it spends no output of the wallet
     askPlatform,
     lookup: (txid) => client.getTxStatus(txid),
-    height: async () => (await client.getChainInfo()).blockHeight,
+    node,
     resend: broadcast,
     report: async (txid) => {
       const signature = await sign(shieldedPayLine({ jobHash: job.jobHash, txid, sellerIAddress: job.sellerVerusId, labourSats, feeSats }));

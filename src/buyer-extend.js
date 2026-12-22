@@ -147,7 +147,7 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
-  payeeFor, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  payeeFor, node, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
@@ -200,7 +200,7 @@ async function runBuyerExtend({
       },
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
-      ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight } : {}),
+      ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),
       report: async (id) => {
         const legs = dualPayTxids(outputs, id);
         try {
@@ -254,15 +254,16 @@ async function runBuyerExtend({
     const over = Boolean(started) && OVER.has(started.status);
     if (over && payAgain && !isTracked(note)) {
       told(started)(); // nobody takes a payment for it any more: a new one is asked for below
-    } else if (over && started.agentTxid && started.agentTxid === note.txid) {
-      return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${started.agentTxid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
-        started, { txid: started.agentTxid, status: started.status }), told: told(started) };
     } else if (note) {
       try {
         const outputs = note.outputs || extensionOutputs(job, Number(started.amount));
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
         if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...othersOf(r) }));
+        if (over && r.mayPayAgain && started.agentTxid === note.txid) { // it was reported, and its extension closed since
+          return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${note.txid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
+            started, { txid: note.txid, status: started.status }), told: told(started) };
+        }
         if (!(payAgain && r.mayPayAgain)) {
           const newOne = isTracked(note) && !r.mayPayAgain ? '' : ' To buy a new one anyway, add --pay-again.';
           return refuse(r.code, `${r.message}${over ? ` That extension is ${started.status}.${newOne}` : ''}`, started, { txid: r.txid, retryable: r.retryable });

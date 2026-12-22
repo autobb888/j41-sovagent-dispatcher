@@ -87,6 +87,7 @@ function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: 
     jobId: 'job-pj-1',
     notesDir: run.dir,
     seller: AGENT,
+    chain: { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async (txid) => ({ txid, confirmations: 1 }) },
     gateExternalSend: (a) => { gate.push(a); return { allowed: true }; },
     recordSendOutcome: (l) => outcomes.push(l),
     log: () => {}, logError: () => {},
