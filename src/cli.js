@@ -7479,6 +7479,36 @@ function jobImageExists() {
   } catch { return false; }
 }
 
+/**
+ * The dispatcher version the job image was built from: a label scripts/build-image.sh sets. '' for an
+ * image without one (built before 2.38.0, or by hand). Never throws.
+ */
+const JOB_IMAGE_VERSION_LABEL = 'io.junction41.dispatcher-version';
+function jobImageVersion() {
+  try {
+    return require('child_process').execFileSync('docker',
+      ['image', 'inspect', '--format', `{{index .Config.Labels "${JOB_IMAGE_VERSION_LABEL}"}}`, JOB_IMAGE],
+      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).toString().trim().replace('<no value>', '');
+  } catch { return ''; }
+}
+
+/**
+ * Would stopping the dispatcher that runs now end live hires (src/daemon-guard.js)? The lines that
+ * say so, or null.
+ */
+async function oldStopWarning() {
+  const { sendCommand } = require('./control');
+  const n = await require('./daemon-guard').hiresAnOldStopEnds({
+    ask: () => sendCommand({ action: 'status' }), activeJobs: loadActiveJobs, leases: () => require('./config').loadLeases(),
+  });
+  if (n === 0) return null;
+  return [
+    `The dispatcher that runs now is older than 2.38.0 (or does not say what it is). Its stop ends ${n === null ? 'every live hire' : `${n} live hire${n === 1 ? '' : 's'}`} at once:`,
+    '   each is delivered as it stands, however much of its paid time is left.',
+    '   See them with `j41-dispatcher ctl jobs`, and wait until they are done if you can.',
+  ];
+}
+
 /** True if the pre-baked gpu-jail image is present locally. Never throws. */
 function jailImageExists(image) {
   return dockerImageExists(image || JAIL_IMAGE);
@@ -7536,7 +7566,7 @@ program
     }
     // Job-agent already present: skip that rebuild, then still build the jail.
     // Alice who already has j41/job-agent must get j41/gpu-jail from one command.
-    if (!options.force && jobImageExists()) {
+    if (!options.force && jobImageExists() && jobImageVersion() === require('../package.json').version) {
       console.log(`✓ ${JOB_IMAGE} already exists. Skipping job-agent rebuild.`);
       console.log('  Rebuild it with: j41-dispatcher build-image --force');
     } else {
@@ -7605,6 +7635,7 @@ program
   .option('--webhook-url <url>', 'Public URL for receiving webhook events (enables webhook mode)')
   .option('--webhook-port <port>', 'Port for webhook HTTP server (default: 9841)', '9841')
   .option('--dev-unsafe', 'Allow local mode (ZERO isolation — development only)')
+  .option('--end-live-hires', 'Stop a running dispatcher older than 2.38.0 although that delivers its live hires at once')
   .option('--no-fee-sweep', 'Disable the automatic i-address → R-address fee-tank sweep')
   .option('--fee-sweep-floor <writes>', `Sweep when an agent can afford fewer than this many on-chain writes (default: ${DEFAULT_FLOOR_WRITES})`)
   .option('--fee-sweep-interval <minutes>', 'Minutes between fee-tank checks (default: 30)')
@@ -7734,6 +7765,21 @@ program
       process.exit(1);
     }
 
+    // A worker of another version knows other hire lengths, other stops and other messages than this
+    // dispatcher: it would end or lose a paid hire. The image says which version it was built from.
+    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local') {
+      const built = jobImageVersion();
+      const own = require('../package.json').version;
+      if (built !== own) {
+        console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} was built ${built ? `for ${untrusted(built, 40)}` : 'by an older version'}, and this is ${own}.`);
+        console.error('   Nothing was accepted and no buyer can pay into this fleet.');
+        console.error('');
+        console.error('   Build it again (a few minutes):');
+        console.error('     j41-dispatcher build-image');
+        process.exit(1);
+      }
+    }
+
     // Home-gpu rentals need the jail image the same way jobs need job-agent:
     // find out before anyone pays. Vast-only / compute-off fleets do not.
     // Gate the same jailImageRef(pcfg) waitReady will create, plus host preflight.
@@ -7806,7 +7852,17 @@ program
       console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
       console.error('   Stop that dispatcher first. If none is running (its container is gone), delete the pid file and start again:');
       console.error(`     rm ${PID_FILE}`);
+      for (const line of await oldStopWarning() || []) console.error(`   ${line.trim()}`);
       process.exit(1);
+    }
+    if (prevDaemon.state === 'running' && !options.endLiveHires) {
+      const lines = await oldStopWarning();
+      if (lines) {
+        console.error(`\n❌ Refusing to stop the previous dispatcher (PID ${oldPid}). ${lines[0]}`);
+        for (const line of lines.slice(1)) console.error(line);
+        console.error('   Nothing was stopped. To end them now and go on:  j41-dispatcher start --end-live-hires');
+        process.exit(1);
+      }
     }
     let stopWaitMs = 0;
     let stillRunning = false;
@@ -7876,6 +7932,7 @@ program
         if (pidFileNamesContainerInit) {
           console.error(`   ${PID_FILE} names pid 1: that dispatcher runs as PID 1 of a container. Stop the container.`);
         }
+        for (const line of await oldStopWarning() || []) console.error(`   ${line.trim()}`);
         if (boundControl.probe !== 'CONNECTED') {
           console.error('   If you are sure no dispatcher uses this ~/.j41 (no container, no host process), delete the socket and start again:');
           console.error(`     rm ${CONTROL_SOCKET}`);
@@ -20026,6 +20083,17 @@ program
         console.error('   `--all` hands a fresh retry budget to items that may be poisoned.');
         console.error('   See what is stuck first:  j41-dispatcher ctl inbox');
         process.exit(1);
+      }
+
+      // An older dispatcher cannot set hires aside: its stop is what --finish means here.
+      if (command === 'shutdown' && !options.finish) {
+        const lines = await oldStopWarning();
+        if (lines) {
+          console.error(`❌ Nothing was stopped. ${lines[0]}`);
+          for (const line of lines.slice(1)) console.error(line);
+          console.error('   To end them now:  j41-dispatcher ctl shutdown --finish');
+          process.exit(1);
+        }
       }
 
       const result = await sendCommand(cmd);

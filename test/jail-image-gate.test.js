@@ -69,7 +69,7 @@ test('build-image still builds the jail when the job image already exists', () =
   const body = src.slice(start, next > start ? next : start + 5000);
   assert.match(body, /buildJailImageScriptPath/);
   assert.match(body, /jailImageExists/);
-  const skip = body.match(/if \(!options\.force && jobImageExists\(\)\) \{[\s\S]*?\n    \}/);
+  const skip = body.match(/if \(!options\.force && jobImageExists\(\)[^\n]*\) \{[\s\S]*?\n    \}/);
   assert.ok(skip, 'job-image skip block must exist');
   assert.doesNotMatch(skip[0], /\breturn\b/, 'skipping the job image must not return before the jail build');
 });

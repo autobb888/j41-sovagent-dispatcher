@@ -114,4 +114,22 @@ function previousDaemon(oldPid, {
   return { state: 'foreign', reason: `process ${pid} is running and could not be confirmed to be a dispatcher (no /proc and no boot record of it)` };
 }
 
-module.exports = { probeControlSocket, previousDaemon, identifyProcess, STALE_SOCKET_CODES };
+/**
+ * How many live hires would the stop of the dispatcher that runs now end? One older than 2.38.0
+ * delivers every live hire at once when it is stopped; since 2.38.0 a stop sets them aside, and the
+ * `status` answer says so with `setAside`. One that answers `starting` is new enough too: the socket
+ * is bound that early only since 2.38.0. No answer counts as old: the caller stops nothing then.
+ * Rentals (a lease on file) are not counted, a stop keeps them. Resolves the number, or null when
+ * the hires cannot be read.
+ */
+async function hiresAnOldStopEnds({ ask, activeJobs, leases }) {
+  let st = null;
+  try { st = await ask(); } catch { /* it does not say what it is */ }
+  if (st && (Array.isArray(st.setAside) || st.error === require('./control').STARTING_ERROR)) return 0;
+  try {
+    const rented = (() => { try { return leases() || {}; } catch { return {}; } })();
+    return Object.entries(activeJobs() || {}).filter(([id, row]) => !rented[id] && (row && row.kind) !== 'gpu-rental').length;
+  } catch { return null; }
+}
+
+module.exports = { probeControlSocket, hiresAnOldStopEnds, previousDaemon, identifyProcess, STALE_SOCKET_CODES };

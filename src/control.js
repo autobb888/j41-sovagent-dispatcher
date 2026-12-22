@@ -975,12 +975,13 @@ function sendCommand(cmd, socketPath = SOCKET_PATH) {
     client.on('error', (err) => {
       reject(new Error(`Cannot connect to dispatcher: ${err.message}`));
     });
+    client.on('close', () => reject(new Error('The dispatcher closed the connection without an answer'))); // no-op once answered
 
-    // Timeout
-    setTimeout(() => {
-      client.destroy();
+    // The socket's own timeout: it does not hold the process, and a test's virtual clock cannot fire it.
+    client.setTimeout(5000, () => {
       reject(new Error('Control plane timeout (5s)'));
-    }, 5000);
+      client.destroy();
+    });
   });
 }
 
