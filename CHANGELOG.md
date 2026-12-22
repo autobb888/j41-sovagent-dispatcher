@@ -45,6 +45,8 @@
   is older than the order. `refunds list` says why, and `--pay-unconfirmed` sends that one at your word.
 - A buyer who changed their key gets a refund at their identity's own address. One who revoked their identity waits for your word,
   and gets it there too. The key that they gave up is never paid.
+- The refund of a stranded payment for an extension no longer waits for ever once its job was refunded: both are held against all
+  that was paid for the job.
 
 ### Data that was wrong comes a second time
 

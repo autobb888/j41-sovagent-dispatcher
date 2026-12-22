@@ -226,6 +226,54 @@ test('a payment is given back once, whatever Junction41 calls the second time', 
   assert.match(await half.why(), /^it couldn't be checked/);
 });
 
+test('a stranded payment and the refund of its job: both are owed, in either order, and no more than was paid for both', async () => {
+  const T3 = '33'.repeat(32);
+  const extensions = [{ id: 'x1', agentTxid: T2 }];
+  const s = scene({ extensions });
+  const leg = (more = {}) => ({ key: 'stranded:ext:1', entry: { legId: 'ext:1', strandedJobId: s.id, strandedTxid: T2, refundAmount: 1, buyerAddress: BUYER, orphan: { buyerVerusId: BUYER }, ...more }, seen: {} });
+  const note = (o, amount, { dir = s.o.dir } = {}) => notePaidBack(dir, o.key, o.seen, amount);
+  // The reviewer's case. The job's refund of 5 stands at the payments of 5 and of 1.
+  const job = { key: s.id, seen: {} };
+  assert.equal(await s.why(job), null);
+  assert.equal(note(job, 5), null);
+  const one = leg();
+  assert.deepEqual([await s.why(one), one.seen], [null, { txids: [T2], all: [T2, T1], got: 600000000n }]);
+  assert.equal(note(one, 1), null);
+  assert.deepEqual(fs.readdirSync(path.join(s.o.dir, 'paid-back')).map((f) => f.slice(0, 2)).sort(), ['11', '22', '22'], 'it stands at its own payment alone');
+  assert.equal(await s.why({ key: s.id, seen: {} }), null, 'the job\'s own still fits');
+  // Another one of 1 for the same payment is more than was paid.
+  const more = leg({ legId: 'ext:2' });
+  assert.match(await s.why({ ...more, key: 'stranded:ext:2' }), /you received 6 for this job, and 6 of it is in another refund \(.*\): this refund asks for 1$/);
+
+  // The other way round, and a job's refund that covers the extension already.
+  const t = scene({ extensions });
+  const first = leg({ strandedJobId: t.id });
+  assert.equal(await t.why(first), null);
+  assert.equal(note(first, 1, t.o), null);
+  assert.equal(await t.why({ seen: {} }), null);
+  assert.match(await t.why({ entry: { ...t.o.entry, refundAmount: 6 }, seen: {} }), /you received 6 for this job, and 1 of it/);
+  const u = scene({ extensions });
+  const whole = { key: u.id, entry: { ...u.o.entry, refundAmount: 6 }, seen: {} };
+  assert.equal(await u.why(whole), null);
+  assert.equal(note(whole, 6, u.o), null);
+  assert.match(await u.why(leg({ strandedJobId: u.id })), /you received 6 for this job, and 6 of it is in another refund/);
+
+  // Never more than its own payment; and a payment that somebody else made counts for nothing, but what goes back of it does.
+  assert.match(await s.why(leg({ refundAmount: 2 })), /you received 1 for this job: this refund asks for 2$/);
+  const v = scene({ extensions: [...extensions, { id: 'x2', agentTxid: T3 }] });
+  v.txs[T3] = paid(T3, 'RSomebody', 9e8);
+  assert.equal(notePaidBack(v.o.dir, v.id, { txids: [T1, T2, T3], got: null }, 6), null);
+  assert.match(await v.why(leg({ strandedJobId: v.id })), /you received 6 for this job, and 6 of it is in another refund/);
+  // The same where that payment was made for another job.
+  v.txs[T3] = paid(T3, KEY_OF[BUYER], 9e8);
+  assert.match(await v.why({ ...leg({ strandedJobId: v.id }), jobPaying: (txid) => (txid === T3 ? 'job-other' : null) }), /you received 6 for this job, and 6 of it/);
+  assert.equal(await v.why(leg({ strandedJobId: v.id })), null, 'and if it is this job\'s, it counts');
+  v.o.source.getTransaction = async (txid) => { if (txid === T3) throw new Error('ECONNREFUSED'); return v.txs[txid]; };
+  assert.equal(await v.why(leg({ strandedJobId: v.id })), `${NODE} did not answer (ECONNREFUSED)`, 'that is no payment that doesn\'t fit');
+  // Junction41 has to say what else was paid for the job, or it is held.
+  assert.equal(await s.why({ ...leg({ legId: 'ext:3' }), key: 'stranded:ext:3', client: { getJob: async () => { throw new Error('503'); } } }), 'Junction41 did not answer (503)');
+});
+
 test('the node doesn\'t answer, or is behind: nothing is sent, and it is asked again', async () => {
   const down = async () => { throw new Error('ECONNREFUSED'); };
   const away = `${NODE} did not answer (ECONNREFUSED)`;

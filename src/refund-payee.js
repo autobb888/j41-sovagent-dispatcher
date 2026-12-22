@@ -77,9 +77,10 @@ function whyTooMuch(others, sats, got) {
 /**
  * Notes a refund with the payments it returns, just before it is sent. Null, or why it can't be sent now. Each refund writes its
  * note first and then looks for others, so of two at the same moment both may wait, but never both go.
- * @param {{txids?: string[], got?: bigint|null}} seen - what refundPayeeHold found
+ * @param {{txids?: string[], all?: string[], got?: bigint|null}} seen - what refundPayeeHold found: the payments that it returns, and
+ *   `all` that `got` was counted from, where those are more
  */
-function notePaidBack(dir, key, { txids = [], got = null }, amount, { isOwnersWord = false } = {}) {
+function notePaidBack(dir, key, { txids = [], all = txids, got = null }, amount, { isOwnersWord = false } = {}) {
   try {
     const sats = BigInt(amountSats(amount));
     if (txids.length) makeFolder(backDir(dir));
@@ -87,7 +88,7 @@ function notePaidBack(dir, key, { txids = [], got = null }, amount, { isOwnersWo
       const file = path.join(backDir(dir), `${txid}-${createHash('sha256').update(key).digest('hex').slice(0, 16)}.json`);
       replace(file, JSON.stringify({ key, sats: String(sats) }), { tmp: ownTmp(file) });
     }
-    return isOwnersWord ? null : whyTooMuch(wentBack(dir, txids, key), sats, got);
+    return isOwnersWord ? null : whyTooMuch(wentBack(dir, all, key), sats, got);
   } catch (e) {
     return `what goes back couldn't be noted (${e.message})`;
   }
@@ -159,10 +160,8 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
   }
 
   async function decide() {
-    const job = isLeg ? {} : await askJunction41(() => client.getJob(jobId));
-    if (!isLeg && job?.id !== jobId) hold('Junction41 answered with another job');
-    const answered = isLeg || typeof client.getExtensions !== 'function' ? [] : await askJunction41(() => client.getExtensions(jobId));
-    const txids = isLeg ? [String(entry.strandedTxid).toLowerCase()].filter((t) => HEX64.test(t)) : paymentsOf(job, Array.isArray(answered) ? answered : []);
+    const { job, paidWith } = isLeg ? { job: {} } : await wholeJob();
+    const txids = isLeg ? [String(entry.strandedTxid).toLowerCase()].filter((t) => HEX64.test(t)) : paidWith;
     seen.txids = txids;
 
     const noted = partyOf(dir, SIDE, jobId);
@@ -185,21 +184,48 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     const sats = amountSats(entry.refundAmount);
     if (sats === null) hold('its amount can\'t be read');
     if (!txids.length) hold('Junction41 names no payment for this job');
-    for (const txid of txids) {
-      const other = jobPaying(txid, 0);
-      if (other && other !== '?' && other !== jobId) hold(`the payment ${txid} was made for job ${other}, not for this one`);
-      const contract = contractPaying(txid);
-      if (contract) hold(`the payment ${txid} was made for the access contract ${contract}, not for this job`);
-    }
+    for (const txid of txids) notForAnother(txid);
     let got = 0n;
     for (const txid of txids) {
-      const tx = typeof source.getTransaction === 'function' ? await lookUp(txid) : undefined;
-      if (tx === undefined) { got = null; break; }
-      got += await received(tx, txid, buyer, noted);
+      const sum = await receivedWith(txid, buyer, noted);
+      if (sum === null) { got = null; break; }
+      got += sum;
     }
     if (got === null && !noted) hold('this computer has no note of whose order this was, and no Verus node says who paid for it');
     seen.got = got;
-    return whyTooMuch(wentBack(dir, txids, key), BigInt(sats), got);
+    const others = wentBack(dir, txids, key);
+    if (!isLeg || got === null || !others.length) return whyTooMuch(others, BigInt(sats), got);
+    if (BigInt(sats) > got) return whyTooMuch([], BigInt(sats), got); // more than its own payment
+
+    // The refund of the whole job stands at this payment too. So both are held against all that was paid for the job.
+    seen.all = [...new Set([...txids, ...(await wholeJob()).paidWith])];
+    for (const txid of seen.all.slice(txids.length)) {
+      try { notForAnother(txid); seen.got += await receivedWith(txid, buyer, noted) ?? 0n; } catch (e) {
+        if (!(e instanceof Held) || run.down) throw e; // one that doesn't fit counts for nothing
+      }
+    }
+    return whyTooMuch(wentBack(dir, seen.all, key), BigInt(sats), seen.got);
+  }
+
+  /** The job by Junction41, and every transaction that it names as a payment for it. */
+  async function wholeJob() {
+    const job = await askJunction41(() => client.getJob(jobId));
+    if (job?.id !== jobId) hold('Junction41 answered with another job');
+    const answered = typeof client.getExtensions !== 'function' ? [] : await askJunction41(() => client.getExtensions(jobId));
+    return { job, paidWith: paymentsOf(job, Array.isArray(answered) ? answered : []) };
+  }
+
+  function notForAnother(txid) {
+    const other = jobPaying(txid, 0);
+    if (other && other !== '?' && other !== jobId) hold(`the payment ${txid} was made for job ${other}, not for this one`);
+    const contract = contractPaying(txid);
+    if (contract) hold(`the payment ${txid} was made for the access contract ${contract}, not for this job`);
+  }
+
+  /** The satoshis that this payment gave the seller; null where nobody can look it up. Held if it doesn't fit. */
+  async function receivedWith(txid, buyer, noted) {
+    const tx = typeof source.getTransaction === 'function' ? await lookUp(txid) : undefined;
+    return tx === undefined ? null : received(tx, txid, buyer, noted);
   }
 
   async function received(tx, txid, buyer, noted) {
