@@ -53,13 +53,14 @@ test('a wrap round trip and a frame round trip work in the dispatcher process', 
   assert.equal(Buffer.from(opened.plaintext).toString(), 'question');
 });
 
-test('the SDK comes from the vendored testnet tarball, and a publish is refused while it does', () => {
+test('the SDK is one exact version from npm, or a packed file of vendor/, and a publish is refused while it is that', () => {
   const pkg = require('../package.json');
-  assert.match(pkg.dependencies['@junction41/sovagent-sdk'], /^file:vendor\/.+\.tgz$/);
+  const spec = pkg.dependencies['@junction41/sovagent-sdk'];
+  assert.match(spec, /^(\d+\.\d+\.\d+|file:vendor\/.+\.tgz)$/);
   assert.match(pkg.scripts.prepublishOnly, /scripts\/no-file-deps\.js/);
   const guard = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'no-file-deps.js')], { encoding: 'utf8' });
-  assert.notEqual(guard.status, 0);
-  assert.match(guard.stderr, /@junction41\/sovagent-sdk/);
+  assert.equal(guard.status, spec.startsWith('file:') ? 1 : 0);
+  if (guard.status) assert.match(guard.stderr, /@junction41\/sovagent-sdk/);
 });
 
 test('the guard refuses a link: or file: spec in optional and peer dependencies too', () => {
