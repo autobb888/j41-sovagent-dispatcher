@@ -29,6 +29,8 @@
 - If the right data doesn't come, the whole amount is owed. `refunds list` shows it once, and says that the data was wrong. A
   refund that the seller had agreed to before stays that one refund.
 - `respond-dispute --action rework` answers `DATASET_SALE_AUTOMATIC` for a sale, and sends nothing.
+- New: `dispute --send-key` gives Junction41 the key of that one order, so that it can check the data. The commands that
+  `data-open` and `data-purchases` show have it. The dispute of a second delivery needs it (`SALE_KEY_NEEDED`).
 - The buyer's `data-open` and `start` open the second delivery with the same key, beside the first, with checks of its own.
   `data-open` and `data-purchases` say how the dispute stands and until when the seller has to deliver.
 

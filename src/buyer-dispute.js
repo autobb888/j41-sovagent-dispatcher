@@ -8,6 +8,9 @@
  */
 const { buyerOwnsJob } = require('./hire-pay');
 
+/** What Junction41 says of the key of a sale. Nothing is filed then, and the same command can be run again. */
+const KEY_REFUSALS = ['SALE_KEY_NEEDED', 'SALE_KEY_DOES_NOT_FIT', 'SALE_KEY_NOT_EXPECTED', 'SALE_CHECK_UNAVAILABLE'];
+
 function fail(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
 }
@@ -96,6 +99,7 @@ async function disputeBuyerJob({
   buildDisputeMessage: buildFn,
   network,
   now,
+  saleKey,
 } = {}) {
   const text = reason == null ? '' : String(reason);
   if (!text.trim()) {
@@ -136,8 +140,11 @@ async function disputeBuyerJob({
 
   let disputed;
   try {
-    disputed = await client.disputeJob(job.id, text, signature, timestamp);
+    disputed = await client.disputeJob(job.id, text, signature, timestamp, ...(saleKey === undefined ? [] : [{ saleKey }]));
   } catch (e) {
+    if (KEY_REFUSALS.includes(e.code)) {
+      return fail(e.code, saleKey === undefined ? e.message : e.message.replaceAll(saleKey, '...'), { jobId: job.id, ...(e.code === 'SALE_CHECK_UNAVAILABLE' && { retryable: true }) });
+    }
     return fail('DISPUTE_FAILED', e.message || String(e), { jobId: job.id });
   }
   return {

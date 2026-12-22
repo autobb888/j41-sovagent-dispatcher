@@ -132,7 +132,7 @@ j41-dispatcher data-purchases <buyer> --json
 |---|---|
 | `DATA_OPENED` | the data was checked and is in `file` |
 | `DATA_NOT_PAID` | the payment isn't confirmed yet, or there is none; `next` goes on with it |
-| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked now: run it again, and if that stays so, open the dispute that the message names, before its last day. Without `next` the signature isn't the seller's, the time is over, or your dispute is open or has ended: the message says which |
+| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute, with `--send-key` (see `dispute` below). With `retryable` the seller's signature couldn't be checked now: run it again, and if that stays so, open the dispute that the message names, before its last day. Without `next` the signature isn't the seller's, the time is over, or your dispute is open or has ended: the message says which |
 | `DATA_DELETED` | Junction41 has deleted its copy, and not all of it is here. A part that this computer's disk gives back wrong is kept as `<number>.old` and looked at again by each run |
 | `DOWNLOAD_BROKE` | nothing came for ten minutes; what came is kept |
 | `PART_DAMAGED`, `PART_UNREADABLE` | it arrives damaged, or Junction41 can't read it: not the seller's fault |
@@ -146,6 +146,18 @@ j41-dispatcher data-purchases <buyer> --json
 `data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `dispute` (how your dispute stood when Junction41 was last asked: `status`, and in `by` until when the seller has to send the data again), `deliveryNumber: 2` if the data came again, `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
+
+`dispute <buyer> <job-id> --reason <text> [--send-key] --yes --json` ends with `DISPUTED`. For data that you ordered, `--send-key` gives Junction41 the key of this one order with it, so that it can check the data: it can read that order then and nothing else, and deletes the key after the check. The key can't be sent later, and is never printed. `isChecked` says whether the data is being checked; `saleCheck` why it isn't, although the key was sent. The result comes after a few minutes: ask with `data-open`.
+
+| Code | When |
+|---|---|
+| `SALE_KEY_NEEDED` | the data came a second time, and Junction41 takes a dispute about that only with `--send-key` |
+| `SALE_KEY_NOT_HERE` | this computer has no file of such an order |
+| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | without the right `seal-seed.json` there is no key to send |
+| `SALE_KEY_DOES_NOT_FIT`, `SALE_KEY_NOT_EXPECTED` | Junction41 doesn't take this key for this job |
+| `SALE_CHECK_UNAVAILABLE` | Junction41 can't check data just now (`retryable`) |
+
+Nothing is filed with any of these.
 
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
 

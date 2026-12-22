@@ -12,10 +12,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { checkPurchases, createPurchases, listPurchases } = require('../src/data-purchases');
 const { runDoctor } = require('../src/doctor');
-const { HOUR, RED, stateOf, filesOf, bought, open, run } = require('./helpers/sale-buyer');
+const { saleKey } = require('../src/sale-key');
+const { HOUR, RED, stateOf, filesOf, bought, sendAgain, open, run } = require('./helpers/sale-buyer');
+const { askAgain } = require('./helpers/sale-world');
 
 const ROWS = Array.from({ length: 13 }, (_, i) => `{"n":${2 * i + 1},"color":"red","text":"row ${2 * i + 1}"}\n`).join('');
 const DAY = 24 * HOUR;
+/** What a seller who cheats seals: a row that isn't in the edition. */
+const WRONG = { cheat: ({ content }) => ({ content: new Uint8Array(Buffer.from(Buffer.from(content).toString().replace('row 5', 'row 6'))) }) };
 const inFolder = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder).sort() : []);
 /** The one JSON object that came out. */
 function said({ stdout, stderr }, at) {
@@ -226,7 +230,7 @@ test('data-purchases: each with its step, its time, its file and the command tha
   assert.deepEqual([released.how, released.next, released.openBy], [`Paid, and not opened. Open it by ${until}: then Junction41 deletes its copy, and you can't open a dispute any more.`, dataOpen, sale.partsExpireAt]);
   assert.match((await list(before + DAY)).how, /Junction41 has deleted its copy: it opens only if all of it was fetched before\./);
   const wrong = await as({ step: 'released', partsExpireAt: sale.partsExpireAt, wrong: ['ORDER'] });
-  assert.deepEqual([wrong.how, wrong.next], [`Paid, and it isn't what was ordered. You can open a dispute until ${until}.`, `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ORDER"`]);
+  assert.deepEqual([wrong.how, wrong.next], [`Paid, and it isn't what was ordered. You can open a dispute until ${until}.`, `j41-dispatcher dispute buyer-1 ${id} --send-key --reason "The data isn't what I ordered: ORDER"`]);
   assert.equal((await list(before + DAY)).next, undefined);
 
   // What came of a dispute, and a second delivery.
@@ -405,6 +409,94 @@ test('`start` goes on with a purchase that a command began: after a pause, one a
   for (const event of ['job.cancelled', 'job.declined']) assert.equal(purchases.heard(me, event, id, { reason: 'sale_closed\u001b[31m' }), true);
   for (const line of log) assert.match(line, new RegExp(`^\\[Data\\] buyer-1: your order ${id} has ended \\(sale_closed.*\\)\\. What became of it, and of a payment for it: j41-dispatcher pay buyer-1 ${id}$`));
   assert.doesNotMatch(log.join(), /\u001b/);
+});
+
+test('a dispute with the key of this one order: asked first, sent once, and shown and written down nowhere', async (t) => {
+  const b = await bought(t, RED, WRONG);
+  const { world, id, job } = b;
+  const { result: { next } } = await open(world, id);
+  const [, reason] = /^j41-dispatcher dispute buyer-1 \S+ --send-key --reason "(.*)"$/.exec(next);
+  const { ivk } = await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale: 1 });
+  const key = Buffer.from(ivk).toString('hex');
+  const outputs = [];
+  const dispute = async (more = [], how = {}) => {
+    const r = await run(world, ['dispute', 'buyer-1', id, '--reason', reason, ...more], how);
+    outputs.push(r.stdout, r.stderr);
+    return r;
+  };
+  const machine = async (more = []) => said(await dispute([...more, '--yes', '--json']), more.join());
+  const { disputes } = world.j41;
+
+  const no = await dispute(['--send-key'], { stdin: 'n\n' });
+  assert.match(no.stdout, /Junction41 gets the key of this one order\. With it Junction41 can read what you bought in this order, and nothing else of yours\..*If the data is wrong, the seller has a day to send the right data, or owes you the whole amount\..*Cancelled\./s);
+  assert.match((await dispute([], { stdin: 'n\n' })).stdout, /Without --send-key nobody checks the data, the seller only answers you, and the key can't be sent later\./);
+  assert.deepEqual([disputes, stateOf(world).dispute], [[], undefined]);
+
+  // The secret here is another one, or it is gone: nothing is filed, because the key can't be sent later.
+  const seed = path.join(world.buyerDir, 'seal-seed.json');
+  const right = fs.readFileSync(seed, 'utf8');
+  for (const [text, code] of [[right.replace(JSON.parse(right).seedHex, 'ab'.repeat(32)), 'SEAL_SEED_OTHER'], [null, 'SEAL_SEED_MISSING']]) {
+    if (text) fs.writeFileSync(seed, text); else fs.rmSync(seed);
+    const { code: got, message } = await machine(['--send-key']);
+    assert.equal(got, code);
+    assert.match(message, /seal-seed\.json .*, so there is no key to send\. Nothing was filed\. Put the right one back from a backup/);
+  }
+  fs.writeFileSync(seed, right, { mode: 0o600 });
+  // So is the file of the order, or the order was made somewhere else.
+  const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
+  fs.renameSync(file, `${file}.aside`);
+  const elsewhere = await machine(['--send-key']);
+  assert.deepEqual([elsewhere.ok, elsewhere.code, elsewhere.jobId], [false, 'SALE_KEY_NOT_HERE', id]);
+  fs.renameSync(`${file}.aside`, file);
+  // Junction41 takes no key just now, or not this one: nothing is filed, and it can be tried again.
+  world.j41.before = async (what) => (what === 'dispute' ? { status: 503, code: 'SALE_CHECK_UNAVAILABLE' } : undefined);
+  const later = await machine(['--send-key']);
+  assert.deepEqual([later.ok, later.code, later.retryable], [false, 'SALE_CHECK_UNAVAILABLE', true]);
+  world.j41.before = async () => {};
+  const { sealTo } = job.view.sale;
+  job.view.sale.sealTo = (await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale: 2 })).addressHex;
+  const other = await machine(['--send-key']);
+  assert.deepEqual([other.code, other.retryable, other.message], ['SALE_KEY_DOES_NOT_FIT', undefined, 'not the key: ...']);
+  job.view.sale.sealTo = sealTo;
+  assert.deepEqual([disputes, stateOf(world).dispute], [[], undefined]);
+
+  const yes = await dispute(['--send-key'], { stdin: 'y\n' });
+  assert.equal(yes.code, 0, yes.stderr);
+  assert.match(yes.stdout, new RegExp(`Dispute opened on ${id} .*Junction41 is checking the data now\\. That takes a few minutes\\. What came of it: j41-dispatcher data-open buyer-1 ${id}`, 's'));
+  assert.deepEqual([disputes.length, disputes[0].reason, disputes[0].saleKey === key, stateOf(world).dispute], [1, reason, true, { status: 'disputed' }]);
+
+  // The second delivery: Junction41 needs the key for it.
+  askAgain(job);
+  await sendAgain(b, WRONG);
+  assert.match((await open(world, id)).result.next, / --send-key /);
+  const needed = await machine();
+  assert.equal(needed.code, 'SALE_KEY_NEEDED');
+  assert.match(needed.message, /Run the same command again with --send-key\.$/);
+  assert.deepEqual([disputes.length, stateOf(world).dispute], [1, undefined]);
+  job.areDeleted = true;
+  const { ok, code, isChecked, saleCheck } = await machine(['--send-key']);
+  assert.deepEqual([ok, code, isChecked, saleCheck.code, disputes.length], [true, 'DISPUTED', false, 'SALE_DATA_DELETED', 2]);
+
+  for (const text of outputs) assert.equal(text.includes(key), false, 'the key is shown');
+  for (const name of fs.readdirSync(world.home, { recursive: true })) {
+    const at = path.join(world.home, name);
+    if (fs.statSync(at).isFile()) assert.equal(fs.readFileSync(at).includes(key), false, `the key is in ${name}`);
+  }
+});
+
+test('a dispute without the key says so, and one about any other job is as before', async (t) => {
+  const { world, id } = await bought(t);
+  await open(world, id);
+  const { stdout } = await run(world, ['dispute', 'buyer-1', id, '--reason', 'x', '--yes', '--json']);
+  assert.deepEqual(JSON.parse(stdout), { contractVersion: 1, ok: true, code: 'DISPUTED', jobId: id, status: 'disputed' });
+  assert.deepEqual([Object.keys(world.j41.disputes[0]).sort(), stateOf(world).dispute], [['reason', 'signature', 'timestamp'], { status: 'disputed' }]);
+  // An order that this computer has no file of.
+  const other = await bought(t);
+  fs.rmSync(path.join(other.world.buyerDir, 'data-purchases'), { recursive: true });
+  const asked = await run(other.world, ['dispute', 'buyer-1', other.id, '--reason', 'x'], { stdin: 'y\n' });
+  assert.match(asked.stdout, /a rental's connection ends at once\. Until the seller answers/);
+  assert.equal(other.world.j41.disputes.length, 1);
+  assert.doesNotMatch(asked.stderr, /noted here/);
 });
 
 test('`start` and wrong data: what comes of the dispute is said, and the second delivery is opened when it is there', async (t) => {

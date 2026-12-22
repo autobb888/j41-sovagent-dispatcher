@@ -581,9 +581,9 @@ for (const [what, code, words, cheat, flags] of [
     refused({ result }, 'DATA_WRONG', /^This isn't what you ordered\. /, folder);
     assert.ok(result.failures.includes(code), result.failures.join());
     assert.ok(result.message.includes(words), result.message);
-    const next = `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ${result.failures.join(', ')}"`;
+    const next = `j41-dispatcher dispute buyer-1 ${id} --send-key --reason "The data isn't what I ordered: ${result.failures.join(', ')}"`;
     assert.equal(result.next, next);
-    assert.ok(result.message.endsWith(`Nothing was saved. What came stays in ${parts}: keep it. You can open a dispute until ${sale.partsExpireAt.slice(0, 16).replace('T', ' ')} UTC: ${next}`), result.message);
+    assert.ok(result.message.endsWith(`Nothing was saved. What came stays in ${parts}: keep it. You can open a dispute until ${sale.partsExpireAt.slice(0, 16).replace('T', ' ')} UTC, and give Junction41 the key of this one order, so that it can check the data itself: ${next}`), result.message);
     assert.deepEqual([stateOf(world).step, stateOf(world).wrong, inFolder(parts)], ['released', result.failures, ['1', ...(flags ? [] : ['2']), 'delivery.json']]);
     const late = await open(world, id, { start: Date.parse(sale.partsExpireAt) });
     assert.match(late.result.message, /The time to open a dispute ended on .* Tell support, with the number of this order/);
@@ -659,13 +659,13 @@ test('wrong data that nobody can say the seller signed for: no dispute is named'
 
 test('wrong data, and whether the seller signed for it can\'t be asked now: the dispute and its last day are named all the same', async (t) => {
   const cheat = ({ content }) => ({ content: edit(content, (c) => c.replace('row 5', 'row 6')) });
-  const dispute = (id) => `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ROW_PROOF"`;
+  const dispute = (id) => `j41-dispatcher dispute buyer-1 ${id} --send-key --reason "The data isn't what I ordered: ROW_PROOF"`;
   const unasked = await bought(t, RED, { cheat });
   unasked.world.chain.down = true;
   const b = (await open(unasked.world, unasked.id)).result;
   refused({ result: b }, 'DATA_WRONG', /Whether the seller signed for it couldn't be checked now\. Run this again in a few minutes: j41-dispatcher data-open/, unasked.folder);
   const until = unasked.sale.partsExpireAt.slice(0, 16).replace('T', ' ');
-  assert.ok(b.message.endsWith(`If that stays so, you can open a dispute until ${until} UTC all the same: ${dispute(unasked.id)}`), b.message);
+  assert.ok(b.message.endsWith(`If that stays so, you can open a dispute until ${until} UTC all the same, and give Junction41 the key of this one order, so that it can check the data itself: ${dispute(unasked.id)}`), b.message);
   assert.deepEqual([b.next, b.retryable, stateOf(unasked.world).wrong], [`j41-dispatcher data-open buyer-1 ${unasked.id}`, true, ['ROW_PROOF']]);
   const late = (await open(unasked.world, unasked.id, { start: Date.parse(unasked.sale.partsExpireAt) })).result;
   assert.match(late.message, /The time to open a dispute ended on .* Tell support/);
@@ -689,7 +689,7 @@ test('that the seller signed was checked before the payment: it counts, whatever
   world.chain.down = true;
   const { result } = await open(world, id);
   refused({ result }, 'DATA_WRONG', /You can open a dispute until/, folder);
-  assert.deepEqual([result.signed, result.next, result.retryable], [true, `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ROW_PROOF"`, undefined]);
+  assert.deepEqual([result.signed, result.next, result.retryable], [true, `j41-dispatcher dispute buyer-1 ${id} --send-key --reason "The data isn't what I ordered: ROW_PROOF"`, undefined]);
   // It counts for what was looked at then, and for nothing else.
   const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
   fs.writeFileSync(file, JSON.stringify({ ...stateOf(world), signedFor: 'ab'.repeat(32) }));
@@ -766,7 +766,7 @@ test('the second delivery is wrong too: it is said, and what comes of the disput
   const { result } = await open(world, id);
   refused({ result }, 'DATA_WRONG', /^The seller sent this data again, and it isn't what you ordered either\. /, `${folder}-again`);
   assert.match(result.next, /^j41-dispatcher dispute buyer-1 /);
-  assert.ok(result.message.includes(`You can open a dispute until ${minuteOf(job.view.sale.partsExpireAt)}: `), result.message);
+  assert.ok(result.message.includes(`You can open a dispute until ${minuteOf(job.view.sale.partsExpireAt)}, and give Junction41 the key`), result.message);
   for (const [status, words] of [['disputed', /Your dispute about it is open/], ['defaulted', /The right data didn't come after your dispute, so the seller owes you the whole amount\. Junction41 tells you when it is paid back\.$/], ['resolved', /Your dispute about it is closed\./]]) {
     job.view.status = status;
     const { message, next } = (await open(world, id)).result;

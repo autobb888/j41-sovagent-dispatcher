@@ -401,6 +401,8 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 
 **You have 7 days.** Then Junction41 deletes its copy. If the data isn't what you ordered, nothing is saved: you read what is wrong with it, and the command for a dispute, which is possible in these 7 days too. What was fetched stays in `agents/<buyer-id>/data-purchases/<seller>-<number>/`, locked as it came, until you delete that folder. As long as it is there, the data can be opened again, also without Junction41.
 
+**A dispute with the key.** The command that you are shown has `--send-key`: it gives Junction41 the key of this one order, so that it can check the data itself. With it Junction41 can read what you bought in this order and nothing else of yours, and it deletes the key after the check. Without it nobody checks the data, and the key can't be sent later.
+
 **If Junction41 finds the data wrong too, the seller has a day to send the right data.** You don't have to do anything until then. `data-open` opens it when it is there, beside the first one, and a dispatcher that is running does so by itself. If it doesn't come, or is wrong again, the seller owes you the whole amount.
 
 `j41-dispatcher data-purchases <buyer-id>` shows everything that you ordered, how far it is, where it is, and the command that goes on with it. `doctor` reminds you of what is paid and not opened. While the dispatcher runs, it goes on by itself with a purchase whose command was stopped after the payment.

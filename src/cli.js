@@ -5379,6 +5379,7 @@ program
   .command('dispute <buyer-agent-id> <job-id>')
   .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob).')
   .requiredOption('--reason <text>', 'Dispute reason')
+  .option('--send-key', 'For data that you ordered: give Junction41 the key of this one order, so that it can check the data. It can\'t be sent later')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('DISPUTE_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5388,9 +5389,17 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { disputeBuyerJob } = require('./buyer-dispute');
+    const { isPurchase, keyToSend, noteDispute } = require('./dataset-sale-dispute');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    const agentDir = path.join(AGENTS_DIR, buyerAgentId);
+    let saleKey;
+    if (options.sendKey) {
+      try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
+    }
     if (!options.yes) {
-      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. `
+      const aboutKey = saleKey ? 'Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the data and deletes the key then. If the data is wrong, the seller has a day to send the right data, or owes you the whole amount. '
+        : isPurchase(agentDir, jobId) ? 'Without --send-key nobody checks the data, the seller only answers you, and the key can\'t be sent later. ' : '';
+      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
         + 'Until the seller answers you can withdraw it on the website, but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
@@ -5401,10 +5410,20 @@ program
       reason: options.reason,
       signMessage,
       network: J41_NETWORK,
+      saleKey,
     });
-    if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
+    if (!result.ok) {
+      const again = result.code === 'SALE_KEY_NEEDED' ? ' Run the same command again with --send-key.' : '';
+      fail(result.code, `${result.message}${again}`, { jobId: result.jobId, status: result.status, ...(result.retryable && { retryable: true }) });
+    }
+    // The dispute is open, whatever comes now.
+    await noteDispute(agentDir, jobId).catch((e) => console.error(`[Data] The dispute couldn't be noted here (${e.code}). It is open all the same.`));
     say(`✅ Dispute opened on ${result.jobId} (status=${result.status})`);
-    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status });
+    const { saleCheck } = result.job || {};
+    const isChecked = Boolean(saleKey) && !saleCheck;
+    if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
+    else if (isChecked) say(`   Junction41 is checking the data now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
+    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
 program

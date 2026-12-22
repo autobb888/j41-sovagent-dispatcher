@@ -539,12 +539,12 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   const isOver = Date.parse(until) <= o.now();
   const dispute = disputeCommand(o, codes);
   const soFar = disputeSoFar(o.state, again(o));
-  const canDispute = `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}`;
+  const canDispute = (more = '') => `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}${more}, and give Junction41 the key of this one order, so that it can check the data itself: ${dispute}`;
   const [next, then] = soFar ? [soFar.next, soFar.says] : signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
     : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]
-      : signed ? [dispute, `Y${canDispute}: ${dispute}`]
-        : isTooOften ? [dispute, `The seller has changed their identity too often since to look up whether they signed for it. Y${canDispute} all the same: ${dispute}`]
-          : [again(o), `Whether the seller signed for it couldn't be checked now. Run this again in a few minutes: ${again(o)} If that stays so, y${canDispute} all the same: ${dispute}`];
+      : signed ? [dispute, `Y${canDispute()}`]
+        : isTooOften ? [dispute, `The seller has changed their identity too often since to look up whether they signed for it. Y${canDispute(' all the same')}`]
+          : [again(o), `Whether the seller signed for it couldn't be checked now. Run this again in a few minutes: ${again(o)} If that stays so, y${canDispute(' all the same')}`];
   save(o, { ...o.state, wrong: signed === false ? undefined : codes });
   return {
     ok: false, code: 'DATA_WRONG', failures: codes, signed, next, ...(next === again(o) && { retryable: true }),

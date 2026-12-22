@@ -11,7 +11,7 @@ const http = require('node:http');
 const path = require('node:path');
 const bs58check = require('bs58check');
 const {
-  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, sealDelivery, proofSize, contentHash, decodeProof, fromHex, toHex,
+  saleTerms, saleAmount, checkManifest, manifestHash, checkQuestion, questionHash, openDelivery, sealDelivery, proofSize, contentHash, decodeProof, fromHex, toHex, keyFitsAddress,
 } = require('@junction41/sovagent-sdk/sovdata');
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { iAddressHash } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/keys.js');
@@ -251,9 +251,9 @@ function createSaleRoutes(identities) {
       if (a === 'drop') { res.destroy(); return; }
       if (a === 'broken') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":'); return; }
       if (a.raw) { sendRaw(res, id, placeOf(at), a); return; }
-      const { status = 200, code, retryAfter, cookie, data, meta, ...more } = a;
+      const { status = 200, code, retryAfter, cookie, data, meta, ...more } = a; // `more` is beside the data, or in the refusal
       res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }), ...(cookie && { 'set-cookie': cookie }) });
-      res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data, meta }));
+      res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data, meta, ...more }));
     };
     const early = await j41.before(what, id, no, body, req);
     if (early) { send(early); return; }
@@ -437,6 +437,21 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     owedBack(job);
     return { data: viewOf(job), meta: { refundOwed: true } };
   }
+  /** A dispute, with the key of the sale or without (acceptDisputeFile and saleKeyRefusal of the backend). `j41.disputes`: what came of each that was filed. */
+  async function dispute(id, body) {
+    const job = j41.jobs.get(id);
+    const { sale, status } = job.view;
+    const sent = JSON.parse(body.toString());
+    if (status !== 'delivered') return refusal(409, 'DISPUTE_EXISTS');
+    if (sent.saleKey === undefined && sale.deliveryNumber === 2) return refusal(400, 'SALE_KEY_NEEDED');
+    if (sent.saleKey !== undefined && !keyFitsAddress(await sharedVerusLib(), fromHex(sale.sealTo), fromHex(sent.saleKey))) return refusal(422, 'SALE_KEY_DOES_NOT_FIT', { message: `not the key: ${sent.saleKey}` });
+    j41.disputes.push(sent);
+    job.view.status = 'disputed';
+    const isChecked = sent.saleKey !== undefined && !job.areDeleted;
+    if (isChecked) sale.check = { status: 'pending', codes: null, details: null, checkedAt: null };
+    return { data: viewOf(job), ...(sent.saleKey !== undefined && !isChecked && { saleCheck: { code: 'SALE_DATA_DELETED', message: 'Your dispute is open, but Junction41 has already deleted the data of this sale, so it can\'t check it.' } }) };
+  }
+  j41.disputes = [];
   function broadcast(_, body) {
     const { rawhex } = JSON.parse(body.toString());
     const txid = idOf(rawhex);
@@ -448,6 +463,7 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
   return [
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed$/, 'sealed', sealed],
     ['GET', /^\/v1\/jobs\/([^/]+)\/payment-qr$/, 'invoice', invoice],
+    ['POST', /^\/v1\/jobs\/([^/]+)\/dispute$/, 'dispute', dispute],
     ['POST', /^\/v1\/jobs\/([^/]+)\/payment-combined$/, 'report', report],
     ['GET', /^\/v1\/agents\/([^/]+)\/payment-address$/, 'address', (id) => ({ data: { address: identities.get(id).primaryaddresses[0], iAddress: id } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/keys$/, 'keys', (id) => ({ data: { iaddress: id, primaryAddresses: identities.get(id).primaryaddresses } })],
