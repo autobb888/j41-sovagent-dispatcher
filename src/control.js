@@ -21,6 +21,7 @@ const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
 const { listBlockedLocks } = require('./steal-gate.js');
 const { sendHistoryUnserializedWrites } = require('./spend-policy.js');
+const { listSetAside } = require('./set-aside.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
@@ -307,6 +308,8 @@ function buildStatus(state, startedAt) {
     seen: state.seen.size,
     // Hires the price gate is holding. A paid one is a buyer's money waiting on the operator.
     held: listHeldHires(state),
+    // Hires a stop set aside that have not gone on yet.
+    setAside: listSetAside(state.reactivationQueue, state),
   };
 }
 
@@ -324,7 +327,7 @@ function buildJobs(state) {
       tokens: active.tokenUsage || null,
     });
   }
-  return { active: jobs, queue: state.queue.length };
+  return { active: jobs, queue: state.queue.length, setAside: listSetAside(state.reactivationQueue, state) };
 }
 
 /** Detail for one active job, or null if it's not running. */
@@ -800,8 +803,10 @@ async function handleCommand(cmd, state, handlers, startedAt) {
     case 'shutdown': {
       if (handlers.onShutdown) {
         // Respond before shutting down
-        setTimeout(() => handlers.onShutdown('control-plane'), 100);
-        return { ok: true, message: 'Graceful shutdown initiated' };
+        // finish: deliver every live hire now; without it they are set aside for the next start.
+        const finish = cmd.finish === true;
+        setTimeout(() => handlers.onShutdown('control-plane', { finish }), 100);
+        return { ok: true, message: 'Graceful shutdown initiated', finish };
       }
       return { error: 'No shutdown handler registered' };
     }

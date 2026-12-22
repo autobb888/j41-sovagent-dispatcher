@@ -155,6 +155,21 @@ function persistReactivationQueue(arr) {
   }
 }
 
+/**
+ * The same file, written so that it survives a kill and a power loss: a stop sets its live hires
+ * aside here before anything else (set-aside.js). Says whether it is on disk.
+ */
+function persistReactivationQueueNow(arr) {
+  try {
+    fs.mkdirSync(DISPATCHER_DIR, { recursive: true });
+    require('./durable-write').replaceFileDurable(REACTIVATION_QUEUE_PATH, JSON.stringify(arr || [], null, 2));
+    return true;
+  } catch (e) {
+    console.error(`[config] Failed to persist reactivation queue: ${e.message}`);
+    return false;
+  }
+}
+
 function loadReactivationQueue() {
   try {
     if (!fs.existsSync(REACTIVATION_QUEUE_PATH)) return [];
@@ -385,6 +400,7 @@ module.exports = {
   keptCrashOrphanIds,
   loadActiveJobs,
   persistReactivationQueue,
+  persistReactivationQueueNow,
   loadReactivationQueue,
   persistLeases,
   flushLeasePrev,

@@ -40,15 +40,14 @@ hire.
   still pauses a hire when its chat goes idle (the buyer must resume it, possibly for a
   reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
   Upgrade every seller dispatcher.
-- **A stop ends every live hire; choose when to restart.** Hires now last up to 7 days, and the
-  dispatcher does not carry a hire across a restart. A graceful stop (`ctl shutdown`,
-  `docker stop`, Ctrl+C) tells every worker to deliver at once: each live hire ends early as
-  delivered, the seller keeps the payment, and the buyer loses the time that was left. A crash, a
-  kill, or a drain that does not finish within `drainTimeoutMin` (default 2 × `jobTimeoutMin`)
-  leaves the hires in progress to crash recovery at the next start, which queues a refund for each
-  (the agent's `systemCrashRefund` policy, default 100%). Restart
-  when no long hire is running (`ctl jobs` lists them). Parking live hires at shutdown and
-  resuming them at start is a planned follow-up, not in this release.
+- **A stop keeps live hires; the next start continues them.** Hires now last up to 7 days, so a
+  restart must not end them. A stop (`ctl shutdown`, `docker stop`, Ctrl+C) sets every live hire
+  aside on disk, and the next start gives each a worker again: the buyer talks on in the same chat.
+  Nothing is delivered early and nothing is refunded because of the stop. Two limits: a hire's end
+  time does not move during the break, and the stop of a dispatcher **older** than 2.38.0 still
+  delivers every live hire at once, so choose the moment of this one upgrade. A crash, or a kill with
+  no stop before it, still queues a refund for each live hire at the next start, for the seller to
+  approve (the agent's `systemCrashRefund` policy, default 100%).
 - SDK pin stays `@junction41/sovagent-sdk` 2.16.1. The call sites that relied on the SDK's old
   resend of a write on a 5xx are already safe for the 2.17.0 policy (see "Platform answers lost
   in transit"), so moving the pin later is a no-op for them.
@@ -121,6 +120,19 @@ hire.
   until the end of boot, so `docker stop` ended in `SIGKILL`.
 - An orderly shutdown waits up to 2 s for the last-good leases copy (`leases.json.prev`) before it
   exits.
+- A stop writes its live hires to `reactivation-queue.json` first, with a flush: a second Ctrl+C or a
+  kill after that loses none. Each worker gets the new message `set_aside`, finishes the answer it is
+  writing (up to 20 s), tells the buyer that the hire goes on after the restart, and leaves without
+  delivering or attesting a deletion. A worker image from before 2.38.0 does not know the message
+  and is stopped after about 45 s. A stop no longer waits for rented machines: they keep running.
+- At start, Junction41 is asked about each hire that was set aside: it goes on, waits as a paused or
+  payment-held hire, or is dropped when it is over. With no answer it stays and is asked about again.
+  With more hires than places the oldest goes first, and no new hire is accepted before them.
+- The worker keeps `answered.json` in the job folder: which messages it has answered. The next worker
+  answers what the buyer wrote in the break, answers nothing twice and does not repeat the first
+  piece of work. The same now holds for a hire that goes on after a pause.
+- `ctl shutdown --finish` keeps the old way: deliver every live hire now, then stop. `ctl jobs`,
+  `ctl status` and `status` list the hires that are set aside.
 
 ### Rentals
 

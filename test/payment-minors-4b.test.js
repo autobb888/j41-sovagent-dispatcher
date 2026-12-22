@@ -815,7 +815,8 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
   assert.deepEqual(outside.map((i) => src.slice(src.lastIndexOf('\n', i) + 1, src.indexOf('\n', i)).trim()), [], 'a spawn that skips spawnJobWorker');
   // startJob and the three crash-retry respawns use it.
   assert.match(bodyOf('async function startJob(state, job, agentInfo) {').text, /await spawnJobWorker\(state, job, agentInfo\);/);
-  assert.ok((src.match(/await spawnJobWorker\(state, job, agentInfo\);/g) || []).length >= 4, 'startJob + 3 crash retries');
+  assert.match(bodyOf('async function respawnAfterCrash(').text, /await spawnJobWorker\(state, job, agentInfo\);/);
+  assert.equal((src.match(/await respawnAfterCrash\(state, active, job, agentInfo, stopJob(Local|Container)\);/g) || []).length, 3, '3 crash retries');
   const rec = bodyOf('async function recordPaidAtSpawn(').text;
   assert.match(rec, /const active = state\.active\.get\(job\.id\);/);
   assert.match(rec, /active\.job !== job/);

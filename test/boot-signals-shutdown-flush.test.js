@@ -67,7 +67,7 @@ test('M8: an orderly exit waits for the lease copy, bounded', async () => {
 });
 
 test('M8: every graceful exit of gracefulShutdown goes through exitAfterLeaseFlush (wiring)', () => {
-  const fn = CLI.slice(CLI.indexOf('async function gracefulShutdown(signal)'), CLI.indexOf("removeEarlySignalHandlers(); // M4"));
+  const fn = CLI.slice(CLI.indexOf('async function gracefulShutdown(signal, '), CLI.indexOf("removeEarlySignalHandlers(); // M4"));
   assert.equal((fn.match(/exitAfterLeaseFlush\(/g) || []).length, 3);
   // The only bare exits left are the second-signal emergency exit and the shutdown watchdog.
   const bare = fn.split('\n').filter((l) => /process\.exit\(/.test(l) && !/exitAfterLeaseFlush|catch\(\(\) => process\.exit/.test(l));

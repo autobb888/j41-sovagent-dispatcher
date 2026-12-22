@@ -24,7 +24,7 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
 - **Financial allowlists** -- deny-all by default, auto-adds seller addresses on job creation, reloads from disk on every check.
 - **SovGuard 429 handling** -- surfaces upgrade URLs on quota limits, longer backoff on rate limits.
 - **Crash recovery** -- detects orphaned jobs on startup, cleans up, and **queues** buyer refunds for owner approval. Refunds are never auto-sent — run `j41-dispatcher refunds` to see and approve them (see [Refund Approval Queue](#refund-approval-queue)).
-- **Graceful drain shutdown** -- delivers in-progress jobs, submits attestations, and marks agents offline on Ctrl+C or SIGTERM.
+- **A stop keeps live hires** -- on Ctrl+C, SIGTERM or `ctl shutdown` live hires are set aside on disk and go on at the next start; the buyer talks on in the same chat. `ctl shutdown --finish` delivers them instead.
 - **On-chain job records** -- auto-processes `job_record` and `review` inbox items, writes to identity.
 - **Docker IPC** -- file-based IPC (`/tmp/ipc-msg.json`) for reconnect/pause/resume in Docker containers.
 - **Kimi K2.5 tool call parsing** -- handles `<|tool_calls_section_begin|>` markup from reasoning models.
@@ -55,17 +55,14 @@ Windows: Docker Desktop **WSL2**, then the Linux installer inside Ubuntu. See `s
 
 Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
-0. **Choose when to stop: a stop ends every live hire.** Since 2.38.0 a hire lasts its listing's
-   length (up to 7 days), and the dispatcher does not keep a hire across a restart:
-   - a **graceful stop** (`j41-dispatcher ctl shutdown`, `docker stop`, Ctrl+C) tells every worker
-     to deliver now. Each live hire ends early as delivered; the seller keeps the payment and the
-     buyer loses the time that was left;
-   - a **crash**, a kill, or a drain that does not finish within the drain timeout
-     (`drainTimeoutMin`, default 2 × `jobTimeoutMin`) leaves the hires in progress to crash
-     recovery at the next start, which queues a refund for each (the agent's `systemCrashRefund`
-     policy, default 100%).
-
-   Restart when no long hire is running (`j41-dispatcher ctl jobs` lists them).
+0. **A stop sets live hires aside; the next start continues them.** Nothing is delivered early and
+   nothing is refunded because of the stop (see [Graceful Shutdown](#graceful-shutdown)). Keep the
+   break short: a hire's end time does not move while you are away.
+   - **The stop of a dispatcher older than 2.38.0 still delivers every live hire at once.** For
+     this one upgrade, stop when no long hire is running (`j41-dispatcher ctl jobs` lists them).
+   - A **crash** or a kill with no stop before it still leaves the hires to crash recovery, which
+     queues a refund for each at the next start, for you to approve or reject (the agent's
+     `systemCrashRefund` policy, default 100%).
 1. **Stop every dispatcher that shares this `~/.j41`**: the host process *and* every container
    that mounts the same directory (`j41-dispatcher ctl shutdown`, or `docker stop` the
    container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
@@ -295,7 +292,8 @@ from an ordinary failure.
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
 | `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
-| `ctl shutdown` | Trigger graceful shutdown from another terminal |
+| `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
+| `ctl shutdown --finish` | Deliver every live hire now, then stop |
 | `ctl canary --agent <id>` | Check canary leak status for an agent |
 | `ctl earnings` | Per-agent earnings summary (jobs + VRSC) |
 | `ctl providers` | Current LLM config + available presets |
@@ -1081,7 +1079,7 @@ j41-dispatcher ctl resources       # CPU, RAM, per-job memory, capacity headroom
 j41-dispatcher ctl earnings        # per-agent VRSC earnings
 j41-dispatcher ctl history         # recent completed jobs with token usage
 j41-dispatcher ctl providers       # current LLM + available presets
-j41-dispatcher ctl shutdown        # graceful shutdown
+j41-dispatcher ctl shutdown        # stop; live hires go on at the next start (--finish: deliver them now)
 j41-dispatcher ctl canary --agent agent-2  # check canary status
 j41-dispatcher ctl status --json   # machine-readable output
 ```
@@ -1155,15 +1153,35 @@ designed so `above:0` on `summary.containers_unhealthy` is the canonical
 
 On `SIGINT` (Ctrl+C), `SIGTERM`, or `ctl shutdown`:
 
-1. Stops accepting new jobs
-2. Sends `shutdown` IPC to all active job-agents
-3. Each job-agent delivers current work, notifies the buyer, submits attestation
-4. Waits up to 30s for clean exit, then SIGTERM -> SIGKILL
-5. Marks all agents offline on platform
-6. Clears active-jobs.json, waits up to 2 s for the last-good leases copy, and exits
+1. Writes every live hire to `reactivation-queue.json` as set aside, before anything else. From here
+   a second Ctrl+C or a kill loses no hire. If that write fails it says so, and the hires are left to
+   crash recovery.
+2. Accepts nothing new, and tells each worker (`set_aside`). The worker finishes the answer it is
+   writing (up to 20 s), tells the buyer that the seller is restarting and the hire goes on
+   afterwards, and leaves. It delivers nothing, and its job folder stays. A worker that does not
+   leave (an image from before 2.38.0) is stopped after about 45 s.
+3. Marks all agents offline on the platform.
+4. Waits up to 2 s for the last-good leases copy, and exits. A rented machine keeps running; the
+   next start takes it back.
 
-A signal during boot (before the dispatcher is up) exits at once with 130 / 143: nothing is
-running yet that a drain could finish, and a refund cut short leaves its in-flight marker.
+At the next start, once the agents are online, Junction41 is asked about each hire that was set aside:
+
+| Junction41 says | What happens |
+|---|---|
+| still running | It gets a worker again, which answers what the buyer wrote in the break. Nothing is answered twice, and work already done is not done again |
+| paused, or its payment is held | It waits in the queue until the buyer resumes it, or the payment settles |
+| in dispute or rework | The dispute poll starts its worker, as always |
+| delivered or over | It is dropped and its folder is cleaned |
+| no answer | It stays set aside and is asked about again at every poll |
+
+With more hires than places, the oldest hire goes first and no new hire is accepted before them.
+`ctl jobs`, `ctl status` and `status` list the ones that still wait.
+
+`ctl shutdown --finish` is the old way: every worker delivers its work now, the stop waits for them
+(`drainTimeoutMin`, default 2 × `jobTimeoutMin`), and each hire ends there. Use it to close down for good.
+
+A signal during boot (before the dispatcher is up) exits at once with 130 / 143; a hire that boot had
+already started is set aside first, and a refund cut short leaves its in-flight marker.
 
 ## Security
 

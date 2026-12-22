@@ -1,0 +1,215 @@
+'use strict';
+/**
+ * A stop of the dispatcher sets live hires aside; the next start continues them and the buyer
+ * talks on. Real dispatcher and real worker processes against a stand-in Junction41
+ * (test/helpers/standin-j41.js).
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { createStandin, until } = require('./helpers/standin-j41');
+
+const A = 'aaaaaaaa-1111-4111-8111-111111111111';
+const B = 'bbbbbbbb-2222-4222-8222-222222222222';
+const C = 'cccccccc-3333-4333-8333-333333333333';
+const RESTART = /The seller is restarting their service/;
+
+const answersTo = (s, id, text) => s.seller(id).filter((t) => t === `Answer to: ${text}`).length;
+const answered = (s, id, text) => until(`an answer to "${text}"`, () => answersTo(s, id, text) > 0, 45000);
+const refunds = (s) => Object.keys(s.read('pending-refunds.json') || {});
+const parked = (s) => (s.read('reactivation-queue.json') || []).filter((e) => e.setAside).map((e) => e.job.id);
+
+/** What a stop must never do to a hire that goes on. */
+function untouched(s, id) {
+  assert.deepStrictEqual(s.calls('deliverJob', id), [], 'nothing is delivered');
+  assert.deepStrictEqual(s.calls('submitAttestation').filter((c) => JSON.stringify(c.args).includes(id)), [], 'no deletion is attested');
+  assert.deepStrictEqual(refunds(s), [], 'no refund is queued');
+  assert.ok(fs.existsSync(path.join(s.dir, 'jobs', id)), 'the job folder stays');
+}
+
+async function live(opts, id = A, first = 'Write a haiku about rain') {
+  const s = await createStandin(opts);
+  s.addJob(id);
+  const d = await s.start();
+  await answered(s, id, first);
+  return { s, d };
+}
+
+test('stop and start: the chat goes on, nothing is delivered, refunded or said twice', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.buyerSays(A, 'one');
+  await answered(s, A, 'one');
+
+  assert.strictEqual((await d.stop('SIGTERM')).code, 0);
+  assert.deepStrictEqual(parked(s), [A]);
+  assert.deepStrictEqual(s.workers(), []);
+  assert.strictEqual(s.seller(A).filter((x) => RESTART.test(x)).length, 1, 'the buyer is told once');
+  assert.ok(!/container\.died|retry/i.test(d.out.split('set aside')[1]), 'the exit of the worker is no crash');
+  assert.ok(s.calls('deleteCanary').length + s.calls('getCanaries').length > 0, 'the canary is given back');
+  untouched(s, A);
+
+  s.buyerSays(A, 'written during the break');
+  const d2 = await s.start();
+  await answered(s, A, 'written during the break');
+  assert.deepStrictEqual(parked(s), [], 'the hire runs again');
+  s.buyerSays(A, 'two');
+  await answered(s, A, 'two');
+  await new Promise((r) => setTimeout(r, 9000)); // one round of the message poll: it reads the break again
+  for (const text of ['one', 'written during the break', 'two', 'Write a haiku about rain']) {
+    assert.strictEqual(answersTo(s, A, text), 1, `"${text}" is answered once`);
+  }
+  assert.strictEqual(s.seller(A).filter((x) => /Introduce yourself/.test(x)).length, 1, 'one greeting');
+  untouched(s, A);
+  // The model knows what was said before the stop, and does not take the restart line for an answer.
+  const last = JSON.stringify(s.st.prompts[s.st.prompts.length - 1].messages);
+  assert.match(last, /Answer to: one/);
+  assert.ok(!RESTART.test(last));
+  await d2.stop();
+  untouched(s, A);
+});
+
+test('an answer being written is finished before the worker leaves, and not written again', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.st.modelDelayMs = 3000;
+  s.buyerSays(A, 'slow');
+  s.buyerSays(A, 'right behind it');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'slow'));
+  await d.stop('SIGINT');
+  assert.strictEqual(answersTo(s, A, 'slow'), 1);
+  assert.strictEqual(answersTo(s, A, 'right behind it'), 0, 'nothing new is begun');
+  s.st.modelDelayMs = 0;
+  await s.start();
+  await answered(s, A, 'right behind it');
+  assert.strictEqual(answersTo(s, A, 'slow'), 1);
+  untouched(s, A);
+});
+
+test('kill -9 directly after the hires are on disk: the next start continues them, the open message is answered once', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.st.modelHold = 'held';
+  s.buyerSays(A, 'held');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'held'));
+  d.child.kill('SIGTERM');
+  await until('the hire on disk', () => parked(s).length, 5000);
+  d.child.kill('SIGKILL');
+  await d.exit;
+  assert.deepStrictEqual(Object.keys(s.read('active-jobs.json')), [A], 'the crash file still names it');
+  const old = s.workers();
+  assert.strictEqual(old.length, 1, 'its worker still waits for the model');
+
+  s.buyerSays(A, 'and this one');
+  await s.start();
+  await until('the old worker to be gone', () => !s.workers().includes(old[0]));
+  s.st.modelHold = null;
+  await answered(s, A, 'and this one');
+  assert.strictEqual(answersTo(s, A, 'held'), 1);
+  untouched(s, A);
+});
+
+test('a second Ctrl+C leaves at once and loses nothing', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.st.modelHold = 'held';
+  s.buyerSays(A, 'held');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'held'));
+  // A terminal sends Ctrl+C to the whole process group, the local workers included.
+  process.kill(-d.child.pid, 'SIGINT');
+  await until('the hire on disk', () => parked(s).length, 5000);
+  process.kill(-d.child.pid, 'SIGINT');
+  assert.strictEqual((await d.exit).code, 1);
+  assert.match(d.out, /go on at the next start/);
+  s.st.modelHold = null;
+  await s.start();
+  await answered(s, A, 'held');
+  assert.strictEqual(answersTo(s, A, 'held'), 1);
+  untouched(s, A);
+});
+
+test('a hire that is over on Junction41 is let go, not started', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  await d.stop();
+  s.st.jobs.get(A).status = 'completed';
+  const said = s.seller(A).length;
+  const d2 = await s.start();
+  await until('the entry to go', () => parked(s).length === 0);
+  await until('the folder to go', () => !fs.existsSync(path.join(s.dir, 'jobs', A)));
+  assert.match(d2.out, /already completed on Junction41/);
+  assert.deepStrictEqual(s.workers(), []);
+  assert.strictEqual(s.seller(A).length, said);
+  assert.deepStrictEqual(refunds(s), []);
+});
+
+test('Junction41 does not answer at the start: the hire waits, is listed, and goes on later', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  await d.stop();
+  s.buyerSays(A, 'anyone there?');
+  s.st.down = true;
+  const d2 = await s.start();
+  await until('it to say so', () => /gave no answer/.test(d2.out), 20000);
+  assert.deepStrictEqual(parked(s), [A]);
+  assert.match((await s.cli('ctl', 'jobs')).out, /Set aside by the last stop \(1\)[\s\S]*aaaaaaaa.* agent=agent-1 .*waits for Junction41/);
+  assert.match((await s.cli('ctl', 'status')).out, /Set aside: {2}1 job/);
+  assert.match((await s.cli('status')).out, /Set aside by the last stop \(1\)/);
+  s.st.down = false;
+  await until('an answer', () => answersTo(s, A, 'anyone there?') > 0, 90000);
+  assert.strictEqual(answersTo(s, A, 'anyone there?'), 1);
+  untouched(s, A);
+});
+
+test('more hires than places: the oldest first, and before any new hire', async (t) => {
+  const s = await createStandin({ agents: [{ id: 'agent-1' }], maxConcurrent: 3 });
+  t.after(() => s.close());
+  s.addJob(A, { description: 'the younger one', createdAt: '2026-12-02 10:00:00+00' });
+  s.addJob(B, { description: 'the older one', createdAt: '2026-12-01 10:00:00+00' });
+  const d = await s.start();
+  await answered(s, A, 'the younger one');
+  await answered(s, B, 'the older one');
+  await d.stop();
+  assert.deepStrictEqual(parked(s).sort(), [A, B]);
+  s.addJob(C, { description: 'a new hire', status: 'accepted' });
+
+  const d2 = await s.start({ places: 1 });
+  await until('the older one to go on', () => new RegExp(`${B.slice(0, 8)}: goes on`).test(d2.out), 20000);
+  s.buyerSays(B, 'hello again');
+  await answered(s, B, 'hello again');
+  await new Promise((r) => setTimeout(r, 3000)); // some polls
+  assert.deepStrictEqual(parked(s), [A], 'the younger one waits');
+  assert.deepStrictEqual(s.seller(C), [], 'and the new one waits behind it');
+  assert.strictEqual(s.workers().length, 1);
+
+  s.st.jobs.get(B).status = 'completed';
+  process.kill(s.workers()[0], 'SIGTERM'); // its place becomes free
+  await until('the younger one to go on', () => new RegExp(`${A.slice(0, 8)}: goes on`).test(d2.out), 60000);
+  assert.deepStrictEqual(s.seller(C), []);
+  assert.deepStrictEqual(s.calls('deliverJob', A), []);
+});
+
+test('ctl shutdown --finish delivers every live hire now, as before', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  const r = await s.cli('ctl', 'shutdown', '--finish');
+  assert.match(r.out, /every live hire is delivered now/);
+  await d.exit;
+  assert.strictEqual(s.calls('deliverJob', A).length, 1);
+  assert.deepStrictEqual(parked(s), []);
+  assert.ok(!s.seller(A).some((x) => RESTART.test(x)));
+});
+
+test('the hires cannot be written to disk: it says so, and the crash path still covers them', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  fs.rmSync(path.join(s.dir, 'reactivation-queue.json'), { force: true });
+  fs.mkdirSync(path.join(s.dir, 'reactivation-queue.json', 'in-the-way'), { recursive: true });
+  await d.stop();
+  assert.match(d.out, /could NOT be set aside on disk/);
+  assert.deepStrictEqual(Object.keys(s.read('active-jobs.json')), [A]);
+  assert.deepStrictEqual(s.calls('deliverJob', A), []);
+  await s.start();
+  assert.deepStrictEqual(refunds(s), [A], 'a refund waits for the seller');
+});

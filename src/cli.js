@@ -29,7 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, loadReactivationQueue, persistableRuntime } = require('./config');
+const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, persistReactivationQueueNow, loadReactivationQueue, persistableRuntime } = require('./config');
 const {
   runDoctor,
   formatDoctorTable,
@@ -73,6 +73,7 @@ const {
 const { ownerRunning: unrecordedOwnerRunning, FILENAME: UNRECORDED_FILE } = require('./unrecorded-payments');
 const { isTxid, submitSameTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
+const setAside = require('./set-aside.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -7573,6 +7574,7 @@ function installEarlySignalHandlers() {
   removeEarlySignalHandlers();
   const make = (signal) => () => {
     console.error(`\n⚠️  ${signal} during startup — exiting now (startup had not finished; nothing to drain).`);
+    setAsideAtOnce(_liveState); // the first poll may have started hires already
     process.exit(signal === 'SIGINT' ? 130 : 143);
   };
   earlySignalHandlers = { SIGINT: make('SIGINT'), SIGTERM: make('SIGTERM') };
@@ -8360,6 +8362,7 @@ program
       if (fs.existsSync(liveDir)) {
         // Load persisted orphan IDs from the same source handleCrashRecovery uses.
         const orphanIds = new Set(Object.keys(loadActiveJobs()));
+        for (const e of state.reactivationQueue) if (e && e.job && e.job.id) orphanIds.add(e.job.id); // set aside or paused: goes on
         for (const f of fs.readdirSync(liveDir)) {
           if (!f.endsWith('.log')) continue;
           const jobIdFromFile = f.slice(0, -4);
@@ -9292,7 +9295,8 @@ program
 
       // Log restored reactivation queue entries (loaded above in state initialisation)
       if (state.reactivationQueue.length) {
-        console.log(`[Reactivation] Restored ${state.reactivationQueue.length} paused job(s) from disk`);
+        const parked = state.reactivationQueue.filter((e) => e && e.setAside).length;
+        console.log(`[Reactivation] Restored ${state.reactivationQueue.length} job(s) from disk` + (parked ? `, ${parked} of them set aside by the last stop` : ''));
       }
 
       // Crash recovery — process orphaned jobs before accepting new ones
@@ -9362,21 +9366,22 @@ program
       process.exit(1);
     }
 
-    function requestShutdown(signal) {
+    function requestShutdown(signal, opts = {}) {
       if (!readyForShutdown) {
-        // Nothing is running yet worth draining, and the graceful path's state
-        // is not initialised. Exit immediately rather than hang.
+        // The graceful path's state is not initialised. Exit immediately rather than hang; a hire
+        // the first poll has already started is set aside like any other.
         console.error(`\n⚠️  Shutdown requested during startup (${signal}) — exiting immediately.`);
+        setAsideAtOnce(state);
         process.exit(1);
       }
-      return gracefulShutdown(signal).catch(onShutdownFailed);
+      return gracefulShutdown(signal, opts).catch(onShutdownFailed);
     }
 
     // ── Start control plane ──
     // The socket itself was bound at the top of `start` (F1): from here it serves commands.
     const { attachControlHandlers, stopControlServer } = require('./control');
     const controlServer = attachControlHandlers(earlyControlServer, state, {
-      onShutdown: (source) => requestShutdown(`control-plane (${source})`),
+      onShutdown: (source, opts) => requestShutdown(`control-plane (${source})`, opts),
       getAgentSession,
       stopRentalJob: (jobId) => stopRentalJob(state, jobId),
     });
@@ -9744,13 +9749,23 @@ program
 
     // ── Graceful shutdown handler ──
 
-    async function gracefulShutdown(signal) {
+    let finishing = false; // `ctl shutdown --finish`: deliver everything now, as before 2.38.0
+    async function gracefulShutdown(signal, { finish = false } = {}) {
       if (shuttingDown) {
         // Second signal during drain — emergency exit
-        console.log('\n⚠️  Second signal received — emergency exit. Remaining jobs will be refunded on next startup.');
+        console.log(finishing
+          ? '\n⚠️  Second signal received — emergency exit. Hires that were not delivered yet get a refund to approve at the next start.'
+          : '\n⚠️  Second signal received — leaving now. The live hires are set aside and go on at the next start.');
         process.exit(1);
       }
       shuttingDown = true;
+      finishing = finish === true;
+      // Visible to every loop, not just this closure — see pollForJobs (B2).
+      state.shuttingDown = true;
+      // FIRST, before anything that waits: the live hires go on disk (`docker stop` gives ten
+      // seconds in all, and marking the agents offline below takes longer). From here a kill or a
+      // second signal loses none of them.
+      const setAsideStop = finishing ? null : setAsideAtOnce(state);
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -9798,26 +9813,27 @@ program
         catch (e) { console.error(`   ⚠️  shutdown: ${label} failed (continuing): ${e && e.message}`); }
       };
 
-      log.warn('Graceful shutdown starting (drain mode)', { signal, activeJobs: state.active.size });
-      // Visible to every loop, not just this closure — see pollForJobs (B2).
-      state.shuttingDown = true;
+      log.warn(`Graceful shutdown starting (${finishing ? 'delivering live hires' : 'live hires are set aside'})`, { signal, activeJobs: state.active.size });
 
-      // Tell every worker to wrap up. Without this the drain simply WAITED for
+      // --finish: tell every worker to wrap up. Without this the drain simply WAITED for
       // containers that had no reason to exit: a mid-job worker runs to its own
       // timeout, and a worker parked on an open dispute waits for a deadline days
       // away. Both handlers already existed in the container and neither was ever
       // triggered — `type: 'shutdown'` was sent from nowhere in this file.
       // It is graceful, not a kill: mid-job workers deliver current work first.
-      for (const [jobId, activeInfo] of state.active.entries()) {
-        try {
-          sendToJobAgent(activeInfo, { type: 'shutdown', jobId });
-        } catch (e) {
-          console.log(`   ⚠️  ${jobId.substring(0, 8)}: could not signal shutdown (${e.message}) — the drain timeout still bounds it`);
+      if (finishing) {
+        for (const [jobId, activeInfo] of state.active.entries()) {
+          try {
+            sendToJobAgent(activeInfo, { type: 'shutdown', jobId });
+          } catch (e) {
+            console.log(`   ⚠️  ${jobId.substring(0, 8)}: could not signal shutdown (${e.message}) — the drain timeout still bounds it`);
+          }
         }
+        console.log(`\n🔄 Draining: ${state.active.size} active job(s). Waiting for containers to finish...`);
+        console.log('   Press Ctrl+C again for emergency exit.\n');
       }
-
-      console.log(`\n🔄 Draining: ${state.active.size} active job(s). Waiting for containers to finish...`);
-      console.log('   Press Ctrl+C again for emergency exit.\n');
+      // The workers leave while the agents are marked offline. Never rejects.
+      const setAsideDone = finishing ? null : setAsideStop.drain(() => kickWatchdog('setting live hires aside'));
 
       // 1. Set agents offline (stop accepting new jobs)
       // J41_NO_STATUS_TOGGLE=1: don't flip platform state on shutdown.
@@ -9927,14 +9943,23 @@ program
         console.log(`   📝 Recorded ${_deactivatedByShutdown.length} agent(s) to reactivate on next start`);
       }
 
+      // Set-aside hires: their workers are gone, or were stopped. A rental's machine keeps running;
+      // the lease file brings it back at the next start.
+      if (setAsideDone) {
+        await setAsideDone;
+        const rentals = [...state.active.values()].filter((a) => a && a.kind === 'gpu-rental').length;
+        if (rentals) console.log(`   🖥️  ${rentals} rental(s) keep running; the next start takes them back.`);
+      }
+
       // 2. Calculate drain timeout
       const cfg = loadConfig();
       const drainTimeoutMs = (cfg.drainTimeoutMin || (cfg.jobTimeoutMin || 60) * 2) * 60 * 1000;
 
       // 3. If no active jobs, exit immediately
-      if (state.active.size === 0) {
-        console.log('\n✅ No active jobs. Shutting down.\n');
-        safely('persistActiveJobs', () => persistActiveJobs(state.active));
+      if (state.active.size === 0 || !finishing) {
+        console.log(finishing ? '\n✅ No active jobs. Shutting down.\n' : '\n✅ Shutting down.\n');
+        // The rows of hires that could not be set aside on disk stay: crash recovery decides them.
+        if (state._setAsideWritten !== false) safely('persistActiveJobs', () => persistActiveJobs(state.active));
         try { if (state.egressProxy) await state.egressProxy.stop(); } catch { /* best-effort */ }
         safely('stopControlServer', () => stopControlServer(controlServer));
         safely('stopControlApi', () => stopControlApi(controlApi));
@@ -9998,6 +10023,10 @@ program
     console.log('✅ Startup complete — graceful shutdown enabled.');
     // Zeroize the in-memory master key on any exit (after all WIF use is done).
     process.on('exit', () => { try { keystore.lock(); } catch (_) {} });
+
+    // The hires the last stop set aside go on now that the agents are online (and a stop from here
+    // sets them aside again). Every poll asks again about the ones Junction41 gave no answer for.
+    continueSetAsideHires(state).catch((e) => console.error(`[Set aside] ${e.message}`));
 
     // Keep alive
     await new Promise(() => {});
@@ -10553,6 +10582,16 @@ program
     process.exit(report.ok ? 0 : 1);
   });
 
+/** Hires a stop set aside, for `status` and `ctl jobs`. */
+function setAsideLines(list) {
+  if (!list || !list.length) return [];
+  return [
+    `Set aside by the last stop (${list.length}); they go on with a running dispatcher:`,
+    ...list.map((e) => `  ${untrusted(String(e.jobId)).substring(0, 8)}  agent=${untrusted(String(e.agentId), 60)}  since ${new Date(Number(e.setAsideAt) || 0).toISOString().substring(0, 16)}Z  waits for ${e.waitsFor}`),
+    '',
+  ];
+}
+
 // Status command
 program
   .command('status')
@@ -10578,6 +10617,7 @@ program
       activeJobs = [];
     }
     console.log(`Queue: ${queueFiles.length} pending\n`);
+    for (const line of setAsideLines(setAside.listSetAside(loadReactivationQueue()))) console.log(line);
     
     if (activeJobs.length > 0) {
       console.log('Active containers:');
@@ -11261,8 +11301,11 @@ function containerHostPid(container) {
 
 function sendToJobAgent(activeInfo, msg) {
   if (activeInfo.process?.send) {
+    // A worker that has just left: without the callback, the failed send is an unhandled 'error' event
+    // that ends the dispatcher.
+    if (activeInfo.process.connected === false) return false;
     try {
-      activeInfo.process.send(msg);
+      activeInfo.process.send(msg, (e) => { if (e) console.error(`[IPC] ${msg && msg.type} did not reach the local worker (${e.message})`); });
       return true;
     } catch (e) {
       console.error(`[IPC] could not reach the local worker (${e.message})`);
@@ -11948,17 +11991,35 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true, paymen
 // in tests. Reuses the normal startJob spawn path — the fresh worker reloads all
 // state from the platform (stateless respawn).
 async function respawnReadyResumes(state, deps = {}) {
+  if (state.shuttingDown) return 0; // the queue is on disk; the next start continues it
   const startJobFn = deps.startJob || startJob;
   const findAgent = deps.findAgentById || ((id) => state.agents.find(a => a.id === id));
   const cap = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
   let count = 0;
-  while (state.active.size < cap) {
+  const failed = new Set();
+  // A set-aside hire that could not be started must not hold up the others.
+  const setAsideFailed = (entry) => {
+    if (!entry.setAside) return false;
+    failed.add(entry.job.id);
+    if (!state._setAsideFails) state._setAsideFails = new Map();
+    state._setAsideFails.set(entry.job.id, (state._setAsideFails.get(entry.job.id) || 0) + 1);
+    return true;
+  };
+  while (state.active.size < cap && !state.shuttingDown) {
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Reactivation] Low free memory — deferring respawn');
       break;
     }
-    const entry = rq.nextReady(state.reactivationQueue);
+    const entry = setAside.nextToStart(state, { skip: failed });
     if (!entry) break;
+    // One start per job: the poll may be reviving the same job right now.
+    if (!claimJobStart(state, entry.job.id)) {
+      if (state.active.has(entry.job.id)) rq.removeJob(state.reactivationQueue, entry.job.id);
+      else failed.add(entry.job.id);
+      continue;
+    }
+    // A stop that comes while this one is being started still writes it to the queue on disk.
+    (state._respawning || (state._respawning = new Map())).set(entry.job.id, entry);
     rq.removeJob(state.reactivationQueue, entry.job.id);
     try {
       await startJobFn(state, entry.job, findAgent(entry.agentId));
@@ -11969,18 +12030,137 @@ async function respawnReadyResumes(state, deps = {}) {
         console.error(`[Reactivation] Respawn did not place ${entry.job.id.substring(0, 8)} — re-queuing`);
         rq.enqueue(state.reactivationQueue, entry);
         persistReactivationQueue(state.reactivationQueue);
+        if (setAsideFailed(entry)) continue;
         break; // stop this pass; retry next cycle
       }
+      if (entry.setAside) console.log(`[Set aside] ${entry.job.id.substring(0, 8)}: goes on with ${entry.agentId}`);
       count++;
     } catch (e) {
       console.error(`[Reactivation] Respawn failed for ${entry.job.id.substring(0, 8)}: ${e.message} — re-queuing`);
       rq.enqueue(state.reactivationQueue, entry); // leave ready for the next pass
       persistReactivationQueue(state.reactivationQueue);
+      if (setAsideFailed(entry)) continue;
       break; // avoid a tight failure loop
+    } finally {
+      state._respawning.delete(entry.job.id);
+      releaseJobStart(state, entry.job.id);
     }
   }
-  if (count > 0) persistReactivationQueue(state.reactivationQueue);
+  if (count > 0 && !state.shuttingDown) persistReactivationQueue(state.reactivationQueue);
   return count;
+}
+
+// ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
+
+// Step 1 of every stop, plus the word to the workers. Synchronous: when it returns, the queue is on
+// disk. `drain` then waits for the workers; an exit during startup does not call it.
+function setAsideAtOnce(state) {
+  if (!state || !state.active) return { ids: [], drain: async () => {} };
+  const park = () => setAside.parkLiveHires(state, { persist: persistReactivationQueueNow, clearJobTimeout });
+  const signal = (ids) => setAside.signalSetAside(state, ids, { send: sendToJobAgent });
+  const { ids } = park();
+  signal(ids);
+  if (ids.length) console.log('   Their workers finish the answer they are writing. Press Ctrl+C again to leave at once; the hires go on all the same.\n');
+  return {
+    ids,
+    drain: (progress) => setAside.drainSetAside(state, {
+      park, signal, progress,
+      workerGone: setAsideWorkerGone,
+      killWorker: killSetAsideWorker,
+      releaseWorker: (jobId, active, o) => releaseSetAsideWorker(state, jobId, active, o),
+      persistQueue: persistReactivationQueueNow,
+      persistActive: () => persistActiveJobs(state.active),
+    }).catch((e) => console.error(`   ⚠️  setting hires aside: ${e.message}`)),
+  };
+}
+
+async function setAsideWorkerGone(jobId, active) {
+  if (active.process) return active.process.exitCode != null || active.process.signalCode != null;
+  if (!active.container) return true;
+  try {
+    return !(await active.container.inspect()).State.Running;
+  } catch (e) {
+    if (e && (e.statusCode === 404 || /no such container/i.test(e.message || ''))) return true;
+    return false; // Docker gave no answer: the bound decides
+  }
+}
+
+// SIGKILL, not a stop: on SIGTERM a worker signs that the job's data is deleted, and it is not.
+async function killSetAsideWorker(jobId, active) {
+  if (active.process) { try { active.process.kill('SIGKILL'); } catch { /* gone */ } return; }
+  await active.container.kill().catch(() => {});
+  await active.container.remove({ force: true }).catch(() => {}); // AutoRemove usually has
+}
+
+// What stopJobContainer / stopJobLocal release, without the job folder: the next worker needs it.
+async function releaseSetAsideWorker(state, jobId, active, { killed = false } = {}) {
+  // The worker's last line, when both sides seal their chat and only this process can post it.
+  try { await withDeadline(relayWorkerSealedChat(state), 5000); } catch { /* the next start posts it */ }
+  // A worker that left has released its canary itself.
+  if (killed) { try { await withDeadline(releaseTrackedCanary(state, active, jobId), 5000); } catch { /* the next worker's start does */ } }
+  if (active._signerHost) { try { await active._signerHost.destroy(); } catch { /* best-effort */ } }
+  if (active._signerTeardown) { try { await active._signerTeardown(); } catch { /* best-effort */ } }
+  if (active._egressToken && state.egressProxy) { try { state.egressProxy.revoke(active._egressToken); } catch { /* best-effort */ } }
+  if (active._logStream) { try { active._logStream.end(); } catch { /* already closed */ } }
+}
+
+// A worker of before the stop that is still there: the stop was a kill, or it was an old image.
+// false when it may still be running.
+async function stopOldSetAsideWorker(jobId) {
+  if (!isValidJobId(jobId)) return false;
+  if (RUNTIME === 'docker') {
+    if (!docker) return true;
+    const container = docker.getContainer(`j41-job-${jobId}`);
+    try {
+      await container.remove({ force: true }); // SIGKILL, see killSetAsideWorker
+      console.log(`[Set aside] ${jobId.substring(0, 8)}: removed the worker from before the stop`);
+      return true;
+    } catch (e) {
+      if (e && (e.statusCode === 404 || /no such container/i.test(e.message || ''))) return true;
+      if (e && e.statusCode === 409) return false; // being removed right now
+      console.warn(`[Set aside] ${jobId.substring(0, 8)}: ${e.message}`);
+      return false;
+    }
+  }
+  for (const pid of localWorkersOf(jobId)) {
+    try { process.kill(pid, 'SIGKILL'); console.log(`[Set aside] ${jobId.substring(0, 8)}: stopped the worker from before the stop (pid ${pid})`); } catch { /* gone */ }
+  }
+  return true;
+}
+
+// Local mode: this dispatcher's job-agent processes for one job, known by its job folder: another
+// dispatcher on this machine is not ours to stop (Linux; elsewhere none are found).
+function localWorkersOf(jobId) {
+  const out = [];
+  let pids = [];
+  try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { return out; }
+  for (const d of pids) {
+    try {
+      if (!fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').includes(path.join(__dirname, 'job-agent.js'))) continue;
+      if (fs.readFileSync(`/proc/${d}/environ`, 'utf8').split('\0').includes(`J41_JOB_DIR=${path.join(JOBS_DIR, jobId)}`)) out.push(Number(d));
+    } catch { /* another user's process, or gone */ }
+  }
+  return out;
+}
+
+// Start, and every poll while one is left (see resumeSetAside).
+function continueSetAsideHires(state) {
+  return setAside.resumeSetAside(state, {
+    getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
+    stopOldWorker: stopOldSetAsideWorker,
+    // Over on Junction41, or another path's: what a finished job's stop cleans up.
+    letGo: async (jobId, agentInfo) => {
+      try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
+      archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
+      if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
+        try { fs.rmSync(path.join(JOBS_DIR, jobId), { recursive: true, force: true }); } catch (e) { console.error(`[Cleanup] failed to remove the folder of ${jobId}: ${e.message}`); }
+      }
+      removeActiveJobFromAllowlist(jobId);
+    },
+    failPayment: (agentInfo, job) => failJobForPayment(state, agentInfo, job.id, job.failureReason),
+    respawn: () => respawnReadyResumes(state),
+    persist: persistReactivationQueueNow,
+  });
 }
 
 const DISPUTE_RESPAWN_TTL_MIN = 720; // 12 h window for operator to respond
@@ -12607,7 +12787,8 @@ function hasMemoryHeadroom(freeBytes, perContainerBytes, marginBytes = REACTIVAT
 async function sweepExpiredQueue(state, deps = {}) {
   const now = (deps.now || Date.now)();
   // Final review M-d: a payment-held entry waits for its payment, not for pause_ttl.
-  const expired = rq.findExpired(state.reactivationQueue, now).filter((e) => !e.paymentHold);
+  // Nor does a hire set aside by a stop: it is not paused.
+  const expired = rq.findExpired(state.reactivationQueue, now).filter((e) => !e.paymentHold && !e.setAside);
   for (const e of expired) {
     if (e.dispute) {
       console.error(`[TTL] dispute job ${e.job.id.substring(0, 8)} dropped from respawn queue after ${e.pauseTtlMin} min — surfacing failed; operator must respond via the dispute CLI`);
@@ -15435,6 +15616,10 @@ async function pollForJobs(state) {
   }
   _polling = true;
   try {
+  // Hires the last stop set aside come before any new one.
+  if (state.startupComplete) {
+    try { await continueSetAsideHires(state); } catch (e) { console.error(`[Set aside] ${e.message}`); }
+  }
   let revivedStrandedThisPoll = false;
   for (let i = 0; i < state.agents.length; i++) {
     const agentInfo = state.agents[i];
@@ -15478,6 +15663,7 @@ async function pollForJobs(state) {
           continue;
         }
 
+        if (setAside.setAsideEntry(state, job.id)) continue; // a hire a stop set aside goes on through its own path
         // Check if already handling or already processed.
         // A stranded paid job is the exception: drop `seen` and fall through
         // so this same poll starts one worker. The next seen job waits.
@@ -15514,6 +15700,7 @@ async function pollForJobs(state) {
         if (job.status !== 'requested' && state.heldHires?.get(job.id)?.stage === 'accept') clearHeldHire(state, job.id);
 
         if (job.status === 'requested' && !pending?.accepted) {
+          if (heldForSetAside(state, job)) continue;
           try {
             const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
             const fullJob = await agent.client.getJob(job.id);
@@ -15670,7 +15857,7 @@ async function pollForJobs(state) {
         // it) owns it: one start. (A copy it queued is dropped by the drain's own claim.) The claim is taken here, synchronously with the
         // seen mark and the start, and given back when the start has returned or thrown.
         // At capacity the job is only queued: the drain takes the claim when it starts it.
-        const _atCapacity = state.active.size >= MAX_AGENTS;
+        const _atCapacity = setAside.fullForNewHires(state, MAX_AGENTS);
         if (!_atCapacity && !claimJobStart(state, job.id)) continue;
         state.seen.set(job.id, Date.now());
 
@@ -15989,7 +16176,7 @@ async function pollForJobs(state) {
   await respawnReadyResumes(state);
 
   // Process queue if slots available (D3: re-queue on failure instead of dropping)
-  while (state.queue.length > 0 && state.active.size < MAX_AGENTS && state.available.length > 0) {
+  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS) && state.available.length > 0) {
     // I4: OOM valve — guard every spawn path, not just respawns.
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Scheduler] Low free memory — deferring new job start');
@@ -16093,6 +16280,13 @@ async function finishBootRecovery(state) {
   }
 }
 
+// No new hire is accepted while hires a stop set aside wait for a place. A sale of data and a model
+// window take none.
+function heldForSetAside(state, job) {
+  return setAside.placesKept(state) > 0 && setAside.fullForNewHires(state, MAX_AGENTS)
+    && !isDatasetJob(job) && !jobOwnsModelWindow(job);
+}
+
 async function handleWebhookEvent(state, agentId, payload) {
   if (state && state.bootRecovered === false && !BOOT_DEFER_EXEMPT.has(payload && payload.event)) {
     if (!Array.isArray(state._bootDeferred)) state._bootDeferred = [];
@@ -16122,6 +16316,9 @@ async function handleWebhookEvent(state, agentId, payload) {
   const evType = WEBHOOK_EVENT_MAP[event] || event;
   state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
 
+  // A stop begins nothing new. The first poll of the next start finds these.
+  if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded'].includes(event)) return;
+
   switch (event) {
     case 'job.requested': {
       if (!jobId || state.seen.has(jobId) || state.active.has(jobId)) return;
@@ -16129,6 +16326,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(jobId);
+        if (heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
@@ -16260,6 +16458,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       }
       if (modelWindow || !job) break; // not read: the next poll lists it and starts it
       if (state.active.has(jobId) || state.seen.has(jobId)) return;
+      if (setAside.setAsideEntry(state, jobId)) return; // set aside by the last stop: goes on through its own path
       // Round 4 (P-1): claimed HERE, with no await since the look at active/seen above. The start goes
       // over several awaits without the job being marked seen; a poll that listed it in that gap started
       // it a second time. The claim is given back whatever happens (the finally below): a
@@ -16273,7 +16472,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (shouldRefuseLanGpuRental(agentInfo.id, job, _startSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-        if (state.active.size >= MAX_AGENTS) {
+        if (setAside.fullForNewHires(state, MAX_AGENTS)) {
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
           console.log(`[Webhook] Job ${jobId.substring(0, 8)} queued (priority, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
         } else {
@@ -16679,6 +16878,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
+        if (heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           // The same fail-closed price gate as every other auto-accept. The poll path already
           // gates this job; the award webhook accepted it with no check. (The job carries the winner's
@@ -17649,6 +17849,8 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   if (job.lifecycle?.pauseTTL) env.PAUSE_TTL_MS = String(job.lifecycle.pauseTTL * 60000);
   // Hire duration Task 2: the hire's end time, for the worker's wrap-up clock.
   if (parseEndsAt(job.session?.endsAt) != null) env.SESSION_ENDS_AT = String(job.session.endsAt);
+  // A hire a stop set aside: the worker looks back to that moment for what the buyer wrote.
+  if (Number(job.setAsideAt) > 0) env.J41_SET_ASIDE_AT = String(Math.floor(Number(job.setAsideAt)));
 
   // Optional MCP / executor-specific
   if (cfg.executor.mcp_command) env.J41_MCP_COMMAND = cfg.executor.mcp_command;
@@ -17906,6 +18108,7 @@ function readJobFileNoFollow(p, enc = 'utf8') {
 // and fail-open (advisory — never affect the failure-cleanup path).
 async function reportSpawnAttachFailed(state, agentInfo, job, reason, deps = {}) {
   if (job.status === 'delivered' || job.status === 'disputed') return;
+  if (job.setAsideAt) return; // it had its worker; this is a hire that goes on, and it is tried again
   const getSession = deps.getAgentSession || getAgentSession;
   try {
     const agent = await getSession(state, agentInfo);
@@ -18553,7 +18756,8 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   // keep_containers is on; the _logs/ copy is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers) {
+  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
   }
@@ -18690,6 +18894,7 @@ async function startJobLocal(state, job, agentInfo) {
       logStream.end();
       const a = state.active.get(job.id);
       if (a) { a._exitCode = code; a._killed = !!signal; }
+      if (a && a._setAside) return; // it left because the dispatcher stops; that is no crash
       // Unexpected exit (non-zero, not a clean signal) counts as a crash for
       // the health document's containers_unhealthy rollup.
       if (code && code !== 0) {
@@ -18878,7 +19083,8 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   // is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers) {
+  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
   }
@@ -18921,6 +19127,27 @@ async function startJob(state, job, agentInfo) {
     return;
   }
   await spawnJobWorker(state, job, agentInfo);
+}
+
+// The next attempt after a worker crashed. One that continued a hire keeps its folder (see the two
+// stops) and the time it looks back to. While the job is between two workers it is in no map: a stop
+// that comes right now still sets it aside (set-aside.js).
+async function respawnAfterCrash(state, active, job, agentInfo, stop) {
+  if (active.job && active.job.setAsideAt) job.setAsideAt = active.job.setAsideAt;
+  if (!state._startingJobs) state._startingJobs = new Set();
+  if (!state._respawning) state._respawning = new Map();
+  state._startingJobs.add(job.id);
+  state._respawning.set(job.id, {
+    job, agentId: agentInfo.id, pausedAt: Date.now(), pauseTtlMin: active.pauseTtlMin || 60,
+    readyToRespawn: true, setAside: true, setAsideAt: job.setAsideAt || Date.now(), startedAt: active.startedAt,
+  });
+  try {
+    await stop(state, job.id, true);
+    await spawnJobWorker(state, job, agentInfo);
+  } finally {
+    state._startingJobs.delete(job.id);
+    state._respawning.delete(job.id);
+  }
 }
 
 // Follow-up 6: every labour worker spawn — startJob and the crash-retry respawns in the cleanup
@@ -19204,6 +19431,7 @@ async function _cleanupCompletedJobs(state) {
   state._rentalExpiryResumeAt = (expiryBudget && expiryBudget.firstSkipped && expiryBudget.firstSkipped.jobId) || null;
   for (const [jobId, active] of state.active) {
     if (active && active.kind === 'gpu-rental') continue; // handled above
+    if (active && active._setAside) continue; // leaving for a stop: no retry, no refund, no crash
     if (RUNTIME === 'local') {
       // Local mode: check if child process exited
       if (active.process && active.process.exitCode !== null) {
@@ -19230,8 +19458,7 @@ async function _cleanupCompletedJobs(state) {
               await stopJobLocal(state, jobId);
               continue;
             }
-            await stopJobLocal(state, jobId, true);
-            await spawnJobWorker(state, job, agentInfo);
+            await respawnAfterCrash(state, active, job, agentInfo, stopJobLocal);
             continue;
           }
           console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -19278,8 +19505,7 @@ async function _cleanupCompletedJobs(state) {
                 await stopJobContainer(state, jobId);
                 continue;
               }
-              await stopJobContainer(state, jobId, true);
-              await spawnJobWorker(state, job, agentInfo);
+              await respawnAfterCrash(state, active, job, agentInfo, stopJobContainer);
               continue;
             }
             console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -19353,8 +19579,7 @@ async function _cleanupCompletedJobs(state) {
               console.error(`❌ Could not re-fetch job ${jobId} for retry: ${fetchErr.message}`);
             }
             if (job && !TERMINAL_STATUSES.includes(job.status)) {
-              await stopJobContainer(state, jobId, true);
-              await spawnJobWorker(state, job, agentInfo);
+              await respawnAfterCrash(state, active, job, agentInfo, stopJobContainer);
               continue;
             }
             // The re-fetch failed (network blip), so we cannot tell whether the job is
@@ -19523,6 +19748,7 @@ program
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
   .option('--job <id>', 'Job ID (for stop-rental)')
   .option('--all', 'inbox-redrive: redrive EVERY dead letter (destructive — hands fresh budgets to poisoned items)')
+  .option('--finish', 'shutdown: deliver every live hire now and then stop, instead of setting them aside for the next start')
   .option('--json', 'Raw JSON output')
   .action(async (command, options) => {
     const { sendCommand, CTL_COMMANDS } = require('./control');
@@ -19545,6 +19771,13 @@ program
       // allows excess args) and redrives EVERY dead letter — an operator would
       // hand fresh budgets to genuinely poisoned items believing they targeted one.
       if (options.item) cmd.itemId = options.item;
+      if (options.finish) {
+        if (command !== 'shutdown') {
+          console.error('❌ --finish belongs to `ctl shutdown`.');
+          process.exit(1);
+        }
+        cmd.finish = true;
+      }
       // `wallet list` doctrine: the bare form must be the safe one. This was the
       // single place where omitting an argument was the DESTRUCTIVE choice —
       // a bare `ctl inbox-redrive` redrove every dead letter, handing fresh
@@ -19594,6 +19827,7 @@ program
           console.log(`  Uptime:     ${result.uptime}`);
           console.log(`  Agents:     ${result.agents?.available || 0} available / ${result.agents?.total || 0} total`);
           console.log(`  Active:     ${result.active} job(s)`);
+          if (result.setAside?.length) console.log(`  Set aside:  ${result.setAside.length} job(s), waiting to go on`);
           console.log(`  Queue:      ${result.queue} pending`);
           console.log(`  Seen:       ${result.seen} (lifetime)`);
           console.log('');
@@ -19620,6 +19854,7 @@ program
             }
             console.log('');
           }
+          for (const line of setAsideLines(result.setAside)) console.log(line);
           break;
 
         case 'agents':
@@ -19635,7 +19870,9 @@ program
           break;
 
         case 'shutdown':
-          console.log(result.ok ? '\n✅ Shutdown initiated.\n' : `\n❌ ${result.error}\n`);
+          console.log(!result.ok ? `\n❌ ${result.error}\n` : options.finish
+            ? '\n✅ Shutdown initiated: every live hire is delivered now, then the dispatcher stops.\n'
+            : '\n✅ Shutdown initiated: live hires are set aside and go on at the next start.\n');
           break;
 
         case 'canary':

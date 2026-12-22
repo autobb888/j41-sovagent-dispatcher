@@ -17,6 +17,7 @@ const { Executor } = require('./base.js');
 const log = require('../logger.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { isModelOutageText, buyerGreeting } = require('../model-outage');
+const { isSetAsideLine } = require('../answer-journal');
 
 // ── LLM Provider Presets ──
 const LLM_PRESETS = {
@@ -134,7 +135,7 @@ class LocalLLMExecutor extends Executor {
     // Fetch and seed prior conversation history so the LLM has context on cold respawn.
     if (options.isReconnect) {
       console.log(`[CHAT] Skipping greeting (reconnect — job already in_progress)`);
-      await this._seedHistoryFromPlatform(job.id, agent);
+      await this._seedHistoryFromPlatform(job.id, agent, options);
       return;
     }
 
@@ -172,8 +173,12 @@ class LocalLLMExecutor extends Executor {
    *   newest-first response would otherwise invert the conversation.
    * @param {string} agentId  Agent's iAddress (identifies 'assistant' turns).
    * @param {string} [agentName] Agent's identityName (secondary match).
+   * @param {object} [o]
+   * @param {string[]} [o.unansweredIds]  buyer messages the worker is about to answer: not seeded, they come next
+   * @param {boolean} [o.greetingOnly]    the seller has only greeted so far; its lines are not the paid answer
    */
-  async seedConversationLog(messages, agentId, agentName) {
+  async seedConversationLog(messages, agentId, agentName, { unansweredIds = [], greetingOnly = false } = {}) {
+    const next = new Set(unansweredIds);
     // Defensive oldest-first sort by createdAt (guarantees correct order
     // regardless of backend sort, for conversations up to the fetch limit).
     const ordered = (messages || []).slice()
@@ -183,6 +188,7 @@ class LocalLLMExecutor extends Executor {
       // Skip platform system/notification and file messages — the former aren't
       // part of the conversation; the latter carry an opaque URL/ID, not text.
       if (m.type === 'system' || m.type === 'file') continue;
+      if (next.has(m.id) || isSetAsideLine(m.content)) continue;
       const isAgent =
         (agentId && m.senderVerusId === agentId) ||
         (agentName && m.senderVerusId === agentName);
@@ -194,7 +200,7 @@ class LocalLLMExecutor extends Executor {
       if (!isAgent && process.env.J41_SCAN_BUYER_CHAT !== '0') {
         content = await scanUntrusted(m.content, 'other_agent');
       }
-      this.conversationLog.push({ role: isAgent ? 'assistant' : 'user', content });
+      this.conversationLog.push({ role: isAgent ? 'assistant' : 'user', content, ...(isAgent && greetingOnly ? { greeting: true } : {}) });
       seeded++;
     }
     return seeded;
@@ -204,11 +210,14 @@ class LocalLLMExecutor extends Executor {
    * Fetch prior messages from the platform REST API and seed conversationLog.
    * Non-fatal: if the fetch fails, logs a warning and continues with empty context.
    */
-  async _seedHistoryFromPlatform(jobId, agent) {
+  async _seedHistoryFromPlatform(jobId, agent, options = {}) {
     try {
-      const histRes = await agent.client.getChatMessages(jobId, { limit: 100 });
+      let histRes = await agent.client.getChatMessages(jobId, { limit: 100 });
+      // The platform lists the oldest first. A long hire goes on from its latest messages.
+      const total = Number(histRes.meta && histRes.meta.total) || 0;
+      if (total > 100) histRes = await agent.client.getChatMessages(jobId, { limit: 100, offset: total - 100 });
       const msgs = histRes.data || [];
-      const seeded = await this.seedConversationLog(msgs, agent.iAddress, agent.identityName);
+      const seeded = await this.seedConversationLog(msgs, agent.iAddress, agent.identityName, options);
       console.log(`[CHAT] Seeded ${seeded} prior message(s) into conversation context`);
     } catch (e) {
       console.warn(`[CHAT] Could not fetch message history (${e.message}) — continuing with empty context`);

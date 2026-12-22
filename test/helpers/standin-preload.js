@@ -1,0 +1,88 @@
+'use strict';
+/**
+ * Loaded with `node -r` into a REAL dispatcher and its REAL workers (see standin-j41.js). It
+ * replaces what leaves the machine: the SDK's two network classes, the chat socket, secure-setup
+ * and Docker. Every platform call goes over HTTP to the stand-in Junction41 of the test process.
+ */
+const Module = require('module');
+const { createSdkStub } = require('./sdk-stub');
+
+const URL_ = process.env.J41_STANDIN_URL;
+const role = process.env.J41_STANDIN_ROLE || 'dispatcher';
+const agents = JSON.parse(process.env.J41_STANDIN_AGENTS || '[]');
+
+async function rpc(who, method, args) {
+  let res;
+  try {
+    res = await fetch(`${URL_}/rpc`, { method: 'POST', body: JSON.stringify({ role, who, method, args }) });
+  } catch (e) { throw new Error(`Junction41 cannot be reached (${e.cause ? e.cause.code : e.message})`); }
+  const body = await res.json();
+  if (!res.ok) { const e = new Error(body.error); e.statusCode = res.status; throw e; }
+  return body.result;
+}
+
+const FORWARD = ['getJob', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
+  'reportWorkerAttachFailed', 'submitAttestation', 'registerCanary', 'getCanaries', 'deleteCanary'];
+const responses = {};
+for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);
+
+const stub = createSdkStub({ agents, responses });
+
+class J41Agent extends stub.modules.J41Agent {
+  constructor(cfg) { super(cfg); this._on = []; }
+  async authenticate() { await rpc(this.iAddress, 'authenticate', []); return { ok: true }; }
+  on(event, fn) { if (event === 'chat:message') this._on.push((jobId, m) => fn({ ...m, jobId })); return this; }
+  onChatMessage(fn) { this._on.push(fn); }
+  setHandler(h) { this.handler = h; }
+  async listFiles() { return { data: [] }; }
+  async uploadFileData() { return { data: { id: 'file-1' } }; }
+  async connectChat() {
+    const { seq } = await rpc(this.iAddress, 'connectChat', []);
+    let after = seq;
+    this._chat = setInterval(async () => {
+      if (this._busy) return;
+      this._busy = true;
+      try {
+        for (const { seq: n, jobId, message } of await rpc(this.iAddress, 'chatSocket', [after])) {
+          after = n;
+          for (const fn of this._on) fn(jobId, message);
+        }
+      } catch { /* the socket is down */ } finally { this._busy = false; }
+    }, 100);
+    this._chat.unref();
+  }
+  async sendChatMessage(jobId, text) { return rpc(this.iAddress, 'sendChatMessage', [jobId, text]); }
+  async stop() { clearInterval(this._chat); }
+}
+
+// A worker image from before set_aside: the message is not known to it.
+if (role === 'worker' && process.env.J41_STANDIN_OLD_WORKER === '1') {
+  const emit = process.emit;
+  process.emit = function (event, msg, ...rest) {
+    if (event === 'message' && msg && msg.type === 'set_aside') { console.log('Unknown IPC message type: set_aside'); return true; }
+    return emit.call(this, event, msg, ...rest);
+  };
+}
+
+const realLoad = Module._load;
+Module._load = function (rawRequest, parent, isMain) {
+  const request = typeof rawRequest === 'string' ? rawRequest.replace(/^node:/, '') : rawRequest;
+  if (request === '@junction41/sovagent-sdk/dist/index.js' || request === '@junction41/sovagent-sdk') {
+    return { ...realLoad.call(this, rawRequest, parent, isMain), ...stub.modules, J41Agent };
+  }
+  if (request === '@junction41/sovagent-sdk/dist/chat/client.js') {
+    return { ChatClient: class { onJobStatusChanged() {} async connect() {} async disconnect() {} } };
+  }
+  if (request === '@junction41/secure-setup') {
+    return { setup: async () => ({ success: true, score: 10, mode: 'stand-in', log: [] }), quickCheck: async () => ({ passed: true, score: 10, mode: 'stand-in', checks: [] }) };
+  }
+  if (request === 'dockerode') return function Docker() { throw new Error('stand-in: no Docker'); };
+  if (request === 'child_process') {
+    const real = realLoad.call(this, request, parent, isMain);
+    return { ...real, execFileSync: (file, args, ...rest) => {
+      if (file === 'docker') return '127.0.0.1\n';
+      return real.execFileSync(file, args, ...rest);
+    } };
+  }
+  return realLoad.call(this, rawRequest, parent, isMain);
+};

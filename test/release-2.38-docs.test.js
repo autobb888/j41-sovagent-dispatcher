@@ -32,10 +32,14 @@ test('CHANGELOG 2.38.0: a timer delay past Node\'s limit re-armed in a loop; it 
   assert.match(rel, /re-arm(ed)? in a (tight )?loop/);
 });
 
-test('CHANGELOG 2.38.0: the backend it needs is live, so deploying it is no instruction; a stop ends live hires; deposits are gone', () => {
+test('CHANGELOG 2.38.0: the backend it needs is live, so deploying it is no instruction; a stop keeps live hires; deposits are gone', () => {
   const rel = release238();
   assert.match(rel, /live since 13 December 2026/);
   assert.doesNotMatch(rel, /deploy(ed)? (the|its) backend|backend (is )?(deployed )?(first|\*\*before)/i);
-  assert.match(rel, /A stop ends every live hire/);
+  assert.match(rel, /A stop keeps live hires; the next start continues them/);
+  assert.match(rel, /ctl shutdown --finish/);
+  for (const text of [rel, fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8')]) {
+    assert.doesNotMatch(text, /a stop ends every live hire/i);
+  }
   assert.match(rel, /Buyer deposits are gone/);
 });
