@@ -135,6 +135,32 @@ for (const c of COMMANDS) {
   }
 }
 
+test('what 2.38.0 paid or may have paid was for an extension that is over, or for an earlier invoice: nothing new is asked for or paid before that is settled', async (t) => {
+  for (const c of [COMMANDS[1], COMMANDS[2]]) {
+    for (const entry of [recorded(c.kind), cutOff(c.kind)]) {
+      const w = await updated(t, c, entry);
+      w.s.extensions[0].status = 'expired';
+      if (c.name === 'pay-rework') {
+        w.s.extensions.push({ ...w.s.extensions[0], id: 'rw-later', status: 'approved' });
+        w.s.job.reworkInvoice = { extensionId: 'rw-later', amount: 1, fee: 0.05 };
+      }
+      const before = w.s.extensions.length;
+      const r = await w.go();
+      assert.deepEqual([r.ok, w.s.broadcasts.length, w.s.extensions.length], [false, 0, before], `${c.name}: ${r.text}`);
+    }
+  }
+});
+
+test('--txid names another transaction than the one that 2.38.0 sent: that one is reported, and the other isn\'t', async (t) => {
+  for (const c of COMMANDS.slice(0, 3)) {
+    const w = await updated(t, c, recorded(c.kind));
+    const other = 'ee'.repeat(32);
+    w.s.network.add(SENT).add(other);
+    const r = await w.go('--txid', other);
+    assert.deepEqual([r.ok, r.txid, [...new Set(w.reported())], w.s.broadcasts.length], [true, SENT, [SENT], 0], `${c.name}: ${r.text}`);
+  }
+});
+
 test('the job was cancelled meanwhile: what 2.38.0 paid for it is still reported, so that it is owed back', async (t) => {
   for (const c of [COMMANDS[0], COMMANDS[3]]) {
     const w = await updated(t, c, recorded('hire-pay'));
