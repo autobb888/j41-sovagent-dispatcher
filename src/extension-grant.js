@@ -96,17 +96,45 @@ async function paidExtensionsAtSpawn(client, job) {
   try {
     const list = await client.getExtensions(job.id);
     const now = await client.getJob(job.id);
-    if (!now || Number(now.amount) !== Number(job.amount)) {
+    const paid = (list || []).filter((e) => e && e.status === 'paid' && e.kind !== 'rework' && e.id);
+    // The job's copy may be older than its last payments (a hire that a stop set aside). The newest ones that make up the
+    // difference aren't in the budget, and get their tokens from the next poll.
+    const cents = (n) => Math.round(Number(n) * 1e8);
+    paid.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    let since = now ? cents(now.amount) - cents(job.amount) : NaN;
+    while (since > 0 && paid.length) since -= cents(paid.pop().amount);
+    if (since !== 0) {
       console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn — the job amount moved since it was read (${job.amount} → ${now && now.amount}); a reversed extension's tokens are taken back only from this worker's own grants`);
-      return new Set();
+      return null;
     }
-    return new Set((list || [])
-      .filter((e) => e && e.status === 'paid' && e.kind !== 'rework' && e.id)
-      .map((e) => String(e.id)));
+    if (cents(now.amount) !== cents(job.amount)) console.log(`[Extension] ${id8}: paid extensions that came after the job was read bring their tokens with the next poll`);
+    return new Set(paid.map((e) => String(e.id)));
   } catch (e) {
     console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn (${(e && e.message) || e}); a reversed extension's tokens are taken back only from this worker's own grants`);
-    return new Set();
+    return null;
   }
 }
 
-module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant, paidExtensionsAtSpawn };
+/**
+ * The same from the list of the job's extensions, for a dispatcher that gets no webhooks, or missed one. Asked at each poll;
+ * gives each extension's tokens once, whichever of the two hears of it first.
+ * @param {object} ext - as GET /v1/jobs/:id/extensions has it
+ */
+function extensionGrantFromList(job, ext) {
+  const id = String(ext.id);
+  const tokens = Number(ext.estimatedTokens) || Number(job.pendingExtensionTokens) || 0;
+  if (ext.status === 'approved') {
+    if (job.seenExtensions?.has(id)) return 0;
+    return extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens);
+  }
+  if (ext.status !== 'paid' || job.grantedExtensionTokens?.has(id)) return 0;
+  if (!job.heldExtensionTokens?.has(id)) {
+    // Approved and paid since the last poll, or before this worker: then its budget has it already. Not known yet, or not known at all: nothing.
+    if (!(job.paidAtSpawn instanceof Set) || job.paidAtSpawn.has(id) || !(tokens > 0)) return 0;
+    if (!job.heldExtensionTokens) job.heldExtensionTokens = new Map();
+    job.heldExtensionTokens.set(id, tokens);
+  }
+  return extensionGrantOnPaid(job, { extensionId: id });
+}
+
+module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn };

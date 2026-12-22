@@ -780,7 +780,7 @@ test('M2: a stale spawn job (an extension was paid after it was read) or an unre
   assert.ok(lines.some((l) => /paid extensions/i.test(l) && l.includes(h.jobId.substring(0, 8))), lines.join('\n'));
   h.fail = true;
   const lines2 = await captureLogs(async () => {
-    assert.deepEqual([...(await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be)))], []);
+    assert.equal(await paidExtensionsAtSpawn(client(h), wire.formatJob(h.be)), null);
   });
   assert.ok(lines2.some((l) => /paid extensions/i.test(l)), lines2.join('\n'));
 });
