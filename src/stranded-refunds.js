@@ -25,6 +25,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { withFileLockSync } = require('./file-lock');
+const { replaceFileDurable } = require('./durable-write');
 
 const STRANDED_PREFIX = 'stranded:';
 const STRANDED_REASON = 'stranded payment';
@@ -256,11 +257,10 @@ function readJson(file, fallback) {
   return fallback;
 }
 
-function writeJsonAtomic(file, value) {
+/** Synced: right after it the in-flight marker of the send goes, and then this file is all that names the txid. */
+function writeJsonDurable(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  replaceFileDurable(file, JSON.stringify(value, null, 2));
 }
 
 /**
@@ -273,7 +273,7 @@ function loadClaimId(file) {
   if (cur && typeof cur.claimId === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(cur.claimId)) return cur.claimId;
   if (fs.existsSync(file)) throw new Error(`unreadable claim id file ${file} — fix or restore it; a new id would lose this dispatcher's claims`);
   const claimId = crypto.randomBytes(24).toString('hex');
-  writeJsonAtomic(file, { claimId, createdAt: new Date().toISOString() });
+  writeJsonDurable(file, { claimId, createdAt: new Date().toISOString() });
   return claimId;
 }
 
@@ -309,7 +309,7 @@ function queueStrandedReport(file, key, report) {
   withFileLockSync(`${file}.lock`, () => {
     const all = loadStrandedReports(file);
     all[key] = { ...report, queuedAt: report.queuedAt || new Date().toISOString() };
-    writeJsonAtomic(file, all);
+    writeJsonDurable(file, all);
   });
 }
 
@@ -320,7 +320,17 @@ function settleStrandedReport(file, key, patch) {
     if (!all[key]) return;
     if (patch) all[key] = { ...all[key], ...patch };
     else delete all[key];
-    writeJsonAtomic(file, all);
+    writeJsonDurable(file, all);
+  });
+}
+
+/** Remove a report J41 refused, and only that one: `txid` is what the owner was shown. A newer one stays. */
+function clearRefusedStrandedReport(file, key, txid) {
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadStrandedReports(file);
+    if (!all[key] || !all[key].refusedAt || all[key].txid !== txid) return;
+    delete all[key];
+    writeJsonDurable(file, all);
   });
 }
 
@@ -329,5 +339,5 @@ module.exports = {
   strandedKey, isStrandedEntry, amountSats, parseLeg, hireLegId, isHireLegId, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
-  loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, reportAgeMs,
+  loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, clearRefusedStrandedReport, reportAgeMs,
 };
