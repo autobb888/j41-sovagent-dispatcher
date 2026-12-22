@@ -6,7 +6,8 @@
  * `setAside: true`. Crash recovery leaves every job in that queue alone, so nothing is refunded
  * because of the stop. In order:
  *
- *   stop   parkLiveHires      the queue, on disk with a flush, before anything else
+ *   stop   parkLiveHires      the queue, on disk with a flush, before anything else; then a mark in
+ *                             each job folder
  *          signalSetAside     each worker finishes the answer it is writing and leaves
  *          drainSetAside      waits for them (bounded); one that does not leave is killed
  *   start  resumeSetAside     asks Junction41 about each one, then starts it, or lets it go
@@ -43,7 +44,7 @@ function liveHires(state) {
  * before anything slower begins. `persist` returns false when the file could not be written; the
  * rows in active-jobs.json then stay, and the next start decides as after a crash.
  */
-function parkLiveHires(state, { persist, clearJobTimeout = () => {}, now = Date.now(), log = console } = {}) {
+function parkLiveHires(state, { persist, mark = () => {}, clearJobTimeout = () => {}, now = Date.now(), log = console } = {}) {
   const ids = [];
   for (const [jobId, a] of liveHires(state)) {
     a._setAside = true;
@@ -68,6 +69,8 @@ function parkLiveHires(state, { persist, clearJobTimeout = () => {}, now = Date.
   const written = ids.length === 0 && !starting.length ? state._setAsideWritten !== false
     : persist([...state.reactivationQueue, ...starting]) === true;
   state._setAsideWritten = written;
+  // Then the job folders: a worker that is sent SIGTERM before it hears of this waits for the mark.
+  for (const jobId of ids) { try { mark(jobId); } catch (e) { log.warn(`   ⚠️  ${id8(jobId)}: its folder could not be marked (${e.message})`); } }
   if (ids.length && written) {
     log.log(`\n⏸️  ${ids.length} live hire(s) set aside: ${ids.map(id8).join(', ')}. They go on at the next start; nothing is delivered or refunded.`);
   } else if (ids.length) {

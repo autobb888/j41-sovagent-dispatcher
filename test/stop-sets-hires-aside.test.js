@@ -373,3 +373,67 @@ test('a sovagent with its own backend: the stop ends nothing there, and the hire
   assert.strictEqual(s.seller(A).filter((x) => /Hello from the backend/.test(x)).length, 1, 'one greeting');
   untouched(s, A);
 });
+
+for (const webhook of [false, true]) {
+  test(`SIGTERM to dispatcher and workers at the same moment (a service manager, a shutdown)${webhook ? ', own backend' : ''}: nothing is attested or ended`, async (t) => {
+    const s = await createStandin({ webhook });
+    t.after(() => s.close());
+    s.addJob(A);
+    const d = await s.start();
+    s.buyerSays(A, 'one');
+    await answered(s, A, 'one');
+    fs.writeFileSync(path.join(s.home, 'messages-late'), '');
+    process.kill(-d.child.pid, 'SIGTERM');
+    assert.strictEqual((await d.exit).code, 0);
+    assert.deepStrictEqual(parked(s), [A]);
+    untouched(s, A);
+    assert.ok(!fs.existsSync(path.join(s.dir, 'jobs', A, 'deletion-attestation-sigterm.json')));
+    assert.strictEqual(s.seller(A).filter((x) => RESTART.test(x)).length, 1);
+    s.buyerSays(A, 'after');
+    await s.start();
+    await answered(s, A, 'after');
+    assert.strictEqual(answersTo(s, A, 'after'), 1);
+    assert.deepStrictEqual(s.st.backend.filter((e) => e.event === 'job_cleanup' || e.resumed), [], 'their session goes on');
+    untouched(s, A);
+  });
+}
+
+test('a worker sent SIGTERM although nothing sets the hire aside ends as before: it attests and leaves', async (t) => {
+  const { s } = await live();
+  t.after(() => s.close());
+  process.kill(s.workers()[0], 'SIGTERM');
+  await until('the attestation', () => s.calls('submitAttestation').length > 0, 15000);
+});
+
+test('a second signal, and the way to the model breaks while the last answer is written: the message stays open and is answered at the next start', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.st.modelHold = 'slow';
+  const m = s.buyerSays(A, 'slow');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'slow'));
+  d.child.kill('SIGTERM');
+  await until('the hire on disk', () => parked(s).length, 5000);
+  d.child.kill('SIGTERM');
+  await d.exit;
+  s.st.modelCut = true;
+  s.st.modelHold = null;
+  const journal = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'jobs', A, 'answered.json'), 'utf8'));
+  await until('the worker to leave', () => !s.workers().length, 60000);
+  assert.ok(!journal().answered.includes(m.id), 'it is not noted as answered');
+  s.st.modelCut = false;
+  await s.start();
+  await answered(s, A, 'slow');
+  assert.strictEqual(answersTo(s, A, 'slow'), 1);
+  untouched(s, A);
+});
+
+test("the seller's clock is an hour ahead: what the buyer writes in the break is answered", async (t) => {
+  const { s, d } = await live({ clockBehindMs: 3600000 });
+  t.after(() => s.close());
+  await d.stop();
+  s.buyerSays(A, 'early in the break');
+  await s.start();
+  await answered(s, A, 'early in the break');
+  assert.strictEqual(answersTo(s, A, 'early in the break'), 1);
+  untouched(s, A);
+});

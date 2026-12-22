@@ -779,6 +779,20 @@ async function beginSetAside(msg) {
   }, ms);
 }
 
+/**
+ * Does the dispatcher set this hire aside right now? A SIGTERM can come before its word: a service
+ * manager or a shutdown signals everybody at once, and in Docker the word is read every 2 s. The
+ * dispatcher marks the job folder first thing, so the mark is what this waits for.
+ */
+async function setAsideIsComing(waitMs = 3000) {
+  const mark = path.join(JOB_DIR, answerJournal.SET_ASIDE_MARK);
+  for (const end = Date.now() + waitMs; ;) {
+    if (_setAside.requested || fs.existsSync(mark)) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 /** Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. */
 function leaveSetAside() {
   if (!_setAside.leaving) {
@@ -818,7 +832,7 @@ async function planHireResume(agent, job) {
   _journal = answerJournal.AnswerJournal.open(JOB_DIR);
   const setAsideAt = Number(process.env.J41_SET_ASIDE_AT) || null;
   if (!_journal.existed && !setAsideAt) return null;
-  const sinceMs = answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt });
+  const sinceMs = answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt, hireFrom: answerJournal.platformMs(job.createdAt) });
   const messages = await answerJournal.readChatSince(agent.client, job.id, sinceMs);
   const first = await withRetry(() => agent.client.getChatMessages(job.id, { limit: 100 }), 'getChatMessages', { maxAttempts: 5, baseDelayMs: 2000 });
   let outboxTexts = [];
@@ -1071,6 +1085,7 @@ async function main() {
   // A hire that goes on after a stop or a pause: what is answered, what is not.
   job.buyerVerusId = fullJob.buyerVerusId;
   job.sellerVerusId = fullJob.sellerVerusId || null;
+  job.createdAt = fullJob.createdAt || null;
   job.deliveryHash = fullJob.delivery && fullJob.delivery.hash ? fullJob.delivery.hash : null;
   if (!_isPostDeliveryReconnect) {
     job.resume = await planHireResume(agent, job);
@@ -1737,6 +1752,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     if (_setAside.requested) return; // left for the worker that continues this hire
     // Dedup first — a message delivered by both the WS and the poll is handled once.
     if (!markIfNew(_processedMsgIds, msg.id)) return;
+    journal?.saw(msg.createdAt);
 
     // A genuinely-new buyer message while paused means the buyer is resuming. In
     // Docker+Poll mode a brief pause (reactivated before the ~60s poll can free
@@ -1785,13 +1801,16 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           jobId: msg.jobId,
         });
         if (_setAside.leaving) return; // too late for this worker: the next one answers it
+        let told = true;
 
         // Canary check — block message if system prompt was leaked
         if (checkCanaryLeak(response)) {
           agent.sendChatMessage(job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
           console.log('[CHAT] Agent: [BLOCKED — canary leak detected]');
         } else if (isOutageReply(response)) {
+          // The buyer got nothing, so nothing is noted: the next worker of this hire answers it.
           console.warn('[CHAT] Model outage — the fallback line was not posted');
+          told = false;
         } else {
           const parts = await postAnswer(msg.id, response);
           console.log(`[CHAT] Agent: ${response.substring(0, 80)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
@@ -1801,15 +1820,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
             journal?.answered(answerJournal.FIRST_WORK);
           }
         }
-        journal?.answered(msg.id);
+        if (told) journal?.answered(msg.id);
 
         // After each message: if budget is exhausted and not yet delivered, deliver
         // accumulated work once and end the session (instead of stalling to TTL).
         await handleBudgetDelivery(executor, { deliver, endSession });
       } catch (e) {
         console.error(`[CHAT] Executor error: ${e.message}`);
-        if (_setAside.leaving) return;
-        agent.sendChatMessage(job.id, 'I experienced an issue processing your message. Please try again.');
+        // While it leaves (its way out may be cut already) the message stays open for the next worker, and
+        // so does one whose buyer could not even be told.
+        if (_setAside.requested) return;
+        try { await agent.sendChatMessage(job.id, 'I experienced an issue processing your message. Please try again.'); } catch { return; }
         journal?.answered(msg.id);
       }
     });
@@ -2427,8 +2448,13 @@ async function handleWorkspaceToolCall(toolName, args) {
 
 // J1: Graceful shutdown on SIGTERM — submit attestation before exit
 process.on('SIGTERM', async () => {
-  // This hire goes on later: its folder stays, so nothing may attest that it is gone.
-  if (_setAside.requested && !_postDeliveryHandler) { await leaveSetAside(); return; }
+  // This hire goes on later: its folder stays, so nothing may attest that it is gone, and nothing may
+  // tell the seller's own backend that the job is over.
+  if (!_postDeliveryHandler && await setAsideIsComing()) {
+    if (!_setAside.requested) beginSetAside({}).catch(() => {});
+    await leaveSetAside();
+    return;
+  }
   log.warn('SIGTERM received, shutting down', { jobId: JOB_ID });
   try {
     // Clean up executor

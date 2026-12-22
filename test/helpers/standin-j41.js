@@ -41,10 +41,10 @@ function freePort() {
   });
 }
 
-async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false } = {}) {
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false };
   let seq = 0;
   let last = 0;
 
@@ -53,7 +53,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   }));
 
   function say(jobId, senderVerusId, content) {
-    last = Math.max(Date.now(), last + 1); // two lines never share a time
+    last = Math.max(Date.now() - clockBehindMs, last + 1); // two lines never share a time
     const message = { id: `m${++seq}`, jobId, senderVerusId, content, createdAt: pgTime(last), type: 'text' };
     st.chat.push({ seq, jobId, message });
     return message;
@@ -97,6 +97,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       const asked = messages[messages.length - 1].content;
       st.prompts.push({ asked, messages });
       if (st.modelHold && asked.includes(st.modelHold)) await until('the model to answer', () => !st.modelHold, 120000).catch(() => {});
+      if (st.modelCut) return req.socket.destroy(); // the worker's way to the model is gone
       if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
       return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
     }
@@ -173,7 +174,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const j = {
       id, status: 'in_progress', jobHash: `hash-${id}`, sellerVerusId: recs[0].iAddress, buyerVerusId: BUYER,
       buyerPayAddress: 'RBuyerStandin', description: 'Write a haiku about rain', amount: 5, currency: 'VRSCTEST',
-      createdAt: pgTime(Date.now()), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
+      createdAt: pgTime(Date.now() - clockBehindMs), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
     };
     st.jobs.set(id, j);
     return j;

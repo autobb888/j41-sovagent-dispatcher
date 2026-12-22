@@ -75,6 +75,7 @@ const { isTxid, submitSameTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
 const hireOrRefund = require('./hire-or-refund.js');
+const { SET_ASIDE_MARK } = require('./answer-journal.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -12129,7 +12130,8 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
 // disk. `drain` then waits for the workers; an exit during startup does not call it.
 function setAsideAtOnce(state) {
   if (!state || !state.active) return { ids: [], drain: async () => {} };
-  const park = () => setAside.parkLiveHires(state, { persist: persistReactivationQueueNow, clearJobTimeout });
+  const mark = (jobId) => { if (isValidJobId(jobId)) fs.writeFileSync(path.join(JOBS_DIR, jobId, SET_ASIDE_MARK), new Date().toISOString(), { mode: 0o600 }); };
+  const park = () => setAside.parkLiveHires(state, { persist: persistReactivationQueueNow, mark, clearJobTimeout });
   const signal = (ids) => setAside.signalSetAside(state, ids, { send: sendToJobAgent });
   const { ids } = park();
   signal(ids);
@@ -18339,6 +18341,7 @@ async function startJobContainer(state, job, agentInfo) {
   }
   const jobDir = path.join(JOBS_DIR, job.id);
   fs.mkdirSync(jobDir, { recursive: true });
+  fs.rmSync(path.join(jobDir, SET_ASIDE_MARK), { force: true }); // of the last stop: this worker is not leaving
   // Ensure writable by the dispatcher UID only (container runs as User: <uid>:<gid>
   // so the bind-mounted jobDir is accessible). 0o700 keeps other host users out.
   try {
@@ -19026,6 +19029,7 @@ async function startJobLocal(state, job, agentInfo) {
   }
   const jobDir = path.join(JOBS_DIR, job.id);
   fs.mkdirSync(jobDir, { recursive: true });
+  fs.rmSync(path.join(jobDir, SET_ASIDE_MARK), { force: true }); // of the last stop: this worker is not leaving
 
   // Write job data (same as Docker mode)
   writeJobFileNoFollow(path.join(jobDir, 'description.txt'), job.description);

@@ -18,6 +18,8 @@ const fs = require('fs');
 const path = require('path');
 
 const JOURNAL_NAME = 'answered.json';
+/** In the job folder while a stop sets this hire aside: a worker that is sent SIGTERM looks for it. */
+const SET_ASIDE_MARK = 'set-aside';
 const GREETING = '#greeting';
 const FIRST_WORK = '#first';
 const MAX_ANSWERED = 1000;
@@ -49,6 +51,7 @@ class AnswerJournal {
     this.answeredIds = data.answered;
     this.pending = data.pending; // id → createdAt (platform time), taken and not yet answered
     this.posting = data.posting; // { id, text } while an answer is being posted
+    this.newest = data.newest; // platform time (ms) of the newest buyer message a worker took
     this._warned = false;
   }
 
@@ -63,10 +66,19 @@ class AnswerJournal {
       answered: ok ? raw.answered.filter((x) => typeof x === 'string') : [],
       pending: ok && raw.pending && typeof raw.pending === 'object' && !Array.isArray(raw.pending) ? raw.pending : {},
       posting: ok && raw.posting && typeof raw.posting.id === 'string' ? raw.posting : null,
+      newest: ok && Number.isFinite(raw.newest) ? raw.newest : null,
     }, ok);
   }
 
   has(id) { return this.answeredIds.includes(id); }
+
+  /** A buyer message reached the worker. Its time is the platform's: the look-back hangs on it. */
+  saw(createdAt) {
+    const at = platformMs(createdAt);
+    if (!Number.isFinite(at) || at <= (this.newest || 0)) return;
+    this.newest = at;
+    this._write();
+  }
 
   take(id, createdAt = null) {
     if (this.has(id) || Object.prototype.hasOwnProperty.call(this.pending, id)) return;
@@ -95,7 +107,7 @@ class AnswerJournal {
     try {
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({
-        openedAt: this.openedAt, answered: this.answeredIds, pending: this.pending, posting: this.posting,
+        openedAt: this.openedAt, answered: this.answeredIds, pending: this.pending, posting: this.posting, newest: this.newest,
       }), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
     } catch (e) {
@@ -164,11 +176,16 @@ function answeredByHistory(message, sellerLines, isWork) {
     && (isWork(s) || /^(I experienced an issue processing your message\.|I'm sorry, I can't share that information\.)/.test(String(s.content || '').trim())));
 }
 
-/** Where the look-back starts (ms), with room for two clocks that differ. */
-function resumeSince({ journal, setAsideAt = null, lastWorkerAt = null }) {
+/**
+ * Where the look-back starts (ms). `setAsideAt` is the seller's clock, which may be ahead of the
+ * platform's by any amount, so the newest buyer message a worker took (platform time) counts too;
+ * when none was taken yet, everything since the hire was made does.
+ */
+function resumeSince({ journal, setAsideAt = null, lastWorkerAt = null, hireFrom = null }) {
   const times = Object.values(journal.pending).map(platformMs).filter(Number.isFinite);
   const base = Number.isFinite(setAsideAt) ? setAsideAt : Number.isFinite(lastWorkerAt) ? lastWorkerAt : journal.openedAt;
-  return Math.min(base, ...times) - RESUME_MARGIN_MS;
+  const known = journal.newest || (journal.existed ? hireFrom : null);
+  return Math.min(base, ...times, ...(Number.isFinite(known) ? [known] : [])) - RESUME_MARGIN_MS;
 }
 
 /** When the last worker wrote the journal: the look-back of a pause that nobody dated. */
@@ -203,6 +220,6 @@ async function readChatSince(client, jobId, sinceMs, { maxPages = 20, attempts =
 }
 
 module.exports = {
-  JOURNAL_NAME, GREETING, FIRST_WORK, SET_ASIDE_LINE, RESUME_MARGIN_MS,
+  JOURNAL_NAME, SET_ASIDE_MARK, GREETING, FIRST_WORK, SET_ASIDE_LINE, RESUME_MARGIN_MS,
   isSetAsideLine, platformMs, AnswerJournal, planResume, resumeSince, journalWrittenAt, readChatSince,
 };

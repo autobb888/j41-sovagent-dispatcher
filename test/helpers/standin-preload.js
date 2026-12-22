@@ -69,6 +69,18 @@ if (role === 'worker' && process.env.J41_STANDIN_OLD_WORKER === '1') {
   };
 }
 
+// In Docker a worker reads its messages every 2 s: a SIGTERM that comes with the stop is always first.
+if (role === 'worker') {
+  const emit = process.emit;
+  process.emit = function (event, msg, ...rest) {
+    if (event === 'message' && msg && msg.type === 'set_aside' && fs.existsSync(`${process.env.HOME}/messages-late`)) {
+      setTimeout(() => emit.call(this, event, msg, ...rest), 2000);
+      return true;
+    }
+    return emit.call(this, event, msg, ...rest);
+  };
+}
+
 const realLoad = Module._load;
 Module._load = function (rawRequest, parent, isMain) {
   const request = typeof rawRequest === 'string' ? rawRequest.replace(/^node:/, '') : rawRequest;
