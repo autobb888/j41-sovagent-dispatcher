@@ -588,6 +588,7 @@ module.exports = {
   buildWalletRow,
   buildEarningsRow,
   summarizeFleet,
+  isPendingBlocked,
   planManualSweep,
   planFleetSend,
   executeSend,

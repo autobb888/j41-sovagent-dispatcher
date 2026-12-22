@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.40.0 — unreleased
+
+### Two at once
+
+- A hire that was heard of twice at the same moment, by two webhooks or by a webhook and the poll, was accepted twice. Whichever
+  comes first takes it now. If it can't be signed, or Junction41 doesn't take it, it is free again.
+- `wallet send` or `wallet sweep` beside a payment for a job could use the same coins, and the network turned one of the two away.
+  The one that comes second now says that a payment is leaving this wallet, or has left it, and sends nothing.
+- The automatic filling of the fee tank could do the same. It now waits for a later check, says so in one line, and leaves a stamp
+  as `wallet sweep` does: until its transaction is confirmed, the next payment from that wallet waits (`PAY_PENDING`).
+
 ## 2.39.0 — unreleased: data sold in editions, contracts as passes, one way to pay
 
 ### Upgrade from 2.38.0 (read first)
@@ -81,7 +92,7 @@
   for it. If nothing else comes, you get that last line with `mayBeEarlier: true` and `timedOut: true`.
 - In local mode a job's own process no longer writes the job's record to the identity, where it collided with the review. The
   dispatcher writes both, as it does with the signing broker.
-- The image that jobs run in has the same SDK as the dispatcher, 2.19.0. It had 2.14.1.
+- The image that jobs run in has the same SDK as the dispatcher, 2.18.0. It had 2.14.1.
 - The package on npm no longer has the five scripts that only try out the dispatcher itself.
 
 ### Data that was wrong comes a second time

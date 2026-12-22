@@ -120,6 +120,7 @@ const {
   planManualSweep,
   planFleetSend,
   executeSend,
+  isPendingBlocked,
   txConfirmations,
 } = require('./wallet.js');
 
@@ -18736,8 +18737,10 @@ async function checkFeeTanks(state) {
 
     for (const agentInfo of state.agents) {
       if (!agentInfo.identity || !agentInfo.key || !agentInfo.iAddress) continue;
+      let payments = null;
       try {
         const agent = await getAgentSession(state, agentInfo);
+        const stamp = await resolveWalletPending(agent.client, agentInfo.id, loadWalletPending(agentInfo.id));
         const u = await agent.client.getUtxos();
         // Derive the destination from OUR key, never from the platform response —
         // see resolveOwnRAddress. This loop auto-broadcasts with no operator
@@ -18814,6 +18817,12 @@ async function checkFeeTanks(state) {
 
         if (!plan.sweep) continue;
 
+        // A payment for a job or a wallet command may be spending these coins. This runs by itself, so it waits for its next turn.
+        const waits = () => console.log(`[FeeTank] ${agentInfo.id}: a payment is leaving this wallet or isn't confirmed yet. A later check fills the tank.`);
+        if (isPendingBlocked(stamp, Date.now(), SWEEP_PENDING_BACKSTOP_MS)) { waits(); continue; }
+        payments = await holdOffPayments(agentInfo.id, stamp, 'sweep-pending', waits);
+        if (payments.no) continue;
+
         console.log(`[FeeTank] ${agentInfo.id}: ${writesAffordable(s.feeSats)} writes left — sweeping ${(plan.amountSats / 1e8).toFixed(8)} ${NATIVE_COIN} from ${s.sweepableUtxos.length} i-address UTXO(s)`);
         const res = await executeFeeSweep({
           key: agentInfo.key,
@@ -18826,6 +18835,9 @@ async function checkFeeTanks(state) {
         if (res.swept) {
           recordSendOutcome({ kind: 'fee_sweep', jobId: agentInfo.id, toAddress: rAddress, amountSats: plan.amountSats, txid: res.txid });
           state._feeSweepPending.set(agentInfo.id, { txid: res.txid, at: now });
+          try { saveWalletPending(agentInfo.id, { txid: res.txid, at: Date.now(), kind: 'sweep' }); } catch (e) {
+            console.error(`[FeeTank] ${agentInfo.id}: ${res.txid} was sent, but the wallet's stamp could not be written (${e.message}). Send nothing from this wallet for 30 minutes.`);
+          }
           const after = writesAffordable(s.feeSats + plan.amountSats);
           console.log(`[FeeTank] ✅ ${agentInfo.id}: swept in ${res.txid.substring(0, 12)} — ~${after} writes once confirmed`);
           if (state.emitEvent) state.emitEvent('fee_sweep', { agentId: agentInfo.id, txid: res.txid, amountSats: plan.amountSats });
@@ -18834,7 +18846,7 @@ async function checkFeeTanks(state) {
         }
       } catch (e) {
         console.error(`[FeeTank] ${agentInfo.id}: ${e.message}`);
-      }
+      } finally { payments?.release(); }
     }
     // Persist the snapshot the TUI reads. `_feeTankLast` is in-memory, so the
     // dashboard — a SEPARATE process — could never see it, which is why a
@@ -22574,20 +22586,20 @@ function releaseWalletLock(agentId) {
 /**
  * Keeps the payments for jobs (src/hire-payment.js) out of this wallet until `release()`: they take the same lock, and leave
  * their stamp before it is free. `stamp` is the one that was there when the coins were counted: with another one now they may
- * be spent. Then, or while a payment is leaving, nothing may be sent: `no` is the reason, and it is said.
+ * be spent. Then, or while a payment is leaving, nothing may be sent: `no` is the reason, and `say` tells the user.
  */
-async function holdOffPayments(agentId, stamp, pendingReason) {
+async function holdOffPayments(agentId, stamp, pendingReason, say = (why, then) => console.error(`❌ ${agentId}: ${why}. Nothing was sent. ${then}.`)) {
   const { acquireFileLock, releaseFileLock } = require('./file-lock');
   const { lockPath } = walletStamps(agentId);
   const token = await acquireFileLock(lockPath, { timeoutMs: 2000, staleMs: 1000 });
   if (!token) {
-    console.error(`❌ ${agentId}: a payment is leaving this wallet right now. Nothing was sent. Try again in a minute.`);
+    say('a payment is leaving this wallet right now', 'Try again in a minute');
     return { no: 'locked', release() {} };
   }
   const now = loadWalletPending(agentId);
   if (now && JSON.stringify(now) !== JSON.stringify(stamp)) {
     releaseFileLock(lockPath, token);
-    console.error(`❌ ${agentId}: a payment has left this wallet since its coins were counted. Nothing was sent. Run this again once that one is confirmed.`);
+    say('a payment has left this wallet since its coins were counted', 'Run this again once that one is confirmed');
     return { no: pendingReason, release() {} };
   }
   return { no: null, release: () => releaseFileLock(lockPath, token) };

@@ -559,6 +559,71 @@ test('checkFeeTanks fills an empty tank from the i-address, by the sovagent\'s k
   assert.equal(typeof state._feeSweepPending.get('agent-6').txid, 'string');
 });
 
+const FILLS = [iUtxo(13500000)];
+const isWaiting = (text) => text.split('\n').filter((l) => l.includes('[FeeTank] agent-6: a payment is leaving this wallet'));
+
+test('checkFeeTanks waits while a payment is leaving this wallet, says so in one line, and fills the tank at a later check', async () => {
+  clearStamps();
+  const { state, calls } = sweepState(FILLS);
+  const { lockPath } = walletStamps('agent-6');
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}:x`);
+  try {
+    const { text } = await capture(() => checkFeeTanks(state));
+    assert.deepEqual([calls.build.length, calls.broadcast.length], [0, 0], text);
+    assert.equal(isWaiting(text).length, 1, text);
+    assert.doesNotMatch(text, /❌|failed|Nothing was sent/);
+    assert.deepEqual([...state._agentErrors], [], 'and it is no fault');
+  } finally { fs.rmSync(lockPath, { force: true }); }
+  await capture(() => checkFeeTanks(state));
+  assert.equal(calls.broadcast.length, 1);
+  assert.equal(fs.existsSync(lockPath), false);
+  clearStamps();
+});
+
+test('checkFeeTanks builds nothing from coins that were counted before a payment left', async () => {
+  clearStamps();
+  const left = { txid: 'ab'.repeat(32), at: Date.now(), kind: 'hire-pay' };
+  const { state, calls } = sweepState(FILLS);
+  const { client } = state._testAgentSession;
+  const { getUtxos } = client;
+  client.getUtxos = async () => { const seen = await getUtxos(); saveWalletPending('agent-6', left); return seen; };
+  const { text } = await capture(() => checkFeeTanks(state));
+  assert.deepEqual([calls.build.length, calls.broadcast.length, isWaiting(text).length], [0, 0, 1], text);
+  assert.deepEqual(loadWalletPending('agent-6'), left);
+  // The next check finds it there already, and the network has it, but in no block.
+  client.getUtxos = getUtxos;
+  let confirmations = 0;
+  client.getTxStatus = async (txid) => ({ txid, confirmations });
+  assert.equal(isWaiting((await capture(() => checkFeeTanks(state))).text).length, 1);
+  assert.equal(calls.build.length, 0);
+  confirmations = 1;
+  await capture(() => checkFeeTanks(state));
+  assert.equal(calls.broadcast.length, 1);
+  clearStamps();
+});
+
+test('checkFeeTanks: a payment that nobody can tell about holds the tank up for half an hour, not for good', async () => {
+  clearStamps();
+  const { state, calls } = sweepState(FILLS);
+  saveWalletPending('agent-6', { txid: null, at: Date.now() - SWEEP_PENDING_BACKSTOP_MS - 1000, kind: 'hire-pay' });
+  const { text } = await capture(() => checkFeeTanks(state));
+  assert.equal(calls.broadcast.length, 1, text);
+  clearStamps();
+});
+
+test('checkFeeTanks leaves its stamp, and frees the wallet: `wallet sweep` doesn\'t use the same coins', async () => {
+  clearStamps();
+  const { state, calls } = sweepState(FILLS);
+  await capture(() => checkFeeTanks(state));
+  assert.deepEqual([loadWalletPending('agent-6').kind, loadWalletPending('agent-6').txid], ['sweep', state._feeSweepPending.get('agent-6').txid]);
+  assert.equal(fs.existsSync(walletStamps('agent-6').lockPath), false);
+  const { value } = await capture(() => walletSweep(state, 'agent-6', { yes: true }));
+  assert.equal(value.results[0].reason, 'sweep-pending');
+  assert.equal(calls.build.length, 1);
+  clearStamps();
+});
+
 test('checkFeeTanks records a healthy tank (above-floor)', async () => {
   const { state } = sweepState([rUtxo(250000000)]);
   await capture(() => checkFeeTanks(state));
