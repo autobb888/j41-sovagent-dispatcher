@@ -122,7 +122,7 @@ test('I5: hire --pay killed mid-send: `pay` for that job refuses', () => {
   assert.equal(sends(again), 0);
 });
 
-test('cancel refuses while a payment of that job is on file and unrecorded; with none it cancels (2.38.0 merge)', () => {
+test('cancel and pay-shielded refuse while a payment of that job is on file and unrecorded; with none it cancels (2.38.0 merge)', () => {
   const home = buyerHome();
   const CANCEL = ['cancel', 'buyer1', 'job-1', '--yes', '--json'];
   const down = [{ throws: { message: 'gateway', statusCode: 502, code: 'HTTP_ERROR' } }];
@@ -134,6 +134,9 @@ test('cancel refuses while a payment of that job is on file and unrecorded; with
   assert.equal(no.out && no.out.code, 'PAY_PENDING', no.stdout);
   assert.match(no.out.message, new RegExp(TX));
   assert.equal(of(no, 'cancelJob').length, 0, 'J41 would cancel it as unpaid');
+  const shielded = drive(home, ['pay-shielded', 'buyer1', 'job-1', '--yes', '--json']);
+  assert.equal(shielded.status, 1);
+  assert.match(shielded.stdout, /"code":"PAY_PENDING"/, shielded.stdout + shielded.stderr);
 
   const home2 = buyerHome();
   const yes = drive(home2, CANCEL);

@@ -10402,6 +10402,13 @@ program
       console.error(`pay-shielded: ${agentId} has no key`);
       process.exit(1);
     }
+    // `pay` keeps a note of a payment J41 has not recorded; J41 shows such a job as unpaid, so without
+    // this look the hire would be paid a second time from the shielded side.
+    let onFile = null;
+    try { onFile = unrecordedPayments(agentId).get(jobId); } catch (e) {
+      finish({ ok: false, code: 'PAY_PENDING', message: `${UNRECORDED_FILE} cannot be read (${e.message}). Nothing was sent: it may name a payment for this job.` });
+    }
+    if (onFile) finish({ ok: false, code: 'PAY_PENDING', message: `A payment for this job is already on file and J41 has not recorded it. Nothing was sent. Finish it with: j41-dispatcher pay ${agentId} ${jobId}` });
     const lightwalletdUrl = options.lightwalletd || process.env.J41_LIGHTWALLETD || '';
     const paramsDir = path.join(J41_DIR, 'sapling');
     let agent;
