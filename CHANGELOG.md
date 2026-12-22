@@ -70,6 +70,8 @@ hire.
   `--force` replaces only a payment whose txid is unknown; `--clear-refused` removes a payment the
   platform refused, so a later run may pay again. `extend` pays the fee of the extension's own
   amount (the job's fee rate), not the hire's.
+- `cancel` and `pay-shielded` refuse (`PAY_PENDING`) while a payment of that job is on file and J41 has
+  not recorded it, and name the `pay` command that records it.
 - `refunds unblock <job>` refuses a marker that names a txid, and a refund whose transaction already
   waits for J41 (that money may have moved). It looks again after its question is answered.
 
