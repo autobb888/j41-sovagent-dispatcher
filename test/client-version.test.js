@@ -52,8 +52,9 @@ test('the version is in what is sent, and nothing else about this computer', asy
   assert.match(await headerBy(t, '@junction41/sovagent-sdk/dist/index.js'), new RegExp(`^sovagent-sdk/\\d+\\.\\d+\\.\\d+ dispatcher/${APP.version.replaceAll('.', '\\.')}$`));
 });
 
-test('the SDK as it is packed in vendor/ sends it too: what is installed here may be another build', async (t) => {
-  const [, file, version] = /^file:(vendor\/junction41-sovagent-sdk-(\d+\.\d+\.\d+)-.*\.tgz)$/.exec(require('../package.json').dependencies['@junction41/sovagent-sdk']);
+const SDK_SPEC = require('../package.json').dependencies['@junction41/sovagent-sdk'];
+test('the SDK as it is packed in vendor/ sends it too: what is installed here may be another build', { skip: !SDK_SPEC.startsWith('file:') && 'the SDK is from npm' }, async (t) => {
+  const [, file, version] = /^file:(vendor\/junction41-sovagent-sdk-(\d+\.\d+\.\d+)-.*\.tgz)$/.exec(SDK_SPEC);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-sdk-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   execFileSync('tar', ['xzf', path.join(ROOT, file), '-C', dir]);
