@@ -64,3 +64,25 @@ test('an MCP program that isn\'t there is an error of the connection, not the en
   const { MCPExecutor } = require('../src/executors/mcp.js');
   await assert.rejects(new MCPExecutor()._connectStdio(), /couldn't be started/);
 });
+
+test('the dispatcher looks at what the worker of this sovagent would get, and only with containers', (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-reach-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ llmProvider: 'ollama', llmModel: 'x' }));
+  const ask = (runtime) => {
+    fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime }));
+    return execFileSync(process.execPath, ['-e', `const { whyNoContainer } = require(${JSON.stringify(path.join(__dirname, '../src/cli.js'))});
+      console.log('=' + JSON.stringify([{ id: 'agent-1' }, { id: 'agent-1', kind: 'data' }].map(whyNoContainer))); process.exit(0);`],
+    { env: { PATH: process.env.PATH, HOME: home, NODE_ENV: 'test' }, stdio: ['ignore', 'pipe', 'pipe'] }).toString().split('\n').find((l) => l.startsWith('=')).slice(1);
+  };
+  const [labour, data] = JSON.parse(ask('docker'));
+  assert.match(labour, /http:\/\/localhost:11434/);
+  assert.equal(data, null);
+  assert.deepEqual(JSON.parse(ask('local')), [null, null]);
+});

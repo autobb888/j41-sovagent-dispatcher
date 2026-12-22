@@ -19277,7 +19277,7 @@ function withExecutorEnv(env, agentInfo) {
 /** Why a job container couldn't serve this sovagent's hires, or null. */
 function whyNoContainer(agentInfo) {
   if (RUNTIME !== 'docker' || agentInfo.kind === 'data') return null;
-  const env = buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', 'keys.json');
+  const env = buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', '');
   return whyNotInContainer(withExecutorEnv(env, agentInfo));
 }
 

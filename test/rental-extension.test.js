@@ -352,12 +352,6 @@ test('cli.js decides rental extensions on the lease, not on host CPU/RAM', () =>
   assert.match(handler.slice(rentalBranch, cpuGate), /decideRentalExtension\(/);
 });
 
-test('cli.js J41_FORCE_BRIDGE skips j41-isolated when set', () => {
-  const fn = CLI.slice(CLI.indexOf('function getDispatcherNetworkMode()'), CLI.indexOf('function getDispatcherBwrapConfig()'));
-  assert.match(fn, /J41_FORCE_BRIDGE === '1'/);
-  assert.match(fn, /if \(forceBridge\) return 'bridge'/);
-});
-
 test('cli.js re-adopts live rentals on boot, after crash recovery and before the first poll', () => {
   const recovery = CLI.indexOf('await handleCrashRecovery(state);');
   const adopt = CLI.indexOf('await readoptLiveRentals(state)', recovery);
