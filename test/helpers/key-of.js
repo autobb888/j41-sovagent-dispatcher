@@ -8,7 +8,7 @@ const { lightKey } = require('../../src/signer/light');
 
 function keyOf({ wif, id = 'agent-1', iAddress, identity, network = 'verustest' }, over) {
   const key = lightKey({ id, wif, network, iAddress, identity });
-  return over ? Object.freeze(Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(key)), over)) : key;
+  return over ? Object.freeze(Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(key), ...Object.getOwnPropertyDescriptors(over) })) : key;
 }
 
 module.exports = { keyOf };

@@ -23,8 +23,7 @@ const {
   buildDisputeRespondMessage,
   assertNotProtocolMessage,
 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
+const { assertSignature } = require('@junction41/sovagent-sdk/dist/identity/signature-form.js');
 
 const MAX_TS_SKEW_S = 300;
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -104,14 +103,28 @@ function buildBrokeredMessage(job, request, now = Math.floor(Date.now() / 1000))
 }
 
 /**
+ * Asks the key (src/signer) for a signature of a text that the policy let through. Only a signature counts as one: a key that
+ * fails, or gives something else, is an answer to the container and never a throw.
+ */
+async function signed(key, message) {
+  try {
+    const signature = await key.signMessage(message);
+    assertSignature(signature, 'signing broker');
+    return { ok: true, signature };
+  } catch (e) {
+    return { ok: false, code: e.code === 'NOT_A_SIGNATURE' ? e.code : 'SIGN_ERROR', reason: e.message };
+  }
+}
+
+/**
  * Validate + sign a container sign-request. Returns the signature plus the
  * timestamp the broker used (the container must pass that exact timestamp to
  * the platform API alongside the signature).
  *
- * @returns {{ ok: true, signature: string, timestamp: number, message: string }
- *          | { ok: false, code: string, reason: string }}
+ * @returns {Promise<{ ok: true, signature: string, timestamp: number, message: string }
+ *          | { ok: false, code: string, reason: string }>}
  */
-function signBrokeredRequest({ job, request, wif, network = 'verustest', now }) {
+async function signBrokeredRequest({ job, request, key, now }) {
   let built;
   try {
     built = buildBrokeredMessage(job, request, now);
@@ -119,8 +132,8 @@ function signBrokeredRequest({ job, request, wif, network = 'verustest', now }) 
     if (e instanceof BrokerPolicyError) return { ok: false, code: e.code, reason: e.message };
     return { ok: false, code: 'ERROR', reason: e.message };
   }
-  const signature = signMessage(wif, built.message, network);
-  return { ok: true, signature, timestamp: built.timestamp, message: built.message };
+  const answer = await signed(key, built.message);
+  return answer.ok ? { ...answer, timestamp: built.timestamp, message: built.message } : answer;
 }
 
 /**
@@ -138,10 +151,10 @@ function signBrokeredRequest({ job, request, wif, network = 'verustest', now }) 
  *      challenge could trick the agent into signing, e.g., a deposit
  *      report or a status change.
  *
- * @returns {{ ok: true, signature: string }
- *          | { ok: false, code: string, reason: string }}
+ * @returns {Promise<{ ok: true, signature: string }
+ *          | { ok: false, code: string, reason: string }>}
  */
-function signGenericMessage({ message, wif, network = 'verustest' }) {
+async function signGenericMessage({ message, key }) {
   if (typeof message !== 'string') {
     return { ok: false, code: 'BAD_MESSAGE', reason: 'message must be a string' };
   }
@@ -163,13 +176,7 @@ function signGenericMessage({ message, wif, network = 'verustest' }) {
   } catch (e) {
     return { ok: false, code: 'PROTOCOL_SHAPED', reason: e.message };
   }
-  let signature;
-  try {
-    signature = signMessage(wif, message, network);
-  } catch (e) {
-    return { ok: false, code: 'SIGN_ERROR', reason: e.message };
-  }
-  return { ok: true, signature };
+  return signed(key, message);
 }
 
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
@@ -181,8 +188,8 @@ const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
  * v2 verusd's `signdata` makes, bound to the chain height `getHeight` returns. The intake code gets this object and
  * never the key.
  */
-function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
-  if (!wif || typeof getHeight !== 'function' || !I_ADDR.test(String(seller || ''))) {
+function createIntakeSigner({ key, seller, getHeight }) {
+  if (!key || typeof getHeight !== 'function' || !I_ADDR.test(String(seller || ''))) {
     throw new Error('createIntakeSigner: a key, the seller i-address and getHeight are required');
   }
   const binding = new RegExp(`^J41-KEY-V2\\|intake\\|j41-seal-v2\\|${seller}\\|-\\|[0-9]{1,10}\\|[0-9a-f]{86}\\|[0-9a-f]{64}\\|[a-z0-9-]+(,[a-z0-9-]+)*\\|[0-9]{1,12}\\|[0-9]{1,12}$`);
@@ -194,7 +201,7 @@ function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
       }
       const blockHeight = await getHeight();
       const datahashHex = require('crypto').createHash('sha256').update(text, 'utf8').digest('hex');
-      return signDatahashOffline({ wif, signerIAddress: seller, datahashHex, blockHeight, network });
+      return key.signDatahash({ signerIAddress: seller, datahashHex, blockHeight });
     },
   };
 }
@@ -205,8 +212,8 @@ function createIntakeSigner({ wif, network = 'verustest', seller, getHeight }) {
  * Junction41 verifies against a primary address). The contract code gets this object and never the key. 1F adds the
  * dispute answer; the 2B final fix wave (I2) the seller's own end (By:seller, Reason:seller_revoked).
  */
-function createContractSigner({ wif, network = 'verustest', seller }) {
-  if (!wif || !I_ADDR.test(String(seller || ''))) throw new Error('createContractSigner: a key and the seller i-address are required');
+function createContractSigner({ key, seller }) {
+  if (!key || !I_ADDR.test(String(seller || ''))) throw new Error('createContractSigner: a key and the seller i-address are required');
   const accept = /^J41-CONTRACT-ACCEPT\|v:1\|Nonce:[0-9a-f]{64}\|Ref:[0-9a-f]{64}\|SellerSig:[0-9a-f]{64}\|SWrap:[0-9a-f]{64}\|SG-ToSeller:(on|off)@[0-9]{1,7}\|Ts:[0-9]{1,12}$/;
   const full = /^J41-CONTRACT-FULL\|v:1\|Nonce:[0-9a-f]{64}\|Listing:[^|\r\n]{1,256}\|Ts:[0-9]{1,12}$/;
   // 1F: the seller's answer to a count dispute (the owner's command; nothing answers on its own).
@@ -219,7 +226,7 @@ function createContractSigner({ wif, network = 'verustest', seller }) {
       if (typeof text !== 'string' || !(accept.test(text) || full.test(text) || answer.test(text) || end.test(text))) {
         throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only a contract accept, full answer, dispute answer or seller end is signed here');
       }
-      return signMessage(wif, text, network);
+      return key.signMessage(text);
     },
   };
 }
@@ -230,8 +237,8 @@ function createContractSigner({ wif, network = 'verustest', seller }) {
  * 2B Task 4: or the data kind, naming one dataset id of the catalog's form (^[a-z0-9-]{1,48}$) that is not `-`, the
  * text's "no dataset" (a data contract always names one). The model form is unchanged.
  */
-function createBuyerContractSigner({ wif, network = 'verustest', buyer }) {
-  if (!wif || !I_ADDR.test(String(buyer || ''))) throw new Error('createBuyerContractSigner: a key and the buyer i-address are required');
+function createBuyerContractSigner({ key, buyer }) {
+  if (!key || !I_ADDR.test(String(buyer || ''))) throw new Error('createBuyerContractSigner: a key and the buyer i-address are required');
   const field = '[^|\\r\\n]';
   const amount = '[0-9]{1,12}(?:\\.[0-9]{1,8})?';
   const contract = new RegExp([
@@ -258,7 +265,7 @@ function createBuyerContractSigner({ wif, network = 'verustest', buyer }) {
       if (typeof text !== 'string' || !(contract.test(text) || pause.test(text) || end.test(text) || topup.test(text) || dispute.test(text) || withdraw.test(text) || review.test(text))) {
         throw new BrokerPolicyError('CONTRACT_SIGN_REFUSED', 'Only this buyer\'s model or data contract request, pause, end, top-up, dispute, withdrawal or review is signed here');
       }
-      return signMessage(wif, text, network);
+      return key.signMessage(text);
     },
   };
 }

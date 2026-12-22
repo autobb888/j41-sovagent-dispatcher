@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const { createSellerEngine } = require('../src/access-contract-seller');
 const { createContractStore } = require('../src/access-contract-store');
 const { createContractSigner } = require('../src/sign-broker');
@@ -185,7 +186,7 @@ test('an accept that fails to send keeps its keys, and the next webhook sends th
 
 test('the contract signer signs only accept and full texts for this seller', async () => {
   const key = testKey();
-  const signer = createContractSigner({ wif: key.wif, network: 'verustest', seller: SELLER });
+  const signer = createContractSigner({ key: keyOf({ wif: key.wif }), seller: SELLER });
   const nonce = 'ab'.repeat(32);
   const full = buildContractFullText({ nonce, listing: 'svc-model-1', ts: NOW });
   assert.equal(verifyVerusMessage(full, key.address, await signer.signMessage(full)), true);

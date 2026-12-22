@@ -286,6 +286,9 @@ test('a missing broker stops setup at step 2 and doctor names it', async () => {
     const k = (await setupChecks(rest)).find((x) => x.id === 'setup.keys');
     assert.equal(k.status, 'fail');
     assert.match(k.detail, /J41_SIGNING_BROKER=0/);
+    delete process.env.J41_SIGNING_BROKER;
+    const on = (await setupChecks(rest)).find((x) => x.id === 'setup.keys');
+    assert.deepEqual([on.status, /the signing broker signs$/.test(on.detail)], ['pass', true], on.detail);
   } finally {
     if (prev === undefined) delete process.env.J41_SIGNING_BROKER; else process.env.J41_SIGNING_BROKER = prev;
   }

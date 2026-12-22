@@ -56,6 +56,7 @@ function home(t, pool, sovagents = {}) {
   }
   return {
     keys,
+    fileOf,
     /** All of the file but the key's own four fields, which have to be as they were. */
     left(id) {
       assert.equal(fs.readFileSync(fileOf(id), 'utf8').includes('"wif"'), pool === 'plain');
@@ -127,6 +128,16 @@ for (const pool of ['plain', 'encrypted']) {
     assert.deepEqual(h.left('c'), { identity: 'c.agentplatform@', iAddress: 'i-c', note: 'the owner' });
     h.run(['recover', 'b'], { owner: 'nobody' });
     assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+  });
+
+  test(`a file of an old version, without address and network, is recovered as it is (${pool})`, (t) => {
+    const h = home(t, pool, { a: {} });
+    const { wif, address } = h.keys.a;
+    writeKeysFile(h.fileOf('a'), { wif, identity: 'mine.agentplatform@', registrationStatus: 'timeout' });
+    const { status, said } = h.run(['recover', 'a'], { owner: address, iAddress: 'i-mine' });
+    assert.equal(status, 0, said);
+    const { v, ...left } = readKeysFile(h.fileOf('a'));
+    assert.deepEqual(left, { wif, identity: 'mine.agentplatform@', iAddress: 'i-mine' });
   });
 
   test(`setup makes the key once, and saves the identity (${pool})`, (t) => {

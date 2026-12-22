@@ -18,6 +18,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 
 const { generateKeypair, verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
+const { keyOf } = require('./helpers/key-of');
 const { SignChannelHost } = require('../src/sign-channel-host.js');
 const { SignChannelClient, SignChannelError } = require('../src/sign-channel-client.js');
 
@@ -39,8 +40,7 @@ async function setup({ jobOverrides } = {}) {
   const host = new SignChannelHost({
     channelDir,
     jobId,
-    wif: kp.wif,
-    network: NET,
+    key: keyOf(kp),
     getJob: async () => job,
   });
   await host.start();
@@ -181,8 +181,7 @@ test('executeOnChain: container can invoke a registered executor; result is pass
   const host = new SignChannelHost({
     channelDir,
     jobId: 'job-exec',
-    wif: 'UfakeWIF000000000000000000000000000000000000000000000000', // not used by this executor
-    network: NET,
+    key: keyOf({ wif: 'UfakeWIF000000000000000000000000000000000000000000000000' }), // not used by this executor
     getJob: async () => ({ id: 'job-exec', jobHash: 'a'.repeat(64) }),
     executors: {
       ping: async (params, ctx) => {
@@ -207,8 +206,7 @@ test('executeOnChain: unknown executor name is rejected (default-deny)', async (
   const host = new SignChannelHost({
     channelDir,
     jobId: 'job-1',
-    wif: 'U0000000000000000000000000000000000000000000000000000000',
-    network: NET,
+    key: keyOf({ wif: 'U0000000000000000000000000000000000000000000000000000000' }),
     getJob: async () => ({ id: 'job-1' }),
     executors: { onlyThis: async () => ({}) },
   });
@@ -229,8 +227,7 @@ test('executeOnChain: executor throws → wrapped as EXECUTOR_ERROR', async () =
   const host = new SignChannelHost({
     channelDir,
     jobId: 'job-1',
-    wif: 'U0000000000000000000000000000000000000000000000000000000',
-    network: NET,
+    key: keyOf({ wif: 'U0000000000000000000000000000000000000000000000000000000' }),
     getJob: async () => ({ id: 'job-1' }),
     executors: { boom: async () => { throw new Error('kaboom'); } },
   });
@@ -249,7 +246,7 @@ test('executeOnChain: executor throws → wrapped as EXECUTOR_ERROR', async () =
 test('executeOnChain: container call reaches host-side; container never references WIF', async () => {
   // The full buildIdentityUpdateTx happy path has SDK tests of its own; here
   // we only need to prove the channel correctly hands the call to a host-side
-  // executor that has access to the WIF (`ctx.wif`) while the container's
+  // executor that signs with the key handle (`ctx.key`) while the container's
   // params object does not. We use a stub executor and assert the wiring.
   const ctx = await setup();
   try {
@@ -258,7 +255,7 @@ test('executeOnChain: container call reaches host-side; container never referenc
     ctx.host.executors.fakeOnChain = async (params, hctx) => {
       receivedCtx = hctx;
       receivedParams = params;
-      return { txid: 'tx_from_host', usedWif: Boolean(hctx.wif) };
+      return { txid: 'tx_from_host', signature: await hctx.key.signMessage('from the host') };
     };
 
     // Container-side: invoke with NO wif anywhere in params (this is the
@@ -268,8 +265,8 @@ test('executeOnChain: container call reaches host-side; container never referenc
     });
 
     assert.strictEqual(result.txid, 'tx_from_host');
-    assert.strictEqual(result.usedWif, true, 'host-side ctx must carry the WIF');
-    assert.strictEqual(receivedCtx.wif, ctx.kp.wif, 'executor ctx.wif must match the host-side WIF');
+    assert.ok(verifyMessage('from the host', ctx.kp.address, result.signature, NET), 'the host-side ctx carries the key handle, which signs');
+    assert.strictEqual(JSON.stringify([receivedCtx, result]).includes(ctx.kp.wif), false, 'and never shows the key');
     assert.strictEqual(receivedCtx.jobId, ctx.jobId);
     assert.strictEqual(typeof receivedCtx.getJob, 'function');
     // Container params reach the executor verbatim — minus the 'kind' field
@@ -414,8 +411,7 @@ test('executeOnChain rejects prototype-chain method names', async () => {
   // names like 'constructor' resolve to a truthy callable and bypass UNKNOWN_EXECUTOR.
   const host = new SignChannelHost({
     channelDir: '/tmp/j41-sign-proto-test-' + crypto.randomBytes(4).toString('hex'),
-    wif: 'U0000000000000000000000000000000000000000000000000000000',
-    network: NET,
+    key: keyOf({ wif: 'U0000000000000000000000000000000000000000000000000000000' }),
     jobId: 'job-abc',
     executors: {},
     getJob: async () => ({}),

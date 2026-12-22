@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const { createContractRuntime, sellsByContract, sellerListing } = require('../src/access-contract-runtime');
 const { SERVICES_KEY } = require('../src/onchain-listing');
 const { termsFromFlags } = require('../src/access-contract-terms');
@@ -85,7 +86,7 @@ test('the runtime publishes its intake binding at start and answers a request en
   const client = fakeClient({ sellerKey, buyerKey });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
   });
   await rt.first;
@@ -112,7 +113,7 @@ test('W3: the runtime compares its own node\'s height with Junction41\'s: well b
   let t = NOW;
   let height = 1360000 - 12;
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
     keystore: { isUnlocked: () => false }, client, chainvue: { ...kc.j41Source(client), getHeight: async () => height }, now: () => t,
   });
   await rt.first;
@@ -144,7 +145,7 @@ test('the runtime retires an old intake epoch only once its successor is 2 hours
   let t = NOW;
   const ticks = [];
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: {}, now: () => t,
     setIntervalFn: (fn, ms) => { ticks.push([fn, ms]); return { unref() {} }; }, clearIntervalFn: () => {},
   });
@@ -171,7 +172,7 @@ test('review 9: an epoch is retired 2 hours after its successor was first publis
   let t = NOW;
   const ticks = [];
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: {}, now: () => t,
     setIntervalFn: (fn, ms) => { ticks.push([fn, ms]); return { unref() {} }; }, clearIntervalFn: () => {},
     setTimeoutFn: () => ({ unref() {} }),
@@ -203,7 +204,7 @@ test('review 7: the runtime reconciles at start and every 5 minutes', async () =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
   const ticks = [];
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
     setIntervalFn: (fn, ms) => { ticks.push([fn, ms]); return { unref() {} }; }, clearIntervalFn: () => {},
     setTimeoutFn: () => ({ unref() {} }),
@@ -227,7 +228,7 @@ test('the CLI starts a runtime for a selling agent, through its session client, 
   const sellerKey = testKey();
   const client = fakeClient({ sellerKey, buyerKey: testKey() });
   const state = { agents: [], _testAgentSession: { client }, emitEvent: () => {} };
-  const agentInfo = { id: `rt-test-${process.pid}`, wif: sellerKey.wif, iAddress: SELLER, address: sellerKey.address };
+  const agentInfo = { id: `rt-test-${process.pid}`, key: keyOf(sellerKey), iAddress: SELLER, address: sellerKey.address };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id), { recursive: true });
   const { contractTerms, ...plain } = ENTRY;
   assert.equal(ensureContractRuntime(state, agentInfo, identityWith([plain])), false, 'no terms on chain: no runtime');
@@ -257,8 +258,8 @@ test('the CLI gives each agent one contract store, shared by its seller runtime 
   const cli = require('../src/cli.js');
   const sellerKey = testKey();
   const client = fakeClient({ sellerKey, buyerKey: testKey() });
-  const agentInfo = { id: `fd-test-${process.pid}`, wif: sellerKey.wif, iAddress: SELLER, address: sellerKey.address };
-  const state = { agents: [agentInfo, { id: 'no-key' }], _testAgentSession: { client }, emitEvent: () => {} };
+  const agentInfo = { id: `fd-test-${process.pid}`, key: keyOf(sellerKey), iAddress: SELLER, address: sellerKey.address };
+  const state = { agents: [agentInfo, { id: 'no-key', iAddress: SELLER }], _testAgentSession: { client }, emitEvent: () => {} };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id), { recursive: true });
   const fd = cli.createHarnessFrontDoor(state, () => {});
   assert.equal(cli.ensureContractRuntime(state, agentInfo, identityWith([ENTRY])), true);
@@ -395,7 +396,7 @@ function timed(client, over = {}) {
   const sellerKey = testKey();
   const timers = [];
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
     keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW,
     setIntervalFn: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; }, clearIntervalFn: (t) => { if (t) t.cleared = true; },
     setTimeoutFn: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; }, clearTimeoutFn: (t) => { if (t) t.cleared = true; },
@@ -472,13 +473,20 @@ test('wiring 7: an open sold contract keeps the seller\'s runtime, whatever it s
   const cli = require('../src/cli.js');
   const key = testKey();
   const state = { agents: [], _testAgentSession: { client: fakeClient({ sellerKey: key, buyerKey: testKey() }) }, emitEvent: () => {} };
-  const info = { id: `sold-test-${process.pid}`, wif: key.wif, iAddress: SELLER, address: key.address };
+  const info = { id: `sold-test-${process.pid}`, key: keyOf(key), iAddress: SELLER, address: key.address };
   const dir = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', info.id);
   fs.mkdirSync(dir, { recursive: true });
   assert.equal(cli.ensureContractRuntime(state, info, null), false);
   assert.equal(state.contractContexts, undefined, 'an agent that never dealt in contracts has no store opened');
   const { createContractStore } = require('../src/access-contract-store');
   createContractStore(dir, { keystore: { isUnlocked: () => false } }).create('ab'.repeat(32), { role: 'seller', id: 'c-1', state: 'active' });
+  // In poll mode the owner hears of it, for a sovagent that has a key.
+  const { log, warn } = console;
+  const said = [];
+  console.log = () => {}; console.warn = (l) => said.push(l);
+  try { for (const has of [info.key, null]) cli.noteContractsInPollMode({ ...state, agents: [{ ...info, key: has }] }); } finally { Object.assign(console, { log, warn }); }
+  assert.equal(said.length, 1);
+  assert.match(said[0], new RegExp(`${info.id} sold contracts that are still open`));
   assert.equal(cli.ensureContractRuntime(state, info, null), true);
   state.contractRuntimes.get(info.id).stop();
   state.contractContexts.stop();
@@ -513,7 +521,7 @@ test('wiring 12: a resolved dispute on a contract both sold and bought here is o
   const client = { ...fakeClient({ sellerKey: key, buyerKey: testKey() }), getContractDispute: async () => dispute,
     getContract: async () => ({ id: 'c-1', nonce, seller: SELLER, state: 'paused', credited: [] }) };
   const feed = [];
-  const info = { id: `both-s-${process.pid}`, wif: key.wif, iAddress: SELLER, address: key.address };
+  const info = { id: `both-s-${process.pid}`, key: keyOf(key), iAddress: SELLER, address: key.address };
   const buyer = { id: `both-b-${process.pid}` };
   const dirOf = (a) => path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', a.id);
   for (const a of [info, buyer]) fs.mkdirSync(dirOf(a), { recursive: true });
@@ -574,7 +582,7 @@ test('wiring 1: a contract call\'s upstream is the proxy\'s; without one, what t
 test('wiring 11: a webhook whose registration failed is tried again until it is in; its secret is known at once', async (t) => {
   const cli = require('../src/cli.js');
   const key = testKey();
-  const info = { id: `hook-${process.pid}`, identity: 'h@', iAddress: SELLER, wif: key.wif, address: key.address };
+  const info = { id: `hook-${process.pid}`, identity: 'h@', iAddress: SELLER, key: keyOf(key), address: key.address };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', info.id), { recursive: true });
   const hooks = [];
   const updates = [];
@@ -614,7 +622,7 @@ test('wiring 11: a webhook whose registration failed is tried again until it is 
 test('task 8: the runtime serves sealed calls through its store; an unknown nonce is 404', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-'));
   const sellerKey = testKey();
-  const rt = createContractRuntime({ iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+  const rt = createContractRuntime({ iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client: new Proxy({}, { get: (_, k) => (k === 'then' ? undefined : async () => []) }),
     upstreamConfig: () => ({ endpointUrl: 'https://model.example/v1' }),
     setIntervalFn: () => ({ unref() {} }), clearIntervalFn: () => {}, setTimeoutFn: () => ({ unref() {} }), clearTimeoutFn: () => {} });

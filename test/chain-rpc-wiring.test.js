@@ -11,6 +11,7 @@ require('./helpers/all-contract-modes'); // these contracts are metered
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const { SERVICES_KEY } = require('../src/onchain-listing');
 const { termsFromFlags } = require('../src/access-contract-terms');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
@@ -61,7 +62,7 @@ async function runtimeKeyCheck(info) {
   const seen = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = nodeFetch(info, sellerKey, seen);
-  const agentInfo = { id: `cs-wiring-${process.pid}-${info.name}`, wif: sellerKey.wif, iAddress: SELLER, address: sellerKey.address };
+  const agentInfo = { id: `cs-wiring-${process.pid}-${info.name}`, key: keyOf(sellerKey), iAddress: SELLER, address: sellerKey.address };
   const state = { agents: [agentInfo], _testAgentSession: { client: fakeClient(sellerKey) }, emitEvent: () => {} };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id), { recursive: true });
   try {

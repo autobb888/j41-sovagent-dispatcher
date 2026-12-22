@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 
 const { generateKeypair, verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
 const { buildAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { keyOf } = require('./helpers/key-of');
 const { createJobSigner, createLocalSigner, createBrokerSigner } = require('../src/job-signer.js');
 const { SignChannelHost } = require('../src/sign-channel-host.js');
 const { SignChannelClient } = require('../src/sign-channel-client.js');
@@ -66,7 +67,7 @@ test('broker mode: signAccept sends only {type, jobId} to broker (no amount/buye
   const channelDir = await fs.mkdtemp(path.join(os.tmpdir(), 'j41-jobsigner-'));
   const job = { id: 'job-X', jobHash: 'b'.repeat(64), buyerVerusId: 'buyer@', amount: 5, currency: 'VRSCTEST' };
   const host = new SignChannelHost({
-    channelDir, jobId: job.id, wif: kp.wif, network: NET,
+    channelDir, jobId: job.id, key: keyOf(kp),
     getJob: async () => job,
   });
   await host.start();
@@ -98,7 +99,7 @@ test('broker mode: executeOnChain delegates to host-side executor', async () => 
   const job = { id: 'job-X', jobHash: 'c'.repeat(64) };
   let receivedCtx = null;
   const host = new SignChannelHost({
-    channelDir, jobId: job.id, wif: kp.wif, network: NET,
+    channelDir, jobId: job.id, key: keyOf(kp),
     getJob: async () => job,
     executors: {
       myExecutor: async (params, ctx) => {
@@ -114,7 +115,7 @@ test('broker mode: executeOnChain delegates to host-side executor', async () => 
   try {
     const result = await signer.executeOnChain('myExecutor', { value: 42 });
     assert.deepStrictEqual(result, { ok: true, echo: 42 });
-    assert.strictEqual(receivedCtx.wif, kp.wif, 'host-side ctx carries WIF, client never sees it');
+    assert.strictEqual(receivedCtx.key.address, kp.address, 'host-side ctx carries the key handle, client never sees it');
   } finally {
     await host.destroy();
   }

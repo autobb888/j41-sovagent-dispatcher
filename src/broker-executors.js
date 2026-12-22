@@ -23,7 +23,6 @@ const {
   buildJobCompletionAdditions,
 } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // The dispatcher's guarded builder (carries the private address; refuses to change what a write does not own).
-const { buildIdentityUpdateTx } = require('./identity-update.js');
 const {
   verifyWitness,
 } = require('@junction41/sovagent-sdk/dist/index.js');
@@ -95,7 +94,8 @@ function decideWitnessWrite(v, { network, jobId }) {
  * Build a `J41Client` factory that the dispatcher can pass into the executors.
  * Centralised here so the require-graph stays small.
  *
- * @param {{ apiUrl: string, wif: string, identityName: string, iAddress: string, network: string }} cfg
+ * @param {{ apiUrl: string, key: object, identityName: string, iAddress: string }} cfg `key` is the agent's key handle, that
+ *   the host made (src/signer). This file is in the job image too, and never asks for one itself.
  * @returns {() => Promise<object>}
  */
 function makeClientFactory(cfg) {
@@ -107,10 +107,9 @@ function makeClientFactory(cfg) {
     const agent = new J41Agent({
       app: APP,
       apiUrl: cfg.apiUrl,
-      wif: cfg.wif,
+      keyHolder: cfg.key,
       identityName: cfg.identityName,
       iAddress: cfg.iAddress,
-      network: cfg.network,
     });
     await agent.authenticate();
     cached = agent.client;
@@ -186,7 +185,7 @@ function jobCompletionUpdateExecutor({ getClient }) {
     // directly (SDK already unwraps res.data).
     const client = await getClient();
     const jobId = ctx.jobId;
-    const network = ctx.network;
+    const { network } = ctx.key;
     if (network !== 'verus' && network !== 'verustest') {
       throw new Error(`jobCompletionUpdate: invalid/absent network '${network}' — refusing record.job write`);
     }
@@ -245,12 +244,11 @@ function jobCompletionUpdateExecutor({ getClient }) {
       workspaceAttestation: safeWorkspace,
     });
 
-    const rawhex = buildIdentityUpdateTx({
-      wif: ctx.wif,
+    // The handle's builder is the guarded one (src/identity-update.js).
+    const rawhex = await ctx.key.buildIdentityUpdate({
       identityData,
       utxos,
       vdxfAdditions: additions,
-      network,
       expiryHeight: expiryForIdentity(ci.blockHeight),
     });
     const txResult = await client.broadcast(rawhex);

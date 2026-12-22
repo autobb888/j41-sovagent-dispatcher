@@ -62,7 +62,9 @@ test('the SDK\'s removeAndRewriteVdxfFields (tunnel setup, profile edits) keeps 
 
 test('the broker job-record executor and the reputation tally use the guarded builder', () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8');
-  assert.match(src('broker-executors.js'), /const \{ buildIdentityUpdateTx \} = require\('\.\/identity-update\.js'\);/);
+  // The executor builds with the key handle it is given, whose builder is the guarded one (test/signer-door.test.js, test/sign-broker-door.test.js).
+  assert.match(src('broker-executors.js'), /await ctx\.key\.buildIdentityUpdate\(\{/);
+  assert.match(src('signer/light.js'), /buildIdentityUpdate: async \(p\) => identityUpdate\.buildIdentityUpdateTx\(/);
   assert.match(src('reputation-tally-inbox.js'), /opts\.buildIdentityUpdateTx \|\| require\('\.\/identity-update\.js'\)\.buildIdentityUpdateTx/);
 });
 

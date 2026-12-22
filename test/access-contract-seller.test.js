@@ -14,6 +14,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { world, SELLER, NOW } = require('./helpers/seller-world');
+const { keyOf } = require('./helpers/key-of');
 const { createContractSigner } = require('../src/sign-broker');
 const { ownerRoutes } = require('../src/harness-owner');
 const { startControlApi } = require('../src/control-api');
@@ -92,7 +93,7 @@ test('answer for a contract with no open dispute says so', async () => {
 
 test('the seller signer signs an answer, and neither a dispute nor a review', async () => {
   const w = await world();
-  const signer = createContractSigner({ wif: w.sellerKey.wif, network: 'verustest', seller: SELLER });
+  const signer = createContractSigner({ key: keyOf({ wif: w.sellerKey.wif }), seller: SELLER });
   const nonce = 'ab'.repeat(32);
   assert.match(await signer.signMessage(buildContractDisputeAnswerText({ nonce, answer: 'reject', ts: NOW })), /\S/);
   await assert.rejects(signer.signMessage(`${buildContractDisputeAnswerText({ nonce, answer: 'reject', ts: NOW })}|x`), /CONTRACT_SIGN_REFUSED|Only a contract/);

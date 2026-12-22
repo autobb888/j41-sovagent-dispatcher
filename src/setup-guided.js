@@ -122,15 +122,13 @@ const stepOf = (n) => STEPS[n - 1];
 // ---------------------------------------------------------------------------------------------------------------------
 // The default dependencies (production). Tests pass their own.
 
-function defaultBrokerProbe() {
+async function defaultBrokerProbe() {
   if (process.env.J41_SIGNING_BROKER === '0') return { ok: false, detail: 'J41_SIGNING_BROKER=0 turns the signing broker off' };
   try {
     require('./sign-channel-host');
     const { signGenericMessage } = require('./sign-broker');
-    const { generateKeypair } = require('./keygen');
-    // A throwaway key: the probe never touches a real one.
-    const k = generateKeypair('verustest');
-    const r = signGenericMessage({ message: 'j41 setup probe', wif: k.wif, network: 'verustest' });
+    // The probe never touches a real key.
+    const r = await signGenericMessage({ message: 'j41 setup probe', key: require('./signer/light').throwawayKey('verustest') });
     return r.ok ? { ok: true, detail: 'the signing broker signs' } : { ok: false, detail: `the signing broker refused a probe: ${r.reason}` };
   } catch (e) {
     return { ok: false, detail: `the signing broker is not available: ${String((e && e.message) || e).slice(0, 160)}` };
@@ -242,7 +240,7 @@ function checkIdentity(d, state) {
   return res(step, 'fail', 'no VerusID is recorded for this dispatcher', 'get a VerusID in Verus Mobile (the Verus wallet app), then run j41-dispatcher setup again and give its name or i-address');
 }
 
-function checkKeys(d, state) {
+async function checkKeys(d, state) {
   const step = stepOf(2);
   const ident = identityOf(d, state);
   if (!ident) return res(step, 'fail', 'no VerusID recorded to hold keys', NOT_DONE);
@@ -258,7 +256,7 @@ function checkKeys(d, state) {
     return res(step, 'fail', `this machine's key (${found.addresses.join(', ') || 'no address'}) is not a primary key of ${ident.name}`,
       `in Verus Mobile, add this machine's R-address as a primary address of ${ident.name} (update identity), or run j41-dispatcher setup again with the VerusID this machine's key belongs to`, { next: 'j41-dispatcher setup' });
   }
-  const probe = d.brokerProbe();
+  const probe = await d.brokerProbe();
   if (!probe.ok) {
     return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
   }
@@ -406,7 +404,7 @@ async function setupChecks(deps = {}) {
   const id = state.steps.identity;
   const done = { identity: id, keys: id && id.agentId, 'chain-source': state.steps.chainsource, ceilings: state.steps.ceilings, harness: state.steps.harness };
   const rows = [
-    checkIdentity(d, state), checkKeys(d, state), await checkChainSource(d, state), checkCeilings(d, state),
+    checkIdentity(d, state), await checkKeys(d, state), await checkChainSource(d, state), checkCeilings(d, state),
     checkIsolation(d, state), checkHarness(d, state), checkHarnessUser(d, state),
   ];
   return rows.map((r) => {

@@ -17248,14 +17248,14 @@ const WEBHOOK_EVENT_MAP = {
 function ensureContractRuntime(state, agentInfo, idRaw) {
   const { createContractRuntime, sellsByContract, sellsDataByContract } = require('./access-contract-runtime');
   if (!state.contractRuntimes) state.contractRuntimes = new Map();
-  if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.wif || !agentInfo.iAddress || !agentInfo.address) return false;
+  if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.key || !agentInfo.iAddress || !agentInfo.address) return false;
   // 2B Task 3: a data seller's contract terms are in its published catalog's records, not on its services entry.
   // Wiring fix wave (7): a contract sold earlier is served, or ended, whatever the agent sells now.
   if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))
     && !soldStillOpen(state, agentInfo.id)) return false;
   const client = agentClientProxy(state, agentInfo);
   const rt = createContractRuntime({
-    iAddress: agentInfo.iAddress, address: agentInfo.address, wif: agentInfo.wif, network: J41_NETWORK,
+    iAddress: agentInfo.iAddress, address: agentInfo.address, key: agentInfo.key,
     agentDir: path.join(AGENTS_DIR, agentInfo.id), keystore, client, chainvue: chainSourceOf(state),
     // 1D Task 5: the store and key checker this agent's buyer engine uses too (one per agent).
     context: contractContextsOf(state).for(agentInfo.id),
@@ -17525,7 +17525,7 @@ function createHarnessFrontDoor(state, busEmit) {
     bus(type, data);
     if (frontDoor) frontDoor.onEvent(type, data);
   };
-  const canBuy = (a) => Boolean(a && a.wif && a.iAddress);
+  const canBuy = (a) => Boolean(a && a.key && a.iAddress);
   frontDoor = createFrontDoor({
     agentIds: () => (state.agents || []).filter(canBuy).map((a) => a.id),
     makeEngine: (agentId) => {
@@ -17534,7 +17534,7 @@ function createHarnessFrontDoor(state, busEmit) {
       const cx = contractContextsOf(state).for(agentId);
       return createBuyerEngine({
         agentId, buyer: agentInfo.iAddress, network: J41_NETWORK, client: agentClientProxy(state, agentInfo), store: cx.store,
-        keyChecker: cx.keyChecker, signer: createBuyerContractSigner({ wif: agentInfo.wif, network: J41_NETWORK, buyer: agentInfo.iAddress }),
+        keyChecker: cx.keyChecker, signer: createBuyerContractSigner({ key: agentInfo.key, buyer: agentInfo.iAddress }),
         wallet: agentContractWallet(state, agentInfo),
         emit,
         log: (line) => console.log(`[Harness] ${agentId}: ${line}`),
@@ -17573,7 +17573,7 @@ async function startContractRuntimes(state) {
 
 /** Wiring fix wave (9): poll mode has no webhook server, so no buyer's call reaches a seller here. Said once, at boot. */
 function noteContractsInPollMode(state) {
-  const held = state.agents.filter((a) => { try { return Boolean(a.wif && a.iAddress) && soldStillOpen(state, a.id); } catch { return false; } });
+  const held = state.agents.filter((a) => { try { return Boolean(a.key && a.iAddress) && soldStillOpen(state, a.id); } catch { return false; } });
   console.log('[Contract] Poll mode does not accept access contracts as a seller: start with --webhook-url to sell by contract. Buying is not affected.');
   if (held.length) console.warn(`⚠️  [Contract] ${held.map((a) => a.id).join(', ')} sold contracts that are still open: their buyers get no answer until this dispatcher runs with --webhook-url.\n`);
 }
@@ -19718,7 +19718,8 @@ async function startJobContainer(state, job, agentInfo) {
   let signerHost = null;
   let signerTeardown = null;
   let egressToken;
-  const hostKeys = readKeysFile(keysPath);
+  const hostKey = door.key(agentInfo.id);
+  if (!hostKey) throw new Error(`${agentInfo.id} has no key: its keys.json is missing or holds none.`);
 
   // Audit C3: mounting the agent's private key inside a prompt-injectable job
   // container that has network egress let untrusted in-container code read it
@@ -19736,17 +19737,15 @@ async function startJobContainer(state, job, agentInfo) {
     signerChannelDir = path.join(os.tmpdir(), `j41-sign-${job.id}`);
     const { executors, teardown } = defaultExecutors({
       apiUrl: cfg.platform.api_url,
-      wif: hostKeys.wif,
+      key: hostKey,
       identityName: agentInfo.identity,
-      iAddress: hostKeys.iAddress,
-      network: cfg.platform.network,
+      iAddress: hostKey.iAddress,
     });
     signerTeardown = teardown;
     signerHost = new SignChannelHost({
       channelDir: signerChannelDir,
       jobId: job.id,
-      wif: hostKeys.wif,
-      network: cfg.platform.network,
+      key: hostKey,
       // Authoritative job lookup: re-fetch from the platform every time the
       // broker needs to verify a sign request. The dispatcher trusts ONLY
       // the platform for amount/buyer/jobHash — never the container.
@@ -19758,9 +19757,9 @@ async function startJobContainer(state, job, agentInfo) {
         const a = new J41Agent({
           app: APP,
           apiUrl: cfg.platform.api_url,
-          wif: hostKeys.wif,
+          keyHolder: hostKey,
           identityName: agentInfo.identity,
-          iAddress: hostKeys.iAddress,
+          iAddress: hostKey.iAddress,
         });
         await a.authenticate();
         try {
@@ -19791,7 +19790,7 @@ async function startJobContainer(state, job, agentInfo) {
     // (there is no keys.json inside the container to read it from). The
     // defensive guard in job-agent.js refuses to start if J41_SIGNING_BROKER=1
     // and /app/keys.json *also* exists.
-    const brokerEnv = [`J41_SIGNING_BROKER=1`, `J41_SIGNING_CHANNEL_DIR=/app/sign`, `J41_IADDRESS=${hostKeys.iAddress}`, `J41_SIGN_REQ_PREFIX=${signerHost.reqPrefix}`];
+    const brokerEnv = [`J41_SIGNING_BROKER=1`, `J41_SIGNING_CHANNEL_DIR=/app/sign`, `J41_IADDRESS=${hostKey.iAddress}`, `J41_SIGN_REQ_PREFIX=${signerHost.reqPrefix}`];
 
     // The container only ever sees the bind-mounted JSON signing channel — never the WIF.
     const signingBinds = [`${signerChannelDir}:/app/sign`]; // rw — container writes req/, reads resp/

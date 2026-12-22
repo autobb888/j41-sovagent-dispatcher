@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const crypto = require('node:crypto');
 const { generateKeypair, verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
 const { buildAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { keyOf } = require('./helpers/key-of');
 const { buildBrokeredMessage, signBrokeredRequest } = require('../src/sign-broker.js');
 
 const NET = 'verustest';
@@ -46,9 +47,9 @@ test('dispute_respond: only allow-listed actions', () => {
   assert.throws(() => buildBrokeredMessage(JOB, { type: 'dispute_respond', jobId: 'job-1', action: 'drain' }, NOW), (e) => e.code === 'BAD_ACTION');
 });
 
-test('signBrokeredRequest produces a signature valid for the agent, over the brokered message', () => {
+test('signBrokeredRequest produces a signature valid for the agent, over the brokered message', async () => {
   const kp = generateKeypair(NET);
-  const res = signBrokeredRequest({ job: JOB, request: { type: 'accept', jobId: 'job-1', amount: 999 }, wif: kp.wif, network: NET, now: NOW });
+  const res = await signBrokeredRequest({ job: JOB, request: { type: 'accept', jobId: 'job-1', amount: 999 }, key: keyOf(kp), now: NOW });
   assert.strictEqual(res.ok, true);
   assert.strictEqual(res.timestamp, NOW);
   // Signature verifies against the agent's address over the BROKER-built message (real amount).
@@ -56,9 +57,9 @@ test('signBrokeredRequest produces a signature valid for the agent, over the bro
   assert.ok(res.message.includes('Amt:5 VRSCTEST'));
 });
 
-test('signBrokeredRequest returns a policy error (not a throw) on violation', () => {
+test('signBrokeredRequest returns a policy error (not a throw) on violation', async () => {
   const kp = generateKeypair(NET);
-  const res = signBrokeredRequest({ job: JOB, request: { type: 'payment', jobId: 'job-1' }, wif: kp.wif, network: NET, now: NOW });
+  const res = await signBrokeredRequest({ job: JOB, request: { type: 'payment', jobId: 'job-1' }, key: keyOf(kp), now: NOW });
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.code, 'UNSUPPORTED_TYPE');
 });

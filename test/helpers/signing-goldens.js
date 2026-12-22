@@ -18,6 +18,7 @@ const { manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const contractTexts = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { buildPayment } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
+const { keyOf } = require('./key-of');
 const { expectedStatusMessage } = require('../../src/availability');
 const { buildBountyApplyMessage } = require('../../src/bounty-apply');
 const { buildBountyAwardMessage } = require('../../src/bounty-award');
@@ -98,20 +99,20 @@ async function makeText(kind, args) {
     return { text, signature: sent.signature };
   }
   if (what === 'broker') {
-    const r = await broker.signBrokeredRequest({ job: args.job, request: args.request, wif: goldenWif(), network: 'verustest', now: args.timestamp });
+    const r = await broker.signBrokeredRequest({ job: args.job, request: args.request, key: keyOf({ wif: goldenWif() }), now: args.timestamp });
     return { text: r.message, signature: r.signature };
   }
   if (what === 'broker text') {
-    const r = await broker.signGenericMessage({ message: args.text, wif: goldenWif(), network: 'verustest' });
+    const r = await broker.signGenericMessage({ message: args.text, key: keyOf({ wif: goldenWif() }) });
     return { text: args.text, signature: r.signature };
   }
   if (what === 'seller contract') {
     const line = contractTexts[args.builder](args.params);
-    return { text: line, signature: await broker.createContractSigner({ wif: goldenWif(), network: 'verustest', seller: args.seller }).signMessage(line) };
+    return { text: line, signature: await broker.createContractSigner({ key: keyOf({ wif: goldenWif() }), seller: args.seller }).signMessage(line) };
   }
   if (what === 'buyer contract') {
     const line = contractTexts[args.builder](args.params);
-    return { text: line, signature: await broker.createBuyerContractSigner({ wif: goldenWif(), network: 'verustest', buyer: args.buyer }).signMessage(line) };
+    return { text: line, signature: await broker.createBuyerContractSigner({ key: keyOf({ wif: goldenWif() }), buyer: args.buyer }).signMessage(line) };
   }
   throw new Error(`no call for ${kind}`);
 }
@@ -119,7 +120,7 @@ async function makeText(kind, args) {
 /** The seller's intake binding and its freshness statement: signatures of the identity, bound to a height. */
 async function makeBound({ builder, params, seller, blockHeight }) {
   const text = contractTexts[builder](params);
-  const signer = broker.createIntakeSigner({ wif: goldenWif(), network: 'verustest', seller, getHeight: async () => blockHeight });
+  const signer = broker.createIntakeSigner({ key: keyOf({ wif: goldenWif() }), seller, getHeight: async () => blockHeight });
   return { text, signature: await signer.signdata(text) };
 }
 

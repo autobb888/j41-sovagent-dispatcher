@@ -75,34 +75,32 @@ class SignChannelHost {
    * @param {string} opts.jobId        The job this channel is bound to. Any
    *                                   brokered request with a different jobId
    *                                   is rejected as JOB_MISMATCH.
-   * @param {string} opts.wif          Agent's WIF. Held in closure; never logged
-   *                                   or written to disk.
-   * @param {'verus'|'verustest'} [opts.network]
+   * @param {object} opts.key          The agent's key handle (src/signer): it signs and
+   *                                   never gives the key out.
    * @param {() => Promise<object>} opts.getJob  Async closure that returns the
    *                                   authoritative job record (id, jobHash,
    *                                   buyerVerusId, amount, currency). The
    *                                   dispatcher implements this against the
    *                                   platform API — NEVER trust the request
    *                                   for any of these fields.
-   * @param {Record<string, (params: object, ctx: { wif: string, network: string, jobId: string, getJob: () => Promise<object> }) => Promise<object>>} [opts.executors]
+   * @param {Record<string, (params: object, ctx: { key: object, jobId: string, getJob: () => Promise<object> }) => Promise<object>>} [opts.executors]
    *                                   Named host-side executors for the
    *                                   `executeOnChain` channel method. The
    *                                   container can only invoke executors that
    *                                   are explicitly registered here (default-
    *                                   deny). Each executor receives the
    *                                   request `params` plus a `ctx` with the
-   *                                   WIF + network + jobId + getJob lookup so
+   *                                   key handle + jobId + getJob lookup so
    *                                   it can build/broadcast on-chain ops
-   *                                   without the container ever seeing the
-   *                                   WIF. Throwing from an executor returns
+   *                                   for the container. Throwing from an executor returns
    *                                   `{ ok: false, error: { code: 'EXECUTOR_ERROR', message } }`.
    * @param {(line: string) => void} [opts.log]  Structured-log sink.
    */
-  constructor({ channelDir, jobId, wif, network = 'verustest', getJob, executors, log }) {
+  constructor({ channelDir, jobId, key, getJob, executors, log }) {
     if (!channelDir) throw new Error('SignChannelHost: channelDir required');
     if (!jobId) throw new Error('SignChannelHost: jobId required');
-    if (typeof wif !== 'string' || wif.length === 0) {
-      throw new Error('SignChannelHost: wif required');
+    if (!key || typeof key.signMessage !== 'function') {
+      throw new Error('SignChannelHost: key required');
     }
     if (typeof getJob !== 'function') {
       throw new Error('SignChannelHost: getJob(closure) required');
@@ -111,8 +109,7 @@ class SignChannelHost {
     this.reqDir = path.join(channelDir, 'req');
     this.respDir = path.join(channelDir, 'resp');
     this.jobId = jobId;
-    this._wif = wif;
-    this.network = network;
+    this._key = key;
     this.getJob = getJob;
     this.executors = executors || {};
     this.log = log || (() => {});
@@ -435,11 +432,7 @@ class SignChannelHost {
     const params = req.params || {};
 
     if (method === 'signMessage') {
-      const result = signGenericMessage({
-        message: params.message,
-        wif: this._wif,
-        network: this.network,
-      });
+      const result = await signGenericMessage({ message: params.message, key: this._key });
       if (!result.ok) return { ok: false, error: { code: result.code, message: result.reason } };
       return { ok: true, result: { signature: result.signature } };
     }
@@ -460,8 +453,7 @@ class SignChannelHost {
         };
       }
       const ctx = {
-        wif: this._wif,
-        network: this.network,
+        key: this._key,
         jobId: this.jobId,
         getJob: this.getJob,
       };
@@ -491,12 +483,7 @@ class SignChannelHost {
           error: { code: 'CHANNEL_JOB_MISMATCH', message: `channel is bound to ${this.jobId}, request asked for ${params.jobId}` },
         };
       }
-      const result = signBrokeredRequest({
-        job,
-        request: params,
-        wif: this._wif,
-        network: this.network,
-      });
+      const result = await signBrokeredRequest({ job, request: params, key: this._key });
       if (!result.ok) return { ok: false, error: { code: result.code, message: result.reason } };
       return {
         ok: true,

@@ -4,6 +4,7 @@
 // answering relayed calls. A test file must sandbox HOME before requiring this (spend-policy reads it at load).
 const crypto = require('node:crypto');
 
+const { keyOf } = require('./key-of');
 const { createBuyerEngine } = require('../../src/access-contract-buyer');
 const { createContractStore } = require('../../src/access-contract-store');
 const { createBuyerContractSigner } = require('../../src/sign-broker');
@@ -360,7 +361,7 @@ async function buyerWorld({
   // The seller posts its checkpoints and statements to the same Junction41.
   w.client.postContractCheckpoint = t.client.postContractCheckpoint;
   w.client.postContractStatement = t.client.postContractStatement;
-  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const signer = createBuyerContractSigner({ key: keyOf({ wif: w.buyerKey.wif }), buyer: BUYER });
   t.keyChecker = {
     checkIdentity: async (i) => (i === SELLER
       ? { ok: true, state: { primaryaddresses: [w.sellerKey.address, PAY], minimumsignatures: 1 } }

@@ -65,7 +65,7 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {object} o
  * @param {string} o.iAddress - the seller's i-address
  * @param {string} o.address - the R-address of the agent's key (a primary address, so a pay address)
- * @param {string} o.wif - the agent's key; it goes only to the constrained signers
+ * @param {object} o.key - the agent's key handle (src/signer); it goes only to the constrained signers
  * @param {object} o.client - the agent's signed-in Junction41 client (getContract, acceptContract, putKeyBinding, …)
  * @param {{getIdentityAt?: Function}} o.chainvue - chainvue, when configured (unconfigured: every key check fails closed)
  * @param {object} [o.scanGate] - 2B Task 3: the dispatcher's one dataset scan gate (the door's); none, no data contract
@@ -75,7 +75,7 @@ async function sellerListing({ client, iAddress, payAddresses, listingId }) {
  * @param {object} [o.countCache] - 2B Task 3 fix round 1 (M1): the dispatcher's count cache, shared with the door
  */
 function createContractRuntime({
-  iAddress, address, wif, network, agentDir, keystore, client, chainvue = {}, txCheck = null,
+  iAddress, address, key, agentDir, keystore, client, chainvue = {}, txCheck = null,
   now = () => Math.floor(Date.now() / 1000), log = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval,
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, upstreamConfig = () => null, upstream = null,
   // 1D Task 5: the agent's one contract context (createContractContexts), shared with its buyer engine. Without it the
@@ -85,6 +85,7 @@ function createContractRuntime({
   emit = () => {},
   scanGate = null, countCache = null, gate = null,
 }) {
+  const { network } = key;
   const intakeStore = createIntakeStore(agentDir, { keystore });
   const store = context ? context.store : createContractStore(agentDir, { keystore, setIntervalFn, clearIntervalFn });
   const j41 = j41Source(client);
@@ -96,7 +97,7 @@ function createContractRuntime({
   const nodeLag = createNodeLag({ source: chainvue, j41, now });
   const engine = createSellerEngine({
     seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, nodeLag, now, log,
-    signer: createContractSigner({ wif, network, seller: iAddress }),
+    signer: createContractSigner({ key, seller: iAddress }),
     listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
     localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
     random: crypto.randomBytes, emit,
@@ -127,7 +128,7 @@ function createContractRuntime({
       .then(() => { const r = store.get(rec.nonce); if (r && r.state === 'active') readAt.delete(rec.id); })
       .catch((e) => log(`contracts: reading contract ${rec.id} again failed: ${String((e && e.message) || e).slice(0, 200)}`));
   }
-  const intakeSigner = createIntakeSigner({ wif, network, seller: iAddress, getHeight: () => j41.getHeight() });
+  const intakeSigner = createIntakeSigner({ key, seller: iAddress, getHeight: () => j41.getHeight() });
 
   async function tick() {
     const t = now();

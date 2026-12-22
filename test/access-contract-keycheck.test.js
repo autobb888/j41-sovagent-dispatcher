@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const kc = require('../src/access-contract-keycheck');
 const intake = require('../src/access-contract-intake');
 const { createIntakeSigner } = require('../src/sign-broker');
@@ -42,7 +43,7 @@ function sources(state, { cv = state, j41 = state, cvThrows = false, cvHeight = 
 async function seller() {
   const key = testKey();
   const store = intake.createIntakeStore(tmpDir(), { keystore: { isUnlocked: () => false } });
-  const signer = createIntakeSigner({ wif: key.wif, network: 'verustest', seller: SELLER, getHeight: async () => H });
+  const signer = createIntakeSigner({ key: keyOf({ wif: key.wif }), seller: SELLER, getHeight: async () => H });
   const sign = async (cur, now, { freshTs = now } = {}) => {
     const t = intake.buildIntakeTexts({ seller: SELLER, intake: cur, now });
     const fresh = freshTs === now ? t.fresh

@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const { createServeEngine } = require('../src/access-contract-serve');
 const { createDataHandler, agentDatasets, sellsDataByContract, unservableReason, MAX_QUERY_ROWS, MAX_ANSWER_BYTES, QUERY_BODY_MAX } = require('../src/contract-data-handler');
 const { createScanGate } = require('../src/dataset-door');
@@ -770,7 +771,7 @@ test('the runtime: a data seller accepts on its own datasets config and Junction
   const gate = createScanGate({ max: 1, queue: 0 });
   const NOW = Math.floor(Date.now() / 1000);
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW, scanGate: gate,
     setIntervalFn: () => ({ unref() {} }), clearIntervalFn: () => {},
   });
@@ -816,7 +817,7 @@ test('the CLI starts a contract runtime for a data seller whose published catalo
   const cli = require('../src/cli.js');
   const sellerKey = testKey();
   const client = runtimeClient({ sellerKey, buyerKey: testKey() });
-  const agentInfo = { id: `data-rt-${process.pid}`, wif: sellerKey.wif, iAddress: SELLER, address: sellerKey.address };
+  const agentInfo = { id: `data-rt-${process.pid}`, key: keyOf(sellerKey), iAddress: SELLER, address: sellerKey.address };
   const state = { agents: [agentInfo], _testAgentSession: { client }, emitEvent: () => {} };
   const dir = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id);
   fs.mkdirSync(path.join(dir, 'datasets'), { recursive: true });
@@ -1102,7 +1103,7 @@ async function runtimeWorld() {
   const dir = await agentDir({ records: [catalogRecord()], local: [localEntry()] });
   const NOW = Math.floor(Date.now() / 1000);
   const rt = createContractRuntime({
-    iAddress: SELLER, address: sellerKey.address, wif: sellerKey.wif, network: 'verustest', agentDir: dir,
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: dir,
     keystore: { isUnlocked: () => false }, client, chainvue: kc.j41Source(client), now: () => NOW, scanGate: createScanGate(),
     setIntervalFn: () => ({ unref() {} }), clearIntervalFn: () => {},
   });

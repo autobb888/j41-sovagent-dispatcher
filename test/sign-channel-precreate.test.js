@@ -16,6 +16,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 
+const { keyOf } = require('./helpers/key-of');
 const { SignChannelHost, POLL_INTERVAL_MS } = require('../src/sign-channel-host.js');
 const { SignChannelClient } = require('../src/sign-channel-client.js');
 
@@ -30,8 +31,7 @@ async function makeHost() {
     log: (line) => logs.push(line),
     channelDir,
     jobId: 'job-precreate',
-    wif: FAKE_WIF,
-    network: NET,
+    key: keyOf({ wif: FAKE_WIF }),
     getJob: async () => ({ id: 'job-precreate', jobHash: 'a'.repeat(64) }),
     executors: {
       ping: async () => {

@@ -14,6 +14,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
+const { keyOf } = require('./helpers/key-of');
 const SP = require('../src/spend-policy');
 const { createBuyerEngine } = require('../src/access-contract-buyer');
 const { createContractStore } = require('../src/access-contract-store');
@@ -405,7 +406,7 @@ test('after a restart, requestContract with an unfinished localId resumes that p
 
 test('the buyer signer signs only this buyer\'s model request with SovGuard off', async () => {
   const w = await world();
-  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const signer = createBuyerContractSigner({ key: keyOf({ wif: w.buyerKey.wif }), buyer: BUYER });
   const base = {
     nonce: 'ab'.repeat(32), buyer: BUYER, seller: SELLER, listing: 'svc-model-1', dataset: null, kind: 'model', mode: 'metered_term',
     term: 30, termsHash: TERMS_HASH, price: '1', currency: 'VRSCTEST', pay: PAY, fee: '0.05', feePay: FEE, buyerKey: '01'.repeat(32),
@@ -423,7 +424,7 @@ test('the buyer signer signs only this buyer\'s model request with SovGuard off'
 
 test('2B Task 4: the buyer signer signs a data request naming a well-formed dataset, and no other data or kind', async () => {
   const w = await world();
-  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const signer = createBuyerContractSigner({ key: keyOf({ wif: w.buyerKey.wif }), buyer: BUYER });
   const base = {
     nonce: 'ab'.repeat(32), buyer: BUYER, seller: SELLER, listing: 'svc-data-1', dataset: 'apples', kind: 'data', mode: 'metered_term',
     term: 30, termsHash: TERMS_HASH, price: '1', currency: 'VRSCTEST', pay: PAY, fee: '0.05', feePay: FEE, buyerKey: '01'.repeat(32),
@@ -443,7 +444,7 @@ test('2B Task 4: the buyer signer signs a data request naming a well-formed data
 
 test('1F: the buyer signer signs a dispute text, and nothing shaped like one that is not', async () => {
   const w = await world();
-  const signer = createBuyerContractSigner({ wif: w.buyerKey.wif, network: 'verustest', buyer: BUYER });
+  const signer = createBuyerContractSigner({ key: keyOf({ wif: w.buyerKey.wif }), buyer: BUYER });
   const { buildContractDisputeText, buildContractDisputeAnswerText } = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
   const d = { nonce: 'ab'.repeat(32), basis: 'count', buyerUnits: 10, sellerUnits: 12, evidence: 'cd'.repeat(32), ts: NOW };
   assert.match(await signer.signMessage(buildContractDisputeText(d)), /\S/);

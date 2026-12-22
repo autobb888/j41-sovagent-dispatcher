@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./helpers/key-of');
 const intake = require('../src/access-contract-intake');
 const { createIntakeSigner } = require('../src/sign-broker');
 const { verifySigndataOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
@@ -95,7 +96,7 @@ test('publishing signs both texts through the signer (never a WIF) and sends the
 
 test('the intake signer signs only this seller\'s intake binding and freshness statement, verifiably', async () => {
   const key = testKey();
-  const signer = createIntakeSigner({ wif: key.wif, network: 'verustest', seller: SELLER, getHeight: async () => 1359466 });
+  const signer = createIntakeSigner({ key: keyOf({ wif: key.wif }), seller: SELLER, getHeight: async () => 1359466 });
   const store = intake.createIntakeStore(tmpDir(), { keystore: plainKeystore() });
   const cur = await intake.currentIntake({ store, seller: SELLER, now: T0 });
   const t = intake.buildIntakeTexts({ seller: SELLER, intake: cur, now: T0 });

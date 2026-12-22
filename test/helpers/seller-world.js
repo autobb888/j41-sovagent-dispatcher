@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { keyOf } = require('./key-of');
 const { createSellerEngine } = require('../../src/access-contract-seller');
 const { createContractStore } = require('../../src/access-contract-store');
 const { createContractSigner } = require('../../src/sign-broker');
@@ -119,7 +120,7 @@ async function world({ maxContracts = 2, listingOver = {}, txCheck = null, nodeL
     keyChecker: { checkIdentity: async (iaddr) => (buyers.has(iaddr)
       ? { ok: true, state: { primaryaddresses: [buyers.get(iaddr).address], minimumsignatures: 1 } }
       : { ok: false, reason: 'chain_mismatch' }) },
-    signer: createContractSigner({ wif: sellerKey.wif, network: 'verustest', seller: SELLER }),
+    signer: createContractSigner({ key: keyOf({ wif: sellerKey.wif }), seller: SELLER }),
     listing: async (id) => (id === 'svc-model-1' ? { termsHash: TERMS_HASH, terms: { capacity: { maxContracts, maxConcurrent: 2 } }, payAddresses: [PAY], sovguard: false, ...listingOver } : null),
     localDataset: (id) => datasets.local.get(id) || null, payAddresses: [PAY],
     now, log: (l) => logs.push(l), txCheck, ...(nodeLag ? { nodeLag } : {}), emit: (type, data) => events.push({ type, data }),

@@ -19,6 +19,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { world, SELLER, NOW, DATASET, plainKeystore } = require('./helpers/seller-world');
+const { keyOf } = require('./helpers/key-of');
 const { createContractStore } = require('../src/access-contract-store');
 const { createContractSigner } = require('../src/sign-broker');
 const { ownerRoutes } = require('../src/harness-owner');
@@ -43,7 +44,7 @@ async function sold({ kind = 'data', state = 'active', w = null } = {}) {
 
 test('the seller signer signs its own end (By:seller, seller_revoked) and no other end', async () => {
   const w = await world();
-  const signer = createContractSigner({ wif: w.sellerKey.wif, network: 'verustest', seller: SELLER });
+  const signer = createContractSigner({ key: keyOf({ wif: w.sellerKey.wif }), seller: SELLER });
   const nonce = 'ab'.repeat(32);
   const text = endText(nonce);
   assert.equal(text, `J41-CONTRACT-END|v:1|Nonce:${nonce}|By:seller|Reason:seller_revoked|Ts:${NOW}`);
