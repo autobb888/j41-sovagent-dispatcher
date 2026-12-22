@@ -25,6 +25,9 @@ async function standInModel(t) {
     let body = '';
     for await (const c of req) body += c;
     const asked = body ? JSON.parse(body).messages?.at(-1)?.content : '';
+    // No model answers at once. If one does, its answer is lost: Junction41's chat refuses a second message within 200 ms
+    // ("Sending too fast"), and the worker doesn't send it again (report of block 3a).
+    await new Promise((r) => { setTimeout(r, 500); });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
   });

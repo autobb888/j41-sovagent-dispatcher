@@ -42,10 +42,11 @@ test('Junction41 stops in the middle: before the seller answers, and while a pay
   });
 
   // The payment leaves, and Junction41 is killed before it can be told or see a block with it.
+  const paidBy = () => rig.node.paidTo(seller.iAddress).filter((p) => p.from === buyer.address);
   const paying = buyer.command('pay', 'ben', jobId, '--yes', '--json');
   await step('the payment leaves, and Junction41 is killed', async () => {
     rig.node.holdBlocks = true;
-    await until('the payment', () => rig.node.broadcasts.some((b) => rig.node.tx(b.txid).vout.some((o) => o.scriptPubKey.addresses?.[0] === seller.iAddress)));
+    await until('the payment', () => paidBy().length === 1);
     await rig.j41.stop('SIGKILL');
     rig.node.holdBlocks = false;
   });
@@ -55,7 +56,7 @@ test('Junction41 stops in the middle: before the seller answers, and while a pay
   const sale = await step('the payment that came in time is found', () => untilStage(rig, jobId, 'released', CATCHES_UP));
   assert.equal(sale.status, 'delivered');
   const paid = await step('pay again pays nothing', () => pay(buyer, jobId));
-  assert.equal(rig.node.paidTo(seller.iAddress).filter((p) => p.from === buyer.address).length, 1, 'one payment');
+  assert.equal(paidBy().length, 1, 'one payment');
   assert.equal(paid.txid, sale.payment_txid);
   const { file } = await step('open', () => open(buyer, jobId));
   assert.deepEqual(rowsIn(file), redRows(7));

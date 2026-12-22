@@ -65,4 +65,13 @@ async function disputeWithKey(rig, buyer, jobId, reason) {
   return client.disputeJob(jobId, reason, signMessage(buyer.wif, buildDisputeMessage(jobHash, reason, timestamp), 'verustest'), timestamp, { saleKey: await keyOf(buyer, jobId) });
 }
 
-module.exports = { deliverByHand, disputeWithKey, purchaseOf };
+/**
+ * The buyer's program keeps the first delivery, and never asks for another one: `data-open` fails with DATA_WRONG on the data
+ * that was sent again. TODO (block 2): take this out when it asks for the delivery that counts now.
+ */
+function forgetDelivery(buyer, jobId) {
+  const { seller, sale } = purchaseOf(buyer, jobId);
+  fs.rmSync(path.join(buyer.agentDir, 'data-purchases', `${seller}-${sale}`), { recursive: true, force: true });
+}
+
+module.exports = { deliverByHand, forgetDelivery, disputeWithKey, purchaseOf };

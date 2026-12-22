@@ -7,8 +7,21 @@ Junction41, Postgres, a seller's and a buyer's dispatcher, as the processes that
 export PATH=/home/bigbox/.local/node/bin:$PATH
 sh test/whole/build.sh                 # once for each state of Junction41: a built copy in /dev/shm/j41-rig/j41
 node --test test/whole/sale.test.js    # one run; name the files, never `node --test` alone
+node test/whole/large.js               # the largest orders: seconds and memory of each process
 node test/whole/serve.js               # the rig for a browser; Ctrl+C ends it and what it started
 ```
+
+| File | What runs |
+|---|---|
+| `sale.test.js` | From the price to the opened data: rows with a root and without, the whole, a file |
+| `stops.test.js` | The seller stops after sealing; Junction41 stops for 3 hours, is killed, and stays away for 30 |
+| `late.test.js` | Never paid, paid within the extra day, and paid too late: the refund, once |
+| `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund |
+| `ordinary.test.js` | An ordinary hire with 2.38.0 and with this dispatcher as the seller, contracts on and off |
+
+`ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
+skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
+`by-hand.js` does what the dispatcher has no command for yet; see its TODO.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 

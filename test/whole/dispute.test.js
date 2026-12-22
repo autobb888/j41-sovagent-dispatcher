@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRig, canRun, until } = require('./rig');
 const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hireAndKill, pay, open, rowsIn } = require('./scene');
-const { deliverByHand, disputeWithKey } = require('./by-hand');
+const { deliverByHand, forgetDelivery, disputeWithKey } = require('./by-hand');
 
 const wrong = (text) => text.replace('row 1"', 'row 9"');
 const RED = ['--where', 'color:eq:red', '--limit', '4'];
@@ -42,6 +42,7 @@ test('wrong data: refused by the buyer, found wrong by Junction41, sent again; a
   }));
   await step('the seller sends the right data', () => deliverByHand(rig, seller, buyer, first, { delivery: 2 }));
   assert.equal((await saleOf(rig, first)).status, 'delivered');
+  forgetDelivery(buyer, first);
   const { file } = await step('the buyer opens the second delivery', () => open(buyer, first));
   assert.deepEqual(rowsIn(file), [1, 3, 5, 7].map(rowOf));
 
@@ -50,7 +51,7 @@ test('wrong data: refused by the buyer, found wrong by Junction41, sent again; a
   await step('and disputes them', () => disputeWithKey(rig, other, second, 'One row is another one'));
   await step('the seller has a day', () => until('rework', async () => (await saleOf(rig, second)).status === 'rework'));
   await step('the seller sends wrong rows once more', () => deliverByHand(rig, seller, other, second, { delivery: 2, cheat: wrong }));
-  await step('the buyer refuses them, and disputes them', async () => { await refused(other, second); await disputeWithKey(rig, other, second, 'The same row is wrong again'); });
+  await step('the buyer refuses them, and disputes them', async () => { forgetDelivery(other, second); await refused(other, second); await disputeWithKey(rig, other, second, 'The same row is wrong again'); });
   await step('the seller owes the money', () => until('the default', async () => {
     const { status } = await saleOf(rig, second);
     const [owed] = await rig.sql('SELECT * FROM stranded_refunds WHERE job_id = $1', [second]);

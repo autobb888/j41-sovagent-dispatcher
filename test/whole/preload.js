@@ -11,6 +11,7 @@
  *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it.
  */
 const fs = require('node:fs');
+const http = require('node:http');
 const Module = require('node:module');
 const net = require('node:net');
 
@@ -37,6 +38,12 @@ if (clockFile) {
   }
   // `Date()` without `new` gives a text.
   globalThis.Date = new Proxy(RigDate, { apply: () => new RigDate().toString() });
+  // Node writes the header `Date` of an answer by a clock of its own, and a dispatcher compares it with its own time.
+  const { emit } = http.Server.prototype;
+  http.Server.prototype.emit = function withRigDate(event, ...args) {
+    if (event === 'request') args[1].setHeader('Date', new Date().toUTCString());
+    return emit.call(this, event, ...args);
+  };
 }
 
 const isRigName = (name) => /^[a-z0-9-]+\.rig\.test$/i.test(String(name));
