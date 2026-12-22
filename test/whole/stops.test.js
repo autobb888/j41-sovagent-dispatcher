@@ -18,9 +18,9 @@ test('the seller stops after sealing: the buyer pays and gets everything', OPTIO
   await step('pay', () => pay(buyer, jobId));
   const { file } = await step('open', () => open(buyer, jobId));
   assert.deepEqual(rowsIn(file), redRows(9));
-  // Its first start after that has nothing to do for this sale, and says so to nobody as a fault.
+  // It hears so from Junction41's webhook or from its own poll, whichever comes first, and has nothing to do.
   await step('the seller\'s dispatcher starts again', () => seller.start());
-  await step('the seller hears that it is paid', () => until('job.released at the seller', () => /released/.test(seller.said()) || seller.read(`agents/sue/datasets/sales/${jobId}.json`)?.step === 'released'));
+  await step('the seller hears that it is sold', () => until('its log to say so', () => seller.said().includes(`[Sale] ${jobId}: sold for `)));
 });
 
 test('Junction41 stops in the middle: before the seller answers, and while a payment is on its way', OPTIONS, async (t) => {
