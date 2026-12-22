@@ -278,7 +278,7 @@ async function liveShieldProof(opts) {
       lightwalletdUrl: opts.lightwalletdUrl,
       rAddress: opts.rAddress,
       outputScriptHex: opts.outputScriptHex,
-      wif: opts.wif,
+      key: opts.key,
       yes: opts.yes === true,
     }, makeDeps(opts));
   } catch (error) {

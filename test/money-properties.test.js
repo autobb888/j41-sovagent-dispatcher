@@ -23,6 +23,7 @@ const {
 const {
   summarizeUtxos, writesAffordable, planFeeSweep, executeFeeSweep, FEE_SATS,
 } = require('../src/fee-tank.js');
+const { keyOf } = require('./helpers/key-of');
 const { classifyInboxFailure, isFundingFailure } = require('../src/inbox-deadletter.js');
 
 // ── deterministic PRNG (mulberry32) ────────────────────────────────────────
@@ -225,9 +226,9 @@ test('property: executeSend NEVER signs or broadcasts a non-R-address input', as
     const utxos = Array.from({ length: 1 + Math.floor(r() * 4) }, () => randomUtxo(r));
     let built = false, cast = false;
     const res = await executeSend({
-      buildPayment: () => { built = true; return 'aa'; },
+      key: keyOf({ wif: 'W' }, { buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
       broadcast: async () => { cast = true; return { txid: 'x' }; },
-      wif: 'W', network: 'verustest', rAddress: R,
+      rAddress: R,
       toAddress: pick(r, [R, 'RDest', null]),
       utxos, amountSats: pick(r, [1, 100000, NaN, -1]),
     });
@@ -246,9 +247,9 @@ test('property: executeFeeSweep NEVER signs or broadcasts an R-address input', a
     const utxos = Array.from({ length: 1 + Math.floor(r() * 4) }, () => randomUtxo(r));
     let built = false, cast = false;
     await executeFeeSweep({
-      buildPayment: () => { built = true; return 'aa'; },
+      key: keyOf({ wif: 'W' }, { buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
       broadcast: async () => { cast = true; return { txid: 'x' }; },
-      wif: 'W', network: 'verustest', rAddress: R,
+      rAddress: R,
       sweepableUtxos: utxos, amountSats: pick(r, [1, 100000, NaN]),
     });
     const hasTankInput = utxos.some(u => !u || !u.address || u.address === R);

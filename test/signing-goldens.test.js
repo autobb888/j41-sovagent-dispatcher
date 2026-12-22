@@ -20,7 +20,7 @@ test('the stored signatures hold', async () => {
   for (const { kind, args, text, signature } of goldens.bound) assert.deepEqual(await g.makeBound(args), { text, signature }, kind);
   for (const { kind, args, params, rawhex, txid } of goldens.payments) assert.deepEqual(JSON.parse(JSON.stringify(await g.makePayment(kind, args))), { params, rawhex, txid }, kind);
   for (const { kind, args, rawhex } of goldens.identities) assert.equal(g.makeIdentity(args), rawhex, kind);
-  for (const { kind, args, signed } of goldens.shieldedInputs) assert.deepEqual(g.makeShielded(args), { ok: true, hex: signed }, kind);
+  for (const { kind, args, signed } of goldens.shieldedInputs) assert.deepEqual(await g.makeShielded(args), { ok: true, hex: signed }, kind);
 });
 
 test('a key handle gives the stored bytes, the SDK\'s and ours', () => assertHandleGives((network) => keyOf({ wif: g.goldenWif(network), network })));

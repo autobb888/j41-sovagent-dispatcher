@@ -181,26 +181,22 @@ function planFeeSweep({
 /**
  * Execute one agent's sweep. Impure, but every dependency is a parameter.
  *
- * `buildPayment` and `broadcast` are injected so this is testable with fakes and
+ * `key` (the sovagent's key handle) and `broadcast` are injected so this is testable with fakes and
  * so the SDK stays a lazy require at the call site (repo convention).
  *
  * Never throws — returns a result object. A sweep failure must not break the
  * caller's loop over the other agents.
  */
 async function executeFeeSweep({
-  buildPayment,
+  key,
   broadcast,
-  wif,
-  network,
   rAddress,
   sweepableUtxos,
   amountSats,
   txFeeSats = FEE_SATS,
 }) {
-  if (typeof buildPayment !== 'function' || typeof broadcast !== 'function') {
-    return { swept: false, reason: 'missing buildPayment/broadcast' };
-  }
-  if (!wif || !rAddress) return { swept: false, reason: 'missing wif/rAddress' };
+  if (!key || typeof broadcast !== 'function') return { swept: false, reason: 'missing key/broadcast' };
+  if (!rAddress) return { swept: false, reason: 'missing rAddress' };
   if (!Array.isArray(sweepableUtxos) || sweepableUtxos.length === 0) {
     return { swept: false, reason: 'nothing to sweep' };
   }
@@ -214,14 +210,12 @@ async function executeFeeSweep({
 
   let hex;
   try {
-    hex = buildPayment({
-      wif,
+    ({ rawhex: hex } = await key.buildPayment({
       toAddress: rAddress,
       amount: amountSats / 1e8, // buildPayment takes VRSC, not satoshis
       utxos: sweepableUtxos,
       fee: txFeeSats,
-      network,
-    });
+    }));
   } catch (e) {
     return { swept: false, reason: `build failed: ${e && e.message}` };
   }

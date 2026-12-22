@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
+const { keyOf } = require('./helpers/key-of');
 
 const {
   FEE_SATS,
@@ -128,15 +129,18 @@ test('the floor is configurable, not hardcoded', () => {
 // executeFeeSweep — the invariant that makes this work at a zero balance
 // ---------------------------------------------------------------------------
 
+/** A key whose builder is this function. */
+const keyThat = (buildPayment) => keyOf({ wif: 'W' }, { buildPayment: async (p) => ({ rawhex: buildPayment(p) }) });
 const okBuild = () => 'aa00ff';
+const okKey = keyThat(okBuild);
 const okBroadcast = async () => ({ txid: 'swept-txid' });
 
 test('sweeps i-address inputs to the R-address', async () => {
   let seen;
   const r = await executeFeeSweep({
-    buildPayment: (p) => { seen = p; return okBuild(); },
+    key: keyThat((p) => { seen = p; return okBuild(); }),
     broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1), iUtxo(500000, 2)],
     amountSats: 990000,
   });
@@ -148,8 +152,8 @@ test('sweeps i-address inputs to the R-address', async () => {
 
 test('REFUSES to spend R-address inputs — those are the tank being filled', async () => {
   const r = await executeFeeSweep({
-    buildPayment: okBuild, broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    key: okKey, broadcast: okBroadcast,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1), rUtxo(500000, 2)],
     amountSats: 990000,
   });
@@ -159,9 +163,9 @@ test('REFUSES to spend R-address inputs — those are the tank being filled', as
 
 test('a rejected broadcast is reported, not thrown — one agent must not break the loop', async () => {
   const r = await executeFeeSweep({
-    buildPayment: okBuild,
+    key: okKey,
     broadcast: async () => { throw Object.assign(new Error('bad-txns'), { detail: '-26' }); },
-    wif: 'W', network: 'verustest', rAddress: R,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1)],
     amountSats: 490000,
   });
@@ -172,9 +176,9 @@ test('a rejected broadcast is reported, not thrown — one agent must not break 
 
 test('a throwing builder is reported, not thrown', async () => {
   const r = await executeFeeSweep({
-    buildPayment: () => { throw new Error('cannot sign'); },
+    key: keyThat(() => { throw new Error('cannot sign'); }),
     broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1)],
     amountSats: 490000,
   });
@@ -184,8 +188,8 @@ test('a throwing builder is reported, not thrown', async () => {
 
 test('a broadcast that returns no txid is a failure, not a silent success', async () => {
   const r = await executeFeeSweep({
-    buildPayment: okBuild, broadcast: async () => ({}),
-    wif: 'W', network: 'verustest', rAddress: R,
+    key: okKey, broadcast: async () => ({}),
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1)],
     amountSats: 490000,
   });
@@ -194,12 +198,12 @@ test('a broadcast that returns no txid is a failure, not a silent success', asyn
 
 test('missing dependencies fail closed rather than half-executing', async () => {
   const base = {
-    buildPayment: okBuild, broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    key: okKey, broadcast: okBroadcast,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1)], amountSats: 490000,
   };
-  assert.strictEqual((await executeFeeSweep({ ...base, buildPayment: null })).swept, false);
-  assert.strictEqual((await executeFeeSweep({ ...base, wif: null })).swept, false);
+  assert.strictEqual((await executeFeeSweep({ ...base, key: null })).swept, false);
+  assert.strictEqual((await executeFeeSweep({ ...base, broadcast: null })).swept, false);
   assert.strictEqual((await executeFeeSweep({ ...base, rAddress: null })).swept, false);
   assert.strictEqual((await executeFeeSweep({ ...base, sweepableUtxos: [] })).swept, false);
   assert.strictEqual((await executeFeeSweep({ ...base, amountSats: 0 })).swept, false);
@@ -264,16 +268,15 @@ test('the backstop releases exactly at the boundary, not one tick later', () => 
 test('executeFeeSweep forwards the fee and utxo set, not just address and amount', () => {
   let seen;
   return executeFeeSweep({
-    buildPayment: (p) => { seen = p; return 'aa'; },
+    key: keyThat((p) => { seen = p; return 'aa'; }),
     broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1), iUtxo(500000, 2)],
     amountSats: 990000,
   }).then(() => {
     assert.strictEqual(seen.fee, FEE_SATS, 'fee must be passed in satoshis');
     assert.strictEqual(seen.utxos.length, 2, 'must spend exactly the sweepable set');
-    assert.strictEqual(seen.network, 'verustest');
-    assert.strictEqual(seen.wif, 'W');
+    assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
   });
 });
 
@@ -282,8 +285,8 @@ test('an address-less UTXO is refused by the executor rather than spent', () => 
   // everything as fee-payable — but should a caller hand one straight to the
   // executor, it must not spend it: it could be the tank itself.
   return executeFeeSweep({
-    buildPayment: okBuild, broadcast: okBroadcast,
-    wif: 'W', network: 'verustest', rAddress: R,
+    key: okKey, broadcast: okBroadcast,
+    rAddress: R,
     sweepableUtxos: [{ txid: 'a', vout: 0, satoshis: 500000 }],
     amountSats: 490000,
   }).then((r) => {

@@ -12,7 +12,7 @@ const { newAgent } = require('../src/signer/session');
 const { keyOf } = require('./helpers/key-of');
 const { runStart } = require('./helpers/dispatcher-harness');
 const { scene } = require('./helpers/pay-scene');
-const { goldenWif } = require('./helpers/signing-goldens');
+const { GOLDEN_ADDRESS, goldenWif } = require('./helpers/signing-goldens');
 const { withoutComments } = require('./helpers/without-comments');
 
 const apiUrl = 'https://api.example.com';
@@ -61,8 +61,10 @@ test('a dispatcher that starts makes its sessions with the handles of its sovage
 const fixture = (name) => path.join(__dirname, 'fixtures', name);
 for (const args of [['z-address', 'agent-1'], ['shield-proof', 'agent-1', '--amount', '0.1']]) {
   test(`${args[0]} logs in with the key handle`, async (t) => {
-    const { s, run } = await scene(t);
+    const me = { wif: goldenWif(), address: GOLDEN_ADDRESS };
+    const { s, run } = await scene(t, { me });
     const { out, stderr } = await run(args, { env: { NODE_OPTIONS: `--require ${fixture('buyer-kill.js')} --require ${fixture('shielded-wallet.js')}` } });
     assert.ok(s.hits.includes('POST /auth/consent/verify'), `${JSON.stringify(out)}\n${stderr}`);
+    if (args[0] === 'shield-proof') assert.equal(out.by, me.address, 'and shields with it');
   });
 }

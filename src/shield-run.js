@@ -10,7 +10,7 @@
  */
 
 const { planOwnNoteProof, buildT2zSpec, COIN_TYPE } = require('./shield-proof');
-const { parseV4, signTransparentInputs } = require('./sapling-sign');
+const { parseV4 } = require('./sapling-sign');
 
 const DUST_SATS = 1000;
 const POLL_ATTEMPTS = 30;
@@ -211,10 +211,8 @@ async function runOwnNoteProof(req, deps) {
   if (parsed.valueBalance !== -BigInt(src.amountSats)) {
     return fail('SHIELD_TX_SHAPE', 'The shielded transaction does not move the requested amount.');
   }
-  const signed = signTransparentInputs({
+  const signed = await src.key.signShieldedInputs({
     hex: unsigned,
-    wif: src.wif,
-    networkName: 'verustest',
     prevouts: picked.inputs.map((utxo) => ({
       script: Buffer.from(utxo.script, 'hex'),
       satoshis: utxo.satoshis,

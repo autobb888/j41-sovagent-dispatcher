@@ -17,7 +17,6 @@ const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.j
 const { manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const contractTexts = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
-const { buildPayment } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { keyOf } = require('./key-of');
 const { expectedStatusMessage } = require('../../src/availability');
 const { buildBountyApplyMessage } = require('../../src/bounty-apply');
@@ -33,7 +32,6 @@ const { datasetDeliveryHash } = require('../../src/dataset-terms');
 const { executeFeeSweep } = require('../../src/fee-tank');
 const { shieldedPayLine } = require('../../src/hire-shield');
 const { buildIdentityUpdateTx, decodeIdentityScriptHex } = require('../../src/identity-update');
-const { signTransparentInputs } = require('../../src/sapling-sign');
 const broker = require('../../src/sign-broker');
 const { executeSend } = require('../../src/wallet');
 
@@ -174,12 +172,13 @@ async function makeBound({ builder, params, seller, blockHeight }) {
 
 /** A sweep into the fee tank or a transfer between our own sovagents: what is sent, and what the payment was built from. */
 async function makePayment(kind, args) {
+  const key = keyOf({ wif: goldenWif() });
   let params = null;
   let rawhex = null;
   const run = kind.startsWith('fee tank sweep') ? executeFeeSweep : executeSend;
   const result = await run({
-    ...args, rAddress: GOLDEN_ADDRESS, wif: goldenWif(), network: 'verustest',
-    buildPayment: (p) => { const { wif: _w, network: _n, ...rest } = p; params = rest; return buildPayment(p); },
+    ...args, rAddress: GOLDEN_ADDRESS,
+    key: keyOf({ wif: goldenWif() }, { buildPayment: (p) => { params = p; return key.buildPayment(p); } }),
     broadcast: async (hex) => { rawhex = hex; return { txid: utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).getId() }; },
   });
   return { params, rawhex, txid: result.txid };
@@ -199,7 +198,7 @@ const identityParams = ({ from, ...params }) => ({ ...params, identityData: ownI
 const makeIdentity = (params) => buildIdentityUpdateTx({ ...identityParams(params), wif: goldenWif(params.network) });
 
 const prevoutsOf = (prevouts) => prevouts.map((p) => ({ script: Buffer.from(p.script, 'hex'), satoshis: p.satoshis }));
-const makeShielded = ({ hex, prevouts }) => signTransparentInputs({ hex, prevouts: prevoutsOf(prevouts), wif: goldenWif(), networkName: 'verustest' });
+const makeShielded = ({ hex, prevouts }) => keyOf({ wif: goldenWif() }).signShieldedInputs({ hex, prevouts: prevoutsOf(prevouts) });
 
 module.exports = {
   BROKERED, EPHEMERAL_KEY, GOLDENS_FILE, GOLDEN_ADDRESS, GOLDEN_KEY, atTime, goldenWif, hashes, identityParams, makeBound,

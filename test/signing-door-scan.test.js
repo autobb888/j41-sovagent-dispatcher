@@ -49,10 +49,9 @@ const OPEN = {
   'scripts/live-full-flow.js': 5,
   'scripts/pay-jobs.js': 1,
   'src/access-contract-terms.js': 2,
-  'src/cli.js': 39,
+  'src/cli.js': 34,
   'src/dashboard.js': 7,
   'src/datasets-cli.js': 2,
-  'src/fee-tank.js': 3,
   'src/job-agent.js': 5,
   'src/job-signer.js': 9,
   'src/listing-pause.js': 2,
@@ -61,10 +60,7 @@ const OPEN = {
   'src/reputation-tally-inbox.js': 1,
   'src/service-price.js': 2,
   'src/service-remove.js': 2,
-  'src/shield-live.js': 1,
-  'src/shield-run.js': 1,
   'src/tunnel-setup.js': 2,
-  'src/wallet.js': 3,
 };
 
 const jsFiles = (root) => ['src', 'scripts'].filter((d) => fs.existsSync(path.join(root, d)))

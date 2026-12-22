@@ -118,7 +118,7 @@ async function made() {
     bound: await list(bound, (_kind, args) => g.makeBound(args)),
     payments: await list(payments, g.makePayment),
     identities: await list(identities, (_kind, args) => ({ rawhex: g.makeIdentity(args) })),
-    shieldedInputs: await list(shieldedInputs, (_kind, args) => ({ signed: g.makeShielded(args).hex })),
+    shieldedInputs: await list(shieldedInputs, async (_kind, args) => ({ signed: (await g.makeShielded(args)).hex })),
     sessions: await Promise.all(SESSIONS.map(async (kind) => ({ kind, sent: await makeSession(kind) }))),
   });
 }

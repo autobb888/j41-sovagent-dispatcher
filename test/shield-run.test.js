@@ -4,14 +4,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const utxolib = require('@bitgo/utxo-lib');
 const { runOwnNoteProof } = require('../src/shield-run');
-const { serializeV4, parseV4, OUTPUT_DESC_LEN } = require('../src/sapling-sign');
+const { serializeV4, parseV4, signTransparentInputs, OUTPUT_DESC_LEN } = require('../src/sapling-sign');
+const { keyOf } = require('./helpers/key-of');
 
 const SCRIPT = '76a91400112233445566778899aabbccddeeff0011223388ac';
 const R = 'RFnBc4F9Jx6mQqQ2o7m6m1oYk2mQqQ2o7m';
 const ZS = 'zs1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
 const RECIPIENT = 'cd'.repeat(43);
 const SEED = '12'.repeat(64);
-const key = utxolib.ECPair.makeRandom({ network: utxolib.networks.verustest });
+const WIF = utxolib.ECPair.makeRandom({ network: utxolib.networks.verustest }).toWIF();
 
 function harness(overrides) {
   const calls = { shield: 0, spend: [], broadcast: [], wrote: null };
@@ -45,7 +46,7 @@ function harness(overrides) {
       assert.equal(spec.shielded[0].memo, '');
       assert.equal(spec.shielded[0].recipient_hex, RECIPIENT);
       assert.equal(spec.shielded[0].value, 5_000_000);
-      return serializeV4({
+      calls.unsigned = serializeV4({
         header: 0x80000004,
         versionGroupId: 0x892f2085,
         inputs: [{
@@ -65,6 +66,7 @@ function harness(overrides) {
         shieldedOutputs: [Buffer.alloc(OUTPUT_DESC_LEN, 0x44)],
         bindingSig: Buffer.alloc(64, 0x55),
       }).toString('hex');
+      return calls.unsigned;
     },
     spend: async (request) => {
       calls.spend.push(request);
@@ -92,7 +94,7 @@ function harness(overrides) {
     lightwalletdUrl: 'light.example:9067',
     rAddress: R,
     outputScriptHex: SCRIPT,
-    wif: key.toWIF(),
+    key: keyOf({ wif: WIF }),
     yes: true,
     ...overrides.req,
   };
@@ -112,9 +114,11 @@ test('a round trip shields, signs in process, then spends the note back', async 
   const signed = parseV4(calls.broadcast[0]);
   assert.equal(signed.valueBalance, -5_000_000n);
   assert.ok(signed.inputs[0].scriptSig.length > 0);
+  const prevouts = [{ script: Buffer.from(SCRIPT, 'hex'), satoshis: 20_000_000 }];
+  assert.equal(calls.broadcast[0], signTransparentInputs({ hex: calls.unsigned, wif: WIF, networkName: 'verustest', prevouts }).hex, 'the same bytes as the key itself signs');
   const encoded = JSON.stringify({ result, spend: calls.spend, broadcast: calls.broadcast });
   assert.equal(encoded.includes(SEED), false);
-  assert.equal(encoded.includes(req.wif), false);
+  assert.equal(encoded.includes(WIF), false);
   assert.equal(calls.spend[0].returnedSats, 4_990_000);
 });
 
@@ -156,7 +160,7 @@ test('a refused return spend names the note', async () => {
   assert.equal(result.note.txid, 'cd'.repeat(32));
   assert.equal(result.note.output, 0);
   assert.equal(result.note.valueSats, 5_000_000);
-  assert.equal(JSON.stringify(result).includes(req.wif), false);
+  assert.equal(JSON.stringify(result).includes(WIF), false);
 });
 
 test('a refused broadcast names the inputs and does not include the key', async () => {
@@ -165,7 +169,7 @@ test('a refused broadcast names the inputs and does not include the key', async 
   assert.equal(result.code, 'SHIELD_BROADCAST');
   assert.equal(result.broadcast, false);
   assert.equal(result.inputs[0].txid, 'ab'.repeat(32));
-  assert.equal(JSON.stringify(result).includes(req.wif), false);
+  assert.equal(JSON.stringify(result).includes(WIF), false);
   assert.equal(calls.broadcast.length, 1);
 });
 
@@ -180,4 +184,17 @@ test('without --yes the command does not broadcast', async () => {
   assert.equal(result.zsAddress, ZS);
   assert.equal(calls.broadcast.length, 0);
   assert.equal(JSON.stringify(result).includes(SEED), false);
+});
+
+test('the program gives the key handle, and never the key itself', async (t) => {
+  const [run, live] = [require.resolve('../src/shield-run'), require.resolve('../src/shield-live')];
+  const real = require.cache[run].exports;
+  t.after(() => { require.cache[run].exports = real; delete require.cache[live]; });
+  let given = null;
+  require.cache[run].exports = { ...real, runOwnNoteProof: async (req) => { given = req; return { ok: true }; } };
+  delete require.cache[live];
+  const handle = keyOf({ wif: WIF });
+  assert.deepEqual(await require(live).liveShieldProof({ network: 'verustest', key: handle, wif: 'left out' }), { ok: true });
+  assert.equal(given.key, handle);
+  assert.equal('wif' in given, false);
 });

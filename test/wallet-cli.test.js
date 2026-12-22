@@ -27,8 +27,9 @@ fs.mkdirSync(AGENTS_DIR, { recursive: true });
 const {
   walletList, walletShow, walletSweep, walletSend,
   buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, checkFeeTanks,
-  waitWalletPendingUnlink,
+  waitWalletPendingUnlink, walletStamps,
 } = require('../src/cli.js');
+const { payJobOnce } = require('../src/hire-payment');
 
 const { FEE_SATS, DEFAULT_FLOOR_WRITES, SWEEP_PENDING_BACKSTOP_MS } = require('../src/fee-tank.js');
 
@@ -55,7 +56,6 @@ function agent(id, over = {}) {
     identity: `${id}@`,
     address: R_SRC,
     iAddress: I_SRC,
-    wif: SRC_KEYS.wif,
     key: keyOf({ wif: SRC_KEYS.wif, id }),
     ...over,
   };
@@ -68,8 +68,10 @@ function agent(id, over = {}) {
  */
 function makeState(opts = {}) {
   const calls = { broadcast: [], build: [] };
+  /** The same sovagent, whose key writes down what it is asked to build. */
+  const listening = (a) => (a.key ? { ...a, key: keyOf({ wif: SRC_KEYS.wif, id: a.id }, { buildPayment: async (args) => { calls.build.push(args); await opts.signs?.(); return { rawhex: 'deadbeef'.repeat(20) }; } }) } : a);
   const state = {
-    agents: opts.agents || [agent('agent-2'), agent('agent-11', { address: R_DST, iAddress: I_DST, identity: 'agent-11@' })],
+    agents: (opts.agents || [agent('agent-2'), agent('agent-11', { address: R_DST, iAddress: I_DST, identity: 'agent-11@' })]).map(listening),
     agentSessions: new Map(),
     _testAgentSession: {
       client: {
@@ -77,7 +79,6 @@ function makeState(opts = {}) {
         broadcast: async (hex) => { calls.broadcast.push(hex); return { txid: opts.txid || 'ffeeddccbbaa99887766554433221100' }; },
       },
     },
-    _testBuildPayment: (args) => { calls.build.push(args); return 'deadbeef'.repeat(20); },
   };
   return { state, calls };
 }
@@ -549,6 +550,15 @@ function sweepState(utxos) {
   return { state, calls };
 }
 
+test('checkFeeTanks fills an empty tank from the i-address, by the sovagent\'s key', async () => {
+  const { state, calls } = sweepState([iUtxo(13500000)]);
+  const { text } = await capture(() => checkFeeTanks(state));
+  assert.equal(calls.broadcast.length, 1, text);
+  assert.equal(calls.build.length, 1);
+  assert.deepEqual([calls.build[0].toAddress, calls.build[0].utxos.map((u) => u.address)], [R_SRC, [I_SRC]]);
+  assert.equal(typeof state._feeSweepPending.get('agent-6').txid, 'string');
+});
+
 test('checkFeeTanks records a healthy tank (above-floor)', async () => {
   const { state } = sweepState([rUtxo(250000000)]);
   await capture(() => checkFeeTanks(state));
@@ -778,4 +788,52 @@ test('B1: a send is REFUSED when the platform disputes the source address', asyn
 
   assert.equal(value.sent, false);
   assert.equal(calls.broadcast.length, 0, 'nothing may be broadcast');
+});
+
+// ── A payment for a job, and a wallet command, at the same time ──────────────
+
+for (const [what, command] of [
+  ['send', (state) => walletSend(state, 'agent-2', 'agent-11', '1.0', { yes: true })],
+  ['sweep', async (state) => (await walletSweep(state, 'agent-2', { yes: true })).results[0]],
+]) {
+  for (const first of ['payment', what]) {
+    test(`a payment for a job and a wallet ${what} at once (the ${first} first), by a key that takes its time: only one of them leaves the wallet`, async () => {
+      clearStamps();
+      const later = (ms) => new Promise((r) => { setTimeout(r, ms); });
+      const { state, calls } = makeState({ utxos: [rUtxo(250000000), iUtxo(9000000, 1)], signs: () => later(60) });
+      const paid = [];
+      const pay = () => payJobOnce({
+        dir: fs.mkdtempSync(path.join(TEST_HOME, 'notes-')), jobId: '0b0f8c1e-2f5a-4c1d-9a51-6f5f0c1d2e3f', buyer: 'agent-2',
+        outputs: [{ address: 'RSeller', amount: 1 }], amount: 1, stamps: walletStamps('agent-2'),
+        send: async () => { await later(60); paid.push('payment'); return 'ab'.repeat(32); },
+        report: async () => {}, recordSend: () => {}, lookup: async (txid) => ({ txid, confirmations: 0 }),
+        node: { height: async () => 1000, lookup: async (txid) => ({ txid, confirmations: 0 }) },
+      }).catch((e) => ({ ok: false, message: e.message }));
+      const { value: [one, other], text } = await capture(() => Promise.all(first === 'payment' ? [pay(), command(state)] : [command(state), pay()]));
+      const [payment, wallet] = first === 'payment' ? [one, other] : [other, one];
+      assert.equal(paid.length + calls.broadcast.length, 1, text);
+      assert.notEqual(Boolean(payment.ok), Boolean(wallet.sent || wallet.swept), `${JSON.stringify([payment, wallet])}\n${text}`);
+      assert.equal(loadWalletPending('agent-2').kind, payment.ok ? 'hire-pay' : what);
+      // The one that came too late goes through once the other is out of the way.
+      clearStamps();
+      if (payment.ok) assert.equal(Object.values(await command(state)).includes(true), true);
+      else assert.equal((await pay()).ok, true);
+      clearStamps();
+    });
+  }
+}
+
+test('a payment that doesn\'t end keeps the wallet: the command says so and sends nothing', async () => {
+  clearStamps();
+  const { state, calls } = makeState({ utxos: [rUtxo(250000000), iUtxo(9000000, 1)] });
+  const { lockPath } = walletStamps('agent-2');
+  fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}:x`);
+  try {
+    const sent = await capture(() => walletSend(state, 'agent-2', 'agent-11', '1.0', { yes: true }));
+    const swept = await capture(() => walletSweep(state, 'agent-2', { yes: true }));
+    assert.deepEqual([sent.value.reason, swept.value.results[0].reason], ['locked', 'locked']);
+    for (const { text } of [sent, swept]) assert.match(text, /a payment is leaving this wallet right now\. Nothing was sent/);
+    assert.equal((await capture(() => walletSend(state, 'agent-2', 'agent-11', '1.0', { yes: true, dryRun: true }))).value.dryRun, true, 'trying it out takes no lock');
+  } finally { fs.rmSync(lockPath, { force: true }); }
+  assert.deepEqual([calls.broadcast.length, calls.build.length], [0, 1]);
 });

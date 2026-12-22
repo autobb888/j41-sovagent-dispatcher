@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
+const { keyOf } = require('./helpers/key-of');
 
 const {
   parseVrscAmount,
@@ -416,17 +417,19 @@ test('parseVrscAmount feeds planFleetSend without a float in between', () => {
 // executeSend — the inverse invariant
 // ---------------------------------------------------------------------------
 
+/** A key whose builder is this function. */
+const keyThat = (buildPayment) => keyOf({ wif: 'W' }, { buildPayment: async (p) => ({ rawhex: buildPayment(p) }) });
 const okBuild = () => 'aa00ff';
 const okBroadcast = async () => ({ txid: 'sent-txid' });
 const baseSend = () => ({
-  buildPayment: okBuild, broadcast: okBroadcast,
-  wif: 'W', network: 'verustest', rAddress: R, toAddress: R2,
+  key: keyThat(okBuild), broadcast: okBroadcast,
+  rAddress: R, toAddress: R2,
   utxos: [rUtxo(250000000, 1)], amountSats: 100000000,
 });
 
 test('sends R-address inputs to the destination R-address', async () => {
   let seen;
-  const r = await executeSend({ ...baseSend(), buildPayment: (p) => { seen = p; return okBuild(); } });
+  const r = await executeSend({ ...baseSend(), key: keyThat((p) => { seen = p; return okBuild(); }) });
   assert.strictEqual(r.sent, true);
   assert.strictEqual(r.txid, 'sent-txid');
   assert.strictEqual(r.amountSats, 100000000);
@@ -464,22 +467,21 @@ test('refuses to pay a fee to send to itself', async () => {
   assert.match(r.reason, /source address/);
 });
 
-test('forwards wif, network, fee and the exact utxo set to the builder', async () => {
+test('forwards the fee and the exact utxo set to the key', async () => {
   let seen;
   await executeSend({
     ...baseSend(),
-    buildPayment: (p) => { seen = p; return 'aa'; },
+    key: keyThat((p) => { seen = p; return 'aa'; }),
     utxos: [rUtxo(150000000, 1), rUtxo(100000000, 2)],
   });
-  assert.strictEqual(seen.wif, 'W');
-  assert.strictEqual(seen.network, 'verustest');
+  assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
   assert.strictEqual(seen.fee, FEE_SATS, 'fee must be passed in satoshis');
   assert.strictEqual(seen.utxos.length, 2, 'must spend exactly the set it was given');
 });
 
 test('an overridden tx fee reaches the builder', async () => {
   let seen;
-  await executeSend({ ...baseSend(), buildPayment: (p) => { seen = p; return 'aa'; }, txFeeSats: 20000 });
+  await executeSend({ ...baseSend(), key: keyThat((p) => { seen = p; return 'aa'; }), txFeeSats: 20000 });
   assert.strictEqual(seen.fee, 20000);
 });
 
@@ -494,7 +496,7 @@ test('a rejected broadcast is reported, not thrown — one agent must not break 
 });
 
 test('a throwing builder is reported, not thrown', async () => {
-  const r = await executeSend({ ...baseSend(), buildPayment: () => { throw new Error('cannot sign'); } });
+  const r = await executeSend({ ...baseSend(), key: keyThat(() => { throw new Error('cannot sign'); }) });
   assert.strictEqual(r.sent, false);
   assert.match(r.reason, /build failed/);
 });
@@ -508,9 +510,8 @@ test('a broadcast that returns no txid is a failure, not a silent success', asyn
 
 test('missing dependencies fail closed rather than half-executing', async () => {
   const base = baseSend();
-  assert.strictEqual((await executeSend({ ...base, buildPayment: null })).sent, false);
+  assert.strictEqual((await executeSend({ ...base, key: null })).sent, false);
   assert.strictEqual((await executeSend({ ...base, broadcast: null })).sent, false);
-  assert.strictEqual((await executeSend({ ...base, wif: null })).sent, false);
   assert.strictEqual((await executeSend({ ...base, rAddress: null })).sent, false);
   assert.strictEqual((await executeSend({ ...base, toAddress: null })).sent, false);
   assert.strictEqual((await executeSend({ ...base, utxos: [] })).sent, false);
@@ -522,7 +523,7 @@ test('missing dependencies fail closed rather than half-executing', async () => 
 test('a refused send never reaches the builder or the network', async () => {
   let built = 0;
   let broadcast = 0;
-  const spy = { buildPayment: () => { built += 1; return 'aa'; }, broadcast: async () => { broadcast += 1; return { txid: 't' }; } };
+  const spy = { key: keyThat(() => { built += 1; return 'aa'; }), broadcast: async () => { broadcast += 1; return { txid: 't' }; } };
   await executeSend({ ...baseSend(), ...spy, utxos: [iUtxo(13500000, 1)] });
   await executeSend({ ...baseSend(), ...spy, toAddress: R });
   await executeSend({ ...baseSend(), ...spy, amountSats: -1 });

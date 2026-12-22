@@ -386,20 +386,16 @@ function planFleetSend({
  * is safe, but assuming it here would be spending on a guess.
  */
 async function executeSend({
-  buildPayment,
+  key,
   broadcast,
-  wif,
-  network,
   rAddress,
   toAddress,
   utxos,
   amountSats,
   txFeeSats = FEE_SATS,
 }) {
-  if (typeof buildPayment !== 'function' || typeof broadcast !== 'function') {
-    return { sent: false, reason: 'missing buildPayment/broadcast' };
-  }
-  if (!wif || !rAddress || !toAddress) return { sent: false, reason: 'missing wif/rAddress/toAddress' };
+  if (!key || typeof broadcast !== 'function') return { sent: false, reason: 'missing key/broadcast' };
+  if (!rAddress || !toAddress) return { sent: false, reason: 'missing rAddress/toAddress' };
   if (!Array.isArray(utxos) || utxos.length === 0) return { sent: false, reason: 'no spendable inputs' };
   if (!(amountSats > 0)) return { sent: false, reason: 'non-positive amount' };
 
@@ -409,21 +405,19 @@ async function executeSend({
   if (toAddress === rAddress) return { sent: false, reason: 'refusing to send to the source address' };
 
   // THE INVARIANT. Anything that is not this agent's R-address — an i-address
-  // input, or one with no address at all — is refused.
+  // input, or one with no address at all — is refused, before the key is asked.
   if (utxos.some(u => !u || !u.address || u.address !== rAddress)) {
     return { sent: false, reason: 'refusing to spend non-R-address inputs' };
   }
 
   let hex;
   try {
-    hex = buildPayment({
-      wif,
+    ({ rawhex: hex } = await key.buildPayment({
       toAddress,
       amount: amountSats / 1e8, // buildPayment takes VRSC, not satoshis
       utxos,
       fee: txFeeSats,
-      network,
-    });
+    }));
   } catch (e) {
     return { sent: false, reason: `build failed: ${e && e.message}` };
   }
