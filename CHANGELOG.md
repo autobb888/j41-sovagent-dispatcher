@@ -73,7 +73,7 @@
 - In local mode a job's own process no longer writes the job's record to the identity, where it collided with the review. The
   dispatcher writes both, as it does with the signing broker.
 - The image that jobs run in has the same SDK as the dispatcher, 2.18.0. It had 2.14.1.
-- The package on npm no longer has the four scripts that only try out the dispatcher itself.
+- The package on npm no longer has the five scripts that only try out the dispatcher itself.
 
 ### Data that was wrong comes a second time
 
