@@ -406,13 +406,17 @@ test('a worker sent SIGTERM although nothing sets the hire aside ends as before:
   await until('the attestation', () => s.calls('submitAttestation').length > 0, 15000);
 });
 
-for (const [how, broken] of [['is cut', 'modelCut'], ['answers with an error', 'modelBad']]) {
-  test(`a second signal, and the way to the model ${how} while the last answer is written: the message stays open and is answered at the next start`, async (t) => {
-    const { s, d } = await live();
+for (const [how, broken] of [['the way to the model is cut', 'modelCut'], ["the seller's own backend fails", 'backendBad']]) {
+  test(`a second signal, and ${how} while the last answer is written: the message stays open and is answered at the next start`, async (t) => {
+    const s = await createStandin({ webhook: broken === 'backendBad' });
     t.after(() => s.close());
+    s.addJob(A);
+    const d = await s.start();
+    s.buyerSays(A, 'one');
+    await answered(s, A, 'one');
     s.st.modelHold = 'slow';
     const m = s.buyerSays(A, 'slow');
-    await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'slow'));
+    await until('the answer to be asked for', () => s.st.prompts.some((p) => p.asked === 'slow') || s.st.backend.some((e) => e.message && e.message.content === 'slow'));
     d.child.kill('SIGTERM');
     await until('the hire on disk', () => parked(s).length, 5000);
     d.child.kill('SIGTERM');
