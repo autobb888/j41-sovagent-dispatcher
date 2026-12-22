@@ -129,6 +129,14 @@ test('a sale is said to be sold once, for what the buyer signed', (t) => {
   assert.equal(w.said.length, 3);
 });
 
+test('data that was sent again isn\'t sold a second time', (t) => {
+  const w = setUp(t);
+  const jobId = w.put('posted', 1, { delivery: 2 });
+  w.sales.sold(AGENT, jobId, { buyerVerusId: 'iBuyer', deliveryNumber: 2 }); // the event
+  w.sales.sold(AGENT, w.put('posted', 1), { buyerVerusId: 'iBuyer', sale: { deliveryNumber: 2 } }); // the job, by a poll
+  assert.deepEqual([w.events, w.said], [[], []]);
+});
+
 test('how a sale stands, in a sentence for who wants to accept it by hand', (t) => {
   const w = setUp(t);
   const at = (jobId) => saleStandsAt(w.agentDir, 'shop', jobId);
@@ -137,6 +145,8 @@ test('how a sale stands, in a sentence for who wants to accept it by hand', (t) 
   assert.match(at(w.put('declined', 0, { reason: 'edition_gone' })), /declined \(edition_gone\)/);
   assert.match(at(w.put('declining', 0, { reason: 'edition_gone' }, true)), /declined \(edition_gone\)/);
   assert.match(at(w.put('over')), /ended before/);
+  assert.match(at(w.put('posted', 0, { delivery: 2 })), /sent again after the buyer's complaint, and the buyer has it/);
+  assert.match(at(w.put('over', 0, { delivery: 2, end: 'defaulted' })), /wasn't sent again\. If you owe the buyer for it, `j41-dispatcher refunds list` shows it/);
   assert.equal(at(w.put('sealed', 0, {}, true)), 'It is being answered.');
   assert.equal(at(w.put('checked', 0, { waiting: { why: 'DISK_FULL', detail: 'ENOSPC' } }, true)), 'It waits: the disk is full. Make room on it.');
   assert.equal(at(w.put('checked', 0, { waiting: { why: 'constructor' } }, true)), 'It is being answered.', 'a cause that a newer version wrote');

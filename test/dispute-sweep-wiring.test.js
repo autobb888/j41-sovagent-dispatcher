@@ -318,3 +318,43 @@ test('M7: an entry another process wrote while the sweep awaited is neither repl
   assert.equal(ledger['job-dispute-1'].status, 'approved');
   assert.equal(ledger['job-other'].refundTxid, otherTxid, 'and the other entry is not dropped');
 });
+
+// ── a sale whose agreed refund wasn't paid in time ───────────────────────────
+
+test('sweepDisputesForRefund: the agreed refund of a defaulted sale is filed once, under the key that it had before', async () => {
+  clearLedger();
+  const sale = makeUndeliveredJob({ id: 'job-sale-1', sale: { stage: 'released', deliveryNumber: 1 }, delivery: { hash: 'x' } });
+  const dispute = { id: 'dispute-s1', raised_by: BUYER_I, reason_signature: 'AgXo-real', action: 'refund', refund_percent: 100 };
+  const [respondCalls, events] = [[], []];
+  const state = makeState({ job: sale, dispute, respondCalls, events });
+  const asked = [];
+  state._testAgentSession.client.getMyJobs = async ({ status }) => { asked.push(status); return { data: [sale].filter((j) => j.status === status) }; };
+  // Filed while the dispute was open. Then the time to pay is over: it is the same one.
+  await sweepDisputesForRefund(state);
+  const filed = readLedger();
+  sale.status = 'defaulted';
+  await sweepDisputesForRefund(state);
+  assert.deepEqual(readLedger(), filed);
+  assert.deepEqual([Object.keys(filed), filed['job-sale-1'].refundAmount, events.length, respondCalls], [['job-sale-1'], 2.5, 1, []]);
+
+  // The program was off until it was over: it is filed now, and once.
+  clearLedger();
+  await sweepDisputesForRefund(state);
+  await sweepDisputesForRefund(state);
+  assert.deepEqual([Object.keys(readLedger()), readLedger()['job-sale-1'].status, events.length], [['job-sale-1'], 'pending_approval', 2]);
+  assert.ok(asked.includes('disputed') && asked.includes('defaulted'));
+
+  // It ends between the two questions, and is in both answers.
+  clearLedger();
+  state._testAgentSession.client.getMyJobs = async ({ status }) => ({ data: [{ ...sale, status }] });
+  await sweepDisputesForRefund(state);
+  assert.deepEqual([Object.keys(readLedger()), events.length], [['job-sale-1'], 3]);
+
+  // That list doesn't come: what is disputed is filed all the same.
+  clearLedger();
+  const other = makeUndeliveredJob({ id: 'job-other' });
+  state._testAgentSession.client.getMyJobs = async ({ status }) => { if (status === 'defaulted') throw new Error('503'); return { data: [other] }; };
+  state._testAgentSession.client.getDispute = async () => makeConfidentDispute();
+  await sweepDisputesForRefund(state);
+  assert.deepEqual(Object.keys(readLedger()), ['job-other']);
+});

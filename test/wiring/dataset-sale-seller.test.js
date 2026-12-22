@@ -120,6 +120,41 @@ test('a program that is killed in the middle of a sale goes on with it when it s
   r.nothingStarted();
 });
 
+test('Junction41 finds the data wrong: it is sent again once, though the event comes twice and the program is killed over it', async (t) => {
+  const r = await shop(t, 'sale-again', { pollMs: 1000 });
+  await r.start();
+  const job = await r.order({ question: { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] } });
+  await r.sealed(job);
+  await r.release(job);
+  const heard = sale.askAgain(job);
+  let isSlow = true;
+  r.j.sales.before = async (what, id, no) => { if (isSlow && no === '2/1') await sleep(60_000); };
+  await Promise.all([r.say('job.delivery_check_failed', job, heard), r.say('job.delivery_check_failed', job, heard)]);
+  await r.until(() => r.j.sales.hits.some((hit) => hit.endsWith(' 2/1')), 20_000, 'the first part of the second delivery');
+  assert.match(r.out, /isn't what was sold \(ORDER\)\. This program makes it ready again from the edition that was sold/);
+  await r.kill();
+  isSlow = false;
+  await r.start();
+  await r.until(() => job.view.sale.deliveryNumber === 2, 20_000, 'the second delivery');
+  assert.deepEqual([await colours(job), job.view.status], [['red', 'red'], 'delivered']);
+  await r.say('job.delivery_check_failed', job, heard);
+  await sleep(2500);
+  assert.equal(r.sealsOf(job), 2);
+  assert.equal(new Set(r.j.sales.puts.filter((p) => p.delivery === 2).map((p) => `${p.no} ${p.sha256}`)).size, job.manifest.parts.length);
+  assert.deepEqual([r.events('job.delivered_again').length, r.events('job.released').length], [1, 1]);
+  r.nothingStarted();
+
+  // Without the event, by its polls. And nobody can offer it by hand.
+  const second = await r.order({ question: { buy: 'rows', where: [], limit: 1 } });
+  await r.sealed(second);
+  await r.release(second);
+  sale.askAgain(second);
+  await r.until(() => second.view.sale.deliveryNumber === 2, 20_000, 'the second delivery, by the poll');
+  const offer = await r.cli('respond-dispute', second.view.id, '--agent', 'agent-data', '--action', 'rework', '--message', 'once more', '--yes');
+  assert.deepEqual([offer.code, r.j.hits.filter((hit) => hit.includes('/dispute/respond'))], [1, []]);
+  assert.match(offer.out, /DATASET_SALE_AUTOMATIC: the data of a sale isn't offered again by hand, and nothing was sent/);
+});
+
 test('an order that waits: the seller reads why, in the status, in the health, and when they try to accept it by hand', async (t) => {
   const r = await shop(t, 'sale-waits', { pollMs: 1000 });
   await r.start();

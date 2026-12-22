@@ -58,18 +58,24 @@ const HIRE_ENDS = {
   declined: ['order that you declined: the buyer had paid', 'the order that the seller declined'],
   unanswered: ['order that you didn\'t answer in time: the buyer had paid', 'the order that the seller didn\'t answer in time'],
   unpaid: ['order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+  bad_data: ['order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
   unknown: ['hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
   again: ['order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
 };
 
+/** What a leg's `why` is called here. It says it itself since Junction41 checks the data of a disputed sale. */
+const WHY = new Map([['cancelled', 'cancelled'], ['declined', 'declined'], ['unanswered', 'unanswered'], ['unpaid', 'unpaid'], ['bad_data', 'bad_data'], ['paid_twice', 'again']]);
+
 /**
- * Who or what ended the hire of a leg, by the job as Junction41 has it (its payments/hire-end.ts). Only an order for a
- * dataset can end by anybody but its buyer. Without the job: 'unknown'.
+ * Who or what ended the hire of a leg: as the leg says (`why`), or by the job as Junction41 has it (its payments/hire-end.ts).
+ * Only an order for a dataset can end by anybody but its buyer. Without either: 'unknown'.
  */
-function hireEndOf(legId, job) {
+function hireEndOf(legId, job, why) {
   if (HIRE_LEG_RE.exec(legId)[2]) return 'again';
+  if (WHY.has(why)) return WHY.get(why);
   if (!job) return 'unknown';
   if (!job.sale) return 'cancelled';
+  if (job.sale.stage === 'released') return 'bad_data';
   if (job.sale.stage === 'declined' || job.sale.stage === 'unanswered') return job.sale.stage;
   return job.sale.sealedAt ? 'unpaid' : 'cancelled';
 }
@@ -131,6 +137,7 @@ function parseLeg(raw) {
     amountSats: sats,
     currency: typeof raw.currency === 'string' ? raw.currency : null,
     txid: typeof raw.txid === 'string' ? raw.txid : null,
+    why: WHY.has(raw.why) ? raw.why : null,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
     claimId: typeof raw.claimId === 'string' && raw.claimId ? raw.claimId : null,
   };

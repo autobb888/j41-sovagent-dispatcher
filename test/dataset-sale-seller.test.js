@@ -27,14 +27,14 @@ threads.Worker = class extends Worker {
 };
 
 const { createSaleSeller, readHire, jobHashOf, WAITING } = require('../src/dataset-sale-seller');
-const { salesOf } = require('../src/dataset-sale-files');
+const { salesOf, reviewSales } = require('../src/dataset-sale-files');
 const { createScanGate, createPickCache, createOrchardDoor, createCountCache } = require('../src/dataset-door');
 const { runQuestion } = require('../src/dataset-question');
 const { questionKey } = require('../src/dataset-question-count');
 const { readEdition, recordsOnSale } = require('../src/dataset-editions');
 const { isSealedSale } = require('../src/job-payment');
 const { hashes } = require('../src/sovdata-hashes');
-const { createWorld, publish, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
+const { createWorld, publish, hire, again, askAgain, sentAgain, release, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
 const HIRES = require('./fixtures/sale-hire-vectors.json');
 
 const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
@@ -1871,4 +1871,288 @@ test('nothing that is said has the question, rows, keys or an error\'s own words
     assert.doesNotMatch(line, /encrypt|seal|undefined|\.$/i, why);
     assert.ok(line.length > 20, why);
   }
+});
+
+// ── a second delivery ───────────────────────────────────────────────────────
+
+const seconds = (world, job) => asked(world, job).filter((h) => / 2|^seal|^clear/.test(h));
+/** A sale that was paid for and delivered, whose data a check has found wrong. `heard`: what the seller hears of it. */
+async function disputed(world, seller, { question = RED, now } = {}) {
+  const job = await hire(world, { question });
+  await seller.answer(job);
+  assert.equal(outcome(job), 'sealed');
+  release(job, Date.now());
+  const heard = askAgain(job, { now });
+  world.j41.hits.length = 0;
+  seller.lines.length = 0;
+  seller.events.length = 0;
+  return { job, heard };
+}
+/** The second delivery is the buyer's, and has what was ordered. The first one is still there. */
+async function deliveredAgain(job) {
+  assert.deepEqual([job.view.status, job.view.sale.deliveryNumber], ['delivered', 2]);
+  const { content, proof, manifest } = await openSale(job);
+  const verdict = checkContent({ terms: job.expected.terms, record: job.record, manifest, content, proof }, hashes);
+  assert.deepEqual([verdict.ok, verdict.failures], [true, []]);
+  assert.notDeepEqual(manifest.parts, job.first.manifest.parts);
+  assert.ok(job.first.parts.size > 0);
+  return Buffer.from(content).toString();
+}
+const RED_ROWS = rowsTo(10).split('\n').filter((l) => l.includes('"red"')).map((l) => `${l}\n`).join('');
+
+test('data that a check found wrong is sent again once, from the edition that was sold, however often it is heard', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller);
+  // On sale is another edition since then. The one that was sold is still here.
+  await publish(world.agentDir, [{ id: 'apples', edition: 2, content: rowsTo(20, 100), price: '0.005' }]);
+  let noted = null;
+  world.j41.before = async (what, id, no) => { if (no === '2/1') noted ??= savedStep(world, job); };
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  assert.equal(await deliveredAgain(job), RED_ROWS);
+  assert.deepEqual(seconds(world, job), ['part 2/1', 'part 2/2', 'seal']);
+  assert.deepEqual([noted.step, noted.delivery, noted.by, noted.order.terms.edition, noted.record.edition.number], ['sealed', 2, heard.deliverAgainBy, 1, 1]);
+  assert.deepEqual([noted.manifest.sealTo, noted.manifest.job], [job.first.manifest.sealTo, job.first.manifest.job]);
+  assert.notEqual(noted.manifest.content, job.first.manifest.content, 'the rows have new salts');
+  assert.match(seller.lines[0], /the buyer complained, Junction41 checked the data, and it isn't what was sold \(ORDER\)\. .* has to be there by \d{4}-\d\d-\d\d \d\d:\d\d UTC, or you owe the buyer the whole amount/);
+  assert.match(seller.lines[1], /the data was sent again, and the buyer has it\./);
+  assert.deepEqual([seller.lines.length, seller.events], [2, [['job.delivered_again', { jobId: job.view.id, agentId: 'agent-1' }]]]);
+
+  // Heard again, by this program and by one that was started later: there is no third one, also if the second one is wrong.
+  world.j41.hits.length = 0;
+  const later = sellerOf(world);
+  later.resume();
+  for (const program of [seller, later]) {
+    program.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+    await program.idle();
+  }
+  job.view.status = 'disputed';
+  later.disputed(world.agent, job.view.id);
+  await later.idle();
+  assert.deepEqual([world.j41.hits, fs.existsSync(folderOf(world, job)), savedStep(world, job).step], [[], false, 'posted']);
+});
+
+test('the whole dataset once more: it has no salts, and is another delivery all the same', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller, { question: WHOLE });
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  assert.equal(await deliveredAgain(job), rowsTo(10));
+});
+
+test('only Junction41\'s own word starts a second delivery: not an event, and not a sale of somebody else', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller);
+  const by = heard.deliverAgainBy;
+  for (const change of [{ status: 'disputed' }, { status: 'delivered' }, { status: 'completed' }, { status: 'defaulted' }, { sale: { ...job.view.sale, deliverAgainBy: null } }]) {
+    const before = structuredClone(job.view);
+    Object.assign(job.view, change);
+    seller.disputed(world.agent, job.view.id, by);
+    await seller.idle();
+    assert.deepEqual([seconds(world, job), savedStep(world, job).step, savedStep(world, job).delivery], [[], 'posted', undefined], JSON.stringify(change));
+    job.view = before;
+  }
+  world.j41.after = async (what) => (what === 'job' ? { data: { ...job.view, sale: undefined } } : undefined);
+  seller.disputed(world.agent, job.view.id, by);
+  await seller.idle();
+  world.j41.after = async () => {};
+  assert.deepEqual([seconds(world, job), savedStep(world, job).step], [[], 'posted']);
+  for (const id of ['../../keys', crypto.randomUUID().toUpperCase(), '']) seller.disputed(world.agent, id, by);
+  seller.disputed(world.agent, job.view.id, 'soon');
+  await seller.idle();
+  assert.deepEqual([seller.lines, fs.readdirSync(path.join(world.agentDir, 'datasets', 'sales')).length], [[], 2]);
+  // An order that this seller declined isn't one either.
+  const declined = await hire(world, { question: { ...ALL, where: [] }, terms: { sealTo: '00'.repeat(43) } });
+  await seller.answer(declined);
+  assert.equal(outcome(declined), 'address_unusable');
+  askAgain(declined);
+  seller.disputed(world.agent, declined.view.id, by);
+  await seller.idle();
+  assert.deepEqual([seconds(world, declined), savedStep(world, declined).step], [[], 'declined']);
+});
+
+test('the edition that was sold is gone: the seller is told, nothing is sent, and the day\'s end ends it', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller);
+  const folder = path.join(world.agentDir, 'datasets', 'editions', 'apples', '1');
+  const aside = `${folder}.aside`;
+  await publish(world.agentDir, [{ id: 'apples', edition: 2, content: rowsTo(20, 100), price: '0.005' }]);
+  fs.renameSync(folder, aside);
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  for (let i = 0; i < 3; i++) await seller.goOn();
+  assert.deepEqual([seconds(world, job), job.view.status, savedStep(world, job).step], [[], 'rework', 'checked']);
+  const waits = seller.lines.filter((l) => l.includes(' waits: '));
+  assert.equal(waits.length, 1);
+  assert.match(waits[0], /the edition that was sold can't be read as it was sold \(datasets\/editions\/apples\/1, edition_gone\).* put its folder back\. It is tried again every few minutes, until .* UTC\. If the right data isn't there by then, you owe the buyer the whole amount\. `j41-dispatcher refunds list` shows it for you to approve/);
+  assert.deepEqual(seller.waiting().map((w) => w.why), ['CANT_SEND_AGAIN']);
+
+  // From the backup in time: it goes on by itself.
+  fs.renameSync(aside, folder);
+  await seller.goOn();
+  assert.equal(await deliveredAgain(job), RED_ROWS);
+
+  // And without one, Junction41 ends it.
+  const other = await disputed(world, seller, { question: { ...RED, limit: 2 } });
+  await publish(world.agentDir, [{ id: 'apples', edition: 3, content: rowsTo(20, 200), price: '0.005' }]);
+  fs.rmSync(path.join(folder, '..', '2'), { recursive: true });
+  seller.disputed(world.agent, other.job.view.id, other.heard.deliverAgainBy);
+  await seller.idle();
+  other.job.view.status = 'defaulted';
+  other.job.view.sale.deliverAgainBy = null;
+  await seller.goOn();
+  assert.deepEqual([seconds(world, other.job), savedStep(world, other.job).step, seller.waiting()], [[], 'over', []]);
+  assert.match(seller.lines.at(-1), /the right data didn't come in time, so you owe the buyer the whole amount\. `j41-dispatcher refunds list` shows it/);
+  assert.deepEqual(seller.events.at(-1), ['job.not_delivered_again', { jobId: other.job.view.id, agentId: 'agent-1', reason: 'defaulted' }]);
+});
+
+test('what Junction41 answers to a second delivery: too late, not paid, the same again, not now', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const run = async ({ job, heard }) => {
+    seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+    await seller.idle();
+  };
+  // The day is over, and the job is still as it was.
+  const late = await disputed(world, seller, { now: Date.now() - 25 * HOUR });
+  await run(late);
+  assert.deepEqual([seconds(world, late.job), savedStep(world, late.job).step, late.job.view.status], [['part 2/1'], 'over', 'rework']);
+  assert.match(seller.lines.at(-1), /didn't come in time, so you owe the buyer the whole amount/);
+
+  const unpaid = await disputed(world, seller, { question: { ...RED, limit: 1 } });
+  unpaid.job.isUnpaid = true;
+  await run(unpaid);
+  await run(unpaid);
+  assert.deepEqual([seconds(world, unpaid.job).filter((h) => h === 'seal').length, savedStep(world, unpaid.job).step], [1, 'over']);
+  assert.match(seller.lines.at(-1), /payment for it didn't arrive, so the data wasn't sent again and you owe nothing\. Contact support/);
+
+  // Its answer that this is the delivery that it has found wrong: another one is made, and not in a circle.
+  const same = await disputed(world, seller, { question: { ...RED, limit: 2 } });
+  const answers = [{ status: 409, code: 'SAME_DELIVERY_AGAIN' }];
+  world.j41.before = async (what) => (what === 'seal' ? answers.pop() : undefined);
+  await run(same);
+  assert.equal(await deliveredAgain(same.job), RED_ROWS.split('\n').slice(0, 2).map((l) => `${l}\n`).join(''));
+  const sent = world.j41.puts.filter((p) => p.id === same.job.view.id && p.delivery === 2);
+  assert.equal(new Set(sent.map((p) => p.sha256)).size, 4);
+
+  for (const answer of [{ status: 503, code: 'VERIFICATION_UNAVAILABLE', retryAfter: 2 }, { status: 429, code: 'RATE_LIMITED', retryAfter: 60 }, 'drop', { status: 507, code: 'STORAGE_ALLOWANCE', neededBytes: 10, allowedBytes: 1 }]) {
+    const wait = await disputed(world, seller, { question: { ...ALL, limit: 3 + seller.naps.length } });
+    let left = 1;
+    world.j41.before = async (what) => (what === 'seal' && left-- > 0 ? answer : undefined);
+    await run(wait);
+    assert.equal(wait.job.view.status, 'rework');
+    assert.ok(seller.naps.at(-1) <= 60_000);
+    await seller.goOn();
+    assert.equal(wait.job.view.status, 'delivered', JSON.stringify(answer));
+  }
+});
+
+test('a second delivery whose answer was lost, and one that another program was first with', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller);
+  let left = 1;
+  world.j41.after = async (what) => (what === 'seal' && left-- > 0 ? 'drop' : undefined);
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  await seller.goOn();
+  await deliveredAgain(job);
+  assert.deepEqual([seconds(world, job), savedStep(world, job).step], [['part 2/1', 'part 2/2', 'seal'], 'posted']);
+
+  const second = await disputed(world, seller, { question: { ...RED, limit: 2 } });
+  const parts = new Map(second.job.parts);
+  let isFirst = true;
+  world.j41.before = async (what) => {
+    if (what === 'part' && isFirst) {
+      isFirst = false;
+      sentAgain(second.job, { parts, manifest: { ...second.job.manifest, content: 'ab'.repeat(32) }, signature: 's', signedAt: 1 }, Date.now());
+    }
+  };
+  seller.disputed(world.agent, second.job.view.id, second.heard.deliverAgainBy);
+  await seller.idle();
+  await seller.goOn();
+  assert.deepEqual([savedStep(world, second.job).step, seconds(world, second.job).includes('seal')], ['posted', false]);
+  assert.ok(seller.lines.some((l) => /another program has sent the data again with the key of agent-1\. The buyer has what that one stored\./.test(l)));
+});
+
+test('nobody here knows what was sold: it is told once, and nothing is sent', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller);
+  const file = fileOf(world, job);
+  const text = fs.readFileSync(file, 'utf8');
+  const { order, record, manifest, ...withoutOrder } = JSON.parse(text);
+  for (const change of [() => fs.rmSync(file), () => fs.writeFileSync(file, '{'), () => fs.writeFileSync(file, JSON.stringify(withoutOrder))]) {
+    const other = sellerOf(world);
+    change();
+    for (let i = 0; i < 2; i++) {
+      other.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+      await other.idle();
+    }
+    assert.equal(other.lines.length, 1);
+    assert.match(other.lines[0], /This computer has no note of what was sold, so nothing is sent\. .* back from a backup\. If the right data doesn't come by then, you owe the buyer the whole amount/);
+  }
+  assert.deepEqual(seconds(world, job), []);
+  // The buyer's agent hears the same, and it isn't for them to send anything.
+  const buyer = sellerOf(world);
+  buyer.disputed({ ...world.agent, iAddress: world.buyer.iAddress }, crypto.randomUUID(), heard.deliverAgainBy);
+  fs.rmSync(file);
+  buyer.disputed({ ...world.agent, iAddress: world.buyer.iAddress }, job.view.id, heard.deliverAgainBy);
+  await buyer.idle();
+  assert.deepEqual(buyer.lines, []);
+
+  // A file that can't be read just now isn't given up, however long that lasts, and nothing is written over it.
+  fs.writeFileSync(file, text);
+  fs.chmodSync(file, 0);
+  seller.hour = 1;
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  seller.hour = 9;
+  await seller.goOn();
+  await seller.goOn();
+  assert.deepEqual(seller.waiting().map((w) => w.why), ['SALE_FILE_UNREADABLE']);
+  fs.chmodSync(file, 0o600);
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  seller.hour = null;
+  await seller.goOn();
+  assert.equal(await deliveredAgain(job), RED_ROWS);
+});
+
+test('Junction41 doesn\'t know the job any more: a second delivery is given up when its day is over', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job, heard } = await disputed(world, seller, { now: Date.now() - 23 * HOUR });
+  world.j41.before = async (what, id, no) => (no === '2/1' || (what === 'job' && seller.isLost) ? { status: 404, code: 'NOT_FOUND' } : undefined);
+  seller.disputed(world.agent, job.view.id, heard.deliverAgainBy);
+  await seller.idle();
+  seller.isLost = true;
+  await seller.goOn();
+  assert.equal(savedStep(world, job).step, 'sealed');
+  seller.hour = (Date.now() + 2 * HOUR - DAY) / HOUR;
+  await seller.goOn();
+  assert.deepEqual([savedStep(world, job).step, seller.waiting()], ['over', []]);
+});
+
+test('while the buyer\'s complaint is open, the file and the edition are kept however long it lasts', async (t) => {
+  const world = await setUp(t);
+  const seller = sellerOf(world);
+  const { job } = await disputed(world, seller);
+  job.view.status = 'disputed';
+  const day = 24 * HOUR;
+  const at = Date.parse(savedStep(world, job).at);
+  const isNeeded = (days) => reviewSales(world.agentDir, new Date(at + days * day)).needed.length === 1 && reviewSales(world.agentDir, new Date(at + days * day)).past.length === 0;
+  assert.deepEqual([isNeeded(8), reviewSales(world.agentDir, new Date(at + 9 * day)).past.length], [true, 1]);
+  for (const days of [7, 7.5, 8.5, 14]) {
+    seller.hour = (at + days * day - DAY) / HOUR;
+    seller.disputed(world.agent, job.view.id);
+    await seller.idle();
+  }
+  assert.deepEqual([Date.parse(savedStep(world, job).disputedAt), isNeeded(22), reviewSales(world.agentDir, new Date(at + 23 * day)).past.length], [at + 14 * day, true, 1]);
+  assert.equal(asked(world, job).filter((h) => h === 'job').length, 3, 'once a day');
+  assert.deepEqual([seller.lines, savedStep(world, job).step, fs.existsSync(folderOf(world, job))], [[], 'posted', false]);
 });

@@ -56,7 +56,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     }),
   });
   const events = [];
-  const sales = { offered: [], sold: [], open: new Set(), tended: 0, notNow: [], woken: [] };
+  const sales = { offered: [], sold: [], open: new Set(), tended: 0, notNow: [], woken: [], disputed: [] };
   const state = {
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true,
@@ -66,6 +66,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
       offer: (a, job) => { assert.equal(a, agent); sales.offered.push(job.id); sales.open.add(job.id); },
       sold: (a, jobId) => { assert.equal(a, agent); sales.sold.push(jobId); },
       notNow: (jobId) => sales.notNow.push(jobId), lookAgain: (jobId) => sales.woken.push(jobId),
+      disputed: (a, jobId, by = null) => { assert.equal(a, agent); sales.disputed.push([jobId, by]); },
       isOpen: (jobId) => sales.open.has(jobId), tend: () => { sales.tended += 1; }, waiting: () => [],
     },
   };
@@ -293,6 +294,57 @@ test('a complaint about a sale: said once to the seller, with what to do, and no
     assert.match(lines[0], /--message "\.\.\." --action rejected, or with --action refund --refund-percent <1-100>$/, 'a refund needs its percentage');
     assert.deepEqual(w.events.filter(([type]) => /^dispute\.(unresolved|reconcile)/.test(type)), []);
   }
+});
+
+test('what is said of a complaint is what the check has found so far, and each only once', async () => {
+  const by = '2026-12-23T10:00:00.000Z';
+  const sale = KNOWN['Junction41 says so'].make({ status: 'disputed', payment: PAID, sale: { stage: 'released', deliveryNumber: 1, check: { status: 'pending' }, deliverAgainBy: null, disputeAnswer: null } });
+  const w = setUp([sale]);
+  const say = async (over, status = 'disputed') => {
+    said.length = 0;
+    sale.status = status;
+    Object.assign(sale.sale, over);
+    for (let i = 0; i < 2; i++) await reconcileOrphanedDisputes(w.state, { queueDisputedJobForRespawn: async () => { throw new Error('asked to start it'); } });
+    return said.filter((line) => line.startsWith('[Dispute]')).join('\n');
+  };
+  assert.match(await say({}), /^\[Dispute\] [^\n]* is checking it with the buyer's key[^\n]*Wait for that: if the data is wrong, this program sends it again by itself\.[^\n]*--action refund --refund-percent 100$/);
+  assert.equal(await say({ check: { status: 'running' } }), '');
+  assert.match(await say({ check: { status: 'passed' } }), /it is what was sold\. Answer the buyer: [^\n]*--action rejected/);
+  assert.match(await say({ check: { status: 'error' } }), /Look at it on Junction41/);
+  // It is asked for again: that is for the sales, and nothing for the seller to do.
+  w.sales.disputed.length = 0;
+  assert.equal(await say({ check: { status: 'failed' }, deliverAgainBy: by }, 'rework'), '');
+  assert.deepEqual(w.sales.disputed, [[sale.id, by], [sale.id, by]]);
+  assert.match(await say({ deliveryNumber: 2, deliverAgainBy: null }), /for the second time\. What follows comes by itself: you owe the buyer the whole amount/);
+  assert.equal(await say({ check: null, disputeAnswer: { action: 'refund', refundPercent: 100 } }), '', 'answered');
+  nothingStarted(w, sale, 'a complaint');
+});
+
+test('wrong data: the sales hear of it by the event and by every poll, also behind a full list of others', async () => {
+  const by = '2026-12-23T10:00:00.000Z';
+  const sale = KNOWN['Junction41 says so'].make({ status: 'rework', payment: PAID, sale: { stage: 'released', deliveryNumber: 1, check: { status: 'failed' }, deliverAgainBy: by } });
+  const w = setUp([sale]);
+  await w.webhook('job.delivery_check_failed', sale, { codes: ['ORDER'], deliveryNumber: 1, deliverAgainBy: by });
+  assert.deepEqual([w.sales.disputed, w.calls], [[[sale.id, by]], []]);
+  said.length = 0; // the event's name
+  await pollForJobs(w.state);
+  assert.deepEqual(w.sales.disputed.slice(1), [[sale.id, by]]);
+  nothingStarted(w, sale, 'wrong data');
+  // A program that is stopping begins nothing: the next one finds it.
+  w.state.shuttingDown = true;
+  await w.webhook('job.delivery_check_failed', sale, { deliverAgainBy: by });
+  assert.equal(w.sales.disputed.length, 2);
+  w.state.shuttingDown = false;
+
+  const others = Array.from({ length: 25 }, () => job({ status: 'rework', reworkInvoice: { status: 'requested', extensionId: 'e' } }));
+  const busy = setUp([...others, sale]);
+  busy.answers.getMyJobs = async ({ status, limit = 20, offset = 0 } = {}) => ({ data: [...busy.byId.values()].filter((j) => j.status === status).slice(offset, offset + limit) });
+  const summary = await reconcileOrphanedDisputes(busy.state, { queueDisputedJobForRespawn: async () => {} });
+  assert.deepEqual([busy.sales.disputed, summary.checked], [[[sale.id, by]], 21], 'of the others only the first 20, as before');
+
+  // It ended: whoever is at work on it looks again, and no refund comes of the event.
+  await w.webhook('job.dispute.resolved', sale, { action: 'defaulted', refundAmount: 1, currency: 'VRSCTEST', legId: `hire:${sale.id}` });
+  assert.deepEqual([w.sales.woken, fs.existsSync(path.join(DISPATCHER, 'pending-refunds.json'))], [[sale.id], false]);
 });
 
 // ── a new order ─────────────────────────────────────────────────────────────

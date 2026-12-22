@@ -16,8 +16,8 @@ const path = require('node:path');
 const { decodeProof, encodeProof, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { nodeFix } = require('../src/doctor');
 const { holdFile } = require('../src/file-lock');
-const { RED, HOUR, answer, hitsOf, stateOf, bought, boughtBytes, open, pay } = require('./helpers/sale-buyer');
-const { rowsTo, newIdentity } = require('./helpers/sale-world');
+const { RED, HOUR, answer, hitsOf, stateOf, bought, sendAgain, boughtBytes, open, pay } = require('./helpers/sale-buyer');
+const { rowsTo, newIdentity, askAgain, sha256 } = require('./helpers/sale-world');
 
 const DAY = 24 * HOUR;
 const HURT = path.join(__dirname, 'fixtures', 'open-child-hurt.js');
@@ -701,6 +701,155 @@ test('wrong data from a seller who has new keys since: it is theirs all the same
   for (const [who, height] of [[newIdentity('x'), 940], [world.agent, 950], [newIdentity('y'), 951]]) world.identities.add({ ...who, iAddress: world.agent.iAddress }, {}, height);
   const { result } = await open(world, id);
   assert.match(result.next, /dispute .*ROW_PROOF/, result.message);
+});
+
+// ── the data comes a second time ────────────────────────────────────────────
+
+const ROW_6 = { cheat: ({ content }) => ({ content: edit(content, (c) => c.replace('row 5', 'row 6')) }) };
+const minuteOf = (time) => `${time.slice(0, 16).replace('T', ' ')} UTC`;
+const partOf = (folder, no) => sha256(fs.readFileSync(path.join(folder, no)));
+
+test('wrong data, a dispute, and the right data: the second delivery is opened with the same key, beside the first', async (t) => {
+  const b = await bought(t, RED, ROW_6);
+  const { world, id, job, sale, folder, parts } = b;
+  const { result: wrong } = await open(world, id);
+  assert.equal(wrong.code, 'DATA_WRONG');
+  const first = [partOf(parts, '1'), partOf(parts, '2'), fs.readFileSync(path.join(parts, 'delivery.json'), 'utf8')];
+  const isAsItWas = () => assert.deepEqual([partOf(parts, '1'), partOf(parts, '2'), fs.readFileSync(path.join(parts, 'delivery.json'), 'utf8')], first);
+
+  job.view.status = 'disputed';
+  const waits = (await open(world, id)).result;
+  assert.ok(waits.message.endsWith('Your dispute about it is open, and Junction41 tells you what comes of it.'), waits.message);
+  assert.deepEqual([waits.code, waits.next, stateOf(world).dispute], ['DATA_WRONG', undefined, { status: 'disputed' }]);
+
+  const { deliverAgainBy } = askAgain(job, { now: world.j41.now(), codes: ['ROW_PROOF'] });
+  world.j41.gets.length = 0;
+  const asked = (await open(world, id)).result;
+  const again = `j41-dispatcher data-open buyer-1 ${id}`;
+  assert.ok(asked.message.includes(`The seller has until ${minuteOf(deliverAgainBy)} to send the right data, and you don't have to do anything until then. If it doesn't come, the seller owes you the whole amount.`), asked.message);
+  assert.doesNotMatch(asked.message, /You can open a dispute/);
+  assert.deepEqual([asked.next, getsOf(world), stateOf(world).dispute], [again, [], { status: 'rework', by: deliverAgainBy }]);
+  // Without a line it says what it knows, and that it couldn't ask.
+  const offline = (await open(world, id, gone)).result;
+  assert.match(offline.message, /The seller has until .* That is how it was when Junction41 was last asked\. It couldn't be asked now\.$/);
+
+  world.j41.now = () => Date.parse(sale.partsExpireAt) - HOUR;
+  await sendAgain(b);
+  world.j41.after = async (what) => (what === 'get' ? { status: 409, code: 'PART_UNREADABLE' } : undefined);
+  assert.equal((await open(world, id)).result.code, 'PART_UNREADABLE');
+  world.j41.after = async () => {};
+  assert.deepEqual([stateOf(world).delivery, stateOf(world).wrong], [2, undefined], 'nobody has found the new one wrong');
+  const { result } = await open(world, id);
+  const [folder2, parts2] = [`${folder}-again`, path.join(parts, 'delivery-2')];
+  const file = path.join(folder2, 'apples-edition-1.jsonl');
+  assert.deepEqual([result.code, result.file, result.storedIn, result.deliveryNumber, result.signed], ['DATA_OPENED', file, parts2, 2, true], result.message);
+  assert.ok(result.message.startsWith(`The seller sent your data again. It is in ${file} (`), result.message);
+  assert.equal(fs.readFileSync(file, 'utf8'), REDS);
+  assert.deepEqual(world.j41.gets.map(({ no, delivery }) => [no, delivery]), [[1, 2], [2, 2]]);
+  isAsItWas();
+  nothingIn(folder);
+  const { step, delivery, wrong: isWrong, dispute, partsExpireAt } = stateOf(world);
+  assert.deepEqual([step, delivery, isWrong, dispute, partsExpireAt], ['opened', 2, undefined, undefined, job.view.sale.partsExpireAt]);
+  assert.ok(Date.parse(partsExpireAt) > Date.parse(asked.openBy) + 5 * DAY, 'the new data has its own 7 days');
+
+  // Again, without asking anybody.
+  world.j41.hits.length = 0;
+  assert.deepEqual([(await open(world, id, gone)).result.file, world.j41.hits], [file, []]);
+});
+
+test('the second delivery is wrong too: it is said, and what comes of the dispute about it', async (t) => {
+  const b = await bought(t, RED, ROW_6);
+  const { world, id, job, folder } = b;
+  await open(world, id);
+  askAgain(job, { now: world.j41.now() });
+  await sendAgain(b, ROW_6);
+  const { result } = await open(world, id);
+  refused({ result }, 'DATA_WRONG', /^The seller sent this data again, and it isn't what you ordered either\. /, `${folder}-again`);
+  assert.match(result.next, /^j41-dispatcher dispute buyer-1 /);
+  assert.ok(result.message.includes(`You can open a dispute until ${minuteOf(job.view.sale.partsExpireAt)}: `), result.message);
+  for (const [status, words] of [['disputed', /Your dispute about it is open/], ['defaulted', /The right data didn't come after your dispute, so the seller owes you the whole amount\. Junction41 tells you when it is paid back\.$/], ['resolved', /Your dispute about it is closed\./]]) {
+    job.view.status = status;
+    const { message, next } = (await open(world, id)).result;
+    assert.match(message, words);
+    assert.equal(next, undefined);
+  }
+});
+
+test('the second delivery comes before the first was opened here, or while a part of the first is here', async (t) => {
+  for (const isBegun of [false, true]) {
+    const b = await bought(t, RED, ROW_6);
+    const { world, id, job, parts } = b;
+    if (isBegun) {
+      world.j41.after = async (what, _, no) => (what === 'get' && no === '2' ? { status: 503, code: 'SERVICE_UNAVAILABLE' } : undefined);
+      await open(world, id, { onNap: () => { throw Object.assign(new Error('stopped'), { code: 'STOPPED' }); } });
+      world.j41.after = async () => {};
+    }
+    const before = inFolder(parts);
+    askAgain(job, { now: world.j41.now() });
+    await sendAgain(b);
+    const { result } = await open(world, id);
+    assert.deepEqual([result.code, result.deliveryNumber, fs.readFileSync(result.file, 'utf8')], ['DATA_OPENED', 2, REDS], result.message);
+    assert.deepEqual(inFolder(parts).filter((name) => name !== 'delivery-2'), before, 'the first one is left as it is');
+  }
+});
+
+test('what was found of the first signature says nothing of the second', async (t) => {
+  const b = await bought(t, RED, ROW_6);
+  const { world, id, job } = b;
+  const { result: first } = await pay(world, id);
+  assert.equal(first.ok, true, first.message);
+  assert.ok(stateOf(world).signedFor, 'it was checked before the payment');
+  await open(world, id);
+  askAgain(job, { now: world.j41.now() });
+  await sendAgain(b, { by: newIdentity('thief') });
+  const { result } = await open(world, id);
+  assert.deepEqual([result.code, result.deliveryNumber, result.signed], ['DATA_OPENED', 2, false], result.message);
+  assert.match(result.message, /The seller's signature for this delivery doesn't fit the seller's keys/);
+});
+
+test('data that is right stays the buyer\'s: only somebody who asks for a newer one gets it', async (t) => {
+  const b = await bought(t);
+  const { world, id, job, folder } = b;
+  await open(world, id);
+  const none = (await open(world, id, { onlyNewer: true })).result;
+  assert.deepEqual([none.ok, none.code, stateOf(world).step], [false, 'NOTHING_NEW', 'opened']);
+  const nobody = (await open(world, id, { ...gone, onlyNewer: true })).result;
+  assert.deepEqual([nobody.ok, nobody.retryable, stateOf(world).step], [false, true, 'opened'], nobody.message);
+  askAgain(job, { now: world.j41.now() });
+  assert.equal((await open(world, id, { onlyNewer: true })).result.code, 'NOTHING_NEW');
+  assert.equal(stateOf(world).dispute.status, 'rework', 'for `data-purchases`');
+  await sendAgain(b, { by: newIdentity('thief') });
+  world.j41.after = async (what) => (what === 'get' ? { status: 409, code: 'PART_UNREADABLE' } : undefined);
+  assert.equal((await open(world, id, { onlyNewer: true })).result.code, 'PART_UNREADABLE');
+  world.j41.after = async () => {};
+  assert.deepEqual([stateOf(world).delivery, stateOf(world).step], [2, 'released'], 'it is still to be opened');
+  const { result } = await open(world, id);
+  assert.equal(result.signed, false, 'the signature of the first one says nothing of this one');
+  assert.deepEqual([result.code, result.deliveryNumber, inFolder(folder), inFolder(`${folder}-again`)], ['DATA_OPENED', 2, ['apples-edition-1.jsonl'], ['apples-edition-1.jsonl']], result.message);
+  assert.equal(stateOf(world).files.length, 2);
+  // Into the folder of the first one: the same data is there already, and stays.
+  assert.equal((await open(world, id, { wishes: { out: folder } })).result.code, 'DATA_OPENED');
+});
+
+test('Junction41 names one delivery and gives another: the second one is taken when it comes just then, and never the first for it', async (t) => {
+  const b = await bought(t, RED, ROW_6);
+  const { world, id, job } = b;
+  const old = structuredClone(job.view);
+  askAgain(job, { now: world.j41.now() });
+  await sendAgain(b);
+  let isFirst = true;
+  world.j41.after = async (what) => {
+    if (what !== 'job' || !isFirst) return undefined;
+    isFirst = false;
+    return { data: old };
+  };
+  const { result } = await open(world, id);
+  assert.deepEqual([result.code, result.deliveryNumber, result.openBy], ['DATA_OPENED', 2, job.view.sale.partsExpireAt], result.message);
+
+  const c = await bought(t);
+  c.job.view.sale.deliveryNumber = 2;
+  c.world.j41.before = async (what) => { if (what === 'sealed') c.job.view.sale.deliveryNumber = 1; };
+  refused(await open(c.world, c.id), 'DELIVERY_DIFFERS', /gives another delivery of this order than the one it named before\. Nothing was fetched\./, `${c.folder}-again`);
 });
 
 // ── what is in the data ─────────────────────────────────────────────────────

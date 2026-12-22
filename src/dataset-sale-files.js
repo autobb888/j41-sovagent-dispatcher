@@ -4,7 +4,8 @@
  *
  * A finished sale keeps its file for as long as it can still come back: the buyer may pay up to a day late and has a week
  * to complain, and then the same rows must be there to be given once more. The edition stays as long as the file does, and
- * the file holds what the buyer asked for, so neither stays longer.
+ * the file holds what the buyer asked for, so neither stays longer. While the buyer's complaint is open, that is noted in the
+ * file again and again (`disputedAt`), and it counts from there.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -93,9 +94,10 @@ function reviewSales(agentDir, now = new Date()) {
       if (written && !isOpen.has(jobId)) past.push({ jobId });
       continue;
     }
-    const { step, at, dataset, edition, order } = state;
+    const { step, at, disputedAt, dataset, edition, order } = state;
     const isDone = DONE.includes(step);
-    if (isDone && !isOpen.has(jobId) && Date.parse(at) < before) past.push({ jobId, jobHash: order && order.jobHash });
+    const isPast = Date.parse(at) < before && !(Date.parse(disputedAt) >= before);
+    if (isDone && !isOpen.has(jobId) && isPast) past.push({ jobId, jobHash: order && order.jobHash });
     // The data was given, or may have to be. What was declined, or ended before, needs nothing. An order that isn't checked
     // yet has the names that Junction41 gave it: they are only compared.
     else if (!isDone ? step !== 'declining' : step === 'posted') needed.set(`${dataset}|${edition}`, { datasetId: dataset, number: edition });

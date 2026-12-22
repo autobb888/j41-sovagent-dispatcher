@@ -71,6 +71,7 @@ function createSales({ firstTime, ...options }) {
       log(`[Sale] ${jobId}: Junction41 says only a part of this order just now. Nothing is done for it, and the next poll asks again.`);
     },
     lookAgain: seller.lookAgain,
+    disputed: seller.disputed,
     isOpen: seller.isOpen,
     waiting: seller.waiting,
     /** For every poll: goes on with what an earlier program left, and deletes what is past its time. */
@@ -81,9 +82,9 @@ function createSales({ firstTime, ...options }) {
       cleanedAt = now().getTime();
       cleaning = clean();
     },
-    /** The buyer has paid, and has the data. Says it once, however often and from wherever it is heard. */
-    sold(agentInfo, jobId, { buyerVerusId } = {}) {
-      if (!firstTime(jobId)) return;
+    /** The buyer has paid, and has the data. Says it once, however often and from wherever it is heard: not for data that was sent again. */
+    sold(agentInfo, jobId, { buyerVerusId, deliveryNumber, sale } = {}) {
+      if (!firstTime(jobId) || deliveryNumber > 1 || (sale && sale.deliveryNumber > 1)) return;
       const { amount, currency } = priceIn(readNote(agentDir(agentInfo), jobId));
       bus.emitEvent?.('job.released', { jobId, agentId: agentInfo.id, buyerVerusId, amount, currency });
       log(`[Sale] ${jobId}: sold${amount === undefined ? '' : ` for ${amount} ${currency}`}. The payment is confirmed, and the buyer can open the data. Nothing to do.`);
@@ -101,7 +102,9 @@ function saleStandsAt(agentDir, agentId, jobId) {
       : 'It hasn\'t been looked at yet. The dispatcher must be running (j41-dispatcher start), and the buyer must be somebody you sell to '
         + `(j41-dispatcher sales-mode ${agentId}, j41-dispatcher allowlist ${agentId}).`;
   }
-  const { step, waiting, reason } = state;
+  const { step, waiting, reason, delivery } = state;
+  if (delivery > 1 && step === 'posted') return 'Its data was sent again after the buyer\'s complaint, and the buyer has it.';
+  if (delivery > 1 && step === 'over') return 'Its data wasn\'t what was sold, and wasn\'t sent again. If you owe the buyer for it, `j41-dispatcher refunds list` shows it.';
   if (step === 'posted') return 'The data is stored and signed for. The buyer can pay, and gets the data then.';
   if (step === 'declined' || step === 'declining') return `It was declined (${reason}). The buyer reads why.`;
   if (step === 'over') return 'It ended before the data was ready.';

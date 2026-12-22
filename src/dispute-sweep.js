@@ -16,6 +16,11 @@
  *     Here the judgement has already been made, explicitly and on the record,
  *     so delivery and token usage are irrelevant: the seller said they owe it.
  *
+ *     It stays owed when the seller doesn't pay it in time: the data of a sale
+ *     was wrong, and the job is `defaulted` then. That is the same refund, under
+ *     the same key. A default that nobody agreed to is a leg of
+ *     GET /v1/me/stranded-refunds (stranded-refunds.js) and never one here.
+ *
  * (2) was missing until 2.12.2, and its absence was a silent hole: responding
  * `refund` to a dispute set `action: 'refund'` on the platform, which is
  * precisely what disqualified the job from (1)'s `action === 'pending'` filter.
@@ -24,6 +29,7 @@
  * automated path existed anywhere — found live on job b09440f5.
  */
 const { readPages } = require('./job-pages');
+const { isSealedSale } = require('./job-payment');
 
 function hasPositiveTokens(t) {
   if (!t) return false;
@@ -76,11 +82,15 @@ function agreedRefundPercent(d) {
   return n;
 }
 
+/** A sale whose time to pay an agreed refund, or to send the right data, is over: the money is a debt now. */
+const isDefaultedSale = (job) => Boolean(job) && job.status === 'defaulted' && isSealedSale(job);
+
 function selectRefundableDisputes(jobs, disputeByJobId) {
   return (jobs || []).filter(j => {
-    if (!j || j.status !== 'disputed') return false;
+    if (!j || (j.status !== 'disputed' && !isDefaultedSale(j))) return false;
     const d = unwrapDispute(disputeByJobId[j.id]);
     if (!d) return false;
+    if (j.status !== 'disputed' && d.action !== 'refund') return false;
     if (alreadyPaid(d)) return false; // never re-queue something already sent
 
     // (2) Seller agreed to refund. Explicit consent outranks the heuristics —
@@ -164,16 +174,17 @@ async function listSellerDisputedJobs(fetchPage, opts = {}) {
 }
 
 async function fetchSellerDisputedJobs(client, opts = {}) {
+  const status = opts.status || 'disputed';
   if (!client || typeof client.request !== 'function') {
     if (!client || typeof client.getMyJobs !== 'function') return { jobs: [], truncated: false };
-    const res = await client.getMyJobs({ role: 'seller', status: 'disputed' });
+    const res = await client.getMyJobs({ role: 'seller', status });
     const rows = res && res.data ? res.data : (Array.isArray(res) ? res : []);
     return { jobs: rows, truncated: false };
   }
   return listSellerDisputedJobs(async ({ limit, offset }) => {
     const query = new URLSearchParams({
       role: 'seller',
-      status: 'disputed',
+      status,
       limit: String(limit),
       offset: String(offset),
     });
@@ -186,6 +197,6 @@ async function fetchSellerDisputedJobs(client, opts = {}) {
 
 module.exports = {
   hasPositiveTokens, alreadyPaid, agreedRefundPercent, unwrapDispute, isSystemRaisedDispute,
-  selectRefundableDisputes, buildDisputeRefundEntry, logUnselectedDisputes,
+  isDefaultedSale, selectRefundableDisputes, buildDisputeRefundEntry, logUnselectedDisputes,
   listSellerDisputedJobs, fetchSellerDisputedJobs,
 };

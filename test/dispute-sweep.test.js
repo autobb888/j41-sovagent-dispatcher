@@ -278,3 +278,20 @@ test('M5: a valid agreed percentage is still queued silently', () => {
   } finally { console.error = origErr; }
   assert.equal(logged.length, 0, 'the happy path must not warn');
 });
+
+// ── a sale whose data was wrong, and whose time to pay is over ───────────────
+
+const WRONG = { status: 'defaulted', sale: { stage: 'released', deliveryNumber: 1 }, delivery: { hash: 'x' } };
+
+test('a refund that the seller of a dataset agreed to is still that refund when the job has defaulted', () => {
+  const wrong = { ...job(), ...WRONG };
+  const pick = (d, over = {}) => selectRefundableDisputes([{ ...wrong, ...over }], { [wrong.id]: d }).length;
+  const agreed = { id: 'd1', raised_by: 'iBuyer', action: 'refund', refund_percent: 100 };
+  assert.equal(pick(agreed), 1);
+  assert.equal(pick({ ...agreed, refund_txid: 'aa'.repeat(32) }), 0, 'paid');
+  // Nobody agreed: Junction41 lists that debt itself (stranded-refunds.js), and here it would be a second one.
+  for (const action of ['pending', 'rejected', 'rework', null]) assert.equal(pick({ ...agreed, action, reason_signature: 'platform-auto' }), 0, String(action));
+  assert.equal(pick({ ...agreed, action: 'pending', reason_signature: 'platform-auto' }, { delivery: null, tokenUsage: null }), 0, 'also if it seems that nothing was delivered');
+  assert.equal(pick(agreed, { sale: undefined }), 0, 'every other kind of hire as before');
+  assert.equal(pick(agreed, { status: 'resolved' }), 0);
+});

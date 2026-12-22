@@ -5,7 +5,7 @@
 // 'after' it is gone.
 const threads = require('node:worker_threads');
 
-const { killAt, jobs, ...world } = JSON.parse(process.argv[2]);
+const { killAt, jobs, disputed, ...world } = JSON.parse(process.argv[2]);
 const die = () => process.kill(process.pid, 'SIGKILL');
 
 const isIt = ({ what, text }) => killAt && what === killAt.what && (!killAt.step || JSON.parse(text).step === killAt.step);
@@ -32,5 +32,6 @@ setInterval(() => {
   last = time;
 }, 1);
 for (const job of jobs) seller.offer(world.agent, job);
+for (const [jobId, by] of disputed) seller.disputed(world.agent, jobId, by);
 seller.resume();
 seller.idle().then(() => process.stdout.write(`${Math.round(longest)}\n`, () => process.exit(0)));

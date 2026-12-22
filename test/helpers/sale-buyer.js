@@ -15,7 +15,7 @@ const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
 const { planDatasetHire } = require('../../src/dataset-hire');
 const { saleKey } = require('../../src/sale-key');
-const { createWorld, publish, shelve, rowsTo, idOf, sha256, deliverData, deliverBytes, release, NETWORK } = require('./sale-world');
+const { createWorld, publish, shelve, rowsTo, idOf, sha256, deliverData, deliverBytes, release, sentAgain, NETWORK } = require('./sale-world');
 
 process.env.J41_ALLOW_INSECURE = '1'; // the SDK's agent takes no http without it, and everything here is on this computer
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
@@ -167,6 +167,15 @@ async function bought(t, flags = RED, { datasets, isReleased = true, ...how } = 
   if (isReleased) release(job);
   return purchaseIn(world, job);
 }
+/** The seller sends the data once more, after a check that found it wrong (askAgain). `how` is for deliverData. */
+async function sendAgain({ world, job }, how = {}) {
+  const { ivk } = await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale: job.view.sale.sale });
+  const next = { ...job, view: structuredClone(job.view) };
+  await deliverData(world, next, { ivk, ...how });
+  const { parts, manifest, signature, signedAt } = next;
+  sentAgain(job, { parts, manifest, signature, signedAt }, world.j41.now());
+}
+
 /** Where everything of a purchase is. */
 function purchaseIn(world, job) {
   const { id, sale } = job.view;
@@ -239,4 +248,4 @@ function run(world, args, { killAt = '', stdin = '', isTerminal = true, env = {}
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }
 
-module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, bought, boughtBytes, open, paysOf, paymentsOf, run };
+module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, bought, sendAgain, boughtBytes, open, paysOf, paymentsOf, run };

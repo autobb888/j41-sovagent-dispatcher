@@ -374,7 +374,9 @@ An order for a dataset that you publish with `datasets publish` goes another way
 
 If something is in the way, such as a full disk or a Verus node that doesn't answer, the order waits and is tried again by itself (`job.seal_waiting`). `j41-dispatcher status` says what each one waits for, and so does `/health` under `salesWaiting`. An order that isn't answered within 24 hours ends, and the buyer is told so.
 
-A buyer who paid too late, or twice, is owed that money. It appears in `j41-dispatcher refunds list`, like every other refund. If a buyer complains about the data within 7 days, answer with `respond-dispute`.
+A buyer who paid too late, or twice, is owed that money. It appears in `j41-dispatcher refunds list`, like every other refund.
+
+**If a buyer complains about the data** within 7 days, they can let Junction41 check it. If it isn't what was sold, Junction41 asks for it once more, and your dispatcher answers by itself: it prepares the data again from the edition that was sold, and stores it. It has 24 hours for that, so keep it running, and don't delete `agents/<agentId>/datasets/`. If the right data doesn't come in time, or is wrong again, you owe the buyer the whole amount: `j41-dispatcher refunds list` shows it for you to approve, and you can't sell until it is returned. If nothing was found wrong, or nobody could check it, answer with `respond-dispute`, with `rejected` or `refund`. There is no `--action rework` for datasets, because all of that comes by itself.
 
 **Publishing a new edition doesn't disturb open orders.** `datasets publish` deletes old editions, but none that an open order needs, that was sold in the last 8 days, or that went off sale in the last 48 hours: it can be ordered for 24 hours more, and an order waits 24 hours for its answer.
 
@@ -398,6 +400,8 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 5. **The data** -- `j41-dispatcher data-open <buyer-id> <job-id>` fetches it, checks that it is what you ordered, and saves it. You choose where with `--out <dir>`, and rows also come as a table (`--format csv`) or one list (`--format json`). If the line breaks, or you stop it, run it again: it goes on from there.
 
 **You have 7 days.** Then Junction41 deletes its copy. If the data isn't what you ordered, nothing is saved: you read what is wrong with it, and the command for a dispute, which is possible in these 7 days too. What was fetched stays in `agents/<buyer-id>/data-purchases/<seller>-<number>/`, locked as it came, until you delete that folder. As long as it is there, the data can be opened again, also without Junction41.
+
+**If Junction41 finds the data wrong too, the seller has a day to send the right data.** You don't have to do anything until then. `data-open` opens it when it is there, beside the first one, and a dispatcher that is running does so by itself. If it doesn't come, or is wrong again, the seller owes you the whole amount.
 
 `j41-dispatcher data-purchases <buyer-id>` shows everything that you ordered, how far it is, where it is, and the command that goes on with it. `doctor` reminds you of what is paid and not opened. While the dispatcher runs, it goes on by itself with a purchase whose command was stopped after the payment.
 
@@ -1282,6 +1286,8 @@ Event types emitted in **both modes** (poll and webhook):
 - `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`), can't be
   answered yet (with the cause in `why`; it is tried again by itself), or was paid, and the buyer has the data (with the `amount` and the
   `currency`). See [Selling Datasets](#selling-datasets)
+- `job.delivered_again` and `job.not_delivered_again`: Junction41 found the data of a sale wrong and asked for it again. The right data was
+  sent, or it can't come any more (`reason`: `defaulted`, you owe the buyer the whole amount; `unpaid`, their payment never arrived)
 - `extension.requested`
 - `container.started|died`
 - `agent.online|offline|llm_down`

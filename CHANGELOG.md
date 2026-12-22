@@ -21,6 +21,17 @@
   `PAY_PENDING` and `PAY_EXPIRED`. An answer from an earlier payment has `resumed: true`, not `resubmitted`.
 - If the money left and this machine couldn't write that down, the answer is `PAY_LOCAL_WRITE_FAILED`, with the transaction.
 
+### Data that was wrong comes a second time
+
+- When a buyer disputes the data of a sale and Junction41 finds it wrong, the seller's `start` sends it again by itself, once,
+  from the edition that was sold. It has 24 hours. The file of the sale and its edition are kept as long as the dispute is open.
+  If the edition is gone, the owner is told and nothing is sent. New events: `job.delivered_again`, `job.not_delivered_again`.
+- If the right data doesn't come, the whole amount is owed. `refunds list` shows it once, and says that the data was wrong. A
+  refund that the seller had agreed to before stays that one refund.
+- `respond-dispute --action rework` answers `DATASET_SALE_AUTOMATIC` for a sale, and sends nothing.
+- The buyer's `data-open` and `start` open the second delivery with the same key, beside the first, with checks of its own.
+  `data-open` and `data-purchases` say how the dispute stands and until when the seller has to deliver.
+
 ### Data that you bought is opened and checked
 
 - `data-open` fetches what was bought, goes on where the line broke, checks it against the order and the published edition,

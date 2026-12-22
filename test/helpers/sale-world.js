@@ -118,49 +118,58 @@ function createSaleRoutes(identities) {
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
-    ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'part', putPart],
-    ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/1\/parts\/([1-8])$/, 'get', givePart],
-    ['DELETE', /^\/v1\/jobs\/([^/]+)\/sealed\/1$/, 'clear', clear],
+    ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'part', putPart],
+    ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'get', givePart],
+    ['DELETE', /^\/v1\/jobs\/([^/]+)\/sealed\/([12])$/, 'clear', clear],
     ['POST', /^\/v1\/jobs\/([^/]+)\/seal$/, 'seal', seal],
     ['POST', /^\/v1\/jobs\/([^/]+)\/decline$/, 'decline', decline],
   ];
   const viewOf = (job) => { releasePaid(j41, job); return structuredClone(job.view); };
   routes.unshift(...orderRoutes(j41, identities, { refusal, viewOf }), ...payRoutes(j41, identities, { refusal, viewOf }));
 
-  function tooLate(job) {
-    const { stage } = job.view.sale;
+  /** Null while this delivery may still come: the first one before it is sealed, the second for a day after a check found the first one wrong. */
+  function tooLate({ view: { status, sale } }, delivery = status === 'rework' ? 2 : 1) {
+    const { stage, deliverAgainBy, deliveryNumber = 1 } = sale;
+    if (delivery === 2 && deliveryNumber < 2) return status === 'rework' && j41.now() < Date.parse(deliverAgainBy) ? null : refusal(409, 'SALE_CLOSED');
     if (['sealed', 'released', 'expired'].includes(stage)) return refusal(409, 'SALE_SEALED');
     return stage === 'hired' ? null : refusal(409, 'SALE_CLOSED');
   }
-  function putPart(id, no, body, req) {
+  /** Where the parts of a delivery are. Those of the first one stay when the second one comes. */
+  const partsFor = (job, delivery) => (delivery === (job.view.sale.deliveryNumber ?? 1) ? job.parts : delivery === 2 ? (job.next ??= new Map()) : job.first.parts);
+  const placeOf = (at) => at.split('/parts/').map(Number);
+  function putPart(id, at, body, req) {
     const job = j41.jobs.get(id);
-    const late = tooLate(job);
+    const [delivery, no] = placeOf(at);
+    const late = tooLate(job, delivery);
     if (late) return late;
+    const parts = partsFor(job, delivery);
     const hash = sha256(body);
     if (hash !== req.headers['x-part-sha256']) return refusal(400, 'PART_HASH');
-    j41.puts.push({ id, no: Number(no), sha256: hash });
-    const there = job.parts.get(Number(no));
+    j41.puts.push({ id, no, sha256: hash, ...(delivery === 2 && { delivery }) });
+    const there = parts.get(no);
     if (there && there.sha256 !== hash) return refusal(409, 'PART_EXISTS');
-    job.parts.set(Number(no), { sha256: hash, bytes: body });
-    return { status: there ? 200 : 201, data: { deliveryNumber: 1, no: Number(no), bytes: body.length, sha256: hash } };
+    parts.set(no, { sha256: hash, bytes: body });
+    return { status: there ? 200 : 201, data: { deliveryNumber: delivery, no, bytes: body.length, sha256: hash } };
   }
   /** The buyer's download (backend sealed-parts.ts). Only the size of what is stored is looked at: changed bytes are served. */
-  function givePart(id, no, _, req) {
-    const { view, parts, areDeleted } = j41.jobs.get(id);
+  function givePart(id, at, _, req) {
+    const [delivery, no] = placeOf(at);
+    const { view, areDeleted } = j41.jobs.get(id);
     if (view.sale.stage !== 'released') return refusal(403, 'SALE_NOT_RELEASED');
     if (areDeleted) return refusal(410, 'SALE_PARTS_DELETED');
-    const part = parts.get(Number(no));
+    const part = delivery <= (view.sale.deliveryNumber ?? 1) && partsFor(j41.jobs.get(id), delivery).get(no);
     if (!part) return refusal(404, 'PART_NOT_FOUND');
     const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range)?.[1] ?? 0);
     if (from >= part.bytes.length) return refusal(416, 'RANGE_NOT_SATISFIABLE');
     return { raw: part.bytes.subarray(from), from, total: part.bytes.length };
   }
-  function clear(id) {
+  function clear(id, delivery) {
     const job = j41.jobs.get(id);
-    const late = tooLate(job);
+    const late = tooLate(job, Number(delivery));
     if (late) return late;
-    const deleted = job.parts.size;
-    job.parts.clear();
+    const parts = partsFor(job, Number(delivery));
+    const deleted = parts.size;
+    parts.clear();
     return { data: { deleted } };
   }
   function seal(id, body) {
@@ -170,17 +179,25 @@ function createSaleRoutes(identities) {
     if (!job) return refusal(404, 'NOT_FOUND');
     const checked = checkManifest(manifest, job.expected);
     const hash = checked.ok ? manifestHash(checked.manifest, hashes) : null;
-    if (hash && job.view.sale.manifestHash === hash) return { data: viewOf(job) };
+    const isAgain = job.view.status === 'rework';
+    if (hash && job.view.sale.manifestHash === hash) return isAgain ? refusal(409, 'SAME_DELIVERY_AGAIN') : { data: viewOf(job) };
     const late = tooLate(job);
     if (late) return late;
     if (!checked.ok) return refusal(400, checked.code);
     const message = `J41-DELIVER|Job:${job.view.jobHash}|Delivery:${hash}|Ts:${timestamp}|I have delivered the work for this job.`;
     if (!identities.get(job.view.sellerVerusId).primaryaddresses.some((a) => verifyVerusMessage(message, a, signature))) return refusal(401, 'INVALID_SIGNATURE');
     const { parts } = checked.manifest;
-    const wrong = [...job.parts].filter(([no, p]) => !parts[no - 1] || parts[no - 1].sha256 !== p.sha256).map(([no]) => no);
+    const stored = partsFor(job, isAgain ? 2 : 1);
+    const wrong = [...stored].filter(([no, p]) => !parts[no - 1] || parts[no - 1].sha256 !== p.sha256).map(([no]) => no);
     if (wrong.length > 0) return refusal(409, 'PARTS_DIFFER', { parts: wrong });
-    const missing = parts.map((_, i) => i + 1).filter((no) => !job.parts.has(no));
+    const missing = parts.map((_, i) => i + 1).filter((no) => !stored.has(no));
     if (missing.length > 0) return refusal(409, 'PARTS_MISSING', { parts: missing });
+    if (isAgain) {
+      if (job.isUnpaid) return refusal(409, 'HIRE_PAYMENT_UNSETTLED');
+      sentAgain(job, { parts: stored, manifest: checked.manifest, signature, signedAt: timestamp }, j41.now());
+      j41.seals.push({ id, hash });
+      return { data: viewOf(job) };
+    }
     Object.assign(job.view, { status: 'accepted' });
     Object.assign(job.view.sale, { stage: 'sealed', manifestHash: hash });
     Object.assign(job.view.payment, { address: identities.get(job.view.sellerVerusId).primaryaddresses[0] });
@@ -205,8 +222,8 @@ function createSaleRoutes(identities) {
    * them, because a program may lose what it hasn't read by then. `endless`: the rest of a part never ends, and `says` changes
    * the headers. `j41.gets` has what was sent.
    */
-  function sendRaw(res, id, no, answer) {
-    const { raw, from, total, cut = Infinity, endless, says = {} } = { ...answer, ...j41.line({ id, no, ...answer }) };
+  function sendRaw(res, id, [delivery, no], answer) {
+    const { raw, from, total, cut = Infinity, endless, says = {} } = { ...answer, ...j41.line({ id, no, delivery, ...answer }) };
     if (endless) {
       res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-range': `bytes ${from}-${total - 1}/${total}` });
       const more = () => { while (!res.destroyed && res.write(Buffer.alloc(64 * 1024, 7))); if (!res.destroyed) res.once('drain', more); };
@@ -214,7 +231,7 @@ function createSaleRoutes(identities) {
       return;
     }
     const sent = raw.subarray(0, cut);
-    j41.gets.push({ id, no, from, bytes: sent.length });
+    j41.gets.push({ id, no, from, bytes: sent.length, ...(delivery === 2 && { delivery }) });
     res.writeHead(from > 0 ? 206 : 200, {
       'content-type': 'application/octet-stream', 'content-length': raw.length, 'accept-ranges': 'bytes', ...(from > 0 && { 'content-range': `bytes ${from}-${total - 1}/${total}` }), ...says,
     });
@@ -227,19 +244,20 @@ function createSaleRoutes(identities) {
     const { pathname } = new URL(req.url, 'http://loopback');
     const [, , what, run] = routes.find(([method, re]) => method === req.method && re.test(pathname)) || [];
     const found = what && routes.find((r) => r[2] === what)[1].exec(pathname);
-    const [id, no] = found ? found.slice(1) : [];
+    const [id, at] = found ? found.slice(1) : [];
+    const no = at && at.replace(/^1(?:\/parts\/|$)/, '').replace('/parts/', '/'); // of the first delivery only the part
     j41.hits.push([what, id, no].filter(Boolean).join(' '));
     const send = (a) => {
       if (a === 'drop') { res.destroy(); return; }
       if (a === 'broken') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":'); return; }
-      if (a.raw) { sendRaw(res, id, Number(no), a); return; }
+      if (a.raw) { sendRaw(res, id, placeOf(at), a); return; }
       const { status = 200, code, retryAfter, cookie, data, meta, ...more } = a;
       res.writeHead(status, { 'content-type': 'application/json', ...(retryAfter && { 'retry-after': String(retryAfter) }), ...(cookie && { 'set-cookie': cookie }) });
       res.end(JSON.stringify(code ? { error: { code, message: `${code} <of Junction41>`, ...more } } : { data, meta }));
     };
     const early = await j41.before(what, id, no, body, req);
     if (early) { send(early); return; }
-    const answer = run ? await (no ? run(id, no, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
+    const answer = run ? await (at ? run(id, at, body, req) : run(id, body, req)) : refusal(404, 'NO_ROUTE');
     send(await j41.after(what, id, no) || answer);
   };
   return j41;
@@ -380,7 +398,7 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     const { view, manifest, signature, signedAt, areDeleted, stored = areDeleted ? [] : manifest.parts } = j41.jobs.get(id);
     if (!['sealed', 'expired', 'released'].includes(view.sale.stage)) return refusal(409, 'SALE_NOT_SEALED');
     return { data: {
-      deliveryNumber: 1, manifest, manifestHash: view.sale.manifestHash, signature, signedAt, releasedAt: view.sale.releasedAt, partsExpireAt: view.sale.partsExpireAt,
+      deliveryNumber: view.sale.deliveryNumber ?? 1, manifest, manifestHash: view.sale.manifestHash, signature, signedAt, releasedAt: view.sale.releasedAt, partsExpireAt: view.sale.partsExpireAt,
       parts: stored.map(({ bytes, sha256: hash }, i) => ({ no: i + 1, bytes, sha256: hash })),
     } };
   }
@@ -441,6 +459,25 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     ['POST', /^\/v1\/tx\/broadcast$/, 'broadcast', broadcast],
     ['GET', /^\/v1\/tx\/status\/([^/]+)$/, 'look', (txid) => (network.txs.has(txid) ? { data: { txid, confirmations: network.txs.get(txid), confirmed: network.txs.get(txid) > 0 } } : refusal(404, 'TX_NOT_FOUND'))],
   ];
+}
+
+/** A check has found the data of a disputed sale wrong (backend jobs/sale-redelivery.ts): the seller has a day to send it again. */
+function askAgain({ view }, { now = Date.now(), codes = ['ORDER'] } = {}) {
+  view.status = 'rework';
+  const deliverAgainBy = new Date(now + 24 * 3600_000).toISOString();
+  Object.assign(view.sale, { deliverAgainBy, check: { status: 'failed', codes, details: ['The rows are in another order than you asked for.'], checkedAt: new Date(now).toISOString() } });
+  return { jobId: view.id, codes, deliveryNumber: 1, deliverAgainBy };
+}
+
+/** The data has come again: it is the buyer's at once, for 7 days, and the first delivery stays there. */
+function sentAgain(job, { parts, ...delivery }, now) {
+  const { view } = job;
+  job.first = { parts: job.parts, manifest: job.manifest, signature: job.signature, signedAt: job.signedAt };
+  Object.assign(job, { parts, ...delivery, next: undefined });
+  view.status = 'delivered';
+  Object.assign(view.sale, {
+    deliveryNumber: 2, deliverAgainBy: null, check: null, manifestHash: manifestHash(delivery.manifest, hashes), partsExpireAt: new Date(now + 7 * 24 * 3600_000).toISOString(),
+  });
 }
 
 /** What Junction41 says about the money of an order that ended. */
@@ -593,7 +630,7 @@ function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, 
     },
     datasetTerms: { v: 2, datasetId: terms.dataset, canonical, hash },
     sale: {
-      stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price,
+      stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price, deliveryNumber: 1, deliverAgainBy: null, check: null, disputeAnswer: null,
       hire: signedHire, manifestHash: null, answerBy: new Date(Date.now() + 24 * 3600_000).toISOString(), sealedAt: null, payBy: null, releasedAt: null, partsExpireAt: null, declineReason: null, declineNote: null,
     },
   };
@@ -681,5 +718,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, createSaleRoutes, sellerOptions, deliver, deliverData, deliverBytes, release, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, deliver, deliverData, deliverBytes, release, askAgain, sentAgain, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

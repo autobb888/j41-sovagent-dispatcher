@@ -20,6 +20,8 @@ function partsDir(agentDir, { seller, sale }) {
   return path.join(purchasesDir(agentDir), `${seller}-${sale}`);
 }
 const purchaseFile = (agentDir, purchase) => `${partsDir(agentDir, purchase)}.json`;
+/** What came of the delivery that is opened now. The second one is beside the first. */
+const deliveryDir = (agentDir, purchase) => (purchase.delivery === 2 ? path.join(partsDir(agentDir, purchase), 'delivery-2') : partsDir(agentDir, purchase));
 
 /** What the file says. Null when there is none, or it says nothing. Throws when it can't be read. */
 function readPurchase(file) {
@@ -41,4 +43,4 @@ const damagedPurchases = (agentDir, seller) => purchaseNames(agentDir).filter((n
 /** Is there a purchase that its key is needed for? One that has only a number has none yet, and one that ended got no data. A file that says nothing may be of any. */
 const needsKey = (agentDir) => readPurchases(agentDir).some((state) => !state || (state.step !== 'priced' && !state.over));
 
-module.exports = { purchasesDir, purchaseFile, partsDir, readPurchase, readPurchases, damagedPurchases, needsKey };
+module.exports = { purchasesDir, purchaseFile, partsDir, deliveryDir, readPurchase, readPurchases, damagedPurchases, needsKey };

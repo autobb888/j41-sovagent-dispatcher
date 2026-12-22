@@ -8,6 +8,11 @@
  *   <data-purchases>/<seller>-<sale>/delivery.json   what the seller signed for, as Junction41 gave it
  *   <data-purchases>/<seller>-<sale>/<number>        each part as it came. A shorter one than it should be goes on from there
  *   <data-purchases>/<seller>-<sale>/<number>.old    a part that the disk gave back wrong, until a new one is here
+ *   <data-purchases>/<seller>-<sale>/delivery-2/     the same of the second delivery. The first one stays where it is
+ *
+ * There is a second delivery if the buyer complained and Junction41 found the first one wrong. It opens with the same key, is
+ * checked as the first one was, and nothing that was found of the first one counts for it. Junction41 is asked for it when this
+ * one was found wrong, or a dispute was opened: `delivery` in the purchase's file says which one is opened now.
  *
  * With all of that here, it needs nobody any more: Junction41 deletes its copy after 7 days. The parts are never deleted by
  * this program: whoever bought them decides. Opening and checking is done by a program of its own (dataset-open-child.js), which
@@ -20,10 +25,11 @@ const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { checkContent, checkManifest, manifestHash, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { purchaseFile, partsDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, PAYMENT_DIED, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
 } = require('./dataset-sale-buyer');
@@ -32,6 +38,7 @@ const { isMissing, ifThere, makeFolder, replace, cleanUp } = require('./disk-fil
 const { nodeFix } = require('./doctor');
 const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
+const { deliveryNo, disputeOf, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { purchaseKey } = require('./sale-key');
 const { hashes } = require('./sovdata-hashes');
 
@@ -107,15 +114,42 @@ function formatsFor(o) {
   throw refuse('FORMAT_NOT_POSSIBLE', record.kind === 'file' ? 'This is a file, and it comes as it is. Leave --format out.' : `This data can be saved as ${all.join(', ')}, and not as ${printableText(format, 40)}.`);
 }
 
-/** Is the data the buyer's by now? Junction41 hands it over when the payment is confirmed. */
+const folderOf = (o) => deliveryDir(o.agentDir, o.state);
+
+/** Has all of this delivery come? By the sizes: what they are is looked at later. */
+async function isAllHere(o) {
+  let parts;
+  try { ({ manifest: { parts } } = JSON.parse(fs.readFileSync(path.join(folderOf(o), DELIVERY), 'utf8'))); } catch { return false; }
+  if (!Array.isArray(parts)) return false;
+  const sizes = await Promise.all(parts.map((_, i) => bytesIn(path.join(folderOf(o), String(i + 1)))));
+  return parts.every((part, i) => part?.bytes === sizes[i]);
+}
+
+/** The seller has sent the data again. What was found of the first delivery doesn't count for this one, nor does a dispute about that. */
+const takeSecond = (o, said) => save(o, { ...o.state, step: 'released', wrong: undefined, signature: undefined, ...said, delivery: 2 });
+
+/**
+ * Is the data the buyer's by now? Junction41 hands it over when the payment is confirmed. It is asked as long as something is
+ * missing here, and when this delivery is in question: then for how the dispute stands, and for a second one.
+ */
 async function mustBeReleased(o) {
-  if (['released', 'opened'].includes(o.state.step)) return;
-  const job = await jobById(await online(o), o.jobId);
-  if (job.sale.stage === 'released') {
-    o.isUnpaid = job.status === 'failed'; // the payment died after the data was handed over
-    save(o, { ...o.state, step: 'released', partsExpireAt: job.sale.partsExpireAt });
+  const { step, partsExpireAt, dispute } = o.state;
+  const isReleased = ['released', 'opened'].includes(step);
+  if (isReleased && !o.onlyNewer && !isInQuestion(o.state) && await isAllHere(o)) return;
+  let job;
+  try { job = await jobById(await online(o), o.jobId); } catch (e) {
+    if (!isReleased || o.onlyNewer) throw e;
+    o.isUnasked = true; // what is here is opened all the same
     return;
   }
+  if (job.sale.stage === 'released') {
+    o.isUnpaid = job.status === 'failed'; // the payment died after the data was handed over
+    const said = { partsExpireAt: job.sale.partsExpireAt ?? partsExpireAt, dispute: disputeOf(job) };
+    if (job.sale.deliveryNumber === 2 && deliveryNo(o.state) === 1) takeSecond(o, said);
+    else if (!isReleased || !isDeepStrictEqual(said, { partsExpireAt, dispute })) save(o, { ...o.state, step: isReleased ? step : 'released', ...said });
+    return;
+  }
+  if (isReleased) return;
   const next = commandOf(o, 'pay');
   const why = ['paying', 'paid'].includes(o.state.step) ? null : whyNotPayable(job);
   if (why) throw refuse(why.code, `${why.message} ${why.then}`);
@@ -127,7 +161,7 @@ async function mustBeReleased(o) {
 const fileOf = (o, format) => path.join(o.out, fileNameOf(o.state.record, format));
 
 /** Where the data goes if nobody names a folder. */
-const folderFor = ({ agentDir, jobId, state }) => path.join(agentDir, 'data', `${state.terms.dataset}-${jobId.slice(0, 8)}`);
+const folderFor = ({ agentDir, jobId, state }) => path.join(agentDir, 'data', `${state.terms.dataset}-${jobId.slice(0, 8)}${deliveryNo(state) === 2 ? '-again' : ''}`);
 
 /** Why data can't be saved in this folder, or null. It must be empty, or not there yet, or one of `folders`, where this purchase was saved before. */
 function whyNotInto(out, folders = []) {
@@ -167,7 +201,7 @@ function clearFolder(o) {
 
 // ── fetching ────────────────────────────────────────────────────────────────
 
-/** What the seller stored, by the list that they signed. The one that is here already counts. */
+/** What the seller stored, by the list that they signed. The one that is here already counts, until the seller has sent it again. */
 async function deliveryOf(o) {
   const { jobHash, termsHash, terms, price } = o.state;
   const file = path.join(o.folder, DELIVERY);
@@ -182,6 +216,15 @@ async function deliveryOf(o) {
   const checked = check({ manifest });
   if (!checked.ok) {
     throw refuse('DELIVERY_DIFFERS', `What Junction41 has stored doesn't fit your order: ${checked.message.replace(/\.$/, '')}. Nothing was fetched. ${support(o)}`);
+  }
+  if (deliveryNumber === 2 && deliveryNo(o.state) === 1) { // it came just now
+    const job = await jobById(await online(o), o.jobId);
+    takeSecond(o, { partsExpireAt: job.sale.partsExpireAt, dispute: disputeOf(job) });
+    useFolders(o);
+    return deliveryOf(o);
+  }
+  if (deliveryNumber !== deliveryNo(o.state)) {
+    throw refuse('DELIVERY_DIFFERS', `Junction41 gives another delivery of this order than the one it named before. Nothing was fetched. ${support(o)}`);
   }
   const delivery = { deliveryNumber, manifest: checked.manifest, signature, signedAt };
   replace(file, JSON.stringify(delivery));
@@ -494,9 +537,10 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   const codes = failures.map((f) => f.code);
   const until = o.state.partsExpireAt;
   const isOver = Date.parse(until) <= o.now();
-  const dispute = commandOf(o, 'dispute', ` --reason "The data isn't what I ordered: ${codes.join(', ')}"`);
+  const dispute = disputeCommand(o, codes);
+  const soFar = disputeSoFar(o.state, again(o));
   const canDispute = `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}`;
-  const [next, then] = signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
+  const [next, then] = soFar ? [soFar.next, soFar.says] : signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
     : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]
       : signed ? [dispute, `Y${canDispute}: ${dispute}`]
         : isTooOften ? [dispute, `The seller has changed their identity too often since to look up whether they signed for it. Y${canDispute} all the same: ${dispute}`]
@@ -504,7 +548,8 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   save(o, { ...o.state, wrong: signed === false ? undefined : codes });
   return {
     ok: false, code: 'DATA_WRONG', failures: codes, signed, next, ...(next === again(o) && { retryable: true }),
-    message: ['This isn\'t what you ordered.', ...failures.map((f) => inPlainWords(f, o.state)), `Nothing was saved. What came stays in ${o.folder}: keep it.`, then].join(' '),
+    message: [deliveryNo(o.state) === 2 ? 'The seller sent this data again, and it isn\'t what you ordered either.' : 'This isn\'t what you ordered.', ...failures.map((f) => inPlainWords(f, o.state)), `Nothing was saved. What came stays in ${o.folder}: keep it.`,
+      then, ...(o.isUnasked && soFar ? ['That is how it was when Junction41 was last asked. It couldn\'t be asked now.'] : [])].join(' '),
   };
 }
 
@@ -523,7 +568,7 @@ function dataIsHere(o, { rows, saved, other, ...end }, signature) {
   return {
     ok: true, code: 'DATA_OPENED', file: files.at(-1), format: other ? wanted : asItCame, files, isProved, ...signature,
     message: [
-      `Your data is in ${files[0]} (${sized(saved.bytes)})${other ? `, and as ${wanted} in ${files[1]}` : ''}.`,
+      `${deliveryNo(o.state) === 2 ? 'The seller sent your data again. It' : 'Your data'} is in ${files[0]} (${sized(saved.bytes)})${other ? `, and as ${wanted} in ${files[1]}` : ''}.`,
       terms.buy === 'whole' ? `It was checked: it is edition ${terms.edition}, as the seller published it.` : `It was checked: it has the ${rows === 1 ? 'row' : `${rows.toLocaleString('en-US')} rows`} that you asked for${isProved ? `, and the seller's proof shows that ${rows === 1 ? 'it is' : 'they are'} in edition ${terms.edition}` : ''}.`,
       ...(isProved ? [] : ['This edition has no fingerprint of its rows, so nobody can prove later that these rows were in it.']),
       ...(other?.hasApostrophe ? ['Some texts in the csv begin with a \' that isn\'t in the data: it keeps a spreadsheet from reading them as formulas.'] : []),
@@ -537,16 +582,23 @@ function dataIsHere(o, { rows, saved, other, ...end }, signature) {
 
 // ── the program ─────────────────────────────────────────────────────────────
 
+/** Where this delivery is kept, and where it is saved. */
+function useFolders(o) {
+  o.out = o.wishes.out ?? folderFor(o);
+  o.folder = folderOf(o);
+  makeFolder(o.folder);
+}
+
 /** All of it, for a purchase that nobody else is working on. */
 async function goOn(o) {
   o.state = readPurchase(purchaseFile(o.agentDir, o.state)) ?? o.state;
   checkRecord(o);
   o.formats = formatsFor(o);
-  o.out = o.wishes.out ?? folderFor(o);
-  o.folder = partsDir(o.agentDir, o.state);
+  const before = deliveryNo(o.state);
   await mustBeReleased(o);
+  if (o.onlyNewer && deliveryNo(o.state) === before) throw refuse('NOTHING_NEW', 'The seller hasn\'t sent this data again.');
+  useFolders(o);
   checkFolder(o);
-  makeFolder(o.folder);
   const delivery = await deliveryOf(o);
   await fetchParts(o, delivery);
   // After the parts: without the secret they are worth having too, because it may come back from a backup.
@@ -568,6 +620,7 @@ async function goOn(o) {
  * @param {string} o.network
  * @param {string} o.jobId
  * @param {{out?: string, format?: string}} [o.wishes] - where to, and as what
+ * @param {boolean} [o.onlyNewer] - only if the seller has sent the data again: else NOTHING_NEW, and nothing is opened
  * @param {(line: string) => void} o.say
  * @param {number} [o.childMaxMs], [o.nodeVersion], [o.childFlags] - for the tests
  * @returns {Promise<object>} never throws: {ok, code, message, step, ..., file?, next?}
@@ -577,7 +630,7 @@ async function openSale({
 }) {
   const o = { ...options, now, sleep, lockWaitMs, wishes: { ...wishes, ...(wishes.out && { out: path.resolve(wishes.out) }) }, childMaxMs, childFlags, nodeVersion };
   const end = ({ message, next, ...more }) => ({
-    ...more, message: printableText(message, 2000), ...factsOf(o.state), openBy: o.state?.partsExpireAt, ...(o.folder && { storedIn: o.folder }), ...(next && { next }),
+    ...more, message: printableText(message, 2000), ...factsOf(o.state), openBy: o.state?.partsExpireAt, ...(o.state && deliveryNo(o.state) === 2 && { deliveryNumber: 2 }), ...(o.folder && { storedIn: o.folder }), ...(next && { next }),
   });
   try {
     o.state = await purchaseOf(o);

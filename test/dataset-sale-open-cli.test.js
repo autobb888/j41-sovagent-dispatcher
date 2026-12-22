@@ -228,6 +228,21 @@ test('data-purchases: each with its step, its time, its file and the command tha
   const wrong = await as({ step: 'released', partsExpireAt: sale.partsExpireAt, wrong: ['ORDER'] });
   assert.deepEqual([wrong.how, wrong.next], [`Paid, and it isn't what was ordered. You can open a dispute until ${until}.`, `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ORDER"`]);
   assert.equal((await list(before + DAY)).next, undefined);
+
+  // What came of a dispute, and a second delivery.
+  const bad = { step: 'released', partsExpireAt: sale.partsExpireAt, wrong: ['ORDER'] };
+  const rework = await as({ ...bad, dispute: { status: 'rework', by: sale.partsExpireAt } });
+  assert.match(rework.how, /^Paid, and it isn't what was ordered\. Junction41 checked it for your dispute, and it isn't what was sold\. The seller has until .* If it comes, this opens it: j41-dispatcher data-open/);
+  assert.deepEqual([rework.next, rework.dispute], [dataOpen, { status: 'rework', by: sale.partsExpireAt }]);
+  const open1 = await as({ ...bad, dispute: { status: 'disputed' } });
+  assert.deepEqual([open1.how, open1.next], ['Paid, and it isn\'t what was ordered. Your dispute about it is open, and Junction41 tells you what comes of it.', undefined]);
+  assert.equal((await as({ step: 'opened', partsExpireAt: sale.partsExpireAt, dispute: { status: 'disputed' } })).next, dataOpen);
+  assert.match((await as({ ...bad, dispute: { status: 'defaulted' } })).how, /the seller owes you the whole amount/);
+  fs.mkdirSync(path.join(parts, 'delivery-2'), { recursive: true });
+  const again = await as({ step: 'released', partsExpireAt: sale.partsExpireAt, delivery: 2 });
+  assert.deepEqual([again.how, again.next, again.deliveryNumber, again.storedIn], [`The seller sent the data again, and it isn't opened yet. Open it by ${until}: then Junction41 deletes its copy, and you can't open a dispute any more.`, dataOpen, 2, path.join(parts, 'delivery-2')]);
+  assert.equal((await as({ ...bad, delivery: 2 })).how, `Paid, and it isn't what was ordered, the second time either. You can open a dispute until ${until}.`);
+  fs.rmdirSync(path.join(parts, 'delivery-2'));
   fs.writeFileSync(file, JSON.stringify(state));
   await open(world, id);
   const opened = await list(before);
@@ -376,7 +391,7 @@ test('`start` goes on with a purchase that a command began: after a pause, one a
     await pass();
     assert.deepEqual([waits.length, log], [0, lines]);
   }
-  for (const done of [{ step: 'opened' }, { step: 'released', wrong: ['ORDER'] }, { step: 'sealed', over: { stage: 'closed' } }]) {
+  for (const done of [{ step: 'opened' }, { step: 'sealed', over: { stage: 'closed' } }]) {
     opened.length = 0;
     fs.writeFileSync(file, JSON.stringify({ ...state, step: 'paid' }));
     purchases.heard(me, 'job.delivered', id);
@@ -392,9 +407,103 @@ test('`start` goes on with a purchase that a command began: after a pause, one a
   assert.doesNotMatch(log.join(), /\u001b/);
 });
 
+test('`start` and wrong data: what comes of the dispute is said, and the second delivery is opened when it is there', async (t) => {
+  const { world, id } = await bought(t);
+  const file = path.join(world.buyerDir, 'data-purchases', filesOf(world).find((name) => name.endsWith('.json')));
+  const state = { ...JSON.parse(fs.readFileSync(file)), step: 'released', wrong: ['ORDER'] };
+  const now = (over = {}) => fs.writeFileSync(file, JSON.stringify({ ...state, ...over }));
+  const [log, waits, opened, hours] = [[], [], [], []];
+  let ends = [];
+  const purchases = createPurchases({
+    agentDir: () => world.buyerDir, log: (line) => log.push(line), wait: (ms, go) => waits.push([ms / 60_000, go]), every: (ms, go) => hours.push([ms / 60_000, go]),
+    open: async (agentInfo, jobId, more) => { opened.push(more); return ends.shift()(); },
+  });
+  const me = { id: 'buyer-1' };
+  const pass = async () => { waits.shift()[1](); await new Promise((r) => { setTimeout(r, 20); }); };
+  const minutes = () => waits.map(([m]) => m);
+  const nothing = (over) => () => { now(over); return { ok: false, code: 'NOTHING_NEW', message: 'Nothing.' }; };
+  const second = { delivery: 2, wrong: undefined, dispute: undefined };
+  const by = '2026-12-18T15:04:00.000Z';
+
+  // At the start it is asked once, and without a dispute nothing more comes of it.
+  now();
+  ends = [nothing()];
+  purchases.sweep([me]);
+  await pass();
+  assert.deepEqual([opened, log, waits, hours.map(([m]) => m)], [[{ onlyNewer: true }], [], [], [60]]);
+  const hour = hours[0][1];
+  hour();
+  assert.deepEqual(waits, []);
+  purchases.heard(me, 'job.delivered', id);
+  assert.deepEqual(waits, [], 'the first delivery was looked at');
+
+  // Checked, and wrong: it is said, noted, and asked for every hour, because Junction41's word can get lost.
+  opened.length = 0;
+  assert.equal(purchases.heard(me, 'job.delivery_check_failed', id, { deliveryNumber: 1, deliverAgainBy: by, codes: ['ORDER'] }), true);
+  assert.equal(log.pop(), `[Data] buyer-1: your order ${id}: Junction41 checked the data, and it isn't what was sold. The seller has until 2026-12-18 15:04 UTC to send the right data. You don't have to do anything: it is opened here when it comes. If it doesn't, the seller owes you the whole amount.`);
+  const waiting = { dispute: { status: 'rework', by } };
+  ends = [nothing(waiting), nothing({ ...waiting, step: 'opened', wrong: undefined }), nothing({ ...waiting, over: { stage: 'closed' } })];
+  assert.deepEqual(minutes(), [2]);
+  await pass();
+  assert.deepEqual(waits, []);
+  for (let i = 0; i < 3; i++) {
+    hour();
+    hour();
+    assert.deepEqual(minutes(), i < 2 ? [2] : [], 'also of data that was opened here, and nothing more of an order that has ended');
+    if (i < 2) await pass();
+  }
+  assert.deepEqual([opened, log], [Array(3).fill({ onlyNewer: true }), []]);
+
+  // It comes. The line breaks, and it goes on with what it has begun.
+  now(waiting);
+  opened.length = 0;
+  ends = [
+    () => ({ ok: false, code: 'NETWORK_ERROR', message: 'No line.', retryable: true }),
+    () => { now(second); return { ok: false, code: 'DOWNLOAD_BROKE', message: 'It broke.', retryable: true }; },
+    () => { now({ ...second, step: 'opened' }); return { ok: true, code: 'DATA_OPENED', message: 'It is here.' }; },
+  ];
+  assert.equal(purchases.heard(me, 'job.delivered', id, { deliveryNumber: 2, released: true }), true);
+  await pass();
+  await pass();
+  await pass();
+  assert.deepEqual([opened, log, waits], [[{ onlyNewer: true }, { onlyNewer: true }, { onlyNewer: false }], ['[Data] buyer-1: It is here.'], []]);
+  hour();
+  purchases.heard(me, 'job.delivered', id, { deliveryNumber: 2 });
+  assert.deepEqual([opened.length, waits], [3, []], 'it is opened');
+
+  // The second one is wrong as well, and said at once. Then the money is owed.
+  now();
+  log.length = opened.length = 0;
+  ends = [() => { now({ ...second, wrong: ['ORDER'] }); return { ok: false, code: 'DATA_WRONG', message: 'Wrong again.', retryable: true }; }, nothing({ ...second, wrong: ['ORDER'], dispute: { status: 'defaulted' } })];
+  purchases.heard(me, 'job.delivered', id, { deliveryNumber: 2 });
+  await pass();
+  assert.deepEqual([log.splice(0), opened, waits], [['[Data] buyer-1: Wrong again.'], [{ onlyNewer: true }], []]);
+  assert.equal(purchases.heard(me, 'job.dispute.resolved', id, { action: 'defaulted', refundAmount: 0.013 }), true);
+  await pass();
+  assert.deepEqual([log, waits], [[`[Data] buyer-1: your order ${id}: the right data didn't come, so the seller owes you the whole amount. Junction41 tells you when it is paid back.`], []]);
+  purchases.heard(me, 'job.dispute.resolved', id, { action: 'withdrawn' });
+  assert.equal(log.at(-1), `[Data] buyer-1: your order ${id}: your dispute is closed (withdrawn).`);
+
+  // What is heard while it is being opened is looked at after that.
+  waits.length = 0;
+  const other = createPurchases({ agentDir: () => world.buyerDir, log: () => {}, wait: (ms, go) => waits.push([ms / 60_000, go]), open: async (_, jobId, more) => { opened.push(more); return ends.shift()(); } });
+  now();
+  let isDone;
+  ends = [() => new Promise((resolve) => { isDone = resolve; }), nothing()];
+  other.heard(me, 'job.delivery_check_failed', id, {});
+  await pass();
+  other.heard(me, 'job.delivered', id, { deliveryNumber: 2 });
+  assert.deepEqual(waits, []);
+  isDone(nothing()());
+  await new Promise((r) => { setTimeout(r, 20); });
+  assert.deepEqual(minutes(), [2]);
+  await pass();
+  assert.deepEqual(waits, []);
+});
+
 test('what Junction41 says of a purchase is no error of a job: the webhooks of the running program', async (t) => {
   const { world, id } = await bought(t);
-  process.env.J41_API_URL = world.j41.url;
+  Object.assign(process.env, { J41_API_URL: world.j41.url, HOME: world.home });
   const { handleWebhookEvent } = require('../src/cli.js');
   const heard = [];
   const state = {
@@ -405,8 +514,22 @@ test('what Junction41 says of a purchase is no error of a job: the webhooks of t
   const { log, error } = console;
   Object.assign(console, { log: (line) => lines.push(line), error: (line) => lines.push(`ERROR ${line}`) });
   try {
-    for (const event of ['job.accepted', 'job.delivered', 'job.cancelled']) await handleWebhookEvent(state, 'buyer-1', { event, data: { jobId: id, reason: 'x' } });
+    for (const event of ['job.accepted', 'job.delivered', 'job.delivery_check_failed', 'job.dispute.resolved', 'job.cancelled']) await handleWebhookEvent(state, 'buyer-1', { event, data: { jobId: id, reason: 'x' } });
   } finally { Object.assign(console, { log, error }); }
-  assert.deepEqual(heard, [['job.accepted', id], ['job.delivered', id], ['job.cancelled', id]]);
+  assert.deepEqual(heard, [['job.accepted', id], ['job.delivered', id], ['job.delivery_check_failed', id], ['job.dispute.resolved', id], ['job.cancelled', id]]);
   assert.doesNotMatch(lines.join('\n'), /ERROR|refusing/);
+
+  // What it opens a purchase with: only a newer delivery, if that is what was asked for.
+  const purchases = require('../src/data-purchases');
+  const { createPurchases: real } = purchases;
+  t.after(() => { purchases.createPurchases = real; });
+  let options;
+  purchases.createPurchases = (o) => { options = o; return { heard: () => true }; };
+  delete state.dataPurchases;
+  await handleWebhookEvent(state, 'buyer-1', { event: 'job.delivered', data: { jobId: id } });
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+  state._testAgentSession = { client: new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 }) };
+  const me = { ...world.buyer, id: 'buyer-1' };
+  assert.equal((await options.open(me, id, { onlyNewer: true })).code, 'NOTHING_NEW');
+  assert.equal((await options.open(me, id, { onlyNewer: false })).code, 'DATA_OPENED');
 });

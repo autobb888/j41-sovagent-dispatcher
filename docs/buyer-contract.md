@@ -126,12 +126,13 @@ j41-dispatcher data-purchases <buyer> --json
 - `--out` is a folder that is empty, or not there yet, or was this purchase's before. Nothing in it is written over. Without `--out` it is `agents/<buyer>/data/<dataset>-<first 8 characters of the job id>`.
 - **It goes on from wherever it was stopped, and can be run again.** What was fetched stays in `storedIn`, locked as it came, until you delete that folder: nothing deletes it for you, and with it the data opens without Junction41.
 - Junction41 keeps its copy until `openBy`, 7 days after the payment was confirmed. Until then a dispute is possible too.
+- **A second delivery.** If you disputed the data and Junction41 found it wrong, the seller has a day to send the right data. `data-open` says until when (`next` is the same command, for later), and opens the new data once it is there: `deliveryNumber` is `2` then, `openBy` has its own 7 days, and without `--out` it goes into a folder of its own that ends in `-again`. What came first stays as it is. A dispatcher that is running opens it by itself. If the right data doesn't come, the message says that the seller owes you the whole amount.
 
 | Code | When |
 |---|---|
 | `DATA_OPENED` | the data was checked and is in `file` |
 | `DATA_NOT_PAID` | the payment isn't confirmed yet, or there is none; `next` goes on with it |
-| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked now: run it again, and if that stays so, open the dispute that the message names, before its last day. Without `next` the signature isn't the seller's, or the time is over |
+| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked now: run it again, and if that stays so, open the dispute that the message names, before its last day. Without `next` the signature isn't the seller's, the time is over, or your dispute is open or has ended: the message says which |
 | `DATA_DELETED` | Junction41 has deleted its copy, and not all of it is here. A part that this computer's disk gives back wrong is kept as `<number>.old` and looked at again by each run |
 | `DOWNLOAD_BROKE` | nothing came for ten minutes; what came is kept |
 | `PART_DAMAGED`, `PART_UNREADABLE` | it arrives damaged, or Junction41 can't read it: not the seller's fault |
@@ -142,7 +143,7 @@ j41-dispatcher data-purchases <buyer> --json
 | `ORDERED_ELSEWHERE` | this computer has no file of the order; one from a phone opens on the website, with that phone |
 | `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data is fetched all the same, and opens once that file is back |
 
-`data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
+`data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `dispute` (how your dispute stood when Junction41 was last asked: `status`, and in `by` until when the seller has to send the data again), `deliveryNumber: 2` if the data came again, `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
 

@@ -18,6 +18,11 @@
  *   declining  the reason is fixed                            sends the same reason
  *   declined, over (it ended without us)                      nothing
  *
+ * If the buyer complains and Junction41 finds the data wrong, the seller has a day to send it again, once. Then a sale that
+ * was posted goes back to `checked`, with `delivery: 2` and the day's end in `by`. The order and the edition are those in
+ * the file, so it is what was sold, whatever is on sale now. If it can't be made ready, nothing is sent: then the whole
+ * amount is owed, and it comes to the owner's approval as any other refund.
+ *
  * Junction41 isn't trusted with the address, the price or the question: they count as the buyer signed them, and whose
  * signature it is says the Verus node that this computer asks.
  *
@@ -45,8 +50,9 @@ const { hashes } = require('./sovdata-hashes');
 
 /** Where data is sealed. On mainnet only after the outside review. */
 const SEAL_NETWORK = 'verustest';
-/** A sale has one delivery. A second one comes with disputes. */
-const DELIVERY = 1;
+/** Which delivery a sale is at: the second one is asked for when a check has found the first one wrong. */
+const deliveryOf = (state) => (state && state.delivery) || 1;
+const isAgain = (state) => deliveryOf(state) > 1;
 /** The steps whose parts on the disk are needed, since their manifest is written down. */
 const WITH_PARTS = ['sealed', 'uploaded'];
 /** How long a sale waits for its seller. Then Junction41 ends it. */
@@ -64,6 +70,8 @@ const LOST_PART_S = 60;
 const SIGNATURE_BLOCKS = 4;
 const BLOCK_S = 60;
 const COUNT_MAX_MS = 180_000;
+/** How often it is written down that a sale is still disputed: its file is kept for days after the last time. */
+const DISPUTE_NOTED_MS = 24 * 3600 * 1000;
 /** How long each piece of work in the worker thread may take. */
 const WORKER_MAX_MS = { seal: 10 * 60_000, hashOfFile: 10 * 60_000, readPart: 120_000, canSealTo: 60_000, save: 60_000 };
 /** A worker that died may have had bad luck. The seller hears of it from this many on. */
@@ -88,6 +96,7 @@ const WAITING = {
   DATASET_BUSY: () => 'too many questions are being counted. Nothing to do',
   DATASET_COUNT_STALLED: () => 'the disk didn\'t answer for 3 minutes. Look at the disk that your datasets are on',
   DATASET_COPY_DAMAGED: (id) => `the copy of the edition that was bought is missing or damaged. ${REPAIR(id)}`,
+  CANT_SEND_AGAIN: (id, detail) => `the edition that was sold can't be read as it was sold (${detail}), so its data can't be made ready. If you have a backup, put its folder back`,
   DATASET_ROW_KEY_MISSING: () => `datasets/row-salt.key is missing, ${ROW_KEY}`,
   DATASET_ROW_KEY_DAMAGED: () => `datasets/row-salt.key is damaged, ${ROW_KEY}`,
   DATASET_ROW_KEY_UNREADABLE: () => 'datasets/row-salt.key can\'t be read, so the rows can\'t be proved. Give this program the right to read it',
@@ -111,9 +120,12 @@ const WAITING = {
   SELLER_SUSPENDED: () => 'Junction41 has suspended this agent. Ask support',
   SIGNING_FAILED: (id, detail) => `the data is ready and can't be signed (${detail}). Look at the agent's key in its folder, or at the signing broker`,
 };
-/** What it means for the buyer, by the step that the sale has reached. */
-function meanwhile(step) {
+const minute = (time) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const OWED = 'you owe the buyer the whole amount. `j41-dispatcher refunds list` shows it for you to approve, so don\'t send it by hand';
+/** What it means for the buyer, by the step that the sale has reached. `state`: what is known of it here. */
+function meanwhile(step, state) {
   const again = 'It is tried again every few minutes';
+  if (isAgain(state) && !DONE.includes(step)) return `${again}, until ${minute(state.by)}. If the right data isn't there by then, ${OWED}.`;
   const until = `${again}, until Junction41 ends the sale after 24 hours.`;
   if (!step) return `${again}.`; // not even that can be said
   if (step === 'uploaded') return `The buyer can pay as soon as Junction41 has taken your signature for the data. ${until}`;
@@ -305,8 +317,17 @@ async function lockSale(lock) {
 /** How a sale has ended that stands like this at Junction41. */
 const ENDS = new Map([['sealed', 'posted'], ['released', 'posted'], ['expired', 'posted'], ['declined', 'over'], ['unanswered', 'over'], ['closed', 'over']]);
 
+/** Has a check found the data of this sale wrong, and Junction41 waits for it once more? */
+const isAskedAgain = (job) => isSealedSale(job) && job.status === 'rework' && !(job.sale.deliveryNumber > 1) && Number.isFinite(Date.parse(job.sale.deliverAgainBy));
+
 /** How the sale ended, by what Junction41 says of it. Null as long as it waits for its seller; undefined: it doesn't say. */
-function endedAs({ stage }, step) {
+function endedAs(job, step, state) {
+  const { stage, deliveryNumber } = job.sale;
+  if (isAgain(state)) {
+    if (deliveryNumber > 1) return 'posted';
+    if (isAskedAgain(job)) return null;
+    return job.status && job.status !== 'rework' ? 'over' : undefined;
+  }
   if (stage === 'hired') return null;
   return stage === 'declined' && step === 'declining' ? 'declined' : ENDS.get(stage);
 }
@@ -351,6 +372,7 @@ function createSaleSeller({
   let unfinished = null; // why the count that was given up isn't over yet
   const listed = new Set(); // the agents whose open sales are known. What comes after that is offered
   const unlisted = new Set(); // the agents whose folder of sales couldn't be read the last time
+  const unknown = new Set(); // the sales whose data is asked for again, and that this computer has no note of
 
   const ask = async (sale, call) => {
     try { return await call(client(sale.agentInfo)); } catch (e) { throw refusedCall(e); }
@@ -498,12 +520,12 @@ function createSaleSeller({
       const part = parts[no - 1];
       await uploads(async () => {
         const bytes = await inWorker('readPart', { folder: sale.paths.folder, no, part });
-        await ask(sale, (j41) => j41.putSealedPart(sale.jobId, DELIVERY, no, bytes, part.sha256));
+        await ask(sale, (j41) => j41.putSealedPart(sale.jobId, deliveryOf(sale.state), no, bytes, part.sha256));
       });
     }
   }
   const allParts = (sale) => sale.state.manifest.parts.map((_, i) => i + 1);
-  const clearParts = (sale) => ask(sale, (j41) => j41.clearSealedParts(sale.jobId, DELIVERY));
+  const clearParts = (sale) => ask(sale, (j41) => j41.clearSealedParts(sale.jobId, deliveryOf(sale.state)));
 
   async function upload(sale) {
     try {
@@ -567,15 +589,21 @@ function createSaleSeller({
   /** What a step that failed leads to: another step, or an error with `why`. */
   async function afterFailure(sale, error) {
     const e = failedStep(error, agentDir(sale.agentInfo));
-    const { step, sealedAgain } = sale.state;
-    if (e.decline) return { step: 'declining', ...e.decline };
+    const { step, sealedAgain, dataset, edition } = sale.state;
+    if (e.decline) {
+      if (!isAgain(sale.state)) return { step: 'declining', ...e.decline };
+      throw wait('CANT_SEND_AGAIN', { detail: `datasets/editions/${dataset}/${edition}, ${e.decline.reason}` }); // what is sold and paid can't be declined
+    }
     if (e.isGone && sale.job) {
       // Whether it is over, only the job itself says.
       sale.job = null;
       const end = await endOf(sale);
       if (end) return end;
+      // The day is over, and Junction41 hasn't written down yet what follows.
+      if (isAgain(sale.state) && codeOf(e) === 'SALE_CLOSED') return { step: 'over', end: 'defaulted' };
     }
-    if (e.why === 'SALE_PART_DAMAGED' || ['PART_HASH', 'PART_UNSAFE'].includes(codeOf(e))) {
+    if (isAgain(sale.state) && codeOf(e) === 'HIRE_PAYMENT_UNSETTLED') return { step: 'over', end: 'unpaid' };
+    if (e.why === 'SALE_PART_DAMAGED' || ['PART_HASH', 'PART_UNSAFE', 'SAME_DELIVERY_AGAIN'].includes(codeOf(e))) {
       // Our file of a part is damaged. Nothing has been promised, so the data may be sealed again: at once, and after that
       // with the longest pause.
       const again = { step: 'checked', manifest: undefined, sealedAgain: true };
@@ -583,7 +611,7 @@ function createSaleSeller({
       if (step !== 'checked') await moveTo(sale, again);
       throw wait('SALE_PART_DAMAGED', { after: LONGEST_WAIT_MS / 1000 });
     }
-    if (e.why === 'STORAGE_ALLOWANCE' && !comesFree(sale, e.call.details || {})) return { step: 'declining', reason: 'too_large' };
+    if (e.why === 'STORAGE_ALLOWANCE' && !isAgain(sale.state) && !comesFree(sale, e.call.details || {})) return { step: 'declining', reason: 'too_large' };
     throw e;
   }
 
@@ -604,7 +632,8 @@ function createSaleSeller({
     sale.state = state;
     sale.tries = 0;
     sale.waitsFor = null;
-    if (state.step === 'posted') {
+    if (isAgain(state)) sayAgain(sale);
+    else if (state.step === 'posted') {
       bus.emitEvent?.('job.accepted', { jobId, agentId: agentInfo.id });
       log(`[Sale] ${jobId}: the data is stored and signed for, and the buyer can pay now.`);
     } else if (state.step === 'declined') {
@@ -615,18 +644,33 @@ function createSaleSeller({
     }
   }
 
+  /** How far the second delivery is. */
+  function sayAgain({ agentInfo, jobId, state: { step, by, codes = [], end } }) {
+    const what = codes.map(shownCode).join(', ');
+    if (step === 'checked') {
+      log(`[Sale] ${jobId}: the buyer complained, Junction41 checked the data, and it isn't what was sold${what && ` (${what})`}. This program makes it ready again from the edition that was sold. The right data has to be there by ${minute(by)}, or ${OWED}.`);
+    } else if (step === 'posted') {
+      bus.emitEvent?.('job.delivered_again', { jobId, agentId: agentInfo.id });
+      log(`[Sale] ${jobId}: the data was sent again, and the buyer has it. The dispute is closed. Nothing to do.`);
+    } else if (step === 'over') {
+      const why = { defaulted: `the right data didn't come in time, so ${OWED}`, unpaid: 'the buyer\'s payment for it didn\'t arrive, so the data wasn\'t sent again and you owe nothing. Contact support to put the order right' };
+      bus.emitEvent?.('job.not_delivered_again', { jobId, agentId: agentInfo.id, reason: end });
+      log(`[Sale] ${jobId}: ${why[end] || 'the data isn\'t needed again. Look at the order on Junction41'}.`);
+    }
+  }
+
   /** How Junction41 says that the sale ended, {step}, or null as long as it waits for its seller. `step`: how far it is here. */
-  async function endAtJunction41(sale, { since, step }) {
+  async function endAtJunction41(sale, { since, by, step }) {
     if (!sale.job) {
       try { sale.job = await ask(sale, (j41) => j41.getJob(sale.jobId)); } catch (e) {
         // It doesn't know the job. Nobody waits for that longer than any sale lasts.
-        if (e.isGone && now().getTime() - Date.parse(since) > SALE_MS) return { step: 'over' };
+        if (e.isGone && now().getTime() > (by ? Date.parse(by) : Date.parse(since) + SALE_MS)) return { step: 'over' };
         throw e;
       }
     }
-    const end = isSealedSale(sale.job) ? endedAs(sale.job.sale, step) : undefined;
+    const end = isSealedSale(sale.job) ? endedAs(sale.job, step, sale.state) : undefined;
     if (end === undefined) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'its answer has no sale.stage' });
-    return end && { step: end };
+    return end && { step: end, ...(isAgain(sale.state) && end === 'over' && { end: sale.job.status }) };
   }
 
   /** The end that the sale has come to, or null as long as it waits for its seller. */
@@ -634,7 +678,7 @@ function createSaleSeller({
     const end = await endAtJunction41(sale, sale.state);
     const { manifest } = sale.state;
     if (end && end.step === 'posted' && !(manifest && manifestHash(manifest, hashes) === sale.job.sale.manifestHash)) {
-      log(`[Sale] ${sale.jobId}: another program has answered this hire with the key of ${sale.agentInfo.id}. The buyer pays for what that one stored.`);
+      log(`[Sale] ${sale.jobId}: another program has ${isAgain(sale.state) ? `sent the data again with the key of ${sale.agentInfo.id}. The buyer has what that one stored.` : `answered this hire with the key of ${sale.agentInfo.id}. The buyer pays for what that one stored.`}`);
     }
     return end;
   }
@@ -654,7 +698,7 @@ function createSaleSeller({
     if (time - told.get(why) < TELL_AGAIN_MS) return;
     told.set(why, time);
     bus.emitEvent?.('job.seal_waiting', { jobId, agentId: agentInfo.id, why });
-    log(`[Sale] ${jobId} waits: ${WAITING[why](agentInfo.id, detail)}. ${meanwhile(reached || (state && state.step))}`);
+    log(`[Sale] ${jobId} waits: ${WAITING[why](agentInfo.id, detail)}. ${meanwhile(reached || (state && state.step), state)}`);
   }
 
   async function rest(sale, e) {
@@ -703,7 +747,8 @@ function createSaleSeller({
     const unreadable = wait('SALE_FILE_UNREADABLE', { detail: diskDetail(error, agentDir(sale.agentInfo)) });
     let end;
     try { end = await endAtJunction41(sale, { since: sale.since, step: null }); } catch (e) { throw Object.assign(unreadable, { after: e.after }); }
-    if (!end || time - sale.unreadableSince < BROKEN_MS) throw unreadable;
+    // One whose data is disputed may be asked for again, and only the file knows what was sold.
+    if (!end || ['disputed', 'rework'].includes(sale.job.status) || time - sale.unreadableSince < BROKEN_MS) throw unreadable;
     sale.state = newState(sale);
     try { await moveTo(sale, end); } catch (e) {
       sale.state = null;
@@ -728,7 +773,11 @@ function createSaleSeller({
       sale.unreadableSince = null;
       sale.savedRecords = saved && saved.records;
       sale.state = stateOf(sale, saved || known || sale.known);
-      if (!sale.state) return null;
+      if (!sale.state) {
+        if (sale.heard && sale.heard.by) await tellUnknown(sale);
+        return null;
+      }
+      if (sale.heard) await comeBack(sale);
       await answer(sale);
       // Over already, but its parts are still there: a program before this one was killed over the last step.
       if (isThere(sale.paths.folder)) await save(sale, sale.state);
@@ -749,6 +798,46 @@ function createSaleSeller({
     fallAsleep();
   }
 
+  /**
+   * A finished sale of which something was heard. While its data is disputed its file and its edition are kept. If the data
+   * was found wrong and Junction41 waits for it once more, the sale goes on from `checked`: that is on the disk before
+   * anything is sent, so it is done once, however often and from wherever it is heard.
+   */
+  async function comeBack(sale) {
+    const { state } = sale;
+    const isNoted = now().getTime() - Date.parse(state.disputedAt) < DISPUTE_NOTED_MS;
+    if (state.step !== 'posted' || isAgain(state) || (isNoted && !sale.heard.by)) return;
+    sale.job = null;
+    try { sale.job = await ask(sale, (j41) => j41.getJob(sale.jobId)); } catch (e) {
+      if (!e.isGone) throw e;
+      return;
+    }
+    if (isAskedAgain(sale.job)) {
+      const { deliverAgainBy, check: found } = sale.job.sale;
+      if (!state.order || !state.record) { await tellUnknown(sale); return; }
+      const codes = Array.isArray(found && found.codes) ? found.codes.slice(0, 8) : [];
+      await moveTo(sale, { step: 'checked', delivery: 2, by: deliverAgainBy, codes, manifest: undefined, sealedAgain: undefined });
+    } else if (sale.job.status === 'disputed' && !isNoted) {
+      const kept = { ...state, disputedAt: now().toISOString() };
+      await save(sale, kept);
+      sale.state = kept;
+    }
+  }
+
+  /** The data is asked for again, and nobody here can say what was sold. Said once. The buyer hears that it is wrong as well. */
+  async function tellUnknown(sale) {
+    const { agentInfo, jobId } = sale;
+    if (unknown.has(jobId)) return;
+    try { sale.job ??= await ask(sale, (j41) => j41.getJob(jobId)); } catch (e) {
+      if (!e.isGone) throw e;
+      return;
+    }
+    if (sale.job.sellerVerusId !== agentInfo.iAddress || !isAskedAgain(sale.job)) return;
+    unknown.add(jobId);
+    log(`[Sale] ${jobId}: Junction41 has found the data of this order wrong, and waits for it again until ${minute(sale.job.sale.deliverAgainBy)}. This computer has no note of what was sold, so nothing is sent. If another computer sold it, start its dispatcher. `
+      + `Or put ${path.join(salesDir(agentDir(agentInfo)), `${jobId}.json`)} back from a backup. If the right data doesn't come by then, ${OWED}.`);
+  }
+
   /** A sale that nothing is known of yet. Dataset and edition as Junction41 says them, until the checks have read the order. */
   function newState({ jobId, agentInfo, job, since }) {
     const { datasetTerms, sale } = job || {};
@@ -757,17 +846,18 @@ function createSaleSeller({
 
   /**
    * How far the sale is. What is `known` comes first, and of that the file: another program may have gone on with it while
-   * this one waited. Null: it had ended before this program heard of it.
+   * this one waited. Null: it had ended before this program heard of it, or it is a finished one without a file.
    */
   function stateOf(sale, known) {
     if (known) return known;
-    return sale.job && endedAs(sale.job.sale, 'offered') ? null : newState(sale);
+    return sale.heard || (sale.job && endedAs(sale.job, 'offered')) ? null : newState(sale);
   }
 
-  function start(agentInfo, jobId, job) {
+  /** `heard`: what was heard of a sale that is finished here, {by?}. */
+  function start(agentInfo, jobId, job, heard = null) {
     if (open.has(jobId)) return;
     const sale = {
-      agentInfo, jobId, job, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, known: null, savedRecords: null, unreadableSince: null, tries: 0, workersLost: 0, wasAway: false, waitsFor: null, told: new Map(),
+      agentInfo, jobId, job, heard, paths: pathsOf(agentDir(agentInfo), jobId), since: now().toISOString(), state: null, known: null, savedRecords: null, unreadableSince: null, tries: 0, workersLost: 0, wasAway: false, waitsFor: null, told: new Map(),
     };
     open.set(jobId, sale);
     awake += 1;
@@ -792,6 +882,13 @@ function createSaleSeller({
     offer(agentInfo, job) {
       if (!isSealedSale(job) || !JOB_ID.test(job.id) || job.sellerVerusId !== agentInfo.iAddress) return;
       start(agentInfo, job.id, job);
+    },
+    /**
+     * The buyer complained about a sale (`by` is null), or Junction41 has found its data wrong and waits for it again until
+     * `by`. It may be heard any number of times. What counts is what Junction41 says of the job when it is asked.
+     */
+    disputed(agentInfo, jobId, by = null) {
+      if (JOB_ID.test(jobId) && (by === null || Number.isFinite(Date.parse(by)))) start(agentInfo, jobId, null, { by });
     },
     /** Something happened to the sale. If it waits for its next try, or is about to, that comes now. */
     lookAgain(jobId) {

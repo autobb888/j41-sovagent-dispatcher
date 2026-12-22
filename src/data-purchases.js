@@ -5,8 +5,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { purchasesDir, partsDir, readPurchase, readPurchases } = require('./data-purchase-files');
+const { purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./data-purchase-files');
 const { DAY_MS, factsOf, minute } = require('./dataset-sale-buyer');
+const { deliveryNo, isOpen, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { printableText } = require('./hire');
 const { purchaseKey } = require('./sale-key');
 
@@ -20,15 +21,19 @@ function rowOf(state, { agentDir, buyerId, now }) {
   const isDated = Date.parse(partsExpireAt) > 0; // a file may lack it: then nothing is said of a time
   const canDispute = isOver ? '' : isDated ? ` You can open a dispute until ${minute(partsExpireAt)}.` : ' You can open a dispute for 7 days after the payment.';
   const run = (name) => `j41-dispatcher ${name} ${buyerId} ${jobId}`;
+  const isSecond = deliveryNo(state) === 2;
+  const soFar = disputeSoFar(state, run('data-open'));
+  const far = wrong ? `Paid, and it isn't what was ordered${isSecond ? ', the second time either' : ''}.` : step === 'opened' ? 'Opened.' : isSecond ? 'The seller sent the data again, and it isn\'t opened yet.' : 'Paid, and not opened.';
   const at = over ? { how: `It ended without data: ${ENDS[over.stage] || 'it was cancelled'}.` }
     : step === 'keyed' ? { how: 'Nobody knows yet whether the order arrived. Run the same `hire` command again: it looks for it first.' }
       : ['hired', 'sealed'].includes(step) ? { how: 'Ordered, and not paid.', next: run('pay') }
         : ['paying', 'paid'].includes(step) ? { how: 'A payment is on its way.', next: run('pay') }
-          : wrong ? { how: `Paid, and it isn't what was ordered.${canDispute}`, next: isOver ? undefined : `${run('dispute')} --reason "The data isn't what I ordered: ${wrong.join(', ')}"` }
-            : step === 'opened' ? { how: `Opened.${canDispute}`, next: run('data-open') }
-              : { how: `Paid, and not opened. ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it ${isDated ? `by ${minute(partsExpireAt)}: then` : 'within 7 days after the payment: after that'} Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
+          : soFar ? { how: `${far} ${soFar.says}`, next: soFar.next ?? (wrong ? undefined : run('data-open')) }
+            : wrong ? { how: `${far}${canDispute}`, next: isOver ? undefined : disputeCommand({ buyerId, jobId }, wrong) }
+              : step === 'opened' ? { how: `${far}${canDispute}`, next: run('data-open') }
+                : { how: `${far} ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it ${isDated ? `by ${minute(partsExpireAt)}: then` : 'within 7 days after the payment: after that'} Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
   return {
-    ...factsOf(state), title: printableText(record.title, 120), openBy: partsExpireAt, files, storedIn: fs.existsSync(partsDir(agentDir, state)) ? partsDir(agentDir, state) : undefined, ended: over, wrong, ...at,
+    ...factsOf(state), title: printableText(record.title, 120), openBy: partsExpireAt, ...(isSecond && { deliveryNumber: 2 }), files, storedIn: fs.existsSync(deliveryDir(agentDir, state)) ? deliveryDir(agentDir, state) : undefined, ended: over, wrong, dispute: state.dispute, ...at,
   };
 }
 
@@ -60,6 +65,8 @@ function purchaseLines({ purchases, damaged }) {
 
 /** Not opened yet, and nothing speaks against trying. */
 const isUnopened = (state) => state?.jobId && state.step !== 'opened' && !state.over && !state.wrong;
+/** Junction41 may have something new about it: how a dispute ended, or a second delivery. */
+const isAwaited = (state) => state?.jobId && !state.over && isInQuestion(state);
 const isPaid = (state) => isUnopened(state) && ['paying', 'paid', 'released'].includes(state.step);
 
 /**
@@ -97,27 +104,39 @@ async function checkPurchases(buyers, now = Date.now()) {
 /** A command that pays is at it first, and puts the data where the person said. This only goes on where that one was stopped. */
 const FIRST_LOOK_MS = 2 * 60_000;
 const TRIES = 6;
+/** How often it is asked what came of an open dispute. Junction41 says it too, but that can get lost. */
+const ASK_AGAIN_MS = 60 * 60_000;
 
 /**
  * Goes on with purchases that a command began and didn't end.
  * @param {object} o
  * @param {(agentInfo: object) => string} o.agentDir
- * @param {(agentInfo: object, jobId: string) => Promise<object>} o.open - openSale for this one
+ * @param {(agentInfo: object, jobId: string, more: {onlyNewer: boolean}) => Promise<object>} o.open - openSale for this one
  * @param {(line: string) => void} o.log
  */
-function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout(run, ms).unref(); } }) {
+function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout(run, ms).unref(); }, every = (ms, run) => { setInterval(run, ms).unref(); } }) {
   const going = new Set();
+  const news = new Set(); // what was heard of these isn't looked at yet
   let turn = Promise.resolve();
   const stateOf = (agentInfo, jobId) => { try { return readPurchases(agentDir(agentInfo)).find((s) => s?.jobId === jobId); } catch { return undefined; } };
 
   async function goOn(agentInfo, jobId, tries) {
-    if (!isUnopened(stateOf(agentInfo, jobId))) { going.delete(jobId); return; }
-    const { ok, code, message, retryable } = await open(agentInfo, jobId);
+    const hasNews = news.delete(jobId);
+    const state = stateOf(agentInfo, jobId);
+    const onlyNewer = !isUnopened(state);
+    if (onlyNewer && !(hasNews && state && !state.over)) { going.delete(jobId); return; }
+    const { ok, code, message, retryable } = await open(agentInfo, jobId, { onlyNewer });
+    const after = stateOf(agentInfo, jobId);
     // Data that is wrong is said at once, also if the seller's signature is still to be checked.
-    if (!ok && retryable && tries < TRIES && isUnopened(stateOf(agentInfo, jobId))) { look(agentInfo, jobId, tries + 1); return; }
+    if (!ok && retryable && tries < TRIES && after && (isUnopened(after) || (onlyNewer && deliveryNo(after) === deliveryNo(state)))) {
+      if (onlyNewer) news.add(jobId);
+      look(agentInfo, jobId, tries + 1);
+      return;
+    }
     going.delete(jobId);
     // Not confirmed yet: Junction41 says when it is.
-    if (code !== 'DATA_NOT_PAID') log(`[Data] ${agentInfo.id}: ${message}`);
+    if (!['DATA_NOT_PAID', 'NOTHING_NEW'].includes(code)) log(`[Data] ${agentInfo.id}: ${message}`);
+    if (news.has(jobId)) look(agentInfo, jobId); // heard while that one ran
   }
   /** One at a time, because each may need half a gigabyte of memory. */
   function look(agentInfo, jobId, tries = 1) {
@@ -125,27 +144,43 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
     wait(FIRST_LOOK_MS * 2 ** (tries - 1), () => { turn = turn.then(() => goOn(agentInfo, jobId, tries)); });
   }
   const begin = (agentInfo, jobId) => { if (!going.has(jobId)) look(agentInfo, jobId); };
+  /** Junction41 has something new about a purchase, or may have. */
+  const ask = (agentInfo, jobId) => { news.add(jobId); begin(agentInfo, jobId); };
+  function eachOf(agents, run) {
+    for (const agentInfo of agents) {
+      let states = [];
+      try { states = readPurchases(agentDir(agentInfo)); } catch (e) { log(`[Data] ${agentInfo.id}: the purchases can't be read (${e.code}).`); }
+      for (const state of states) run(agentInfo, state);
+    }
+  }
 
   return {
     /** What Junction41 says of a job. True if it is a purchase of this agent: then nothing of it is a job to do here. */
-    heard(agentInfo, event, jobId, { reason } = {}) {
-      if (!['job.accepted', 'job.delivered', 'job.data_expiring', 'job.cancelled', 'job.declined'].includes(event)) return false;
+    heard(agentInfo, event, jobId, { reason, deliveryNumber, deliverAgainBy, action } = {}) {
+      if (!['job.accepted', 'job.delivered', 'job.data_expiring', 'job.cancelled', 'job.declined', 'job.delivery_check_failed', 'job.dispute.resolved'].includes(event)) return false;
       const state = stateOf(agentInfo, jobId);
       if (!state) return false;
       const what = `[Data] ${agentInfo.id}: your order ${jobId}`;
       if (['job.delivered', 'job.data_expiring'].includes(event)) {
-        if (isUnopened(state)) begin(agentInfo, jobId);
+        if (deliveryNumber > 1 && deliveryNo(state) === 1) ask(agentInfo, jobId);
+        else if (isUnopened(state)) begin(agentInfo, jobId);
+      } else if (event === 'job.delivery_check_failed') {
+        ask(agentInfo, jobId);
+        log(`${what}: Junction41 checked the data, and it isn't what was sold. The seller has ${Date.parse(deliverAgainBy) > 0 ? `until ${minute(deliverAgainBy)}` : 'a day'} to send the right data. You don't have to do anything: it is opened here when it comes. If it doesn't, the seller owes you the whole amount.`);
+      } else if (event === 'job.dispute.resolved') {
+        ask(agentInfo, jobId);
+        log(`${what}: ${action === 'defaulted' ? 'the right data didn\'t come, so the seller owes you the whole amount. Junction41 tells you when it is paid back.' : `your dispute is closed${action ? ` (${printableText(action, 40)})` : ''}.`}`);
       } else if (event === 'job.accepted') log(`${what} is ready. Pay for it with: j41-dispatcher pay ${agentInfo.id} ${jobId}`);
       else log(`${what} has ended${reason ? ` (${printableText(reason, 60)})` : ''}. What became of it, and of a payment for it: j41-dispatcher pay ${agentInfo.id} ${jobId}`);
       return true;
     },
-    /** At the start: what was paid before, and not opened. */
+    /** At the start: what was paid before and not opened, and what may have come again since. From then on every hour what is disputed. */
     sweep(agents) {
-      for (const agentInfo of agents) {
-        let states = [];
-        try { states = readPurchases(agentDir(agentInfo)); } catch (e) { log(`[Data] ${agentInfo.id}: the purchases can't be read (${e.code}).`); }
-        for (const state of states.filter(isPaid)) begin(agentInfo, state.jobId);
-      }
+      eachOf(agents, (agentInfo, state) => {
+        if (isPaid(state)) begin(agentInfo, state.jobId);
+        else if (isAwaited(state)) ask(agentInfo, state.jobId);
+      });
+      every(ASK_AGAIN_MS, () => eachOf(agents, (agentInfo, state) => { if (isAwaited(state) && isOpen(state)) ask(agentInfo, state.jobId); }));
     },
   };
 }

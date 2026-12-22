@@ -13233,6 +13233,13 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       for (const status of ORPHANABLE_STATUSES) {
         const res = await session.client.getMyJobs({ status, role: 'seller' });
         for (const j of (res?.data || [])) if (j?.id) jobs.push(j);
+        // The data of a sale has to be there again within a day, also behind a full list of others.
+        if (status === 'rework' && res?.data?.length >= 20) {
+          const { readPages } = require('./job-pages');
+          const later = await readPages(async ({ limit, offset }) => (await session.client.getMyJobs({ status, role: 'seller', limit, offset }))?.data, { pageSize: 100, maxPages: 5 });
+          const isListed = new Set(jobs.map((j) => j.id));
+          for (const j of later.jobs) if (!isListed.has(j.id) && isSale(agentInfo, j)) jobs.push(j);
+        }
       }
     } catch (e) {
       // One unreachable agent must not stop the fleet-wide sweep.
@@ -14335,7 +14342,7 @@ const OUTAGE_APOLOGY =
 async function sweepDisputesForRefund(state) {
   const {
     selectRefundableDisputes, buildDisputeRefundEntry, unwrapDispute,
-    fetchSellerDisputedJobs, logUnselectedDisputes,
+    fetchSellerDisputedJobs, logUnselectedDisputes, isDefaultedSale,
   } = require('./dispute-sweep.js');
   const { resolveRefundTarget } = require('./refund-target.js');
 
@@ -14363,6 +14370,13 @@ async function sweepDisputesForRefund(state) {
         console.error(`[DisputeSweep] ${agentInfo.id}: failed to fetch jobs — ${e.message}`);
         continue;
       }
+      // An agreed refund of a sale that wasn't paid in time is still that refund. It may not be on file: this program was off.
+      try {
+        const { jobs: defaulted } = await fetchSellerDisputedJobs(agent.client, { status: 'defaulted', log: (msg) => console.error(`[DisputeSweep] ${agentInfo.id}: ${msg}`) });
+        jobs = [...jobs, ...defaulted.filter(isDefaultedSale)];
+      } catch (e) {
+        console.error(`[DisputeSweep] ${agentInfo.id}: failed to fetch defaulted jobs — ${e.message}. The next sweep asks again.`);
+      }
 
       const disputeByJobId = {};
       for (const job of jobs) {
@@ -14376,7 +14390,7 @@ async function sweepDisputesForRefund(state) {
       }
 
       const refundable = selectRefundableDisputes(jobs, disputeByJobId);
-      logUnselectedDisputes(jobs, disputeByJobId, refundable);
+      logUnselectedDisputes(jobs.filter((job) => !isDefaultedSale(job)), disputeByJobId, refundable);
       if (refundable.length === 0) continue;
 
       // J41 lists a refund as owed until it has recorded it, so a dispute whose refund was sent (or
@@ -14863,8 +14877,9 @@ async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
 }
 
 /** Who ended the hire that this payment was for: both sides read it with the refund. Asked once, when it is filed. */
-async function endOfHireLeg(client, { legId, jobId }) {
-  if (hireEndOf(legId) === 'again') return 'again';
+async function endOfHireLeg(client, { legId, jobId, why }) {
+  const said = hireEndOf(legId, null, why);
+  if (said !== 'unknown') return said;
   let job = null;
   try { job = await client.getJob(jobId); } catch { /* the refund is as good without it */ }
   return hireEndOf(legId, job);
@@ -17317,7 +17332,7 @@ function dataPurchasesOf(state) {
     const { createPurchases } = require('./data-purchases');
     state.dataPurchases = createPurchases({
       agentDir: agentDirOf, log: (line) => console.log(line),
-      open: (agentInfo, jobId) => openDataOrder({ signIn: async () => (await getAgentSession(state, agentInfo)).client, keys: agentInfo, buyerAgentId: agentInfo.id, jobId, say: () => {} }),
+      open: (agentInfo, jobId, more) => openDataOrder({ signIn: async () => (await getAgentSession(state, agentInfo)).client, keys: agentInfo, buyerAgentId: agentInfo.id, jobId, ...more, say: () => {} }),
     });
   }
   return state.dataPurchases;
@@ -17339,12 +17354,25 @@ function waitTheirTurn(state, agentInfo, jobs) {
 }
 
 /** A buyer complained about a sale. There is no program to start that could answer. Said once for each. */
+/**
+ * A sale whose data the buyer complained about, or that Junction41 has found wrong and asks for once more (`rework`): the
+ * sales send it again by themselves. Until the check is done there is one answer that a seller can give, and it isn't needed.
+ */
 function tellSaleDispute(state, agentInfo, job) {
-  if (!state._saleDisputesTold) state._saleDisputesTold = new Set();
-  if (state._saleDisputesTold.has(job.id)) return;
-  state._saleDisputesTold.add(job.id);
-  console.log(`[Dispute] The buyer complained about the data of job ${job.id}. Look at it on Junction41, and answer: `
-    + `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --message "..." --action rejected, or with --action refund --refund-percent <1-100>`);
+  const { check, deliverAgainBy, deliveryNumber, disputeAnswer } = job.sale || {};
+  if (agentInfo) datasetSalesOf(state).disputed(agentInfo, job.id, deliverAgainBy || null);
+  if (job.status === 'rework' || disputeAnswer) return;
+  const found = ['pending', 'running'].includes(check?.status) ? 'open' : check?.status || 'none';
+  state._saleDisputesTold ??= new Set();
+  if (state._saleDisputesTold.has(`${job.id} ${found}`)) return;
+  state._saleDisputesTold.add(`${job.id} ${found}`);
+  const answer = `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --message "..."`;
+  const words = {
+    open: `Junction41 is checking it with the buyer's key, which takes a few minutes. Wait for that: if the data is wrong, this program sends it again by itself. You can give back the whole amount at any time: ${answer} --action refund --refund-percent 100`,
+    failed: `Junction41 checked it, and it isn't what was sold${deliveryNumber > 1 ? ', for the second time' : ''}. What follows comes by itself: ${deliveryNumber > 1 ? 'you owe the buyer the whole amount, and `j41-dispatcher refunds list` shows it for you to approve' : 'the data is asked for again, and this program sends it'}. You can give back the whole amount at any time: ${answer} --action refund --refund-percent 100`,
+    passed: `Junction41 checked it, and it is what was sold. Answer the buyer: ${answer} --action rejected, or with --action refund --refund-percent <1-100>`,
+  };
+  console.log(`[Dispute] The buyer complained about the data of job ${job.id}. ${words[found] || `Look at it on Junction41, and answer: ${answer} --action rejected, or with --action refund --refund-percent <1-100>`}`);
 }
 
 /** An agent's signed-in Junction41 client, followed lazily (re-login included): src/session-client.js. */
@@ -17697,7 +17725,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   }
 
   // A stop begins nothing new. The first poll of the next start finds these.
-  if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded'].includes(event)) return;
+  if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
@@ -17983,6 +18011,12 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    // The data of a sale was checked and is wrong: its seller has a day to send it again. Its buyer hears it too (data-purchases.js).
+    case 'job.delivery_check_failed': {
+      if (jobId) datasetSalesOf(state).disputed(agentInfo, jobId, data?.deliverAgainBy);
+      break;
+    }
+
     case 'job.delivery_rejected': {
       console.log(`[Webhook] ⚠️  Delivery rejected for job ${jobId?.substring(0, 8)} — reason: ${data?.reason || '?'}`);
       break;
@@ -18022,6 +18056,7 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.dispute.resolved': {
       console.log(`[Webhook] ✅ Dispute resolved for job ${jobId?.substring(0, 8)}: ${data?.action || '?'}`);
+      if (jobId) datasetSalesOf(state).lookAgain(jobId); // a second delivery may be on its way, and not be needed any more
       if (jobId) await closeOwnedModelSession(state, agentInfo, jobId, ['resolved', 'resolved_rejected']);
       const resolvedJob = state.active.get(jobId);
       // sendToJobAgent, not process.send: `.process` exists only for local forks, so
@@ -21130,6 +21165,16 @@ program
       const { J41Agent } = require('@junction41/sovagent-sdk');
       const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
       await agent.authenticate();
+
+      if (action === 'rework') {
+        let job = { id: jobId };
+        try { job = await agent.client.getJob(jobId); } catch { /* then by what this computer knows, and Junction41 refuses it too */ }
+        if (isSale({ id: agentId }, job, { id: jobId })) {
+          console.error('❌ DATASET_SALE_AUTOMATIC: the data of a sale isn\'t offered again by hand, and nothing was sent. Junction41 asks for it, once, if it checks the data and finds it wrong, '
+            + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
+          process.exit(1);
+        }
+      }
 
       // Do not promise a rework the worker is going to refuse. Round 8: the operator
       // offered a 3rd rework against a policy of 2, the buyer accepted, the platform

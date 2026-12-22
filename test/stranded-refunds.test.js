@@ -298,13 +298,21 @@ test('who ended an order is read from the job, and both sides read it in the sen
     [HIRE, sale('unanswered'), 'order that you didn\'t answer in time: the buyer had paid', 'the order that the seller didn\'t answer in time'],
     [HIRE, sale('expired', '2026-12-17T10:00:00.000Z'), 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
     [HIRE, sale('closed', '2026-12-17T10:00:00.000Z'), 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+    [HIRE, sale('released', '2026-12-17T10:00:00.000Z'), 'order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
+    // The leg says it itself, and nobody has to ask for the job.
+    [{ ...HIRE, why: 'bad_data' }, null, 'order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
+    [{ ...HIRE, why: 'cancelled' }, null, 'hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
+    [{ ...HIRE, why: 'declined' }, null, 'order that you declined: the buyer had paid', 'the order that the seller declined'],
+    [{ ...HIRE, why: 'unpaid' }, null, 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
+    [{ ...AGAIN, why: 'paid_twice' }, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+    [{ ...HIRE, why: 'constructor' }, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
     // Junction41 couldn't say it: nothing is claimed.
     [HIRE, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
     [AGAIN, sale('released', '2026-12-17T10:00:00.000Z'), 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
     [AGAIN, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
   ];
   for (const [raw, job, reason, chat] of SAID) {
-    const leg = { ...sr.parseLeg(raw), end: sr.hireEndOf(raw.legId, job) };
+    const leg = { ...sr.parseLeg(raw), end: sr.hireEndOf(raw.legId, job, sr.parseLeg(raw).why) };
     const entry = sr.buildStrandedRefundEntry(leg, 'agent-1', { nativeCoin: 'VRSCTEST' });
     assert.equal(entry.reason, `stranded payment — ${reason} 3 VRSCTEST for job job-7`);
     assert.equal(sr.strandedRefundChatText(JSON.parse(JSON.stringify(entry)), 'f'.repeat(64), 'VRSCTEST'), `Refund of your payment for ${chat}: 3 VRSCTEST. TX: ${'f'.repeat(64)}`);
