@@ -79,8 +79,8 @@ function planLines(agent, plan, network) {
 }
 
 const AFTERWARDS = `
-There is no way back. From then on every dispatcher that runs one of them has to be 2.41.0 or newer: an older one
-doesn't find the new names, and takes a sovagent on invite for one that is open to all.`;
+There is no way back. A sovagent with the new names needs a dispatcher of 2.41.0 or newer: an older one doesn't
+find the new names, and takes a sovagent on invite for one that is open to all.`;
 
 /**
  * @param {object} o
