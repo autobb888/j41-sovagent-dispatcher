@@ -14,6 +14,11 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { createRequire } = require('node:module');
+
+const DIR = process.env.J41_RIG_DIR || '/dev/shm/j41-rig';
+// This process loads parts of the dispatcher too. It must not find the real ~/.j41.
+process.env.HOME = path.join(DIR, 'h');
+fs.mkdirSync(process.env.HOME, { recursive: true });
 const { createNode } = require('./node');
 
 process.env.J41_ALLOW_INSECURE = '1'; // http to loopback, for the SDK in this process too
@@ -21,7 +26,6 @@ const HERE = path.join(__dirname, '..', '..');
 const PRELOAD = path.join(__dirname, 'preload.js');
 const BACKEND = process.env.J41_RIG_BACKEND || '/dev/shm/j41-rig/j41';
 const PG = process.env.J41_RIG_PG || 'postgres://postgres:x@127.0.0.1:55461';
-const DIR = process.env.J41_RIG_DIR || '/dev/shm/j41-rig';
 const TEMPLATE = 'j41_throwaway_rig';
 const HOUR = 3_600_000;
 

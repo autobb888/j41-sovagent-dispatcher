@@ -16,7 +16,7 @@ node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales   # the rig f
 | `sale.test.js` | From the price to the opened data: rows with a root and without, the whole, a file |
 | `stops.test.js` | The seller stops after sealing; Junction41 stops for 3 hours, is killed, and stays away for 30 |
 | `late.test.js` | Never paid, paid within the extra day, and paid too late: the refund, once |
-| `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund |
+| `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund. A damaged copy at the seller |
 | `ordinary.test.js` | An ordinary hire with 2.38.0 and with this dispatcher as the seller, contracts on and off |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is

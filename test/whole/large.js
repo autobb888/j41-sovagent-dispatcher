@@ -15,6 +15,8 @@ const LIMIT = 104_857_600;
 const ROWS = 20_000;
 const forget = (pid) => { try { fs.writeFileSync(`/proc/${pid}/clear_refs`, '5'); } catch { /* the peak goes on from before */ } };
 
+const childOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ')[0]; } catch { return ''; } };
+
 async function main() {
   const rig = await createRig({ name: 'large' });
   const table = [];
@@ -32,13 +34,19 @@ async function main() {
       const from = performance.now();
       const p = buyer.command(...args, '--json');
       let last = null;
-      const look = setInterval(() => { try { last = rig.usage(p.pid) ?? last; } catch { /* it has ended */ } }, 100);
+      let child = null; // it opens the data in a process of its own
+      const look = setInterval(() => {
+        last = rig.usage(p.pid) ?? last;
+        const id = childOf(p.pid);
+        if (id) child = rig.usage(id) ?? child;
+      }, 50);
       const { code } = await p.exit;
       clearInterval(look);
       const seconds = (performance.now() - from) / 1000;
       const answer = JSON.parse(p.out());
       if (code !== 0) throw new Error(`${step}: ${p.out()}${p.err()}`);
       table.push({ step, process: 'the buyer\'s command', seconds: seconds.toFixed(1), 'peak MB': last?.peakMB, 'CPU s': last?.cpuSeconds });
+      if (child) table.push({ step, process: 'its child, which opens the data', 'peak MB': child.peakMB, 'CPU s': child.cpuSeconds });
       for (const [name, pid] of Object.entries(servers)) {
         const now = rig.usage(pid());
         table.push({ step, process: name, 'peak MB': now.peakMB, 'CPU s': Number((now.cpuSeconds - before[name].cpuSeconds).toFixed(1)) });
@@ -58,7 +66,7 @@ async function main() {
     }
   } finally {
     console.table(table);
-    const bad = rig.j41.troubles(/ERROR|FATAL|WARN/);
+    const bad = rig.j41.troubles(/ERROR|FATAL/);
     if (bad.length) console.log('Junction41 says:', bad.slice(0, 10));
     await rig.close();
   }

@@ -122,7 +122,7 @@ async function openShop(rig, datasets, ...buyers) {
   return [seller, ...people];
 }
 /** What Junction41 stores of a sale's data: the files' names. */
-const partsOf = (rig, jobId) => { try { return fs.readdirSync(path.join(rig.dataDir, 'data', 'sealed', jobId)); } catch { return []; } };
+const partsOf = (rig, jobId) => { try { return fs.readdirSync(path.join(rig.dataDir, 'data', 'sealed', jobId), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name); } catch { return []; } };
 /** The rows in a JSON Lines file. */
 const rowsIn = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 

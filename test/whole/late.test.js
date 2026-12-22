@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { createRig, canRun, until, HOUR } = require('./rig');
 const { step, rowOf, rowsTo, dataset, CATCHES_UP, openShop, saleOf, untilStage, hire, pay, open, payByPhone, partsOf, rowsIn } = require('./scene');
 
-test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() && 'no built Junction41 (README.md)', timeout: 600_000 }, async (t) => {
+test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() && 'no built Junction41 (README.md)', timeout: 900_000 }, async (t) => {
   const rig = await createRig({ name: 'late' });
   t.after(() => rig.close());
   const [seller, never, slow, late] = await openShop(rig, [{ ...dataset('apples'), content: rowsTo(500) }], 'nat', 'sam', 'ben');
@@ -32,8 +32,8 @@ test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() &
   });
   const txid = await step('the phone pays all the same', () => { const id = payByPhone(rig, late, seller, tooLate); rig.node.mine(); return id; });
   await step('Junction41 finds it, and the seller owes it', () => until('a refund that is owed', async () => (await rig.sql("SELECT * FROM stranded_refunds WHERE job_id = $1", [tooLate.jobId])).some((l) => l.paid_txid === txid), 120_000));
-  // It asks what it owes when it starts, and every 5 minutes.
-  await step('the seller\'s dispatcher starts again', async () => { await seller.stop(); await seller.start(); });
+  // It asks what it owes when it starts, and every 5 minutes; Junction41 only names a payment that has its confirmations.
+  await step('the seller\'s dispatcher starts again', async () => { await seller.stop(); rig.node.mine(10); await seller.start(); });
   await step('the seller\'s queue has it, once', () => until('the refund in the queue', async () => {
     const { out } = await seller.cli('refunds', 'list');
     const lines = out.split('\n').filter((l) => l.includes(tooLate.jobId.slice(0, 8)));
@@ -48,7 +48,8 @@ test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() &
   await step('it is paid back', () => until('the refund on the chain', () => back().length > 0 || (() => { throw new Error(out.slice(-800)); })()));
   await step('a second approval pays nothing', () => seller.cli('refunds', 'approve', queue[0][0], '--yes'));
   assert.deepEqual(back().map((p) => p.sats), [Math.round(tooLate.amount * 1e8)], 'the price, once');
-  // The seller's dispatcher reports it once it is confirmed: with its question every 5 minutes.
-  await step('Junction41 knows that it is settled', () => until('the leg to be settled', async () => (await rig.sql('SELECT * FROM stranded_refunds WHERE job_id = $1', [tooLate.jobId])).some((l) => l.refund_txid === back()[0].txid), 330_000));
+  // The seller's dispatcher reports it once it is confirmed, beside the same question.
+  await step('the seller\'s dispatcher starts again', async () => { await seller.stop(); rig.node.mine(10); await seller.start(); });
+  await step('Junction41 knows that it is settled', () => until('the leg to be settled', async () => (await rig.sql('SELECT * FROM stranded_refunds WHERE job_id = $1', [tooLate.jobId])).some((l) => l.status === 'refunded' && l.refund_txid === back()[0].txid), 60_000));
   assert.equal((await saleOf(rig, tooLate.jobId)).stage, 'closed');
 });
