@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const { DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { runServicePrice } = require('../src/service-price');
 const { SERVICES_KEY } = require('../src/onchain-listing');
-const { buildIdentityUpdateTx } = require('../src/identity-update');
+const { keyOf } = require('./helpers/key-of');
 const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const CHAIN_SVC = {
@@ -46,12 +46,10 @@ function harness({ listings, services = [CHAIN_SVC], over = {} }) {
   };
   const run = (serviceId, price, extra = {}) => runServicePrice({
     client,
-    wif: key.wif,
-    network: 'verustest',
+    key: keyOf(key, { buildIdentityUpdate: (args) => { built = args; calls.push('build'); return keyOf(key).buildIdentityUpdate(args); } }),
     verusId: 'iSellerForTests',
     serviceId,
     priceRaw: price,
-    buildIdentityUpdateTx: (args) => { built = args; calls.push('build'); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
     ...extra,
   });

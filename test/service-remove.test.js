@@ -15,6 +15,7 @@ const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboardi
 const { runServiceRemove } = require('../src/service-remove');
 const { SERVICES_KEY } = require('../src/onchain-listing');
 const st = require('../src/listing-local-state');
+const { keyOf } = require('./helpers/key-of');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
 const REVIEW = VDXF_KEYS.review.record;
@@ -36,7 +37,7 @@ function harness(services, over = {}) {
     refreshAgent: async (id) => { calls.push(`refresh:${id}`); return {}; },
     ...over,
   };
-  const run = (name) => runServiceRemove({ client, wif: key.wif, network: 'verustest', verusId: 'iSeller', name, expiryForIdentity: (t) => t + 200 });
+  const run = (name) => runServiceRemove({ client, key: keyOf(key), verusId: 'iSeller', name, expiryForIdentity: (t) => t + 200 });
   const servicesAfter = () => {
     const text = Buffer.from(identityOfTx(state.hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8');
     return JSON.parse(text.slice(text.indexOf('['), text.lastIndexOf(']') + 1));

@@ -21,15 +21,13 @@ const { readPublishedBaseline, writePublishedBaseline } = require('./listing-loc
  * @returns {Promise<{written:boolean, txid:string|null, planned:object}>}
  */
 async function runProfilePublish({
-  client, wif, network, agentDir, additions, buildIdentityUpdateTx, expiryForIdentity, confirmRemovals = async () => false,
+  client, key, agentDir, additions, expiryForIdentity, confirmRemovals = async () => false,
 }) {
   const base = readPublishedBaseline(agentDir);
   let planned = null;
   const written = await writeIdentityUpdate({
     client,
-    wif,
-    network,
-    buildIdentityUpdateTx,
+    key,
     expiryForIdentity,
     plan: (identityData) => {
       planned = planPublishWrite(identityData, { additions, baseline: base ? base.services : null });

@@ -38,6 +38,7 @@ test('no kind is missing or stored twice', () => {
   for (const list of Object.values(goldens).filter(Array.isArray)) assert.equal(new Set(list.map((e) => e.kind)).size, list.length);
   assert.deepEqual([goldens.texts.length, goldens.bound.length, goldens.payments.length, goldens.identities.length, goldens.shieldedInputs.length], [33, 2, 2, 3, 2]);
   assert.deepEqual(goldens.sessions.map((s) => s.sent.length), [1, 2, 1, 1]);
+  assert.equal(goldens.writes.length, 8); // test/identity-writes.test.js
   assert.equal(g.readSdkGoldens().transactions.filter((t) => t.params.spendOneOf).length, 2, 'a payment in place of an earlier one');
 });
 

@@ -22,7 +22,7 @@ const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // assertContentmultimapValueSizes: the chain truncates a value past 5,000 bytes; the SDK's check refuses it (fix round 1,
 // M6: never a no-op stand-in; the vendored SDK exports it).
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes } = sdkVdxf;
-const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, verifyIdentityWrite } = require('./identity-update');
+const { verifyIdentityWrite } = require('./identity-update');
 
 const SERVICES_KEY = VDXF_KEYS.agent.services;
 const STATUS_KEY = VDXF_KEYS.agent.status;
@@ -698,9 +698,7 @@ function serviceStatusOf(s) {
  * clear). `plan(identityData)` returns a planner result; a refusal throws its code before any UTXO is read, and a
  * plan with nothing to write broadcasts nothing. Returns { written, txid, planned }.
  */
-async function writeIdentityUpdate({
-  client, wif, network, plan, buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, confirm = null,
-}) {
+async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null }) {
   const raw = await client.getIdentityRaw();
   const identityData = (raw && raw.data) || raw;
   const planned = plan(identityData);
@@ -718,18 +716,16 @@ async function writeIdentityUpdate({
     throw errorOf(fail('NO_UTXOS', 'No spendable UTXOs to pay the identity update fee (0.0001). Fund the agent and retry; nothing was written.'));
   }
   const ci = await client.getChainInfo();
-  const rawhex = buildIdentityUpdateTx({
-    wif,
+  const rawhex = await key.buildIdentityUpdate({
     identityData,
     utxos,
     vdxfAdditions: planned.vdxfAdditions,
-    network,
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
   });
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
-  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions: planned.vdxfAdditions, network });
+  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions: planned.vdxfAdditions, network: key.network });
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };

@@ -45,8 +45,8 @@ function errInfo(e) {
  *   apiErrors:object[], platform:object, refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted
  */
 async function runListingPause({
-  agent, client, key, wif, network, verusId, iAddress, paused, onChain, keepServices = false, refresh = true,
-  onlyNames = null, buildIdentityUpdateTx, expiryForIdentity, inspectChainSalesStatus,
+  agent, client, key, verusId, iAddress, paused, onChain, keepServices = false, refresh = true,
+  onlyNames = null, expiryForIdentity, inspectChainSalesStatus,
   shouldWriteChainActiveOnActivate: shouldWrite,
 }) {
   const only = !paused && onlyNames ? onlyNames : null;
@@ -93,9 +93,7 @@ async function runListingPause({
   if (onChain) {
     const written = await writeIdentityUpdate({
       client,
-      wif,
-      network,
-      buildIdentityUpdateTx,
+      key,
       expiryForIdentity,
       plan: (identityData) => {
         let writeStatus = true;

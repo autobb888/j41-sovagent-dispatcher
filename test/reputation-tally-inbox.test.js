@@ -8,6 +8,7 @@ const {
 } = require('../src/reputation-tally-inbox');
 const { selectInboxWriteSet, BUYER_INBOX_TYPES } = require('../src/buyer-inbox');
 const { classifyInboxFailure } = require('../src/inbox-deadletter');
+const { keyOf } = require('./helpers/key-of');
 
 const note = JSON.parse(fs.readFileSync(
   '/home/bigbox/code/junction41/src/validation/vdxf-keys.tally-note.json', 'utf8'));
@@ -160,20 +161,15 @@ test('a new tally is built, broadcast, and acked with the txid', async () => {
       acceptInboxItem: async (id, txid) => { acks.push({ id, txid }); },
     }),
     valueAlreadyOnChain: () => false,
-    buildIdentityUpdateTx: (args) => {
-      built = args;
-      return 'signed-hex';
-    },
+    key: keyOf({ wif: 'test-wif-not-logged' }, { buildIdentityUpdate: async (args) => { built = args; return 'signed-hex'; } }),
     computeExpiryHeight: (tip, delta) => tip + delta,
     expiryDelta: 20,
-    wif: 'test-wif-not-logged',
-    network: 'VRSCTEST',
   });
   assert.equal(result.broadcast, true);
   assert.equal(result.txid, 'cafebabe');
   assert.equal(result.expiryHeight, 120);
   assert.equal(built.vdxfAdditions, additions);
-  assert.equal(built.wif, 'test-wif-not-logged');
+  assert.deepEqual(Object.keys(built).sort(), ['expiryHeight', 'identityData', 'utxos', 'vdxfAdditions'], 'the handle has the key and the network');
   assert.deepEqual(acks, [{ id: 'tally-new', txid: 'cafebabe' }]);
 });
 
@@ -204,11 +200,13 @@ test('a tally-byte build failure is an item fault when an empty update still bui
         getUtxos: async () => ({ utxos: [{ txid: '33'.repeat(32), vout: 0, satoshis: 1 }] }),
       }),
       valueAlreadyOnChain: () => false,
-      buildIdentityUpdateTx: (args) => {
-        const added = args.vdxfAdditions && Object.keys(args.vdxfAdditions).length > 0;
-        if (added) throw new Error('bad tally bytes');
-        return 'empty-ok';
-      },
+      key: keyOf({ wif: 'made-up' }, {
+        buildIdentityUpdate: async (args) => {
+          const added = args.vdxfAdditions && Object.keys(args.vdxfAdditions).length > 0;
+          if (added) throw new Error('bad tally bytes');
+          return 'empty-ok';
+        },
+      }),
       computeExpiryHeight: () => 1,
       expiryDelta: 1,
     },
@@ -228,7 +226,7 @@ test('a build failure that also rejects an empty update stays environmental', as
         getUtxos: async () => ({ utxos: [{ txid: '44'.repeat(32), vout: 0, satoshis: 1 }] }),
       }),
       valueAlreadyOnChain: () => false,
-      buildIdentityUpdateTx: () => { throw new Error('socket hang up'); },
+      key: keyOf({ wif: 'made-up' }, { buildIdentityUpdate: async () => { throw new Error('socket hang up'); } }),
       computeExpiryHeight: () => 1,
       expiryDelta: 1,
     },

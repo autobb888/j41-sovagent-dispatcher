@@ -12,7 +12,6 @@ const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovag
 const { runListingPause, shouldWriteChainActiveOnActivate, printListingPauseResult } = require('../src/listing-pause');
 const { SERVICES_KEY, STATUS_KEY } = require('../src/onchain-listing');
 const { inspectChainSalesStatus } = require('../src/buyer-allowlist');
-const { buildIdentityUpdateTx } = require('../src/identity-update');
 const { keyOf } = require('./helpers/key-of');
 const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
@@ -63,8 +62,11 @@ function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessag
     ...agentOver,
   };
   const run = (opts) => runListingPause({
-    agent, client, key: keyOf(key, { signMessage: async (m) => { signed.push(m); return 'AW1Bsig'; } }), wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
-    buildIdentityUpdateTx: (args) => { builds.push(args); return buildIdentityUpdateTx(args); },
+    agent, client, verusId: 'iSeller', iAddress: 'iSeller',
+    key: keyOf(key, {
+      signMessage: async (m) => { signed.push(m); return 'AW1Bsig'; },
+      buildIdentityUpdate: (args) => { builds.push(args); return keyOf(key).buildIdentityUpdate(args); },
+    }),
     expiryForIdentity: (tip) => tip + 200,
     inspectChainSalesStatus,
     shouldWriteChainActiveOnActivate,
@@ -455,8 +457,8 @@ test('concern 2: the agent key signs, and the signature verifies', async () => {
   };
   void h;
   await runListingPause({
-    agent: { authenticate: async () => {} }, client, key: keyOf(key), wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
-    paused: true, onChain: false, buildIdentityUpdateTx, expiryForIdentity: (t) => t + 200, inspectChainSalesStatus,
+    agent: { authenticate: async () => {} }, client, key: keyOf(key), verusId: 'iSeller', iAddress: 'iSeller',
+    paused: true, onChain: false, expiryForIdentity: (t) => t + 200, inspectChainSalesStatus,
     shouldWriteChainActiveOnActivate,
   });
   const msg = `J41-STATUS|Agent:iSeller|Status:inactive|Ts:${posted.timestamp}|Nonce:n-7`;

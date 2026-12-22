@@ -153,12 +153,12 @@ function termsFromFlags(o) {
  * Write `raw` as the terms of the listing `name` on chain, then ask J41 to re-read the identity.
  * @returns {Promise<{ok:true, txid:string|null, unchanged:boolean, termsHash:string, refreshed?:boolean} | {ok:false, code, message}>}
  */
-async function runListingTerms({ client, wif, network, verusId, name, raw, listingType = null, buildIdentityUpdateTx, expiryForIdentity }) {
+async function runListingTerms({ client, key, verusId, name, raw, listingType = null, expiryForIdentity }) {
   let planned = null;
   let written;
   try {
     written = await writeIdentityUpdate({
-      client, wif, network, buildIdentityUpdateTx, expiryForIdentity,
+      client, key, expiryForIdentity,
       plan: (identityData) => (planned = planTerms(identityData, { name, raw, listingType })),
     });
   } catch (e) {

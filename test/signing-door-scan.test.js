@@ -48,19 +48,11 @@ const NAMED = [
 const OPEN = {
   'scripts/live-full-flow.js': 5,
   'scripts/pay-jobs.js': 1,
-  'src/access-contract-terms.js': 2,
-  'src/cli.js': 34,
-  'src/dashboard.js': 7,
-  'src/datasets-cli.js': 2,
+  'src/cli.js': 20,
+  'src/dashboard.js': 4,
   'src/job-agent.js': 5,
   'src/job-signer.js': 9,
-  'src/listing-pause.js': 2,
-  'src/onchain-listing.js': 2,
-  'src/profile-publish.js': 2,
-  'src/reputation-tally-inbox.js': 1,
-  'src/service-price.js': 2,
-  'src/service-remove.js': 2,
-  'src/tunnel-setup.js': 2,
+  'src/tunnel-setup.js': 1,
 };
 
 const jsFiles = (root) => ['src', 'scripts'].filter((d) => fs.existsSync(path.join(root, d)))

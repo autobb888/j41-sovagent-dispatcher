@@ -279,7 +279,9 @@ function stubClient(identityData, over = {}) {
 }
 
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
+const { keyOf } = require('./helpers/key-of');
 const idUpdate = require('../src/identity-update');
+const noBuild = keyOf({ wif: 'x' }, { buildIdentityUpdate: async () => { throw new Error('must not build'); } });
 
 /** identityWith's contentmultimap on a real identity (generated key), optionally with a private address. */
 function realWith(services, opts = {}) {
@@ -300,10 +302,8 @@ test('the write builds from the identity it read, merges (never clears), and bro
   let built;
   const out = await writeIdentityUpdate({
     client,
-    wif: key.wif,
-    network: 'verustest',
+    key: keyOf(key, { buildIdentityUpdate: (args) => { built = args; return keyOf(key).buildIdentityUpdate(args); } }),
     plan: (identityData) => planReprice(identityData, { name: 'Code review', priceText: '2' }),
-    buildIdentityUpdateTx: (args) => { built = args; return idUpdate.buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
   });
   assert.equal(out.written, true);
@@ -311,7 +311,7 @@ test('the write builds from the identity it read, merges (never clears), and bro
   assert.equal(built.identityData, data, 'built from the same identity read');
   assert.notEqual(built.clearContentmultimap, true, 'never clears the contentmultimap');
   assert.equal(built.expiryHeight, 700);
-  assert.equal(built.network, 'verustest');
+  assert.deepEqual(Object.keys(built).sort(), ['expiryHeight', 'identityData', 'utxos', 'vdxfAdditions'], 'the handle has the key and the network');
   assert.deepEqual(Object.keys(built.vdxfAdditions), [SERVICES_KEY]);
   assert.deepEqual(client.calls, ['getIdentityRaw', 'getUtxos', 'getChainInfo', 'broadcast']);
 });
@@ -335,7 +335,7 @@ test('every write path keeps the private address and every other key byte-for-by
   ]) {
     const { key, data } = realWith([dispatcherService({ name: 'Alpha', status: 'inactive' }), dispatcherService({ name: 'Bravo', modelPricing: [{ model: 'm' }] })], { privateaddress: z });
     const client = realClient(data, key);
-    const out = await writeIdentityUpdate({ client, wif: key.wif, network: 'verustest', plan, expiryForIdentity: (tip) => tip + 200 });
+    const out = await writeIdentityUpdate({ client, key: keyOf(key), plan, expiryForIdentity: (tip) => tip + 200 });
     assert.equal(out.written, true);
     const after = identityOfTx(client.hex);
     const before = idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson();
@@ -359,9 +359,8 @@ test('the vendored SDK builder keeps a private address, and the guard lets that 
   const { key, data } = realWith([dispatcherService()], { privateaddress: randomZAddress() });
   const client = realClient(data, key);
   const r = await writeIdentityUpdate({
-    client, wif: key.wif, network: 'verustest',
+    client, key: keyOf(key, { buildIdentityUpdate: async (args) => idUpdate.sdkBuildIdentityUpdateTx({ ...args, wif: key.wif, network: 'verustest' }) }),
     plan: (d) => planPauseWrite(d, { paused: true }),
-    buildIdentityUpdateTx: idUpdate.sdkBuildIdentityUpdateTx,
     expiryForIdentity: (tip) => tip + 200,
   });
   assert.equal(r.written, true);
@@ -382,16 +381,15 @@ test('a builder that changes anything the write does not own is refused (mutant 
   for (const [label, mutate] of Object.entries(mutants)) {
     const { key, data } = realWith([dispatcherService()]);
     const client = realClient(data, key);
-    const mutantBuilder = (args) => {
+    const mutantBuilder = async (args) => {
       const identity = JSON.parse(JSON.stringify(args.identityData.identity));
       mutate(identity);
-      return idUpdate.sdkBuildIdentityUpdateTx({ ...args, identityData: { ...args.identityData, identity } });
+      return idUpdate.sdkBuildIdentityUpdateTx({ ...args, wif: key.wif, network: 'verustest', identityData: { ...args.identityData, identity } });
     };
     await assert.rejects(
       writeIdentityUpdate({
-        client, wif: key.wif, network: 'verustest',
+        client, key: keyOf(key, { buildIdentityUpdate: mutantBuilder }),
         plan: (d) => planPauseWrite(d, { paused: true }),
-        buildIdentityUpdateTx: mutantBuilder,
         expiryForIdentity: (tip) => tip + 200,
       }),
       (err) => err.code === 'IDENTITY_WRITE_REFUSED',
@@ -431,9 +429,8 @@ test('a refused plan reads no UTXOs and broadcasts nothing', async () => {
   const client = stubClient(identityWith([dispatcherService()]));
   await assert.rejects(
     writeIdentityUpdate({
-      client, wif: 'x', network: 'verustest',
+      client, key: noBuild,
       plan: (d) => planReprice(d, { name: 'Code review', priceText: '0' }),
-      buildIdentityUpdateTx: () => { throw new Error('must not build'); },
       expiryForIdentity: () => 1,
     }),
     (err) => err.code === 'SERVICE_PRICE_ZERO_NOT_ALLOWED',
@@ -445,9 +442,8 @@ test('no UTXOs is an error with nothing broadcast', async () => {
   const client = stubClient(identityWith([dispatcherService()]), { getUtxos: async () => ({ utxos: [] }) });
   await assert.rejects(
     writeIdentityUpdate({
-      client, wif: 'x', network: 'verustest',
+      client, key: noBuild,
       plan: (d) => planReprice(d, { name: 'Code review', priceText: '2' }),
-      buildIdentityUpdateTx: () => { throw new Error('must not build'); },
       expiryForIdentity: () => 1,
     }),
     (err) => err.code === 'NO_UTXOS',
@@ -458,9 +454,8 @@ test('no UTXOs is an error with nothing broadcast', async () => {
 test('nothing to write broadcasts nothing', async () => {
   const client = stubClient(identityWith([dispatcherService()]));
   const out = await writeIdentityUpdate({
-    client, wif: 'x', network: 'verustest',
+    client, key: noBuild,
     plan: (d) => planReprice(d, { name: 'Code review', priceText: '0.50' }),
-    buildIdentityUpdateTx: () => { throw new Error('must not build'); },
     expiryForIdentity: () => 1,
   });
   assert.equal(out.written, false);

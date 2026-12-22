@@ -1859,8 +1859,7 @@ async function configureServicesScreen(inquirer) {
                 networkEndpoints: JSON.stringify([apiUrl]),
                 models: JSON.stringify(models),
               },
-              chain: keys.network || 'verustest',
-              wif: keys.wif,
+              keyHolder: keys.key,
               onProgress: (msg) => console.log(`  ${msg}`),
             });
             console.log('\n  ✅ API endpoint listed! On-chain + platform.\n');
@@ -3385,7 +3384,6 @@ async function batchActivateScreen(inquirer, activate) {
   // Chain always wins (2026-12-11): the agent status and the services its identity lists go on chain in ONE
   // identity update per agent; API-only listings through the API; J41 errors printed, never swallowed.
   console.log('');
-  const { buildIdentityUpdateTx } = require('./identity-update.js');
   const { expiryForIdentity } = require('./broker-executors.js');
   const { inspectChainSalesStatus } = require('./buyer-allowlist');
   const {
@@ -3393,7 +3391,6 @@ async function batchActivateScreen(inquirer, activate) {
     recordPartialPause,
   } = require('./listing-pause');
   const { readPausedNames } = require('./listing-local-state');
-  const network = loadCfg().platform.network;
   let succeeded = 0;
   let failed = 0;
 
@@ -3409,14 +3406,11 @@ async function batchActivateScreen(inquirer, activate) {
           agent,
           client: agent.client,
           key: agentKeys.key,
-          wif: agentKeys.wif,
-          network,
           verusId: agentKeys.iAddress || agentKeys.identity,
           iAddress: agentKeys.iAddress,
           paused: !activate,
           onChain,
           onlyNames: pausedNames ? new Set(pausedNames) : null,
-          buildIdentityUpdateTx,
           expiryForIdentity,
           inspectChainSalesStatus,
           shouldWriteChainActiveOnActivate,
@@ -4017,8 +4011,7 @@ async function apiEndpointSetupScreen(inquirer) {
             networkEndpoints: JSON.stringify([publicUrl]),
             models: JSON.stringify(selectedModels),
           },
-          chain: agentKeys.network || 'verustest',
-          wif: agentKeys.wif,
+          keyHolder: agentKeys.key,
           onProgress: (msg) => console.log(`    ${msg}`),
         });
         console.log('  ✓ On-chain VDXF updated');
@@ -4449,5 +4442,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, hireScreen, browseBountiesScreen,
+  loadKeys, createAgent, hireScreen, browseBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen,
 };

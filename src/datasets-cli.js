@@ -39,7 +39,7 @@ const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const {
   SERVICES_KEY, readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
-const { buildIdentityUpdateTx: guardedBuildIdentityUpdateTx, identityInTx } = require('./identity-update');
+const { identityInTx } = require('./identity-update');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
 const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
@@ -442,9 +442,9 @@ async function runDatasetsPublish(options) {
 }
 
 async function publishDatasets({
-  client, wif, network, verusId, agentDir, datasets,
+  client, key, verusId, agentDir, datasets,
   entryName = null, entryPrice = null, listingType = null, newRowKey = false,
-  buildIdentityUpdateTx = guardedBuildIdentityUpdateTx, expiryForIdentity, now = () => new Date(), say = () => {}, warn = () => {}, checkTimeoutMs,
+  expiryForIdentity, now = () => new Date(), say = () => {}, warn = () => {}, checkTimeoutMs,
 }) {
   const local = await copiesAndCatalog({ agentDir, datasets, now, say, newRowKey });
   if (!local.ok) return local;
@@ -507,9 +507,9 @@ async function publishDatasets({
     return chosen;
   };
   // The built transaction must hold this hash in that entry, typed dataset; anything else is never broadcast.
-  const checkedBuilder = (args) => {
-    const hex = buildIdentityUpdateTx(args);
-    const entry = entryInTx(hex, args.network, chosen.entryName);
+  const checkedBuilder = async (args) => {
+    const hex = await key.buildIdentityUpdate(args);
+    const entry = entryInTx(hex, key.network, chosen.entryName);
     if (!entry || entry.catalog !== local.hash || entry.serviceType !== 'dataset') {
       const err = new Error(`The built identity update does not carry the catalog hash ${local.hash} in "${chosen.entryName}"; it was not broadcast.`);
       err.code = 'CATALOG_WRITE_MISMATCH';
@@ -520,7 +520,7 @@ async function publishDatasets({
   let written;
   try {
     written = await writeIdentityUpdate({
-      client: io, wif, network, plan, buildIdentityUpdateTx: checkedBuilder, expiryForIdentity,
+      client: io, key: { network: key.network, buildIdentityUpdate: checkedBuilder }, plan, expiryForIdentity,
     });
   } catch (e) {
     if (attempted) {

@@ -131,7 +131,7 @@ async function ackTallyItem(client, item, txid) {
 }
 
 /**
- * Write the two tally keys with buildIdentityUpdateTx. Ack without a second
+ * Write the two tally keys with the key handle's builder (`opts.key`). Ack without a second
  * broadcast when that hex is already on the identity. An environmental build
  * or wallet failure is rethrown so the caller can use the batch hard/transient
  * split instead of striking the item on the first failure.
@@ -168,8 +168,6 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
   if (!Array.isArray(utxos) || utxos.length === 0) {
     throw new Error('No UTXOs available — wallet is empty or all outputs are unconfirmed');
   }
-  // The guarded builder (src/identity-update.js) unless a test injects one; never the vendored SDK's raw builder.
-  const buildIdentityUpdateTx = opts.buildIdentityUpdateTx || require('./identity-update.js').buildIdentityUpdateTx;
   const computeExpiryHeight = opts.computeExpiryHeight
     || (sdk && sdk.computeExpiryHeight)
     || require('@junction41/sovagent-sdk/dist/index.js').computeExpiryHeight;
@@ -183,19 +181,13 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
     const tip = ci && (ci.blockHeight != null ? ci.blockHeight : (ci.data && ci.data.blockHeight));
     expiryHeight = computeExpiryHeight(tip, expiryDelta);
   }
-  const buildArgs = {
-    wif: opts.wif,
-    identityData,
-    utxos,
-    network: opts.network,
-    expiryHeight,
-  };
+  const buildArgs = { identityData, utxos, expiryHeight };
   let signed;
   try {
-    signed = buildIdentityUpdateTx({ ...buildArgs, vdxfAdditions: additions });
+    signed = await opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: additions });
   } catch (buildErr) {
     try {
-      buildIdentityUpdateTx({ ...buildArgs, vdxfAdditions: Object.create(null) });
+      await opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: Object.create(null) });
     } catch {
       throw buildErr;
     }

@@ -1416,7 +1416,6 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         buildUpdateIdentityCommand,
         getCanonicalVdxfDefinitionCount,
       } = require('@junction41/sovagent-sdk/dist/index.js');
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
 
       if (!profile) {
         // B1 — this used to fall through to `{ services: '[]' }` and broadcast a
@@ -1500,11 +1499,9 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       try {
         published = await runProfilePublish({
           client: agent.client,
-          wif: keys.wif,
-          network: J41_NETWORK,
+          key: keys.key,
           agentDir,
           additions: vdxfAdditions,
-          buildIdentityUpdateTx,
           expiryForIdentity,
           // Removals need a yes (fix round 3 I-2): --confirm-removals, or y at a terminal; otherwise refused.
           confirmRemovals: confirmRemovals || removalConfirmer(false),
@@ -2614,7 +2611,6 @@ program
       }
     }
 
-    const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     const agent = sessionOf(keys);
 
@@ -2626,14 +2622,11 @@ program
         agent,
         client: agent._client,
         key: keys.key,
-        wif: keys.wif,
-        network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
         iAddress: keys.iAddress,
         paused: true,
         onChain: !options.platformOnly,
         keepServices: !!options.keepServices,
-        buildIdentityUpdateTx,
         expiryForIdentity,
         inspectChainSalesStatus,
         shouldWriteChainActiveOnActivate,
@@ -2707,7 +2700,6 @@ program
       process.exit(1);
     }
 
-    const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     const agent = sessionOf(keys);
 
@@ -2722,15 +2714,12 @@ program
         agent,
         client: agent._client,
         key: keys.key,
-        wif: keys.wif,
-        network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
         iAddress: keys.iAddress,
         paused: false,
         onChain,
         onlyNames: pausedNames ? new Set(pausedNames) : null,
         refresh: false, // the confirm wait below refreshes; otherwise refreshed once here
-        buildIdentityUpdateTx,
         expiryForIdentity,
         inspectChainSalesStatus,
         shouldWriteChainActiveOnActivate,
@@ -2835,7 +2824,6 @@ program
       console.log(`   but an on-chain status that reads inactive still blocks hires until a real on-chain activate.\n`);
     }
 
-    const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
@@ -2854,15 +2842,12 @@ program
           agent,
           client: agent._client,
           key: keys.key,
-          wif: keys.wif,
-          network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
           iAddress: keys.iAddress,
           paused: false,
           onChain,
           onlyNames: pausedNames ? new Set(pausedNames) : null,
           refresh: false,
-          buildIdentityUpdateTx,
           expiryForIdentity,
           inspectChainSalesStatus,
           shouldWriteChainActiveOnActivate,
@@ -3003,7 +2988,6 @@ program
 
     console.log(`\n→ Deactivating ${agents.length} agent(s)...\n`);
 
-    const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
@@ -3019,14 +3003,11 @@ program
           agent,
           client: agent._client,
           key: keys.key,
-          wif: keys.wif,
-          network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
           iAddress: keys.iAddress,
           paused: true,
           onChain: !options.platformOnly,
           keepServices: !!options.keepServices,
-          buildIdentityUpdateTx,
           expiryForIdentity,
           inspectChainSalesStatus,
           shouldWriteChainActiveOnActivate,
@@ -6090,8 +6071,7 @@ program
         agent,
         identityName: keys.identity,
         fieldsToUpdate,
-        chain: J41_NETWORK,
-        wif: keys.wif,
+        keyHolder: keys.key,
         onProgress: (msg) => console.log(`  ${msg}`),
       });
 
@@ -6911,17 +6891,14 @@ program
     let failed = false;
     try {
       await agent.authenticate();
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
       // Chain always wins: a chain listing is repriced on chain, never through the API (no fallback on a 409).
       const r = await runServicePrice({
         client: agent.client,
-        wif: keys.wif,
-        network: J41_NETWORK,
+        key: keys.key,
         verusId: keys.iAddress || keys.identity,
         serviceId,
         priceRaw: price,
         turnaround: options.turnaround,
-        buildIdentityUpdateTx,
         expiryForIdentity,
       });
       if (r.ok) {
@@ -7007,10 +6984,9 @@ listingCmd
     let failed = false;
     try {
       await agent.authenticate();
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
       const r = await runListingTerms({
-        client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress || keys.identity,
-        name: listingName, raw: t.raw, buildIdentityUpdateTx, expiryForIdentity,
+        client: agent.client, key: keys.key, verusId: keys.iAddress || keys.identity,
+        name: listingName, raw: t.raw, expiryForIdentity,
       });
       if (!r.ok) {
         console.error(`❌ ${r.code}: ${r.message}`);
@@ -7045,7 +7021,6 @@ program
       process.exit(1);
     }
     const { runServiceRemove, previewServiceRemove } = require('./service-remove');
-    const { buildIdentityUpdateTx } = require('./identity-update.js');
     const agent = sessionOf(keys);
     let failed = false;
     try {
@@ -7059,11 +7034,9 @@ program
       }
       const r = await runServiceRemove({
         client: agent.client,
-        wif: keys.wif,
-        network: J41_NETWORK,
+        key: keys.key,
         verusId: keys.iAddress || keys.identity,
         name: serviceName,
-        buildIdentityUpdateTx,
         expiryForIdentity,
       });
       if (!r.ok) {
@@ -7157,8 +7130,7 @@ program
           agent,
           identityName: keys.identity,
           fieldsToUpdate: plan.fieldsToUpdate,
-          chain: J41_NETWORK,
-          wif: keys.wif,
+          keyHolder: keys.key,
           onProgress: (msg) => console.log(`  ${msg}`),
         });
       } catch (e) {
@@ -7275,10 +7247,9 @@ datasetsCmd
     try {
       await agent.authenticate();
       console.log(await ifWrongLine(agent.client));
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
       const r = await runDatasetsPublish({
-        client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress, agentDir,
-        entryName: options.entry || null, entryPrice, listingType: 'dataset', buildIdentityUpdateTx, expiryForIdentity,
+        client: agent.client, key: keys.key, verusId: keys.iAddress, agentDir,
+        entryName: options.entry || null, entryPrice, listingType: 'dataset', expiryForIdentity,
         // Without a new key the preview above has said it all, and made the copies.
         newRowKey, say: newRowKey ? console.log : undefined, warn: (line) => console.warn(`⚠️  ${line}`),
       });
@@ -7529,7 +7500,6 @@ program
         cfg: loadDispatcherConfig(),
         saveDispatcherConfig,
         apiUrl: J41_API_URL,
-        network: J41_NETWORK,
       });
       console.log(`✓ Wrote ${result.yamlPath} (mode 0600)`);
       console.log(`  publicUrl:     ${result.publicUrl}`);
@@ -8837,8 +8807,7 @@ program
                     agent: session,
                     identityName: a.identity,
                     fieldsToUpdate: fields,
-                    chain: J41_NETWORK,
-                    wif: a.wif,
+                    keyHolder: a.key,
                     onProgress: (msg) => console.log(`  ${a.id}: ${msg}`),
                   });
                   try {
@@ -18932,8 +18901,7 @@ function reputationTallyWriter(agent, agentInfo) {
   const { writeReputationTallyAdditions } = require('./reputation-tally-inbox');
   return (additions, item, opts) => writeReputationTallyAdditions(additions, item, {
     client: agent.client,
-    wif: agentInfo.wif,
-    network: J41_NETWORK,
+    key: agentInfo.key,
     deferBroadcast: !!(opts && opts.deferBroadcast),
   });
 }
@@ -21490,7 +21458,6 @@ async function mainMenu() {
 
     try {
       const { buildAgentContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
 
       const a = sessionOf(keys);
       await a.login();
@@ -21505,11 +21472,9 @@ async function mainMenu() {
       try {
         written = await runProfilePublish({
           client: a.client,
-          wif: keys.wif,
-          network: J41_NETWORK,
+          key: keys.key,
           agentDir: path.join(AGENTS_DIR, agent.id),
           additions: newCmm,
-          buildIdentityUpdateTx,
           expiryForIdentity,
           // Fix round 3 I-2: removals are listed and need a y before anything is broadcast.
           // The shared confirmer (tested in profile-publish.test.js), asking through the menu's own prompt.

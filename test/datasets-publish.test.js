@@ -27,6 +27,7 @@ const { createOrchardDoor, createScanGate } = require('../src/dataset-door');
 const { createDataHandler, agentDatasets, sellsDataByContract } = require('../src/contract-data-handler');
 const idUpdate = require('../src/identity-update');
 const { createSaleSeller } = require('../src/dataset-sale-seller');
+const { keyOf } = require('./helpers/key-of');
 const { createWorld, hire, openSale } = require('./helpers/sale-world');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
@@ -133,8 +134,8 @@ function harness(services, { datasets = [ORCHARD, PEARS], files = { 'orchard.jso
     checkMyDatasetCatalog: async (bytes, opts) => { state.checks.push({ bytes, opts, calls: calls.length }); return state.check ? state.check(bytes) : { ok: true }; },
   };
   const run = (opts = {}) => runDatasetsPublish({
-    client, wif: key.wif, network: 'verustest', verusId: 'iTesterAAAAAAAAAAAAAAAAAAAAAAAAAAA', agentDir: dir,
-    buildIdentityUpdateTx: idUpdate.buildIdentityUpdateTx, expiryForIdentity: (t) => t + 200, ...opts,
+    client, key: keyOf(key), verusId: 'iTesterAAAAAAAAAAAAAAAAAAAAAAAAAAA', agentDir: dir,
+    expiryForIdentity: (t) => t + 200, ...opts,
   });
   const confirm = () => { state.chain = chainAfter(state.hex, key, privateaddress); };
   return { key, dir, state, calls, client, run, confirm, original, privateaddress, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
@@ -457,9 +458,9 @@ test('a builder that writes another hash is refused before the broadcast; the se
     const mutant = (args) => {
       const list = JSON.parse(args.vdxfAdditions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
       const swapped = list.map((s) => (s.catalog ? { ...s, catalog: HASH_B } : s));
-      return idUpdate.buildIdentityUpdateTx({ ...args, vdxfAdditions: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(swapped))] } });
+      return keyOf(h.key).buildIdentityUpdate({ ...args, vdxfAdditions: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(swapped))] } });
     };
-    const r = await h.run({ buildIdentityUpdateTx: mutant });
+    const r = await h.run({ key: keyOf(h.key, { buildIdentityUpdate: mutant }) });
     assert.equal(r.ok, false);
     assert.equal(r.code, 'CATALOG_WRITE_MISMATCH');
     assert.ok(!h.calls.includes('broadcast'));

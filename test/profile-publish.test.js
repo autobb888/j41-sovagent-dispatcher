@@ -16,6 +16,7 @@ const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD, buildAgentContentMultimap } =
 const { planPublishWrite, SERVICES_KEY, STATUS_KEY } = require('../src/onchain-listing');
 const { runProfilePublish, publishSummaryLines } = require('../src/profile-publish');
 const { readPublishedBaseline, writePublishedBaseline } = require('../src/listing-local-state');
+const { keyOf } = require('./helpers/key-of');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
 const K = VDXF_KEYS.agent;
@@ -226,7 +227,7 @@ test('runProfilePublish: real write keeps the private address and other keys, re
       broadcast: async (h) => { hex = h; return { txid: 'ab'.repeat(32) }; },
     };
     const run = (services) => runProfilePublish({
-      client, wif: key.wif, network: 'verustest', agentDir: dir,
+      client, key: keyOf(key), agentDir: dir,
       additions: buildAgentContentMultimap(PROFILE, services), expiryForIdentity: (t) => t + 200,
     });
     // No record: the chain's price (2) wins over the file's (0.5); the status stays invite.
@@ -297,7 +298,7 @@ test('runProfilePublish: removing the last service writes an empty record, so th
     };
     writePublishedBaseline(dir, baselineOf([fileSvc()]));
     const r = await runProfilePublish({
-      client, wif: key.wif, network: 'verustest', agentDir: dir,
+      client, key: keyOf(key), agentDir: dir,
       additions: buildAgentContentMultimap(PROFILE, []), expiryForIdentity: (t) => t + 200,
       confirmRemovals: async () => true,
     });
@@ -326,7 +327,7 @@ function publishHarness(chainServices, { record } = {}) {
   };
   if (record) writePublishedBaseline(dir, record);
   const run = (services, opts = {}) => runProfilePublish({
-    client, wif: key.wif, network: 'verustest', agentDir: dir,
+    client, key: keyOf(key), agentDir: dir,
     additions: buildAgentContentMultimap(PROFILE, services), expiryForIdentity: (t) => t + 200, ...opts,
   });
   const chainNames = () => JSON.parse(Buffer.from(identityOfTx(state.hex).contentmultimap[SERVICES_KEY][0], 'hex').toString('utf8')

@@ -1,0 +1,59 @@
+'use strict';
+/**
+ * One command of the real cli.js, or one screen of the real dashboard, that writes on a sovagent's identity. Only the SDK's
+ * agent is a stand-in: it has the Junction41 of test/helpers/write-scenes.js, and what is broadcast goes to the file SENT.
+ * Started by test/identity-writes-cli.test.js, with the arguments of cli.js, or `screen <name> <answers>`, or `function <name>`:
+ * what a running dispatcher calls.
+ */
+const fs = require('node:fs');
+const { reputationTallyKeys } = require('../../src/reputation-tally-inbox');
+const { keyOf } = require('../helpers/key-of');
+const g = require('../helpers/signing-goldens');
+const { junction41, ME } = require('../helpers/write-scenes');
+
+const { tally, prose } = reputationTallyKeys();
+
+const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
+const real = require(at);
+class J41Agent {
+  constructor(o) {
+    if (!o.keyHolder) throw new Error('a session without a key handle');
+    const sent = { push: (hex) => fs.appendFileSync(process.env.SENT, `${hex}\n`) };
+    this.client = this._client = Object.assign(junction41(sent), {
+      getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [tally]: '7b2276223a317d', [prose]: '7b2270223a317d' } }] }),
+      getAgent: async () => ({ status: 'active' }), getAgentServices: async () => ({ data: [] }), checkMyDatasetCatalog: async () => ({ ok: true }),
+    });
+  }
+
+  async authenticate() {}
+  async login() {}
+  async registerService() { return {}; }
+  stop() {}
+}
+require.cache[at].exports = new Proxy(real, { get: (t, name) => (name === 'J41Agent' ? J41Agent : t[name]) });
+
+const [, , what, name, answers] = process.argv;
+const done = (work) => work.then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+if (what === 'screen') {
+  // A question is answered by its name; without an answer it gets what Enter gives.
+  const left = JSON.parse(answers);
+  const prompt = async ([q]) => ({ [q.name]: left[q.name]?.length ? left[q.name].shift() : q.default ?? '' });
+  const [screen, ...args] = name.split(':');
+  done(require('../../src/dashboard')[screen]({ prompt, Separator: class {} }, ...args.map((a) => a === 'on')));
+} else if (what === 'function') {
+  process.env.NODE_ENV = 'test'; // then cli.js only gives its functions
+  const cli = require('../../src/cli.js');
+  if (name === 'publishVdxf') {
+    const profile = { name: 'golden', type: 'autonomous', description: 'made up, new words' };
+    const services = [{ name: 'Translation', description: 'Any text.', price: 2, currency: 'VRSCTEST', category: 'writing', turnaround: '1 hour' }];
+    done(cli.createFinalizeHooks('a', 'golden.agentplatform@', profile, services).publishVdxf());
+  } else {
+    const facts = { id: 'a', identity: 'golden.agentplatform@', iAddress: ME, address: g.GOLDEN_ADDRESS };
+    done(cli.checkPendingInbox({
+      agents: [{ ...facts, wif: g.goldenWif(), key: keyOf({ ...facts, wif: g.goldenWif() }) }], agentSessions: new Map(), _agentErrors: new Map(), startupComplete: true, startedAt: Date.now(), emitEvent() {},
+    }));
+  }
+} else {
+  process.argv[1] = require.resolve('../../src/cli.js');
+  require('node:module').runMain();
+}

@@ -17,15 +17,13 @@ function fail(code, message) {
 }
 
 /** @returns {Promise<{ok:true, txid:string|null, refreshed:boolean, refreshError?:string} | {ok:false, code, message}>} */
-async function runServiceRemove({ client, wif, network, verusId, name, buildIdentityUpdateTx, expiryForIdentity }) {
+async function runServiceRemove({ client, key, verusId, name, expiryForIdentity }) {
   let identityRead = false;
   let written;
   try {
     written = await writeIdentityUpdate({
       client,
-      wif,
-      network,
-      buildIdentityUpdateTx,
+      key,
       expiryForIdentity,
       plan: (identityData) => {
         identityRead = !!(identityData && identityData.identity);

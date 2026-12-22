@@ -16,6 +16,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { soldModes, modeSold, unsoldModes, soldText, NOT_SOLD, OFF } = require('../src/contract-modes');
+const { keyOf } = require('./helpers/key-of');
 const { planTerms, termsFromFlags, runListingTerms } = require('../src/access-contract-terms');
 const { sellerListing } = require('../src/access-contract-runtime');
 const { buildLocalCatalog, runDatasetsPublish, runDatasetsList } = require('../src/datasets-cli');
@@ -97,8 +98,8 @@ test('listing terms: a mode that is not sold is refused from the flags, naming i
 test('listing terms: the write itself refuses a mode that is not sold, and nothing is built or sent', async () => {
   const calls = [];
   const client = new Proxy({}, { get: (_, name) => async () => { calls.push(name); return name === 'getIdentityRaw' ? { data: identityWith([MODEL]) } : {}; } });
-  const r = await runListingTerms({ client, wif: 'none', network: 'verustest', verusId: 'iSeller', name: 'duskseek', raw: MIXED,
-    buildIdentityUpdateTx: () => { calls.push('build'); return '00'; }, expiryForIdentity: (t) => t });
+  const r = await runListingTerms({ client, key: keyOf({ wif: 'none' }, { buildIdentityUpdate: async () => { calls.push('build'); return '00'; } }), verusId: 'iSeller', name: 'duskseek', raw: MIXED,
+    expiryForIdentity: (t) => t });
   assert.deepEqual([r.ok, r.code], [false, NOT_SOLD]);
   assert.match(r.message, /metered_term.*Nothing was written/);
   assert.deepEqual(calls.filter((c) => c !== 'getIdentityRaw'), []);
@@ -132,7 +133,7 @@ test('datasets publish: contract_terms in a mode that is not sold are refused be
   const agentDir = dataAgent([DATA_PASS], [DATA_MIXED]);
   const calls = [];
   const client = new Proxy({}, { get: (_, name) => async () => { calls.push(name); return {}; } });
-  const publish = () => runDatasetsPublish({ client, wif: 'none', network: 'verustest', verusId: 'iSeller', agentDir, listingType: 'dataset', expiryForIdentity: (t) => t });
+  const publish = () => runDatasetsPublish({ client, key: keyOf({ wif: 'none' }), verusId: 'iSeller', agentDir, listingType: 'dataset', expiryForIdentity: (t) => t });
   const r = await publish();
   assert.deepEqual([r.ok, r.code], [false, NOT_SOLD]);
   assert.match(r.message, /"set-1".*metered_term/);

@@ -15,6 +15,7 @@ const { buildAccessRequest, mintAccessEnvelope } = require('@junction41/sovagent
 const { serializeV4 } = require('../../src/sapling-sign');
 const g = require('../helpers/signing-goldens');
 const { SESSIONS, makeSession } = require('../helpers/session-scenes');
+const { WRITES, write } = require('../helpers/write-scenes');
 
 const ID = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
 const OTHER_ID = 'iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z';
@@ -120,6 +121,7 @@ async function made() {
     identities: await list(identities, (_kind, args) => ({ rawhex: g.makeIdentity(args) })),
     shieldedInputs: await list(shieldedInputs, async (_kind, args) => ({ signed: (await g.makeShielded(args)).hex })),
     sessions: await Promise.all(SESSIONS.map(async (kind) => ({ kind, sent: await makeSession(kind) }))),
+    writes: await list(WRITES.map((kind) => [kind]), async (kind) => ({ sent: (await write(kind)).sent })),
   });
 }
 

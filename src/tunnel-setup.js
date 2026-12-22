@@ -122,7 +122,7 @@ function detectCloudflared(execSync) {
   }
 }
 
-async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, apiUrl, network }) {
+async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, apiUrl }) {
   if (typeof updateProfile === 'function') {
     return updateProfile({ agentId, publicUrl, keys });
   }
@@ -141,8 +141,7 @@ async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, ap
         profileWebsite: publicUrl,
         networkEndpoints: JSON.stringify([publicUrl]),
       },
-      chain: network,
-      wif: keys.wif,
+      keyHolder: keys.key,
     });
     return { writeTxid: result && result.writeTxid };
   } finally {
@@ -189,7 +188,6 @@ async function runTunnelSetup(opts = {}) {
       keys: opts.keys,
       updateProfile: opts.updateProfile,
       apiUrl: opts.apiUrl,
-      network: opts.network,
     });
   } catch (e) {
     profile = { skipped: 'update-failed', error: String(e && e.message ? e.message : e) };

@@ -128,7 +128,7 @@ test('a later profile publish carries the on-chain terms (profile.json does not 
 // ── the write, with a real identity and the real guarded builder (keys generated here, never stored) ──
 const fs = require('node:fs');
 const { runListingTerms } = require('../src/access-contract-terms');
-const { buildIdentityUpdateTx } = require('../src/identity-update');
+const { keyOf } = require('./helpers/key-of');
 const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 function writeHarness(services, over = {}) {
@@ -144,8 +144,8 @@ function writeHarness(services, over = {}) {
   };
   let built = null;
   const run = (name, raw) => runListingTerms({
-    client, wif: key.wif, network: 'verustest', verusId: 'iSellerForTests', name, raw,
-    buildIdentityUpdateTx: (args) => { built = args; calls.push('build'); return buildIdentityUpdateTx(args); },
+    client, verusId: 'iSellerForTests', name, raw,
+    key: keyOf(key, { buildIdentityUpdate: (args) => { built = args; calls.push('build'); return keyOf(key).buildIdentityUpdate(args); } }),
     expiryForIdentity: (tip) => tip + 200,
   });
   return { calls, run, built: () => built };
@@ -186,7 +186,7 @@ test('the CLI command checks the flags before --yes and goes through runListingT
   const preview = block.indexOf('if (!options.yes)');
   const run = block.indexOf('runListingTerms(');
   assert.ok(check > 0 && preview > check && run > preview);
-  assert.match(block, /buildIdentityUpdateTx, expiryForIdentity/);
+  assert.match(block, /key: keys\.key,.*\n.*expiryForIdentity/);
 });
 
 test('a name listed twice, an unreadable services entry, or a field outside J41\'s limits is refused', () => {

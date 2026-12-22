@@ -30,7 +30,7 @@ function fail(code, message, extra) {
  *   refreshError?:string, listing:object} | {ok:false, code:string, message:string}>}
  */
 async function runServicePrice({
-  client, wif, network, verusId, serviceId, priceRaw, turnaround, buildIdentityUpdateTx, expiryForIdentity,
+  client, key, verusId, serviceId, priceRaw, turnaround, expiryForIdentity,
 }) {
   const price = parsePriceText(priceRaw);
   if (!price.ok) return price;
@@ -50,9 +50,7 @@ async function runServicePrice({
   try {
     written = await writeIdentityUpdate({
       client,
-      wif,
-      network,
-      buildIdentityUpdateTx,
+      key,
       expiryForIdentity,
       plan: (identityData) => {
         identityRead = !!(identityData && identityData.identity);
