@@ -66,7 +66,7 @@ function recoveryState({ calls, active = new Map(), starting = null }) {
     emitEvent: () => {},
     _testAgentSession: {
       client: {
-        getJob: async (id) => { calls.push(id); return { id, status: 'in_progress', amount: 5, buyerPayAddress: `iBuyer-${id}`, buyerVerusId: 'buyer-bg@' }; },
+        getJob: async (id) => { calls.push(id); return { id, serviceType: 'gpu-rental', status: 'in_progress', amount: 5, buyerPayAddress: `iBuyer-${id}`, buyerVerusId: 'buyer-bg@' }; },
         sendChatMessage: async () => {},
       },
     },

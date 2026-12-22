@@ -41,7 +41,8 @@ function stateWith(events) {
     emitEvent: (type, data) => events.push({ type, data }),
     _testAgentSession: {
       client: {
-        getJob: async () => ({ id: JOB_ID, status: 'in_progress', amount: 5, buyerPayAddress: 'iBuyerN2', buyerVerusId: 'buyer-n2@' }),
+        // A rental cut off while it was being set up: the crash that still ends in a refund (labour goes on).
+        getJob: async () => ({ id: JOB_ID, serviceType: 'gpu-rental', status: 'in_progress', amount: 5, buyerPayAddress: 'iBuyerN2', buyerVerusId: 'buyer-n2@' }),
         sendChatMessage: async () => {},
       },
     },

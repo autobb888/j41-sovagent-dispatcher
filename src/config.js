@@ -92,6 +92,7 @@ function activeJobRow(active) {
     currency: active.currency || null,
     agentInfoId: active.agentInfoId || null,
     reworkCount: active.reworkCount || 0,
+    ...(active.kind ? { kind: active.kind } : {}), // a rental is not started again as a worker
   };
 }
 

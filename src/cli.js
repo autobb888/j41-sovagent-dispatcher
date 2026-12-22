@@ -74,6 +74,7 @@ const { ownerRunning: unrecordedOwnerRunning, FILENAME: UNRECORDED_FILE } = requ
 const { isTxid, submitSameTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
+const hireOrRefund = require('./hire-or-refund.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -12018,6 +12019,17 @@ async function respawnReadyResumes(state, deps = {}) {
       else failed.add(entry.job.id);
       continue;
     }
+    const claim = entry.dispute ? { ok: true } : claimHireForWorker(entry.job.id);
+    if (!claim.ok) {
+      releaseJobStart(state, entry.job.id);
+      failed.add(entry.job.id);
+      console.error(`[Refund or hire] ${entry.job.id.substring(0, 8)} is not started again: ${claim.why}${claim.definite ? '' : ' — asked again at the next poll'}`);
+      if (claim.definite) {
+        rq.removeJob(state.reactivationQueue, entry.job.id);
+        persistReactivationQueue(state.reactivationQueue);
+      }
+      continue;
+    }
     // A stop that comes while this one is being started still writes it to the queue on disk.
     (state._respawning || (state._respawning = new Map())).set(entry.job.id, entry);
     rq.removeJob(state.reactivationQueue, entry.job.id);
@@ -12048,6 +12060,67 @@ async function respawnReadyResumes(state, deps = {}) {
   }
   if (count > 0 && !state.shuttingDown) persistReactivationQueue(state.reactivationQueue);
   return count;
+}
+
+// ── One paid hire: a worker goes on with it, or it is refunded (hire-or-refund.js) ──
+
+/**
+ * May this hire have a new worker? In the same locked update a refund that a crash filed and nobody
+ * has approved is taken out of the queue, so no kill leaves both. { ok: true } or
+ * { ok: false, definite, why }; not definite: the books could not be read, ask again later.
+ */
+function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
+  const unsure = (why) => ({ ok: false, definite: false, why });
+  const strict = (file, empty) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : empty);
+  const judge = (map) => {
+    const entry = map[jobId];
+    const v = hireOrRefund.judgeEntry(entry);
+    if (!v.ok) return { ...v, definite: true };
+    if (entry && (entry.disputeId || isStrandedEntry(entry))) return v; // a dispute's worker answers the dispute
+    let paid;
+    try {
+      paid = strict(REFUNDED_JOBS_PATH, []);
+      if (!Array.isArray(paid)) throw new Error('not a list');
+    } catch (e) { return unsure(`refunded-jobs.json cannot be read (${e.message})`); }
+    if (paid.includes(jobId)) return { ok: false, definite: true, why: 'it was refunded' };
+    if (refundLockKeyOk(jobId) && readRefundInflight(jobId)) return { ok: false, definite: true, why: 'a refund of it is being sent, or may have been' };
+    let reported;
+    try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId]; } catch (e) { return unsure(e.message); }
+    if (reported) return { ok: false, definite: true, why: `a refund of it (${reported.txid}) was reported as paid` };
+    return v;
+  };
+  let map;
+  try {
+    map = strict(ledgerPath, {});
+    if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
+  } catch (e) { return unsure(`pending-refunds.json cannot be read (${e.message})`); }
+  let out = judge(map);
+  if (!out.ok || !out.withdraw) return out;
+  const written = updatePendingRefunds((m) => {
+    out = judge(m); // again, on the fresh read: an approval may have come in between
+    if (out.ok && out.withdraw) delete m[jobId];
+  }, ledgerPath);
+  if (out.ok && !written) return unsure('pending-refunds.json cannot be written');
+  if (out.ok && out.withdraw) console.log(`[Refund or hire] ${String(jobId).substring(0, 8)} goes on: the refund that waited for your approval is withdrawn`);
+  return out;
+}
+
+/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file (or was paid). */
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false } = {}) {
+  const jobId = job && job.id;
+  if (!jobId) return false;
+  if (loadRefundedJobs().has(jobId)) return true;
+  const record = hireOrRefund.refundForHire({ job, agentId, payee, why, abandoned, refundPercent: state.disputePolicy?.get(agentId)?.systemCrashRefund ?? 100 });
+  if (!record) return false;
+  let added = false;
+  if (!updatePendingRefunds((m) => { if (!m[jobId]) { m[jobId] = record; added = true; } })) return false;
+  if (added) {
+    console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
+    state.emitEvent?.(record.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval', {
+      jobId, agentId, amount: record.refundAmount, buyerAddress: record.buyerAddress, reason: record.reason,
+    });
+  }
+  return true;
 }
 
 // ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
@@ -12158,6 +12231,8 @@ function continueSetAsideHires(state) {
       removeActiveJobFromAllowlist(jobId);
     },
     failPayment: (agentInfo, job) => failJobForPayment(state, agentInfo, job.id, job.failureReason),
+    isLabour: hireOrRefund.isLabour,
+    toRefund: (entry, why) => fileHireForRefund(state, entry, why),
     respawn: () => respawnReadyResumes(state),
     persist: persistReactivationQueueNow,
   });
@@ -15211,6 +15286,21 @@ async function handleCrashRecovery(state) {
     }
   }
 
+  // I2: a live hire goes on after a kill as it does after a stop. In the queue first, flushed; only then
+  // does its row leave active-jobs.json. False when it could not be written: then a refund is filed, and
+  // the poll withdraws that one when it starts the hire again (claimHireForWorker).
+  function goesOn(jobId, orphan, job) {
+    if (!Array.isArray(state.reactivationQueue) || orphan.kind === 'gpu-rental' || (job && !hireOrRefund.isLabour(job))) return false;
+    const answers = require('./answer-journal').journalWrittenAt(path.join(JOBS_DIR, jobId));
+    rq.enqueue(state.reactivationQueue, hireOrRefund.crashedHireEntry({ jobId, orphan, job, lookBackFrom: answers || orphan.startedAt, now: Date.now() }));
+    if (persistReactivationQueueNow(state.reactivationQueue) !== true) {
+      rq.removeJob(state.reactivationQueue, jobId);
+      return false;
+    }
+    console.log(`    ↪️  ${jobId.substring(0, 8)} goes on: a new worker takes it up, and nothing is refunded`);
+    return true;
+  }
+
   function applyCrashDecision(jobId, orphan, decision) {
     if (!decision || decision.action === 'keep') {
       keep.set(jobId, orphan);
@@ -15247,8 +15337,10 @@ async function handleCrashRecovery(state) {
       continue;
     }
 
-    // Never re-queue a job already paid by a prior run / the startup drain.
-    if (isRefundAlreadyHandled(jobId, alreadyRefunded, existingPending)) {
+    // Never re-queue a job already paid by a prior run / the startup drain. An entry that a crash filed
+    // and nobody approved is not in the way: it is withdrawn when the hire gets its worker.
+    const earlier = hireOrRefund.judgeEntry(existingPending[jobId]);
+    if (isRefundAlreadyHandled(jobId, alreadyRefunded, existingPending) && !(earlier.ok && earlier.withdraw && !alreadyRefunded.has(jobId))) {
       console.log(`    ⏭️  Already refunded or queued — skipping`);
       continue;
     }
@@ -15266,16 +15358,17 @@ async function handleCrashRecovery(state) {
         continue;
       }
 
-      const agent = await getAgentSession(state, agentInfo);
-
       // Query platform for current job state. A fetch failure is not a reason
-      // to forget a paid job: classify from the saved amount and identity.
+      // to forget a paid job: it waits for J41's answer, set aside. Only a job that J41
+      // does not know (404) is classified from the saved amount and identity.
       let currentJob = null;
       let fetchFailed = false;
       try {
+        const agent = await getAgentSession(state, agentInfo);
         currentJob = await agent.client.getJob(jobId);
       } catch (e) {
         console.log(`    ⚠️  Could not fetch job status: ${e.message}`);
+        if (e.statusCode !== 404 && goesOn(jobId, orphan, null)) continue;
         fetchFailed = true;
         if (orphan.jobAmount || orphan.buyerPayAddress || orphan.buyerVerusId) {
           currentJob = {
@@ -15292,6 +15385,7 @@ async function handleCrashRecovery(state) {
       // so a dispatcher restart must NOT auto-refund it — that would make the
       // operator eat the compute AND the payout. Disputes handle disagreements.
       const decision = classifyCrashOrphan({ orphan, currentJob, fetchFailed, refundPercent });
+      if (!fetchFailed && decision.action === 'refund' && goesOn(jobId, orphan, currentJob)) continue;
       if (decision.action === 'clear') {
         console.log(`    ✅ Job already ${currentJob && currentJob.status ? currentJob.status : 'not refundable'} — cleaning up`);
       } else {
@@ -15386,6 +15480,7 @@ async function refundAbandonedJob(state, jobId, active) {
     // Unpaid, already refunded, or already queued — nothing to enqueue.
     return;
   }
+  record.abandoned = true; // no worker stayed with it: not started again while this waits (hire-or-refund.js)
 
   console.log(`  [refund] Enqueuing abandoned-job refund: ${record.refundPercent}% = ${record.refundAmount} ${record.orphan.currency} → ${untrusted(record.buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
 
@@ -15588,7 +15683,7 @@ function queueInsertByPriority(queue, job) {
 // stops the next poll from starting anything. One such job per poll, and only
 // while it is still in progress with no delivery. A paused job stays in the
 // reactivation queue and is not this case.
-async function openStrandedInProgress(state, agent, job) {
+async function openStrandedInProgress(state, agent, job, agentInfo = null) {
   const ctx = {
     seen: state.seen,
     active: state.active,
@@ -15612,9 +15707,19 @@ async function openStrandedInProgress(state, agent, job) {
     if (verdict.why && verdict.why.startsWith('revive cap')) {
       if (!state._strandedCapLogged) state._strandedCapLogged = new Set();
       if (!state._strandedCapLogged.has(job.id)) {
-        state._strandedCapLogged.add(job.id);
-        console.warn(`[Poll] Job ${id8} stayed in progress with no worker after ${MAX_STRANDED_REVIVES} starts — leaving it`);
+        console.warn(`[Poll] Job ${id8} stayed in progress with no worker after ${MAX_STRANDED_REVIVES} starts — not started again`);
+        // It may have had a refund that was withdrawn for these starts (I2): the seller decides now.
+        if (!agentInfo || fileHireForRefund(state, { job, agentId: agentInfo.id }, `no worker stayed with it after ${MAX_STRANDED_REVIVES} starts`, { abandoned: true })) state._strandedCapLogged.add(job.id);
       }
+    }
+    return false;
+  }
+  const claim = claimHireForWorker(job.id);
+  if (!claim.ok) {
+    if (!state._refundHoldsSaid) state._refundHoldsSaid = new Map();
+    if (state._refundHoldsSaid.get(job.id) !== claim.why) {
+      state._refundHoldsSaid.set(job.id, claim.why);
+      console.warn(`[Refund or hire] ${id8} is in progress with no worker and is not started again: ${claim.why}`);
     }
     return false;
   }
@@ -15775,7 +15880,7 @@ async function pollForJobs(state) {
         // so this same poll starts one worker. The next seen job waits.
         if (state.seen.has(job.id)) {
           if (jobOwnsModelWindow(job)) ensureModelSession(agentInfo.id, job);
-          if (revivedStrandedThisPoll || !(await openStrandedInProgress(state, agent, job))) continue;
+          if (revivedStrandedThisPoll || !(await openStrandedInProgress(state, agent, job, agentInfo))) continue;
           revivedStrandedThisPoll = true;
         }
         if (state.active.has(job.id)) {
@@ -19232,6 +19337,13 @@ async function startJob(state, job, agentInfo) {
     console.log(`⏳ Job ${job && job.id} — awaiting payment (refusing labour start)`);
     return;
   }
+  // Every way to a worker ends here: a hire whose refund is approved, sent or reported gets none.
+  // (A dispute's worker answers the dispute; it does not go on with the hire.)
+  const claim = ['disputed', 'rework'].includes(job.status) ? { ok: true } : claimHireForWorker(job.id);
+  if (!claim.ok) {
+    console.error(`[Refund or hire] ${String(job.id).substring(0, 8)} is not started: ${claim.why}`);
+    return;
+  }
   await spawnJobWorker(state, job, agentInfo);
 }
 
@@ -19246,6 +19358,7 @@ async function respawnAfterCrash(state, active, job, agentInfo, stop) {
   state._respawning.set(job.id, {
     job, agentId: agentInfo.id, pausedAt: Date.now(), pauseTtlMin: active.pauseTtlMin || 60,
     readyToRespawn: true, setAside: true, setAsideAt: job.setAsideAt || Date.now(), startedAt: active.startedAt,
+    payee: hireOrRefund.payeeOf(active),
   });
   try {
     await stop(state, job.id, true);
@@ -19568,6 +19681,7 @@ async function _cleanupCompletedJobs(state) {
             continue;
           }
           console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
+          try { await refundAbandonedJob(state, jobId, active); } catch (e) { console.error(`[refund] Could not process abandoned-job refund for ${jobId.substring(0, 8)}: ${e.message}`); }
         }
         await stopJobLocal(state, jobId);
       }
@@ -22032,7 +22146,7 @@ program
 // ── Entry point ──
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

@@ -173,7 +173,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const j = {
       id, status: 'in_progress', jobHash: `hash-${id}`, sellerVerusId: recs[0].iAddress, buyerVerusId: BUYER,
       buyerPayAddress: 'RBuyerStandin', description: 'Write a haiku about rain', amount: 5, currency: 'VRSCTEST',
-      createdAt: pgTime(Date.now()), payment: { verified: true, status: 'confirmed' }, session: null, ...over,
+      createdAt: pgTime(Date.now()), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
     };
     st.jobs.set(id, j);
     return j;

@@ -216,8 +216,93 @@ test('the hires cannot be written to disk: it says so, and the crash path still 
   assert.match(d.out, /could NOT be set aside on disk/);
   assert.deepStrictEqual(Object.keys(s.read('active-jobs.json')), [A]);
   assert.deepStrictEqual(s.calls('deliverJob', A), []);
+  // The crash path files a refund (the queue is still in the way), and withdraws it when the poll
+  // gives the hire its worker: never both.
+  s.buyerSays(A, 'still there?');
   await s.start();
-  assert.deepStrictEqual(refunds(s), [A], 'a refund waits for the seller');
+  await answered(s, A, 'still there?');
+  assert.strictEqual(answersTo(s, A, 'still there?'), 1);
+  untouched(s, A);
+});
+
+const crashEntry = (over = {}) => ({
+  agentInfoId: 'agent-1', orphan: { jobAmount: 5, buyerPayAddress: 'RBuyerStandin', currency: 'VRSCTEST', agentInfoId: 'agent-1' },
+  refundAmount: 5, refundPercent: 100, buyerAddress: 'RBuyerStandin', status: 'pending_approval', reason: 'crash-recovery: job interrupted (dispatcher restart) — undelivered paid job', ...over,
+});
+
+test('kill -9 in the middle of a hire, with no stop before it: the next start goes on with it, and nothing is refunded', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.buyerSays(A, 'one');
+  await answered(s, A, 'one');
+  s.st.modelHold = 'held';
+  s.buyerSays(A, 'held');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'held'));
+  process.kill(-d.child.pid, 'SIGKILL'); // the machine, in effect: the workers go too
+  await d.exit;
+  assert.deepStrictEqual(parked(s), [], 'nothing was set aside');
+  s.buyerSays(A, 'written while it was dead');
+  s.st.modelHold = null;
+  const d2 = await s.start();
+  assert.match(d2.out, /aaaaaaaa goes on: a new worker takes it up/);
+  await answered(s, A, 'written while it was dead');
+  await answered(s, A, 'held');
+  await new Promise((r) => setTimeout(r, 9000));
+  for (const text of ['one', 'held', 'written while it was dead', 'Write a haiku about rain']) assert.strictEqual(answersTo(s, A, text), 1, text);
+  untouched(s, A);
+});
+
+test('a refund that an earlier crash filed: withdrawn when the hire goes on; approved, the hire is not started', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  process.kill(-d.child.pid, 'SIGKILL');
+  await d.exit;
+  fs.writeFileSync(path.join(s.dir, 'pending-refunds.json'), JSON.stringify({ [A]: crashEntry() }));
+  s.buyerSays(A, 'hello?');
+  const d2 = await s.start();
+  await answered(s, A, 'hello?');
+  untouched(s, A);
+  process.kill(-d2.child.pid, 'SIGKILL');
+  await d2.exit;
+  fs.writeFileSync(path.join(s.dir, 'pending-refunds.json'), JSON.stringify({ [A]: crashEntry({ status: 'approved' }) }));
+  fs.writeFileSync(path.join(s.home, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: 'RBuyerStandin', added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
+  s.buyerSays(A, 'and now?');
+  const d3 = await s.start();
+  await until('two polls', () => (d3.out.match(/jobs fetched/g) || []).length >= 3);
+  assert.deepStrictEqual(s.workers(), [], 'the money goes back, so nobody works on it');
+  assert.strictEqual(answersTo(s, A, 'and now?'), 0);
+});
+
+test('a hire that goes on and whose worker keeps crashing: one refund for the seller to approve, and no more starts', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  process.kill(-d.child.pid, 'SIGKILL');
+  await d.exit;
+  fs.writeFileSync(path.join(s.home, 'workers-keep-dying'), '');
+  const d2 = await s.start();
+  await until('the refund', () => refunds(s).length, 120000);
+  assert.strictEqual(s.read('pending-refunds.json')[A].status, 'pending_approval');
+  fs.rmSync(path.join(s.home, 'workers-keep-dying'));
+  const polls = () => (d2.out.match(/jobs fetched/g) || []).length;
+  const n = polls();
+  await until('three more polls', () => polls() >= n + 3);
+  assert.deepStrictEqual(s.workers(), []);
+  assert.deepStrictEqual(refunds(s), [A]);
+  assert.match(d2.out, /not started again: no worker could be kept running/);
+});
+
+test('a hire whose sovagent is gone, or that Junction41 does not know: a refund for the seller to approve', async (t) => {
+  const { s, d } = await live({ agents: [{ id: 'agent-1' }, { id: 'agent-2' }] });
+  t.after(() => s.close());
+  s.addJob(B, { sellerVerusId: s.recs[1].iAddress });
+  await answered(s, B, 'Write a haiku about rain');
+  await d.stop();
+  fs.rmSync(path.join(s.dir, 'agents', 'agent-2'), { recursive: true });
+  s.st.jobs.delete(A);
+  await s.start();
+  await until('both refunds', () => refunds(s).length === 2);
+  assert.deepStrictEqual(parked(s), []);
+  for (const id of [A, B]) assert.strictEqual(s.read('pending-refunds.json')[id].status, 'pending_approval');
 });
 
 test('a worker that is also sent SIGTERM while it leaves attests nothing and says it once', async (t) => {

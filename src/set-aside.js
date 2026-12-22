@@ -17,6 +17,7 @@
 const rq = require('./reactivation-queue.js');
 const paySig = require('./payment-signal.js');
 const { platformMs } = require('./answer-journal.js');
+const { payeeOf } = require('./hire-or-refund.js');
 
 const WORKER_FINISH_MS = 20000;   // how long a worker may take for the answer it is writing
 const WORKER_LEAVE_MS = 25000;    // then: its line to the buyer, the canary, the exit
@@ -55,7 +56,7 @@ function parkLiveHires(state, { persist, clearJobTimeout = () => {}, now = Date.
     const setAsideAt = earlier > 0 && now - (a.startedAt || 0) < KEEP_FIRST_STOP_MS ? Math.min(earlier, now) : now;
     const entry = {
       job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin || 60,
-      readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now,
+      readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a),
     };
     rq.removeJob(state.reactivationQueue, jobId);
     state.reactivationQueue.push(entry);
@@ -195,7 +196,7 @@ function nextToStart(state, { skip = new Set(), now = Date.now() } = {}) {
  * No answer keeps the entry for the next time. Then start as many as there are places.
  */
 async function resumeSetAside(state, deps) {
-  const { getJob, stopOldWorker, letGo, failPayment, respawn, persist, now = Date.now, log = console } = deps;
+  const { getJob, stopOldWorker, letGo, failPayment, respawn, persist, toRefund = () => false, isLabour = () => true, now = Date.now, log = console } = deps;
   const entries = queueOf(state).filter((e) => e && e.setAside && e.job && e.job.id);
   if (!entries.length || state.shuttingDown || state._setAsideAsking) return { asked: 0 };
   state._setAsideAsking = true;
@@ -207,7 +208,14 @@ async function resumeSetAside(state, deps) {
     state._setAsideSaid.set(jobId, text);
     log.warn(`[Set aside] ${id8(jobId)}: ${text}`);
   };
-  const out = { asked: entries.length, start: [], paused: [], held: [], over: [], waiting: [] };
+  const out = { asked: entries.length, start: [], paused: [], held: [], over: [], waiting: [], refund: [] };
+  // It cannot go on here at all: its refund waits for the seller. On file first, then off this queue.
+  const refunded = (e, why) => {
+    if (!toRefund(e, why)) return false;
+    rq.removeJob(state.reactivationQueue, e.job.id);
+    out.refund.push(e.job.id);
+    return true;
+  };
   try {
     for (const e of entries) {
       if (state.shuttingDown) break;
@@ -220,6 +228,7 @@ async function resumeSetAside(state, deps) {
       }
       const agentInfo = (state.agents || []).find((a) => a && a.id === e.agentId);
       if (!agentInfo) {
+        if (refunded(e, `its sovagent ${e.agentId} is not in this dispatcher any more`)) continue;
         out.waiting.push(jobId);
         state._setAsideCannot.set(jobId, 'agent');
         sayOnce(jobId, `its sovagent ${e.agentId} does not run here; the hire waits until it does`);
@@ -227,6 +236,8 @@ async function resumeSetAside(state, deps) {
       }
       let job = null;
       try { job = await getJob(agentInfo, jobId); } catch (err) {
+        // 404 is an answer: Junction41 does not know the hire. Anything else is an outage, and it waits.
+        if (err && err.statusCode === 404 && setAsideEntry(state, jobId) && refunded(e, 'Junction41 does not know it any more')) continue;
         out.waiting.push(jobId);
         if (err && err.statusCode === 404) state._setAsideCannot.set(jobId, 'unknown job');
         sayOnce(jobId, `Junction41 gave no answer (${err && err.message}); the hire stays set aside and is asked about again`);
@@ -241,7 +252,10 @@ async function resumeSetAside(state, deps) {
         continue;
       }
       state._setAsideSaid.delete(jobId);
-      if (verdict === 'start') {
+      if (verdict === 'start' && !isLabour(job)) {
+        // A rental or a sale that was cut off while it was being set up: no worker can go on with it.
+        if (!refunded(e, 'it was cut off while it was being set up')) out.waiting.push(jobId);
+      } else if (verdict === 'start') {
         e.job = { ...job, setAsideAt: e.setAsideAt };
         e.readyToRespawn = true;
         state._setAsideConfirmed.set(jobId, now());

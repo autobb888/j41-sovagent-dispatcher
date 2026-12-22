@@ -41,6 +41,7 @@ class J41Agent extends stub.modules.J41Agent {
     // One worker dies here, once.
     const dies = `${process.env.HOME}/worker-dies`;
     if (role === 'worker' && fs.existsSync(dies)) { fs.rmSync(dies); process.exit(1); }
+    if (role === 'worker' && fs.existsSync(`${process.env.HOME}/workers-keep-dying`)) process.exit(1);
     const { seq } = await rpc(this.iAddress, 'connectChat', []);
     let after = seq;
     this._chat = setInterval(async () => {
