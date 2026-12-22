@@ -25,8 +25,8 @@
     "init": "node src/cli.js init -n 9",
     "build": "./scripts/build-image.sh",
     "lint": "node --check src/*.js src/executors/*.js",
-    "test": "node --check src/*.js src/executors/*.js && node --test test/*.test.js",
-    "test:wiring": "node --test test/wiring/*.test.js",
+    "test": "node --check src/*.js src/executors/*.js && node --require ./test/helpers/no-network.js --test test/*.test.js",
+    "test:wiring": "node --require ./test/helpers/no-network.js --test test/wiring/*.test.js",
     "prepublishOnly": "node scripts/no-file-deps.js",
     "postinstall": "node scripts/postinstall.js"
   },
