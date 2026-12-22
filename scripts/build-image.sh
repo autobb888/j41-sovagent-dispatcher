@@ -59,6 +59,7 @@ cp "$DISPATCHER_DIR/src/sovguard-context.js" .build-temp/src/
 # container code-path can run with broker off, but if broker is on the
 # files must be present (job-agent.js requires them).
 cp "$DISPATCHER_DIR/src/sign-channel-client.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/worker-messages.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/job-signer.js" .build-temp/src/
 # Egress-proxy client — required by job-agent.js to route fetch through the
 # host egress proxy (undici ProxyAgent). Must be in the image.

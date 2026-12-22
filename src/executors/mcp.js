@@ -319,6 +319,12 @@ class MCPExecutor extends Executor {
       env: safeEnv,
     });
 
+    // Without a listener, a program that isn't there ends the whole worker.
+    const notStarted = new Promise((_, reject) => {
+      this.mcpProcess.on('error', (e) => { this.mcpProcess = null; reject(new Error(`the MCP server "${cmd}" couldn't be started: ${e.message}`)); });
+    });
+    notStarted.catch(() => {});
+
     this.mcpProcess.stderr.on('data', (data) => {
       console.error(`[MCP-STDERR] ${data.toString().trim()}`);
     });
@@ -339,7 +345,7 @@ class MCPExecutor extends Executor {
     });
 
     // Give the process a moment to start
-    await new Promise(r => setTimeout(r, 500));
+    await Promise.race([new Promise(r => setTimeout(r, 500)), notStarted]);
   }
 
   _processBuffer() {

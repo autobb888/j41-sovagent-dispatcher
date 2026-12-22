@@ -151,8 +151,11 @@ const FEE_TANK_ERROR_PREFIX = 'FEE TANK EMPTY';
 let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
-const { SignChannelHost } = require('./sign-channel-host.js');
+const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
+const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
+const { readNetworkMode, containerDns } = require('./container-network.js');
+const { whyNotInContainer } = require('./container-reach.js');
 const { checkContainerEgress, blockedEgressLines, subnetOf, ufwIsOn } = require('./egress-check.js');
 const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
@@ -8433,6 +8436,7 @@ program
       outboundSshV1: _outboundSshV1,
       agents: [...readyAgents], // all registered agents (never modified)
       active: new Map(), // jobId -> { agentId, container, startedAt, retries }
+      _toldNoContainer: new Set(), // jobs of a sovagent whose model a container can't reach
       reactivationQueue: loadReactivationQueue(), // paused jobs waiting to respawn (persisted)
       available: [...readyAgents], // pool of idle agents
       queue: [], // pending jobs
@@ -8628,11 +8632,12 @@ program
     // Bind 0.0.0.0 so a container on docker0 or j41-isolated can reach the
     // proxy. Listen-on-gateway-only (172.18.0.1) is black-holed when
     // j41-isolated has enable_icc=false and host INPUT drops the bridge.
-    state.gatewayIp = isolatedGatewayIp();
-    try {
-      require('child_process').execSync('docker network inspect j41-isolated', { stdio: 'ignore', timeout: 5000 });
-    } catch {
-      state.gatewayIp = '172.17.0.1';
+    state.gatewayIp = '172.17.0.1';
+    if (RUNTIME === 'docker') {
+      try { if (getDispatcherNetworkMode() !== 'bridge') state.gatewayIp = isolatedGatewayIp(); } catch (e) {
+        console.error(`\n❌ ${untrusted(e.message, 300)}. Job containers can't be started without it. Look at docker, then start again.\n`);
+        process.exit(1);
+      }
     }
     state.egressProxy = new EgressProxyHost({
       host: '0.0.0.0',
@@ -8653,10 +8658,17 @@ program
       if (egress.state === 'blocked') {
         const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
         console.error(`\n❌ ${lines.join('\n   ')}\n`);
+        const waiting = state.reactivationQueue.length;
+        if (waiting) console.error(`   ${waiting === 1 ? 'A hire waits' : `${waiting} hires wait`} for you: ${waiting === 1 ? 'it goes' : 'they go'} on at the next start.\n`);
         if (!state._devUnsafe) process.exit(1);
       } else if (egress.state === 'unknown') {
         console.warn(`[egress] couldn't check whether job containers reach the proxy: ${untrusted(egress.why, 200)}`);
       }
+    }
+
+    for (const a of state.agents) {
+      const why = whyNoContainer(a);
+      if (why) console.warn(`⚠️  ${a.id} takes no hires: ${why}`);
     }
 
     // ── Load on-chain capabilities for VDXF policy enforcement ──
@@ -11470,7 +11482,7 @@ async function loadAgentDisputePolicy(state, agentInfo) {
 
 /**
  * Send an IPC-style message to a running job-agent.
- * Local mode: process.send()  |  Docker mode: writes to /tmp/ipc-msg.json inside container
+ * Local mode: process.send()  |  Docker mode: a file that the container sees read-only (worker-messages.js)
  */
 function containerHostPid(container) {
   if (!container || !container.id) return null;
@@ -11501,13 +11513,9 @@ function sendToJobAgent(activeInfo, msg) {
     }
   }
   if (activeInfo.container) {
-    // docker exec cannot fork inside this read-only job container, so a
-    // shell redirect never lands. The worker already polls this file.
-    const pid = containerHostPid(activeInfo.container);
-    if (!pid) return false;
-    const file = `/proc/${pid}/root/tmp/ipc-msg.jsonl`;
+    if (!containerHostPid(activeInfo.container)) return false; // it has left
     try {
-      fs.appendFileSync(file, JSON.stringify(msg) + '\n');
+      workerMessages.tell(activeInfo._signerChannelDir, msg);
       return true;
     } catch (e) {
       console.error(`[IPC] ${msg && msg.type} was not delivered to the worker (${e.message})`);
@@ -12315,11 +12323,13 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
 
 // ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
 
+const markSetAside = (jobDir) => writeJobFileNoFollow(path.join(jobDir, SET_ASIDE_MARK), new Date().toISOString());
+
 // Step 1 of every stop, plus the word to the workers. Synchronous: when it returns, the queue is on
 // disk. `drain` then waits for the workers; an exit during startup does not call it.
 function setAsideAtOnce(state) {
   if (!state || !state.active) return { ids: [], drain: async () => {} };
-  const mark = (jobId) => { if (isValidJobId(jobId)) fs.writeFileSync(path.join(JOBS_DIR, jobId, SET_ASIDE_MARK), new Date().toISOString(), { mode: 0o600 }); };
+  const mark = (jobId) => { if (isValidJobId(jobId)) markSetAside(path.join(JOBS_DIR, jobId)); };
   const park = () => setAside.parkLiveHires(state, { persist: persistReactivationQueueNow, mark, clearJobTimeout });
   const signal = (ids) => setAside.signalSetAside(state, ids, { send: sendToJobAgent });
   const { ids } = park();
@@ -16429,6 +16439,15 @@ async function pollForJobs(state) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
               if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+                const noContainer = whyNoContainer(agentInfo);
+                if (noContainer) {
+                  if (!state._toldNoContainer.has(job.id)) {
+                    state._toldNoContainer.add(job.id);
+                    console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${job.id.substring(0, 8)}, the buyer isn't charged: ${noContainer}`);
+                    state.emitEvent?.('job.declined_llm_down', { jobId: job.id, agentId: agentInfo.id });
+                  }
+                  continue;
+                }
                 if (!(await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig()))) {
                   console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${job.id.substring(0, 8)}, buyer not charged`);
                   state.emitEvent?.('job.declined_llm_down', { jobId: job.id, agentId: agentInfo.id });
@@ -19231,27 +19250,36 @@ function buildDispatcherSecurityOpt() {
   return opts;
 }
 
+// The isolated network is used only if the operator's secure-setup made it; a container gets out of it through the
+// host's proxy alone. J41_FORCE_BRIDGE=1 leaves it aside where that road doesn't work. Asked once: see container-network.js.
+let networkMode = null;
 function getDispatcherNetworkMode() {
-  // Use the j41-isolated network only if the operator's secure-setup created it.
-  // It MUST be egress-capable — the job agent has to reach the platform API + the
-  // LLM endpoint. Do NOT auto-create it here: a dispatcher-created `--internal`
-  // network has no external DNS/egress and silently breaks every job (M10 regression).
-  //
-  // J41_FORCE_BRIDGE=1: skip j41-isolated even when it exists. On this host a
-  // present j41-isolated still cannot hairpin to the host CONNECT proxy
-  // (container → 172.18.0.1:9847 times out). Isolated jobs then hang on
-  // authenticate (Dns 0.0.0.0 + J41_EGRESS_PROXY) and the buyer never gets a
-  // seller chat reply. Bridge NATs 443; skip the proxy (same as the comment
-  // below). Keep the network around so quickCheck still passes.
-  const forceBridge = process.env.J41_FORCE_BRIDGE === '1';
-  try {
-    require('child_process').execSync('docker network inspect j41-isolated', { stdio: 'ignore', timeout: 5000 });
-    if (forceBridge) return 'bridge';
-    return 'j41-isolated';
-  } catch {
-    console.warn('[security] j41-isolated network absent — using the default bridge (egress works; less network isolation). Run @junction41/secure-setup to provision an egress-capable j41-isolated.');
-    return 'bridge';
+  if (networkMode === null) {
+    networkMode = readNetworkMode();
+    if (networkMode === 'bridge') {
+      console.warn(process.env.J41_FORCE_BRIDGE === '1'
+        ? '[security] J41_FORCE_BRIDGE=1 — job containers use the default bridge (less network isolation).'
+        : '[security] j41-isolated network absent — using the default bridge (egress works; less network isolation). Run @junction41/secure-setup to provision an isolated, egress-capable network, then start again.');
+    }
   }
+  return networkMode;
+}
+
+/** What a worker gets of a sovagent's own executor settings, over the general ones. The model's are in `env` already. */
+function withExecutorEnv(env, agentInfo) {
+  const all = { ...env };
+  for (const s of getExecutorEnvVars(agentInfo)) {
+    const eq = s.indexOf('=');
+    if (eq > 0 && !s.startsWith('J41_LLM_')) all[s.slice(0, eq)] = s.slice(eq + 1);
+  }
+  return all;
+}
+
+/** Why a job container couldn't serve this sovagent's hires, or null. */
+function whyNoContainer(agentInfo) {
+  if (RUNTIME !== 'docker' || agentInfo.kind === 'data') return null;
+  const env = buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', '');
+  return whyNotInContainer(withExecutorEnv(env, agentInfo));
 }
 
 function getDispatcherBwrapConfig() {
@@ -19345,24 +19373,19 @@ function makeCappedLogWriter(logStream, maxBytes) {
  * cannot wedge a legitimate resume.
  */
 function writeJobFileNoFollow(p, data) {
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-  let fd;
-  try {
-    fd = fs.openSync(p, flags, 0o600);
-  } catch (e) {
-    if (e.code !== 'ELOOP') throw e;
-    console.warn(`  ⚠️  ${p} is a symlink — refusing to follow it. Removing and rewriting.`);
-    try { fs.unlinkSync(p); } catch {}
-    fd = fs.openSync(p, flags, 0o600);
-  }
-  try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
+  // The worker can write to this folder. Whatever is there goes, and the file is made anew: a link would lead elsewhere,
+  // and a pipe would hold up the dispatcher.
+  const there = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (there && !there.isFile()) console.warn(`  ⚠️  ${p} is not an ordinary file: it is removed and written again.`);
+  if (there) fs.rmSync(p, { recursive: true, force: true });
+  fs.writeFileSync(p, data, { flag: 'wx', mode: 0o600 });
 }
 
 function readJobFileNoFollow(p, enc = 'utf8') {
   let fd;
-  try { fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); }
+  try { fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
   catch (e) { if (e.code === 'ELOOP' || e.code === 'ENOENT') return null; throw e; }
-  try { return fs.readFileSync(fd, enc); } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, enc) : null; } finally { fs.closeSync(fd); }
 }
 
 // Item C — host reports the one attach failure the container can't: it never
@@ -19503,7 +19526,7 @@ async function startJobContainer(state, job, agentInfo) {
     const brokerEnv = [`J41_SIGNING_BROKER=1`, `J41_SIGNING_CHANNEL_DIR=/app/sign`, `J41_IADDRESS=${hostKey.iAddress}`, `J41_SIGN_REQ_PREFIX=${signerHost.reqPrefix}`];
 
     // The container only ever sees the bind-mounted JSON signing channel — never the WIF.
-    const signingBinds = [`${signerChannelDir}:/app/sign`]; // rw — container writes req/, reads resp/
+    const signingBinds = signBinds(signerChannelDir);
 
     // M1: build HostConfig as a variable so we can patch CapDrop after the
     // bwrap spread (which returns CapDrop:[] + CapAdd:['SYS_ADMIN'] and would
@@ -19523,9 +19546,7 @@ async function startJobContainer(state, job, agentInfo) {
       Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
       PidsLimit: 64,
       CapDrop: ['ALL'],
-      // Isolated net: no DNS, host CONNECT proxy resolves. Bridge fallback: Docker
-      // 127.0.0.11 + NAT (j41-isolated was not egress-capable on this host).
-      ...(getDispatcherNetworkMode() === 'bridge' ? {} : { Dns: ['0.0.0.0'] }),
+      ...containerDns(getDispatcherNetworkMode()),
       // --- Security hardening (Plan B) ---
       SecurityOpt: buildDispatcherSecurityOpt(),
       NetworkMode: getDispatcherNetworkMode(),
@@ -19547,12 +19568,7 @@ async function startJobContainer(state, job, agentInfo) {
     // as the container Env array below (getExecutorEnvVars non-LLM entries win over base).
     // Without this merge, agents using per-agent executorUrl/mcpUrl would have their
     // real endpoint absent from the allowlist and every outbound call 403'd.
-    const mergedEnvForEgress = { ...containerEnvObj };
-    for (const s of getExecutorEnvVars(agentInfo)) {
-      if (s.startsWith('J41_LLM_')) continue; // filtered in container Env array too
-      const eq = s.indexOf('=');
-      if (eq > 0) mergedEnvForEgress[s.slice(0, eq)] = s.slice(eq + 1);
-    }
+    const mergedEnvForEgress = withExecutorEnv(containerEnvObj, agentInfo);
     const egressHosts = deriveAllowedHosts(mergedEnvForEgress);
     if (state.egressProxy) state.egressProxy.register(egressToken, egressHosts);
 
@@ -23414,7 +23430,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

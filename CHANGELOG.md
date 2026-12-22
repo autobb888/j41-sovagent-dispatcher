@@ -26,6 +26,17 @@ rebuild it with `j41-dispatcher build-image`, as for every version.
 On testnet nothing else changes, but for the faults below. On mainnet, every session with Junction41 now uses the network that
 the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what Junction41 signed; most of them used testnet.
 
+### From 2.37.5 (read first)
+
+2.38.0 and 2.39.0 were never on npm; what is in their sections below comes with this version.
+
+1. Look at `j41-dispatcher ctl jobs` and wait for live hires if you can. **If a payment ended with `fetch failed`, wait until its job
+   shows as paid before you pay again:** 2.37.5 kept no note of it, so within the first half minute it could be paid twice.
+2. Stop the old one, install this version, and run `j41-dispatcher build-image`. With the old image `start` refuses and takes nothing up.
+3. `j41-dispatcher start`. If it names a `ufw` command, run that and start again. If 2.37.5 still runs with live hires, `start` says how
+   many would end and stops nothing; `start --end-live-hires` delivers each as it stands.
+4. Keys and settings stay as they are. Paid hires that the old one left behind are taken up in the same chat, without a new greeting.
+
 ### Jobs in containers
 
 - **No worker could sign on a clean install.** Under the stock security profile of `@junction41/secure-setup` every signature failed
@@ -38,6 +49,18 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
 - **A firewall can keep the job containers from this computer**, and then a paid hire is never answered (`fetch failed`,
   `EAI_AGAIN`). `ufw` does that when it is on. `start` now tries it with a container and doesn't start if there is no way out; it
   names the command that allows it.
+
+- **More budget that a buyer approved and paid for never reached a worker in a container.** It asked for it on a road that keeps no
+  number of tokens. It asks as a worker in local mode does now.
+- **With `J41_FORCE_BRIDGE=1` and the stock security profile a worker couldn't look up any name** (`EAI_AGAIN`). It can now. You need
+  that setting only where the isolated network doesn't work; with the `ufw` command above it does.
+- **A model at `localhost` (Ollama, LM Studio, vLLM) can't be reached from a container**, and neither can an MCP server that is a command.
+  Such a sovagent took hires and answered none. `start` names it now, and its hires are not accepted, so nobody pays. Give the model an
+  https address. (Local mode reaches it too, but it is for development only.)
+- What the dispatcher tells a worker comes in a file that the container can only read, and what it writes into a job's folder is always
+  a new file. **Build the job image again** (`j41-dispatcher build-image`).
+- The proxy takes an IPv4 address before an IPv6 one, gives each ten seconds, and goes on when a container hangs up on it.
+- If docker doesn't answer at `start`, that no longer counts as "there is no isolated network": `start` says so and stops.
 
 ### Two at once
 

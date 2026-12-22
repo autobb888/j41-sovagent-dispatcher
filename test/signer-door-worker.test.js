@@ -40,6 +40,7 @@ test('a worker gets a channel that signs with the handle, and never the key', as
   fs.writeFileSync(path.join(dir, 'SOUL.md'), 'x');
   const said = [];
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => said.push(a.join(' ')));
+  process.env.J41_FORCE_BRIDGE = '1'; // else docker is asked for its network, and there is none here
   const cli = require('../src/cli.js');
   const agentInfo = { id: 'agent-1', identity: 'mine@', iAddress: 'i-mine', address: PAIR.address };
   const state = {

@@ -1,0 +1,88 @@
+'use strict';
+process.env.NODE_ENV = 'test';
+process.env.J41_MCP_COMMAND = '/opt/j41-no-such-program';
+/** What works as a plain process and can't in the container: found before a hire is accepted. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { whyNotInContainer } = require('../src/container-reach.js');
+const { requestBudgetExtension } = require('../src/job-agent.js');
+const { readNetworkMode, containerDns } = require('../src/container-network.js');
+
+const llm = (url) => ({ J41_EXECUTOR: 'local-llm', J41_LLM_BASE_URL: url });
+
+test('a model on this computer itself is out of a container\'s reach', () => {
+  for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:1234/v1', 'http://127.1.2.3/v1', 'http://[::1]:8000/v1', 'http://0.0.0.0:8000/v1', 'http://ollama.localhost/v1']) {
+    assert.match(whyNotInContainer(llm(url)), /J41_LLM_BASE_URL|model/, url);
+  }
+  for (const url of ['https://api.openai.com/v1', 'https://localhost.example.com/v1', '', undefined, 'not a url']) assert.equal(whyNotInContainer(llm(url)), null, String(url));
+});
+
+test('only what the executor uses counts', () => {
+  assert.equal(whyNotInContainer({ ...llm('https://api.openai.com/v1'), J41_EXECUTOR_URL: 'http://localhost:1' }), null);
+  assert.match(whyNotInContainer({ J41_EXECUTOR: 'webhook', J41_EXECUTOR_URL: 'http://localhost:1' }), /executor/);
+  assert.equal(whyNotInContainer({ J41_EXECUTOR: 'webhook', J41_EXECUTOR_URL: 'https://x.example', J41_LLM_BASE_URL: 'http://localhost:1' }), null);
+  assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_URL: 'http://localhost:1' }), /MCP/);
+  assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_COMMAND: 'npx -y some-server' }), /command/);
+  assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_URL: 'https://x.example', J41_LLM_BASE_URL: 'http://localhost:1' }), /model/);
+});
+
+test('a worker in a container asks for more budget on the rail that ends in tokens', async () => {
+  const asked = [];
+  const agent = {
+    client: { async getJob() { return { status: 'in_progress' }; }, async requestExtension(...a) { asked.push(a); return { id: 'e' }; } },
+    async requestBudget() { throw new Error('the other rail gives no tokens'); },
+  };
+  process.env.J41_LLM_MODEL = 'gpt-4o-mini';
+  process.env.J41_VRSC_USD_RATE = '2'; process.env.J41_VRSC_USD_RATE_AT = String(Date.now());
+  const executor = {};
+  await requestBudgetExtension({ id: 'job-1', status: 'in_progress', currency: 'VRSCTEST' }, agent, executor,
+    { totalTokens: 900, promptTokens: 400, completionTokens: 500, llmCalls: 3 }, 1000);
+  assert.equal(asked.length, 1);
+  const [jobId, amount, reason, tokens] = asked[0];
+  assert.equal(jobId, 'job-1');
+  assert.ok(amount > 0);
+  assert.match(reason, /Token budget at 90%/);
+  assert.equal(tokens, 500);
+  assert.equal(executor._extensionRequested, true);
+});
+
+test('no answer from docker is not the same as no such network', () => {
+  const failing = (stderr, more) => () => { throw Object.assign(new Error('failed'), { stderr, ...more }); };
+  assert.equal(readNetworkMode({ inspect: () => {}, env: {} }), 'j41-isolated');
+  assert.equal(readNetworkMode({ inspect: failing('Error response from daemon: network j41-isolated not found'), env: {} }), 'bridge');
+  assert.equal(readNetworkMode({ inspect: failing('Error: No such network: j41-isolated'), env: {} }), 'bridge');
+  assert.throws(() => readNetworkMode({ inspect: failing('', { code: 'ETIMEDOUT' }), env: {} }), /docker/i);
+  assert.equal(readNetworkMode({ inspect: failing('', { code: 'ETIMEDOUT' }), env: { J41_FORCE_BRIDGE: '1' } }), 'bridge');
+});
+
+test('on the bridge a container looks names up in a way that the stock profile lets through', () => {
+  assert.deepEqual(containerDns('bridge'), { DnsOptions: ['single-request'] });
+  assert.deepEqual(containerDns('j41-isolated'), { Dns: ['0.0.0.0'] });
+});
+
+test('an MCP program that isn\'t there is an error of the connection, not the end of the worker', async () => {
+  const { MCPExecutor } = require('../src/executors/mcp.js');
+  await assert.rejects(new MCPExecutor()._connectStdio(), /couldn't be started/);
+});
+
+test('the dispatcher looks at what the worker of this sovagent would get, and only with containers', (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-reach-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ llmProvider: 'ollama', llmModel: 'x' }));
+  const ask = (runtime) => {
+    fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime }));
+    return execFileSync(process.execPath, ['-e', `const { whyNoContainer } = require(${JSON.stringify(path.join(__dirname, '../src/cli.js'))});
+      console.log('=' + JSON.stringify([{ id: 'agent-1' }, { id: 'agent-1', kind: 'data' }].map(whyNoContainer))); process.exit(0);`],
+    { env: { PATH: process.env.PATH, HOME: home, NODE_ENV: 'test' }, stdio: ['ignore', 'pipe', 'pipe'] }).toString().split('\n').find((l) => l.startsWith('=')).slice(1);
+  };
+  const [labour, data] = JSON.parse(ask('docker'));
+  assert.match(labour, /http:\/\/localhost:11434/);
+  assert.equal(data, null);
+  assert.deepEqual(JSON.parse(ask('local')), [null, null]);
+});

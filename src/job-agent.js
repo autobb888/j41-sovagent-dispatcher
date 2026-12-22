@@ -209,6 +209,7 @@ const CANARY_TOKEN = process.env.J41_CANARY_TOKEN || '';
 const SIGNING_BROKER_ENABLED = process.env.J41_SIGNING_BROKER === '1';
 /** Channel directory the dispatcher bind-mounts when broker mode is on.
  *  Both subdirs (`req/`, `resp/`) must exist before this process starts. */
+const { messageReader } = require('./worker-messages.js');
 const SIGNING_BROKER_CHANNEL_DIR = process.env.J41_SIGNING_CHANNEL_DIR || '/app/sign';
 /** Host-issued request-slot prefix. Only write into names the host minted. */
 const SIGNING_BROKER_REQ_PREFIX = process.env.J41_SIGN_REQ_PREFIX || '';
@@ -1311,25 +1312,15 @@ async function main() {
     process.on('disconnect', () => { if (interrupted && !_setAside.requested) process.exit(130); });
   }
 
-  // Docker mode — poll /tmp/ipc-msg.jsonl for messages from dispatcher (one JSON per line)
-  const IPC_FILE = '/tmp/ipc-msg.jsonl';
+  // In a container — what the dispatcher says comes in a file (worker-messages.js)
+  const readMessages = process.send ? () => [] : messageReader(SIGNING_BROKER_CHANNEL_DIR, (why) => console.error(`[IPC-FILE] ${why}`));
   let _ipcPoller = setInterval(async () => {
-    try {
-      if (!fs.existsSync(IPC_FILE)) return;
-      const raw = fs.readFileSync(IPC_FILE, 'utf8').trim();
-      fs.unlinkSync(IPC_FILE); // consume immediately
-      if (!raw) return;
-      for (const line of raw.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          const msg = JSON.parse(line);
-          console.log(`[IPC-FILE] Received: ${msg.type}`);
-          await handleIpcMessage(msg);
-        } catch (parseErr) {
-          console.error(`[IPC-FILE] Failed to parse line: ${parseErr.message}`);
-        }
-      }
-    } catch {}
+    let messages = [];
+    try { messages = readMessages(); } catch (e) { console.error(`[IPC-FILE] ${e.message}`); }
+    for (const msg of messages) {
+      console.log(`[IPC-FILE] Received: ${msg.type}`);
+      try { await handleIpcMessage(msg); } catch (e) { console.error(`[IPC-FILE] ${msg.type}: ${e.message}`); }
+    }
   }, 2000);
 
   if (!_isPostDeliveryReconnect) {
@@ -1512,6 +1503,7 @@ async function requestBudgetExtension(job, agent, executor, usage, budget) {
     granted: false,
   });
 
+  console.log(`[BUDGET] ${breakdown}`);
   if (process.send) {
     // Local (fork) mode — the dispatcher host submits the platform request
     process.send({
@@ -1526,12 +1518,8 @@ async function requestBudgetExtension(job, agent, executor, usage, budget) {
   } else {
     // Docker mode — call the platform directly
     try {
-      await agent.requestBudget(job.id, {
-        amount: pricing.amountVrsc,
-        currency: job.currency || 'VRSC',
-        reason,
-        breakdown,
-      });
+      // The same rail as in local mode: this one keeps the number of tokens, and they come once it is paid.
+      await agent.client.requestExtension(job.id, pricing.amountVrsc, reason, additionalTokens);
       console.log(`[BUDGET] Extension requested: ${pricing.amountVrsc} VRSC for ~${additionalTokens} tokens`);
     } catch (e) {
       console.warn(`[BUDGET] Extension request failed: ${e.message}`);

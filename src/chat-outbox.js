@@ -94,13 +94,15 @@ function readOutboxLines(jobDir, byteOffset, fsImpl = fs) {
   const file = outboxPath(jobDir);
   let fd;
   try {
-    fd = fsImpl.openSync(file, fsImpl.constants.O_RDONLY | fsImpl.constants.O_NOFOLLOW);
+    // O_NONBLOCK: the worker could put a pipe there, and opening it would hold up the dispatcher.
+    fd = fsImpl.openSync(file, fsImpl.constants.O_RDONLY | fsImpl.constants.O_NOFOLLOW | fsImpl.constants.O_NONBLOCK);
   } catch (e) {
     if (e.code === 'ENOENT' || e.code === 'ELOOP') return [];
     throw e;
   }
   try {
     const stat = fsImpl.fstatSync(fd);
+    if (!stat.isFile()) return [];
     let start = byteOffset;
     if (start > stat.size) start = 0;
     const len = stat.size - start;
