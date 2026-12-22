@@ -9,7 +9,9 @@
  * through the spend-policy gate (caps + hard ceilings + ledger) before it can
  * broadcast.
  *
- * Usage: node scripts/pay-jobs.js <jobId1> <jobId2> ...
+ * Usage: node scripts/pay-jobs.js [--seller <name or i-address>] <jobId1> <jobId2> ...
+ *   --seller: whom you ordered these jobs from. Needed for a job that wasn't ordered on this computer: nobody is asked here,
+ *   and who the seller is, isn't taken from Junction41.
  * Env: J41_WIF, J41_IDENTITY, J41_IADDRESS, [J41_PLATFORM_FEE_ADDRESS], [J41_API_URL]
  */
 'use strict';
@@ -20,7 +22,8 @@ const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src/hire-payment.js');
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
-const { checkPaysSeller } = require('../src/seller-address.js');
+const { payeeOf } = require('../src/seller-address.js');
+const { isFeeTooHigh } = require('../src/platform-fee.js');
 const { foldersOf } = require('../src/older-payments.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
@@ -58,6 +61,7 @@ function planPayJob(job, opts = {}) {
     if (!fee.ok) return deny(`bad fee amount: ${fee.error}`);
     if (fee.sats > 0) { // parseVrscAmount returns Number sats (it already rejects zero)
       if (!feeAddr) return deny('a fee is stated but no platform fee address is configured');
+      if (isFeeTooHigh(feeRaw, job.amount)) return deny('the fee that Junction41 names is higher than its own');
       outputs.push({ address: feeAddr, amount: String(feeRaw), amountSats: fee.sats });
     }
   }
@@ -81,18 +85,18 @@ function planPayJob(job, opts = {}) {
  */
 async function payOneJob({
   client, send, jobId, identity, iAddress, platformFeeAddress = null, gateExternalSend, recordSendOutcome, sendHistoryReadable,
-  notesDir = PAYMENT_NOTES, checkPayee = checkPaysSeller, log = console.log, logError = console.error,
+  seller, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
 }) {
   const short = String(jobId).slice(0, 8);
   const no = (code, reason, line = `refused — ${reason}`) => { logError(`  ${short}: ${line}`); return { ok: false, code, reason }; };
   const skip = (reason) => { log(`  ${short}: ${reason} — skip`); return { ok: false, code: 'SKIPPED', reason }; };
   const failed = (r) => ({ ...no(r.code, r.message, `❌ ${r.code}: ${r.message}`), txid: r.txid || null });
   try {
-    const job = await client.getJob(jobId);
+    let job = await client.getJob(jobId);
     if (isSealedSale(job)) return no('PAY_SEPARATELY', PAY_SEPARATELY);
 
-    const expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
-    const plan = planPayJob(job, { platformFeeAddress, expected });
+    let expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
+    let plan = planPayJob(job, { platformFeeAddress, expected });
     const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
     const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
     const parts = {
@@ -125,8 +129,14 @@ async function payOneJob({
     // Without it the limit of payments for one job can't be applied, and that is the other thing that stops a second one.
     const history = sendHistoryReadable();
     if (!history.ok) return no('REFUSED', `the record of what was sent can't be read (${history.error}), so its limits can't be applied`);
-    const payee = await checkPayee({ seller: job.sellerVerusId, payTo: job.payment.address });
+    const payee = await payeeOf({ dir: path.dirname(notesDir), jobId, job, named: seller, isWhole: true, height: parts.height, ...(chain && { chain }) });
     if (!payee.ok) return no(payee.code, payee.message);
+    if (payee.note) log(`  ${short}: ${payee.note}`);
+    ({ job } = payee);
+    expected = [payee.address, platformFeeAddress].filter(Boolean);
+    plan = planPayJob(job, { platformFeeAddress, expected });
+    if (!plan.gate.allowed) return no('REFUSED', plan.gate.reason);
+    payee.keep();
 
     // planPayJob already authorized every output against the expected recipients
     // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
@@ -163,9 +173,9 @@ async function main() {
     console.error('Missing required env vars: J41_WIF, J41_IDENTITY, J41_IADDRESS');
     process.exit(1);
   }
-  const jobIds = process.argv.slice(2);
+  const { values: { seller }, positionals: jobIds } = require('node:util').parseArgs({ options: { seller: { type: 'string' } }, allowPositionals: true });
   if (jobIds.length === 0) {
-    console.log('Usage: node scripts/pay-jobs.js <jobId1> [jobId2] ...');
+    console.log('Usage: node scripts/pay-jobs.js [--seller <name or i-address>] <jobId1> [jobId2] ...');
     process.exit(1);
   }
 
@@ -178,6 +188,7 @@ async function main() {
       client: agent.client,
       send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
       jobId,
+      seller,
       identity: IDENTITY,
       iAddress: I_ADDRESS,
       platformFeeAddress: PLATFORM_FEE_ADDRESS,

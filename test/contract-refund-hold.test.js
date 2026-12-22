@@ -1,6 +1,6 @@
 'use strict';
 // Fix batch W3 (I1 d): a refund for an access contract is Junction41's word that a buyer paid this seller. Before money
-// leaves, the seller's own Verus node must show that the contract received it. Every way the report can be false or
+// leaves, the Verus node that the seller's computer asks must show that the contract received it. Every way the report can be false or
 // mistaken is tried here on every path that sends (approve, approve --all --yes, the drain of an approved entry), through
 // the real cli.js functions: nothing is sent unless the node shows the money, or the owner says so for that one refund.
 const test = require('node:test');
@@ -161,7 +161,7 @@ test('honest refunds are not held: metered with a checkpoint, a pass\'s unused p
   }
 });
 
-test('a first payment the seller\'s node never shows', () => neverSent({ txs: [] }, /your own Verus node does not show the payment 1{64}/));
+test('a first payment the seller\'s node never shows', () => neverSent({ txs: [] }, /the Verus node that this computer asks does not show the payment 1{64}/));
 
 test('a payment only in the node\'s mempool, or not yet as deep as a refund needs', async () => {
   await neverSent({ txs: [tx(PAID, 1, { confirmations: 0 })] }, /1{64}.* 0 confirmations/);

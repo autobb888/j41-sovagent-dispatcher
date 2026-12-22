@@ -643,7 +643,8 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_HEADLESS_MAINNET_PAY` | `=1` authorises `hire --pay` on **mainnet** with no TTY. Deliberately separate from `--yes`, which is a general skip-the-prompt flag a script sets once and forgets — this one, and only this one, is what lets real money move unattended. Setting it also routes the send through the spend gate |
 | `J41_NO_STATUS_TOGGLE` | `=1` skips the startup activate-all and shutdown deactivate-all loops, leaving platform state as-is. **Env-only by design** — a per-run flag, deliberately not persistable in `config.toml`, since a persisted value would permanently stop a dispatcher from activating or deactivating its agents |
 | `J41_CONTRACT_MODES` | The contract modes this dispatcher sells, buys and renews: a comma list of `pass`, `metered_term` and `per_request` (default `pass`; unknown names are ignored, and a list naming none is `pass`). Only passes are sold before launch. Junction41 reads its own list and refuses the rest too. A contract already running is not affected. Env only |
-| `J41_CHAIN_RPC_URL` | `[chain] rpc_url`: the Verus node contract key checks compare with Junction41 — see [Chain source](#chain-source-for-contract-key-checks-chain) |
+| `J41_PLATFORM_FEE_ADDRESS` | `[platform] fee_address`: the only address that the platform's fee is paid to. Built in for the public testnet; needed on mainnet |
+| `J41_CHAIN_RPC_URL` | `[chain] rpc_url`: the Verus node that says who is paid, and that contract key checks compare with Junction41 — see [Chain source](#chain-source-for-contract-key-checks-chain) |
 | `J41_CHAIN_RPC_USER` / `J41_CHAIN_RPC_PASSWORD` | `[chain] rpc_user` / `rpc_password`: that node's RPC credentials (HTTP basic auth; never logged) |
 
 Full override list: `ENV_OVERRIDES` in `src/config-loader.js`.
@@ -660,10 +661,19 @@ transaction too and it pays the seller the amount. Until then the payment is not
 answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
 dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
 
-Before `pay`, `hire --pay`, `extend` or `scripts/pay-jobs.js` pays anybody, the same node is asked whether the address is
-the seller's: the identity's own or, while one key alone controls it, one of its primary addresses. Any other address isn't
-paid (`PAY_ADDRESS_MISMATCH`), and neither is anybody while the node doesn't answer (`PAY_NOT_CHECKED`). That is one
-request for each payment. The identity's own address needs none, so it is paid without a node too.
+The same node says who is paid for a job, whatever Junction41 says. `hire` asks it who the name that you typed is, before there
+is a job, and keeps that i-address in `~/.j41/dispatcher/hired/`. Every later payment for the job is held against it: `pay`,
+`extend`, `pay-rework`, `pay-shielded` and `scripts/pay-jobs.js` refuse if Junction41 names another seller by then
+(`PAY_SELLER_DIFFERS`). For a job that wasn't ordered on this computer the question names the seller and the i-address as the
+node has them; with `--yes` or `--json` you name the seller yourself, with `--seller <name or i-address>`.
+
+The seller is paid at the address that Junction41 names if it is theirs: the identity's own or, while one key alone controls
+it, one of its primary addresses. If it isn't, the payment goes to the identity's own address. While the node doesn't answer,
+or is more than 3 blocks behind, nothing is paid (`PAY_NOT_CHECKED`). `hire --pay` always asks it, and a typed name always
+needs it. After that a payment to the identity's own address needs no node.
+
+The platform's fee is at most 5 %, and only goes to `fee_address` under `[platform]` (`J41_PLATFORM_FEE_ADDRESS`). For the
+public testnet it is built in. On mainnet it has to be set, or nothing is paid (`PAY_FEE_ADDRESS`).
 
 When your node still does not show a payment, because it is behind or because the report is wrong:
 
@@ -1006,9 +1016,9 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
 - **Scale.** The list is read 100 legs a page and each page is filed before the next
   is read. A failed page, or J41 rate-limiting claims, stops the sweep where it is;
   the next sweep goes on from that page.
-- **Access contracts: your own node has to show the money.** J41 says what a contract
+- **Access contracts: the Verus node has to show the money.** J41 says what a contract
   refund is from the payments it has recorded. Before one is sent, the dispatcher asks
-  your own Verus node (`[chain] rpc_url`): every payment J41 credits to that contract must
+  the Verus node that this computer asks (`[chain] rpc_url`): every payment J41 credits to that contract must
   be on chain, 6 confirmations deep and paid to you by that buyer. It may not be named by
   another of your contracts, by another refund, or by a job: the dispatcher notes the
   payments, fees and extension payments of every job it reads from J41
@@ -1263,8 +1273,8 @@ Event types emitted in **both modes** (poll and webhook):
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
-- `refund.held` — a refund for an access contract your own Verus node shows no money for
-- `contract.payment_unconfirmed` — a contract payment the seller's own Verus node has not confirmed after 4 minutes:
+- `refund.held` — a refund for an access contract the Verus node that this computer asks shows no money for
+- `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)
 - `inbox.dead_lettered|pending_write_expired|batch_escalated`
 - `fee_tank_empty`, `fee_sweep`

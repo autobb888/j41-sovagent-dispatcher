@@ -3,8 +3,8 @@
  * Fix batch W3 (I1 d): may this access-contract refund be sent?
  *
  * Junction41 says which refunds a seller owes and how much, from the payments it has recorded. A payment it has wrong
- * (never made, somebody else's, counted twice) would make the seller return money it never received. So before a send the
- * seller's own Verus node (the dispatcher's chain source) must show that money: a refund is held, with the reason, while it
+ * (never made, somebody else's, counted twice) would make the seller return money it never received. So before a send
+ * the Verus node that the seller's computer asks (the dispatcher's chain source) must show that money: a refund is held, with the reason, while it
  * asks for more than the node shows the contract received and the seller still holds for it. Only the owner's explicit word
  * for that one refund (`refunds approve <id> --pay-unconfirmed`) sends it anyway.
  *
@@ -106,7 +106,7 @@ function createRefundCheck({ source }) {
       } catch (e) {
         if (looksUpNothing(e)) throw NO_LOOKUP;
         // One run asks a node that is away once, however many refunds wait for it.
-        books.run.down = `your own Verus node did not answer (${String((e && e.message) || e).slice(0, 160)})`;
+        books.run.down = `the Verus node that this computer asks did not answer (${String((e && e.message) || e).slice(0, 160)})`;
         return hold(books.run.down);
       }
     };
@@ -177,9 +177,9 @@ function createRefundCheck({ source }) {
       const memo = `${rec.nonce}:${txid}`;
       if (books.run.seen.has(memo)) return books.run.seen.get(memo);
       const tx = await lookUp(txid);
-      if (!tx || tx.txid !== txid) hold(`your own Verus node does not show the payment ${txid} that Junction41 reports`);
+      if (!tx || tx.txid !== txid) hold(`the Verus node that this computer asks does not show the payment ${txid} that Junction41 reports`);
       const confirmations = Number(tx.confirmations) || 0;
-      if (confirmations < DEPTH) hold(`your own Verus node shows the payment ${txid} with ${confirmations} confirmations; a refund waits for ${DEPTH}`);
+      if (confirmations < DEPTH) hold(`the Verus node that this computer asks shows the payment ${txid} with ${confirmations} confirmations; a refund waits for ${DEPTH}`);
       const pays = rec.pay ? [rec.pay] : books.own;
       const sats = pays.reduce((sum, a) => sum + satsTo(tx, a), 0n);
       if (sats === 0n) hold(`the payment ${txid} pays nothing to ${pays.join(' or ')}`);
@@ -244,7 +244,7 @@ function createRefundCheck({ source }) {
       }
       const h = await heldFor(rec);
       if (asked > h.left) {
-        hold(`your own Verus node shows you received ${coins(h.got)} for this contract, ${coins(h.gone)} of it is used or carried on${h.back ? ` and ${coins(h.back)} is in its other refunds` : ''}: `
+        hold(`the Verus node that this computer asks shows you received ${coins(h.got)} for this contract, ${coins(h.gone)} of it is used or carried on${h.back ? ` and ${coins(h.back)} is in its other refunds` : ''}: `
           + `the refund asks for ${coins(asked)}, at most ${coins(h.left)} is left`);
       }
       return null;

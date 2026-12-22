@@ -223,7 +223,7 @@ test('the signature must be the buyer\'s own, over this very text, in the form t
     'nothing that can be read': { change: (v) => { v.sale.hire.signature = { a: 1 }; } },
   };
   for (const [name, o] of Object.entries(cases)) assert.deepEqual((await declined(world, o))[0], 'signature_invalid', name);
-  // The identity is asked from our own chain source, and one that was revoked signs nothing.
+  // The identity is asked from the Verus node that this computer asks, and one that was revoked signs nothing.
   world.identities.add(world.buyer, { flags: 0x8000 });
   assert.equal((await declined(world, {}))[0], 'signature_invalid');
   world.identities.add(world.buyer);

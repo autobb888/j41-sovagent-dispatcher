@@ -1,5 +1,5 @@
 'use strict';
-// Fix batch W3 (I1 a-c): a contract whose payment Junction41 reports and the seller's own Verus node never shows. It used
+// Fix batch W3 (I1 a-c): a contract whose payment Junction41 reports and the Verus node that the seller's computer asks never shows. It used
 // to answer every call `payment_unconfirmed` for its whole term with one log line. Both owners are told once the short
 // looks have run out; after 10 minutes the seller takes no new contract; after an hour it ends this one.
 const test = require('node:test');
@@ -155,7 +155,7 @@ test('(b) while this seller\'s node is well behind Junction41\'s and one payment
   for (const data of [false, true]) assert.equal(await c.ask({ by: BUYERS[1], data, unchecked: true }), 'full');
   assert.match(c.w.answers.at(-1).body.fullText, /^J41-CONTRACT-FULL\|/);
   assert.equal(await c.ask({ pred: c.nonce }), 'full', 'a renewal too');
-  assert.ok(c.w.logs.some((l) => /full: .*own Verus node is 10 blocks behind/.test(l)), 'the log says why');
+  assert.ok(c.w.logs.some((l) => /full: .*Verus node that this dispatcher asks is 10 blocks behind/.test(l)), 'the log says why');
   await c.restart();
   assert.equal(await c.ask({ by: BUYERS[1] }), 'full', 'a restart does not reset it');
   c.lag.blocks = 2;

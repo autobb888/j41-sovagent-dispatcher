@@ -61,8 +61,17 @@ const fakeDoor = (answer) => listen((req, res) => {
   send(res, 404, { error: 'not found' });
 });
 
-const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res) => {
+const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
   const u = new URL(req.url, 'http://127.0.0.1');
+  // The Verus node that this computer asks.
+  if (u.pathname === '/chain') {
+    const { id, method } = JSON.parse(raw);
+    const result = { getinfo: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, getblockcount: 1000,
+      getidentity: { status: 'active', blockheight: 900, identity: { identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0 } } }[method];
+    send(res, 200, { id, result, error: null });
+    return;
+  }
+  if (u.pathname === '/v1/tx/info') { send(res, 200, { data: { blockHeight: 1000, longestChain: 1000, connections: 8 } }); return; }
   if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
     send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
     return;
@@ -111,7 +120,7 @@ function runHire(args, { home, apiUrl, signLog, answer }) {
   // NODE_ENV=test makes cli.js a module (no parse): the child runs as the command line does.
   const { NODE_ENV: _testEnv, ...parent } = process.env;
   const env = {
-    ...parent, HOME: home, J41_API_URL: apiUrl, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', SIGN_SPY_LOG: signLog,
+    ...parent, HOME: home, J41_API_URL: apiUrl, J41_CHAIN_RPC_URL: `${apiUrl}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', SIGN_SPY_LOG: signLog,
     NODE_OPTIONS: `${parent.NODE_OPTIONS ? `${parent.NODE_OPTIONS} ` : ''}--require ${SPY}`,
   };
   return new Promise((resolve) => {

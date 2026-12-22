@@ -1178,7 +1178,7 @@ function run(world, args, { killAt = '', stdin = '', isTerminal = true, hasStart
   // With NODE_ENV=test, cli.js is a module and runs nothing.
   const { NODE_ENV: _, ...env } = process.env;
   const child = spawn(process.execPath, [CLI, 'hire', 'buyer-1', seller, ...dataset, ...args], {
-    env: { ...env, HOME: world.home, J41_API_URL: world.j41.url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: killAt, NODE_OPTIONS: `--require ${KILL}` },
+    env: { ...env, HOME: world.home, J41_API_URL: world.j41.url, J41_CHAIN_RPC_URL: world.chain.url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: killAt, NODE_OPTIONS: `--require ${KILL}` },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const out = { stdout: '', stderr: '' };
@@ -1306,7 +1306,8 @@ test('an outage before the price, with an order that is there already: it is nam
     assert.ok(said.message.endsWith(`). ${then}`), said.message);
     assert.equal(said.next, /j41-dispatcher .*$/.exec(then)?.[0], what);
   }
-  // Whose name it is, only Junction41 knows.
+  // A name is the Verus node's to say, and whose order this is with it.
+  world.identities.names.set('shop.sovdata@', world.agent.iAddress);
   const byName = { seller: 'shop.sovdata@' };
   assert.deepEqual((({ step, jobId }) => [step, jobId])(await at('dataset', JSON_ARGS, byName)), ['released', id]);
   const whole = await at('challenge', ['--whole', '--json', '--yes']);
@@ -1359,12 +1360,19 @@ test('another seller than the one that was typed sells nothing here', async (t) 
   };
   await refused('the dataset is of another one', { dataset: { data: { ...shelf.view, seller: other.iAddress } } });
   await refused('the listing is too', { agent: agentOf(other.iAddress), dataset: { data: { ...shelf.view, seller: other.iAddress } } });
+  world.identities.names.set('shop.sovdata@', world.agent.iAddress);
+  await refused('the name is somebody else\'s, says Junction41', { agent: agentOf(other.iAddress), dataset: { data: { ...shelf.view, seller: other.iAddress } } }, 'shop.sovdata@');
   const evil = '../../../../../evil';
   await refused('a name whose address is none', { agent: agentOf(evil), dataset: { data: { ...shelf.view, seller: evil } } }, 'shop.sovdata@');
-  // A name goes by what Junction41 has for it, and the address is shown.
+  // A name goes by what the Verus node has for it, and the address is shown.
   world.j41.before = async (what) => (what === 'agent' ? agentOf(world.agent.iAddress) : undefined);
   const { stdout } = await run(world, [...RED_ARGS, '--yes'], { seller: 'shop.sovdata@' });
   assert.match(stdout, new RegExp(`Seller: shop\\.sovdata@ \\(${world.agent.iAddress}\\)\\n[^]*The data is ready`));
+  // While no node says who has the name, nothing is ordered for it: the data is locked with that seller's key.
+  const { size } = world.j41.jobs;
+  world.chain.down = true;
+  const away = await run(world, ['--where', 'color:eq:green', '--json', '--yes'], { seller: 'shop.sovdata@' });
+  assert.deepEqual([away.code, JSON.parse(away.stdout).code, JSON.parse(away.stdout).retryable, world.j41.jobs.size], [1, 'PAY_NOT_CHECKED', true, size]);
 });
 
 test('for a person: what is bought, the question, and how it goes on', async (t) => {

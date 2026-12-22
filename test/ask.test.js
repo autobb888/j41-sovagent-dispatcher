@@ -35,6 +35,7 @@ async function setUp(t) {
         const { id, method } = JSON.parse(raw);
         const result = {
           getinfo: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' },
+          getblockcount: 1000,
           getidentity: { status: 'active', blockheight: 900, identity: { identityaddress: SELLER, primaryaddresses: [s.job.payment?.address ?? keys.address], minimumsignatures: 1, flags: 0 } },
         }[method];
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -50,6 +51,7 @@ async function setUp(t) {
       [`GET /v1/jobs/${JOB}`]: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, amount: 2, currency: 'VRSCTEST', payment, ...s.job },
       [`GET /v1/jobs/${JOB}/extensions`]: [],
       [`GET /v1/jobs/${JOB}/dispute`]: { action: 'rework', rework_cost: 1 },
+      'GET /v1/tx/info': { chain: 'VRSCTEST', blockHeight: 1000 },
       'GET /v1/me/inbox': [{ id: 'i1', type: 'job_record', status: 'pending' }],
       'GET /v1/tx/utxos': { address: keys.address, utxos: [keys.address, BUYER].map((address, i) => ({ txid: `${i}7`.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address })) },
     };
@@ -83,9 +85,9 @@ async function setUp(t) {
 const SHIELDED = { payment: { kind: 'shielded' } };
 /** The buyer's commands: the job, what is asked, and what didn't happen. */
 const BUYERS = [
-  [['pay', 'agent-1', JOB], { status: 'accepted' }, "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1)? This spends the buyer's wallet.", 'nothing was paid'],
-  [['pay', 'agent-1', JOB], { status: 'accepted', payment: { address: 'RBgxQwD7mMLCfciTN68RjBQHsH68vcnUKb' } }, "Broadcast dual payment of 2? This spends the buyer's wallet.", 'nothing was paid'],
-  [['extend', 'agent-1', JOB, '--amount', '1'], { status: 'in_progress' }, `Extend job ${JOB} for 1? If the seller approves, that and the platform fee are paid from your wallet, and a payment can't be taken back.`],
+  [['pay', 'agent-1', JOB], { status: 'accepted' }, `Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to ${SELLER}? This spends the buyer's wallet.`, 'nothing was paid'],
+  [['pay', 'agent-1', JOB], { status: 'accepted', payment: { address: 'RBgxQwD7mMLCfciTN68RjBQHsH68vcnUKb' } }, `Broadcast dual payment of 2 to ${SELLER}? This spends the buyer's wallet.`, 'nothing was paid'],
+  [['extend', 'agent-1', JOB, '--amount', '1'], { status: 'in_progress' }, `Extend job ${JOB} for 1? If the seller, ${SELLER}, approves, that and the platform fee are paid from your wallet, and a payment can't be taken back.`],
   [['extend', 'agent-1', JOB, '--amount', '1', '--no-pay'], { status: 'in_progress' }, `Ask the seller to extend job ${JOB} for 1? Nothing is paid yet.`],
   [['complete', 'agent-1', JOB], { status: 'delivered' }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it. Its record is then written to your identity on the chain, for a network fee.`],
   [['complete', 'agent-1', JOB], { status: 'delivered', ...SHIELDED }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it.`],

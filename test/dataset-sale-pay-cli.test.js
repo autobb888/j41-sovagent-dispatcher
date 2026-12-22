@@ -302,3 +302,23 @@ test('no other way pays for data: pay-shielded and scripts/pay-jobs.js', async (
   assert.equal(world.j41.hits.filter((h) => h.startsWith('invoice') || h.startsWith('look')).length, 0);
   assert.equal(world.j41.network.broadcasts.length, 0);
 });
+
+test('Junction41 calls an order for data an ordinary job: nothing is paid while it doesn\'t show the data', async (t) => {
+  const { world, id } = await ordered(t);
+  const { jobHash, amount, currency } = world.j41.jobs.get(id);
+  const plain = {
+    id, jobHash, amount, currency, status: 'accepted', buyerVerusId: world.buyer.iAddress, sellerVerusId: world.agent.iAddress,
+    payment: { address: world.agent.iAddress, platformFeeAddress: FEE_ADDRESS },
+  };
+  let paying;
+  let asked = 0;
+  world.j41.before = async (what) => {
+    if (what !== 'job') return undefined;
+    if ((asked += 1) === 6) paying.kill('SIGKILL'); // it waits for the data, for as long as the order stands
+    return { data: plain };
+  };
+  const { stdout } = await run(world, ['pay', 'buyer-1', id, '--json', '--yes'], { hasStarted: (child) => { paying = child; } });
+  assert.deepEqual([stdout, world.j41.network.broadcasts.length], ['', 0]);
+  const shielded = await run(world, ['pay-shielded', 'buyer-1', id, '--json', '--yes']);
+  assert.deepEqual([shielded.code, JSON.parse(shielded.stdout).code, world.j41.network.broadcasts.length], [1, 'PAY_SEPARATELY', 0]);
+});

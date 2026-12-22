@@ -64,6 +64,7 @@ function createIdentities() {
   const historyOf = (iAddress, height = Infinity) => (all.get(iAddress) || []).filter((e) => e.height <= height);
   return {
     height: CHAIN.blocks,
+    names: new Map(), // what a name means to the Verus node, for a world that needs one
     add: ({ iAddress, address }, over = {}, height = 900) => all.set(iAddress, [...historyOf(iAddress, height - 1), { height, identity: {
       identityaddress: iAddress, primaryaddresses: [address], minimumsignatures: 1, revocationauthority: iAddress, recoveryauthority: iAddress, flags: 0, ...over,
     } }]),
@@ -81,8 +82,11 @@ async function serveChain(identities) {
     if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
     else if (method === 'getblockcount') answer(identities.height);
     else {
-      const was = identities.historyOf(...params).at(-1);
-      if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active' });
+      const [who, ...height] = params;
+      const iAddress = identities.names.get(who) ?? who;
+      const name = [...identities.names].find(([, is]) => is === iAddress)?.[0];
+      const was = identities.historyOf(iAddress, ...height).at(-1);
+      if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active', ...(name && { fullyqualifiedname: name }) });
       else { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result: null, error: { code: -5, message: 'Identity not found' } })); }
     }
   });
@@ -335,7 +339,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
 // ── paying ──────────────────────────────────────────────────────────────────
 
 /** Where Junction41's fee goes. */
-const FEE_ADDRESS = testKey().address;
+const FEE_ADDRESS = require('../../src/platform-fee').TESTNET_FEE_ADDRESS;
 /** A transaction's id, as the network counts it. */
 const idOf = (rawhex) => Buffer.from(sha256(Buffer.from(sha256(Buffer.from(rawhex, 'hex')), 'hex')), 'hex').reverse().toString('hex');
 const confirmationsNeeded = (view) => (view.amount * 1.05 > 10 ? 6 : 1);

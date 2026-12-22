@@ -15,6 +15,7 @@
 const { buyerOwnsJob } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
+const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 
 // The backend's PLATFORM_FEE_RATE (src/api/routes/jobs.ts), used only when the job does not say.
 const DEFAULT_FEE_RATE = 0.05;
@@ -70,7 +71,7 @@ async function gateRework({ client, job, amount, gate, attempts = 0 }) {
       return fail('RECIPIENT_UNRESOLVED', `Cannot resolve seller address: ${e.message}`, { jobId: job.id });
     }
   }
-  const fallback = [payInfo && payInfo.address, payInfo && payInfo.iAddress, job.payment && job.payment.address];
+  const fallback = [sellerId, payInfo && payInfo.address, payInfo && payInfo.iAddress, job.payment && job.payment.address];
   const expected = await loadSellerRecipientSet(client, sellerId, fallback.filter(Boolean));
   if (!expected.length) return fail('RECIPIENT_UNRESOLVED', 'No on-chain address for the seller.', { jobId: job.id });
   const g = (typeof gate === 'function' ? gate : require('./spend-policy').gateExternalSend)({
@@ -138,7 +139,7 @@ function invoiceOutputs(job, invoice, legs) {
   const fee = Number(invoice.fee);
   if (!Number.isFinite(amount) || amount <= 0) return bad(`The rework's invoice names an amount that can't be read (${invoice.amount}).`);
   const expectedFee = round8(amount * feeRateOf(job));
-  if (!Number.isFinite(fee) || fee <= 0 || fee > amount || fee < expectedFee * 0.99) {
+  if (!Number.isFinite(fee) || fee <= 0 || isFeeTooHigh(fee, amount) || fee < expectedFee * 0.99) {
     return bad(`The rework's invoice names a fee that can't be right (${invoice.fee} for ${amount}; it should be ${expectedFee}).`);
   }
   const { address, platformFeeAddress } = job.payment || {};
@@ -150,13 +151,13 @@ function invoiceOutputs(job, invoice, legs) {
 
 /**
  * Pay the open rework invoice of a job. A payment that this machine started before is finished first. `notesDir` is this job's
- * own folder for them, `stamps` the wallet's stamp, `checkPayee` checkPaysSeller (seller-address.js). Call the result's
+ * own folder for them, `stamps` the wallet's stamp, `payeeFor(job)` payeeOf (seller-address.js). Call the result's
  * `told()` once it has been printed. Returns { ok: true, jobId, extensionId, amount, fee, total, legs, txid, outputs, told },
  * { ok: true, cancelled: true }, or { ok: false, code, message, … }.
  */
 async function runBuyerPayRework({
   client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, force = false, txid: foundTxid,
-  checkPayee, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
+  payeeFor, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
   try { job = await client.getJob(jobId); } catch (e) { return fail('REWORK_PAY_FAILED', e.message || String(e)); }
@@ -223,20 +224,29 @@ async function runBuyerPayRework({
   if (!id) return refuse({ code: 'REWORK_NO_INVOICE', message: `Job ${job.id} has no open invoice for a rework. Nothing was sent.`, status: job.status });
   const first = await readReworkExtension(client, job.id, id);
   if (!first.ok) return refuse(first, id);
-  const plan = invoiceOutputs(job, invoice, first.need);
+  let plan = invoiceOutputs(job, invoice, first.need);
   if (!plan.ok) return refuse(plan, id);
   if (Number(first.row.amount) !== plan.amount) {
     return refuse({ code: 'REWORK_BAD_INVOICE', message: `The rework's invoice is for ${plan.amount}, and its extension for ${first.row.amount}. Nothing was sent.` }, id);
   }
   const legs = first.need;
+  let payee = null;
   if (legs.agent) {
-    const payee = await checkPayee({ seller: job.sellerVerusId || job.seller, payTo: job.payment.address });
+    payee = await payeeFor(job);
     if (!payee.ok) return refuse(payee, id);
+    if (payee.note && say) say(payee.note);
+    job = payee.job;
+    plan = invoiceOutputs(job, invoice, first.need);
+    if (!plan.ok) return refuse(plan, id);
+  } else {
+    const badFee = feeAddressProblem(job.payment.platformFeeAddress);
+    if (badFee) return refuse({ code: 'PAY_FEE_ADDRESS', message: `${badFee} Nothing was paid.` }, id);
   }
   if (!yes && confirm) {
-    const ok = await confirm({ amount: plan.amount, fee: plan.fee, total: plan.total, legs, extensionId: id, outputs: plan.outputs });
+    const ok = await confirm({ amount: plan.amount, fee: plan.fee, total: plan.total, legs, extensionId: id, outputs: plan.outputs, payee });
     if (!ok) return { ok: true, cancelled: true };
   }
+  if (payee) payee.keep();
   if (autonomous) {
     const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id) });
     if (!g.ok) return refuse(g, id);

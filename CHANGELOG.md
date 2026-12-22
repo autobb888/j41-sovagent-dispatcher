@@ -74,7 +74,7 @@ list` and the log say so. The older single dataset (`default`) is not affected.
 - `pay` pays for data once it has checked that what the seller stored is what was ordered, that the seller signed for it, and
   that this computer can open it. It waits until the payment is confirmed. `hire --dataset ... --pay` orders, waits and pays
   in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`). Who the seller is, and so who
-  may be paid, this computer's own Verus node says (`rpc_url` under `[chain]`).
+  may be paid, the Verus node that this computer asks says (`rpc_url` under `[chain]`).
 - A payment that was cut off is finished by the next run of `pay`, `extend` or `scripts/pay-jobs.js`: the signed transaction
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
@@ -96,9 +96,21 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   power cut the next run finds it, and can't pay a second time.
 - If a job was paid in another way while this machine's payment was cut off, `pay` and `extend` look for ours with every run
   until it can never go through (`openTxid`), and say so if both arrived (`otherTxid`).
-- `pay`, `hire --pay`, `extend` and `scripts/pay-jobs.js` ask this computer's own Verus node whether the address that
-  Junction41 names is the seller's, and pay nobody else (`PAY_ADDRESS_MISMATCH`). If the node doesn't answer, nothing is paid
-  (`PAY_NOT_CHECKED`). **On mainnet, set `rpc_url` under `[chain]`:** there is no default node for it.
+- **Only the seller that you ordered from can be paid,** also if somebody breaks into Junction41. `hire` asks the Verus node
+  who the name that you typed is, before there is a job, and keeps that i-address on this computer (`hired/`). `pay`,
+  `hire --pay`, `extend`, `pay-rework`, `pay-shielded` and `scripts/pay-jobs.js` pay nobody else (`PAY_SELLER_DIFFERS`), and
+  no more than the price of the order (`PAY_AMOUNT_DIFFERS`).
+  - **A job that wasn't ordered on this computer, or with an older version:** the question names the seller and the i-address as
+    the Verus node has them. With `--yes` or `--json` nothing is paid (`PAY_SELLER_UNKNOWN`) unless you name the seller:
+    `--seller <name or i-address>`.
+  - If the address that Junction41 names isn't the seller's, or was that of a key which they have changed since, the payment
+    goes to their identity's own address. Junction41 counts it.
+  - If the node doesn't answer, or is more than 3 blocks behind, nothing is paid (`PAY_NOT_CHECKED`), and `hire --pay` makes
+    no job. **On mainnet, set `rpc_url` under `[chain]`:** there is no default node for it.
+- The platform's fee is at most 5 %, and goes only to the address that this computer knows (`PAY_FEE_ADDRESS`). For the public
+  testnet that is built in. **On mainnet, set `fee_address` under `[platform]`** (or `J41_PLATFORM_FEE_ADDRESS`).
+- `pay-shielded` keeps the same note of its payment as `pay`: neither can pay a job a second time after the other, and one
+  that was cut off is finished with the same transaction. `--pay-again` sends a new one once the first can never go through.
 - A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
 - A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. One that is missing is never replaced

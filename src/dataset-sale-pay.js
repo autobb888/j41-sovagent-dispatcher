@@ -5,8 +5,8 @@
  *
  * Before any money moves, and before a payment that was cut off is sent again, everything is looked at anew (`check`): the
  * order stands, this computer can open its data, what the seller stored is what was ordered and the seller signed for it,
- * and Junction41 asks for no more than what was agreed to, for an address of the seller. Who the seller is, this computer's
- * own chain source says. What was ordered and agreed to is in the purchase's own file (dataset-sale-buyer.js). Neither is
+ * and Junction41 asks for no more than what was agreed to. The seller is paid, whichever address it names: who that is, says the
+ * Verus node that this computer asks. What was ordered and agreed to is in the purchase's own file (dataset-sale-buyer.js). Neither is
  * ever taken from an answer of Junction41. The payment is payJobOnce's (hire-payment.js): both parts in one transaction.
  * The purchase's file gets these steps:
  *
@@ -26,6 +26,7 @@ const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, othersOf } = require('./hire-payment');
 const { mustOpen } = require('./sale-key');
+const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 const { payableAddresses } = require('./seller-address');
 const { hashes } = require('./sovdata-hashes');
 const { networkCurrency } = require('./wallet');
@@ -80,7 +81,7 @@ async function checkDelivery(o) {
   if (!was) throw wrong('it isn\'t signed by the seller');
   // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
   if (!who.ok) throw no('PAY_SELLER_CHANGED', 'The seller has revoked their identity since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
-  if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and a new one works.`);
+  if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
   return who.state;
 }
 
@@ -91,7 +92,7 @@ function partMissing(o, { payment }) {
     `${o.reportSaid ? `${o.reportSaid} ` : ''}Nothing was sent now. Pay the missing part on the website: this command pays both parts at once, and would pay the other one twice.`), { isForPayers: true });
 }
 
-/** Junction41 asks for what was agreed to, and for an address of the seller, whose identity this is. */
+/** Junction41 asks for what was agreed to, and the money goes to an address of the seller, whose identity this is, whichever it names. */
 async function checkInvoice(o, job, identity) {
   const { state: { seller, price }, client } = o;
   let invoice;
@@ -103,11 +104,15 @@ async function checkInvoice(o, job, identity) {
   const { agentPayment: toSeller, feePayment: fee, currency } = invoice;
   const asksForMore = coins(toSeller?.amount) !== exact(costOf(o.state).amount) || !(coins(fee?.amount) > 0n) || coins(fee.amount) > exact(price.fee) || !sameCurrency(currency, price.currency);
   if (asksForMore) throw no('PAY_INVOICE_DIFFERS', 'Junction41 asks for something else than what you agreed to when you ordered.', 'Nothing was paid. Don\'t pay it in another way either, and tell support.');
-  const recipients = payableAddresses(seller, identity);
+  const badFee = isFeeTooHigh(fee.amount, toSeller.amount) ? 'Junction41 asks for a higher fee than its own.' : feeAddressProblem(fee.address);
+  if (badFee) throw no('PAY_FEE_ADDRESS', badFee, 'Nothing was paid. Don\'t pay it in another way either, and tell support.');
   const dontPay = (why) => no('PAY_ADDRESS_MISMATCH', why, 'Nothing was paid. Don\'t pay there in another way either, and ask support.');
-  if (!recipients.includes(toSeller.address)) throw dontPay('The address that Junction41 names isn\'t the seller\'s.');
   if (toSeller.address !== job.payment.address || fee.address !== job.payment.platformFeeAddress) throw dontPay('Junction41 names two addresses for the same payment.');
-  return { recipients, outputs: [toSeller, fee].map(({ address, amount }) => ({ address, amount })) };
+  // The address of the day of the order may be that of a key which the seller has changed since. Their identity's own is always theirs.
+  const recipients = payableAddresses(seller, identity);
+  const address = recipients.includes(toSeller.address) ? toSeller.address : seller;
+  if (address !== toSeller.address) o.say(`  The address that Junction41 names isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${seller}.`);
+  return { recipients, outputs: [{ address, amount: toSeller.amount }, { address: fee.address, amount: fee.amount }] };
 }
 
 /** The job, if it has a payment by now or takes one. */
@@ -152,9 +157,9 @@ function payNow(o, job) {
     o.state = readPurchase(purchaseFile(o.agentDir, o.state)) ?? o.state;
     const before = o.state;
     await o.freeWallet();
-    const parts = partsFor(o, job);
     const found = await check(o); // it may take long, and other payments may leave the wallet meanwhile
     if (found.txid) return {};
+    const parts = partsFor(o, { ...job, payment: { ...job.payment, address: found.outputs[0].address } });
     try {
       return await payJobOnce({
         ...parts, again: o.payAgain, force: o.force,

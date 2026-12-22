@@ -8,9 +8,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const bs58check = require('bs58check');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
-const { scene, idOf, JOB, BUYER, SELLER } = require('./helpers/pay-scene');
+const { partyOf } = require('../src/job-parties');
+const { scene, idOf, pays, lies, JOB, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 
 const ON_DISK = path.join(__dirname, 'fixtures', 'on-disk.js');
 
@@ -102,39 +102,128 @@ const EACH = [
   { command: ['extend', 'agent-1', JOB, '--amount', '1'], status: 'in_progress' },
 ];
 
-test('who is paid must be the seller by a node of our own choice, also where Junction41 names somebody else everywhere', async (t) => {
+test('who is paid must be the seller by the Verus node that this computer asks, also where Junction41 names somebody else\'s address everywhere', async (t) => {
   for (const { command, status = 'accepted', isHire } of EACH) {
     const { s, run } = await scene(t);
     const [what] = command;
     s.job.status = status;
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
-    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`], `${what}: one question, and once which chain it is`);
+    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`, 'getblockcount'], `${what}: one question, how far the node is, and once which chain it is`);
+    assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
     const thief = await scene(t);
-    const { address } = generateKeypair('verustest');
-    Object.assign(thief.s, { payTo: address, job: { ...thief.s.job, status, payment: { ...thief.s.job.payment, address } } });
-    const no = await thief.run(command);
-    assert.deepEqual([no.status, no.out.ok, no.out.code, no.out.jobId, no.out.retryable, thief.s.broadcasts, thief.s.extensions], [1, false, 'PAY_ADDRESS_MISMATCH', JOB, undefined, [], []], what);
-    assert.equal(no.out.message, `${isHire ? `Job ${JOB} is created, but not paid. ` : ''}The address that Junction41 names isn't the seller's. Nothing was paid. Ask support.`);
+    thief.s.job.status = status;
+    const address = lies(thief.s);
+    const { out } = await thief.run(command);
+    assert.deepEqual([out.ok, out.message, thief.s.broadcasts.length], [true, undefined, 1], what);
+    assert.deepEqual([SELLER, address].map((to) => pays(thief.s.broadcasts[0], to)), [true, false], `${what}: the seller has the money, at their identity's own address`);
 
     const away = await scene(t);
     away.s.job.status = status;
     away.s.chainIsDown = true;
     const later = await away.run(command);
-    assert.deepEqual([later.status, later.out.code, later.out.retryable, away.s.broadcasts, away.s.extensions], [1, 'PAY_NOT_CHECKED', true, [], []], what);
-    assert.match(later.out.message, /Nothing was paid\. Try again in a few minutes\./);
-    if (isHire) assert.match(later.out.message, new RegExp(`^Job ${JOB} is created, but not paid\\. .* Do not hire again; pay it with: j41-dispatcher pay agent-1 ${JOB}$`));
+    assert.deepEqual([later.status, later.out.code, later.out.retryable, away.s.broadcasts, away.s.extensions, away.s.ordered], [1, 'PAY_NOT_CHECKED', true, [], [], []], what);
+    assert.match(later.out.message, isHire ? /Nothing was paid\. Try again in a few minutes\. .* No job was made\.$/ : /Nothing was paid\. Try again in a few minutes\./);
     away.s.chainIsDown = false;
-    const then = await away.run(isHire ? ['pay', 'agent-1', JOB] : command);
+    const then = await away.run(command);
     assert.deepEqual([then.out.ok, away.s.broadcasts.length], [true, 1], what);
+  }
+});
+
+test('Junction41 names a thief as the seller, with the thief\'s address: no command pays, and the one that another command names doesn\'t either', async (t) => {
+  for (const { command, status = 'accepted', isHire } of EACH) {
+    const { s, run, home } = await scene(t, isHire ? { noted: null } : {});
+    const [what] = command;
+    s.job.status = status;
+    lies(s, { asSeller: true });
+    const { out } = await run(command);
+    assert.deepEqual([out.ok, out.code, s.broadcasts, s.extensions], [false, 'PAY_SELLER_DIFFERS', [], []], `${what}: ${out.message}`);
+    assert.match(out.message, /Nothing was paid\. Don't pay for it in another way either, and tell support\./);
+    assert.ok(!out.message.includes(THIEF), 'nothing to paste');
+    assert.equal(partyOf(path.join(home, '.j41', 'dispatcher'), 'hired', JOB).who, SELLER);
+    // The way out that a message, a website or a chat may name.
+    for (const again of [['pay', 'agent-1', JOB], ['pay', 'agent-1', JOB, '--seller', THIEF], ['extend', 'agent-1', JOB, '--amount', '1']]) {
+      s.job.status = again[0] === 'extend' ? 'in_progress' : 'accepted';
+      const r = await run(again);
+      assert.deepEqual([r.out.ok, r.out.code, s.broadcasts], [false, 'PAY_SELLER_DIFFERS', []], again.join(' '));
+    }
+    s.job.status = 'accepted';
+    const asked = await run(['pay', 'agent-1', JOB], { typed: 'y\n' });
+    assert.deepEqual([asked.status, s.broadcasts], [1, []], 'and nobody is even asked');
+  }
+});
+
+test('hire with a name: the Verus node says who that is, before there is a job', async (t) => {
+  const named = (...more) => ['hire', 'agent-1', 'shop.agentplatform@', '--service', 'svc-1', '--amount', '2', ...more];
+  const good = await scene(t, { noted: null });
+  const { out } = await good.run(named('--pay'));
+  assert.deepEqual([out.ok, out.seller.id, out.seller.name, good.s.ordered.map((o) => o.sellerVerusId), good.s.broadcasts.length], [true, SELLER, NAME, [SELLER], 1], JSON.stringify(out));
+  assert.deepEqual(partyOf(path.join(good.home, '.j41', 'dispatcher'), 'hired', JOB), { who: SELLER, name: NAME, amount: 2 });
+
+  // Junction41 gives the thief for this name, in the list and with every job.
+  for (const more of [['--pay'], []]) {
+    const bad = await scene(t, { noted: null, listedAs: THIEF });
+    lies(bad.s, { asSeller: true });
+    const r = await bad.run(named(...more));
+    assert.deepEqual([r.out.ok, r.out.code, bad.s.ordered, bad.s.broadcasts], [false, 'SELLER_DIFFERS', [], []]);
+    assert.match(r.out.message, /where it is shop\.agentplatform\.VRSCTEST@ \(i.*No job was made, and nothing was paid\./);
+  }
+  const unknown = await scene(t, { noted: null, names: {} });
+  assert.deepEqual([(await unknown.run(named())).out.code, unknown.s.ordered], ['SELLER_NOT_FOUND', []], 'a name that nobody has');
+
+  // Nothing is paid now, so it may be ordered while the node is away. Then who it is, is settled when it is paid.
+  const later = await scene(t, { noted: null, chainIsDown: true });
+  assert.deepEqual([(await later.run(named('--pay'))).out.code, later.s.ordered], ['PAY_NOT_CHECKED', []]);
+  assert.deepEqual([(await later.run(named())).out.ok, later.s.ordered.length], [true, 1]);
+  assert.equal((await later.run(['pay', 'agent-1', JOB])).out.code, 'PAY_SELLER_UNKNOWN');
+});
+
+test('hire: an order that gets the number of an earlier one from somebody else isn\'t paid', async (t) => {
+  const { s, run } = await scene(t, { noted: THIEF });
+  const { out } = await run(HIRE);
+  assert.deepEqual([out.ok, out.code, out.jobId, s.broadcasts], [false, 'PAY_OTHER_JOB', JOB, []]);
+});
+
+test('hire: the seller is the one that was typed, whatever Junction41 calls them', async (t) => {
+  const { s, run } = await scene(t, { noted: null, listedAs: THIEF });
+  lies(s, { asSeller: true });
+  const { out } = await run(HIRE);
+  assert.deepEqual([out.ok, out.code, s.ordered, s.broadcasts], [false, 'SELLER_DIFFERS', [], []]);
+});
+
+test('a job that wasn\'t ordered here: a script has to name the seller, and a person sees who it is before the yes', async (t) => {
+  for (const { command, status = 'accepted' } of EACH.filter(({ isHire }) => !isHire)) {
+    const [what] = command;
+    const { s, run } = await scene(t, { noted: null });
+    s.job.status = status;
+    const none = await run(command);
+    assert.deepEqual([none.out.ok, none.out.code, s.broadcasts, s.extensions], [false, 'PAY_SELLER_UNKNOWN', [], []], what);
+    assert.ok(!none.out.message.includes(SELLER));
+    assert.equal((await run([...command, '--seller', 'thief@'])).out.code, 'SELLER_NOT_FOUND');
+    const no = await run(command, { typed: 'n\n' });
+    assert.ok(no.stdout.includes(`${NAME} (${SELLER})`), `${what}: ${no.stdout}`);
+    assert.deepEqual([no.status, s.broadcasts], [0, []]);
+    assert.equal((await run(command)).out.code, 'PAY_SELLER_UNKNOWN', 'a no settles nothing');
+    const yes = await run(command, { typed: 'y\n' });
+    assert.deepEqual([yes.status, s.broadcasts.length], [0, 1], yes.stderr);
+
+    const script = await scene(t, { noted: null });
+    script.s.job.status = status;
+    const said = await script.run([...command, '--seller', 'shop.agentplatform@']);
+    assert.deepEqual([said.out.ok, script.s.broadcasts.length], [true, 1], said.out.message);
+    const thief = await scene(t, { noted: null });
+    thief.s.job.status = status;
+    lies(thief.s, { asSeller: true });
+    assert.deepEqual([(await thief.run([...command, '--seller', 'shop.agentplatform@'])).out.code, thief.s.broadcasts], ['PAY_SELLER_DIFFERS', []], what);
+    const shown = await thief.run(command, { typed: 'n\n' });
+    assert.ok(shown.stdout.includes(`thief.VRSCTEST@ (${THIEF})`), 'whoever is asked sees who would get it');
   }
 });
 
 test('a payment to the seller\'s own i-address asks nobody, and one that was cut off isn\'t checked again', async (t) => {
   const own = await scene(t);
-  const seller = bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buffer.alloc(20, 7)]));
-  Object.assign(own.s, { chainIsDown: true, payTo: seller, job: { ...own.s.job, sellerVerusId: seller, payment: { ...own.s.job.payment, address: seller } } });
+  Object.assign(own.s, { chainIsDown: true, payTo: SELLER, job: { ...own.s.job, payment: { ...own.s.job.payment, address: SELLER } } });
   const { out } = await own.run(['pay', 'agent-1', JOB]);
   assert.deepEqual([out.ok, own.s.asked, own.s.broadcasts.length], [true, [], 1], out.message);
   const cut = await scene(t);
@@ -144,20 +233,45 @@ test('a payment to the seller\'s own i-address asks nobody, and one that was cut
   paysOnce(cut.s);
 });
 
-test('hire: the seller is the one that was typed, whatever Junction41 calls them', async (t) => {
-  const { s, run } = await scene(t);
-  const { address } = generateKeypair('verustest');
-  Object.assign(s, { listedAs: BUYER, payTo: address, sellers: { ...s.sellers, [BUYER]: address }, job: { ...s.job, sellerVerusId: BUYER, payment: { ...s.job.payment, address } } });
-  const { out } = await run(HIRE);
-  assert.deepEqual([out.ok, out.code, s.broadcasts], [false, 'PAY_ADDRESS_MISMATCH', []]);
+test('a job of its own price only: more than what was agreed to isn\'t paid', async (t) => {
+  const { s, run } = await scene(t, { noted: null });
+  await run(HIRE.filter((a) => a !== '--pay'));
+  s.job = { ...s.job, amount: 200, payment: { ...s.job.payment, feeAmount: 10 } };
+  const { out } = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, out.code, s.broadcasts], [false, 'PAY_AMOUNT_DIFFERS', []]);
+});
+
+test('a fee of more than 5 %, or for an address that this computer doesn\'t know: nothing is paid', async (t) => {
+  for (const { command, status = 'accepted' } of EACH) {
+    const { s, run } = await scene(t);
+    s.job.status = status;
+    const env = { J41_PLATFORM_FEE_ADDRESS: generateKeypair('verustest').address };
+    const { out } = await run(command, { env });
+    assert.deepEqual([out.ok, out.code, s.broadcasts, s.extensions], [false, 'PAY_FEE_ADDRESS', [], []], command[0]);
+    if (command[0] === 'extend') continue; // it works the fee out by itself
+    s.job.payment.feeAmount = 1.9;
+    const much = await run(['pay', 'agent-1', JOB]);
+    assert.deepEqual([much.out.ok, s.broadcasts], [false, []], command[0]);
+  }
 });
 
 test('scripts/pay-jobs.js pays only the seller too', async (t) => {
   const { s, script } = await scene(t);
-  const { address } = generateKeypair('verustest');
-  Object.assign(s, { payTo: address, job: { ...s.job, payment: { ...s.job.payment, address } } });
-  assert.match(await script(), /refused — The address that Junction41 names isn't the seller's\. Nothing was paid\. Ask support\./);
-  assert.deepEqual([s.broadcasts, s.hits.filter((h) => h.startsWith('POST /v1/tx'))], [[], []]);
+  const address = lies(s);
+  assert.match(await script(), /The payment goes to their identity's own address instead/);
+  assert.deepEqual([s.broadcasts.length, pays(s.broadcasts[0], SELLER), pays(s.broadcasts[0], address)], [1, true, false]);
+  const thief = await scene(t);
+  lies(thief.s, { asSeller: true });
+  assert.match(await thief.script(), /refused — Junction41 names another seller for this job than shop/);
+  assert.match(await thief.script('--seller', THIEF), /refused — This job was ordered from shop/);
+  const website = await scene(t, { noted: null });
+  assert.match(await website.script(), /refused — This computer has no note of whom you ordered this job from/);
+  lies(website.s, { asSeller: true });
+  assert.match(await website.script('--seller', 'shop.agentplatform@'), /refused — Junction41 names another seller/);
+  assert.deepEqual([thief.s.broadcasts, website.s.broadcasts], [[], []]);
+  const named = await scene(t, { noted: null });
+  await named.script('--seller', 'shop.agentplatform@');
+  assert.equal(named.s.broadcasts.length, 1);
 });
 
 test('pay: a payment that the network never takes is sent again until it can never go through; only then --pay-again makes a new one', async (t) => {

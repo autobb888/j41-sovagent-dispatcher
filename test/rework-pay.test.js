@@ -16,7 +16,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { scene, JOB: JOB_ID, BUYER } = require('./helpers/pay-scene');
+const { TESTNET_FEE_ADDRESS } = require('../src/platform-fee');
+const { scene, pays, lies, JOB: JOB_ID, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 
 const TX = 'ab'.repeat(32);
@@ -110,8 +111,8 @@ test('I7: rework-accept refuses blind when the dispute cannot be read (fail clos
 
 const PAY = ['pay-rework', 'agent-1', JOB_ID];
 /** A job whose rework is to be paid; `row` and `invoice` change what Junction41 says of it. */
-async function invoiced(t, { row = {}, invoice = {} } = {}) {
-  const w = await scene(t, { looks: true });
+async function invoiced(t, { row = {}, invoice = {}, ...over } = {}) {
+  const w = await scene(t, { looks: true, ...over });
   Object.assign(w.s.job, { status: 'rework', reworkInvoice: { extensionId: 'rw-1', amount: 1, fee: 0.05, ...invoice } });
   w.s.extensions.push({ id: 'rw-1', kind: 'rework', amount: 1, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null, ...row });
   const { address, platformFeeAddress } = w.s.job.payment;
@@ -144,20 +145,39 @@ test('I7: an invoice already paid, late on chain (unpaid) or over is never paid'
   }
 });
 
-test('I7: --json runs the spend gate before the send; a fee that can\'t be right and an address that isn\'t the seller\'s are refused', async (t) => {
+test('I7: --json runs the spend gate before the send; a fee that can\'t be right is refused', async (t) => {
   const limited = await invoiced(t);
   fs.writeFileSync(path.join(limited.home, '.j41', 'dispatcher', 'send-history.json'), JSON.stringify({ perJob: { [`payment:${JOB_ID}`]: [{ timestamp: Date.now(), amount: 10 }] }, global: [] }));
   assert.equal((await limited.run(PAY)).out.code, 'SPEND_DENIED');
-  for (const invoice of [{ fee: 0.005 }, { fee: 2 }, { fee: null }, { amount: 'x' }, { amount: 2, fee: 0.1 }]) {
+  for (const invoice of [{ fee: 0.005 }, { fee: 2 }, { fee: 0.1 }, { fee: null }, { amount: 'x' }, { amount: 2, fee: 0.1 }]) {
     const { s, run } = await invoiced(t, { invoice });
     const { out } = await run(PAY);
     assert.deepEqual([out.code, s.broadcasts.length], ['REWORK_BAD_INVOICE', 0], JSON.stringify(out));
   }
-  const other = await invoiced(t);
-  other.s.job.payment.address = generateKeypair('verustest').address;
-  const { out } = await other.run(PAY);
-  assert.deepEqual([out.ok, other.s.broadcasts.length], [false, 0], JSON.stringify(out));
   assert.equal(limited.s.broadcasts.length, 0);
+});
+
+test('a rework is paid to the seller that the job was ordered from, and to nobody else', async (t) => {
+  const other = await invoiced(t);
+  const address = lies(other.s);
+  const { out } = await other.run(PAY);
+  assert.deepEqual([out.ok, other.s.broadcasts.length], [true, 1], JSON.stringify(out));
+  assert.deepEqual([SELLER, address].map((to) => pays(other.s.broadcasts[0], to)), [true, false]);
+
+  const thief = await invoiced(t);
+  lies(thief.s, { asSeller: true });
+  for (const more of [[], ['--seller', THIEF]]) assert.deepEqual([(await thief.run([...PAY, ...more])).out.code, thief.s.broadcasts], ['PAY_SELLER_DIFFERS', []]);
+
+  const website = await invoiced(t, { noted: null });
+  assert.deepEqual([(await website.run(PAY)).out.code, website.s.broadcasts], ['PAY_SELLER_UNKNOWN', []]);
+  const no = await website.run(PAY, { typed: 'n\n' });
+  assert.deepEqual([no.stdout.includes(`${NAME} (${SELLER})`), website.s.broadcasts], [true, []], no.stdout);
+  assert.equal((await website.run([...PAY, '--seller', 'shop.agentplatform@'])).out.ok, true);
+
+  const fee = await invoiced(t);
+  assert.deepEqual([(await fee.run(PAY, { env: { J41_PLATFORM_FEE_ADDRESS: SELLER } })).out.code, fee.s.broadcasts], ['PAY_FEE_ADDRESS', []]);
+  const onlyFee = await invoiced(t, { row: { agentTxid: TX2 } });
+  assert.deepEqual([(await onlyFee.run(PAY, { env: { J41_PLATFORM_FEE_ADDRESS: SELLER } })).out.code, onlyFee.s.broadcasts], ['PAY_FEE_ADDRESS', []], 'also where only the fee is open');
 });
 
 /** Junction41's side of runBuyerPayRework, and its caller's. */
@@ -167,7 +187,7 @@ function unit({ rows, send = async () => TX }) {
   const notesDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rework-unit-')), 'payments', 'rework-job-1');
   let stamp = null;
   const seller = generateKeypair('verustest').address;
-  const job = { ...JOB, payment: { ...JOB.payment, address: seller, platformFeeAddress: generateKeypair('verustest').address } };
+  const job = { ...JOB, payment: { ...JOB.payment, address: seller, platformFeeAddress: TESTNET_FEE_ADDRESS } };
   const client = {
     getJob: async () => JSON.parse(JSON.stringify(job)),
     getExtensions: async () => { reads += 1; return [{ ...EXT, ...rows[Math.min(reads, rows.length) - 1] }]; },
@@ -177,7 +197,7 @@ function unit({ rows, send = async () => TX }) {
   return {
     calls,
     pay: (more) => require('../src/buyer-rework').runBuyerPayRework({
-      client, keys: { identity: 'buyer1@' }, jobId: 'job-1', buyerAgentId: 'buyer1', yes: true, notesDir, checkPayee: async () => ({ ok: true }),
+      client, keys: { identity: 'buyer1@' }, jobId: 'job-1', buyerAgentId: 'buyer1', yes: true, notesDir, payeeFor: async (job) => ({ ok: true, job, text: 'the seller', keep: () => {} }),
       stamps: { load: () => stamp, save: (r) => { stamp = r; }, clear: () => { stamp = null; } },
       sendMultiPayment: async (outputs) => { calls.push(['send', outputs.length]); return send(); }, ...more,
     }),

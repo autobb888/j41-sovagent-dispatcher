@@ -17,16 +17,10 @@ const {
 } = require('./hire-shield');
 const { outputScriptFor, loadLibrary, readParams, lightwalletdTarget } = require('./shield-live');
 const { COIN_TYPE } = require('./shield-proof');
+const { FEE_RATE } = require('./platform-fee');
 
-function transparentPayAddress(qrAddress, resolved) {
-  const address = typeof qrAddress === 'string' ? qrAddress : '';
-  if (address.startsWith('R')) return address;
-  if (address.startsWith('i')) {
-    const primary = resolved && typeof resolved.address === 'string' ? resolved.address : '';
-    if (primary.startsWith('R')) return primary;
-  }
-  return address;
-}
+/** A payment that isn't in a block by then never will be: after that a new one is possible. As the library does it by itself. */
+const EXPIRES_AFTER_BLOCKS = 40;
 
 function satsFromCoins(amount) {
   const n = Number(amount);
@@ -57,7 +51,7 @@ function prepareShieldedHire(input) {
   const labourSats = satsFromCoins(agentPay && agentPay.amount);
   const platformFeeSats = satsFromCoins(feePay && feePay.amount);
   const expectedLabour = satsFromCoins(job.amount);
-  const expectedFee = satsFromCoins(Number(job.amount) * 0.05);
+  const expectedFee = satsFromCoins(Number(job.amount) * FEE_RATE);
   if (labourSats == null || platformFeeSats == null || expectedLabour == null || expectedFee == null
     || labourSats !== expectedLabour || platformFeeSats !== expectedFee) {
     return { ok: false, code: 'AMOUNT_MISMATCH' };
@@ -105,33 +99,53 @@ function txidOfRawHex(hex) {
   return Buffer.from(hash).reverse().toString('hex');
 }
 
-async function spendPreparedHire({ buildSpend, broadcast, sign, post, seedHex, plan, note, line }) {
-  const built = await buildSpend({ plan, note });
-  const hex = built && typeof built === 'object' ? built.hex : built;
-  if (typeof hex !== 'string' || !hex) {
+/** Proves the spend, and gives the signed transaction: {txid, rawhex, expiryHeight}. Nothing has left by then. */
+async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
+  const { hex: rawhex, expiryHeight } = await buildSpend({ plan, note }) || {};
+  if (typeof rawhex !== 'string' || !rawhex) {
     const error = new Error('The shielded spend did not produce a transaction.');
     error.code = 'SHIELD_SPEND';
     throw error;
   }
-  assertHexOmitsSeed(hex, seedHex);
-  const sent = await broadcast(hex);
-  const txid = sent && typeof sent === 'object' && typeof sent.txid === 'string' && /^[0-9a-fA-F]{64}$/.test(sent.txid)
-    ? sent.txid.toLowerCase()
-    : txidOfRawHex(hex);
-  try {
-    const payLine = typeof line === 'function' ? line(txid) : line;
-    const signature = await sign(payLine);
-    if (typeof signature !== 'string' || !signature) {
-      const error = new Error('The payment line was not signed.');
-      error.code = 'SHIELD_SIGN';
-      throw error;
-    }
-    await post({ txid, signature });
-  } catch {
-    return { ok: false, code: 'SHIELDED_HIRE_UNRECORDED', txid };
-  }
-  return { ok: true, code: 'SHIELDED_HIRE_SUBMITTED', txid };
+  assertHexOmitsSeed(rawhex, seedHex);
+  return { txid: txidOfRawHex(rawhex), rawhex, expiryHeight };
 }
+
+/**
+ * What payJobOnce (hire-payment.js) needs to pay this job from a shielded note. The note of the payment is on disk before it
+ * leaves, as with every other one, so that neither this command nor `pay` can pay the job a second time.
+ * @param {object} o
+ * @param {(hex: string) => Promise<*>} o.broadcast - hands a signed transaction to lightwalletd
+ * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
+ */
+function shieldedParts({ dir, buyer, job, client, askPlatform, broadcast, sign, post, more = '' }) {
+  const labourSats = satsFromCoins(job.amount);
+  const feeSats = satsFromCoins(Number(job.amount) * FEE_RATE);
+  const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
+  return {
+    dir, jobId: job.id, buyer, isShielded: true, amount: (labourSats + feeSats) / 1e8,
+    platformTxid: (job.payment && job.payment.txid) || null,
+    stamps: { load: () => null, save: () => {}, clear: () => {} }, // it spends no output of the wallet
+    askPlatform,
+    lookup: (txid) => client.getTxStatus(txid),
+    height: async () => (await client.getChainInfo()).blockHeight,
+    resend: broadcast,
+    report: async (txid) => {
+      const signature = await sign(shieldedPayLine({ jobHash: job.jobHash, txid, sellerIAddress: job.sellerVerusId, labourSats, feeSats }));
+      if (typeof signature !== 'string' || !signature) throw Object.assign(new Error('The payment line was not signed.'), { code: 'SHIELD_SIGN' });
+      return post({ txid, signature });
+    },
+    hint: { report: run, again: `${run} --pay-again` },
+  };
+}
+
+/** `send` of payJobOnce for a transaction that is built already: proving takes a minute, and no lock is held for that. */
+const sendBuilt = ({ txid, rawhex, expiryHeight }, broadcast) => async (onBuilt) => {
+  onBuilt(txid, { rawhex, expiryHeight });
+  // It has been handed over, so no answer says for sure that it didn't arrive.
+  try { await broadcast(rawhex); } catch (e) { throw Object.assign(new Error(e.message || String(e)), { broadcastAmbiguous: true, txid }); }
+  return txid;
+};
 
 async function proveHireSpend({ seedHex, paramsDir, lightwalletdUrl, plan, note }) {
   const target = lightwalletdTarget(lightwalletdUrl);
@@ -167,13 +181,14 @@ async function proveHireSpend({ seedHex, paramsDir, lightwalletdUrl, plan, note 
         valueSats: BigInt(out.valueSats),
       })),
       feeSats: BigInt(plan.feeSats),
+      expiryHeight: (await lwd.getLatestHeight()) + EXPIRES_AFTER_BLOCKS,
     };
     const built = await lib.sapling.buildShieldedSpend(
       lwd,
       (spec) => lib.sapling.spendShielded(spec, params),
       spendArg,
     );
-    return { hex: built.hex };
+    return { hex: built.hex, expiryHeight: spendArg.expiryHeight };
   } finally {
     try { lwd.close(); } catch { /* the client may already be closed */ }
   }
@@ -210,9 +225,10 @@ function versionFeatures(version) {
 }
 
 module.exports = {
-  transparentPayAddress,
   prepareShieldedHire,
-  spendPreparedHire,
+  buildPreparedHire,
+  shieldedParts,
+  sendBuilt,
   proveHireSpend,
   broadcastShieldedHex,
   versionFeatures,

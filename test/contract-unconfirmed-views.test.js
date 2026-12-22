@@ -33,7 +33,7 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 test('the seller\'s view: what is wrong, since when, what it holds up, and what the owner can do', () => {
   const v = S(sold()).unconfirmed;
   assert.deepEqual([v.txids, v.since, v.closed], [[TX], NOW - 840, 'buyer']);
-  assert.match(v.text, new RegExp(`your own Verus node has not confirmed the payment that Junction41 reports \\(${TX}\\) for 14 minutes`, 'i'));
+  assert.match(v.text, new RegExp(`the Verus node that this computer asks has not confirmed the payment that Junction41 reports \\(${TX}\\) for 14 minutes`, 'i'));
   assert.match(v.text, /nothing more is accepted from this buyer/i);
   assert.doesNotMatch(v.text, /anyone/i);
   assert.match(v.text, /contracts end --sold c-1/);
@@ -87,7 +87,7 @@ test('the seller\'s node is well behind: the owner\'s route says that no new con
 test('the buyer\'s view: the seller\'s node, not a second payment; only while the contract is live and the seller still says so', () => {
   const v = B(bought({ ledger: { heardAt: NOW } })).unconfirmed;
   assert.deepEqual([v.txids, v.since], [[TX], NOW - 300]);
-  assert.match(v.text, /seller's own Verus node has not confirmed your payment .* 5 minutes/);
+  assert.match(v.text, /the Verus node that the seller's computer asks has not confirmed your payment .* 5 minutes/);
   assert.match(v.text, /do not pay again/i);
   assert.match(v.text, /contracts end c-2/);
   // It is what the seller said last: no call has asked it since.

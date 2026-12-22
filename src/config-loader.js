@@ -8,7 +8,7 @@ const CONFIG_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const CONFIG_FILE = () => path.join(CONFIG_DIR(), 'config.toml');
 
 const DEFAULTS = Object.freeze({
-  platform: { api_url: 'https://api.junction41.io', network: 'verustest', signer: '' },
+  platform: { api_url: 'https://api.junction41.io', network: 'verustest', signer: '', fee_address: '' },
   runtime: {
     max_concurrent: 0,
     keep_containers: false,
@@ -140,6 +140,7 @@ function deepMerge(base, over) {
 const ENV_OVERRIDES = [
   ['J41_API_URL',            'platform.api_url',         'string'],
   ['J41_NETWORK',            'platform.network',         'string'],
+  ['J41_PLATFORM_FEE_ADDRESS', 'platform.fee_address',   'string'],
   ['J41_CHAIN_RPC_URL',      'chain.rpc_url',            'string'],
   ['J41_CHAIN_RPC_USER',     'chain.rpc_user',           'string'],
   ['J41_CHAIN_RPC_PASSWORD', 'chain.rpc_password',       'string'],

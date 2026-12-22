@@ -113,7 +113,7 @@ const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 function rpcChainSource(opts) {
   const rpc = createChainRpc(opts);
   const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
-  /** {iAddress, state} of an identity at a height, or as it is now; null if the node knows none. */
+  /** {iAddress, name, state} of an identity at a height, or as it is now; null if the node knows none. */
   async function readIdentity(iaddr, height = null) {
     let r;
     try {
@@ -129,7 +129,9 @@ function rpcChainSource(opts) {
     if (I_ADDRESS_RE.test(String(iaddr)) && id.identityaddress !== iaddr) throw bad('another identity');
     const state = normalState(id, r.blockheight, height);
     if (r.status === 'revoked') state.revoked = true;
-    return { iAddress: id.identityaddress, state };
+    // The whole name, with those above it. `name` alone is only its first part.
+    const name = [r.fullyqualifiedname, r.friendlyname].find((n) => typeof n === 'string' && n.endsWith('@')) || null;
+    return { iAddress: id.identityaddress, name, state };
   }
   return {
     describe: () => rpc.describe(),
@@ -143,7 +145,7 @@ function rpcChainSource(opts) {
       const found = await readIdentity(iaddr, height);
       return found && found.state;
     },
-    /** As it is now, for one question: {iAddress, state}, or null. `who` may be a name. */
+    /** As it is now, for one question: {iAddress, name, state}, or null. `who` may be a name. */
     getIdentityNow: (who) => readIdentity(who),
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {
@@ -339,13 +341,14 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     return result;
   }
 
-  /** The identity before the change at `height`, by this computer's own chain source alone. Null if it had none. Throws when that doesn't answer. */
+  /** The identity before the change at `height`, by the Verus node that this computer asks alone. Null if it had none. Throws when that doesn't answer. */
   const stateBefore = async (iaddr, height) => chainvue.getIdentityAt(iaddr, height - 1);
 
   return { checkIdentity, stateBefore, checkSellerIntake };
 }
 
 module.exports = {
+  TIP_SLACK,
   CACHE_SECONDS,
   FRESH_MAX_AGE_SECONDS,
   j41Source,

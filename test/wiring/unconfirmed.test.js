@@ -1,5 +1,5 @@
 'use strict';
-// Fix batch W3, through real dispatcher processes: a payment Junction41 reports and the seller's own Verus node does not
+// Fix batch W3, through real dispatcher processes: a payment Junction41 reports and the Verus node that the seller's computer asks does not
 // show (no money goes back on Junction41's word alone), and an activation whose webhook the seller never got (M3).
 const test = require('node:test');
 const assert = require('node:assert/strict');

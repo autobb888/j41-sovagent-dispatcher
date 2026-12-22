@@ -7,7 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
+const bs58check = require('bs58check').default || require('bs58check');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
+const { outputScriptFor } = require('../../src/shield-live');
+const { keepSeller } = require('../../src/seller-address');
 
 /** A transaction's id, as the network counts it. */
 const idOf = (rawhex) => {
@@ -18,16 +22,23 @@ const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, '..', 'fixtures', 'buyer-kill.js');
 const JOB = '11111111-2222-4333-8444-555555555555';
 const BUYER = 'iBuyerTest111111111111111111111111';
-const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
+/** An i-address that money can be sent to. */
+const iAddress = (n) => bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buffer.alloc(20, n)]));
+const SELLER = iAddress(7);
+const THIEF = iAddress(9);
+const NAME = 'shop.agentplatform.VRSCTEST@';
 
 /** `s` is what the fake platform knows and how it answers; `s.broadcasts` is the money that left. */
 async function platform(s) {
-  /** The Verus node of this computer's own choice. It knows the true address of each identity, whatever Junction41 says. */
+  /** The Verus node that this computer asks. It knows the true address of each identity, whatever Junction41 says. */
   const chain = ({ id, method, params }, send) => {
     s.asked.push([method, ...params].join(' '));
     if (s.chainIsDown) return send(503, {});
     if (method === 'getinfo') return send(200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null });
-    return send(200, { id, result: { status: 'active', blockheight: 900, identity: { identityaddress: params[0], primaryaddresses: [s.sellers[params[0]]], minimumsignatures: 1, flags: 0 } }, error: null });
+    if (method === 'getblockcount') return send(200, { id, result: s.chainHeight ?? s.height, error: null });
+    const who = s.names[params[0]] || params[0];
+    if (!s.sellers[who]) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
+    return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0 } }, error: null });
   };
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -46,6 +57,22 @@ async function platform(s) {
         if (s.paidMeanwhile) s.job = { ...s.job, payment: { ...s.job.payment, txid: s.paidMeanwhile } };
         return undefined;
       }
+      // What `pay-shielded` asks. Its lightwalletd is here too (fixtures/shielded-wallet.js), and s.shielded is what that one got.
+      if (at === 'GET /v1/version') return ok({ features: ['jobs.shielded-hire-v1'] });
+      if (at === 'GET /v1/me/z-address') return ok({ addressHex: 'ab'.repeat(43) });
+      if (at === `GET /v1/jobs/${JOB}/payment-qr`) {
+        const { address, platformFeeAddress, feeAmount } = s.job.payment;
+        return ok({ shieldPayTag: '00112233445566778899aabbccddeeff', agentPayment: { address, amount: s.job.amount }, feePayment: { address: s.qrFeeAddress ?? platformFeeAddress, amount: feeAmount } });
+      }
+      if (at === 'POST /lwd') {
+        const { hex } = JSON.parse(raw);
+        s.shielded.push(hex);
+        if (s.onBroadcast === 'hang') { s.hanging(); return undefined; }
+        if (s.onBroadcast === 'refused') return send(400, {});
+        s.network.add(idOf(hex));
+        return ok({});
+      }
+      if (at === `POST /v1/jobs/${JOB}/payment-shielded`) { s.reported.push(JSON.parse(raw).txid); return ok({ id: JOB }); }
       if (at === 'GET /v1/tx/utxos') return ok({ utxos: [{ txid: '77'.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address: s.address }] });
       if (at === 'GET /v1/tx/info') return ok({ blockHeight: s.height, longestChain: s.height, connections: 8 });
       if (at === 'POST /v1/tx/broadcast') {
@@ -76,13 +103,13 @@ async function platform(s) {
       }
       const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
-      if (at === `GET /v1/agents/${SELLER}`) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
+      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
       if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST' });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
         return ok({ message: `J41-JOB|Buyer:buyer.agentplatform@|Seller:${p.get('sellerVerusId')}|Amount:${p.get('amount')} ${p.get('currency')}|Ts:${p.get('timestamp')}|DelAttest:yes|Deadline:none` });
       }
-      if (at === 'POST /v1/jobs') return send(201, { data: s.job });
+      if (at === 'POST /v1/jobs') { s.ordered.push(JSON.parse(raw)); return send(201, { data: s.job }); }
       if (at === `POST /v1/jobs/${JOB}/cancel`) { s.job = { ...s.job, status: 'cancelled' }; return ok(s.job); }
       return send(404, { error: { code: 'NOT_FOUND', message: at } });
     });
@@ -91,7 +118,8 @@ async function platform(s) {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function scene(t, over = {}) {
+/** `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. */
+async function scene(t, { noted = SELLER, ...over } = {}) {
   const me = generateKeypair('verustest');
   const payTo = generateKeypair('verustest').address;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));
@@ -99,19 +127,21 @@ async function scene(t, over = {}) {
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
   const s = {
-    hits: [], asked: [], sellers: { [SELLER]: payTo }, broadcasts: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
-    job: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
+    hits: [], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
+    job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
       payment: { address: payTo, platformFeeAddress: generateKeypair('verustest').address, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
   };
+  if (noted) keepSeller(path.join(home, '.j41', 'dispatcher'), JOB, { who: noted, name: NAME });
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */
-  const run = (args, { kill = false, deaf = false, at = '', env = {} } = {}) => new Promise((resolve) => {
+  const run = (args, { kill = false, deaf = false, at = '', env = {}, typed = null } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
-    const child = spawn(process.execPath, [CLI, ...args, '--json', '--yes'], {
-      env: { ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(process.execPath, [CLI, ...args, ...(typed === null ? ['--json', '--yes'] : [])], {
+      env: { ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}`, ...env }, stdio: [typed === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
+    if (typed !== null) child.stdin.end(typed); // somebody sits there
     s.onBroadcast = kill === true ? 'hang' : s.onBroadcast;
     s.killAfterReport = kill === 'after the report';
     s.hanging = () => child.kill('SIGKILL');
@@ -126,6 +156,7 @@ async function scene(t, over = {}) {
       for (const raw of s.broadcasts) assert.ok(!`${stdout}${stderr}`.includes(raw), 'the signed payment is in no output');
       if (at && signal === 'SIGKILL') { resolve({ status, killed: true, stdout }); return; }
       if (kill || deaf) { s.onBroadcast = null; resolve({ status }); return; }
+      if (typed !== null) { resolve({ status, stdout, stderr }); return; }
       const line = stdout.trim();
       assert.ok(line.startsWith('{') && !line.includes('\n{'), `one JSON object on stdout, got ${line.slice(0, 300)}\n${stderr.slice(0, 600)}`);
       resolve({ status, stderr, out: JSON.parse(line) });
@@ -133,8 +164,8 @@ async function scene(t, over = {}) {
   });
   const stamps = () => JSON.parse(fs.readFileSync(path.join(agent, 'wallet-pending.json'), 'utf8'));
   /** scripts/pay-jobs.js for the same job: everything it prints. */
-  const script = () => new Promise((resolve) => {
-    execFile(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'pay-jobs.js'), JOB], {
+  const script = (...args) => new Promise((resolve) => {
+    execFile(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'pay-jobs.js'), ...args, JOB], {
       env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
         J41_PLATFORM_FEE_ADDRESS: s.job.payment.platformFeeAddress }, timeout: 60_000,
     }, (_e, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
@@ -144,4 +175,14 @@ async function scene(t, over = {}) {
   return { s, run, script, stamps, ledger, home };
 }
 
-module.exports = { scene, idOf, JOB, BUYER, SELLER };
+/** Does the transaction pay this address? */
+const pays = (rawhex, address) => rawhex.includes(address.startsWith('i') ? buildP2IDScript(address).toString('hex') : outputScriptFor(address, 'verustest'));
+/** Junction41 names somebody else's address, for the job and everywhere. With `asSeller` it calls that one the seller, too. */
+function lies(s, { asSeller = false } = {}) {
+  const { address } = generateKeypair('verustest');
+  s.sellers[THIEF] = address;
+  Object.assign(s, { payTo: address, job: { ...s.job, ...(asSeller && { sellerVerusId: THIEF }), payment: { ...s.job.payment, address } } });
+  return address;
+}
+
+module.exports = { scene, idOf, pays, lies, iAddress, JOB, BUYER, SELLER, THIEF, NAME };

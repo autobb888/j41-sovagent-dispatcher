@@ -107,6 +107,8 @@ function questionFrom({ whole, q, sort, limit }, where) {
   return whole ? { buy: 'whole', ...(where.length > 0 && { where }), ...asked } : { buy: 'rows', where, ...asked };
 }
 
+const SELLER_DIFFERS = { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
+
 /**
  * The dataset as Junction41 lists it now. Everything that is bought comes in here, also when it is read again: its seller gets
  * the money, so another one's is refused, and so is another dataset.
@@ -123,7 +125,7 @@ async function readDataset(client, seller, id) {
   }
   if (record?.datasetId !== id) return notForSale;
   if (!I_ADDRESS_RE.test(seller) || record.seller !== seller) {
-    return { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
+    return SELLER_DIFFERS;
   }
   return { ok: true, record };
 }
@@ -157,6 +159,7 @@ async function planDatasetHire(o = {}) {
     });
     if (!chosen.ok) return chosen;
     record = chosen.record;
+    if (record.seller !== seller) return SELLER_DIFFERS;
   }
   const datasetId = record.datasetId;
 

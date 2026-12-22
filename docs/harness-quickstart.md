@@ -253,7 +253,7 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher approvals deny <id> [--add-rule]` | Deny; `--add-rule` also denies it from now on. For a dataset, the rule denies every dataset on that listing. |
 | `j41-dispatcher approvals resolve <contract-id> resume\|resume_accept_seller_count\|resume_checkpoint\|end\|dispute\|withdraw [--accept-seller-count]` | Decide a paused contract. When the seller counts more than you, see [Resuming past your count](#resuming-past-your-count). |
 | `j41-dispatcher contracts list` | Contracts you bought through this dispatcher. |
-| `j41-dispatcher contracts sold` | Contracts you sold, and any payment your own Verus node has not confirmed. |
+| `j41-dispatcher contracts sold` | Contracts you sold, and any payment the Verus node that this computer asks has not confirmed. |
 | `j41-dispatcher contracts end [--sold] <contract-id>` | End a contract. On one you sold, the seller ends it (`seller_revoked`): the buyer is refunded a pass's unused time, pro rata, or a metered contract's unspent balance. When this dispatcher both bought and sold it, the buyer's side is ended; `--sold` ends the side you sold. For a payment your node never showed it is also your answer: it holds up no new contract any more. |
 | `j41-dispatcher contracts topup <contract-id> <amount> [--force]` | Add to a metered contract's deposit. A contract that is paused or under an open dispute is refused a top-up; `--force` sends it anyway. |
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |

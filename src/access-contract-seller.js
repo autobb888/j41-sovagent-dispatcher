@@ -283,7 +283,7 @@ function createSellerEngine({
     // cannot make one.
     const behind = await behindBy(store.list(), now(), nodeLag);
     if (behind) {
-      log(`${tag(c.nonce)} answered full: this dispatcher's own Verus node is ${behind} blocks behind Junction41's, and payments wait for it (contracts sold says more)`);
+      log(`${tag(c.nonce)} answered full: the Verus node that this dispatcher asks is ${behind} blocks behind Junction41's, and payments wait for it (contracts sold says more)`);
       return answerFull(c);
     }
     // 3.
@@ -346,7 +346,7 @@ function createSellerEngine({
     if (stuck.has(c.buyer)) {
       // W3 (I1 b): a payment the node does not show holds up its own buyer. Not answered full: Junction41 then shows a model
       // listing as full to every buyer for 15 minutes. The request is kept nowhere: each reconcile asks it again while it lives.
-      log(`${tag(c.nonce)} the buyer's own payment for contract ${stuck.get(c.buyer).id} is not confirmed by this dispatcher's own Verus node (contracts sold says more)`);
+      log(`${tag(c.nonce)} the buyer's own payment for contract ${stuck.get(c.buyer).id} is not confirmed by the Verus node that this dispatcher asks (contracts sold says more)`);
       return fail(c.nonce, UNPAID);
     }
     if (!pred && held >= max) return answerFull(c);

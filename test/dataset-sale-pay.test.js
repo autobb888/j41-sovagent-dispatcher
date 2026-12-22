@@ -168,7 +168,7 @@ test('the seller has other keys than when they signed, or has revoked their iden
     const { world, id } = await changed(...over);
     const { result, naps } = await pay(world, id);
     assert.deepEqual([result.ok, result.code, result.step, naps], [false, 'PAY_SELLER_CHANGED', 'sealed', []], `${what}: ${result.message}`);
-    assert.equal(result.message, 'The seller\'s identity has changed since they signed for your data. Nothing was paid. This order ends by itself on 2099-12-18 15:04 UTC, and a new one works.');
+    assert.equal(result.message, 'The seller\'s identity has changed since they signed for your data. Nothing was paid. This order ends by itself on 2099-12-18 15:04 UTC, and you can order again after that.');
     nothingSent(world);
   }
   const revoked = await changed([undefined, { flags: 0x8000, primaryaddresses: [] }]);
@@ -180,7 +180,7 @@ test('the seller has other keys than when they signed, or has revoked their iden
     assert.equal(result.message, 'The seller has revoked their identity since they signed for your data. Nothing was paid. This order ends by itself on 2099-12-18 15:04 UTC. Order from another seller.');
     nothingSent(world);
   }
-  // Whether it is an older key is our own node's word. Without its answer nobody is accused.
+  // Whether it is an older key is the Verus node's word. Without its answer nobody is accused.
   const { world, id } = await changed([next]);
   let asked = 0;
   world.chain.lie = (identity) => { asked += 1; world.chain.down = asked === 1; return identity; }; // after the identity of now
@@ -206,8 +206,7 @@ test('another amount, fee, currency or address than was agreed to: nothing is pa
     'no fee': [(i) => { i.feePayment.amount = 0; }, 'PAY_INVOICE_DIFFERS'],
     'no amount': [(i) => { delete i.agentPayment; }, 'PAY_INVOICE_DIFFERS'],
     'another currency': [(i) => { i.currency = 'tBTC'; }, 'PAY_INVOICE_DIFFERS'],
-    'somebody else\'s address': [() => {}, 'PAY_ADDRESS_MISMATCH', ({ payment }) => { payment.address = newIdentity('x').address; }],
-    'somebody else\'s address for the fee': [(i) => { i.feePayment.address = newIdentity('x').address; }, 'PAY_ADDRESS_MISMATCH'],
+    'somebody else\'s address for the fee': [(i) => { i.feePayment.address = newIdentity('x').address; }, 'PAY_FEE_ADDRESS'],
     'another address than the order\'s': [(i, { world }) => { i.agentPayment.address = world.agent.iAddress; }, 'PAY_ADDRESS_MISMATCH'],
   };
   for (const [what, [change, code, before = () => {}]] of Object.entries(cases)) {
@@ -221,7 +220,7 @@ test('another amount, fee, currency or address than was agreed to: nothing is pa
   }
 });
 
-test('who is paid is the seller by our own node, whatever Junction41 says', async (t) => {
+test('who is paid is the seller by the Verus node that this computer asks, whatever Junction41 says', async (t) => {
   const thief = newIdentity('thief');
   const lies = {
     address: { data: { address: thief.address, iAddress: thief.iAddress } },
@@ -231,10 +230,13 @@ test('who is paid is the seller by our own node, whatever Junction41 says', asyn
     const { world, id, payment } = await ordered(t);
     payment.address = address;
     world.j41.before = async (what) => lies[what];
-    const { result } = await pay(world, id, { gate: () => assert.fail('it came as far as the spend limits') });
-    assert.deepEqual([result.ok, result.code], [false, 'PAY_ADDRESS_MISMATCH']);
-    assert.match(result.message, /^The address that Junction41 names isn't the seller's\. Nothing was paid\./);
-    nothingSent(world);
+    const said = [];
+    await pay(world, id, { say: (line) => said.push(line) });
+    // The key's address of the day of the order may be one that the seller has changed since: their identity's own is theirs for ever.
+    const [raw, ...more] = world.j41.network.broadcasts;
+    const isPaid = (to) => raw.includes(bs58check.decode(to).subarray(1).toString('hex'));
+    assert.deepEqual([more, isPaid(world.agent.iAddress), isPaid(address)], [[], true, false]);
+    assert.ok(said.some((l) => l.includes(`isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${world.agent.iAddress}.`)), said.join('\n'));
   }
   // Each of its own addresses, but not one of several keys that only count together.
   const second = newIdentity('second').address;
@@ -860,7 +862,7 @@ test('a payment may have gone out and its note is gone: no refusal says that not
     PAY_INVOICE_DIFFERS: ({ world }) => { world.j41.invoiced = (i) => { i.agentPayment.amount = 5; }; },
     PAY_MANIFEST_WRONG: ({ job }) => { job.signature = 'AAAA'; },
     PAY_SELLER_CHANGED: ({ world }) => { world.identities.add({ ...world.agent, address: newIdentity('next').address }, {}, 950); },
-    PAY_ADDRESS_MISMATCH: ({ payment }) => { payment.address = newIdentity('x').address; },
+    PAY_ADDRESS_MISMATCH: ({ world }) => { world.j41.invoiced = (i) => { i.agentPayment.address = newIdentity('x').address; }; },
     PAY_NOT_CHECKED: ({ world }) => { world.chain.down = true; },
     SPEND_DENIED: () => {},
     PAY_CURRENCY: ({ world }) => { const p = path.join(world.buyerDir, 'data-purchases', filesOf(world)[0]); const s = stateOf(world); fs.writeFileSync(p, JSON.stringify({ ...s, price: { ...s.price, currency: 'tBTC' } })); },

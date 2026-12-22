@@ -89,6 +89,8 @@ function assertAccessAllowed({ sellerKind, services, serviceType } = {}) {
   };
 }
 
+const { isFeeTooHigh } = require('./platform-fee');
+
 function isVerusAddr(s) {
   return typeof s === 'string' && /^[Ri][1-9A-HJ-NP-Za-km-z]{25,40}$/.test(s);
 }
@@ -113,7 +115,7 @@ function paymentOutputs(job, amount) {
   const feeAddr = job.payment.platformFeeAddress;
   const feeAmt = job.payment.feeAmount;
   if (feeAddr != null || feeAmt != null) {
-    if (!isVerusAddr(feeAddr) || !Number.isFinite(feeAmt) || feeAmt <= 0 || feeAmt > amt) {
+    if (!isVerusAddr(feeAddr) || !Number.isFinite(feeAmt) || feeAmt <= 0 || isFeeTooHigh(feeAmt, amt)) {
       throw new Error(`Refusing to pay implausible/malformed platform fee (amount=${feeAmt}, job=${amt}).`);
     }
     outputs.push({ address: feeAddr, amount: feeAmt });

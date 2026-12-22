@@ -204,6 +204,9 @@ test('a dataset of another seller is not the one that was asked for', async () =
     const plan = await planDatasetHire({ client: fakeClient([record({ seller: of })]), seller, dataset: 'orchard-2026' });
     assert.deepEqual([plan.ok, plan.code], [false, 'SELLER_DIFFERS'], `${seller} ${of}`);
   }
+  // Also the one that is chosen because the seller has no other.
+  const chosen = await planDatasetHire({ client: fakeClient([{ ...DEFAULT, seller: other }]), seller: SELLER, color: 'red' });
+  assert.deepEqual([chosen.ok, chosen.code], [false, 'SELLER_DIFFERS']);
 });
 
 test('a seller with two datasets needs --dataset (no auto-pick), and is told which', async () => {

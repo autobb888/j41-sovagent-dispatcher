@@ -71,7 +71,9 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
 const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, paymentOnFile, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('./older-payments');
-const { checkPaysSeller } = require('./seller-address');
+/** What --seller is for, in every command that pays for a job. */
+const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
+const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('./seller-address');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
@@ -3617,6 +3619,14 @@ program
     try {
       await agent.authenticate();
       const listing = await agent.client.getAgent(seller);
+      // Who the seller is, is settled here, before there is a job: every payment for it is held against this.
+      const typed = await sellerTyped({ typed: seller, withKeys: !!options.pay, height: chainHeightBy(agent.client) });
+      const notSettled = () => fail(typed.code, `${typed.message} No job was made.`, { retryable: typed.retryable });
+      if (!typed.ok && (options.pay || typed.code !== 'PAY_NOT_CHECKED')) notSettled();
+      const listed = listing.id || listing.verusId;
+      if (typed.ok && listed !== typed.who) {
+        fail('SELLER_DIFFERS', `Junction41 names another identity for ${untrusted(seller, 80)} than the Verus node, where it is ${shownIdentity(typed)}. No job was made, and nothing was paid. Type the seller's full name, like shop.agentplatform@, or the i-address.`);
+      }
       let service = null;
       if (options.service) {
         service = await agent.client.getService(options.service);
@@ -3636,7 +3646,8 @@ program
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
       if (datasetHire) {
-        flags.seller ||= listing.id || listing.verusId || seller;
+        if (!typed.ok) notSettled(); // it is ordered for this seller's key, whether it is paid now or not
+        flags.seller = typed.who;
         // Without a filter for a `default` dataset it is about one of a catalog, also where the list of them doesn't come.
         datasetPlan = await planDatasetHire(flags).catch(async (e) => ({
           ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...((isSale || !hasDatasetFilter(legacyTerms)) && await inWords(e)),
@@ -3746,7 +3757,8 @@ program
       }
       const description = options.description || (datasetHire ? 'Dataset hire' : ((service && service.description) || `Hire via dispatcher (${buyerAgentId})`));
       say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
-      say(`  Seller: ${listing.qualifiedName || listing.name || seller}  kind=${sellerKind || 'agent'}`);
+      say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
+      if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
       if (service) say(`  Service: ${service.id}  type=${serviceType || 'agent'}  listed=${service.price} ${service.currency || ''}`);
       if (datasetPlan) {
         const { printableText } = require('./hire.js');
@@ -3783,14 +3795,14 @@ program
       }
 
       if (!options.yes) {
-        const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay });
+        const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
         if (!ok) {
           console.log('Cancelled.');
           process.exit(0);
         }
       }
 
-      const sellerVerusId = listing.id || listing.verusId || seller;
+      const sellerVerusId = typed.ok ? typed.who : listed || seller;
       let job;
       if (datasetHire) {
         const { createDatasetHire } = require('./dataset-hire');
@@ -3816,18 +3828,23 @@ program
       }
       at.jobId = job.id;
       say(`✅ Job ${job.id} created (status=${job.status})`);
+      if (typed.ok && !keepSeller(DISPATCHER_DIR, job.id, { ...typed, amount })) {
+        fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
+      }
 
       let txid = null;
       let outputs = [];
       let stillPending = false;
       if (options.pay) {
-        outputs = paymentOutputs(job, amount);
         // For the seller that was typed, whoever Junction41 says that is.
-        const payee = await checkPaysSeller({ seller, payTo: job.payment && job.payment.address });
+        const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId: job.id, job, who: typed, height: chainHeightBy(agent.client) });
         if (!payee.ok) {
           const goOn = payee.code === 'PAY_NOT_CHECKED' ? ` Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}` : '';
           fail(payee.code, `Job ${job.id} is created, but not paid. ${payee.message}${goOn}`, { jobId: job.id, retryable: payee.retryable });
         }
+        if (payee.note) say(`   ${payee.note}`);
+        job = payee.job;
+        outputs = paymentOutputs(job, amount);
 
         // `hire --pay` is the ONLY money-broadcast site in the dispatcher with no spend gate
         // (refunds gate at cli.js:7669, the operator backfill at scripts/pay-jobs.js:107). Its
@@ -3837,12 +3854,12 @@ program
         // would silently break hires that work today. Gating that path too is filed, not done here.
         const autonomous = !!(options.json || headlessMainnetPay);
         if (autonomous) {
-          // expectedRecipients comes from Junction41's lookups of the seller, never from job.payment.address.
+          // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
           // Deriving the expected set from the value under test is what makes the existing
           // kind:'payment' check a tautology (2026-09-01 review, S6). Resolving independently
           // means a payment address the platform returned that is NOT one of the seller's own
           // on-chain addresses gets denied right here, before any money moves.
-          const sellerId = listing.id || listing.verusId || seller;
+          const sellerId = typed.who;
           let payInfo = null;
           try {
             payInfo = await agent.client.getAgentPaymentAddress(sellerId);
@@ -3851,7 +3868,7 @@ program
               `Cannot resolve the seller's on-chain address to authorise payment: ${e.message}`,
               { jobId: job.id });
           }
-          const fallback = [payInfo && payInfo.address, payInfo && payInfo.iAddress, listing.payaddress];
+          const fallback = [payee.who, payInfo && payInfo.address, payInfo && payInfo.iAddress, listing.payaddress];
           const expected = await loadSellerRecipientSet(agent.client, sellerId, fallback);
           if (!expected.length) {
             fail('RECIPIENT_UNRESOLVED',
@@ -3914,8 +3931,8 @@ program
           status: job.status,
           buyer: { agentId: buyerAgentId, identity: keys.identity, iAddress: keys.iAddress || null },
           seller: {
-            id: listing.id || listing.verusId || seller,
-            name: listing.qualifiedName || listing.name || null,
+            id: sellerVerusId,
+            name: (typed.ok && typed.name) || listing.qualifiedName || listing.name || null,
             kind: sellerKind || 'agent',
           },
           serviceId: options.service || null,
@@ -4151,6 +4168,7 @@ program
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
+  .option('--seller <name or i-address>', SELLER_OPTION)
   .action(buyerAction('PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
@@ -4163,12 +4181,12 @@ program
         '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
     }
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
-    const job = await agent.client.getJob(jobId);
+    let job = await agent.client.getJob(jobId);
     if (!job || !job.id) fail('PAY_NOT_PAYABLE', `Job ${jobId} not found.`);
     at.jobId = job.id;
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
     const autonomous = !!(options.json || headlessMainnetPay);
-    if (isSealedSale(job)) {
+    if (isSealedSale(job) || isBoughtHere(buyerAgentId, job.id)) {
       await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
       return;
     }
@@ -4210,22 +4228,27 @@ program
     if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason, { jobId: job.id });
     const amount = job.amount;
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
-    const outputs = paymentOutputs(job, amount);
-    const payee = await checkPaysSeller({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    const payee = await payeeOf({
+      dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: !options.yes, isWhole: true, height: parts.height,
+    });
     if (!payee.ok) fail(payee.code, payee.message, { jobId: job.id, retryable: payee.retryable });
+    if (payee.note) say(payee.note);
+    job = payee.job;
+    const outputs = paymentOutputs(job, amount);
     if (!options.yes) {
       const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
       const [price, fee = 0] = outputs.map((o) => o.amount);
       const amountText = fee ? `${coins(price + fee)} (${coins(price)} to the seller, and a fee of ${coins(fee)})` : coins(price);
-      const ok = await confirmHire({ amountText, pay: true, undone: 'nothing was paid' });
+      const ok = await confirmHire({ amountText, pay: true, to: payee.text, undone: 'nothing was paid' });
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
+    payee.keep();
     if (autonomous) {
       const sellerId = job.sellerVerusId || job.seller;
       let payInfo = null;
       try { payInfo = await agent.client.getAgentPaymentAddress(sellerId); }
       catch (e) { fail('RECIPIENT_UNRESOLVED', `Cannot resolve seller address: ${e.message}`, { jobId: job.id }); }
-      const fallback = [payInfo && payInfo.address, payInfo && payInfo.iAddress];
+      const fallback = [payee.who, payInfo && payInfo.address, payInfo && payInfo.iAddress];
       const expected = await loadSellerRecipientSet(agent.client, sellerId, fallback);
       if (!expected.length) fail('RECIPIENT_UNRESOLVED', 'No on-chain address for the seller.', { jobId: job.id });
       const g = gateExternalSend({
@@ -5224,6 +5247,7 @@ program
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for an extension of this job can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
+  .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('EXTEND_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5265,13 +5289,14 @@ program
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
         ...opts,
       }),
-      confirm: ({ amountText }) => askYes(pay
-        ? `Extend job ${jobId} for ${amountText}? If the seller approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
+      say,
+      confirm: ({ amountText, payee }) => askYes(pay
+        ? `Extend job ${jobId} for ${amountText}? If the seller, ${payee.text}, approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
         : `Ask the seller to extend job ${jobId} for ${amountText}? Nothing is paid yet. (y/N) `),
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
-      checkPayee: checkPaysSeller,
+      payeeFor: payeeFor({ jobId, options, client: agent.client }),
     });
     warnOfOthers(result);
     // Once the answer is written, and only if it was: one nobody could read is given again next time.
@@ -5445,6 +5470,7 @@ program
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for the rework can never go through any more. Without it the command says from when on')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
+  .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REWORK_PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5474,9 +5500,10 @@ program
       notesDir: reworkNotes(PAYMENT_NOTES_DIR, jobId),
       stamps: walletStamps(buyerAgentId),
       freeWallet: () => resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId)),
-      confirm: ({ amount, fee, total, legs }) => askYes(`Pay ${legs.agent && legs.fee ? `${total} (${amount} to the seller, and a fee of ${fee})`
-        : legs.agent ? `${amount} to the seller (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`} for the rework of job ${jobId} from your wallet? A payment can't be taken back. (y/N) `),
-      checkPayee: checkPaysSeller,
+      say,
+      confirm: ({ amount, fee, total, legs, payee }) => askYes(`Pay ${legs.agent && legs.fee ? `${total} (${amount} to ${payee.text}, and a fee of ${fee})`
+        : legs.agent ? `${amount} to ${payee.text} (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`} for the rework of job ${jobId} from your wallet? A payment can't be taken back. (y/N) `),
+      payeeFor: payeeFor({ jobId, options, client: agent.client }),
       recordSendOutcome,
       gateExternalSend,
     });
@@ -6063,10 +6090,10 @@ program
   }));
 
 /** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
-function confirmHire({ amountText, pay, undone }) {
+function confirmHire({ amountText, pay, to = null, undone }) {
   return askYes(pay
-    ? `Broadcast dual payment of ${amountText}? This spends the buyer's wallet. (y/N) `
-    : `Create this job for ${amountText} without paying yet? (y/N) `, { undone });
+    ? `Broadcast dual payment of ${amountText}${to ? ` to ${to}` : ''}? This spends the buyer's wallet. (y/N) `
+    : `Create this job for ${amountText}${to ? ` with ${to}` : ''} without paying yet? (y/N) `, { undone });
 }
 
 /**
@@ -10778,6 +10805,8 @@ program
   .command('pay-shielded <agent-id> <job-id>')
   .description('Pay an accepted hire from one shielded note when the API allows it')
   .option('--yes', 'Prove and broadcast')
+  .option('--seller <name or i-address>', SELLER_OPTION)
+  .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--lightwalletd <host:port>', 'Verus lightwalletd gRPC address')
   .option('--json', 'Print the result as JSON')
   .action(async (agentId, jobId, options) => {
@@ -10786,13 +10815,13 @@ program
     const { readLocalZAddress, deriveIdentityAddress } = require('./z-address-run');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const {
-      transparentPayAddress,
       prepareShieldedHire,
-      spendPreparedHire,
+      buildPreparedHire,
+      shieldedParts,
+      sendBuilt,
       proveHireSpend,
       broadcastShieldedHex,
       versionFeatures,
-      shieldedPayLine,
     } = require('./hire-shield-run');
     const hidden = new Set(['seed', 'seedhex', 'extskhex', 'dfvkhex', 'ivk', 'wif', 'spendingkey']);
     const finish = (result, seedHex) => {
@@ -10802,7 +10831,9 @@ program
         if (key === 'message') {
           let message = String(value || '');
           const seed = String(seedHex || '').toLowerCase();
-          if ((seed && message.toLowerCase().includes(seed)) || /[0-9a-f]{64,}/i.test(message)) {
+          // The id of the payment is all that may be as long as a key.
+          const rest = [result.txid, result.otherTxid, result.openTxid].reduce((text, id) => (/^[0-9a-f]{64}$/.test(id) ? text.split(id).join('...') : text), message);
+          if ((seed && message.toLowerCase().includes(seed)) || /[0-9a-f]{64,}/i.test(rest)) {
             message = 'The shielded hire failed.';
           }
           safe.message = message;
@@ -10817,7 +10848,9 @@ program
         if (safe.note && Number.isSafeInteger(safe.note.valueSats)) console.log(`note ${safe.note.valueSats}`);
         if (Number.isSafeInteger(safe.minerFeeSats)) console.log(`miner ${safe.minerFeeSats}`);
         if (Number.isSafeInteger(safe.changeSats)) console.log(`change ${safe.changeSats}`);
+        if (typeof safe.seller === 'string') console.log(`seller ${safe.seller}`);
         console.log(safe.code || (safe.ok ? 'ok' : 'SHIELDED_HIRE_FAILED'));
+        if (safe.message) console.error(safe.message);
       }
       process.exit(safe.ok ? 0 : 1);
     };
@@ -10840,7 +10873,7 @@ program
     // Junction41 may not have what `pay` sent on record, and show the job as unpaid.
     const paid = await paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: agentId }).catch((e) => ({ code: 'SHIELDED_HIRE_FAILED', message: `${e.message}. Nothing was sent.` }));
     if (paid && paid.code) finish({ ok: false, code: paid.code, message: paid.message });
-    if (paid) finish({ ok: false, code: 'PAY_PENDING', message: `A payment for this job ${paid.txid ? 'went' : 'may have gone'} out already. Nothing was sent now. To see which, and how it ended: j41-dispatcher pay ${agentId} ${jobId}` });
+    if (paid && !paid.isShielded) finish({ ok: false, code: 'PAY_PENDING', message: `A payment for this job ${paid.txid ? 'went' : 'may have gone'} out already. Nothing was sent now. To see which, and how it ended: j41-dispatcher pay ${agentId} ${jobId}` });
     const lightwalletdUrl = options.lightwalletd || process.env.J41_LIGHTWALLETD || '';
     const paramsDir = path.join(J41_DIR, 'sapling');
     let agent;
@@ -10864,26 +10897,31 @@ program
         if (!(error && (error.statusCode === 404 || error.code === 'Z_ADDRESS_NOT_SET'))) throw error;
       }
       const job = await agent.client.getJob(jobId);
-      if (isSealedSale(job)) {
-        if (!options.json) console.error(PAY_SEPARATELY);
+      if (isSealedSale(job) || isBoughtHere(agentId, jobId)) {
         finish({ ok: false, code: 'PAY_SEPARATELY', message: PAY_SEPARATELY });
       }
+      const broadcast = (hex) => broadcastShieldedHex({ lightwalletdUrl, hex });
+      const parts = shieldedParts({
+        dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, broadcast,
+        askPlatform: () => paidByNow(agent.client, job.id),
+        sign: (line) => signMessage(keys.wif, line, 'verustest'),
+        post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
+        more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '',
+      });
+      const ended = (r) => finish(r.ok ? { ...r, code: 'SHIELDED_HIRE_SUBMITTED' } : { ok: false, code: r.code, txid: r.txid || undefined, message: r.message });
+      // One that was started before is finished first, as in `pay`: reported, or the same one is sent again.
+      if (paid && options.yes !== true) finish({ ok: false, code: 'PAY_PENDING', message: `A payment for this job ${paid.txid ? 'went' : 'may have gone'} out already. Nothing was sent now. To see how it ended: ${parts.hint.report}` });
+      const earlier = options.yes === true ? await resumeJobPayment(parts) : null;
+      if (earlier && !(options.payAgain && earlier.mayPayAgain)) ended(earlier);
       const qrBody = await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/payment-qr?type=combined`);
       const qr = qrBody && qrBody.data ? qrBody.data : qrBody;
-      let sellerAddress = qr && qr.agentPayment && qr.agentPayment.address;
-      if (typeof sellerAddress === 'string' && sellerAddress.startsWith('i')) {
-        let looked = null;
-        try {
-          const body = await agent.client.request('GET', `/v1/agents/${encodeURIComponent(sellerAddress)}/payment-address`);
-          looked = body && body.data ? body.data : body;
-        } catch {
-          finish({ ok: false, code: 'BAD_SCRIPT' });
-        }
-        sellerAddress = transparentPayAddress(sellerAddress, looked);
-      }
-      if (typeof sellerAddress !== 'string' || !sellerAddress.startsWith('R')) {
-        finish({ ok: false, code: 'BAD_SCRIPT' });
-      }
+      // Who gets the money, and at which address, says the Verus node, as in `pay`. A shielded note can only pay the address of a key.
+      const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: options.yes !== true, isWhole: true, onlyKeys: true, height: parts.height });
+      if (!payee.ok) finish({ ok: false, code: payee.code, message: payee.message });
+      const { feeAddressProblem } = require('./platform-fee');
+      const badFee = feeAddressProblem(qr && qr.feePayment && qr.feePayment.address);
+      if (badFee) finish({ ok: false, code: 'PAY_FEE_ADDRESS', message: `${badFee} Nothing was paid.` });
+      const sellerAddress = payee.address;
       const qrForSpend = qr && qr.agentPayment
         ? { ...qr, agentPayment: { ...qr.agentPayment, address: sellerAddress } }
         : qr;
@@ -10924,6 +10962,7 @@ program
         finish({
           ok: true,
           code: 'SHIELDED_HIRE_READY',
+          seller: payee.text,
           labourAddress: sellerAddress,
           note: prepared.note,
           minerFeeSats: Number(prepared.plan.feeSats),
@@ -10934,7 +10973,7 @@ program
       const ready = await ensureParams(paramsDir);
       if (!ready.ok) finish(ready);
       const stored = readStoredAccount(accountFile(AGENTS_DIR, agentId));
-      const spent = await spendPreparedHire({
+      const built = await buildPreparedHire({
         seedHex: stored.seedHex,
         plan: prepared.plan,
         note: prepared.note,
@@ -10945,26 +10984,13 @@ program
           plan: prepared.plan,
           note: prepared.note,
         }),
-        broadcast: (hex) => broadcastShieldedHex({ lightwalletdUrl, hex }),
-        sign: (line) => signMessage(keys.wif, line, 'verustest'),
-        post: async (body) => {
-          if (!body || Object.keys(body).length !== 2 || !body.txid || !body.signature) {
-            throw new Error('Refusing to post a shielded payment that is not { txid, signature }.');
-          }
-          return agent.client.request('POST', `/v1/jobs/${encodeURIComponent(jobId)}/payment-shielded`, {
-            txid: body.txid,
-            signature: body.signature,
-          });
-        },
-        line: (txid) => shieldedPayLine({
-          jobHash: job.jobHash,
-          txid,
-          sellerIAddress: job.sellerVerusId,
-          labourSats: Number(prepared.plan.transparentOutputs[0].valueSats),
-          feeSats: Number(prepared.plan.transparentOutputs[1].valueSats),
-        }),
       });
-      finish(spent, stored.seedHex);
+      payee.keep();
+      const { transparentOutputs: [labour, fee] } = prepared.plan;
+      ended(await payJobOnce({
+        ...parts, again: Boolean(earlier), send: sendBuilt(built, broadcast),
+        outputs: [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }],
+      }));
     } catch (error) {
       const code = (error && error.code) || 'SHIELDED_HIRE_FAILED';
       finish({ ok: false, code, message: error && error.message ? error.message : '' });
@@ -14250,7 +14276,7 @@ async function drainPendingRefundsOnce(state, opts = {}) {
 
   console.log(`\n⚠️  ${isStartup ? 'Startup' : 'Periodic'} refund drain: ${approvedIds.length} approved refund(s) to send` +
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : '') +
-    (heldCount > 0 ? ` (${heldCount} held until your own node shows the payment — \`refunds list\` says why)` : ''));
+    (heldCount > 0 ? ` (${heldCount} held until the Verus node that this computer asks answers for them — \`refunds list\` says why)` : ''));
 
   for (const [i, jobId] of approvedIds.entries()) {
     if (overBudget()) {
@@ -14602,7 +14628,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
   return null;
 }
 
-// ── W3 (I1 d): a contract refund is sent only while the seller's own Verus node shows the money ──
+// ── W3 (I1 d): a contract refund is sent only while the Verus node that the seller's computer asks shows the money ──
 
 const { createRefundCheck, refundBooks, recheckDue: contractRefundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
@@ -15767,7 +15793,7 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   const _unsent = results.filter(r => r.entry && r.entry.status === 'approved' && !r.entry.held).length;
   const _held = results.length - _sent - _unsent - _noMoney;
   console.log(`[refunds] approve-all: ${_sent} sent, ${_unsent} approved but NOT yet sent, ${_held} held for review`
-    + (_noMoney ? `, ${_noMoney} held because your own node does not show the payment (\`refunds list\` says why)` : ''));
+    + (_noMoney ? `, ${_noMoney} held because of what the Verus node that this computer asks says (\`refunds list\` says why)` : ''));
   if (_unsent > 0) {
     // "processed N entries" counted a deferral as a success. It is not one — the
     // buyer has not been paid.
@@ -22049,6 +22075,17 @@ async function waitWalletPendingUnlink(client, agentId, {
 
 const PAYMENT_NOTES_DIR = path.join(DISPATCHER_DIR, 'payments');
 
+/** How far the chain is, by Junction41: a Verus node that is far behind that isn't believed. */
+const chainHeightBy = (client) => async () => (await client.getChainInfo()).blockHeight;
+
+/** Who is paid for something on top of a job's price, an extension or the invoice for a rework (seller-address.js). */
+const payeeFor = ({ jobId, options, client }) => (job) => payeeOf({
+  dir: DISPATCHER_DIR, jobId, job, named: options.seller, mayAsk: !options.yes, height: chainHeightBy(client),
+});
+
+/** Data that was ordered from here, whatever Junction41 calls that job. */
+const isBoughtHere = (buyerAgentId, jobId) => require('./data-purchase-files').readPurchases(path.join(AGENTS_DIR, buyerAgentId)).some((s) => s?.jobId === jobId);
+
 /** An agent's wallet stamp, as payJobOnce (src/hire-payment.js) uses it. */
 function walletStamps(agentId) {
   return {
@@ -23153,7 +23190,7 @@ program
   .description('Refund approval queue — actions: list (default) | approve <job-id>|--all | reject <job-id> | report <id> <txid> (a refund that was paid) | unblock <job-id> (a blocked send that did NOT arrive)')
   .option('--all', 'list: include refunded/rejected; approve: approve every pending_approval entry')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
-  .option('--pay-unconfirmed', 'approve <id>: send this one held refund although your own Verus node does not show the buyer\'s payment')
+  .option('--pay-unconfirmed', 'approve <id>: send this one held refund although the Verus node that this computer asks does not show the buyer\'s payment')
   .option('--reason <text>', 'reject: rejection reason', 'owner-rejected')
   .action(async (action, jobId, reportTxid, options) => {
     await ensureKeystoreUnlockedIfEncrypted();

@@ -1,0 +1,35 @@
+'use strict';
+// Preloaded into `pay-shielded` by its tests: a shielded account with one note, a prover that takes no minute, and a
+// lightwalletd that is the fake Junction41 (POST /lwd). What is planned, checked, noted and reported is the command's own.
+const Module = require('node:module');
+const real = Module._load;
+const HEX = 'ab'.repeat(43);
+class LightwalletdClient {
+  async getLatestHeight() { return Number(process.env.LWD_HEIGHT || 1000); }
+  async sendTransaction(hex) {
+    const r = await fetch(`${process.env.J41_API_URL}/lwd`, { method: 'POST', body: JSON.stringify({ hex }), headers: { 'Content-Type': 'application/json' } });
+    return r.ok ? { errorCode: 0 } : { errorCode: -25, errorMessage: 'the spend was rejected' };
+  }
+  close() {}
+}
+const sapling = {
+  verifyCanonicalParams: async () => {},
+  deriveSaplingAccount: async () => ({ extskHex: 'cd'.repeat(169) }),
+  // The outputs can be read from it, and no two of them are the same.
+  buildShieldedSpend: async (_lwd, _prove, { transparentOutputs }) => ({ hex: Buffer.from(JSON.stringify({ outs: transparentOutputs.map((o) => [o.scriptHex, String(o.valueSats)]), at: process.hrtime.bigint().toString() })).toString('hex') }),
+};
+const fakes = {
+  './shield-live': (m) => ({
+    ...m, readStoredAccount: () => ({ seedHex: 'ef'.repeat(64) }), ensureParams: async () => ({ ok: true }), readParams: () => ({}),
+    scanNotes: async () => ({ notes: [{ txid: '11'.repeat(32), outputIndex: 1, valueSats: 900_000_000, height: 4 }] }),
+    loadLibrary: async () => ({ sapling, LightwalletdClient }),
+  }),
+  './z-address-run': (m) => ({ ...m, readLocalZAddress: async () => ({ ok: true, addressHex: HEX, changeAddress: 'zs1testchange', birthdayHeight: 1 }) }),
+};
+const made = {};
+Module._load = function load(request, ...more) {
+  const m = real.call(this, request, ...more);
+  if (!fakes[request]) return m;
+  made[request] ||= fakes[request](m);
+  return made[request];
+};

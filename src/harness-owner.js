@@ -311,7 +311,7 @@ function closingOf(c) {
   const last = cp && cp.seq > 0 ? { units: cp.units ?? null, price: cp.price ?? null } : null;
   return c.closingFailed ? { status: 'not_signed', reason: c.closingFailed.reason || null, last } : { status: c.settledAt ? 'not_signed' : 'being_made', last };
 }
-// W3 (I1 a): a payment that the seller's own Verus node does not show, in the words every owner view prints (the CLI, the
+// W3 (I1 a): a payment that the Verus node that the seller's computer asks does not show, in the words every owner view prints (the CLI, the
 // operator screen, the web page). `at` is now, in seconds. null: nothing to say.
 const lasted = (s) => { const n = Math.max(1, Math.floor(s / 60)); return n < 120 ? `${n} minute${n === 1 ? '' : 's'}` : `${Math.floor(n / 60)} hours`; };
 /** The contract this dispatcher bought: what its seller answers (the engine's `refusing`), once the owner has been told. */
@@ -321,7 +321,7 @@ function unconfirmedBought(c) {
   const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
   return {
     txids, since: r.unconfirmedSince,
-    text: `The seller answers no calls: the seller's own Verus node has not confirmed your payment (${txids.join(', ')}): it had waited ${lasted(lastAnswered(c).at - r.unconfirmedSince)} for it ${lastAnswered(c).text}. Junction41 has the payment: do not pay again. `
+    text: `The seller answers no calls: the Verus node that the seller's computer asks has not confirmed your payment (${txids.join(', ')}): it had waited ${lasted(lastAnswered(c).at - r.unconfirmedSince)} for it ${lastAnswered(c).text}. Junction41 has the payment: do not pay again. `
       + `Calls work once that node shows it. An honest seller ends the contract after an hour, and Junction41 works out your refund; to end it yourself: contracts end ${c.id}`,
   };
 }
@@ -346,7 +346,7 @@ function unconfirmedSold(c, at, behind) {
   const txids = held.map(([t]) => t);
   return {
     txids, since, closed,
-    text: `${live ? '' : 'This contract is over. '}Your own Verus node has not confirmed the payment that Junction41 reports (${txids.join(', ')}) for ${lasted(at - since)}. Check that it is running and in sync. `
+    text: `${live ? '' : 'This contract is over. '}The Verus node that this computer asks has not confirmed the payment that Junction41 reports (${txids.join(', ')}) for ${lasted(at - since)}. Check that it is running and in sync. `
       + (live ? 'Calls that only this payment would pay for are refused, and after an hour the contract is ended. ' : '')
       + 'A refund of money your node has not seen is held until it does, or until you approve it: refunds list'
       + (closed === 'all' ? `. Your node is ${behind} blocks behind Junction41's, so no new contract is accepted from anyone until it has caught up` : '')

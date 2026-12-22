@@ -142,12 +142,12 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
  * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
  * What is paid is the amount asked for here, whatever an answer says. Call the result's `told()` once it has been
- * printed: until then the next run gives the same result instead of buying again. `checkPayee` is checkPaysSeller (seller-address.js).
+ * printed: until then the next run gives the same result instead of buying again. `payeeFor(job)` is payeeOf (seller-address.js).
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
-  checkPayee, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  payeeFor, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
@@ -291,14 +291,18 @@ async function runBuyerExtend({
     const held = await waitOldPending({ stamps, wait, force: Boolean(force), resolvePending, clock: now, pause: sleep, waitMs, pollMs });
     if (held) return refuse(held.code, held.reason, null, { retryable: true });
   }
+  let payee = null;
   if (pay) {
-    const payee = await checkPayee({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    payee = await payeeFor(job);
     if (!payee.ok) return refuse(payee.code, payee.message, ext, { retryable: payee.retryable });
+    if (payee.note && say) say(payee.note);
+    job = payee.job; // with the address that is paid
   }
   if (!yes && typeof confirm === 'function') {
-    const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay) });
+    const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay), payee });
     if (!ok) return { ok: true, cancelled: true };
   }
+  if (payee) payee.keep();
 
   ext = ext || unpaidRequest(list, job, amt);
   if (!ext) {
@@ -371,7 +375,7 @@ async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn }
       return { code: 'RECIPIENT_UNRESOLVED', message: `Cannot resolve seller address: ${e.message}` };
     }
   }
-  const expected = await loadSellerRecipientSet(client, sellerId, [payInfo && payInfo.address, payInfo && payInfo.iAddress]);
+  const expected = await loadSellerRecipientSet(client, sellerId, [sellerId, payInfo && payInfo.address, payInfo && payInfo.iAddress]);
   if (!expected.length) return { code: 'RECIPIENT_UNRESOLVED', message: 'No on-chain address for the seller.' };
   const amount = Number(ext.amount);
   // The ledger counts every payment of the job: the hire and settled extensions (in job.amount), those still on their way,

@@ -169,7 +169,7 @@ function lastAnswered(c) {
 }
 
 /**
- * Fix round 2 (W3): a seller whose own Verus node does not show a payment of this buyer's leaves every new request of that
+ * Fix round 2 (W3): a seller whose Verus node does not show a payment of this buyer's leaves every new request of that
  * buyer unanswered (access-contract-seller.js), also once the contract the payment was for is over. `records`: one buyer's
  * contracts. What the owner is told of it: {txids, since, text}, or null when no payment to this seller stood unconfirmed
  * at its last answer, or it has taken a request since that it would have left unanswered.
@@ -183,7 +183,7 @@ function unconfirmedWith(records, seller) {
   const txids = [c.txid, ...(c.topups || []).map((t) => t && t.txid)].filter(Boolean);
   return {
     txids, since,
-    text: `The seller's own Verus node has not confirmed your payment (${txids.join(', ')}) for contract ${c.id}: so it was ${lastAnswered(c).text}. Until it does, that seller leaves your new requests unanswered, and they end seller_unavailable. `
+    text: `The Verus node that the seller's computer asks has not confirmed your payment (${txids.join(', ')}) for contract ${c.id}: so it was ${lastAnswered(c).text}. Until it does, that seller leaves your new requests unanswered, and they end seller_unavailable. `
       + 'Junction41 has that payment: do not pay again.',
   };
 }

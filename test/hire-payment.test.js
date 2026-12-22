@@ -715,8 +715,8 @@ test('a new payment is possible only 10 blocks after its last one, when the netw
   assert.equal(noteOf(dir).gone.times, 1);
   assert.equal(await at(LAST + 10), false, 'the same height again does not count');
   assert.equal(await at(LAST + 10), false);
-  assert.equal(await at(LAST + 9), false, 'nor does a lower one');
-  assert.equal(noteOf(dir).gone.times, 1);
+  assert.deepEqual([await at(LAST + 9), noteOf(dir).gone], [false, undefined], 'one from before that starts the count again: a height was wrong');
+  assert.deepEqual([await at(LAST + 10), noteOf(dir).gone.times], [false, 1]);
   assert.equal(await at(LAST + 11, { orphaned: true }), false, 'a block that was dropped counts as not known');
   assert.deepEqual([await at(LAST + 11), noteOf(dir).gone.times], [false, 2], 'asked twice in one block, the count stays');
   const { r, sent } = await again(dir, { height: LAST + 12 });
@@ -777,6 +777,16 @@ test('one that is dead stays dead, also while nobody answers, and is not sent ag
   }
   const seen = await again(dir, { height: LAST + 13, knows: new Set([TXID]) });
   assert.equal(seen.r.ok, true, 'and if it is there after all, it is the payment');
+});
+
+test('a true height between false ones starts the count again: two false answers aren\'t added to the first', async () => {
+  const dir = tmp();
+  named(dir);
+  for (const height of [LAST + 500, LAST - 20, LAST + 501, LAST - 19, LAST + 502, LAST - 18]) {
+    const { r, sent } = await again(dir, { height }, { again: true });
+    assert.deepEqual([r.mayPayAgain, sent], [false, false], String(height - LAST));
+  }
+  assert.equal(noteOf(dir).gone, undefined, 'its last block is still to come');
 });
 
 test('an answer about the chain that is no height counts for nothing', async () => {

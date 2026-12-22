@@ -26,6 +26,11 @@ test('stated fee → agent + fee outputs, exact BigInt sats', () => {
   assert.equal(p.outputs[1].amountSats, 50000000); // 0.5 VRSC
 });
 
+test('a fee of more than 5 % is never sent', () => {
+  const of = (feeAmount) => planPayJob({ amount: '10', payment: { address: 'iAGENT', feeAmount } }, { platformFeeAddress: 'iFEE' }).gate.allowed;
+  assert.deepEqual([of('0.5'), of('0.51'), of('10')], [true, false, false]);
+});
+
 test('a fee is stated but no fee address configured → denied (never send an orphan fee)', () => {
   const p = planPayJob({ amount: '10', payment: { address: 'iAGENT', feeAmount: '0.5' } }, { platformFeeAddress: null });
   assert.equal(p.gate.allowed, false);
@@ -53,6 +58,7 @@ const { payOneJob } = require('../scripts/pay-jobs.js');
 const PJ_TX = 'ab'.repeat(32);
 const PJ_TX2 = 'cd'.repeat(32);
 const ME = { identity: 'me@', iAddress: 'iMe' };
+const AGENT = 'iAgentAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 const fs = require('fs');
 const os = require('os');
@@ -65,7 +71,7 @@ function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: 
   let recorded = null;
   const plan = record.slice();
   const client = {
-    async getJob(id) { return { id, amount: '10', status: 'requested', buyerVerusId: ME.iAddress, sellerVerusId: 'iAGENT', ...job, payment: { address: 'iAGENT', ...(job.payment || {}), ...(recorded ? { txid: recorded } : {}) } }; },
+    async getJob(id) { return { id, amount: '10', status: 'requested', buyerVerusId: ME.iAddress, sellerVerusId: AGENT, ...job, payment: { address: AGENT, ...(job.payment || {}), ...(recorded ? { txid: recorded } : {}) } }; },
     async getTxStatus(txid) { return { txid, confirmations: 1 }; },
     async getChainInfo() { return { blockHeight: 1000 }; },
     async recordPaymentCombined(jobId, txid) {
@@ -80,7 +86,7 @@ function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: 
     send: async (o, onBuilt) => { calls.push('send'); await onBuilt(PJ_TX, { rawhex: '00', expiryHeight: 1060 }); return send(o); },
     jobId: 'job-pj-1',
     notesDir: run.dir,
-    checkPayee: async () => ({ ok: true }),
+    seller: AGENT,
     gateExternalSend: (a) => { gate.push(a); return { allowed: true }; },
     recordSendOutcome: (l) => outcomes.push(l),
     log: () => {}, logError: () => {},

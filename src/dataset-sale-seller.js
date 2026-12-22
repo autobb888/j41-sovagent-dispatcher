@@ -19,7 +19,7 @@
  *   declined, over (it ended without us)                      nothing
  *
  * Junction41 isn't trusted with the address, the price or the question: they count as the buyer signed them, and whose
- * signature it is says the dispatcher's own chain source.
+ * signature it is says the Verus node that this computer asks.
  *
  * Only what is read and wrong, or isn't there, is a reason to decline. What can't be read, and what Junction41 or the
  * chain don't say, may be different in an hour: the sale waits.

@@ -86,7 +86,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'extend-'));
 /** The payer's side: its wallet stamp and the notes of this job's extensions. */
 function payer({ stamp = null, dir = tmp() } = {}) {
   const stamps = { now: stamp, all: [], load: () => stamps.now, save: (r) => { stamps.now = r; stamps.all.push(r); }, clear: () => { stamps.now = null; stamps.all.push('cleared'); } };
-  return { checkPayee: async () => ({ ok: true }), stamps, notesDir: dir, buyerAgentId: 'buyer-1', pollMs: 0, waitMs: 1000, sleep: async () => {} };
+  return { payeeFor: async (job) => ({ ok: true, job, text: 'the seller', keep: () => {} }), stamps, notesDir: dir, buyerAgentId: 'buyer-1', pollMs: 0, waitMs: 1000, sleep: async () => {} };
 }
 
 test('labour delivered is EXTEND_NOT_OPEN and never calls requestExtension', async () => {

@@ -167,7 +167,8 @@ const isDead = ({ gone }) => Boolean(gone) && gone.times >= DEAD_ANSWERS;
 function countGone({ gone, expiryHeight }, st, height) {
   if (isDead({ gone })) return gone;
   if (st !== 'gone' || height === null) return undefined;
-  if (height < expiryHeight + DEAD_AFTER_BLOCKS || (gone && height === gone.height)) return gone;
+  if (height < expiryHeight + DEAD_AFTER_BLOCKS) return undefined; // the higher one from before was wrong, or this one is
+  if (gone && height === gone.height) return gone;
   // A lower height than before: one of the two was wrong.
   return { times: gone && height > gone.height ? gone.times + 1 : 1, height };
 }
@@ -354,7 +355,7 @@ async function withTx(p, note, txid) {
 function takeOver(note, txid) {
   const { txid: before, at, expiryHeight, gone } = note;
   const ours = note.ours || (before && note.state !== 'named' && !note.otherTxid ? { txid: before, at, expiryHeight, gone } : undefined);
-  return { ...note, txid, rawhex: undefined, expiryHeight: undefined, gone: undefined, reportedAt: undefined, refused: undefined, isFinal: undefined, toldAt: undefined, ours };
+  return { ...note, txid, isShielded: undefined, rawhex: undefined, expiryHeight: undefined, gone: undefined, reportedAt: undefined, refused: undefined, isFinal: undefined, toldAt: undefined, ours };
 }
 
 /** The line for the spend limits that a send could not write is written by the next run. True if it still isn't. */
@@ -401,8 +402,26 @@ async function findOut(p, file, note) {
   return waiting(p, now, why, height, noMore);
 }
 
+/**
+ * A payment from a shielded note is sent again and reported in another way than one from the wallet, so the other command
+ * doesn't touch it. It says which one goes on, or that a new payment is possible. Null if it is this command's own.
+ */
+async function ofOtherWay(p, note) {
+  if (!note || note.broken || Boolean(note.isShielded) === Boolean(p.isShielded)) return null;
+  const isUp = isThere(await seen(p.lookup, note.txid));
+  if (p.platformTxid) return p.platformTxid === note.txid ? settledNote(note) : null; // as every other one that took the place of ours
+  if (isDead(note) && !isUp) return waiting(p, note, '', null);
+  const own = `j41-dispatcher ${note.isShielded ? `pay-shielded ${p.buyer} ${p.jobId} --yes` : `pay ${p.buyer} ${p.jobId}`}`;
+  return {
+    ok: false, code: 'PAY_PENDING', txid: note.txid || null, mayPayAgain: false,
+    message: `A payment for ${told(p).what} ${note.isShielded ? 'from a shielded note' : 'from the wallet'} may have gone out${note.txid ? ` (transaction ${note.txid})` : ''}. Nothing was sent now. Do not pay in another way. What became of it says: ${own}`,
+  };
+}
+
 async function resume(p, file) {
   const before = begun(file);
+  const other = await ofOtherWay(p, before);
+  if (other) return other;
   if (p.platformTxid && (!before || before.broken)) {
     return { ok: false, code: 'PAY_ALREADY_SENT', txid: p.platformTxid, mayPayAgain: false,
       message: `Junction41 already has a payment for ${told(p).what} (transaction ${p.platformTxid}). Nothing was sent now.` };
@@ -495,14 +514,14 @@ async function resumeJobPayment(p) {
 }
 
 /**
- * The payment that this machine sent for a job, or may have: {txid, isReported, isRefused}. Null if there is none, or if it can
+ * The payment that this machine sent for a job, or may have: {txid, isReported, isRefused, isShielded}. Null if there is none, or if it can
  * never go through any more. Sends and reports nothing. A result with `code` when it can't be said.
  */
 async function paymentOnFile(p) {
   const no = await takeOlder(p);
   if (no) return no;
   const note = begun(noteFile(p.dir, p.jobId));
-  return note && !isDead(note) ? { txid: note.txid || null, isReported: Boolean(note.reportedAt), isRefused: Boolean(note.refused) } : null;
+  return note && !isDead(note) ? { txid: note.txid || null, isReported: Boolean(note.reportedAt), isRefused: Boolean(note.refused), isShielded: Boolean(note.isShielded) } : null;
 }
 
 /**
@@ -517,6 +536,8 @@ async function adoptPayment({ txid, ...more }) {
   if (no) return no;
   return ofJob(p, async (file) => {
     const note = begun(file);
+    const other = await ofOtherWay(p, note);
+    if (other && !other.mayPayAgain) return { result: other };
     // One of ours that the network does not know makes room for the one that the owner found. It is not sent again for that.
     const isLost = note && isTracked(note) && !p.platformTxid && await seen(p.lookup, note.txid) === 'gone';
     if (!isLost && (p.platformTxid || (note && note.state === 'sent' && note.txid))) {
@@ -550,7 +571,7 @@ async function adoptPayment({ txid, ...more }) {
  * that may be live. `again` sends a new payment in place of one that can never go through; `force` ignores the stamp.
  * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
  * `send(onBuilt)` hands the signed transaction to onBuilt before it leaves, `resend(rawhex)` sends the same one again, and
- * `height()` gives the chain's. A caller without `resend` has a `send` that doesn't name its transaction.
+ * `height()` gives the chain's. `isShielded`: it is paid from a shielded note (hire-shield-run.js), not from the wallet. A caller without `resend` has a `send` that doesn't name its transaction.
  */
 async function payJobOnce(p) {
   await tidyUp(p);
@@ -591,7 +612,7 @@ async function send(p, file, replaces) {
     const plan = planHirePayment({ pending: before, now: Date.now(), force: Boolean(p.force) });
     if (!plan.ok) return { refused: { ok: false, code: plan.code, txid: null, retryable: true, message: plan.reason } };
   }
-  const note = { v: 1, jobId, buyer: p.buyer, outputs: p.outputs, amount: p.amount, legs: p.legs, state: p.resend ? 'building' : 'sending', txid: null, at: Date.now() };
+  const note = { v: 1, jobId, buyer: p.buyer, isShielded: p.isShielded || undefined, outputs: p.outputs, amount: p.amount, legs: p.legs, state: p.resend ? 'building' : 'sending', txid: null, at: Date.now() };
   // The old note is kept beside the new one, and there is no moment with no note.
   const old = replaces ? path.join(dir, `${jobId}.before-${retired(dir, jobId).length + 1}`) : null;
   if (old) fs.linkSync(file, old);
