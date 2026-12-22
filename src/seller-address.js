@@ -16,6 +16,7 @@
  * (its src/identity/verified-payaddress.ts), so it could allow nothing more.
  */
 const { TIP_SLACK } = require('./access-contract-keycheck');
+const { oneSpelling } = require('./job-id');
 const { partyOf, keepParty, isIAddress } = require('./job-parties');
 const { feeAddressProblem } = require('./platform-fee');
 const { untrusted } = require('./untrusted');
@@ -94,7 +95,7 @@ const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
  *   money: from then on this seller is the job's. It throws if that can't be written. The rest never throws
  */
 async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false, onlyKeys = false, who: settled = null, height = null, chain = ownChain() }) {
-  if (String(job.id).toLowerCase() !== String(jobId).toLowerCase()) return no('PAY_OTHER_JOB', `Junction41 answered with another job than the one you named. ${NOTHING} ${DIFFERS}`);
+  if (oneSpelling(job.id) !== oneSpelling(jobId)) return no('PAY_OTHER_JOB', `Junction41 answered with another job than the one you named. ${NOTHING} ${DIFFERS}`);
   let noted;
   try { noted = settled ? null : partyOf(dir, SIDE, job.id); } catch (e) { return no('PAY_OTHER_JOB', `${e.message}. ${NOTHING}`); }
   if (noted && noted.broken) noted = null; // as if it had none: the person says who it is

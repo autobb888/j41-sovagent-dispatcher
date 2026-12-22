@@ -185,6 +185,43 @@ test('hire: an order that gets the number of an earlier one from somebody else i
   assert.deepEqual([out.ok, out.code, out.jobId, s.broadcasts], [false, 'PAY_OTHER_JOB', JOB, []]);
 });
 
+test('a job\'s number in capital letters is the same job: its seller and its payment stay, whoever writes it so', async (t) => {
+  const EXT = 'abcdef01-2222-4333-8444-55555555555c';
+  const each = [
+    { command: ['pay', 'agent-1', JOB] },
+    { command: ['extend', 'agent-1', JOB, '--amount', '1'], prepare: (s) => { s.job.status = 'in_progress'; s.extensions.push({ id: EXT, amount: 1, status: 'approved', kind: 'extension', requester: BUYER, agentTxid: null, feeTxid: null }); } },
+    { command: ['pay-rework', 'agent-1', JOB], prepare: (s) => { askForRework(s); s.extensions[0].id = EXT; s.job.reworkInvoice.extensionId = EXT; } },
+  ];
+  const inCapitals = (s) => {
+    s.job.id = JOB.toUpperCase();
+    if (s.job.reworkInvoice) s.job.reworkInvoice.extensionId = EXT.toUpperCase();
+    for (const e of s.extensions) e.id = EXT.toUpperCase();
+  };
+  await Promise.all(each.map(async ({ command, prepare = () => {} }) => {
+    const [what] = command;
+    const thief = await scene(t);
+    prepare(thief.s);
+    lies(thief.s, { asSeller: true });
+    inCapitals(thief.s);
+    const asked = await thief.run(command, { typed: 'y\n' });
+    assert.deepEqual([asked.status, thief.s.broadcasts], [1, []], `${what}: nobody is asked whether to pay somebody else: ${asked.stdout}`);
+    for (const more of [[], ['--seller', THIEF]]) assert.equal((await thief.run([...command, ...more])).out.code, 'PAY_SELLER_DIFFERS', what);
+
+    // Cut off while it was sent. Then Junction41 and the person write the number in capitals.
+    const { s, run, home } = await scene(t, { looks: true });
+    prepare(s);
+    await run(command, { kill: true });
+    inCapitals(s);
+    for (const jobId of what === 'extend' ? [JOB.toUpperCase()] : [JOB.toUpperCase(), JOB]) { // `extend` buys another one once it is paid
+      const { out } = await run(command.map((a) => (a === JOB ? jobId : a)));
+      assert.ok(out.ok || out.code === 'REWORK_ALREADY_PAID', `${what}: ${JSON.stringify(out)}`);
+      paysOnce(s);
+    }
+    const notes = fs.readdirSync(path.join(home, '.j41', 'dispatcher', 'payments'), { recursive: true }).join(' ');
+    assert.equal(notes, notes.toLowerCase(), what);
+  }));
+});
+
 test('hire: the seller is the one that was typed, whatever Junction41 calls them', async (t) => {
   const { s, run } = await scene(t, { noted: null, listedAs: THIEF });
   lies(s, { asSeller: true });

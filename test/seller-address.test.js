@@ -47,6 +47,20 @@ const asks = (t, chain, over = {}) => {
   return (more = {}) => payeeOf({ dir, jobId: JOB, job: job(), chain, height: async () => 1000, ...over, ...more });
 };
 
+test('the notes know a job by its number, also when somebody writes it in capital letters', async (t) => {
+  const { chain } = node();
+  const id = '3f2a9c1e-aaaa-4bbb-8ccc-0123456789ab';
+  const dir = folder(t);
+  keepSeller(dir, id.toUpperCase(), { who: SELLER, name: NAME, amount: 2 });
+  for (const [typed, answered] of [[id, id], [id, id.toUpperCase()], [id.toUpperCase(), id]]) {
+    const ask = (over) => payeeOf({ dir, jobId: typed, job: job(KEY, { id: answered, ...over }), chain, height: async () => 1000, isWhole: true, mayAsk: true });
+    assert.equal((await ask()).ok, true);
+    assert.deepEqual([(await ask({ sellerVerusId: THIEF })).code, (await ask({ amount: 500 })).code], ['PAY_SELLER_DIFFERS', 'PAY_AMOUNT_DIFFERS'], `${typed} and ${answered}`);
+  }
+  assert.equal(keepParty(dir, 'hired', id, { who: THIEF }), false, 'the first note stays');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'hired')), [`${id}.json`]);
+});
+
 test('the seller\'s own address costs no question, one of their keys costs one; every other address: their own one is paid', async (t) => {
   const { chain, asked } = node();
   const payee = asks(t, chain, { height: null });

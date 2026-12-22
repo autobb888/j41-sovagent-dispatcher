@@ -34,6 +34,10 @@
   one that the seller had accepted can still be paid.
 - `listing terms` refuses to offer a contract meanwhile. `datasets publish` doesn't: the rows of a dataset are sold without one.
 
+### Who is paid, and what is paid again
+
+- A job's number in capital letters is the same job: its notes, its payment and its refund are found, whoever writes it so.
+
 ### Data that was wrong comes a second time
 
 - When a buyer disputes the data of a sale and Junction41 finds it wrong, the seller's `start` sends it again by itself, once,

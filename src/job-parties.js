@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { create, makeFolder, replace, ownTmp } = require('./disk-files');
+const { oneSpelling } = require('./job-id');
 
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const I_ADDRESS = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
@@ -15,7 +16,7 @@ const isIAddress = (text) => typeof text === 'string' && I_ADDRESS.test(text);
 
 const fileOf = (dir, side, jobId) => {
   if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) throw new Error('Not a job id');
-  return path.join(dir, side, `${jobId}.json`);
+  return path.join(dir, side, `${oneSpelling(jobId)}.json`);
 };
 
 /** {who, name, amount} of a job; null if nothing is noted; {broken: true, file} if it is there and can't be read. */

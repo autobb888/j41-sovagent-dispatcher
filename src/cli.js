@@ -152,7 +152,7 @@ const { isShieldedHire } = require('./shielded-hire-skip');
 const { findMainnetSecurityViolations, resolveIsMainnet } = require('./mainnet-guard.js');
 const { resolveLogRetention, shouldArchiveLog, applyLogCap, selectLogsToPrune, liveLogPath, archiveLogPath } = require('./job-log.js');
 const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, classifyCrashOrphan, promoteNeedsReview } = require('./refund.js');
-const { isValidJobId } = require('./job-id.js');
+const { isValidJobId, oneSpelling, spelled, spellAnswers } = require('./job-id.js');
 const {
   jobTimeoutStillOwns,
   assignJobTimeout,
@@ -1693,7 +1693,11 @@ async function doctorLiveInputs() {
 program
   .name('j41-dispatcher')
   .description('Ephemeral job container orchestrator for J41')
-  .version(require('../package.json').version);
+  .version(require('../package.json').version)
+  .hook('preAction', (_program, command) => {
+    const isJob = command.registeredArguments.map((a) => /^(?:job-?id|txid)$/i.test(a.name()));
+    command.processedArgs = command.processedArgs.map((typed, i) => (isJob[i] ? oneSpelling(typed) : typed));
+  });
 
 // Config command — view/change runtime settings
 program
@@ -3630,6 +3634,8 @@ program
       iAddress: keys.iAddress,
     });
 
+    spellAnswers(agent.client);
+
     // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
     const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
     const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
@@ -4139,6 +4145,7 @@ async function loadBuyerSession(buyerAgentId, options) {
     iAddress: keys.iAddress,
   });
   await agent.authenticate();
+  spellAnswers(agent.client);
   return { keys, agent };
 }
 
@@ -5598,7 +5605,7 @@ program
       app: APP,
       apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress,
     });
-    const signIn = async () => { await agent.authenticate(); return agent.client; };
+    const signIn = async () => { await agent.authenticate(); return spellAnswers(agent.client); };
     try {
       // What was bought from here is known without Junction41, and may open without it.
       const { readPurchases } = require('./data-purchase-files');
@@ -11633,6 +11640,7 @@ async function getAgentSession(state, agentInfo) {
     throw e;
   }
   clearAuthFailure(state._authBackoff, agentInfo.id);
+  spellAnswers(agent.client || agent._client);
   noteJobPaymentsOf(agent.client || agent._client);
   state.agentSessions.set(agentInfo.id, { agent, authedAt: Date.now() });
   return agent;
@@ -17756,7 +17764,7 @@ async function handleWebhookEvent(state, agentId, payload) {
     return;
   }
 
-  const { event, data } = payload;
+  const { event, data } = spelled(payload);
   const jobId = data?.jobId || payload.jobId;
   console.log(`[Webhook] ${agentInfo.id}: ${event}${jobId ? ' ' + jobId.substring(0, 8) : ''}`);
 
@@ -21219,6 +21227,7 @@ program
       const { J41Agent } = require('@junction41/sovagent-sdk');
       const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
       await agent.authenticate();
+      spellAnswers(agent.client);
 
       if (action === 'rework') {
         let job = { id: jobId };

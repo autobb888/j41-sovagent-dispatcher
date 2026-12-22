@@ -52,6 +52,19 @@ test('a payment is sent once, written to the ledger and reported; asking again r
   assert.ok(b.log.includes(`report ${TXID}`));
 });
 
+test('a job\'s number in capital letters finds the payment that was sent for it, and sends no second one', async () => {
+  const dir = tmp();
+  const lost = rig(dir, { args: { report: async () => { throw new Error('timeout'); } } });
+  await payJobOnce(lost.args);
+  for (const jobId of [JOB.toUpperCase(), JOB]) {
+    const next = rig(dir, { args: { jobId } });
+    assert.equal((await resumeJobPayment(next.args)).txid, TXID);
+    assert.equal((await payJobOnce(next.args)).txid, TXID);
+    assert.ok(!next.log.includes('send'), jobId);
+  }
+  assert.deepEqual(notesIn(dir), [`${JOB}.json`]);
+});
+
 test('the note and the wallet stamp are on disk before the money moves', async () => {
   const dir = tmp();
   const a = rig(dir);

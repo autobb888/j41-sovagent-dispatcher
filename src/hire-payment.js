@@ -20,6 +20,7 @@ const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { acquireFileLock, releaseFileLock } = require('./file-lock');
 const { flushFolder, makeFolder } = require('./disk-files');
 const { submitSameTxid, sessionRefusal } = require('./money-outcome');
+const { oneSpelling } = require('./job-id');
 const { FOLDER, blocked: oldBlocks, olderPayments, olderStamp } = require('./older-payments');
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/;
@@ -33,7 +34,7 @@ const DEAD_ANSWERS = 3;
 
 const asId = (id) => {
   if (typeof id !== 'string' || !ID.test(id)) throw new Error('Not a job id');
-  return id;
+  return oneSpelling(id);
 };
 const noteFile = (dir, id) => path.join(dir, `${asId(id)}.json`);
 /** The folder for the payment notes of one job's extensions. */
@@ -94,7 +95,7 @@ const namesIn = (dir) => {
     return [];
   }
 };
-const retired = (dir, id) => namesIn(dir).filter((f) => f.startsWith(`${id}.before-`));
+const retired = (dir, id) => namesIn(dir).filter((f) => f.startsWith(`${asId(id)}.before-`));
 /** How many times a payment of this job was started here. */
 const attemptsOf = (dir, id) => retired(dir, id).length + (begun(noteFile(dir, id)) ? 1 : 0);
 

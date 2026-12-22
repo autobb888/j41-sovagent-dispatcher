@@ -20,7 +20,7 @@ const idOf = (rawhex) => {
 };
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, '..', 'fixtures', 'buyer-kill.js');
-const JOB = '11111111-2222-4333-8444-555555555555';
+const JOB = '1111111a-2222-4333-8444-55555555555b';
 const BUYER = 'iBuyerTest111111111111111111111111';
 /** An i-address that money can be sent to. */
 const iAddress = (n) => bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buffer.alloc(20, n)]));
@@ -95,7 +95,7 @@ async function platform(s) {
       if (ext) {
         const { agentTxid, feeTxid } = JSON.parse(raw);
         s.reported.push([ext[1], agentTxid || feeTxid]);
-        const e = s.extensions.find((x) => x.id === ext[1]);
+        const e = s.extensions.find((x) => x.id.toLowerCase() === ext[1]);
         Object.assign(e, { status: 'paid', agentTxid: agentTxid || e.agentTxid, feeTxid: feeTxid || e.feeTxid });
         ok({ id: ext[1], status: 'paid' });
         if (s.killAfterReport) setTimeout(s.hanging, 500);

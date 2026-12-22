@@ -23,6 +23,7 @@ const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
 const { payeeOf } = require('../src/seller-address.js');
+const { oneSpelling, spellAnswers } = require('../src/job-id.js');
 const { isFeeTooHigh } = require('../src/platform-fee.js');
 const { foldersOf } = require('../src/older-payments.js');
 const { APP } = require('../src/app-id.js');
@@ -182,9 +183,10 @@ async function main() {
 
   const agent = new J41Agent({ app: APP, apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });
   await agent.authenticate();
+  spellAnswers(agent.client);
   console.log(`✅ Authenticated as ${IDENTITY}`);
 
-  for (const jobId of jobIds) {
+  for (const jobId of jobIds.map(oneSpelling)) {
     await payOneJob({
       client: agent.client,
       send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),

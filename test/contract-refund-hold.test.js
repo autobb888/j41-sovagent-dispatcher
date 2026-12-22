@@ -18,7 +18,7 @@ const dispDir = path.join(TEST_HOME, '.j41', 'dispatcher');
 fs.mkdirSync(dispDir, { recursive: true });
 
 const {
-  loadAgentCapabilities, sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, drainPendingRefunds,
+  handleWebhookEvent, loadAgentCapabilities, sweepStrandedRefunds, refundsList, refundsApprove, refundsApproveAll, drainPendingRefunds,
   _resetDispatcherRateLimit, STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, NATIVE_COIN,
 } = require('../src/cli.js');
 
@@ -252,6 +252,17 @@ async function readsOf(jobs, extensions = []) {
   try { await loadAgentCapabilities(state, { id: 'agent-1', identity: 's@', iAddress: SELLER, wif: 'x' }); } finally { Module._load = load; Object.assign(console, { log, warn, error }); }
   return state.agentSessions.get('agent-1').agent.client;
 }
+
+test('Junction41 writes a job in capital letters: the seller\'s side knows it as the one that it has, in answers and in events', async () => {
+  const id = '3f2a9c1e-aaaa-4bbb-8ccc-0123456789ab';
+  const client = await readsOf([{ id: id.toUpperCase(), payment: { txid: T('a').toUpperCase() } }]);
+  assert.deepEqual((await client.getMyJobs({ role: 'seller' })).data, [{ id, payment: { txid: T('a') } }]);
+  const heard = [];
+  const state = { agents: [{ id: 'agent-1' }], active: new Map(), seen: new Map([[id, {}]]), emitEvent: (type, data) => heard.push(data.jobId),
+    agentSessions: { get() { throw new Error('it was taken for a new order'); } } };
+  await handleWebhookEvent(state, 'agent-1', { event: 'job.requested', data: { jobId: id.toUpperCase() } });
+  assert.deepEqual(heard, [id]);
+});
 
 test('a payment that the same buyer made for a job: never returned as late money, nor as a contract\'s balance', async () => {
   const notes = path.join(dispDir, 'job-payments');

@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { oneSpelling } = require('./job-id');
 
 const CONTRACT_VERSION = 1;
 
@@ -154,7 +155,7 @@ function assertReceiptNames(buyerId, jobId) {
     err.code = 'RECEIPT_JOB';
     throw err;
   }
-  return { buyer, jobId: String(jobId) };
+  return { buyer, jobId: oneSpelling(String(jobId)) };
 }
 
 function receiptPath(agentsDir, buyerId, jobId) {
