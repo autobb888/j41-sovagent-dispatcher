@@ -26,7 +26,7 @@ fs.mkdirSync(AGENTS_DIR, { recursive: true });
 
 const {
   walletList, walletShow, walletSweep, walletSend,
-  loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, checkFeeTanks,
+  buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, resolveWalletPending, checkFeeTanks,
   waitWalletPendingUnlink,
 } = require('../src/cli.js');
 
@@ -38,6 +38,7 @@ const { FEE_SATS, DEFAULT_FLOOR_WRITES, SWEEP_PENDING_BACKSTOP_MS } = require('.
 // refused — and, worse, a fixture that faked both would never exercise the
 // derivation at all. Generating real pairs keeps the guard under test.
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
+const { keyOf } = require('./helpers/key-of');
 const SRC_KEYS = generateKeypair('verustest');
 const DST_KEYS = generateKeypair('verustest');
 const R_SRC = SRC_KEYS.address;
@@ -55,6 +56,7 @@ function agent(id, over = {}) {
     address: R_SRC,
     iAddress: I_SRC,
     wif: SRC_KEYS.wif,
+    key: keyOf({ wif: SRC_KEYS.wif, id }),
     ...over,
   };
 }
@@ -107,7 +109,7 @@ function clearStamps() {
 
 test('list renders an unqueried agent as "—", never as 0', async () => {
   const { state, calls } = makeState({
-    agents: [agent('agent-2'), { id: 'agent-12', address: R_DST }], // no identity/wif → never queried
+    agents: [agent('agent-2'), { id: 'agent-12', address: R_DST }], // no identity/key → never queried
     utxos: [rUtxo(250000000)],
   });
 
@@ -486,6 +488,49 @@ test('show of an unknown agent returns null', async () => {
   const { state } = sendState();
   const { value } = await capture(() => walletShow(state, 'nope', {}));
   assert.equal(value, null);
+});
+
+// ── The address that counts is the key's ─────────────────────────────────────
+
+test('keys.json names another address than its key has: the key decides what is ours, in every wallet command', async () => {
+  clearStamps();
+  const wrong = [agent('agent-2', { address: R_DST }), agent('agent-11', { address: R_DST, iAddress: I_DST, identity: 'agent-11@' })];
+
+  // Junction41 names the key's address: that is where the money is and stays.
+  const list = makeState({ agents: [wrong[0]], utxos: [rUtxo(250000000)] });
+  const shown = await capture(() => walletList(list.state, { json: true }));
+  assert.equal(JSON.parse(shown.text).agents[0].feeSats, 250000000);
+  const sweep = makeState({ agents: wrong, utxos: [iUtxo(13500000)] });
+  assert.equal((await capture(() => walletSweep(sweep.state, 'agent-2', { yes: true }))).value.results[0].swept, true);
+  assert.equal(sweep.calls.build[0].toAddress, R_SRC);
+  clearStamps();
+  const send = makeState({ agents: wrong, utxos: [rUtxo(500000000)] });
+  assert.equal((await capture(() => walletSend(send.state, 'agent-2', 'agent-11', '1', { yes: true }))).value.sent, true);
+  clearStamps();
+  const watched = (made) => { Object.assign(made.state, { _agentErrors: new Map(), _feeSweepPending: new Map(), _feeTankLast: new Map(), feeSweep: { floorWrites: DEFAULT_FLOOR_WRITES } }); return made.state; };
+  const daemon = watched(makeState({ agents: [wrong[0]], utxos: [rUtxo(250000000)] }));
+  await capture(() => checkFeeTanks(daemon));
+  assert.equal(daemon._feeTankLast.get('agent-2').feeSats, 250000000);
+
+  // Junction41 names the address in the file, which isn't the key's: nothing moves.
+  const getUtxos = async () => ({ address: R_DST, iAddress: I_SRC, utxos: [iUtxo(13500000), rUtxo(500000000)] });
+  const no = makeState({ agents: wrong, getUtxos });
+  assert.equal((await capture(() => walletSweep(no.state, 'agent-2', { yes: true }))).value.results[0].reason, 'address-mismatch');
+  assert.equal((await capture(() => walletSend(no.state, 'agent-2', 'agent-11', '1', { yes: true }))).value.reason, 'address-mismatch');
+  await capture(() => checkFeeTanks(watched(no)));
+  assert.match(no.state._agentErrors.get('agent-2'), /disputed address/);
+  assert.deepEqual(no.calls, { broadcast: [], build: [] });
+  clearStamps();
+});
+
+test('the wallet commands get each sovagent with its key handle', () => {
+  const dir = path.join(AGENTS_DIR, 'agent-with-file');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ ...SRC_KEYS, identity: 'x@', iAddress: I_SRC, network: 'verustest' }));
+  try {
+    const [found] = buildWalletState().agents.filter((a) => a.id === 'agent-with-file');
+    assert.deepEqual([found.key.id, found.key.address, found.identity], ['agent-with-file', R_SRC, 'x@']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ── checkFeeTanks snapshot (feeds /health) ───────────────────────────────────

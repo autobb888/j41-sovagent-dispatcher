@@ -20,6 +20,9 @@ const { invalidateConfigCache } = require('../src/config-loader');
 
 const IADDR = 'iPn5RFgDZ1QJ6dPPGe1nJRa8bbJUTHhKkk';
 const SRC = path.join(__dirname, '..', 'src');
+// Two keys made for this run: the one whose address is a primary address of the VerusID, and one of somebody else.
+const [MATCH, OTHER] = [0, 1].map(() => require('../src/keygen').generateKeypair('verustest'));
+const showsAKey = (text) => text.includes(MATCH.wif) || text.includes(OTHER.wif);
 
 /** A new empty "home": os.homedir() answers it, so config.toml lands in it. */
 function newHome() {
@@ -31,7 +34,7 @@ function newHome() {
 }
 
 const identityState = (over = {}) => ({
-  atHeight: 100, height: 50, primaryaddresses: ['RPrimary1'], minimumsignatures: 1,
+  atHeight: 100, height: 50, primaryaddresses: [MATCH.address], minimumsignatures: 1,
   revocationauthority: IADDR, recoveryauthority: IADDR, revoked: false, ...over,
 });
 /** Two fake chain sources. chainvue: 'down' | 'unconfigured' | state overrides. */
@@ -54,7 +57,7 @@ const SAY = ['alice', '1']; // the owner's VerusID, isolation: separate user
 
 function io() { const out = []; return { out, log: (l) => out.push(String(l)), text: () => out.join('\n') }; }
 
-function writeLocalKey(dir, agentId = 'agent-b', wif = 'WIF-MATCH') {
+function writeLocalKey(dir, agentId = 'agent-b', wif = MATCH.wif) {
   const d = path.join(dir, 'agents', agentId);
   fs.mkdirSync(d, { recursive: true });
   const f = path.join(d, 'keys.json');
@@ -65,13 +68,12 @@ function makeDeps(dir, over = {}) {
   const s = script(...(over.answers || SAY));
   const i = io();
   // The dispatcher's own key, as `j41-dispatcher init` leaves it (no registered identity on it).
-  if (!over.noKey) writeLocalKey(dir, 'agent-b', over.wif || 'WIF-MATCH');
+  if (!over.noKey) writeLocalKey(dir, 'agent-b', over.wif || MATCH.wif);
   const deps = {
     dir, io: i, ask: s.ask, port: 9843, now: () => Date.parse('2026-12-14T10:00:00Z'),
     brokerProbe: () => ({ ok: true, detail: 'the signing broker signs' }),
     sources: sources(),
-    identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@', primaryAddresses: ['RPrimary1'] } : null),
-    deriveAddress: (wif) => ({ 'WIF-MATCH': 'RPrimary1', 'WIF-OTHER': 'ROtherIdentity' }[wif] || null),
+    identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@', primaryAddresses: [MATCH.address] } : null),
     procNetTcp: () => null,
     uid: 1000,
     ...over.deps,
@@ -603,41 +605,39 @@ test('the harness-user line does not accuse: it says a connection runs as your u
 
 test('a key slot that belongs to another identity: step 2 fails closed with the fix, printing only R-addresses', async () => {
   const { dir } = newHome();
-  const { deps, io: i } = makeDeps(dir, { wif: 'WIF-OTHER' });
+  const { deps, io: i } = makeDeps(dir, { wif: OTHER.wif });
   const r = await run(deps);
   assert.equal(r.ok, false);
   assert.equal(r.step, 2);
-  assert.match(r.detail, /this machine's key \(ROtherIdentity\) is not a primary key of alice@/);
+  assert.match(r.detail, new RegExp(`this machine's key \\(${OTHER.address}\\) is not a primary key of alice@`));
   assert.match(r.fix, /Verus Mobile, add this machine's R-address as a primary address of alice@/);
   assert.match(r.fix, /or run j41-dispatcher setup again with the VerusID this machine's key belongs to/);
   assert.doesNotMatch(i.text(), /Step 3\/6/);
-  assert.ok(!i.text().includes('WIF-OTHER'));
-  assert.ok(!fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8').includes('WIF-OTHER'));
+  assert.ok(!i.text().includes(OTHER.wif));
+  assert.ok(!fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8').includes(OTHER.wif));
 });
 
 test('a slot whose derived R-address is a primary key passes; the key itself is never printed or saved', async () => {
   const { dir } = newHome();
-  writeLocalKey(dir, 'agent-a', 'WIF-OTHER'); // an unrelated slot sorts first and is skipped, never used as a fallback
+  writeLocalKey(dir, 'agent-a', OTHER.wif); // an unrelated slot sorts first and is skipped, never used as a fallback
   const { deps, io: i } = makeDeps(dir);
   const r = await run(deps);
   assert.equal(r.ok, true, i.text());
   const st = JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8'));
   assert.equal(st.steps.identity.agentId, 'agent-b');
-  assert.deepEqual(st.steps.identity.primaryAddresses, ['RPrimary1']);
-  const everything = i.text() + Object.values(snapshot(dir)).join('\n').replace(/"wif": "WIF-[A-Z]+"/g, '');
-  assert.ok(!i.text().includes('WIF-'), 'never printed');
-  assert.ok(!fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8').includes('WIF-'), 'never saved by setup');
-  void everything;
+  assert.deepEqual(st.steps.identity.primaryAddresses, [MATCH.address]);
+  assert.ok(!showsAKey(i.text()), 'never printed');
+  assert.ok(!showsAKey(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')), 'never saved by setup');
   const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
   assert.equal(row.status, 'pass');
-  assert.ok(!row.detail.includes('WIF-'));
+  assert.ok(!showsAKey(row.detail));
 });
 
 test('doctor\'s keys row runs the same primary-key check', async () => {
   const { dir } = newHome();
   const { deps } = makeDeps(dir);
   await run(deps);
-  fs.writeFileSync(path.join(dir, 'agents', 'agent-b', 'keys.json'), JSON.stringify({ address: 'RLocal1', wif: 'WIF-OTHER', network: 'verustest' }));
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-b', 'keys.json'), JSON.stringify({ address: 'RLocal1', wif: OTHER.wif, network: 'verustest' }));
   const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
   assert.equal(row.status, 'fail');
   assert.match(row.detail, /not a primary key of alice@/);
@@ -651,23 +651,23 @@ test('a state recorded without primary addresses (an earlier build): the step 1 
   const row = (await setupChecks(deps)).find((c) => c.id === 'setup.keys');
   assert.equal(row.status, 'fail');
   const looked = [];
-  const again = makeDeps(dir, { answers: ['1'], deps: { identityExists: async (t) => { looked.push(t); return { iAddress: IADDR, name: 'alice@', primaryAddresses: ['RPrimary1'] }; } } });
+  const again = makeDeps(dir, { answers: ['1'], deps: { identityExists: async (t) => { looked.push(t); return { iAddress: IADDR, name: 'alice@', primaryAddresses: [MATCH.address] }; } } });
   const r = await run(again.deps);
   assert.equal(r.ok, true, again.io.text());
   assert.deepEqual(looked, [IADDR], 'looked up by the recorded i-address, without asking');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')).steps.identity.primaryAddresses, ['RPrimary1']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'setup-state.json'), 'utf8')).steps.identity.primaryAddresses, [MATCH.address]);
 });
 
 test('a slot with no key uses its stored address; a key that will not derive never falls back to it', async () => {
   const a = newHome();
   const keyless = makeDeps(a.dir, { noKey: true });
   fs.mkdirSync(path.join(a.dir, 'agents', 'agent-k'), { recursive: true });
-  fs.writeFileSync(path.join(a.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: 'RPrimary1', network: 'verustest' }));
+  fs.writeFileSync(path.join(a.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: MATCH.address, network: 'verustest' }));
   assert.equal((await run(keyless.deps)).ok, true, keyless.io.text());
   const b = newHome();
   const broken = makeDeps(b.dir, { noKey: true });
   fs.mkdirSync(path.join(b.dir, 'agents', 'agent-k'), { recursive: true });
-  fs.writeFileSync(path.join(b.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: 'RPrimary1', wif: 'WIF-UNKNOWN', network: 'verustest' }));
+  fs.writeFileSync(path.join(b.dir, 'agents', 'agent-k', 'keys.json'), JSON.stringify({ address: MATCH.address, wif: `${MATCH.wif.slice(0, -1)}${MATCH.wif.endsWith('1') ? '2' : '1'}`, network: 'verustest' }));
   const r = await run(broken.deps);
   assert.equal(r.ok, false);
   assert.equal(r.step, 2);
@@ -677,7 +677,7 @@ test('B6: an encrypted key pool passes step 2 on the stored address and says it 
   const { dir } = newHome();
   const { deps, io: i } = makeDeps(dir, { noKey: true });
   fs.mkdirSync(path.join(dir, 'agents', 'agent-e'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'agents', 'agent-e', 'keys.json'), JSON.stringify({ v: 2, address: 'RPrimary1', network: 'verustest', encrypted: { iv: 'x', ct: 'y', tag: 'z' } }));
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-e', 'keys.json'), JSON.stringify({ v: 2, address: MATCH.address, network: 'verustest', encrypted: { iv: 'x', ct: 'y', tag: 'z' } }));
   const r = await run(deps);
   assert.equal(r.ok, true, i.text());
   const c = (await setupChecks(deps)).find((x) => x.step === 2);
@@ -694,7 +694,7 @@ const TESTNET_INFO = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvty
 const MAINNET_INFO = { name: 'VRSC', testnet: false, chainid: 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV', blocks: 4365802 };
 
 /** A fake Verus node holding the owner's identity as identityState() describes it (entry at 50, tip 100). */
-function fakeNodeFetch({ info = TESTNET_INFO, down = false, primaries = ['RPrimary1'] } = {}) {
+function fakeNodeFetch({ info = TESTNET_INFO, down = false, primaries = [MATCH.address] } = {}) {
   return async (url, init) => {
     if (down) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
     const b = JSON.parse(init.body);

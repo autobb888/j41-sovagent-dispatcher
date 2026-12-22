@@ -89,15 +89,17 @@ test('CLI registers hire; TUI exposes buyer hire; plan no longer claims dispatch
 });
 
 test('localBuyers lists hire-as ids and flags unregistered keys', () => {
-  const rows = localBuyers(['a1', 'a2', 'missing'], (id) => {
-    if (id === 'a1') return { identity: 'alice.agentplatform@', iAddress: 'iAlice', wif: 'x', address: 'Ralice' };
+  const rows = localBuyers(['a1', 'a2', 'a3', 'missing'], (id) => {
+    if (id === 'a1') return { identity: 'alice.agentplatform@', iAddress: 'iAlice', key: {}, address: 'Ralice' };
+    if (id === 'a3') return { identity: 'bob.agentplatform@', iAddress: 'iBob', key: null, address: 'Rbob' };
     if (id === 'a2') return { address: 'Ronly' };
     return null;
   });
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.equal(rows[0].buyerAgentId, 'a1');
   assert.equal(rows[0].canHire, true);
   assert.equal(rows[1].canHire, false);
+  assert.equal(rows[2].canHire, false, 'a name, but no key');
 });
 
 test('fetchMarketplaceListings refuses unknown kind/serviceType instead of sending them', async () => {

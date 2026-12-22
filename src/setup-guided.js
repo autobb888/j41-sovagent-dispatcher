@@ -169,7 +169,6 @@ function withDefaults(deps = {}) {
     identityExists: deps.identityExists || null,
     // () => number | null: a max_sends_per_hour written in config.toml (not the default).
     configuredHourly: deps.configuredHourly || defaultConfiguredHourly,
-    deriveAddress: deps.deriveAddress || ((wif, network) => require('@junction41/sovagent-sdk/dist/index.js').wifToAddress(wif, network === 'verus' ? 'verus' : 'verustest')),
     // () => ({ j41, chainvue }): the two sources checkIdentity compares. chainvue without getIdentityAt = not configured;
     // its describe(), when present, says which source (URL redacted) and why.
     sources: deps.sources || null,
@@ -194,22 +193,24 @@ function identityOf(d, state) {
   return row ? { name: row.identity, iAddress: row.iAddress, agentId: row.id, primaries: null } : null;
 }
 
-/**
- * The R-address of a slot's key: derived from its key (as the spend side does), and the stored address only when the
- * slot has no key. A key that will not derive gives null, never a fallback. The key itself goes nowhere.
- */
-function slotAddress(d, id) {
-  const keys = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};
-  if (typeof keys.wif === 'string' && keys.wif) {
-    try { return d.deriveAddress(keys.wif, keys.network) || null; } catch { return null; }
-  }
-  return typeof keys.address === 'string' ? keys.address : null;
-}
-
 /** True when the slot's secret is in an encrypted envelope: its address cannot be derived without decrypting. */
 function slotEncrypted(d, id) {
-  const keys = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};
-  return !(typeof keys.wif === 'string' && keys.wif) && keys.encrypted !== undefined && keys.encrypted !== null;
+  const { encrypted } = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};
+  return encrypted !== undefined && encrypted !== null;
+}
+
+/**
+ * The R-address of a slot's key: derived from its key (as the spend side does), and the stored address only when the
+ * slot has no key, or an encrypted one. A key that will not derive gives null, never a fallback. The key stays behind the door.
+ */
+function slotAddress(d, id) {
+  // The network doesn't matter here: an R-address is the same on both.
+  const door = require('./signer').createDoor({ agentsDir: path.join(d.dir, 'agents'), network: 'verustest' });
+  try {
+    const key = slotEncrypted(d, id) ? null : door.key(id);
+    const address = key ? key.address : door.facts(id).address;
+    return typeof address === 'string' ? address : null;
+  } catch { return null; }
 }
 
 /**

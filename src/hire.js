@@ -234,7 +234,7 @@ function localBuyers(ids, loadKeys) {
       identity: keys.identity || null,
       iAddress: keys.iAddress || null,
       kind: keys.kind || 'agent',
-      canHire: !!(keys.identity && keys.wif && keys.address),
+      canHire: !!(keys.identity && keys.key && keys.address),
     });
   }
   return out;

@@ -52,7 +52,7 @@ for (const cmd of COMMANDS) {
 // commands that actually touch key material closes that class: a new command that
 // writes keys fails here whether or not somebody remembers to list it.
 
-const KEY_WRITING = /writeKeysFile\s*\(|generateKeypair\s*\(/;
+const KEY_WRITING = /writeKeysFile\s*\(|generateKeypair\s*\(|door\.(?:create|saveFacts)\s*\(|saveKeyFacts\s*\(/;
 const EXCLUDED = new Set([
   'start',     // dedicated interactive unlock block
   'privacy',   // read-only status display, loads no keys
@@ -67,6 +67,7 @@ test('every command whose body writes key material calls the unlock guard', () =
   while ((m = re.exec(CLI)) !== null) cmds.push({ name: m[1], at: m.index });
 
   const offenders = [];
+  const writing = [];
   for (let i = 0; i < cmds.length; i++) {
     const start = cmds[i].at;
     const end = i + 1 < cmds.length ? cmds[i + 1].at : CLI.length;
@@ -74,6 +75,7 @@ test('every command whose body writes key material calls the unlock guard', () =
     const base = cmds[i].name.split(' ')[0];
     if (EXCLUDED.has(base)) continue;
     if (!KEY_WRITING.test(block)) continue;
+    writing.push(base);
     // ORDER matters, not mere presence. Requiring the guard "somewhere in the block"
     // passes a block that guards one key-write and leaves a sibling unguarded — the
     // exact class this test exists to catch. Require it BEFORE the first key write.
@@ -82,6 +84,7 @@ test('every command whose body writes key material calls the unlock guard', () =
     if (guardAt === -1 || guardAt > writeAt) offenders.push(cmds[i].name);
   }
 
+  for (const name of ['init', 'setup', 'register', 'recover']) assert.ok(writing.includes(name), `${name} writes keys.json, and this doesn't see it`);
   assert.deepStrictEqual(offenders, [],
     `these commands write key material without the unlock guard: ${offenders.join(', ')}`);
 });

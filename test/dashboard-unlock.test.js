@@ -5,7 +5,7 @@
  *
  * dashboard.js calls main() on require, so this is a source + behaviour hybrid:
  * the unlock sequence is the same as cli.js start / ensureKeystoreUnlockedIfEncrypted
- * (keystore.resolvePassphrase then keystore.unlock). getAgents stays allowLocked
+ * (keystore.resolvePassphrase then keystore.unlock). getAgents asks the door for public facts
  * (listing never sees wif). Write/sign screens secret-read without allowLocked.
  */
 
@@ -135,11 +135,10 @@ test('CLASS: main() unlocks an encrypted pool after the TTY check and before the
   assert.match(entry, /MASTER_KEY_PATH/, 'unlock must use the dispatcher master-key path');
 });
 
-test('CLASS: getAgents listing stays on allowLocked', () => {
+test('CLASS: getAgents lists public facts only', () => {
   const body = functionBody(DASH, 'getAgents');
-  const calls = readKeysFileCalls(body);
-  assert.ok(calls.length > 0, 'getAgents must read keys.json');
-  assert.ok(calls.every((c) => /allowLocked/.test(c)), 'listing must never secret-read wif');
+  assert.match(body, /door\.facts\(id\)/, 'the door gives no key, and works on a locked pool (test/signer-door.test.js)');
+  assert.deepEqual(readKeysFileCalls(body), [], 'listing must never read the key');
 });
 
 // ── CLASS: screens that sign or write on-chain secret-read after unlock ──

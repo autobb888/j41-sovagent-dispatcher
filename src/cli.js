@@ -162,7 +162,7 @@ const {
   MAX_STRANDED_REVIVES,
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
-const { writeKeysFile, readKeysFile } = require('./keys-file.js');
+const { readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
@@ -803,6 +803,15 @@ async function ensureKeystoreUnlockedIfEncrypted() {
 
 function listRegisteredAgents() {
   return door.list();
+}
+
+/** Saves public fields in a sovagent's keys.json, and sets them on `keys`, that was read before. Undefined takes a field away. */
+function saveKeyFacts(agentId, keys, patch) {
+  door.saveFacts(agentId, patch);
+  for (const [name, value] of Object.entries(patch)) {
+    if (value === undefined) delete keys[name];
+    else keys[name] = value;
+  }
 }
 
 function loadFinalizeState(agentId) {
@@ -2004,15 +2013,8 @@ program
         continue;
       }
       
-      fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-      
-      // Generate keypair using standalone keygen (no SDK build needed)
       console.log(`  ${agentId}: generating keys...`);
-      
-      const { generateKeypair } = require('./keygen.js');
-      const keys = generateKeypair(J41_NETWORK);
-      
-      writeKeysFile(path.join(agentDir, 'keys.json'), { ...keys, network: J41_NETWORK });
+      const keys = await door.create(agentId);
       
       // Write SOUL template
       fs.writeFileSync(
@@ -2121,10 +2123,7 @@ program
       const result = await agent.register(identityName, J41_NETWORK, { kind });
 
       // Save identity to keys file
-      keys.identity = result.identity;
-      keys.iAddress = result.iAddress;
-      keys.kind = result.kind || kind;
-      writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+      saveKeyFacts(agentId, keys, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
 
       console.log(`\n✅ ${agentId} identity registered on-chain!`);
       console.log(`   Identity: ${result.identity}`);
@@ -2242,13 +2241,14 @@ program
 
       // Save partial state on timeout so the user can recover
       if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-        keys.identity = e.identityName || advertisedIdentity(identityName, kind);
-        keys.kind = kind;
-        keys.registrationStatus = 'timeout';
-        keys.registrationTimestamp = new Date().toISOString();
-        if (e.onboardId) keys.onboardId = e.onboardId;
-        if (e.lastStatus) keys.lastOnboardStatus = e.lastStatus;
-        writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+        saveKeyFacts(agentId, keys, {
+          identity: e.identityName || advertisedIdentity(identityName, kind),
+          kind,
+          registrationStatus: 'timeout',
+          registrationTimestamp: new Date().toISOString(),
+          ...(e.onboardId && { onboardId: e.onboardId }),
+          ...(e.lastStatus && { lastOnboardStatus: e.lastStatus }),
+        });
         console.error(`\n⚠️  Partial state saved to keys.json`);
         console.error(`   The identity "${keys.identity}" may already exist on-chain.`);
         console.error(`   To check and recover: j41-dispatcher recover ${agentId}`);
@@ -2469,12 +2469,7 @@ program
           }
 
           if (iAddress && iAddress !== 'pending-lookup') {
-            keys.iAddress = iAddress;
-            delete keys.registrationStatus;
-            delete keys.registrationTimestamp;
-            delete keys.onboardId;
-            delete keys.lastOnboardStatus;
-            writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+            saveKeyFacts(agentId, keys, { iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
             console.log(`\n✅ Recovery successful!`);
             console.log(`   Identity: ${keys.identity}`);
             console.log(`   i-Address: ${iAddress}`);
@@ -2487,11 +2482,7 @@ program
           console.error(`\n❌ Registration failed on-chain: ${status.error || 'unknown error'}`);
           console.error(`   You may need to re-register: j41-dispatcher register ${agentId} <name>`);
           // Clean up timeout state so register can be retried
-          delete keys.registrationStatus;
-          delete keys.onboardId;
-          delete keys.lastOnboardStatus;
-          delete keys.identity;
-          writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+          saveKeyFacts(agentId, keys, { registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
           process.exit(1);
         }
 
@@ -2530,11 +2521,7 @@ program
         // getIdentityRaw may not be available without full auth
       }
 
-      delete keys.registrationStatus;
-      delete keys.registrationTimestamp;
-      delete keys.onboardId;
-      delete keys.lastOnboardStatus;
-      writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
 
       console.log(`\n✅ Recovery successful!`);
       console.log(`   Identity: ${keys.identity}`);
@@ -2551,7 +2538,7 @@ program
       for (const other of allAgents) {
         if (other === agentId) continue;
         const otherKeys = loadAgentKeys(other);
-        if (!otherKeys?.wif) continue;
+        if (!otherKeys?.key) continue;
 
         try {
           const otherAgent = new J41Agent({
@@ -2582,22 +2569,12 @@ program
         console.log(`   Cleaning up ${agentId}'s stale claim...`);
 
         // Clean stale state from this agent
-        delete keys.identity;
-        delete keys.iAddress;
-        delete keys.registrationStatus;
-        delete keys.onboardId;
-        delete keys.lastOnboardStatus;
-        delete keys.pendingName;
-        writeKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json'), keys);
+        saveKeyFacts(agentId, keys, { identity: undefined, iAddress: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, pendingName: undefined });
 
         // Make sure the owning agent has iAddress if it was missing
         if (foundOwner.iAddress) {
-          const ownerKeys = loadAgentKeys(foundOwner.agentId);
-          if (ownerKeys && !ownerKeys.iAddress) {
-            ownerKeys.iAddress = foundOwner.iAddress;
-            delete ownerKeys.registrationStatus;
-            writeKeysFile(path.join(AGENTS_DIR, foundOwner.agentId, 'keys.json'), ownerKeys);
-          }
+          const owner = door.facts(foundOwner.agentId);
+          if (owner && !owner.iAddress) door.saveFacts(foundOwner.agentId, { iAddress: foundOwner.iAddress, registrationStatus: undefined });
         }
 
         console.log(`\n✅ Resolved. "${keys.identity}" belongs to ${foundOwner.agentId}.`);
@@ -6716,11 +6693,8 @@ program
       keys = loadAgentKeys(agentId);
       console.log(`  ✓ Keys exist (${keys.address})`);
     } else {
-      fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-      const { generateKeypair } = require('./keygen.js');
-      keys = generateKeypair(J41_NETWORK);
-      keys.network = J41_NETWORK;
-      writeKeysFile(path.join(agentDir, 'keys.json'), keys);
+      await door.create(agentId);
+      keys = loadAgentKeys(agentId);
       console.log(`  ✓ Keys generated (${keys.address})`);
     }
 
@@ -6779,20 +6753,11 @@ program
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
         const regResult = await agent.register(identityName, J41_NETWORK, { kind });
-        keys.identity = regResult.identity;
-        keys.iAddress = regResult.iAddress;
-        keys.kind = regResult.kind || kind;
-        delete keys.registrationStatus;
-        delete keys.onboardId;
-        writeKeysFile(path.join(agentDir, 'keys.json'), keys);
+        saveKeyFacts(agentId, keys, { identity: regResult.identity, iAddress: regResult.iAddress, kind: regResult.kind || kind, registrationStatus: undefined, onboardId: undefined });
         console.log(`  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
       } catch (e) {
         if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-          keys.identity = e.identityName || setupPreview;
-          keys.kind = kind;
-          keys.registrationStatus = 'timeout';
-          if (e.onboardId) keys.onboardId = e.onboardId;
-          writeKeysFile(path.join(agentDir, 'keys.json'), keys);
+          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
           console.error(`  ⚠️  Registration timed out. Run: j41-dispatcher recover ${agentId}`);
           console.error(`     Then re-run: j41-dispatcher setup ${agentId} ${identityName} --kind ${kind} [flags...]`);
           process.exit(1);
@@ -8654,6 +8619,7 @@ program
       readyAgents.push({
         id: agentId,
         ...keys,
+        key: keys.key,
         platformStatus: _lastSeenPlatformStatus || 'unknown',
         chainStatus: _lastSeenChainStatus || 'unknown',
         availabilityOff: _availabilityOff,
@@ -10707,7 +10673,7 @@ program
       console.error(error.message);
       process.exit(1);
     }
-    if (!keys || !keys.wif || !keys.address) {
+    if (!keys || !keys.key || !keys.address) {
       console.error(`shield-proof: ${agentId} has no key`);
       process.exit(1);
     }
@@ -10716,9 +10682,7 @@ program
       console.error('This proof only runs on testnet.');
       process.exit(1);
     }
-    const { wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
-    const derived = wifToAddress(keys.wif, network === 'verus' ? 'verus' : 'verustest');
-    const own = resolveOwnRAddress({ derived, platformAddress: keys.address, agentId });
+    const own = resolveOwnRAddress({ derived: keys.key.address, platformAddress: keys.address, agentId });
     if (!own.ok) {
       console.error(own.error);
       process.exit(1);
@@ -19038,16 +19002,15 @@ async function checkFeeTanks(state) {
     const now = Date.now();
 
     for (const agentInfo of state.agents) {
-      if (!agentInfo.identity || !agentInfo.wif || !agentInfo.iAddress) continue;
+      if (!agentInfo.identity || !agentInfo.key || !agentInfo.iAddress) continue;
       try {
         const agent = await getAgentSession(state, agentInfo);
         const u = await agent.client.getUtxos();
         // Derive the destination from OUR key, never from the platform response —
         // see resolveOwnRAddress. This loop auto-broadcasts with no operator
         // prompt, so a trusted-but-wrong address here would drain the fleet.
-        const { wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
         const own = resolveOwnRAddress({
-          derived: wifToAddress(agentInfo.wif, J41_NETWORK),
+          derived: agentInfo.key.address,
           platformAddress: u.address,
           agentId: agentInfo.id,
         });
@@ -21629,12 +21592,9 @@ async function mainMenu() {
 
     ensureDirs();
     const agents = [];
-    if (fs.existsSync(AGENTS_DIR)) {
-      const dirs = fs.readdirSync(AGENTS_DIR).filter(d => fs.existsSync(path.join(AGENTS_DIR, d, 'keys.json'))).sort();
-      for (const dir of dirs) {
-        const keys = readKeysFile(path.join(AGENTS_DIR, dir, 'keys.json'), { allowLocked: true });
-        agents.push({ id: dir, identity: keys.identity || '(not registered)', iAddress: keys.iAddress || '-', address: keys.address });
-      }
+    for (const id of door.list().sort()) {
+      const keys = door.facts(id);
+      agents.push({ id, identity: keys.identity || '(not registered)', iAddress: keys.iAddress || '-', address: keys.address });
     }
 
     if (agents.length === 0) {
@@ -21756,11 +21716,7 @@ async function mainMenu() {
   }
 
   async function registerAgentIdentity(agent) {
-    // Writes a WIF at the end of this function. It survived on an encrypted pool only
-    // because the plain readKeysFile below throws ELOCKED first — incidental, not a
-    // guard, and it would break the moment that read changed. Found by tightening the
-    // derived guard test to require the guard BEFORE the first key write rather than
-    // merely somewhere in the block.
+    // Asks for the passphrase of an encrypted pool: the read below needs the key, and throws ELOCKED without it.
     await ensureKeystoreUnlockedIfEncrypted();
     const keysPath = path.join(AGENTS_DIR, agent.id, 'keys.json');
     const keys = readKeysFile(keysPath);
@@ -21782,10 +21738,7 @@ async function mainMenu() {
       const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
       const a = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif });
       const result = await a.register(name, J41_NETWORK, { kind });
-      keys.identity = result.identity;
-      keys.iAddress = result.iAddress;
-      keys.kind = result.kind || kind;
-      writeKeysFile(keysPath, keys);
+      door.saveFacts(agent.id, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
       console.log(`  Done: ${result.identity} (${result.iAddress})\n`);
     } catch (e) {
       console.error(`  Failed: ${e.message}\n`);
@@ -21867,12 +21820,9 @@ async function mainMenu() {
       return;
     }
 
-    fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
     await ensureKeystoreUnlockedIfEncrypted();
-    const { generateKeypair } = require('./keygen.js');
-    const keys = generateKeypair(J41_NETWORK);
-    keys.network = J41_NETWORK;
-    writeKeysFile(path.join(agentDir, 'keys.json'), keys);
+    let keys;
+    try { keys = await door.create(id); } catch (e) { console.log(`  ${e.message}\n`); return; }
     fs.writeFileSync(path.join(agentDir, 'SOUL.md'), `# ${id}\n\nA helpful AI assistant on the J41 platform.`);
     console.log(`\n  Created ${id} (${keys.address})`);
     printFundingInstructions(keys.address, J41_NETWORK, { indent: '  ' });
@@ -22409,13 +22359,13 @@ function buildWalletState() {
   const agents = [];
   for (const id of listRegisteredAgents()) {
     const keys = loadAgentKeys(id);
-    if (keys) agents.push({ id, ...keys });
+    if (keys) agents.push({ id, ...keys, key: keys.key });
   }
   return { agents, agentSessions: new Map() };
 }
 
 function walletIsRegistered(a) {
-  return !!(a && a.identity && a.wif && a.iAddress);
+  return !!(a && a.identity && a.key && a.iAddress);
 }
 
 /**
@@ -22520,9 +22470,8 @@ async function walletCollect(state) {
       // platform's value is only corroboration. This path moves no money, but a
       // disputed address would mis-classify every UTXO as sweepable and show the
       // operator a table that is confidently wrong.
-      const { wifToAddress: _w2a } = require('@junction41/sovagent-sdk/dist/index.js');
       const ownRow = resolveOwnRAddress({
-        derived: a.wif ? _w2a(a.wif, J41_NETWORK) : a.address,
+        derived: a.key ? a.key.address : a.address,
         platformAddress: u.address,
         agentId: a.id,
       });
@@ -22745,9 +22694,8 @@ async function walletSweepOne(state, agentInfo, opts = {}) {
     const u = await agent.client.getUtxos();
     // Destination comes from OUR key, not the platform's response — see
     // resolveOwnRAddress. A disputed address is a hard refusal.
-    const { wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
     const own = resolveOwnRAddress({
-      derived: agentInfo.wif ? wifToAddress(agentInfo.wif, J41_NETWORK) : agentInfo.address,
+      derived: agentInfo.key ? agentInfo.key.address : agentInfo.address,
       platformAddress: u.address,
       agentId: id,
     });
@@ -22984,9 +22932,8 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
 
   // Source address from OUR key. The destination already comes from the target
   // agent's keys.json (to.address); this closes the same hole on the spend side.
-  const { wifToAddress: _wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
   const fromOwn = resolveOwnRAddress({
-    derived: from.wif ? _wifToAddress(from.wif, J41_NETWORK) : from.address,
+    derived: from.key ? from.key.address : from.address,
     platformAddress: u.address,
     agentId: from.id,
   });
@@ -23387,7 +23334,7 @@ function buildRefundsState() {
   const agents = [];
   for (const id of agentIds) {
     const keys = loadAgentKeys(id);
-    if (keys) agents.push({ id, ...keys });
+    if (keys) agents.push({ id, ...keys, key: keys.key });
   }
   return { agents, agentSessions: new Map() };
 }

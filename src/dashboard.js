@@ -33,7 +33,7 @@ const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
 // service-pricing surface, which is the mainnet mirror of the bug the CLI had.
 const NATIVE_COIN = networkCurrency(loadDispatcherConfig().platform.network);
-const { writeKeysFile, readKeysFile } = require('./keys-file.js');
+const { readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const MASTER_KEY_PATH = path.join(DISPATCHER_DIR, 'master-key.json');
 keystore.setMasterKeyPath(MASTER_KEY_PATH);
@@ -66,6 +66,13 @@ const {
   formatDoctorTable,
 } = require('./doctor.js');
 function loadCfg() { return loadDispatcherConfig(); }
+// Signing and keys.json in one place (src/signer): public facts come from it, and it alone writes the file.
+const door = (() => {
+  const config = loadCfg();
+  const { network } = config.platform;
+  const isMainnet = require('./mainnet-guard.js').resolveIsMainnet(require('./config-loader.js').fileConfiguredNetwork(), network);
+  return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network, isMainnet, config });
+})();
 const DISPATCHER_LOG = path.join(DISPATCHER_DIR, 'dispatcher.log');
 
 // ── VDXF key → human name mapping ──
@@ -113,7 +120,7 @@ function getAgents() {
     return fs.readdirSync(AGENTS_DIR)
       .filter(d => fs.existsSync(path.join(AGENTS_DIR, d, 'keys.json')))
       .map(id => {
-        const keys = readKeysFile(path.join(AGENTS_DIR, id, 'keys.json'), { allowLocked: true });
+        const keys = door.facts(id);
         const soul = fs.existsSync(path.join(AGENTS_DIR, id, 'SOUL.md'))
           ? fs.readFileSync(path.join(AGENTS_DIR, id, 'SOUL.md'), 'utf8').substring(0, 100)
           : '(none)';
@@ -2355,7 +2362,9 @@ async function hireScreen(inquirer) {
   console.log('  This fleet identity is the BUYER. Labour, a GPU, and a priced model use hire.');
   console.log('  Data is listed here, and bought with a command.\n');
 
-  const agents = getAgents().filter(a => a.identity && a.iAddress && a.wif);
+  const agents = getAgents()
+    .map(a => ({ ...a, ...readKeysFile(path.join(AGENTS_DIR, a.id, 'keys.json'), { allowLocked: true }) }))
+    .filter(a => a.identity && a.iAddress && a.wif);
   if (agents.length === 0) {
     console.log('  No registered identities to hire as.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -3054,6 +3063,9 @@ async function configureLLMProvider(inquirer, config) {
   }
 }
 
+/** What an earlier try to register left in keys.json: `saveFacts` takes a field away that is set to undefined. */
+const NO_REGISTRATION = Object.freeze({ identity: undefined, iAddress: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, registrationTimestamp: undefined });
+
 async function retryRegisterScreen(inquirer, agentId, keys) {
   console.clear();
   console.log(`\n  ═══ Retry Registration: ${agentId} ═══\n`);
@@ -3061,8 +3073,7 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
   console.log(`  Network:   ${keys.network || 'verustest'}\n`);
 
   // Check if we have a name from a previous attempt
-  const keysPath = path.join(AGENTS_DIR, agentId, 'keys.json');
-  const keysData = readKeysFile(keysPath, { allowLocked: true });
+  let keysData = door.facts(agentId);
   let identityName = keysData.identityName || keysData.pendingName || '';
 
   // Show current state to help user decide
@@ -3090,10 +3101,11 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
     }
 
     const recoverKind = parseListingKind(keysData.kind) || kindFromIdentityName(identityName) || 'agent';
-    keysData.identity = identityName.includes('@') ? identityName : advertisedIdentity(identityName, recoverKind);
-    keysData.kind = recoverKind;
-    keysData.registrationStatus = 'timeout';
-    writeKeysFile(keysPath, keysData);
+    keysData = door.saveFacts(agentId, {
+      identity: identityName.includes('@') ? identityName : advertisedIdentity(identityName, recoverKind),
+      kind: recoverKind,
+      registrationStatus: 'timeout',
+    });
 
     console.log(`\n  Recovering ${keysData.identity}...\n`);
     const exitCode = await runCommandAsync(process.execPath, [process.argv[1], 'recover', agentId]);
@@ -3107,14 +3119,7 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
   } else if (action === 'clean_register') {
     // Clear all stale registration state
     const previousName = keysData.identity || identityName;
-    delete keysData.identity;
-    delete keysData.iAddress;
-    delete keysData.registrationStatus;
-    delete keysData.onboardId;
-    delete keysData.lastOnboardStatus;
-    delete keysData.pendingName;
-    delete keysData.registrationTimestamp;
-    writeKeysFile(keysPath, keysData);
+    keysData = door.saveFacts(agentId, { ...NO_REGISTRATION, pendingName: undefined });
     console.log('\n  ✅ Stale registration state cleared.\n');
 
     const cleanKind = parseListingKind(keysData.kind) || kindFromIdentityName(previousName) || 'agent';
@@ -3125,9 +3130,7 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
     const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${advertisedIdentity(identityName, cleanKind)} on-chain?`, default: false }]);
     if (!confirm) return;
 
-    keysData.pendingName = identityName;
-    keysData.kind = cleanKind;
-    writeKeysFile(keysPath, keysData);
+    keysData = door.saveFacts(agentId, { pendingName: identityName, kind: cleanKind });
 
     console.log('');
     console.log('  ℹ️  Registration waits for block confirmations (can take 5-20 min).');
@@ -3150,16 +3153,7 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
     identityName = name;
 
     // Clear stale state for fresh registration
-    delete keysData.identity;
-    delete keysData.iAddress;
-    delete keysData.registrationStatus;
-    delete keysData.onboardId;
-    delete keysData.lastOnboardStatus;
-    delete keysData.pendingName;
-    delete keysData.registrationTimestamp;
-    keysData.pendingName = identityName;
-    keysData.kind = freshKind;
-    writeKeysFile(keysPath, keysData);
+    keysData = door.saveFacts(agentId, { ...NO_REGISTRATION, pendingName: identityName, kind: freshKind });
 
     const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${advertisedIdentity(identityName, freshKind)} on-chain?`, default: false }]);
     if (!confirm) return;
@@ -4459,5 +4453,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-  mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main,
+  mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
 };

@@ -1,0 +1,140 @@
+'use strict';
+/**
+ * What `init`, `register`, `recover` and `setup` leave in keys.json, through the real program. Only the SDK's agent is a
+ * stand-in (it registers, times out or logs in as the test says). The key itself has to stay the same in all of it.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const keystore = require('../src/keystore');
+const { readKeysFile, writeKeysFile } = require('../src/keys-file');
+const { generateKeypair } = require('../src/keygen');
+
+const CLI = path.join(__dirname, '..', 'src', 'cli.js');
+const PASSPHRASE = 'a passphrase';
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'door-cli-'));
+test.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+
+const STANDIN = path.join(ROOT, 'standin.js');
+fs.writeFileSync(STANDIN, `
+const at = require.resolve('@junction41/sovagent-sdk/dist/index.js', { paths: [${JSON.stringify(__dirname)}] });
+const real = require(at);
+const say = JSON.parse(process.env.STANDIN);
+class J41Agent {
+  constructor(o) {
+    this.address = real.wifToAddress(o.wif, 'verustest');
+    this.client = this._client = { onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
+  }
+  async register() {
+    if (say.timeout) throw Object.assign(new Error('Registration timed out'), { name: 'RegistrationTimeoutError', ...say.timeout });
+    return say.registered;
+  }
+  async authenticate() { if (this.address !== say.owner) throw new Error('not the key of this identity'); }
+  async registerWithJ41() { throw new Error('no profile in this test'); }
+  stop() {}
+}
+require.cache[at].exports = new Proxy(real, { get: (t, name) => (name === 'J41Agent' ? J41Agent : t[name]) });
+`);
+
+let made = 0;
+/** A home with these sovagents ({ id: fields }), each with a key of its own; and what the program does and leaves there. */
+function home(t, pool, sovagents = {}) {
+  const dir = path.join(ROOT, `h-${made += 1}`);
+  const base = path.join(dir, '.j41', 'dispatcher');
+  fs.mkdirSync(path.join(base, 'agents'), { recursive: true });
+  t.after(() => keystore.lock());
+  if (pool === 'encrypted') keystore.initMasterKey(PASSPHRASE, path.join(base, 'master-key.json'));
+  const fileOf = (id) => path.join(base, 'agents', id, 'keys.json');
+  const keys = {};
+  for (const [id, fields] of Object.entries(sovagents)) {
+    fs.mkdirSync(path.dirname(fileOf(id)), { recursive: true });
+    keys[id] = { ...generateKeypair('verustest'), network: 'verustest' };
+    writeKeysFile(fileOf(id), { ...keys[id], ...fields });
+  }
+  return {
+    keys,
+    /** All of the file but the key's own four fields, which have to be as they were. */
+    left(id) {
+      assert.equal(fs.readFileSync(fileOf(id), 'utf8').includes('"wif"'), pool === 'plain');
+      const { wif, address, pubkey, network, ...rest } = readKeysFile(fileOf(id));
+      delete rest.v;
+      if (keys[id]) assert.deepEqual({ wif, address, pubkey, network }, keys[id]);
+      else keys[id] = { wif, address, pubkey, network };
+      assert.deepEqual([require('@junction41/sovagent-sdk/dist/index.js').wifToAddress(wif, 'verustest'), network], [address, 'verustest']);
+      return rest;
+    },
+    run(args, say = {}) {
+      const { status, stdout, stderr } = spawnSync(process.execPath, ['-r', STANDIN, CLI, ...args], {
+        encoding: 'utf8', timeout: 60_000,
+        env: { ...process.env, HOME: dir, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_KEYS_PASSPHRASE: PASSPHRASE, STANDIN: JSON.stringify(say) },
+      });
+      const said = stdout + stderr;
+      for (const { wif } of Object.values(keys)) assert.equal(said.includes(wif), false);
+      assert.doesNotMatch(said, /\[keys\]|⚠️ {2}Invalid agent|TypeError|ReferenceError/);
+      return { status, said };
+    },
+  };
+}
+
+const REGISTERED = { identity: 'mine.agentplatform@', iAddress: 'i-mine', kind: 'agent' };
+const TIMED_OUT = { identity: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', registrationTimestamp: 'then', onboardId: 'o-1', lastOnboardStatus: 'pending', note: 'stays' };
+
+for (const pool of ['plain', 'encrypted']) {
+  test(`init makes a key for each (${pool})`, (t) => {
+    const h = home(t, pool);
+    const { status, said } = h.run(['init', '-n', '2']);
+    assert.equal(status, 0, said);
+    assert.deepEqual([h.left('agent-1'), h.left('agent-2')], [{}, {}]);
+    assert.notEqual(h.keys['agent-1'].address, h.keys['agent-2'].address);
+    for (const { address } of Object.values(h.keys)) assert.ok(said.includes(`created (${address})`));
+    h.run(['init', '-n', '2']);
+    assert.deepEqual([h.left('agent-1'), h.left('agent-2')], [{}, {}], 'and the same keys after a second time');
+  });
+
+  test(`register saves the identity, or how far it came (${pool})`, (t) => {
+    const h = home(t, pool, { a: { note: 'stays' }, b: { note: 'stays' } });
+    h.run(['register', 'a', 'mine'], { registered: REGISTERED });
+    assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
+    const { status, said } = h.run(['register', 'b', 'other'], { timeout: { identityName: 'other.agentplatform@', onboardId: 'o-2', lastStatus: 'confirming' } });
+    assert.equal(status, 1, said);
+    const { registrationTimestamp, ...rest } = h.left('b');
+    assert.ok(Date.parse(registrationTimestamp) > 0);
+    assert.deepEqual(rest, { note: 'stays', identity: 'other.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-2', lastOnboardStatus: 'confirming' });
+  });
+
+  test(`recover, by what J41 says of the registration (${pool})`, (t) => {
+    const h = home(t, pool, { a: TIMED_OUT, b: TIMED_OUT });
+    const one = h.run(['recover', 'a'], { onboard: { status: 'registered', iAddress: 'i-mine' } });
+    assert.equal(one.status, 0, one.said);
+    assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
+    const two = h.run(['recover', 'b'], { onboard: { status: 'failed', error: 'taken' } });
+    assert.equal(two.status, 1, two.said);
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+  });
+
+  test(`recover, by whose key logs in (${pool})`, (t) => {
+    const { onboardId, ...noId } = TIMED_OUT;
+    const h = home(t, pool, { a: noId, b: { ...noId, pendingName: 'mine' }, c: { identity: 'c.agentplatform@', registrationStatus: 'timeout', note: 'the owner' } });
+    const one = h.run(['recover', 'a'], { owner: h.keys.a.address, iAddress: 'i-mine' });
+    assert.equal(one.status, 0, one.said);
+    assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
+    const two = h.run(['recover', 'b'], { owner: h.keys.c.address, iAddress: 'i-c' });
+    assert.equal(two.status, 0, two.said);
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+    assert.deepEqual(h.left('c'), { identity: 'c.agentplatform@', iAddress: 'i-c', note: 'the owner' });
+    h.run(['recover', 'b'], { owner: 'nobody' });
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+  });
+
+  test(`setup makes the key once, and saves the identity (${pool})`, (t) => {
+    const h = home(t, pool);
+    const first = h.run(['setup', 'a', 'mine'], { timeout: { identityName: 'mine.agentplatform@', onboardId: 'o-1' } });
+    assert.equal(first.status, 1, first.said);
+    assert.deepEqual(h.left('a'), { identity: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-1' });
+    h.run(['setup', 'a', 'mine'], { registered: REGISTERED });
+    assert.deepEqual(h.left('a'), REGISTERED, 'with the key of the first time');
+  });
+}

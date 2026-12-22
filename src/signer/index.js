@@ -7,7 +7,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { readKeysFile } = require('../keys-file');
+const { generateKeypair } = require('../keygen');
+const { readKeysFile, writeKeysFile } = require('../keys-file');
 const { lightKey } = require('./light');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code });
@@ -31,11 +32,28 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
   const mode = config?.signing?.mode || 'light';
   if (mode !== 'light') throw refuse('SIGNING_MODE', `signing.mode "${mode}" isn't known: this version signs with "light" only.`);
 
-  /** The path of its keys.json, or null if it has none. An id that could leave the folder is refused. */
-  function fileOf(id) {
+  /** The path of its keys.json. An id that could leave the folder is refused. */
+  function pathOf(id) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) || id.includes('..')) throw new Error(`Invalid agent ID format: ${id}`);
-    const file = path.join(agentsDir, id, 'keys.json');
+    return path.join(agentsDir, id, 'keys.json');
+  }
+
+  /** The same, or null if it has none. */
+  function fileOf(id) {
+    const file = pathOf(id);
     return fs.existsSync(file) ? file : null;
+  }
+
+  /** The file as it is: an encrypted key stays encrypted. */
+  const docOf = (file) => readingOf(file, () => JSON.parse(fs.readFileSync(file, 'utf8')));
+
+  function facts(id) {
+    const file = fileOf(id);
+    if (!file) return null;
+    const doc = docOf(file);
+    const known = { ...doc, id, hasKey: Boolean(doc.wif || doc.encrypted) };
+    for (const name of NOT_PUBLIC) delete known[name];
+    return known;
   }
 
   return Object.freeze({
@@ -53,14 +71,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
      * What is public about one: `id`, every public field of its keys.json as it is there (identity, iAddress, address, pubkey,
      * network, …), and `hasKey`. Null if there is none. It never unlocks an encrypted pool, and works on a locked one.
      */
-    facts(id) {
-      const file = fileOf(id);
-      if (!file) return null;
-      const doc = readingOf(file, () => JSON.parse(fs.readFileSync(file, 'utf8')));
-      const facts = { ...doc, id, hasKey: Boolean(doc.wif || doc.encrypted) };
-      for (const name of NOT_PUBLIC) delete facts[name];
-      return facts;
-    },
+    facts,
 
     /** Its key handle, or null if it has no key. Throws ELOCKED if the pool is encrypted and can't be opened without asking. */
     key(id) {
@@ -68,6 +79,32 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {} }) {
       if (!file) return null;
       const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
       return wif ? lightKey({ id, wif, network, iAddress, identity }) : null;
+    },
+
+    /**
+     * Makes a key for a new sovagent, with its folder, and gives its facts. Refuses (KEY_EXISTS) whenever there is a keys.json,
+     * whatever is in it. In an encrypted pool the caller unlocks it first, or the key would be stored in the clear.
+     */
+    async create(id) {
+      const file = pathOf(id);
+      if (fs.existsSync(file)) throw refuse('KEY_EXISTS', `${id} has a key already (${file}). Nothing was changed.`);
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      writeKeysFile(file, { ...generateKeypair(network), network });
+      return facts(id);
+    },
+
+    /**
+     * Lays `patch` over what is on the disk now, and gives the new facts. A field that it doesn't name stays, one that it
+     * sets to undefined goes, and the key isn't touched, also in a locked pool. `id` and `hasKey` are no fields of the file.
+     */
+    saveFacts(id, patch) {
+      const secret = NOT_PUBLIC.find((name) => name in patch);
+      if (secret) throw refuse('KEY_IN_FACTS', `"${secret}" isn't a public field of ${id}, so nothing was saved. A key is only written when it is made.`);
+      const file = fileOf(id);
+      if (!file) throw refuse('NO_KEYS_FILE', `${id} has no ${pathOf(id)}, so nothing was saved.`);
+      const { id: _id, hasKey, ...fields } = patch;
+      writeKeysFile(file, { ...docOf(file), ...fields });
+      return facts(id);
     },
   });
 }

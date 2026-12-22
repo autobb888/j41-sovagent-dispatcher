@@ -1,0 +1,204 @@
+'use strict';
+/**
+ * The door writes keys.json (src/signer: create, saveFacts), and nobody can make that file again: whatever happens to a
+ * write, the key in it still signs what it signed before.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'door-write-'));
+process.env.HOME = HOME; // the dashboard finds its sovagents there
+process.env.NODE_ENV = 'test';
+delete process.env.J41_KEYS_PASSPHRASE;
+const AGENTS = path.join(HOME, '.j41', 'dispatcher', 'agents');
+fs.mkdirSync(AGENTS, { recursive: true });
+test.after(() => { process.stdin.destroy(); fs.rmSync(HOME, { recursive: true, force: true }); }); // the dashboard listens for Esc
+
+const keystore = require('../src/keystore');
+const { writeKeysFile } = require('../src/keys-file');
+const { createDoor } = require('../src/signer');
+const g = require('./helpers/signing-goldens');
+
+const TEXT = 'signed before and after';
+const SIGNED = require('@junction41/sovagent-sdk/dist/identity/signer.js').signMessage(g.goldenWif(), TEXT, 'verustest');
+const PUBLIC = { identity: 'golden.agentplatform@', iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', address: g.GOLDEN_ADDRESS, network: 'verustest', kind: 'agent' };
+const MASTER = path.join(HOME, 'master-key.json');
+const POOLS = ['plain', 'unlocked', 'locked'];
+
+const fileOf = (id) => path.join(AGENTS, id, 'keys.json');
+const bytesOf = (id) => fs.readFileSync(fileOf(id), 'utf8');
+const door = createDoor({ agentsDir: AGENTS, network: 'verustest' });
+const open = () => { if (!keystore.isUnlocked()) keystore.unlock('a passphrase', MASTER); };
+
+/** A sovagent of its own with the golden key, in a pool that is plain, or encrypted and then unlocked or locked. */
+let made = 0;
+function sovagent(t, pool, fields = PUBLIC) {
+  const id = `a-${made += 1}`;
+  t.after(() => keystore.lock());
+  fs.mkdirSync(path.join(AGENTS, id));
+  if (pool !== 'plain') { if (fs.existsSync(MASTER)) open(); else keystore.initMasterKey('a passphrase', MASTER); }
+  writeKeysFile(fileOf(id), { wif: g.goldenWif(), ...fields });
+  if (pool === 'locked') keystore.lock();
+  assert.equal(bytesOf(id).includes(g.goldenWif()), pool === 'plain');
+  return id;
+}
+
+/** The key in the file signs as before, and the file is as open or as locked as it was. */
+async function stillSigns(id, pool) {
+  assert.equal(bytesOf(id).includes(g.goldenWif()), pool === 'plain', 'no key in the clear where there was none');
+  if (pool !== 'plain') open();
+  assert.equal(await door.key(id).signMessage(TEXT), SIGNED);
+  if (pool === 'locked') keystore.lock();
+}
+
+/** Whatever `work` prints as a warning. */
+async function warningsOf(work) {
+  const { warn } = console;
+  const said = [];
+  console.warn = (...a) => said.push(a.join(' '));
+  try { await work(); } finally { console.warn = warn; }
+  return said;
+}
+
+for (const pool of POOLS) {
+  test(`public fields read and saved back keep the key (${pool})`, async (t) => {
+    const id = sovagent(t, pool);
+    const before = door.facts(id);
+    const said = await warningsOf(async () => assert.deepEqual(door.saveFacts(id, before), before));
+    assert.deepEqual(said, [], 'the net in keys-file.js has nothing to catch');
+    assert.deepEqual(door.facts(id), { id, ...PUBLIC, hasKey: true });
+    assert.equal('id' in JSON.parse(bytesOf(id)) || 'hasKey' in JSON.parse(bytesOf(id)), false);
+    await stillSigns(id, pool);
+  });
+
+  test(`a field is set, another taken away, the others stay (${pool})`, async (t) => {
+    const id = sovagent(t, pool, { ...PUBLIC, onboardId: 'o-1', registrationStatus: 'timeout' });
+    assert.deepEqual(door.saveFacts(id, { onboardId: undefined, registrationStatus: undefined, kind: 'data', pendingName: 'x' }), { id, ...PUBLIC, kind: 'data', pendingName: 'x', hasKey: true });
+    assert.deepEqual(door.facts(id), { id, ...PUBLIC, kind: 'data', pendingName: 'x', hasKey: true });
+    await stillSigns(id, pool);
+  });
+
+  test(`two savers one after the other lose nothing (${pool})`, async (t) => {
+    const id = sovagent(t, pool, { address: g.GOLDEN_ADDRESS, network: 'verustest' });
+    const other = createDoor({ agentsDir: AGENTS, network: 'verustest' });
+    const [one, two] = [door.facts(id), other.facts(id)]; // both read before either wrote
+    door.saveFacts(id, { identity: `${one.id}@` });
+    other.saveFacts(id, { iAddress: `i-of-${two.id}` });
+    assert.deepEqual(door.facts(id), { id, address: g.GOLDEN_ADDRESS, network: 'verustest', identity: `${id}@`, iAddress: `i-of-${id}`, hasKey: true });
+    await stillSigns(id, pool);
+  });
+
+  for (const call of ['writeSync', 'fsyncSync', 'renameSync']) {
+    test(`a write that fails (${call}) leaves the old file as it was (${pool})`, async (t) => {
+      const id = sovagent(t, pool);
+      const before = bytesOf(id);
+      const failing = t.mock.method(fs, call, () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); });
+      assert.throws(() => door.saveFacts(id, { identity: 'other@' }), (e) => e.code === 'ENOSPC');
+      failing.mock.restore();
+      assert.equal(failing.mock.callCount(), 1);
+      assert.equal(bytesOf(id), before);
+      await stillSigns(id, pool);
+      door.saveFacts(id, { identity: 'other@' });
+      assert.equal(door.facts(id).identity, 'other@', 'and the next one works');
+      await stillSigns(id, pool);
+    });
+  }
+
+  test(`create on an existing id refuses (${pool})`, async (t) => {
+    const id = sovagent(t, pool);
+    const before = bytesOf(id);
+    await assert.rejects(door.create(id), (e) => e.code === 'KEY_EXISTS' && e.message.includes(fileOf(id)));
+    assert.equal(bytesOf(id), before);
+    await stillSigns(id, pool);
+  });
+
+  test(`a key is never saved as a fact (${pool})`, async (t) => {
+    const id = sovagent(t, pool);
+    const before = bytesOf(id);
+    for (const patch of [{ wif: 'x' }, { wif: undefined }, { encrypted: null }, { v: 1 }, { identity: 'new@', wif: g.goldenWif() }]) {
+      assert.throws(() => door.saveFacts(id, patch), (e) => e.code === 'KEY_IN_FACTS' && !e.message.includes(g.goldenWif()));
+    }
+    assert.equal(bytesOf(id), before);
+  });
+}
+
+test('a file that is there isn\'t made again, also if it is damaged or has no key', async (t) => {
+  for (const text of ['{ not json', '{"identity":"x@"}', '']) {
+    const id = `a-${made += 1}`;
+    fs.mkdirSync(path.join(AGENTS, id));
+    fs.writeFileSync(fileOf(id), text);
+    await assert.rejects(door.create(id), (e) => e.code === 'KEY_EXISTS');
+    assert.equal(bytesOf(id), text);
+    fs.rmSync(path.join(AGENTS, id), { recursive: true });
+  }
+  const id = sovagent(t, 'plain');
+  const damaged = bytesOf(id).slice(0, -3);
+  fs.writeFileSync(fileOf(id), damaged);
+  assert.throws(() => door.saveFacts(id, { identity: 'x@' }), (e) => e.code === 'KEYS_FILE_UNREADABLE' && !e.message.includes(g.goldenWif()));
+  assert.equal(bytesOf(id), damaged, 'the key in it can still be read by hand');
+  fs.rmSync(path.join(AGENTS, id), { recursive: true });
+  assert.throws(() => door.saveFacts(id, { identity: 'x@' }), (e) => e.code === 'NO_KEYS_FILE');
+  assert.equal(fs.existsSync(path.join(AGENTS, id)), false);
+});
+
+for (const pool of ['plain', 'unlocked']) {
+  test(`create makes a key that signs, for its owner only (${pool})`, async (t) => {
+    sovagent(t, pool);
+    const id = `new-${made += 1}`;
+    const facts = await door.create(id);
+    assert.deepEqual(Object.keys(facts).sort(), ['address', 'hasKey', 'id', 'network', 'pubkey']);
+    assert.deepEqual([facts.id, facts.hasKey, facts.network], [id, true, 'verustest']);
+    const key = door.key(id);
+    assert.deepEqual([key.address, key.publicKey], [facts.address, facts.pubkey]);
+    assert.equal(require('@junction41/sovagent-sdk/dist/identity/verus-message.js').verifyVerusMessage(TEXT, facts.address, await key.signMessage(TEXT)), true);
+    assert.equal(JSON.parse(bytesOf(id)).v, pool === 'plain' ? undefined : 2);
+    assert.deepEqual([fs.statSync(path.dirname(fileOf(id))).mode & 0o777, fs.statSync(fileOf(id)).mode & 0o777], [0o700, 0o600]);
+    assert.notEqual((await door.create(`new-${made += 1}`)).address, facts.address);
+  });
+}
+
+// ── the screen that once wrote the public fields back without the key ───────
+
+/** Answers the dashboard's questions by their name, in order. */
+function answering(answers) {
+  const left = [...answers];
+  const prompt = async ([q]) => {
+    assert.ok(left.length, `asked for ${q.name}, and nothing is left to say`);
+    const [name, value] = left.shift();
+    assert.equal(q.name, name);
+    return { [name]: value };
+  };
+  return { inquirer: { prompt, Separator: class {} }, left };
+}
+
+for (const pool of POOLS) {
+  test(`retry registration keeps the key and the other fields (${pool})`, async (t) => {
+    const { retryRegisterScreen } = require('../src/dashboard');
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'clear', () => {});
+    const stale = { address: g.GOLDEN_ADDRESS, network: 'verustest', identity: 'old.agentplatform@', iAddress: 'i-old', registrationStatus: 'timeout', registrationTimestamp: 'then', onboardId: 'o-1', lastOnboardStatus: 'x', note: 'stays' };
+    const kept = { address: g.GOLDEN_ADDRESS, network: 'verustest', note: 'stays', hasKey: true };
+    const paths = {
+      'cleared, then given up': [[['action', 'clean_register'], ['name', '']], {}],
+      'cleared, then not confirmed': [[['action', 'clean_register'], ['name', 'fresh'], ['confirm', false]], {}],
+      'cleared, then registered': [[['action', 'clean_register'], ['name', 'fresh'], ['confirm', true], ['ok', '']], { pendingName: 'fresh', kind: 'agent' }],
+      'a new name, not confirmed': [[['action', 'register'], ['name', 'fresh'], ['confirm', false]], { pendingName: 'fresh', kind: 'agent' }],
+      'looked up again': [[['action', 'recover'], ['name', 'mine'], ['ok', '']], { ...stale, identity: 'mine.agentplatform@', kind: 'agent' }],
+    };
+    const { argv } = process; // the screen starts the program again; here that is one that does nothing
+    process.argv = [argv[0], path.join(HOME, 'nothing.js')];
+    t.after(() => { process.argv = argv; });
+    fs.writeFileSync(process.argv[1], '');
+    for (const [what, [answers, set]] of Object.entries(paths)) {
+      const id = sovagent(t, pool, stale);
+      const { inquirer, left } = answering(answers);
+      const said = await warningsOf(() => retryRegisterScreen(inquirer, id, door.facts(id)));
+      assert.deepEqual([left, said], [[], []], what);
+      assert.deepEqual(door.facts(id), { id, ...kept, ...set }, what);
+      await stillSigns(id, pool);
+    }
+  });
+}

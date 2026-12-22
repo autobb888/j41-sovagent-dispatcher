@@ -99,6 +99,13 @@ async function started(scenario) {
 // shape of "the test was theatre" this harness was built to end.
 // ─────────────────────────────────────────────────────────────────────────────
 
+test('a running dispatcher holds each sovagent with its key handle', async () => {
+  const r = await started({ agents: fleet(2) });
+  try {
+    assert.deepEqual(r.state.agents.map((a) => [a.id, a.key && a.key.id, a.key && a.key.iAddress]), [['agent-1', 'agent-1', 'iAgent1'], ['agent-2', 'agent-2', 'iAgent2']]);
+  } finally { await r.teardown(); }
+});
+
 test('harness self-test: the chain model rejects a second unconfirmed write', () => {
   const chain = new FakeChain([{ id: 'a', iAddress: 'ia', identity: 'a@' }], { blockTimeMs: 60000 });
   const t0 = 1000;
