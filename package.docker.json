@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@iarna/toml": "^2.2.5",
-    "@junction41/sovagent-sdk": "2.14.1",
+    "@junction41/sovagent-sdk": "2.18.0",
     "bn.js": "^5.2.0",
     "json-canonicalize": "2.0.0",
     "undici": "^5.29.0",
