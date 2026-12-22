@@ -10,8 +10,10 @@
   per payment into `~/.j41/dispatcher/payments/`, with the signed transaction in it before that leaves. A command that was
   stopped sends the very same transaction again, which can't pay twice, and reports it.
 - What 2.38.0 had open in `unrecorded-payments.json` is taken over by the first command that looks at that job. A payment with
-  a transaction is reported, and never paid again. One that was cut off "may have gone out": nothing is paid for two hours,
-  and after that only with `--pay-again`. A file that can't be read stops the payment (`PAY_OLD_NOTES`) and is named.
+  a transaction is reported, and never paid again: 2.38.0 gave its payments no last block, so they can still go through. If the
+  network doesn't know it, run the command again later, or report the one that your wallet shows with `--txid`. One that was
+  cut off "may have gone out": nothing is paid for two hours, and after that only with `--pay-again`. A file that can't be read
+  stops the payment (`PAY_OLD_NOTES`) and is named.
 - `--force` of `pay`, `extend` and `pay-rework` only ignores `wallet-pending.json`, as before 2.38.0. In place of a payment that
   never went out, use `--pay-again`. `--clear-refused` is gone: Junction41's refusal of a payment that went out needs support,
   and the message names the transaction.

@@ -68,6 +68,9 @@ for (const c of COMMANDS) {
       const r = await w.go(...more);
       assert.deepEqual([r.ok, r.code, w.s.broadcasts.length], [false, 'PAY_UNKNOWN', 0], `${more}: ${r.text}`);
       assert.ok(r.text.includes(SENT), r.text);
+      // Why it isn't paid again, and what the person can do.
+      assert.match(r.text, /has no last block, so it can still go through/);
+      assert.match(r.text, /Run this again later: .*--txid <id>.*show support this transaction/s);
     }
     w.s.network.add(SENT);
     const later = await w.go();
@@ -170,6 +173,22 @@ test('--txid names another transaction than the one that 2.38.0 sent: that one i
     w.s.network.add(SENT).add(other);
     const r = await w.go('--txid', other);
     assert.deepEqual([r.ok, r.txid, [...new Set(w.reported())], w.s.broadcasts.length], [true, SENT, [SENT], 0], `${c.name}: ${r.text}`);
+  }
+});
+
+test('--txid while the network doesn\'t know the one that 2.38.0 sent: what the owner found is reported, nothing is ever sent, and a wrong id changes nothing', async (t) => {
+  for (const c of COMMANDS.slice(0, 3)) {
+    const w = await updated(t, c, recorded(c.kind));
+    const other = 'ee'.repeat(32);
+    const wrong = await w.go('--txid', other);
+    assert.deepEqual([wrong.code, w.note().txid, w.reported()], ['PAY_UNKNOWN', SENT, []], `${c.name}: ${wrong.text}`);
+    const still = await w.go('--pay-again', '--force');
+    assert.deepEqual([still.code, still.text.includes(SENT)], ['PAY_UNKNOWN', true], `${c.name}: ${still.text}`);
+    w.s.network.add(other);
+    const r = await w.go('--txid', other);
+    assert.deepEqual([r.ok, r.txid, [...new Set(w.reported())]], [true, other, [other]], `${c.name}: ${r.text}`);
+    assert.ok(r.text.includes(SENT), 'the first one is named, for it can still arrive');
+    assert.equal(w.s.broadcasts.length, 0);
   }
 });
 

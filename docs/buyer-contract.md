@@ -224,7 +224,9 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
 
 `--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
-its transaction, it sends a new one after two hours: look in the wallet first.
+its transaction, it sends a new one after two hours: look in the wallet first. One that 2.38.0 sent, with its transaction, is
+never paid again (`PAY_UNKNOWN` while the network doesn't know it): it has no last block, so it can still go through. Run the
+command again later, or report the transaction that your wallet shows with `--txid`. If it stays like that, ask support.
 
 If Junction41 has another payment than the one that this machine sent, the answer names ours too. `openTxid`: it hasn't
 arrived, and still may for about an hour; run the same command again after that. `otherTxid`: it arrived as well, so you

@@ -444,8 +444,9 @@ async function resume(p, file) {
   }
   if (st === 'gone' && note.isFinal) {
     return { ok: false, code: 'PAY_UNKNOWN', txid: note.txid, mayPayAgain: false,
-      message: `The payment for ${told(p).what} was sent before the last update of this program (transaction ${note.txid}), and the network does not know it (yet, or any more). Nothing was sent now, and this program does not pay for it a second time. `
-        + `Run this again later: ${told(p).report}. If it stays like this, look at your wallet's transactions, and show support this transaction.` };
+      message: `The payment for ${told(p).what} was sent before the last update of this program (transaction ${note.txid}), and the network does not know it (yet, or any more). Nothing was sent now. `
+        + `A payment from back then has no last block, so it can still go through, and this program never pays for it a second time. What you can do: Run this again later: ${told(p).report}. It reports that transaction once the network knows it. `
+        + 'If your wallet shows another transaction that paid for this, run it with --txid <id>. If it stays like this, show support this transaction, and do not pay in another way before they answer.' };
   }
   if (st === 'gone') return unknown(p, note.txid, `the network does not know it (yet, or any more)${soon}`, { mayPayAgain: settled });
   if (st === 'no answer' && note.state !== 'sent') return unknown(p, note.txid, 'it could not be looked up right now', { mayPayAgain: false });
@@ -539,7 +540,7 @@ async function adoptPayment({ txid, ...more }) {
     const other = await ofOtherWay(p, note);
     if (other && !other.mayPayAgain) return { result: other };
     // One of ours that the network does not know makes room for the one that the owner found. It is not sent again for that.
-    const isLost = note && isTracked(note) && !p.platformTxid && await seen(p.lookup, note.txid) === 'gone';
+    const isLost = note && (isTracked(note) || note.isFinal) && !p.platformTxid && await seen(p.lookup, note.txid) === 'gone';
     if (!isLost && (p.platformTxid || (note && note.state === 'sent' && note.txid))) {
       const r = await resume(p, file);
       if (!r.mayPayAgain) return { result: r };
