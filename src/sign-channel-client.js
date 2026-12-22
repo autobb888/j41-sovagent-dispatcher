@@ -43,6 +43,8 @@ class SignChannelError extends Error {
   }
 }
 
+const OPEN_CLAIM_EXCL = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW;
+
 class SignChannelClient {
   /**
    * @param {object} opts
@@ -179,8 +181,7 @@ class SignChannelClient {
 
   /**
    * Find an empty host-created slot and write the request in-place.
-   * Never creates a new name (O_CREAT is not set). Claim is exclusive:
-   * `link(req, req.claim)` is atomic (EEXIST → that slot is taken).
+   * The request itself is never created here (no O_CREAT): the host only takes files of its own.
    */
   async _claimAndWrite(method, params, deadline) {
     while (Date.now() < deadline) {
@@ -232,13 +233,15 @@ class SignChannelClient {
   }
 
   /**
-   * Atomically claim `slot` via a hardlink sibling, then write in-place.
-   * Returns the slot on success, null if another claimer got there first.
+   * Atomically claim `slot` with a sibling `<slot>.claim` that only one caller can create, then
+   * write in-place. Returns the slot on success, null if another claimer got there first.
+   * No hard link: the seccomp profile of the job container forbids link and linkat. The host
+   * passes over `.claim` names.
    */
   async _tryExclusiveWrite(slot, method, params) {
     const claimPath = `${slot.reqPath}.claim`;
     try {
-      await fsp.link(slot.reqPath, claimPath);
+      await (await fsp.open(claimPath, OPEN_CLAIM_EXCL, 0o600)).close();
     } catch (e) {
       if (e.code === 'EEXIST' || e.code === 'ENOENT') return null;
       throw new SignChannelError('WRITE_ERROR', e.message);
