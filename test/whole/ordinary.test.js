@@ -15,7 +15,6 @@ const skip = (!canRun() && 'no built Junction41 (README.md)') || (!fs.existsSync
 
 /** Faults that these runs have found and that are in the report (block 3a). Take a line out when its fault is mended. */
 const KNOWN = {
-  'Junction41 can\'t note that a review is on the chain: inbox_status_check doesn\'t know "completed"': /inbox_status_check/,
   // Without a broker the job's own process of 2.38.0 writes to the identity right after the review did, from the same output.
   'a worker of 2.38.0 in local mode writes to its identity twice in one block, and the second is refused': /Broadcast failed[^]*bad-txns-inputs-missingorspent/,
 };
@@ -26,9 +25,6 @@ async function standInModel(t) {
     let body = '';
     for await (const c of req) body += c;
     const asked = body ? JSON.parse(body).messages?.at(-1)?.content : '';
-    // No model answers at once. If one does, its answer is lost: Junction41's chat refuses a second message within 200 ms
-    // ("Sending too fast"), and the worker doesn't send it again (report of block 3a).
-    await new Promise((r) => { setTimeout(r, 500); });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
   });
