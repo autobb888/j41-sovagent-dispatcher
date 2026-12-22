@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Transaction, networks } = require('@bitgo/utxo-lib');
-const { fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { MAX_IDENTITY_BYTES, moveToNewKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { decodeIdentityScriptHex, identityInTx, openValue, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
 const { newPlaceOf } = require('./key-names');
@@ -63,6 +63,15 @@ function planMove(held, network) {
   return plan;
 }
 
+/** Why there is nothing to move: what `keys move` says when there is no plan. */
+function nothingToMove({ contentmultimap }, network) {
+  const form = formOf(contentmultimap, network);
+  if (form === 'new') return 'its keys have the new names already. There is nothing to do.';
+  if (form === 'none') return 'it has none of Junction41\'s keys yet, so there is nothing to move. The first ones get the new names.';
+  const names = Object.keys(contentmultimap).map((address) => fullKeyName(address, network)).filter(Boolean);
+  return `there is no new name for the keys that it has (${names.join(', ')}), so there is nothing to move. What is written to it next goes under the old names, which Junction41 reads too. After that, this command can move it.`;
+}
+
 function planLines(agent, plan, network) {
   const width = Math.max(...plan.moves.map(([from]) => from.length));
   return [
@@ -79,8 +88,8 @@ function planLines(agent, plan, network) {
 }
 
 const AFTERWARDS = `
-There is no way back. A sovagent with the new names needs a dispatcher of 2.41.0 or newer: an older one doesn't
-find the new names, and takes a sovagent on invite for one that is open to all.`;
+There is no way back. A sovagent with the new names needs a dispatcher of 2.41.0 or newer: an older one takes no hires for
+it, and leaves new reviews and receipts in its inbox.`;
 
 /**
  * @param {object} o
@@ -127,7 +136,7 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
       const { held, at } = await readIdentity(client);
       const plan = planMove(held, network);
       if (!plan) {
-        say(`✅ ${agent.id}: its keys have the new names already. There is nothing to do.`);
+        say(`✅ ${agent.id}: ${nothingToMove(held, network)}`);
         if (!dryRun) dropNote(dir); // of a run that was stopped while it waited
         return;
       }

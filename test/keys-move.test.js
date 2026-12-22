@@ -192,6 +192,26 @@ function machine(t, chain, over = {}) {
   return m;
 }
 
+test('an identity whose keys of ours have no new name, or that has none of ours: it says so, and does nothing', async (t) => {
+  const { VDXF_KEYS, PARENT_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const [jailbox, group] = [VDXF_KEYS.workspace.capability, PARENT_KEYS.agent];
+  for (const [content, says] of [
+    [{ [jailbox]: ['00'], [group]: ['01'], [FOREIGN]: ['00ff'] }, /^✅ maple: there is no new name for the keys that it has \((agentplatform::workspace\.capability, agentplatform::agent|agentplatform::agent, agentplatform::workspace\.capability)\), so there is nothing to move\. What is written to it next goes under the old names, which Junction41 reads too\. After that, this command can move it\.$/],
+    [{ [FOREIGN]: ['00ff'] }, /^✅ maple: it has none of Junction41's keys yet, so there is nothing to move\. The first ones get the new names\.$/],
+    [{}, /^✅ maple: it has none of Junction41's keys yet/],
+    [{ [newStatus]: [makeSubDD(newStatus, 'active')], [jailbox]: ['00'] }, /^✅ maple: its keys have the new names already\. There is nothing to do\.$/],
+  ]) {
+    for (const dryRun of [true, false]) {
+      const chain = chainOf(content);
+      const m = machine(t, chain);
+      assert.equal(await m.run({ dryRun }), true);
+      assert.equal(m.said.length, 1, m.text());
+      assert.match(m.said[0], says);
+      assert.deepEqual([chain.sent, m.asked, m.held], [[], [], 0]);
+    }
+  }
+});
+
 test('it shows what changes, asks, sends one transaction, waits for its block and reads it back', async (t) => {
   const chain = chainOf();
   const m = machine(t, chain);
@@ -204,7 +224,7 @@ test('it shows what changes, asks, sends one transaction, waits for its block an
   assert.match(toldFirst, /new names \(3\)/);
   assert.match(toldFirst, new RegExp(`stay as they are \\(1\\): ${FOREIGN}`));
   assert.match(toldFirst, /costs 0\.0001 VRSCTEST/);
-  assert.match(toldFirst, /no way back[^]*2\.41\.0 or newer/);
+  assert.match(toldFirst, /no way back[^]*2\.41\.0 or newer: an older one takes no hires for\sit/);
   assert.match(m.text(), /✅ maple: moved, and read back from the chain\.$/);
   assert.equal(chain.blocks.length, 1);
   const now = heldIn(chain.data).contentmultimap;

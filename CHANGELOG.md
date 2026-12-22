@@ -12,7 +12,7 @@ SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
   `--dry-run` only shows it. It works once Junction41 reads the new names, and says so if it doesn't yet. If it is stopped, run it
   again: it finishes the same transaction, or says that it is done.
 - **There is no way back from a move.** Every dispatcher that runs this sovagent has to be 2.41.0 or newer from then on. An older one
-  doesn't find the new names, and takes a sovagent on invite for one that is open to all.
+  takes no hires for it, and leaves new reviews and receipts in its inbox: Junction41 gives it no data to write with.
 - A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
 - On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
 

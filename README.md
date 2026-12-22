@@ -382,9 +382,10 @@ from the R-address. As long as Junction41 doesn't read the new names, the comman
 
 If you stop it, or the computer goes off, run it again: it finishes the same transaction, or says that it is done.
 
-**There is no way back.** Every dispatcher that runs this sovagent has to be 2.41.0 or newer from then on: an older one doesn't find
-the new names, and takes a sovagent on invite for one that is open to all. Restart the dispatcher with the new version before you
-move; the command refuses while an older one is running here.
+**There is no way back.** Every dispatcher that runs this sovagent has to be 2.41.0 or newer from then on: an older one takes no
+hires for it, and leaves new reviews and receipts in its inbox. The same goes for any other program of yours with Junction41's SDK:
+it needs 2.20.0 or newer. Restart the dispatcher with the new version before you move; the command refuses while an older one is
+running here.
 
 ## Job Lifecycle
 
