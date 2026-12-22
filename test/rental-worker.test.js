@@ -209,7 +209,7 @@ test('cli.js skips LLM preflight for gpu-rental and routes start to startRentalJ
   const CLI = fs.readFileSync(require.resolve('../src/cli.js'), 'utf8');
   const requested = CLI.slice(CLI.indexOf("case 'job.requested'"), CLI.indexOf("case 'job.started'"));
   assert.match(requested, /isGpuRentalJob/, 'job.requested must detect gpu-rental');
-  assert.match(requested, /preflightAllowsAccept/, 'LLM path still preflights');
+  assert.match(requested, /modelAllowsAccept/, 'LLM path still preflights');
   const started = CLI.slice(CLI.indexOf("case 'job.started'"), CLI.indexOf("case 'file.uploaded'"));
   assert.match(started, /startRentalJob/, 'job.started must call startRentalJob for rentals');
   assert.match(started, /startJob/, 'LLM startJob remains for non-rental');
