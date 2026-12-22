@@ -5,28 +5,26 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRig, canRun, until } = require('./rig');
-const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hireAndKill, pay, open, rowsIn } = require('./scene');
-const { deliverByHand, forgetDelivery, disputeWithKey } = require('./by-hand');
+const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, good, open, rowsIn } = require('./scene');
 
-const wrong = (text) => text.replace('row 1"', 'row 9"');
 const RED = ['--where', 'color:eq:red', '--limit', '4'];
 
 test('wrong data: refused by the buyer, found wrong by Junction41, sent again; and the next time never made good', { skip: !canRun() && 'no built Junction41 (README.md)', timeout: 900_000 }, async (t) => {
   const rig = await createRig({ name: 'dispute' });
   t.after(() => rig.close());
   const [seller, buyer, other] = await openShop(rig, [{ ...dataset('apples'), content: rowsTo(500) }], 'ben', 'pat');
-  /** An order that this seller fills with wrong rows, and that is paid. */
+  /** An order that is paid, and that this seller fills with wrong rows. The buyer's computer sees it when it opens them. */
   async function cheated(who) {
-    const { jobId, command } = await hireAndKill(rig, who, seller, 'apples', ...RED);
-    await deliverByHand(rig, seller, who, jobId, { cheat: wrong });
-    assert.deepEqual(await command.exit, { code: 0, signal: null }, command.out());
-    await pay(who, jobId);
-    await untilStage(rig, jobId, 'released', 5000);
-    return jobId;
+    seller.cheat('wrong');
+    const { code, json } = await who.cli('hire', who.who, seller.identity, '--dataset', 'apples', ...RED, '--pay', '--yes', '--json');
+    assert.deepEqual([code, json.ok, json.code], [1, false, 'DATA_WRONG'], JSON.stringify(json));
+    assert.equal((await saleOf(rig, json.jobId)).stage, 'released');
+    return json.jobId;
   }
+  const dispute = (who, jobId, reason) => good(who, 'dispute', who.who, jobId, '--reason', reason, '--send-key');
   const refused = async (who, jobId) => {
     const { code, json } = await who.cli('data-open', who.who, jobId, '--yes', '--json');
-    assert.equal(code, 1, JSON.stringify(json));
+    assert.deepEqual([code, json.code], [1, 'DATA_WRONG'], JSON.stringify(json));
     if (process.env.J41_RIG_SHOW) console.log(json);
     return json;
   };
@@ -35,34 +33,34 @@ test('wrong data: refused by the buyer, found wrong by Junction41, sent again; a
   const first = await step('ordered, filled with wrong rows, and paid', () => cheated(buyer));
   const said = await step('the buyer\'s computer refuses the data', () => refused(buyer, first));
   assert.match(said.message, /dispute/i);
-  await step('a dispute with the key', () => disputeWithKey(rig, buyer, first, 'One row is another one'));
-  await step('Junction41 finds the data wrong, and the seller has a day to send it again', () => until('the verdict', async () => {
+  seller.cheat(null);
+  await step('a dispute with the key', () => dispute(buyer, first, 'One row is another one'));
+  await step('Junction41 finds the data wrong, and the seller\'s dispatcher sends the right data by itself', () => until('the second delivery', async () => {
     const [check] = await checkOf(first);
     const { status } = await saleOf(rig, first);
-    if (check?.status !== 'failed' || status !== 'rework') throw new Error(`the check is ${check?.status} (${check?.codes}), the job ${status}`);
+    if (check?.status !== 'failed' || status !== 'delivered') throw new Error(`the check is ${check?.status} (${check?.codes}), the job ${status}`);
     return true;
-  }));
-  await step('the seller sends the right data', () => deliverByHand(rig, seller, buyer, first, { delivery: 2 }));
-  assert.equal((await saleOf(rig, first)).status, 'delivered');
-  forgetDelivery(buyer, first);
-  const { file } = await step('the buyer opens the second delivery', () => open(buyer, first));
+  }, 180_000));
+  const { file, deliveryNumber } = await step('the buyer opens the second delivery', () => open(buyer, first));
+  assert.equal(deliveryNumber, 2);
   assert.deepEqual(rowsIn(file), [1, 3, 5, 7].map(rowOf));
 
-  await step('the seller\'s dispatcher starts', () => seller.start());
   const second = await step('another buyer gets wrong rows too', () => cheated(other));
-  await step('and disputes them', () => disputeWithKey(rig, other, second, 'One row is another one'));
-  await step('the seller has a day', () => until('rework', async () => (await saleOf(rig, second)).status === 'rework'));
-  await step('the seller sends wrong rows once more', () => deliverByHand(rig, seller, other, second, { delivery: 2, cheat: wrong }));
-  await step('the buyer refuses them, and disputes them', async () => { forgetDelivery(other, second); await refused(other, second); await disputeWithKey(rig, other, second, 'The same row is wrong again'); });
+  await step('and disputes them', () => dispute(other, second, 'One row is another one'));
+  await step('the seller\'s dispatcher sends wrong rows once more', () => until('the second delivery', async () => {
+    const { status, delivery_no: no } = await saleOf(rig, second);
+    if (status !== 'delivered') throw new Error(`the job is ${status}, delivery ${no}`);
+    return true;
+  }, 180_000));
+  await step('the buyer refuses them, and disputes them', async () => { await refused(other, second); await dispute(other, second, 'The same row is wrong again'); });
   await step('the seller owes the money', () => until('the default', async () => {
     const { status } = await saleOf(rig, second);
     const [owed] = await rig.sql('SELECT * FROM stranded_refunds WHERE job_id = $1', [second]);
     if (status !== 'defaulted' || !owed) throw new Error(`the job is ${status}, owed: ${JSON.stringify(owed)}`);
     return true;
   }));
-  await step('the seller\'s dispatcher starts, and the refund is in its queue', async () => {
-    await seller.start();
-    await until('the refund in the queue', () => Object.keys(seller.read('pending-refunds.json') ?? {}).some((k) => k.includes(second)), 120_000);
+  await step('the refund is in the queue of the seller\'s dispatcher', async () => {
+    await until('the refund in the queue', () => Object.keys(seller.read('pending-refunds.json') ?? {}).some((k) => k.includes(second)), 330_000); // it asks every 5 minutes
   });
   const key = Object.keys(seller.read('pending-refunds.json')).find((k) => k.includes(second));
   await step('the owner approves it, and it is paid', async () => {

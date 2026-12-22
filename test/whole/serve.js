@@ -17,7 +17,8 @@
  *   POST /pay   {"who": "ben", "outputs": [{"address": "R… or i…", "amount": 0.021}]}   as the phone would after a QR → {txid}
  *   POST /scan  {"who": "ben", "link": "verus://…"}  what the phone does with the link behind a QR code (phone.js): signs in, signs,
  *                                                    makes a key ("otherWallet": true: with another wallet's seed), or pays
- *   POST /cheat {"who": "ben", "jobId": "…", "delivery": 1, "with": "wrong"|"right"|"rubbish"}   the seller stores this for an order
+ *   POST /cheat {"with": "wrong"|"rubbish"|"right"}   what the seller's dispatcher makes ready from now on (cheat.js), also when
+ *                                                    it sends data again after a dispute
  *   POST /sql   {"text": "SELECT …"}
  *   POST /mine  {"blocks": 1}       POST /pass  {"minutes": 60}       POST /seller {"run": false, "kill": true}      POST /j41 {"run": true}
  *   POST /blocks {"hold": true}                       no block comes by itself until {"hold": false}: a payment stays unconfirmed
@@ -30,14 +31,10 @@ const { parseArgs } = require('node:util');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { createRig, until, startProcess } = require('./rig');
 const { step, rowsTo, dataset, fileDataset, dataSeller, publish, listingContent, COIN } = require('./scene');
-const { deliverByHand } = require('./by-hand');
 const { scan, pay } = require('./phone');
 const { MORE, large } = require('./shop');
 
 const { values: how } = parseArgs({ options: { port: { type: 'string' }, site: { type: 'string', default: 'http://127.0.0.1:5199' }, contracts: { type: 'string', default: '' }, control: { type: 'string', default: '0' }, website: { type: 'string' }, built: { type: 'boolean' }, more: { type: 'boolean' }, large: { type: 'boolean' } } });
-
-/** What the seller puts in place of the rows, as long as they are: Junction41 takes no other size. Without one it's the right data. */
-const CHEATS = { wrong: (text) => text.replace(/(\d)"\}/, (_, digit) => `${(Number(digit) + 5) % 10}"}`), rubbish: (text) => text.replaceAll('{', '(') };
 
 /** A model that says what it was asked. */
 async function standInModel() {
@@ -114,11 +111,7 @@ async function main() {
       },
       '/scan': async ({ who, link, ...of }) => scan(rig, people[who], link, of),
       '/pay': async ({ who, outputs }) => ({ txid: pay(rig, people[who], outputs) }),
-      '/cheat': async ({ who, jobId, delivery = 1, with: what = 'wrong' }) => {
-        const [{ hire_signature_form: form }] = await rig.sql('SELECT hire_signature_form FROM job_dataset_sales WHERE job_id = $1', [jobId]);
-        const { status } = await deliverByHand(rig, sue, people[who], jobId, { delivery, byPhone: form === 'signdata', cheat: CHEATS[what] });
-        return { status };
-      },
+      '/cheat': async ({ with: what = 'wrong' }) => { sue.cheat(what === 'right' ? null : what); return { with: what }; },
       '/sql': async ({ text, values = [] }) => ({ rows: await rig.sql(text, values) }),
       '/mine': async ({ blocks = 1 }) => ({ height: rig.node.mine(blocks) }),
       '/blocks': async ({ hold }) => { rig.node.holdBlocks = hold; return { hold }; },

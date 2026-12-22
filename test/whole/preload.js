@@ -8,12 +8,14 @@
  *  - A seller's address is http://<name>.rig.test:8080 (a dispatcher refuses a listing on 127.0.0.1): those names are this
  *    computer's. Junction41 in its test mode may fetch from 127.0.0.1:8080 and :3000 only, so J41_RIG_DOORS={"8080": <port>, …}
  *    says where those lead, and each run has doors of its own.
+ *  - A seller who cheats (cheat.js), for as long as `cheat` is in their home.
  *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it.
  */
 const fs = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
 const net = require('node:net');
+const path = require('node:path');
 
 require('../helpers/no-network');
 
@@ -73,11 +75,21 @@ if (doorsText) {
 
 if (process.env.J41_RIG_DISPATCHER) {
   const load = Module._load;
+  const { Worker } = require('node:worker_threads');
+  class CheatingWorker extends Worker {
+    constructor(file, options) {
+      let cheat = null;
+      try { cheat = fs.readFileSync(path.join(process.env.HOME, 'cheat'), 'utf8'); } catch { /* an honest seller */ }
+      const isSealing = cheat && options?.workerData?.what === 'seal';
+      super(file, isSealing ? { ...options, execArgv: ['--require', path.join(__dirname, 'cheat.js')], workerData: { ...options.workerData, cheat } } : options);
+    }
+  }
   const fine = { success: true, passed: true, score: 10, mode: 'rig', log: [], checks: [] };
   Module._load = function rigLoad(request, parent, isMain) {
     if (request === '@junction41/secure-setup') return { setup: async () => fine, quickCheck: async () => fine };
     if (request === 'dockerode') return function Docker() { throw new Error('the rig has no Docker'); };
     const loaded = load.call(this, request, parent, isMain);
+    if (request === 'node:worker_threads') return { ...loaded, Worker: CheatingWorker };
     if (request !== 'child_process' && request !== 'node:child_process') return loaded;
     return { ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)) };
   };

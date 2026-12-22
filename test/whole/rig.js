@@ -245,6 +245,11 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         return c.proc;
       },
       stop: (signal) => c.proc.stop(signal),
+      /** From now on this seller's data isn't what they sold: 'wrong' or 'rubbish' (cheat.js). Without a name it is again. */
+      cheat(name) {
+        const file = path.join(itsHome, 'cheat');
+        if (name) write(file, name); else fs.rmSync(file, { force: true });
+      },
       /** Until Junction41 has read its identity from the chain. */
       listed: () => until(`Junction41 to know ${who}`, async () => (await db.sql("SELECT 1 FROM agents WHERE verus_id = $1 AND status = 'active'", [key.iAddress])).length === 1),
       /** A command of its CLI, started. `out()` is what it said; it can be stopped. */

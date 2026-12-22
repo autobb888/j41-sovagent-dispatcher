@@ -22,7 +22,7 @@ node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales --built --mor
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
-`by-hand.js` does what the dispatcher has no command for yet; see its TODO.
+`cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, until `seller.cheat(null)`.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 
