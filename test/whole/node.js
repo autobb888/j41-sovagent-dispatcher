@@ -384,4 +384,4 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
   });
 }
 
-module.exports = { createNode, newKey, NET, CHAIN_ID, COIN };
+module.exports = { createNode, newKey, signAs, NET, CHAIN_ID, COIN };

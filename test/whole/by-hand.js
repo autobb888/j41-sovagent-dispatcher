@@ -11,11 +11,12 @@ const { openDelivery, sealDelivery, contentHash, decodeProof, manifestHash, from
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { buildDisputeMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { readEdition } = require('../../src/dataset-editions');
+const { readEdition, recordsNow } = require('../../src/dataset-editions');
 const { runQuestion } = require('../../src/dataset-question');
 const { createWorkshop } = require('../../src/dataset-sale-seller');
 const { purchaseKey } = require('../../src/sale-key');
 const { hashes } = require('../../src/sovdata-hashes');
+const { deriveKey } = require('./phone');
 const { until } = require('./rig');
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -28,12 +29,26 @@ function purchaseOf(buyer, jobId) {
 const keyOf = async (buyer, jobId) => toHex(await purchaseKey(buyer.agentDir, buyer.iAddress, purchaseOf(buyer, jobId)));
 
 /**
+ * An order that a phone has signed on the website: the buyer's computer knows nothing of it. The same as purchaseOf, from what
+ * the seller reads of it, and the key as the phone makes it.
+ */
+async function purchaseByPhone(rig, seller, buyer, jobId) {
+  const job = await (await seller.client()).getJob(jobId);
+  const { canonical, datasetId } = job.datasetTerms;
+  const terms = JSON.parse(canonical);
+  const record = recordsNow(seller.agentDir, datasetId).find((r) => r.edition.number === terms.edition);
+  const { ivk } = deriveKey(buyer, { askedBy: rig.node.platform.iAddress, seller: seller.iAddress, sale: terms.sale });
+  return { terms, termsHash: sha256(canonical), jobHash: job.jobHash, record, price: job.sale, ivk: new Uint8Array(ivk) };
+}
+
+/**
  * The seller stores the data of this order and signs for it. `cheat(text)` is what they put in place of the rows.
  * @returns the job as Junction41 has it then
  */
-async function deliverByHand(rig, seller, buyer, jobId, { delivery = 1, cheat } = {}) {
+async function deliverByHand(rig, seller, buyer, jobId, { delivery = 1, cheat, byPhone = false } = {}) {
   // The buyer's command writes it down once Junction41 has answered.
-  const { terms, termsHash, jobHash, record, price } = await until('the buyer\'s record of the order', () => purchaseOf(buyer, jobId));
+  const bought = byPhone ? await purchaseByPhone(rig, seller, buyer, jobId) : await until('the buyer\'s record of the order', () => purchaseOf(buyer, jobId));
+  const { terms, termsHash, jobHash, record, price } = bought;
   const copy = readEdition(seller.agentDir, terms.dataset, terms.edition);
   const { picks } = await runQuestion({ edition: copy, question: terms, fields: record.fields });
   const folder = fs.mkdtempSync(path.join(seller.home, 'by-hand-'));
@@ -43,7 +58,7 @@ async function deliverByHand(rig, seller, buyer, jobId, { delivery = 1, cheat } 
   fs.rmSync(folder, { recursive: true });
   if (cheat) {
     const lib = await sharedVerusLib();
-    const ivk = await purchaseKey(buyer.agentDir, buyer.iAddress, purchaseOf(buyer, jobId));
+    const ivk = bought.ivk ?? await purchaseKey(buyer.agentDir, buyer.iAddress, bought);
     const honest = openDelivery(lib, ivk, manifest, parts, hashes);
     const content = new Uint8Array(Buffer.from(cheat(Buffer.from(honest.content).toString())));
     const sealed = sealDelivery(lib, { address: fromHex(terms.sealTo), content, proof: honest.proof }, hashes);

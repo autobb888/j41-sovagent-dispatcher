@@ -9,6 +9,7 @@ sh test/whole/build.sh                 # once for each state of Junction41: a bu
 node --test test/whole/sale.test.js    # one run; name the files, never `node --test` alone
 node test/whole/large.js               # the largest orders: seconds and memory of each process
 node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales   # the rig for a browser, with the website; Ctrl+C ends it all
+node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales --built --more   # the same with the website as it is built and served, and with more to buy
 ```
 
 | File | What runs |
@@ -31,3 +32,8 @@ It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41
 - `rig.passTime(ms)` sets the clocks of all processes, of Postgres (`now()`) and of the chain on by that time. Timers don't
   jump, so what Junction41 does every 30 seconds still takes up to 30 seconds.
 - A stand-in: the Verus node, Docker (the dispatcher runs in local mode) and secure-setup. Nothing reaches another computer.
+
+`serve.js` is for a walk through the website in a real browser. Its first lines say what its control server takes: `/scan` is the
+phone (`phone.js` stands in for Verus Mobile: it signs in, signs, makes a key and pays, from the link behind a QR code), `/cheat`
+lets the seller store wrong data, `/pass` lets time pass, `/seller` stops and starts the seller's dispatcher. `--large` adds a file
+and rows of 100 MB (`shop.js`). The control server is only on 127.0.0.1, and its people have keys that are made for each run.
