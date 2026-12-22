@@ -16764,6 +16764,7 @@ async function pollForJobs(state) {
               state.pendingPayment.set(job.id, { accepted: true, agentInfo });
             } else {
               console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
+              if (!refusedAccept(acceptErr)) continue; // nobody said no: the next poll tries it again
             }
           }
         }
@@ -17369,6 +17370,9 @@ function dataPurchasesOf(state) {
  * the buyer the data when it is paid. So nothing is ever accepted, awaited for payment, delivered or started for it here.
  */
 const isSale = (agentInfo, ...heard) => require('./dataset-sale-files').isSale(agentDirOf(agentInfo), ...heard);
+
+/** Junction41 said no to an accept, and will again. No answer, too many questions and a session that is over all pass. */
+const refusedAccept = (e) => e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode);
 
 /** The orders among `jobs` that this poll doesn't look at, so that those before them have their turn. The others cost no question. */
 function waitTheirTurn(state, agentInfo, jobs) {

@@ -69,6 +69,8 @@
 - After an outage of Junction41 of more than some minutes a sovagent went on reading its messages, but its answers no longer got
   out. It now connects again before each answer, and every minute until the chat is back. New SDK: it also joins its rooms
   again after a short break.
+- A new hire was lost until the next start if Junction41 didn't answer while the poll accepted it, for instance during an update:
+  it counted as accepted, and nothing asked again. Now the next poll does, unless Junction41 refused.
 - The menu no longer asks about SovGuard when you edit a listing: Junction41 never stored that answer.
 - With more than 20 jobs in dispute all of them are looked at, not only the last 20.
 - The file of a sale is kept for 10 days, and none is deleted before the program has asked what is disputed. A seller who had

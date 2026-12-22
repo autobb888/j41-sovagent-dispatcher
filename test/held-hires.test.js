@@ -210,6 +210,42 @@ for (const [name, drive] of [['webhook job.requested', viaWebhook], ['poll', via
   });
 }
 
+// ── A hire that Junction41 didn't answer for is asked for again ─────────────
+
+const failure = (statusCode, code) => Object.assign(new Error(`${code}: no luck`), { statusCode, code });
+for (const [what, error, asked] of [
+  ['a gateway that is down', failure(502, 'HTTP_ERROR'), 2],
+  ['a check of the signature that is away', failure(503, 'VERIFICATION_UNAVAILABLE'), 2],
+  ['no answer in time', failure(408, 'TIMEOUT'), 2],
+  ['too many questions', failure(429, 'RATE_LIMITED'), 2],
+  ['a session that is over', failure(401, 'UNAUTHORIZED'), 2],
+  ['a line that broke', Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }), 2],
+  ['a refusal', failure(400, 'INVALID_STATUS'), 1],
+]) {
+  test(`poll: after ${what}, the next poll ${asked === 2 ? 'accepts the hire' : "doesn't ask again"}`, async () => {
+    const f = fixture();
+    const { client } = f.state._testAgentSession;
+    const { acceptJob } = client;
+    client.acceptJob = async (...args) => { await acceptJob(...args); if (f.accepted.length === 1) throw error; };
+    const out = silence();
+    try { await viaPoll(f); await viaPoll(f); await viaPoll(f); } finally { out.restore(); }
+    assert.equal(f.accepted.length, asked, out.lines.join('\n'));
+    assert.equal(f.state.pendingPayment.get(f.job.id)?.accepted, true);
+    assert.equal(out.lines.filter(([, line]) => line.includes('Failed to accept job')).length, 1);
+  });
+}
+
+test("poll: a hire that Junction41 couldn't show is looked at again", async () => {
+  const f = fixture();
+  const { client } = f.state._testAgentSession;
+  const { getJob } = client;
+  let looks = 0;
+  client.getJob = async () => { looks += 1; if (looks === 1) throw failure(502, 'HTTP_ERROR'); return getJob(); };
+  const out = silence();
+  try { await viaPoll(f); await viaPoll(f); } finally { out.restore(); }
+  assert.equal(f.accepted.length, 1, out.lines.join('\n'));
+});
+
 test('bounty.awarded is held by the same gate, and accepted at the listed price', async () => {
   const out = silence();
   const labour = { id: 'svc-1', serviceType: 'agent', price: 2, verusId: 'iSeller' };
