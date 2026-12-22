@@ -16,7 +16,7 @@ SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
 - A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
 - On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
 
-## 2.40.0 — unreleased: one place signs
+## 2.40.0 (22 December 2026): one place signs
 
 Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,
 all of them now go through one place, so that a later version can let a full Verus node sign, if you choose that. `status`,
@@ -77,7 +77,7 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
 - Refunds and the payments of contracts don't take part in this yet: at the same moment as another payment they can still pick
   the same coins. The network then turns one of the two away, and nothing is paid twice.
 
-## 2.39.0 — unreleased: data sold in editions, contracts as passes, one way to pay
+## 2.39.0 (never on npm, part of 2.40.0): data sold in editions, contracts as passes, one way to pay
 
 ### Upgrade from 2.38.0 (read first)
 
@@ -334,7 +334,7 @@ outside cryptographic review passes (spec §8 D1).
   (`sovguard_v2_unavailable`), for terms the SDK cannot parse, for metered model modes without a supported
   `--tokenizer` (`j41-utf8-4`), and for an entry past 5,120 bytes. A later `publish` keeps the terms.
 
-## 2.38.0 — unreleased: payment integrity, chain always wins
+## 2.38.0 (never on npm, part of 2.40.0): payment integrity, chain always wins
 
 Money paths that fail closed, pay once and never lose a txid; the dispatcher acting on the
 backend's payment signals; hires that run to their listed length; priced reworks; rentals that
