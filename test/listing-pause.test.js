@@ -13,6 +13,7 @@ const { runListingPause, shouldWriteChainActiveOnActivate, printListingPauseResu
 const { SERVICES_KEY, STATUS_KEY } = require('../src/onchain-listing');
 const { inspectChainSalesStatus } = require('../src/buyer-allowlist');
 const { buildIdentityUpdateTx } = require('../src/identity-update');
+const { keyOf } = require('./helpers/key-of');
 const { testKey, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const svc = (name, status) => ({ name, status, pricing: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: true, resolutionWindow: 60 });
@@ -62,8 +63,7 @@ function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessag
     ...agentOver,
   };
   const run = (opts) => runListingPause({
-    agent, client, wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
-    signMessage: async (m) => { signed.push(m); return 'AW1Bsig'; },
+    agent, client, key: keyOf(key, { signMessage: async (m) => { signed.push(m); return 'AW1Bsig'; } }), wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
     buildIdentityUpdateTx: (args) => { builds.push(args); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
     inspectChainSalesStatus,
@@ -435,7 +435,7 @@ test('concern 2: an agent with no stored i-address is refused with a reason, not
   assert.deepEqual(h.signed, []);
 });
 
-test('concern 2: without an injected signer the agent key signs (job-signer), and the signature verifies', async () => {
+test('concern 2: the agent key signs, and the signature verifies', async () => {
   const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
   const { keypairFromWIF } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
   const h = harness({ chain: { services: [] } });
@@ -455,7 +455,7 @@ test('concern 2: without an injected signer the agent key signs (job-signer), an
   };
   void h;
   await runListingPause({
-    agent: { authenticate: async () => {} }, client, wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
+    agent: { authenticate: async () => {} }, client, key: keyOf(key), wif: key.wif, network: 'verustest', verusId: 'iSeller', iAddress: 'iSeller',
     paused: true, onChain: false, buildIdentityUpdateTx, expiryForIdentity: (t) => t + 200, inspectChainSalesStatus,
     shouldWriteChainActiveOnActivate,
   });

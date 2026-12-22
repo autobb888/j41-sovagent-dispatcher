@@ -15,6 +15,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { test, after, beforeEach } = require('node:test');
 const cli = require('../../src/cli.js');
+const { keyOf } = require('../helpers/key-of');
 const { testKey } = require('../helpers/real-identity');
 const world = require('../helpers/sale-world');
 
@@ -35,7 +36,8 @@ const saidAbout = (jobId) => said.filter((line) => line.includes(jobId) || line.
 
 /** A dispatcher with one data agent. `jobs`: what Junction41 has. */
 function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType: 'dataset', price: 0 }] } = {}) {
-  const agent = { id: `agent-${crypto.randomInt(1e9)}`, iAddress: SELLER, identity: 'fruit.agentplatform@', kind: 'data', ...testKey(), ...more };
+  const keys = testKey();
+  const agent = { id: `agent-${crypto.randomInt(1e9)}`, iAddress: SELLER, identity: 'fruit.agentplatform@', kind: 'data', ...keys, key: keyOf(keys), ...more };
   const agentDir = path.join(DISPATCHER, 'agents', agent.id);
   fs.mkdirSync(agentDir, { recursive: true });
   fs.writeFileSync(path.join(agentDir, 'agent-config.json'), JSON.stringify({ executor: 'webhook' })); // no model to ask whether it is there

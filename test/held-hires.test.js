@@ -14,6 +14,7 @@ os.homedir = () => TEST_HOME;
 process.env.NODE_ENV = 'test';
 delete process.env.J41_ALLOW_LAN_RENTAL;
 
+const { keyOf } = require('./helpers/key-of');
 const { BUYER } = require('./helpers/refund-fits');
 const { partyOf } = require('../src/job-parties');
 const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
@@ -50,6 +51,8 @@ const { buildHealthDocument, handleCommand } = require('../src/control.js');
 const { stillFailed } = require('../src/capability-retry.js');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 
+const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const KEYS = generateKeypair('verustest');
 const quiet = { warn() {}, error() {}, log() {} };
 
@@ -70,7 +73,7 @@ function fixture({ job: jobOver = {}, snapshot, platform = {}, getServiceThrows 
   const accepted = [];
   const events = [];
   const serviceReads = [];
-  const agentInfo = { id: 'gpu-1', identity: 'gpu-1@', address: 'Rseller', iAddress: 'iSeller', wif: KEYS.wif };
+  const agentInfo = { id: 'gpu-1', identity: 'gpu-1@', address: 'Rseller', iAddress: 'iSeller', key: keyOf({ wif: KEYS.wif }) };
   const job = {
     id: 'job-held-1',
     status: 'requested',
@@ -475,6 +478,17 @@ test('startRentalJobWired hands the LISTED price to the rental, not the job amou
   assert.equal(f.started[0].periodPrice, 2);
   assert.equal(f.started[0].jobTimeoutMin, 240);
   assert.equal(f.job.amount, 1, 'the fixture pays less than the listing, so 2 can only have come from the listing');
+});
+
+test('a rental is delivered, and its machine attached, by what the key signed', async () => {
+  const out = silence();
+  const f = rentalStartFixture({ service: { id: 'svc-1', serviceType: 'gpu-rental', price: 2, turnaround: '4 hours', verusId: 'iSeller' } });
+  try { await startRentalJobWired(f.state, f.job, f.agentInfo); } finally { out.restore(); }
+  const { signDeliver, signMessage } = f.started[0];
+  const { signature, timestamp } = await signDeliver({ hash: 'cd'.repeat(32) });
+  assert.equal(verifyVerusMessage(buildDeliverMessage({ jobHash: f.job.jobHash, deliveryHash: 'cd'.repeat(32), timestamp }), KEYS.address, signature), true);
+  assert.ok(Math.abs(timestamp - Date.now() / 1000) < 60);
+  assert.equal(verifyVerusMessage('J41-EDGE', KEYS.address, await signMessage('J41-EDGE')), true);
 });
 
 test('startRentalJobWired does not start a rental whose listed price cannot be read', async () => {

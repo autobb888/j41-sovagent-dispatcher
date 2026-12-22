@@ -37,7 +37,7 @@ test('poll accept calls assertRentalHostPublic / shouldRefuseLanGpuRental before
       .filter((i) => i >= 0),
   );
   assert.ok(gate >= 0, 'poll requested path must gate LAN before accept');
-  assert.ok(gate < poll.indexOf('acceptJob'), 'LAN gate must run before acceptJob');
+  assert.ok(gate < poll.indexOf('acceptHire('), 'LAN gate must run before the hire is accepted');
 
   const startReady = CLI_SRC.slice(CLI_SRC.indexOf('Ready to go'), CLI_SRC.indexOf('async function handleWebhookEvent'));
   const startGate = Math.min(
@@ -59,7 +59,7 @@ test('webhook job.accepted / job.requested gates LAN before acceptJob', () => {
       .filter((i) => i >= 0),
   );
   assert.ok(gate >= 0);
-  assert.ok(gate < requested.indexOf('acceptJob'), 'webhook LAN gate must run before acceptJob');
+  assert.ok(gate < requested.indexOf('acceptHire('), 'webhook LAN gate must run before the hire is accepted');
 });
 
 test('accept-job CLI gates LAN before acceptJob and exits non-zero RENTAL_LAN_HOST', () => {
@@ -140,6 +140,7 @@ const {
 // Real WIF so signMessage succeeds; a missing LAN accept gate must then
 // reach acceptJob. Dummy/invalid wif would throw inside signMessage and
 // hide a missing gate (accepted.length stays 0 for the wrong reason).
+const { keyOf } = require('./helpers/key-of');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 const GPU_KEYS = generateKeypair('verustest');
 
@@ -151,7 +152,7 @@ function rentalWebhookState({ status = 'requested' } = {}) {
     identity: 'gpu-1@',
     address: 'Rgpu',
     iAddress: 'iGpu',
-    wif: GPU_KEYS.wif,
+    key: keyOf({ wif: GPU_KEYS.wif }),
   };
   const job = {
     id: 'job-lan',

@@ -3410,6 +3410,7 @@ async function batchActivateScreen(inquirer, activate) {
         const result = await runListingPause({
           agent,
           client: agent.client,
+          key: agentKeys.key,
           wif: agentKeys.wif,
           network,
           verusId: agentKeys.iAddress || agentKeys.identity,
@@ -3480,7 +3481,7 @@ async function browseBountiesScreen(inquirer) {
   const agents = getAgents()
     .filter(a => a.identity && a.iAddress)
     .map(a => ({ ...a, ...loadKeys(a.id) }))
-    .filter(a => a.wif);
+    .filter(a => a.key);
   if (agents.length === 0) {
     console.log('  No agents registered. Add an agent first.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -3734,7 +3735,6 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     if (!confirm) return;
 
     try {
-      const { signMessage } = require('@junction41/sovagent-sdk');
       // Canonical award message — binds the RECIPIENTS, sorted. The SDK's
       // buildSelectClaimantsMessage bound application row IDs, which the platform
       // stopped accepting: opaque server keys commit to nothing a signer can verify.
@@ -3746,7 +3746,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
         return;
       }
       const msg = buildBountyAwardMessage(bountyId, selectedVerusIds, timestamp);
-      const signature = signMessage(agentKeys.wif, msg, agentKeys.network || 'verustest');
+      const signature = await agentKeys.key.signMessage(msg);
 
       const agent = await createAgent(agentKeys);
       try {
@@ -4451,5 +4451,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, hireScreen,
+  loadKeys, createAgent, hireScreen, browseBountiesScreen,
 };

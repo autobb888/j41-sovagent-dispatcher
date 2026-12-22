@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { keyOf } = require('./helpers/key-of');
 const {
   parseAvailabilityValue,
   resolveLocalAgentId,
@@ -172,7 +173,7 @@ test('switchAvailability reads the on-chain status from J41\'s answer for availa
   assert.equal(r.platformStatus, 'active');
 });
 
-test('CLI: availability <agent> <on|off> signs with the dispatcher signer and never prints the key', () => {
+test('CLI: availability <agent> <on|off> is the platform switch only, and never prints the key', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const start = src.indexOf(".command('availability <agent> <value>')");
   assert.ok(start > 0, 'the command is registered');
@@ -180,7 +181,6 @@ test('CLI: availability <agent> <on|off> signs with the dispatcher signer and ne
   const body = src.slice(start, end);
   assert.match(body, /switchAvailability\(/);
   assert.match(body, /resolveLocalAgentId\(/);
-  assert.match(body, /createLocalSigner\(\{ wif: keys\.wif, network: J41_NETWORK \}\)/, 'the dispatcher\'s signer, not a hand-built signature');
   assert.match(body, /ensureKeystoreUnlockedIfEncrypted\(\)/);
   assert.doesNotMatch(body, /console\.\w+\([^)]*(wif|signature)/i, 'no key or signature printed');
   assert.doesNotMatch(body, /setOnChainStatus|runListingPause|buildIdentityUpdateTx/, 'no on-chain write: this is the platform switch only');
@@ -464,7 +464,7 @@ test('m-c wiring: setInactiveAtStop releases a stale marker BEFORE it posts inac
       setAgentStatus: async (...args) => { order.push('post'); posts.push(args); },
     } });
     const deps = {
-      getSession, now: () => h.since + 60000, sign: (wif, message) => `sig(${message})`,
+      getSession, now: () => h.since + 60000,
       releaseMarker: (state, agentInfo, d) => h.cli.releaseOffMarkerAtStop(state, agentInfo, { ...d, agentsDir: h.root, log: () => {} }),
     };
     writeAvailabilityOff(h.agentDir, h.since);
@@ -495,7 +495,7 @@ function stopHarness({ detail, since = Date.parse('2026-12-11T10:00:00.000Z') } 
   const h = {
     cli, root, agentDir, since, reads, logs: [],
     state: { platformStatus: new Map() },
-    agentInfo: { id: 'a1', iAddress: IADDR },
+    agentInfo: { id: 'a1', iAddress: IADDR, key: keyOf({ wif: 'made-up' }, { signMessage: async (message) => `sig(${message})` }) },
     detail,
     getSession: async () => ({ client: { getAgent: async (id) => { reads.push(id); if (h.detail instanceof Error) throw h.detail; return h.detail; } } }),
     done: () => fs.rmSync(root, { recursive: true, force: true }),

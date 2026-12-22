@@ -45,7 +45,7 @@ function errInfo(e) {
  *   apiErrors:object[], platform:object, refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted
  */
 async function runListingPause({
-  agent, client, wif, network, verusId, iAddress, signMessage, paused, onChain, keepServices = false, refresh = true,
+  agent, client, key, wif, network, verusId, iAddress, paused, onChain, keepServices = false, refresh = true,
   onlyNames = null, buildIdentityUpdateTx, expiryForIdentity, inspectChainSalesStatus,
   shouldWriteChainActiveOnActivate: shouldWrite,
 }) {
@@ -127,13 +127,7 @@ async function runListingPause({
   // failure is thrown, with the txid already sent.
   try {
     const { switchAvailability } = require('./availability');
-    let sign = signMessage;
-    if (typeof sign !== 'function') {
-      const { createLocalSigner } = require('./job-signer');
-      const signer = createLocalSigner({ wif, network });
-      sign = (message) => signer.signMessage(message);
-    }
-    const sw = await switchAvailability({ client, iAddress, status: paused ? 'inactive' : 'active', signMessage: sign });
+    const sw = await switchAvailability({ client, iAddress, status: paused ? 'inactive' : 'active', signMessage: key.signMessage });
     if (!sw.ok) {
       throw Object.assign(new Error(`Live availability not ${paused ? 'turned off' : 'turned on'}: [${sw.code}] ${sw.message}`), {
         code: sw.code,

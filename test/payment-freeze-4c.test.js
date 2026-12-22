@@ -17,6 +17,7 @@ process.env.NODE_ENV = 'test';
 
 const cli = require('../src/cli.js');
 const { handleWebhookEvent, pollForJobs } = cli;
+const { keyOf } = require('./helpers/key-of');
 const wire = require('./fixtures/backend-wire.js');
 const rw = require('../src/rental-worker.js');
 const supply = require('../src/compute-supply.js');
@@ -1599,7 +1600,7 @@ const { invalidateConfigCache, CONFIG_FILE } = require('../src/config-loader.js'
 // provider from config.toml (its API base points at a closed local port: nothing leaves the box).
 function vastAgent(jobs, { ack = false } = {}) {
   seq++;
-  const agentInfo = { id: `agent-vast-${seq}`, identity: `vast${seq}@`, iAddress: `iVast${seq}`, address: 'Rvast', wif: 'not-used-before-the-refusal' };
+  const agentInfo = { id: `agent-vast-${seq}`, identity: `vast${seq}@`, iAddress: `iVast${seq}`, address: 'Rvast', key: keyOf({ wif: 'not-used-before-the-refusal' }) };
   fs.mkdirSync(path.dirname(CONFIG_FILE()), { recursive: true });
   fs.writeFileSync(CONFIG_FILE(), `[compute]\nenabled = true\nmax_usd_per_hour = 5\n\n[compute.providers.vast${seq}]\ntype = "vast"\nagent_id = "${agentInfo.id}"\napi_key = "k"\nbase = "http://127.0.0.1:9"\n`);
   invalidateConfigCache();

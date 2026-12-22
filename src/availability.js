@@ -15,7 +15,7 @@
  * whatever the API sends). Then POST /v1/agents/:id/status with the server's status, timestamp and nonce and the
  * signature; J41 rebuilds the message and verifies it against the sovagent identity.
  *
- * This module never sees the key: the caller passes the dispatcher's signer (job-signer.js createLocalSigner).
+ * This module never sees the key: the caller passes `signMessage` of the key's handle (src/signer).
  *
  * Restarts (Task 4 fix round 1, I-1): the dispatcher turns every sovagent's switch on when it starts and off when it
  * stops. `availability off` therefore leaves a marker, availability-off.json, in the sovagent's folder; start leaves

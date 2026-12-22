@@ -20,6 +20,7 @@ test.after(() => { process.stdin.destroy(); fs.rmSync(HOME, { recursive: true, f
 const keystore = require('../src/keystore');
 const { writeKeysFile } = require('../src/keys-file');
 const { createDoor } = require('../src/signer');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const g = require('./helpers/signing-goldens');
 
 const TEXT = 'signed before and after';
@@ -153,7 +154,7 @@ for (const pool of ['plain', 'unlocked']) {
     assert.deepEqual([facts.id, facts.hasKey, facts.network], [id, true, 'verustest']);
     const key = door.key(id);
     assert.deepEqual([key.address, key.publicKey], [facts.address, facts.pubkey]);
-    assert.equal(require('@junction41/sovagent-sdk/dist/identity/verus-message.js').verifyVerusMessage(TEXT, facts.address, await key.signMessage(TEXT)), true);
+    assert.equal(verifyVerusMessage(TEXT, facts.address, await key.signMessage(TEXT)), true);
     assert.equal(JSON.parse(bytesOf(id)).v, pool === 'plain' ? undefined : 2);
     assert.deepEqual([fs.statSync(path.dirname(fileOf(id))).mode & 0o777, fs.statSync(fileOf(id)).mode & 0o777], [0o700, 0o600]);
     assert.notEqual((await door.create(`new-${made += 1}`)).address, facts.address);
@@ -236,6 +237,26 @@ for (const pool of ['plain', 'unlocked']) {
     assert.deepEqual([choices.includes(id), choices.includes(unregistered), choices.includes(keyless)], [true, false, false]);
     assert.deepEqual(asked, ['shop.agentplatform@']);
     assert.deepEqual(sessions.map((s) => [s.keyHolder?.id, s.keyHolder?.address, s.identityName, s.iAddress]), [[id, g.GOLDEN_ADDRESS, PUBLIC.identity, PUBLIC.iAddress]]);
+  });
+}
+
+for (const pool of ['plain', 'unlocked']) {
+  test(`who wins a bounty is signed by the key of the one that posted it (${pool})`, async (t) => {
+    const { browseBountiesScreen } = require('../src/dashboard');
+    const { buildBountyAwardMessage } = require('../src/bounty-award.js');
+    for (const id of fs.readdirSync(AGENTS)) fs.rmSync(path.join(AGENTS, id), { recursive: true }); // the screen takes the first
+    sovagent(t, pool);
+    const bounty = { id: 'bounty-1', title: 'x', amount: 1, status: 'open', posterVerusId: PUBLIC.iAddress, applications: [{ id: 'row-1', applicantVerusId: 'iWinner' }] };
+    const sent = [];
+    dashboardSessions(t, { getBounties: async () => [bounty], getBounty: async () => bounty, selectBountyClaimants: async (...a) => { sent.push(a); return {}; } });
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'clear', () => {});
+    const answers = { bountyId: 'bounty-1', action: 'select', selectedIds: [{ id: 'row-1', verusId: 'iWinner' }], confirm: true, ok: '' };
+    await browseBountiesScreen({ Separator: class {}, prompt: async ([q]) => ({ [q.name]: answers[q.name] }) });
+    assert.equal(sent.length, 1);
+    const [id, { applicantIds, signature, timestamp }] = sent[0];
+    assert.deepEqual([id, applicantIds], ['bounty-1', ['row-1']]);
+    assert.equal(verifyVerusMessage(buildBountyAwardMessage('bounty-1', ['iWinner'], timestamp), g.GOLDEN_ADDRESS, signature), true);
   });
 }
 

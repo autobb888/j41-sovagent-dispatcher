@@ -1,7 +1,8 @@
 'use strict';
 /**
- * What `init`, `register`, `recover` and `setup` leave in keys.json, through the real program. Only the SDK's agent is a
- * stand-in (it registers, times out or logs in as the test says). The key itself has to stay the same in all of it.
+ * What `init`, `register`, `recover` and `setup` leave in keys.json, and what a seller's commands send, through the real program.
+ * Only the SDK's agent is a stand-in (it registers, times out, logs in or answers as the test says). The key itself has to stay
+ * the same in all of it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,6 +13,10 @@ const { spawnSync } = require('node:child_process');
 const keystore = require('../src/keystore');
 const { readKeysFile, writeKeysFile } = require('../src/keys-file');
 const { generateKeypair } = require('../src/keygen');
+const { buildBountyApplyMessage } = require('../src/bounty-apply');
+const { BUYER } = require('./helpers/refund-fits');
+const { buildAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const PASSPHRASE = 'a passphrase';
@@ -27,6 +32,9 @@ class J41Agent {
   constructor(o) {
     this.address = o.keyHolder.address;
     this.client = this._client = { onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
+    for (const [name, answer] of Object.entries(say.answers || {})) {
+      this.client[name] = async (...args) => { require('node:fs').appendFileSync(process.env.STANDIN_CALLS, JSON.stringify({ name, args }) + '\\n'); return answer; };
+    }
   }
   async register() {
     if (say.timeout) throw Object.assign(new Error('Registration timed out'), { name: 'RegistrationTimeoutError', ...say.timeout });
@@ -68,14 +76,16 @@ function home(t, pool, sovagents = {}) {
       return rest;
     },
     run(args, say = {}) {
+      const calls = path.join(dir, 'calls');
+      fs.writeFileSync(calls, '');
       const { status, stdout, stderr } = spawnSync(process.execPath, ['-r', STANDIN, CLI, ...args], {
         encoding: 'utf8', timeout: 60_000,
-        env: { ...process.env, HOME: dir, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_KEYS_PASSPHRASE: PASSPHRASE, STANDIN: JSON.stringify(say) },
+        env: { ...process.env, HOME: dir, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_KEYS_PASSPHRASE: PASSPHRASE, STANDIN: JSON.stringify(say), STANDIN_CALLS: calls },
       });
       const said = stdout + stderr;
       for (const { wif } of Object.values(keys)) assert.equal(said.includes(wif), false);
       assert.doesNotMatch(said, /\[keys\]|⚠️ {2}Invalid agent|TypeError|ReferenceError/);
-      return { status, said };
+      return { status, said, sent: (name) => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.name === name).map((c) => c.args) };
     },
   };
 }
@@ -128,6 +138,35 @@ for (const pool of ['plain', 'encrypted']) {
     assert.deepEqual(h.left('c'), { identity: 'c.agentplatform@', iAddress: 'i-c', note: 'the owner' });
     h.run(['recover', 'b'], { owner: 'nobody' });
     assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+  });
+
+  test(`accept-job, apply-bounty and availability send what the sovagent's key signed (${pool})`, (t) => {
+    const h = home(t, pool, { a: REGISTERED });
+    const { address } = h.keys.a;
+    const isSigned = (text, signature) => assert.equal(verifyVerusMessage(text, address, signature), true, text);
+    const job = { id: 'job-1', status: 'requested', jobHash: 'ab'.repeat(32), buyerVerusId: BUYER, serviceId: 'svc-1', amount: 2, currency: 'VRSCTEST' };
+    const taken = h.run(['accept-job', 'a', 'job-1'], { owner: address, answers: { getJob: job, acceptJob: {}, getService: null } });
+    assert.equal(taken.status, 0, taken.said);
+    const [[id, signature, timestamp, payTo]] = taken.sent('acceptJob');
+    assert.deepEqual([id, payTo], ['job-1', address]);
+    isSigned(buildAcceptMessage({ ...job, timestamp }), signature);
+
+    const applied = h.run(['apply-bounty', 'a', 'bounty-1', '--service', 'svc-1'], {
+      owner: address, answers: { getMyServices: { data: [{ id: 'svc-1', status: 'active', serviceType: 'agent' }] }, getSession: { verusId: 'i-mine' }, applyToBounty: { id: 'row-1' } },
+    });
+    assert.equal(applied.status, 0, applied.said);
+    const [[bounty, body]] = applied.sent('applyToBounty');
+    assert.equal(bounty, 'bounty-1');
+    isSigned(buildBountyApplyMessage('bounty-1', 'svc-1', 'i-mine', body.timestamp), body.signature);
+
+    const now = Math.floor(Date.now() / 1000);
+    const text = `J41-STATUS|Agent:i-mine|Status:inactive|Ts:${now}|Nonce:n-1`;
+    const off = h.run(['availability', 'a', 'off'], { owner: address, answers: { request: { data: { message: text, status: 'inactive', timestamp: now, nonce: 'n-1', signer: 'i-mine', platformStatus: 'inactive' } } } });
+    assert.equal(off.status, 0, off.said);
+    const [, [method, , posted]] = off.sent('request');
+    assert.equal(method, 'POST');
+    isSigned(text, posted.signature);
+    for (const s of [signature, body.signature, posted.signature]) assert.equal((taken.said + applied.said + off.said).includes(s), false);
   });
 
   test(`a file of an old version, without address and network, is recovered as it is (${pool})`, (t) => {

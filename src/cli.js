@@ -63,9 +63,13 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   const deliveryHash = datasetDeliveryHash(full);
   const timestamp = Math.floor(Date.now() / 1000);
   const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-  const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-  const message = buildDeliverMessage({ jobHash: full.jobHash, deliveryHash, timestamp });
-  const signature = signMessage(agentInfo.wif, message, J41_NETWORK);
+  let signature;
+  try {
+    signature = await agentInfo.key.signMessage(buildDeliverMessage({ jobHash: full.jobHash, deliveryHash, timestamp }));
+  } catch (e) {
+    console.error(`[Data] ${job.id}: the notice couldn't be signed (${e.message}). The next poll tries it again.`);
+    return 'wait';
+  }
   await agent.client.deliverJob(job.id, deliveryHash, signature, timestamp, note);
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
@@ -2694,6 +2698,7 @@ program
       const result = await runListingPause({
         agent,
         client: agent._client,
+        key: keys.key,
         wif: keys.wif,
         network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
@@ -2789,6 +2794,7 @@ program
       const result = await runListingPause({
         agent,
         client: agent._client,
+        key: keys.key,
         wif: keys.wif,
         network: J41_NETWORK,
         verusId: keys.iAddress || keys.identity,
@@ -2920,6 +2926,7 @@ program
         const result = await runListingPause({
           agent,
           client: agent._client,
+          key: keys.key,
           wif: keys.wif,
           network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
@@ -3007,7 +3014,7 @@ program
             getAgentStatus: detail && detail.status,
             refresh: { agent: !p.refreshError },
             refreshError: p.refreshError,
-            canSignOnChain: !!p.keys.wif,
+            canSignOnChain: !!p.keys.key,
           });
           if (verdict.state === 'confirmed') break;
           if (Date.now() >= deadline) break;
@@ -3084,6 +3091,7 @@ program
         const result = await runListingPause({
           agent,
           client: agent._client,
+          key: keys.key,
           wif: keys.wif,
           network: J41_NETWORK,
           verusId: keys.iAddress || keys.identity,
@@ -3304,7 +3312,7 @@ program
     }
     const agentId = which.id;
     const keys = loadAgentKeys(agentId);
-    if (!keys || !keys.wif) {
+    if (!keys || !keys.key) {
       console.error(`❌ Agent ${agentId} has no key on this dispatcher.`);
       process.exit(1);
     }
@@ -3312,9 +3320,6 @@ program
       console.error(`❌ Agent ${agentId} is not registered on-chain. Register first.`);
       process.exit(1);
     }
-
-    const { createLocalSigner } = require('./job-signer');
-    const signer = createLocalSigner({ wif: keys.wif, network: J41_NETWORK });
 
     let result;
     try {
@@ -3324,7 +3329,7 @@ program
         client: agent.client,
         iAddress: keys.iAddress,
         status,
-        signMessage: (message) => signer.signMessage(message),
+        signMessage: keys.key.signMessage,
       });
     } catch (e) {
       result = { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e) };
@@ -3394,12 +3399,11 @@ program
       console.error(`❌ Agent ${agentId} not found.`);
       process.exit(1);
     }
-    if (!keys.identity || !keys.wif || !keys.address) {
+    if (!keys.identity || !keys.key || !keys.address) {
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
 
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const agent = sessionOf(keys);
 
     try {
@@ -3431,7 +3435,7 @@ program
         console.log(line);
       }
       const timestamp = Math.floor(Date.now() / 1000);
-      const sig = signMessage(keys.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
+      const sig = await keys.key.signMessage(buildAcceptMessage(fullJob, timestamp));
       await agent.client.acceptJob(jobId, sig, timestamp, keys.address);
       const buyerPayAddr = fullJob.buyerPayAddress || fullJob.buyer?.payAddress;
       if (buyerPayAddr) {
@@ -9560,16 +9564,7 @@ program
           if (computeCtrl && typeof computeCtrl.bootInputProblem === 'function' && computeCtrl.bootInputProblem()) {
             sayComputeStopped(state);
           } else {
-            const { createLocalSigner } = require('./job-signer');
-            const readopted = await adoptLiveRentals({
-              state,
-              getSession: (ai) => getAgentSession(state, ai),
-              outboundSshV1: !!state.outboundSshV1,
-              signMessage: (message, agentInfo) => {
-                const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
-                return signer.signMessage(message);
-              },
-            });
+            const readopted = await readoptLiveRentals(state);
             if (readopted) console.log(`[Rental] Re-adopted ${readopted} live rental(s) after restart`);
           }
         } catch (e) {
@@ -11644,10 +11639,7 @@ async function holdJobForPayment(state, jobId, why = {}) {
 
 // The agent's signer for edge attaches (injectable in tests through _paymentDeps.signMessage).
 function rentalSignerFor(agentInfo, deps = {}) {
-  return deps.signMessage || ((message) => {
-    const { createLocalSigner } = require('./job-signer');
-    return createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK }).signMessage(message);
-  });
+  return deps.signMessage || ((message) => agentInfo.key.signMessage(message));
 }
 
 // Fix round 1 (C2): the poll's bounded-backoff retry of a failed edge attach (retryRentalEdge).
@@ -12788,16 +12780,15 @@ function planAgentActivation(agentInfo, opts = {}) {
  * can no longer be read. Throws what the post throws. Returns the agent session.
  */
 async function setInactiveAtStop(state, agentInfo, {
-  getSession = getAgentSession, releaseMarker = releaseOffMarkerAtStop, sign = null, network = J41_NETWORK, now = Date.now,
+  getSession = getAgentSession, releaseMarker = releaseOffMarkerAtStop, now = Date.now,
 } = {}) {
   await releaseMarker(state, agentInfo, { getSession, now });
   const agent = await getSession(state, agentInfo);
-  const signMessage = sign || require('@junction41/sovagent-sdk/dist/identity/signer.js').signMessage;
   const verusId = agentInfo.iAddress || agentInfo.identity;
   const timestamp = Math.floor(now() / 1000);
   const nonce = require('crypto').randomUUID();
   const message = `J41-STATUS|Agent:${verusId}|Status:inactive|Ts:${timestamp}|Nonce:${nonce}`;
-  const signature = signMessage(agentInfo.wif, message, network);
+  const signature = await agentInfo.key.signMessage(message);
   await agent.client.setAgentStatus(verusId, 'inactive', signature, timestamp, nonce);
   return agent;
 }
@@ -12863,7 +12854,7 @@ async function confirmOnChainActivation({ agent, keys, onChainTxid }) {
       getAgentStatus: detail && detail.status,
       refresh: { agent: !refreshError },
       refreshError,
-      canSignOnChain: !!(keys && keys.wif),
+      canSignOnChain: !!(keys && keys.key),
     });
     if (verdict.state === 'confirmed') break;
     if (Date.now() >= deadline) break;
@@ -16353,6 +16344,28 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
   }
 }
 
+/**
+ * Takes a hire: signs that it is accepted and tells Junction41. A hire is heard of more than once (the poll, `job.requested`,
+ * `bounty.awarded`), and signing takes time: the first one takes it, and what comes meanwhile gets false and leaves it alone.
+ * `keep` writes down that it is taken, before anybody else may look. When it fails, the hire is free again. `accepted` alone
+ * doesn't say that it is taken: the poll writes that for a hire too whose accept Junction41 didn't answer.
+ */
+async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true })) {
+  const taking = (state._takingHires ??= new Set());
+  if (taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
+  taking.add(jobId);
+  try {
+    const timestamp = Math.floor(Date.now() / 1000);
+    let signature;
+    try { signature = await agentInfo.key.signMessage(buildAcceptMessage(job, timestamp)); } catch (e) {
+      throw Object.assign(new Error(`it couldn't be signed: ${e.message}`), { code: 'ACCEPT_NOT_SIGNED' });
+    }
+    await agent.client.acceptJob(jobId, signature, timestamp, agentInfo.address);
+    keep();
+    return true;
+  } finally { taking.delete(jobId); }
+}
+
 async function pollForJobs(state) {
   // B2: once shutdown begins, stop taking on new work. `shuttingDown` used to be a
   // closure variable no other function could see, so this loop kept signing and
@@ -16494,7 +16507,6 @@ async function pollForJobs(state) {
         if (job.status === 'requested' && !pending?.accepted) {
           if (!sale && heldForSetAside(state, job)) continue; // a sale needs no place
           try {
-            const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
             const fullJob = await agent.client.getJob(job.id);
             sale = isSale(agentInfo, job, fullJob);
             if (sale && !isSealedSale(fullJob)) {
@@ -16578,9 +16590,7 @@ async function pollForJobs(state) {
                 datasetSalesOf(state).offer(agentInfo, fullJob);
                 continue;
               }
-              const timestamp = Math.floor(Date.now() / 1000);
-              const acceptSig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
-              await agent.client.acceptJob(job.id, acceptSig, timestamp, agentInfo.address);
+              if (!(await acceptHire(state, agent, agentInfo, job.id, fullJob))) continue;
               console.log(`✅ Job ${job.id} accepted (signed, pay→${agentInfo.address.slice(0, 8)}...) — awaiting buyer payment`);
               state.emitEvent?.('job.accepted', { jobId: job.id, agentId: agentInfo.id });
 
@@ -16589,10 +16599,12 @@ async function pollForJobs(state) {
               if (buyerPayAddr) {
                 addActiveJobToAllowlist(job.id, buyerPayAddr);
               }
-
-              state.pendingPayment.set(job.id, { accepted: true, agentInfo });
             }
           } catch (acceptErr) {
+            if (acceptErr.code === 'ACCEPT_NOT_SIGNED') {
+              console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
+              continue; // nobody was told that it is accepted: the next poll tries it again
+            }
             // May fail if already accepted or other issue — log and continue
             if (!sale && acceptErr.message?.includes('already')) {
               state.pendingPayment.set(job.id, { accepted: true, agentInfo });
@@ -17161,14 +17173,13 @@ function datasetReadersOf(state) {
 function datasetSalesOf(state) {
   if (!state.datasetSales) {
     const { createSales } = require('./dataset-sales');
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const { scanGate, pickCache } = datasetReadersOf(state);
     state.datasetSales = createSales({
       agents: () => state.agents.filter((a) => a.iAddress),
       agentDir: agentDirOf,
       client: (agentInfo) => agentClientProxy(state, agentInfo),
       keyChecker: (agentInfo) => (chainSourceOf(state).describe().state === 'not_configured' ? null : contractContextsOf(state).for(agentInfo.id).keyChecker),
-      sign: (agentInfo, message) => signMessage(agentInfo.wif, message, J41_NETWORK),
+      sign: (agentInfo, message) => agentInfo.key.signMessage(message),
       network: IS_MAINNET ? 'verus' : J41_NETWORK,
       scanGate,
       pickCache,
@@ -17594,7 +17605,6 @@ async function handleWebhookEvent(state, agentId, payload) {
       if (!jobId || state.seen.has(jobId) || state.active.has(jobId)) return;
       let sale = isSale(agentInfo, heard);
       try {
-        const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(jobId);
         sale = isSale(agentInfo, heard, fullJob);
@@ -17679,9 +17689,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             datasetSalesOf(state).offer(agentInfo, fullJob);
             return;
           }
-          const timestamp = Math.floor(Date.now() / 1000);
-          const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
-          await agent.client.acceptJob(jobId, sig, timestamp, agentInfo.address);
+          if (!(await acceptHire(state, agent, agentInfo, jobId, fullJob))) return;
           console.log(`[Webhook] ✅ Job ${jobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
           state.emitEvent?.('job.accepted', { jobId, agentId: agentInfo.id });
 
@@ -17690,11 +17698,9 @@ async function handleWebhookEvent(state, agentId, payload) {
           if (buyerPayAddr) {
             addActiveJobToAllowlist(jobId, buyerPayAddr);
           }
-
-          state.pendingPayment.set(jobId, { accepted: true, agentInfo });
         }
       } catch (e) {
-        if (!sale && e.message?.includes('already')) {
+        if (e.code !== 'ACCEPT_NOT_SIGNED' && !sale && e.message?.includes('already')) {
           state.pendingPayment.set(jobId, { accepted: true, agentInfo });
         } else {
           console.error(`[Webhook] Accept failed: ${e.message}`);
@@ -18195,7 +18201,6 @@ async function handleWebhookEvent(state, agentId, payload) {
       const bountyJobId = data?.jobId || jobId;
       if (!bountyJobId || state.seen.has(bountyJobId) || state.active.has(bountyJobId)) return;
       try {
-        const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
         if (isSale(agentInfo, heard, fullJob)) return;
@@ -18219,9 +18224,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             state.emitEvent?.('job.declined_llm_down', { jobId: bountyJobId, agentId: agentInfo.id });
             return;
           }
-          const timestamp = Math.floor(Date.now() / 1000);
-          const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
-          await agent.client.acceptJob(bountyJobId, sig, timestamp, agentInfo.address);
+          if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
 
           // ── Allowlist lifecycle: add buyer refund address ──
@@ -18229,8 +18232,6 @@ async function handleWebhookEvent(state, agentId, payload) {
           if (bountyBuyerAddr) {
             addActiveJobToAllowlist(bountyJobId, bountyBuyerAddr);
           }
-
-          state.seen.set(bountyJobId, Date.now());
 
           // Start the job — same as poll-mode acceptance
           try {
@@ -18249,7 +18250,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        if (!e.message?.includes('already')) console.error(`[Webhook] Bounty accept failed: ${e.message}`);
+        if (e.code === 'ACCEPT_NOT_SIGNED' || !e.message?.includes('already')) console.error(`[Webhook] Bounty accept failed: ${e.message}`);
       }
       break;
     }
@@ -20534,18 +20535,15 @@ async function recordPaidAtSpawn(state, job, agentInfo) {
   active.paidAtSpawn = await paidExtensionsAtSpawn(client, job);
 }
 
-// Round 5 (R3b): adopt, as the boot does, a rental lease that was past its expiry at boot (so
-// not adopted then) and was kept once the platform showed paid time. An active job is skipped.
+// Takes back the rentals that a restart left without a record. The boot does it, and (round 5, R3b) so
+// does a rental lease that was past its expiry at boot (so not adopted then) and was kept once the
+// platform showed paid time. An active job is skipped.
 function readoptLiveRentals(state) {
-  const { createLocalSigner } = require('./job-signer');
   return adoptLiveRentals({
     state,
     getSession: (ai) => getAgentSession(state, ai),
     outboundSshV1: !!state.outboundSshV1,
-    signMessage: (message, agentInfo) => {
-      const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
-      return signer.signMessage(message);
-    },
+    signMessage: (message, agentInfo) => agentInfo.key.signMessage(message),
   });
 }
 
@@ -20566,8 +20564,6 @@ async function startRentalJobWired(state, job, agentInfo) {
   const { provider, providerName } = resolveRentalProvider(cfgNow, agentInfo.id);
   const controller = await ensureComputeController(state, cfgNow);
   const agent = await getAgentSession(state, agentInfo);
-  const { createLocalSigner } = require('./job-signer');
-  const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
   const agentCfg = loadAgentConfig(agentInfo.id);
   const payee = await ensurePayee(state, agentInfo, job);
   if (!job.buyerPayAddress && payee.buyerPayAddress) job.buyerPayAddress = payee.buyerPayAddress;
@@ -20619,8 +20615,13 @@ async function startRentalJobWired(state, job, agentInfo) {
     provider,
     providerName,
     client: agent.client,
-    signDeliver: ({ hash }) => signer.signDeliver({ jobHash: job.jobHash, deliveryHash: hash }),
-    signMessage: (message) => signer.signMessage(message),
+    signDeliver: async ({ hash }) => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+      const message = buildDeliverMessage({ jobHash: job.jobHash, deliveryHash: hash, timestamp });
+      return { signature: await agentInfo.key.signMessage(message), timestamp, message };
+    },
+    signMessage: agentInfo.key.signMessage,
     outboundSshV1: !!(state && state.outboundSshV1),
     ackPostpayVastRisk: !!(agentCfg && agentCfg.rentalAckPostpayVastRisk),
     jobTimeoutMin: periodMin,
@@ -21723,7 +21724,6 @@ program
       process.exit(1);
     }
 
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const { resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
     const agent = sessionOf(keys);
     await agent.authenticate();
@@ -21739,7 +21739,7 @@ program
       const session = await agent._client.getSession();
       if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signMessage(keys.wif, buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp), J41_NETWORK);
+      const signature = await keys.key.signMessage(buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp));
       const result = await agent._client.applyToBounty(bountyId, {
         serviceId: picked.serviceId,
         message: options.message,
@@ -23408,7 +23408,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

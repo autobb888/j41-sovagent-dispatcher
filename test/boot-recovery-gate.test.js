@@ -195,7 +195,7 @@ test('I1 wiring: start begins with bootRecovered false and opens the gate after 
   const start = CLI_SRC.slice(CLI_SRC.indexOf(".command('start')"), CLI_SRC.indexOf(".command('encrypt-keys')"));
   assert.match(start, /bootRecovered:\s*false/, 'the state literal starts closed');
   const recovery = start.indexOf('await handleCrashRecovery(state);');
-  const adopt = start.indexOf('adoptLiveRentals({', recovery);
+  const adopt = start.indexOf('await readoptLiveRentals(state)', recovery);
   const open = start.indexOf('await finishBootRecovery(state);');
   const firstPoll = start.indexOf('await pollForJobs(state);');
   assert.ok(recovery > 0 && adopt > recovery, 'recovery, then re-adoption');
