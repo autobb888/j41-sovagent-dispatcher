@@ -981,6 +981,7 @@ test('item 9: nextPolledRate reports a rate older than the max age as stale (sti
   const now = Date.parse('2026-12-06T12:00:00Z');
   const parity = { rate: { usdPerVrsc: 1, asOf: new Date(now - 25 * HOUR).toISOString(), source: 'fixed:testnet-parity', maxAgeSeconds: null } };
   assert.equal(nextPolledRate(null, parity, now, 24 * HOUR).status, 'ok', 'the fixed testnet parity never ages');
+  assert.equal(nextPolledRate(null, parity, now - 48 * HOUR, 24 * HOUR).status, 'ok', 'nor does a host clock running behind refuse it');
   const stale = nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 25 * HOUR).toISOString(), source: 'manual', ttlSeconds: 300 } }, now, 24 * HOUR);
   assert.equal(stale.status, 'stale');
   assert.deepEqual(stale.next, { usdPerVrsc: 0.4, at: now - 25 * HOUR, source: 'manual', neverStale: false }, 'kept with its real age: the container refuses it by that age');

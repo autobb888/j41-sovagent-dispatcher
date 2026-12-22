@@ -265,12 +265,11 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     assert.doesNotMatch(human, /SSH ready/i);
 
     logs.length = 0;
-    await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
-    const raw = logs.join('\n');
-    assert.doesNotMatch(raw, /✅ Job .* completed/);
-    const parsed = JSON.parse(raw);
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.warning, 'COMPLETE_LAN_ONLY');
+    // --json: the command prints the one object, with this warning in it (runBuyerComplete says nothing)
+    const ran = await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
+    assert.deepEqual(logs, []);
+    assert.equal(ran.warning, 'COMPLETE_LAN_ONLY');
+    assert.match(CLI_SRC, /\.\.\.\(ran\.warning \? \{ warning: ran\.warning \} : \{\}\)/);
   } finally {
     console.log = origLog;
     process.exit = origExit;
@@ -283,9 +282,9 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
 test('the webhook, poll and bounty.awarded accepts all refuse a hire below the listed price, and accept one at it', async () => {
   const prev = process.env.J41_ALLOW_LAN_RENTAL;
   process.env.J41_ALLOW_LAN_RENTAL = '1';
-  const quiet = { log: console.log, warn: console.warn };
+  const quiet = { log: console.log, warn: console.warn, error: console.error };
   let warned = [];
-  console.log = () => {}; console.warn = (...a) => warned.push(a.join(' '));
+  console.log = () => {}; console.warn = (...a) => warned.push(a.join(' ')); console.error = console.warn; // a paid hire is held as an error
   const paths = {
     webhook: (state) => handleWebhookEvent(state, 'gpu-1', { event: 'job.requested', data: { jobId: 'job-lan' } }),
     poll: (state) => pollForJobs(state),
@@ -303,7 +302,7 @@ test('the webhook, poll and bounty.awarded accepts all refuse a hire below the l
         if (!want) {
           await run(state); // asked again (the webhook redelivered, the next poll)
           assert.equal(accepted.length, 0);
-          assert.equal(warned.filter((l) => /\[PRICE\] not accepting job-lan/.test(l)).length, 1, `${name}: said once per job\n${warned.join('\n')}`);
+          assert.equal(warned.filter((l) => /\[PRICE\] (not accepting|HELD AND PAID: job) job-lan /.test(l)).length, 1, `${name}: said once per job\n${warned.join('\n')}`);
         }
       }
     }

@@ -1699,11 +1699,12 @@ test('D2: startRentalJobWired prices the rental period from the listing it reads
   assert.equal(starts.length, 1);
   assert.equal(starts[0].periodPrice, 5, 'getService price, not job.amount 3');
   assert.equal(starts[0].jobTimeoutMin, 60, "getService turnaround '1 hours'");
-  // an unreadable listing: no listed price, so the worker falls back (agreed price, then amount)
+  // an unreadable listing: the start is held (RENTAL_PRICE) and read again by the next poll, never priced
+  // from the job amount
   h.state._testAgentSession.client.getService = async () => { throw new Error('ECONNRESET'); };
   await captureLogs(() => cli.startRentalJobWired(h.state, job, h.agentInfo));
-  assert.equal(starts.length, 2);
-  assert.equal(starts[1].periodPrice, null);
+  assert.equal(starts.length, 1, 'held, not started at an unknown price');
+  assert.equal(h.state.seen.has(job.id), false, 'the next poll reads the listing again');
 });
 
 test('F6c: a rental refused because the host cannot pause a jail is a skip too; the backend is told once per job (the attach-failed report), and a failed report does not throw', async () => {
@@ -2581,7 +2582,7 @@ test('P-1: the claim is given back when the webhook\'s start is skipped or fails
   g.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getJob' && failing ? async () => { throw new Error('ECONNRESET'); } : t[p]) }) };
   const l2 = await captureLogs(() => startedHook(g, b.id));
   assert.ok(l2.some((l) => /Start failed: ECONNRESET/.test(l)), l2.join('\n'));
-  assert.equal(g.state._startingJobs.has(b.id), false);
+  assert.equal(!!(g.state._startingJobs && g.state._startingJobs.has(b.id)), false);
   failing = false;
   const started2 = countStarts(g, 1);
   await captureLogs(() => pollForJobs(g.state));

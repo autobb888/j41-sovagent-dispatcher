@@ -16239,7 +16239,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        console.error(`[Webhook] job.started ${String(jobId).substring(0, 8)}: could not read the job or open its session: ${e.message}`);
+        console.error(`[Webhook] job.started ${String(jobId).substring(0, 8)}: Start failed: ${e.message} (job or session not read; the next poll starts it)`);
       }
       if (modelWindow || !job) break; // not read: the next poll lists it and starts it
       if (state.active.has(jobId) || state.seen.has(jobId)) return;
@@ -16664,7 +16664,8 @@ async function handleWebhookEvent(state, agentId, payload) {
         const fullJob = await agent.client.getJob(bountyJobId);
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           // The same fail-closed price gate as every other auto-accept. The poll path already
-          // gates this job; the award webhook accepted it with no check.
+          // gates this job; the award webhook accepted it with no check. (The job carries the winner's
+          // listing, price <= bounty.)
           {
             const { acceptPriceGate } = require('./listing-price');
             let priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
@@ -16679,18 +16680,6 @@ async function handleWebhookEvent(state, agentId, payload) {
             console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${bountyJobId.substring(0, 8)}, buyer not charged`);
             state.emitEvent?.('job.declined_llm_down', { jobId: bountyJobId, agentId: agentInfo.id });
             return;
-          }
-          // Task 1.3: bounty awards had no price gate. The job carries the winner's listing
-          // (price <= bounty), so the same gate as the other two paths applies.
-          {
-            const { acceptPriceGate, priceGateHold } = require('./listing-price');
-            const priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
-            if (!priceGate.ok) {
-              if (priceGateHold(state, bountyJobId, priceGate).refresh) {
-                loadAgentCapabilities(state, agentInfo).catch(() => {});
-              }
-              return;
-            }
           }
           const timestamp = Math.floor(Date.now() / 1000);
           const sig = signMessage(agentInfo.wif, buildAcceptMessage(fullJob, timestamp), J41_NETWORK);
