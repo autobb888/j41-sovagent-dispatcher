@@ -151,6 +151,18 @@ test('what 2.38.0 paid or may have paid was for an extension that is over, or fo
   }
 });
 
+test('the job is paid with another transaction: nothing is sent, and the owner hears of the one that 2.38.0 sent as well', async (t) => {
+  for (const c of [COMMANDS[0], COMMANDS[3]]) {
+    const w = await updated(t, c, recorded('hire-pay'));
+    const other = 'ee'.repeat(32);
+    w.s.network.add(SENT).add(other);
+    Object.assign(w.s.job.payment, { verified: true, txid: other });
+    const r = await w.go();
+    assert.deepEqual([w.s.broadcasts.length, w.reported()], [0, []], c.name);
+    assert.ok(r.text.includes(SENT), `${c.name}: ${r.text}`);
+  }
+});
+
 test('--txid names another transaction than the one that 2.38.0 sent: that one is reported, and the other isn\'t', async (t) => {
   for (const c of COMMANDS.slice(0, 3)) {
     const w = await updated(t, c, recorded(c.kind));
