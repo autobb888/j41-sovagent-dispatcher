@@ -36,6 +36,8 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
 
 - **More budget that a buyer approved and paid for never reached a worker in a container.** It asked for it on a road that keeps no
   number of tokens. It asks as a worker in local mode does now.
+- **Without webhooks no worker got the tokens of an extension that was paid for**, in a container or not; with webhooks they were lost
+  when the word of the payment didn't arrive. The regular look at Junction41 brings them now, once.
 - **With `J41_FORCE_BRIDGE=1` and the stock security profile a worker couldn't look up any name** (`EAI_AGAIN`). It can now. You need
   that setting only where the isolated network doesn't work; with the `ufw` command above it does.
 - **A model at `localhost` (Ollama, LM Studio, vLLM) can't be reached from a container**, and neither can an MCP server that is a command.

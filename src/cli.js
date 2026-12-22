@@ -41,7 +41,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -8425,7 +8425,6 @@ program
       outboundSshV1: _outboundSshV1,
       agents: [...readyAgents], // all registered agents (never modified)
       active: new Map(), // jobId -> { agentId, container, startedAt, retries }
-      _toldNoContainer: new Set(), // jobs of a sovagent whose model a container can't reach
       reactivationQueue: loadReactivationQueue(), // paused jobs waiting to respawn (persisted)
       available: [...readyAgents], // pool of idle agents
       queue: [], // pending jobs
@@ -16256,6 +16255,18 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
   }
 }
 
+/** Before a hire is accepted, by poll, webhook or bounty: can its worker use the sovagent's model, and does the model answer? */
+async function modelAllowsAccept(state, agentInfo, jobId) {
+  const why = whyNoContainer(agentInfo);
+  if (!why && await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig())) return true;
+  const told = state._toldNoContainer || (state._toldNoContainer = new Set());
+  if (why && told.has(jobId)) return false; // the poll asks again and again, and this doesn't change by itself
+  if (why) told.add(jobId);
+  console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${String(jobId).substring(0, 8)}: ${why || 'its model doesn\'t answer'}`);
+  state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id });
+  return false;
+}
+
 /**
  * Takes a hire: signs that it is accepted and tells Junction41. A hire is heard of more than once (the poll, `job.requested`,
  * `bounty.awarded`), and signing takes time: the first one takes it, and what comes meanwhile gets false and leaves it alone.
@@ -16429,20 +16440,7 @@ async function pollForJobs(state) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
               if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-                const noContainer = whyNoContainer(agentInfo);
-                if (noContainer) {
-                  if (!state._toldNoContainer.has(job.id)) {
-                    state._toldNoContainer.add(job.id);
-                    console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${job.id.substring(0, 8)}, the buyer isn't charged: ${noContainer}`);
-                    state.emitEvent?.('job.declined_llm_down', { jobId: job.id, agentId: agentInfo.id });
-                  }
-                  continue;
-                }
-                if (!(await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig()))) {
-                  console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${job.id.substring(0, 8)}, buyer not charged`);
-                  state.emitEvent?.('job.declined_llm_down', { jobId: job.id, agentId: agentInfo.id });
-                  continue;
-                }
+                if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               }
               if (!state._inviteHeld) state._inviteHeld = new Set();
               const agentCfg = loadAgentConfig(agentInfo.id);
@@ -16829,8 +16827,8 @@ async function pollForJobs(state) {
         if (isReworkExtension(ext)) continue;
         if (ext.status === 'unpaid' || ext.status === 'closed') {
           await reverseExtensionGrant(state, jobId, ext.id);
-        } else if (ext.status === 'paid' && activeInfo.grantedExtensionTokens && activeInfo.heldExtensionTokens?.has(String(ext.id))) {
-          const n = extensionGrantOnPaid(activeInfo, { extensionId: ext.id });
+        } else if (activeInfo.kind !== 'gpu-rental') {
+          const n = extensionGrantFromList(activeInfo, ext);
           if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n, extensionId: ext.id } });
         }
       }
@@ -17542,11 +17540,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
           if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-            if (!(await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig()))) {
-              console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${jobId.substring(0, 8)}, buyer not charged`);
-              state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id });
-              return;
-            }
+            if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
           }
           if (!state._inviteHeld) state._inviteHeld = new Set();
           const agentCfg = loadAgentConfig(agentInfo.id);
@@ -18144,11 +18138,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearHeldHire(state, bountyJobId);
           }
-          if (!(await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig()))) {
-            console.log(`[PREFLIGHT] LLM unavailable for ${agentInfo.id} — declining job ${bountyJobId.substring(0, 8)}, buyer not charged`);
-            state.emitEvent?.('job.declined_llm_down', { jobId: bountyJobId, agentId: agentInfo.id });
-            return;
-          }
+          if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
 
