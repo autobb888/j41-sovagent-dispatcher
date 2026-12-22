@@ -33,11 +33,8 @@
 //   dispute      what getDispute returns (rework-accept reads rework_cost). Final review I7.
 //   acceptRework what acceptRework returns (default { status: 'ok' }); logged with its body.
 //   extensionsAfterPay may also be a list of lists: the Nth getExtensions after a payExtension.
-//   depositReport  outcomes of the seller's POST /j41/deposit/report (deposit, report-deposit), in
-//                order; each { status, body } or { throws: message }. Past the end: 200 { credited: true }.
-//                Logged as { call: 'depositReport', url, txid }. Final review I4.
-//   tty          true: process.stdin reads as a terminal, so a command that asks (deposit
-//                --clear-unreported) takes its answer from the spawn's input. N2.
+//   tty          true: process.stdin reads as a terminal, so a command that asks (--clear-refused)
+//                takes its answer from the spawn's input. N2.
 //
 // The CLI ends with process.exit on a failure, so the calls file is written synchronously.
 
@@ -106,6 +103,7 @@ const client = {
   async getDispute(jobId) { log({ call: 'getDispute', jobId }); return scenario.dispute || null; },
   async acceptRework(jobId, body) { log({ call: 'acceptRework', jobId, body }); return scenario.acceptRework || { status: 'ok' }; },
   async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },
+  async cancelJob(jobId) { log({ call: 'cancelJob', jobId }); return { id: jobId, status: 'cancelled' }; },
   async getSession() { log({ call: 'getSession' }); return scenario.session || null; },
   async applyToBounty(bountyId, body) { log({ call: 'applyToBounty', bountyId, body }); return { id: 'app-1' }; },
   async getJob(id) { log({ call: 'getJob', id }); return jobView(); },
@@ -154,18 +152,9 @@ class FakeAgent {
   }
 }
 
-// Final review I4: the seller's deposit-report endpoint (a plain fetch, not the SDK).
-const depositPlan = Array.isArray(scenario.depositReport) ? scenario.depositReport.slice() : [];
+// A plain fetch (not the SDK) is logged.
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init = {}) => {
-  if (String(url).endsWith('/j41/deposit/report')) {
-    let body = {};
-    try { body = JSON.parse(init.body || '{}'); } catch { body = {}; }
-    log({ call: 'depositReport', url: String(url), txid: body.txid });
-    const step = depositPlan.length ? depositPlan.shift() : { status: 200, body: { credited: true } };
-    if (step.throws) throw new Error(step.throws);
-    return { status: step.status, ok: step.status >= 200 && step.status < 300, json: async () => step.body || {} };
-  }
   log({ call: 'fetch', url: String(url) });
   return realFetch(url, init);
 };

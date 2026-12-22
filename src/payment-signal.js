@@ -11,7 +11,7 @@
  *
  * This module is the pure part: classifying a polled job, and the payment queue file that
  * holds failed jobs until the backend shows them live again. The queue is one file per
- * agent, next to that agent's deposit ledger (agents/<id>/deposits.json), so it survives a
+ * agent (agents/<id>/payment-queue.json), so it survives a
  * restart.
  */
 const fs = require('fs');

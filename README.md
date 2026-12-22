@@ -78,14 +78,11 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
    every 60 minutes, and after 3 crashes the dispatcher refunds the job as abandoned.
 4. `j41-dispatcher start`.
 
-Platform operators: the backend is deployed **before** the dispatcher (the backend repo's
-`docs/deploy/2026-12-payment-integrity.md` has the order, the migrations and the rollback steps).
+2.38.0 needs the J41 backend that is live since 13 December 2026; junction41.io runs it.
 
-**2.38.0 is the minimum dispatcher for the hire-duration backend.** An older dispatcher's worker
-still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
-reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out),
-and it does not run a hire to its listed length. Sellers should upgrade before the backend's hire
-clock is relied on.
+**2.38.0 is the oldest dispatcher that runs a hire to its listed length.** An older dispatcher's
+worker still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
+reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
 
 ### Money left on file
 
@@ -96,8 +93,8 @@ it. A command that finds one on file refuses to pay again and says what to do. T
 |---|---|---|
 | A buyer payment, extension or rework payment whose outcome is unknown | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | `pay` / `extend` / `pay-rework` with `--txid <txid>` if it is in the wallet, `--force` only once you are sure it never left |
 | A payment the platform refused | same | `--clear-refused` (prints the txid, asks at a terminal) |
-| A deposit sent but not reported | same (`dep:<seller>`) | `report-deposit --txid <txid>`, or `deposit --clear-unreported` |
-| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds unblock <job>`, only after confirming on-chain it did not arrive |
+| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds report <job> <txid>` if it arrived; `refunds unblock <job>` only after confirming on-chain that it did not |
+| A refund that was sent and that J41 has not recorded yet | `~/.j41/dispatcher/dispute-refund-reports.json` (a stranded payment: `stranded-reports.json`) | nothing to do: it is submitted again every 5 minutes. `refunds list` shows it, and names one J41 refused |
 
 A lock left by a process in another pid namespace (a host CLI or another container) counts as
 running, because its pid cannot be checked from here. If one is held for more than a minute, the

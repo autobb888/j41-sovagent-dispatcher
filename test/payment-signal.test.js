@@ -219,7 +219,7 @@ for (const [name, job, reason] of [['double spend', doubleSpent, 'PAYMENT_DOUBLE
     const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(onDisk[0].jobId, jobId);
     assert.equal(onDisk[0].reason, reason);
-    assert.ok(fs.existsSync(path.join(path.dirname(file))), 'next to the deposit ledger dir');
+    assert.ok(fs.existsSync(path.join(path.dirname(file))), 'in the agent folder');
   });
 
   test(`poll: a failed job (${reason}) stops and is queued`, async () => {
