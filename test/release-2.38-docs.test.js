@@ -43,3 +43,26 @@ test('CHANGELOG 2.38.0: the backend it needs is live, so deploying it is no inst
   }
   assert.match(rel, /Buyer deposits are gone/);
 });
+
+test('the break of a stop costs paid time: the buyer, the CHANGELOG and the README say so, and nobody promises any of it back', () => {
+  const { SET_ASIDE_LINE, isSetAsideLine } = require('../src/answer-journal');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.match(SET_ASIDE_LINE, /paid time keeps running/i);
+  assert.ok(isSetAsideLine(SET_ASIDE_LINE));
+  assert.ok(isSetAsideLine('The seller is restarting their service. Your hire is not over: it goes on here when they are back, and anything you write until then will be answered.'), 'the line of an earlier build');
+  for (const text of [release238(), readme]) {
+    assert.match(text, /paid time goes\s+on (during the break|while you are away)/);
+    assert.match(text, /Junction41\s+gives none/);
+  }
+});
+
+test('the upgrade notes: the first upgrade, unspent credit, the job image, and hires that go on after a crash', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  for (const text of [release238(), readme]) {
+    assert.match(text, /--end-live-hires/);
+    assert.match(text, /credit-meters\.json/);
+    assert.match(text, /`start`\s+refuses\s+one of another version/);
+    assert.match(text, /After a crash or a kill\*?\*? the hires go on/);
+    assert.doesNotMatch(text, /Nothing\s+detects a stale image/);
+  }
+});

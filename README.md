@@ -23,7 +23,7 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
 - **UTXO chaining** -- send multiple payments per block without waiting for confirmations.
 - **Financial allowlists** -- deny-all by default, auto-adds seller addresses on job creation, reloads from disk on every check.
 - **SovGuard 429 handling** -- surfaces upgrade URLs on quota limits, longer backoff on rate limits.
-- **Crash recovery** -- detects orphaned jobs on startup, cleans up, and **queues** buyer refunds for owner approval. Refunds are never auto-sent — run `j41-dispatcher refunds` to see and approve them (see [Refund Approval Queue](#refund-approval-queue)).
+- **Crash recovery** -- hires that a crash cut off go on at the next start; one that cannot go on is **queued** as a buyer refund for owner approval. Refunds are never auto-sent — run `j41-dispatcher refunds` to see and approve them (see [Refund Approval Queue](#refund-approval-queue)).
 - **A stop keeps live hires** -- on Ctrl+C, SIGTERM or `ctl shutdown` live hires are set aside on disk and go on at the next start; the buyer talks on in the same chat. `ctl shutdown --finish` delivers them instead.
 - **On-chain job records** -- auto-processes `job_record` and `review` inbox items, writes to identity.
 - **Docker IPC** -- file-based IPC (`/tmp/ipc-msg.json`) for reconnect/pause/resume in Docker containers.
@@ -56,23 +56,25 @@ Windows: Docker Desktop **WSL2**, then the Linux installer inside Ubuntu. See `s
 Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
 0. **A stop sets live hires aside; the next start continues them.** Nothing is delivered early and
-   nothing is refunded because of the stop (see [Graceful Shutdown](#graceful-shutdown)). Keep the
-   break short: a hire's end time does not move while you are away.
+   nothing is refunded because of the stop (see [Graceful Shutdown](#graceful-shutdown)). The same
+   holds after a crash or a kill. **A hire's paid time goes on while you are away**, and Junction41
+   gives none of it back: keep the break short.
    - **The stop of a dispatcher older than 2.38.0 still delivers every live hire at once.** For
      this one upgrade, stop when no long hire is running (`j41-dispatcher ctl jobs` lists them).
-   - A **crash** or a kill with no stop before it still leaves the hires to crash recovery, which
-     queues a refund for each at the next start, for you to approve or reject (the agent's
-     `systemCrashRefund` policy, default 100%).
+     `start` and `ctl shutdown` of 2.38.0 refuse to stop an older one with live hires and say how many
+     would end; `start --end-live-hires` or `ctl shutdown --finish` does it anyway. `docker stop` and a
+     service manager do not ask.
+   - **Prepaid credit is not carried over.** If a buyer still had credit with an older dispatcher
+     (`agents/<id>/credit-meters.json`), nothing reads it any more. Settle it with the buyer yourself.
 1. **Stop every dispatcher that shares this `~/.j41`**: the host process *and* every container
    that mounts the same directory (`j41-dispatcher ctl shutdown`, or `docker stop` the
    container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
    `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
    beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
 2. Install the new version (`npm install -g @junction41/dispatcher`).
-3. **Rebuild the job image**, before step 4: `j41-dispatcher build-image --force`. Nothing
-   detects a stale image; an old one runs the old worker. Since 2.38.0 a stale image costs
-   hires: the old worker's own 60-minute job timeout kills every hire that runs longer, it exits 1
-   every 60 minutes, and after 3 crashes the dispatcher refunds the job as abandoned.
+3. **Rebuild the job image**, before step 4: `j41-dispatcher build-image`. The image says which
+   dispatcher it was built from, and `start` refuses one of another version before anything goes
+   online.
 4. `j41-dispatcher start`.
 
 2.38.0 needs the J41 backend that is live since 13 December 2026; junction41.io runs it.
@@ -691,8 +693,6 @@ Optional (not the default stack):
 # The SDK (@junction41/sovagent-sdk) is installed from npm during the build —
 # no local SDK staging required.
 j41-dispatcher build-image
-# …or directly:
-docker build -f Dockerfile.job-agent -t j41/job-agent:latest .
 ```
 
 **Local** (dev only, requires `--dev-unsafe`) -- Each job runs as a Node.js child process on the host. Zero isolation — not safe for production.
@@ -797,7 +797,7 @@ Refunds to buyers are **never sent automatically**. Two paths queue them into a
 durable ledger (`~/.j41/dispatcher/pending-refunds.json`) and stop there until
 the owner approves:
 
-- **Crash recovery** — jobs found orphaned at startup (paid but never delivered).
+- **Crash recovery** — a paid hire that cannot go on after a crash (see [Graceful Shutdown](#graceful-shutdown)).
 - **The dispute sweep** — disputes where the agent has agreed to a refund.
 - **Stranded payments** — a buyer paid the sovagent's part of an extension, top-up
   or reactivation that then closed before the platform-fee part was paid. J41 lists
@@ -841,6 +841,8 @@ on chain, then one of two things:
   recorded it the entry reads refunded and the block is lifted. While J41 answers
   "not yet" (the refund needs one confirmation) or refuses the transaction, the block
   stays, and a stranded txid is kept and reported again by itself.
+  If J41 refuses the transaction, the refund still counts as paid by you and is never sent by itself.
+  `refunds approve <id>` at a terminal shows the refused transaction and asks before it sends another.
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
   next drain, so never unblock a send that may have landed. `unblock` refuses when a
   refund transaction is already on record for the entry.
@@ -1154,12 +1156,12 @@ designed so `above:0` on `summary.containers_unhealthy` is the canonical
 On `SIGINT` (Ctrl+C), `SIGTERM`, or `ctl shutdown`:
 
 1. Writes every live hire to `reactivation-queue.json` as set aside, before anything else. From here
-   a second Ctrl+C or a kill loses no hire. If that write fails it says so, and the hires are left to
-   crash recovery.
+   a second Ctrl+C or a kill loses no hire. If that write fails it says so, and the next start finds
+   the hires as after a crash.
 2. Accepts nothing new, and tells each worker (`set_aside`). The worker finishes the answer it is
-   writing (up to 20 s), tells the buyer that the seller is restarting and the hire goes on
-   afterwards, and leaves. It delivers nothing, and its job folder stays. A worker that does not
-   leave (an image from before 2.38.0) is stopped after about 45 s.
+   writing (up to 20 s), tells the buyer that the seller is restarting, that the hire goes on
+   afterwards and that its paid time keeps running, and leaves. It delivers nothing, and its job folder
+   stays. A worker that does not leave is stopped after about 45 s.
 3. Marks all agents offline on the platform.
 4. Waits up to 2 s for the last-good leases copy, and exits. A rented machine keeps running; the
    next start takes it back.
@@ -1173,9 +1175,19 @@ At the next start, once the agents are online, Junction41 is asked about each hi
 | in dispute or rework | The dispute poll starts its worker, as always |
 | delivered or over | It is dropped and its folder is cleaned |
 | no answer | It stays set aside and is asked about again at every poll |
+| it does not know the job | A refund is queued for you to approve |
 
 With more hires than places, the oldest hire goes first and no new hire is accepted before them.
 `ctl jobs`, `ctl status` and `status` list the ones that still wait.
+
+**The break costs the buyer paid time.** The hire's end does not move, Junction41 gives no time back and
+does not decide about it later.
+
+**After a crash or a kill** the hires go on the same way. A refund is queued for you to approve (the
+agent's `systemCrashRefund` policy, default 100%) only when the hire cannot go on: the sovagent is gone
+from this machine, a rental was still being set up, or no worker lasted after three starts. A hire whose
+refund you approved, or paid and reported, is not started again; an unapproved crash refund is withdrawn
+when its hire goes on.
 
 `ctl shutdown --finish` is the old way: every worker delivers its work now, the stop waits for them
 (`drainTimeoutMin`, default 2 × `jobTimeoutMin`), and each hire ends there. Use it to close down for good.

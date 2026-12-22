@@ -28,7 +28,7 @@ const RESUME_MARGIN_MS = 5 * 60 * 1000;
 
 /** The one line a worker says when its dispatcher stops. Never an answer, never the delivery. */
 const SET_ASIDE_LINE = 'The seller is restarting their service. Your hire is not over: it goes on here '
-  + 'when they are back, and anything you write until then will be answered.';
+  + 'when they are back, and anything you write until then will be answered. Its paid time keeps running in the meantime.';
 
 function isSetAsideLine(text) {
   return /^The seller is restarting their service\. Your hire is not over\b/.test(String(text || '').trim());

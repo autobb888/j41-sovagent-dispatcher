@@ -14942,6 +14942,12 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // and re-broadcast. Reproduced during review. Before this fix the `approved`
   // early-return happened to block it; the fix removed the accident, not the risk.
   const _inflight = readRefundInflight(jobId);
+  if (inflightSendRunning(_inflight)) {
+    console.error(`[refunds] ⏳ ${refundKeyShort(jobId)}: this refund is being sent right now (process ${_inflight.pid}); that send is still running.`);
+    console.error('  Wait until it is done, then look at `j41-dispatcher refunds list`. Nothing was changed.');
+    for (const line of foreignHolderAdvice(jobId, markerOwner(_inflight))) console.error(`  ${line}`);
+    return entry;
+  }
   if (_inflight) {
     console.error(`[refunds] ⛔ REFUSED: ${refundKeyShort(jobId)} has an unresolved in-flight send.`);
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +

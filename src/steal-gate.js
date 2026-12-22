@@ -204,6 +204,14 @@ function foreignNamespace(owner) {
   return !!owner && owner.ns != null && String(owner.ns) !== String(PID_NS);
 }
 
+/**
+ * An old "1:<ms>" token met outside the container that wrote it (review of 2.38.0, M4): it names no
+ * namespace, and pid 1 is always alive here, so it can only be cleared by hand.
+ */
+function oldContainerOwner(owner) {
+  return !!owner && owner.pid === 1 && !owner.nonce && owner.ns == null && process.pid !== 1 && !legacyDaemonPredecessor(owner);
+}
+
 function ownerAlive(owner) {
   if (!owner || !owner.pid) return null;
   if (foreignNamespace(owner)) {
@@ -226,6 +234,9 @@ function ownerAlive(owner) {
  * '' for an owner in this namespace.
  */
 function foreignOwnerNote(owner) {
+  if (oldContainerOwner(owner)) {
+    return 'An older dispatcher that ran as process 1 of a container wrote it, without saying which container. Here process 1 is another program, so it counts as running (fail closed).';
+  }
   if (!foreignNamespace(owner)) return '';
   return `It was written in another pid namespace (${owner.ns || 'unknown'}): a host CLI or another container, whose processes this one cannot check, so it counts as running (fail closed).`;
 }
@@ -240,7 +251,7 @@ function foreignOwnerNote(owner) {
 function stuckForeignOwner(raw, { now = Date.now(), minAgeMs = 60_000 } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   const owner = parseOwner(raw);
-  if (!foreignNamespace(owner) || !Number.isFinite(owner.ts)) return null;
+  if (!(foreignNamespace(owner) || oldContainerOwner(owner)) || !Number.isFinite(owner.ts)) return null;
   if (ownerAlive(owner) !== true) return null;
   return now - owner.ts > minAgeMs ? owner : null;
 }
@@ -380,7 +391,7 @@ function successorOf(rootPath, gatePath, raw) {
 
 /**
  * Enter the steal gate rooted at `rootPath`: the exclusive section inside which a stale lock may
- * be replaced. Returns { path, token } of the gate file this process created, or null (stand
+ * be replaced. Returns { path, token, judged (the orphans before it) } of the gate file this process created, or null (stand
  * down; the caller retries later).
  *
  * Rules:
@@ -416,7 +427,7 @@ function enterStealGate(rootPath, { staleMs = 30000, maxDepth = DEFAULT_GATE_MAX
           return null;
         }
       }
-      return { path: p, token };
+      return { path: p, token, judged: judged.map((j) => j.path) };
     }
     let raw;
     try { raw = String(fs.readFileSync(p, 'utf8')); } catch { return null; } // vanished: a peer is active

@@ -17,7 +17,7 @@ const CHECK_IDS = Object.freeze([
   'os', 'node', 'package',
   'docker.cli', 'docker.daemon', 'docker.sock', 'docker.group',
   'image.job-agent', 'image.gpu-jail',
-  'clock', 'runtime', 'llm', 'identity', 'fee-tank',
+  'clock', 'runtime', 'locks', 'llm', 'identity', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
 ]);
@@ -680,7 +680,15 @@ async function runDoctor(opts = {}) {
         return true;
       } catch { return false; }
     };
-    if (hasImage('job-agent')) {
+    const builtBy = () => {
+      try { return String(runExec(deps, 'docker image inspect --format \'{{index .Config.Labels "io.junction41.dispatcher-version"}}\' j41/job-agent:latest')).trim(); } catch { return ''; }
+    };
+    if (hasImage('job-agent') && builtBy() !== PKG.version) {
+      checks.push(mkCheck('image.job-agent', 'Job image', 'fail',
+        `j41/job-agent:latest was not built by ${PKG.version}; \`start\` refuses it`,
+        'j41-dispatcher build-image',
+        'j41-dispatcher build-image'));
+    } else if (hasImage('job-agent')) {
       checks.push(mkCheck('image.job-agent', 'Job image', 'pass', 'j41/job-agent:latest'));
     } else {
       checks.push(mkCheck('image.job-agent', 'Job image', 'fail',
@@ -726,6 +734,18 @@ async function runDoctor(opts = {}) {
       'j41-dispatcher config --runtime docker\n# Then install/start Docker. Do not start with --dev-unsafe for public jobs.'));
   } else {
     checks.push(mkCheck('runtime', 'Runtime', 'pass', runtime || 'docker'));
+  }
+
+  // What killed processes left beside the locks (src/lock-leftovers.js). Removed only while no dispatcher runs.
+  const leftovers = require('./lock-leftovers');
+  if (!deps.fs.existsSync(dispatcherDir)) {
+    checks.push(mkCheck('locks', 'Lock files', 'skip', 'no ~/.j41/dispatcher yet'));
+  } else if (await leftovers.dispatcherRuns(dispatcherDir)) {
+    checks.push(mkCheck('locks', 'Lock files', 'skip', 'a dispatcher runs; leftovers of killed processes are only removed when none does'));
+  } else {
+    const { removed, left } = leftovers.removeLockLeftovers(dispatcherDir);
+    checks.push(mkCheck('locks', 'Lock files', 'pass',
+      `${removed ? `removed ${removed} left by killed processes` : 'nothing left behind'}${left ? `; ${left} stay, a command may be using them` : ''}`));
   }
 
   // llm — labour jobs only. Skip (do not warn) when this fleet has no kind=agent.
