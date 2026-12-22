@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRig, canRun, until, HOUR } = require('./rig');
-const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hire, pay, open, rowsIn } = require('./scene');
+const { step, rowOf, rowsTo, dataset, CATCHES_UP, openShop, saleOf, untilStage, hire, hireAndKill, pay, open, rowsIn } = require('./scene');
 
 const OPTIONS = { skip: !canRun() && 'no built Junction41 (README.md)', timeout: 600_000 };
 const redRows = (count) => Array.from({ length: count }, (_, i) => rowOf(2 * i + 1));
@@ -28,13 +28,11 @@ test('Junction41 stops in the middle: before the seller answers, and while a pay
   t.after(() => rig.close());
   const [seller, buyer] = await openShop(rig, [{ ...dataset('apples'), content: rowsTo(500) }], 'ben');
 
-  await step('the seller stops, the buyer orders and doesn\'t wait', async () => {
-    await seller.stop();
-    const p = buyer.command('hire', 'ben', seller.identity, '--dataset', 'apples', ...RED(7), '--yes', '--json');
-    await until('the order', async () => (await rig.sql('SELECT 1 FROM job_dataset_sales')).length === 1);
-    await p.stop('SIGINT');
+  const jobId = await step('the buyer orders, the seller\'s computer dies, and the buyer doesn\'t wait', async () => {
+    const order = await hireAndKill(rig, buyer, seller, 'apples', ...RED(7));
+    await order.command.stop('SIGINT');
+    return order.jobId;
   });
-  const [{ job_id: jobId }] = await rig.sql('SELECT job_id FROM job_dataset_sales');
   await step('Junction41 stops for 3 hours', async () => { await rig.j41.stop(); await rig.passTime(3 * HOUR); await rig.j41.start(); });
   assert.equal((await saleOf(rig, jobId)).stage, 'hired');
   await step('the seller comes back and answers', async () => { await seller.start(); await untilStage(rig, jobId, 'sealed'); });
@@ -54,7 +52,7 @@ test('Junction41 stops in the middle: before the seller answers, and while a pay
   await step('the buyer\'s command ends or is stopped', () => paying.stop('SIGINT'));
   // The hour to pay is long over when Junction41 is back, and so is the extra day.
   await step('Junction41 is away for 30 hours', async () => { rig.node.mine(); await rig.passTime(30 * HOUR); await rig.j41.start(); });
-  const sale = await step('the payment that came in time is found', () => untilStage(rig, jobId, 'released', 120_000));
+  const sale = await step('the payment that came in time is found', () => untilStage(rig, jobId, 'released', CATCHES_UP));
   assert.equal(sale.status, 'delivered');
   const paid = await step('pay again pays nothing', () => pay(buyer, jobId));
   assert.equal(rig.node.paidTo(seller.iAddress).filter((p) => p.from === buyer.address).length, 1, 'one payment');

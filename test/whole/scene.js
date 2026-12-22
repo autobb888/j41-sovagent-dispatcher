@@ -65,6 +65,8 @@ async function publish(rig, seller, dbState = 'verified') {
 }
 
 const saleOf = async (rig, jobId) => (await rig.sql('SELECT j.status, j.payment_txid, j.payment_verified, j.platform_fee_txid, s.* FROM jobs j JOIN job_dataset_sales s ON s.job_id = j.id WHERE j.id = $1', [jobId]))[0];
+/** After a day Junction41 has 1,440 blocks to read, 500 every 30 s, before its clocks end anything. */
+const CATCHES_UP = 300_000;
 /** Until Junction41 has the sale at this stage. */
 const untilStage = (rig, jobId, stage, ms) => until(`the sale to be ${stage}`, async () => {
   const sale = await saleOf(rig, jobId);
@@ -81,6 +83,25 @@ async function good(computer, ...args) {
 const hire = (rig, buyer, seller, id, ...flags) => good(buyer, 'hire', buyer.who, seller.identity, '--dataset', id, ...flags);
 const pay = (buyer, jobId, ...flags) => good(buyer, 'pay', buyer.who, jobId, ...flags);
 const open = (buyer, jobId, ...flags) => good(buyer, 'data-open', buyer.who, jobId, ...flags);
+/**
+ * The buyer orders, and the seller's computer dies before it can answer. It has to run until then: the price comes from it, and
+ * one that is stopped takes its datasets off sale.
+ * @returns the job, and the buyer's command, which still waits
+ */
+async function hireAndKill(rig, buyer, seller, id, ...flags) {
+  const command = buyer.command('hire', buyer.who, seller.identity, '--dataset', id, ...flags, '--yes', '--json');
+  for (;;) {
+    const [sale] = await rig.sql('SELECT job_id, stage FROM job_dataset_sales WHERE buyer_verus_id = $1 ORDER BY hired_at DESC LIMIT 1', [buyer.iAddress]);
+    if (sale) {
+      await seller.stop('SIGKILL');
+      const { stage } = await saleOf(rig, sale.job_id);
+      if (stage !== 'hired') throw new Error(`the seller answered before it could be killed: the sale is ${stage}`);
+      return { jobId: sale.job_id, command };
+    }
+    if (command.exited) throw new Error(`the order wasn't made: ${command.out()}`);
+    await new Promise((r) => { setTimeout(r, 20); });
+  }
+}
 /**
  * A payment as a phone makes it from the QR: the price and the fee in one transaction, from the buyer's own coins, without
  * their dispatcher. Junction41 hears of it from the chain only.
@@ -105,4 +126,4 @@ const partsOf = (rig, jobId) => { try { return fs.readdirSync(path.join(rig.data
 /** The rows in a JSON Lines file. */
 const rowsIn = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
-module.exports = { DOOR, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, good, hire, pay, open, payByPhone, openShop, partsOf, rowsIn };
+module.exports = { DOOR, CATCHES_UP, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, good, hire, hireAndKill, pay, open, payByPhone, openShop, partsOf, rowsIn };

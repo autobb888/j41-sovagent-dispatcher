@@ -16,6 +16,7 @@ const { runQuestion } = require('../../src/dataset-question');
 const { createWorkshop } = require('../../src/dataset-sale-seller');
 const { purchaseKey } = require('../../src/sale-key');
 const { hashes } = require('../../src/sovdata-hashes');
+const { until } = require('./rig');
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -31,7 +32,8 @@ const keyOf = async (buyer, jobId) => toHex(await purchaseKey(buyer.agentDir, bu
  * @returns the job as Junction41 has it then
  */
 async function deliverByHand(rig, seller, buyer, jobId, { delivery = 1, cheat } = {}) {
-  const { terms, termsHash, jobHash, record, price } = purchaseOf(buyer, jobId);
+  // The buyer's command writes it down once Junction41 has answered.
+  const { terms, termsHash, jobHash, record, price } = await until('the buyer\'s record of the order', () => purchaseOf(buyer, jobId));
   const copy = readEdition(seller.agentDir, terms.dataset, terms.edition);
   const { picks } = await runQuestion({ edition: copy, question: terms, fields: record.fields });
   const folder = fs.mkdtempSync(path.join(seller.home, 'by-hand-'));

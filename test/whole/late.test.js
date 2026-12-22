@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRig, canRun, until, HOUR } = require('./rig');
-const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hire, pay, open, payByPhone, partsOf, rowsIn } = require('./scene');
+const { step, rowOf, rowsTo, dataset, CATCHES_UP, openShop, saleOf, untilStage, hire, pay, open, payByPhone, partsOf, rowsIn } = require('./scene');
 
 test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() && 'no built Junction41 (README.md)', timeout: 600_000 }, async (t) => {
   const rig = await createRig({ name: 'late' });
@@ -22,7 +22,7 @@ test('unpaid, paid within the extra day, and paid too late', { skip: !canRun() &
   assert.deepEqual(rowsIn((await step('open', () => open(slow, inTheDay.jobId))).file), Array.from({ length: 7 }, (_, n) => rowOf(n)));
 
   await step('the extra day is over', () => rig.passTime(24 * HOUR));
-  await step('the orders are closed', () => Promise.all([unpaid, tooLate].map((o) => untilStage(rig, o.jobId, 'closed'))));
+  await step('the orders are closed', () => Promise.all([unpaid, tooLate].map((o) => untilStage(rig, o.jobId, 'closed', CATCHES_UP))));
   await step('their data is gone', () => until('the parts to be deleted', () => partsOf(rig, unpaid.jobId).length === 0 && partsOf(rig, tooLate.jobId).length === 0));
 
   await step('`pay` refuses now, and pays nothing', async () => {

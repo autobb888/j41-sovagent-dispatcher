@@ -209,7 +209,11 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     write(path.join(itsHome, '.j41', 'dispatcher-security-initialized'), 'rig');
     write(path.join(dir, 'config.json'), { runtime: 'local' });
     const [healthPort, controlPort, egressPort] = ports.splice(0, 3);
-    const env = { ...base, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
+    // It starts its workers with `node` from PATH and few variables: this one gives them the clock and the guard too.
+    fs.mkdirSync(path.join(itsHome, 'bin'));
+    write(path.join(itsHome, 'bin', 'node'), `#!/bin/sh\nexport J41_ALLOW_INSECURE=1 J41_RIG_CLOCK='${clockFile}' NODE_OPTIONS='${base.NODE_OPTIONS}'\nexec '${process.execPath}' "$@"\n`);
+    fs.chmodSync(path.join(itsHome, 'bin', 'node'), 0o755);
+    const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
     const c = {
       who, home: itsHome, dir, agentDir, code, door, website: door && `http://${who}.rig.test:${door}`, proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
       said: () => (c.proc ? c.proc.said() : ''),
@@ -226,7 +230,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       },
       /** The dispatcher itself. A seller with a door takes Junction41's webhooks there. */
       async start({ args = [] } = {}) {
-        c.proc = start(path.join(code, 'src', 'cli.js'), ['start', '--dev-unsafe', ...(door ? ['--webhook-url', c.website, '--webhook-port', String(doors[door])] : []), ...args], {
+        c.proc = start(path.join(c.code, 'src', 'cli.js'), ['start', '--dev-unsafe', ...(door ? ['--webhook-url', c.website, '--webhook-port', String(doors[door])] : []), ...args], {
           cwd: itsHome, env, log: path.join(itsHome, 'dispatcher.log'),
         });
         running.add(c.proc);
@@ -242,7 +246,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       /** A command of its CLI, started. `out()` is what it said; it can be stopped. */
       command(...args) {
         const log = path.join(itsHome, `cli-${crypto.randomBytes(4).toString('hex')}.log`);
-        const p = start(path.join(code, 'src', 'cli.js'), args, { cwd: itsHome, env, log, errors: `${log}.err` });
+        const p = start(path.join(c.code, 'src', 'cli.js'), args, { cwd: itsHome, env, log, errors: `${log}.err` });
         running.add(p);
         p.exit.then(() => running.delete(p));
         return Object.assign(p, { out: p.said, err: () => fs.readFileSync(`${log}.err`, 'utf8'), name: `${who}: ${args.join(' ')}` });

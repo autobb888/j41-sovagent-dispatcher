@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRig, canRun, until } = require('./rig');
-const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hire, pay, open, rowsIn } = require('./scene');
+const { step, rowOf, rowsTo, dataset, openShop, saleOf, untilStage, hireAndKill, pay, open, rowsIn } = require('./scene');
 const { deliverByHand, disputeWithKey } = require('./by-hand');
 
 const wrong = (text) => text.replace('row 1"', 'row 9"');
@@ -13,15 +13,11 @@ test('wrong data: refused by the buyer, found wrong by Junction41, sent again; a
   const rig = await createRig({ name: 'dispute' });
   t.after(() => rig.close());
   const [seller, buyer, other] = await openShop(rig, [{ ...dataset('apples'), content: rowsTo(500) }], 'ben', 'pat');
-  await step('the seller\'s dispatcher stops: they deliver by hand', () => seller.stop());
-
   /** An order that this seller fills with wrong rows, and that is paid. */
   async function cheated(who) {
-    const ordering = hire(rig, who, seller, 'apples', ...RED);
-    ordering.catch(() => {});
-    const jobId = await until('the order', async () => (await rig.sql("SELECT job_id FROM job_dataset_sales WHERE buyer_verus_id = $1 AND stage = 'hired'", [who.iAddress]))[0]?.job_id);
+    const { jobId, command } = await hireAndKill(rig, who, seller, 'apples', ...RED);
     await deliverByHand(rig, seller, who, jobId, { cheat: wrong });
-    assert.equal((await ordering).jobId, jobId);
+    assert.deepEqual(await command.exit, { code: 0, signal: null }, command.out());
     await pay(who, jobId);
     await untilStage(rig, jobId, 'released', 5000);
     return jobId;
@@ -49,6 +45,7 @@ test('wrong data: refused by the buyer, found wrong by Junction41, sent again; a
   const { file } = await step('the buyer opens the second delivery', () => open(buyer, first));
   assert.deepEqual(rowsIn(file), [1, 3, 5, 7].map(rowOf));
 
+  await step('the seller\'s dispatcher starts', () => seller.start());
   const second = await step('another buyer gets wrong rows too', () => cheated(other));
   await step('and disputes them', () => disputeWithKey(rig, other, second, 'One row is another one'));
   await step('the seller has a day', () => until('rework', async () => (await saleOf(rig, second)).status === 'rework'));
