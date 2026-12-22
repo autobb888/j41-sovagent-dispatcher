@@ -86,7 +86,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'extend-'));
 /** The payer's side: its wallet stamp and the notes of this job's extensions. */
 function payer({ stamp = null, dir = tmp() } = {}) {
   const stamps = { now: stamp, all: [], load: () => stamps.now, save: (r) => { stamps.now = r; stamps.all.push(r); }, clear: () => { stamps.now = null; stamps.all.push('cleared'); } };
-  return { stamps, notesDir: dir, buyerAgentId: 'buyer-1', pollMs: 0, waitMs: 1000, sleep: async () => {} };
+  return { checkPayee: async () => ({ ok: true }), stamps, notesDir: dir, buyerAgentId: 'buyer-1', pollMs: 0, waitMs: 1000, sleep: async () => {} };
 }
 
 test('labour delivered is EXTEND_NOT_OPEN and never calls requestExtension', async () => {
@@ -770,6 +770,27 @@ test('cut off, and the extension has expired since: no other one is bought befor
   assert.deepEqual([b.r.ok, b.r.extensionId, b.sent.length], [true, 'ext-2', 1], b.r.message);
   a.p.stamps.clear();
   assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-3', 'the old one is finished for good');
+});
+
+test('paid on the website after ours was cut off: ours is looked for by the next extends, and said once if it went out too', async () => {
+  const client = mockClient(GPU);
+  const { send } = lostWallet(client);
+  const TX2 = 'ef'.repeat(32);
+  const a = await extend({ client, sendMultiPayment: send });
+  a.p.stamps.clear();
+  Object.assign(client.list[0], { status: 'paid', agentTxid: TX2, feeTxid: TX2 });
+  const first = await extend({ client, p: a.p });
+  assert.deepEqual([first.r.ok, first.r.txid, first.r.openTxid, first.r.otherTxid], [true, TX2, TX, undefined]);
+  first.r.told();
+  const second = await extend({ client, p: a.p });
+  assert.deepEqual([second.r.extensionId, second.sent.length], ['ext-2', 1], 'what was bought then is no reason to buy nothing now');
+  second.r.told();
+  a.p.stamps.clear();
+  client.getTxStatus = async (txid) => ({ txid, confirmations: 1 });
+  const third = await extend({ client, p: a.p });
+  assert.deepEqual([third.r.extensionId, third.r.txid, third.r.otherTxid, third.sent.length], ['ext-1', TX2, TX, 0]);
+  third.r.told();
+  assert.equal((await extend({ client, p: a.p })).r.extensionId, 'ext-3');
 });
 
 test('a request of this machine that cannot be read is not a missing one', { skip: process.getuid() === 0 }, async () => {

@@ -24,6 +24,17 @@ test('initMasterKey creates a 0600 v:1 file and leaves the pool unlocked', () =>
   ks.lock();
 });
 
+test('the master key is on the disk itself, under its name, before anything is locked with it', () => {
+  ks.lock();
+  const mk = tmpMk();
+  const real = { renameSync: fs.renameSync, fsyncSync: fs.fsyncSync };
+  const done = [];
+  fs.renameSync = (from, to) => { done.push('its name'); return real.renameSync(from, to); };
+  fs.fsyncSync = (fd) => { done.push(fs.fstatSync(fd).isDirectory() ? 'folder' : 'file'); return real.fsyncSync(fd); };
+  try { ks.initMasterKey('pw', mk); } finally { Object.assign(fs, real); }
+  assert.deepEqual(done, ['file', 'its name', 'folder']);
+});
+
 test('initMasterKey refuses to overwrite an existing file', () => {
   const mk = tmpMk();
   ks.initMasterKey('pw', mk); ks.lock();

@@ -54,7 +54,8 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   payment has begun the command to go on with (`next`): the same `hire` could order a newer edition.
 - `pay` pays for data once it has checked that what the seller stored is what was ordered, that the seller signed for it, and
   that this computer can open it. It waits until the payment is confirmed. `hire --dataset ... --pay` orders, waits and pays
-  in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`).
+  in one go. `pay-shielded` and `scripts/pay-jobs.js` don't pay for data (`PAY_SEPARATELY`). Who the seller is, and so who
+  may be paid, this computer's own Verus node says (`rpc_url` under `[chain]`).
 - A payment that was cut off is finished by the next run of `pay`, `extend` or `scripts/pay-jobs.js`: the signed transaction
   is kept in `payments/` before it leaves, and that same one is sent again, which can't pay twice. A new one is possible
   with `--pay-again` only once the first can never go through (`PAY_EXPIRED`), about 70 minutes later; until then the message
@@ -72,13 +73,24 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   `inbox`, `cancel`, `dispute`, `rework-accept`, `reactivate`, `rental-access`, `data-open`, `artifacts`, `access`, `chat`,
   `job-chat`, `inspect`, `seal-address`, `seal-chat` and `seal-open` printed nothing there. Without `--json` they say what
   it was, and no longer show a stack trace.
-- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. It is encrypted when it is made while
-  the keystore is unlocked; `encrypt-keys` leaves a plain one as it is. `decrypt-keys` writes it back as plain text, and
-  one that is missing is never replaced while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if
-  it is gone.
-- `decrypt-keys` writes every secret back that the master key locks, before it deletes that key: before, the keys of API
-  access that was bought, of sealed requests and of the harnesses were lost with it. A file that can't be read stops it
-  before anything changes, and so does a dispatcher that is running.
+- Everything that tells of a payment is on the disk itself before the money leaves, also for contracts and top-ups: after a
+  power cut the next run finds it, and can't pay a second time.
+- If a job was paid in another way while this machine's payment was cut off, `pay` and `extend` look for ours with every run
+  until it can never go through (`openTxid`), and say so if both arrived (`otherTxid`).
+- `pay`, `hire --pay`, `extend` and `scripts/pay-jobs.js` ask this computer's own Verus node whether the address that
+  Junction41 names is the seller's, and pay nobody else (`PAY_ADDRESS_MISMATCH`). If the node doesn't answer, nothing is paid
+  (`PAY_NOT_CHECKED`). **On mainnet, set `rpc_url` under `[chain]`:** there is no default node for it.
+- A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
+- A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
+- **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. One that is missing is never replaced
+  while there are purchases that need it (`SEAL_SEED_MISSING`). `doctor` fails if it is gone.
+- `decrypt-keys` writes every secret back that the master key locks: before, the keys of API access that was bought, of
+  sealed requests and of the harnesses were lost. A file that can't be read stops it before anything changes, and so does a
+  dispatcher that is running. The master key isn't deleted any more, but renamed to `master-key.json.old-<time>`. It opens
+  only with the passphrase.
+- **`encrypt-keys` locks all of these secrets now,** and not only the WIFs. If you encrypted with an older version, stop the
+  dispatcher and run it once more. It refuses while the dispatcher runs, and goes on after a run that was cut off.
+- Neither of the two prints a part of a damaged file any more, which could be a part of a secret.
 - Which rows fit a question is decided by the SDK's rules, the same on every side. Compared with before: case is ignored
   for Latin, Greek, Cyrillic, Armenian and full-width Latin letters only, the two small Greek sigmas are one letter, and a
   question has at most 7,168 bytes.

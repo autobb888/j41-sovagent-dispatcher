@@ -17,9 +17,10 @@
 const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
-const { payJobOnce, resumeJobPayment } = require('../src/hire-payment.js');
+const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src/hire-payment.js');
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
+const { checkPaysSeller } = require('../src/seller-address.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -100,8 +101,6 @@ async function main() {
     try {
       const job = await agent.client.getJob(jobId);
       if (isSealedSale(job)) { console.error(`  ${jobId.slice(0, 8)}: refused — ${PAY_SEPARATELY}`); continue; }
-      if (job.payment?.verified) { console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
-      if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
 
       const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
       const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
@@ -118,10 +117,14 @@ async function main() {
         recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
         hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(PAYMENT_NOTES, `${jobId}.json`)} and run this script again` },
       };
+      const warn = (r) => { const text = besides(r || {}); if (text) console.warn(`  ${jobId.slice(0, 8)}: ${text}`); };
+      if (job.payment?.verified) { warn(await settlePayment(parts)); console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
+      if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
       // Finished before the spend gate, which would refuse a second payment for the job.
       const earlier = await resumeJobPayment(parts);
+      warn(earlier);
       if (earlier) {
-        if (earlier.ok) console.log(`  ${jobId.slice(0, 8)}: ✅ ${earlier.txid} (sent earlier, reported again)${earlier.otherTxid ? `; this machine also sent ${earlier.otherTxid}: check both` : ''}`);
+        if (earlier.ok) console.log(`  ${jobId.slice(0, 8)}: ✅ ${earlier.txid} (sent earlier, reported again)`);
         else console.error(`  ${jobId.slice(0, 8)}: ❌ ${earlier.code}: ${earlier.message}`);
         continue;
       }
@@ -130,6 +133,8 @@ async function main() {
       if (no) { console.error(`  ${jobId.slice(0, 8)}: refused — ${no.message}`); continue; }
 
       if (!plan.gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: refused — ${plan.gate.reason}`); continue; }
+      const payee = await checkPaysSeller({ seller: job.sellerVerusId, payTo: job.payment.address });
+      if (!payee.ok) { console.error(`  ${jobId.slice(0, 8)}: refused — ${payee.message}`); continue; }
 
       // planPayJob already authorized every output against the expected recipients
       // (the per-output unit check). Here the gate enforces caps + hard ceilings + the

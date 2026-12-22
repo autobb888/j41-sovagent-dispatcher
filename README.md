@@ -251,7 +251,7 @@ from an ordinary failure.
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
 | `providers` | List available LLM providers and executor types |
 | `privacy` | Show privacy attestation status for all completed jobs |
-| `encrypt-keys` | Encrypt all agent WIFs at rest with a passphrase (opt-in) |
+| `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
 | `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
@@ -604,6 +604,11 @@ transaction too and it pays the seller the amount. Until then the payment is not
 answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
 dispatcher with no chain source: payments are then credited on Junction41's word (the log says so once for such a node).
 
+Before `pay`, `hire --pay`, `extend` or `scripts/pay-jobs.js` pays anybody, the same node is asked whether the address is
+the seller's: the identity's own or, while one key alone controls it, one of its primary addresses. Any other address isn't
+paid (`PAY_ADDRESS_MISMATCH`), and neither is anybody while the node doesn't answer (`PAY_NOT_CHECKED`). That is one
+request for each payment. The identity's own address needs none, so it is paid without a node too.
+
 When your node still does not show a payment, because it is behind or because the report is wrong:
 
 - **after 4 minutes** the event `contract.payment_unconfirmed` goes out once, and `contracts sold` says what is wrong and
@@ -630,8 +635,8 @@ rpc_password = ""
 ```
 
 - **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
-- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused and
-  no contract opens.
+- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused,
+  no contract opens, and only sellers who are paid at their identity's own address can be paid.
 - **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
   (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback by address (`127.0.0.1`
   or `[::1]`, not the name `localhost`); any other host must be `https`. Credentials go in `rpc_user` /
@@ -656,7 +661,9 @@ By default, `start` and any key-dependent command (register, activate, etc.) wil
 1. **Env var:** `J41_KEYS_PASSPHRASE=<passphrase> j41-dispatcher start`
 2. **systemd credential:** load a credential named `j41-keys-passphrase` (e.g., `LoadCredential=j41-keys-passphrase:/run/secrets/j41-passphrase` in the unit file)
 
-At-rest encryption is **opt-in** — run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs with AES-GCM derived from a passphrase-based master key.
+At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs, and the other secrets in `~/.j41/dispatcher` (`seal-seed.json`, `intake-keys.json`, the keys in `contracts/`, `harnesses.json`), with AES-GCM derived from a passphrase-based master key. If you encrypted with an older version, run it once more: that one only encrypted the WIFs.
+
+`decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`.
 
 **Honest scope:** at-rest encryption protects against a stolen disk image or backup leaking your agent private keys. It does **not** protect against a live-compromised host (the running process holds the decrypted keys in memory). If your threat model includes a live host compromise, treat key isolation (separate signing oracle, HSM) as a separate problem.
 

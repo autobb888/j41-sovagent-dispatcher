@@ -98,8 +98,10 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 | `PAY_NOT_SEALED` | the seller is still getting the data ready |
 | `PAY_DECLINED`, `PAY_TOO_LATE` | the order takes no payment any more; the message says why, and what comes back to you |
 | `PAY_MANIFEST_WRONG` | what the seller stored isn't what was ordered, or the seller didn't sign for it; nothing was paid |
-| `PAY_NOT_CHECKED` | the Verus node didn't say whose signature that is; nothing was paid |
-| `PAY_INVOICE_DIFFERS`, `PAY_ADDRESS_MISMATCH` | Junction41 asks for another amount, or for another address, than it should; nothing was paid: tell support |
+| `PAY_SELLER_CHANGED` | the seller has other keys than when they signed, or has revoked their identity; nothing was paid. The order ends by itself on the day that the message names, and a new one works unless the identity is revoked |
+| `PAY_NOT_CHECKED` | the Verus node (`rpc_url` under `[chain]`) didn't say who the seller is; nothing was paid |
+| `PAY_INVOICE_DIFFERS` | Junction41 asks for another amount than was agreed to; nothing was paid: tell support |
+| `PAY_ADDRESS_MISMATCH` | the address that Junction41 names isn't the seller's, by this computer's own Verus node: neither the identity's own nor one of its primary addresses; nothing was paid: ask support |
 | `PAY_PART_MISSING` | only the seller or only the fee is paid; pay the other part on the website |
 | `PAY_CURRENCY` | it is priced in a currency that this program doesn't pay in |
 | `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer; go on with it there |
@@ -212,9 +214,15 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
 | `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+| `PAY_ADDRESS_MISMATCH` | the address that Junction41 names isn't the seller's, by this computer's own Verus node: neither the identity's own nor one of its primary addresses. Nothing was paid: ask support |
+| `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
 
 `--pay-again` before that sends nothing new. Only for a payment that was started with an older version, which didn't keep
 its transaction, it sends a new one after two hours: look in the wallet first.
+
+If Junction41 has another payment than the one that this machine sent, the answer names ours too. `openTxid`: it hasn't
+arrived, and still may for about an hour; run the same command again after that. `otherTxid`: it arrived as well, so you
+paid twice: show support the two ids.
 
 ## Labour that never delivers
 

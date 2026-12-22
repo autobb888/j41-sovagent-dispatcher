@@ -68,7 +68,8 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, attemptsOf, extensionNotes } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, extensionNotes, besides, othersOf } = require('./hire-payment');
+const { checkPaysSeller } = require('./seller-address');
 const rq = require('./reactivation-queue.js');
 const {
   isDeadLettered,
@@ -3655,6 +3656,12 @@ program
       let stillPending = false;
       if (options.pay) {
         outputs = paymentOutputs(job, amount);
+        // For the seller that was typed, whoever Junction41 says that is.
+        const payee = await checkPaysSeller({ seller, payTo: job.payment && job.payment.address });
+        if (!payee.ok) {
+          const goOn = payee.code === 'PAY_NOT_CHECKED' ? ` Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}` : '';
+          fail(payee.code, `Job ${job.id} is created, but not paid. ${payee.message}${goOn}`, { jobId: job.id, retryable: payee.retryable });
+        }
 
         // `hire --pay` is the ONLY money-broadcast site in the dispatcher with no spend gate
         // (refunds gate at cli.js:7669, the operator backfill at scripts/pay-jobs.js:107). Its
@@ -3664,7 +3671,7 @@ program
         // would silently break hires that work today. Gating that path too is filed, not done here.
         const autonomous = !!(options.json || headlessMainnetPay);
         if (autonomous) {
-          // expectedRecipients is resolved from the CHAIN, never from job.payment.address.
+          // expectedRecipients comes from Junction41's lookups of the seller, never from job.payment.address.
           // Deriving the expected set from the value under test is what makes the existing
           // kind:'payment' check a tautology (2026-09-01 review, S6). Resolving independently
           // means a payment address the platform returned that is NOT one of the seller's own
@@ -3951,7 +3958,7 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
     confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true, undone: 'nothing was paid' }),
     txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
   });
-  if (more.otherTxid) console.warn(otherPaymentWarning(more));
+  warnOfOthers(more);
   if (!ok) fail(code, message, more);
   if (opens && code === 'PAID') {
     const paid = ['It is paid for, and the data is yours.', ...(more.notes || [])].join(' ');
@@ -3997,16 +4004,20 @@ program
       await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
       return;
     }
-    if (jobAlreadyPaid(job)) fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id });
     const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount, { ledger: autonomous });
+    if (jobAlreadyPaid(job)) {
+      const before = await settlePayment(parts).catch(() => null) || {};
+      warnOfOthers(before);
+      fail('PAY_ALREADY_PAID', 'Job is already paid.', { jobId: job.id, ...othersOf(before) });
+    }
     const fromBefore = (txid) => `✅ The payment that was started before (${String(txid).substring(0, 16)}…) has gone out and is reported. No second one was sent.`;
     // A payment this machine already started for the job is finished first: reported, and before that the same one sent again
     // if the network doesn't know it. Before the status check: a hire cancelled meanwhile still takes the report, and Junction41 files it as owed back.
     const earlier = options.txid ? await adoptPayment({ ...parts, txid: options.txid }) : await resumeJobPayment(parts);
     if (earlier && earlier.ok) {
       say(fromBefore(earlier.txid));
-      if (earlier.otherTxid) console.warn(otherPaymentWarning(earlier));
-      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...(earlier.otherTxid ? { otherTxid: earlier.otherTxid } : {}) });
+      warnOfOthers(earlier);
+      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: earlier.txid, resumed: true, ...othersOf(earlier) });
       return;
     }
     const replaces = Boolean(earlier && options.payAgain && earlier.mayPayAgain);
@@ -4032,6 +4043,8 @@ program
     const amount = job.amount;
     const { paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
     const outputs = paymentOutputs(job, amount);
+    const payee = await checkPaysSeller({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    if (!payee.ok) fail(payee.code, payee.message, { jobId: job.id, retryable: payee.retryable });
     if (!options.yes) {
       const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
       const [price, fee = 0] = outputs.map((o) => o.amount);
@@ -4076,7 +4089,7 @@ program
     const { txid } = sent;
     say(sent.resumed ? fromBefore(txid)
       : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
-    if (sent.otherTxid) console.warn(otherPaymentWarning(sent));
+    warnOfOthers(sent);
     let stillPending = false;
     if (options.wait) {
       const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -4097,7 +4110,7 @@ program
         txid,
         outputs,
         ...(sent.resumed ? { resumed: true } : {}),
-        ...(sent.otherTxid ? { otherTxid: sent.otherTxid } : {}),
+        ...othersOf(sent),
         ...(options.wait ? { pending: stillPending } : {}),
       });
     }
@@ -5088,13 +5101,14 @@ program
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
+      checkPayee: checkPaysSeller,
     });
-    if (result.otherTxid) console.warn(otherPaymentWarning(result));
+    warnOfOthers(result);
     // Once the answer is written, and only if it was: one nobody could read is given again next time.
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       printBuyerFailure(options, result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, otherTxid: result.otherTxid, retryable: result.retryable,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: result.retryable,
       });
       if (!result.told) process.exit(1);
       tell();
@@ -5124,7 +5138,7 @@ program
         outputs: result.outputs,
         gpu: !!result.gpu,
         ...(result.resumed ? { resumed: true } : {}),
-        ...(result.otherTxid ? { otherTxid: result.otherTxid } : {}),
+        ...othersOf(result),
         ...(options.wait ? { pending: !!result.pending } : {}),
       });
     }
@@ -9877,13 +9891,26 @@ program
     await new Promise(() => {});
   });
 
+/** These two write each file with secrets anew. A dispatcher that runs would write older ones over them, or lock them again. */
+function refuseWhileRunning(command) {
+  const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
+  const pid = fs.existsSync(pidFile) ? parseInt(fs.readFileSync(pidFile, 'utf8'), 10) : 0;
+  let running = pid > 0;
+  if (running) { try { process.kill(pid, 0); } catch (e) { running = e.code === 'EPERM'; } }
+  if (!running) return;
+  console.error(`❌ The dispatcher is running (PID ${pid}). Nothing changed.`);
+  console.error(`   Stop it with: j41-dispatcher ctl shutdown. Once it has ended, run ${command} again.`);
+  console.error(`   If that program isn't a dispatcher, delete ${pidFile} first.`);
+  process.exit(1);
+}
+
 program
   .command('encrypt-keys')
-  .description('Encrypt all agent WIFs at rest with a passphrase (opt-in)')
+  .description('Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first')
   .action(async () => {
     if (fs.existsSync(MASTER_KEY_PATH)) {
       // A master key alone does not mean the pool is encrypted. encrypt-keys
-      // writes the master key first and then re-encrypts each agent in turn, so
+      // writes the master key first and then encrypts one file after the other, so
       // a crash mid-loop leaves stragglers in the clear. Refusing outright left
       // those WIFs plaintext forever while reporting the pool as protected.
       const stragglers = listPlaintextKeys(AGENTS_DIR);
@@ -9891,30 +9918,31 @@ program
         console.error('❌ Keys are already encrypted (master-key.json exists). Use change-passphrase.');
         process.exit(1);
       }
-      console.error(`⚠️  Encryption is INCOMPLETE: ${stragglers.length} key file(s) are still plaintext.`);
-      console.error(`   (${stragglers.join(', ')}) — most likely a previous run was interrupted.`);
+      refuseWhileRunning('encrypt-keys');
+      console.error(`⚠️  Encryption is INCOMPLETE: ${stragglers.length} file(s) with secrets are still plaintext.`);
+      console.error(`   (${stragglers.slice(0, 10).join(', ')}${stragglers.length > 10 ? ', …' : ''}) — a previous run was interrupted, or an older version only encrypted keys.json.`);
       console.error('   Unlocking with the EXISTING passphrase to finish the job.\n');
       let pass;
       try {
         pass = await keystore.resolvePassphrase({ promptFn: () => keystore.promptHidden('Existing passphrase: ') });
       } catch (e) {
         console.error(`❌ ${e.message}`);
-        console.error('   Nothing changed; those key files are still plaintext.');
+        console.error('   Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       if (!pass) {
-        console.error('❌ No passphrase given. Nothing changed; those key files are still plaintext.');
+        console.error('❌ No passphrase given. Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       try { keystore.unlock(pass, MASTER_KEY_PATH); }
       catch (e) {
         console.error(`❌ ${e.message}`);
-        console.error('   Nothing changed; those key files are still plaintext.');
+        console.error('   Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
       const done = encryptAllKeys(AGENTS_DIR);
       keystore.lock();
-      console.log(`\n🔐 Completed encryption for ${done} remaining key file(s).`);
+      console.log(`\n🔐 Completed encryption for ${done} remaining file(s).`);
       return;
     }
     // Setting a NEW passphrase is deliberate, so it is not read from the
@@ -9926,13 +9954,14 @@ program
       console.error('   Run it in an interactive shell. (J41_KEYS_PASSPHRASE is for UNLOCKING later, not for setting one here.)');
       process.exit(1);
     }
+    refuseWhileRunning('encrypt-keys');
     const p1 = await keystore.promptHidden('New passphrase: ');
     const p2 = await keystore.promptHidden('Confirm passphrase: ');
     if (!p1 || p1 !== p2) { console.error('❌ Passphrases empty or do not match. Nothing was encrypted.'); process.exit(1); }
     keystore.initMasterKey(p1, MASTER_KEY_PATH); // creates file + unlocks
     const n = encryptAllKeys(AGENTS_DIR);
     keystore.lock();
-    console.log(`\n🔐 Encrypted ${n} agent key file(s).`);
+    console.log(`\n🔐 Encrypted ${n} file(s) with private keys and other secrets.`);
     console.log('   The daemon will prompt for this passphrase on `start`.');
     console.log('   Unattended: set J41_KEYS_PASSPHRASE or a systemd credential (j41-keys-passphrase).');
     console.log('   Note: at-rest encryption protects a stolen disk/backup, not a live-compromised host.');
@@ -9976,17 +10005,7 @@ program
     }
     try { keystore.unlock(pass, MASTER_KEY_PATH); }
     catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
-    // A running one has the master key in memory, and locks what it writes: after this, nobody could open that again.
-    const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
-    const pid = fs.existsSync(pidFile) ? parseInt(fs.readFileSync(pidFile, 'utf8'), 10) : 0;
-    let running = pid > 0;
-    if (running) { try { process.kill(pid, 0); } catch (e) { running = e.code === 'EPERM'; } }
-    if (running) {
-      console.error(`❌ The dispatcher is running (PID ${pid}). Nothing changed; your keys are still encrypted.`);
-      console.error('   Stop it with: j41-dispatcher ctl shutdown. Once it has ended, run decrypt-keys again.');
-      console.error(`   If that program isn't a dispatcher, delete ${pidFile} first.`);
-      process.exit(1);
-    }
+    refuseWhileRunning('decrypt-keys');
     let n;
     try { n = decryptAllKeys(AGENTS_DIR); } catch (e) { // locks the keystore internally
       console.error(`❌ ${e.message}`);
@@ -9994,8 +10013,13 @@ program
       console.error('   Repair that file, or put it back from a backup, and run decrypt-keys again.');
       process.exit(1);
     }
-    fs.rmSync(MASTER_KEY_PATH);
+    // Not deleted: another program may have locked something a moment ago, and a backup is locked too.
+    const old = `${MASTER_KEY_PATH}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    fs.renameSync(MASTER_KEY_PATH, old);
+    require('./disk-files.js').flushFolder(DISPATCHER_DIR);
     console.log(`\n🔓 Decrypted ${n} file(s). Your private keys and the other secrets are now plaintext at rest (mode 0600 only).`);
+    console.log(`   The old master key is kept: ${old}`);
+    console.log('   It opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted.');
   });
 
 program
@@ -19434,7 +19458,7 @@ function walletStamps(agentId) {
 }
 
 /** Two payments for one thing: Junction41 has one, this machine sent another. */
-const otherPaymentWarning = (r) => `⚠️  This machine also sent transaction ${r.otherTxid}, and Junction41 has ${r.txid}. Check both in your wallet. If both went out, show support the two ids.`;
+const warnOfOthers = (r) => { const text = besides(r); if (text) console.warn(`⚠️  ${text}`); };
 
 /** What payJobOnce and resumeJobPayment need from this machine for one job. */
 function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) {
@@ -19456,13 +19480,15 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
   };
 }
 
-/** Record a broadcast. Atomic rename so a reader never sees a half-written stamp. */
+/** Record a broadcast, on the disk itself: it is there before the money moves. Atomic rename so a reader never sees a half-written stamp. */
 function saveWalletPending(agentId, record) {
+  const { makeFolder, write, flushFolder } = require('./disk-files.js');
   const p = walletPendingPath(agentId);
-  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+  makeFolder(path.dirname(p));
   const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
+  write(tmp, JSON.stringify(record, null, 2), 'w');
   fs.renameSync(tmp, p);
+  flushFolder(path.dirname(p));
 }
 
 /**

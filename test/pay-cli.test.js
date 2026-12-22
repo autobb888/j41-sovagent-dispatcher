@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
+const bs58check = require('bs58check');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 
 /** A transaction's id, as the network counts it. */
@@ -21,18 +22,27 @@ const idOf = (rawhex) => {
 };
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, 'fixtures', 'buyer-kill.js');
+const ON_DISK = path.join(__dirname, 'fixtures', 'on-disk.js');
 const JOB = '11111111-2222-4333-8444-555555555555';
 const BUYER = 'iBuyerTest111111111111111111111111';
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 
 /** `s` is what the fake platform knows and how it answers; `s.broadcasts` is the money that left. */
 async function platform(s) {
+  /** The Verus node of this computer's own choice. It knows the true address of each identity, whatever Junction41 says. */
+  const chain = ({ id, method, params }, send) => {
+    s.asked.push([method, ...params].join(' '));
+    if (s.chainIsDown) return send(503, {});
+    if (method === 'getinfo') return send(200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null });
+    return send(200, { id, result: { status: 'active', blockheight: 900, identity: { identityaddress: params[0], primaryaddresses: [s.sellers[params[0]]], minimumsignatures: 1, flags: 0 } }, error: null });
+  };
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
       const at = `${req.method} ${new URL(req.url, 'http://x').pathname}`;
+      if (at === 'POST /chain') return chain(JSON.parse(raw), send);
       s.hits.push(at);
       const ok = (data) => send(200, { data });
       if (at === 'GET /auth/consent/challenge') return ok({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -69,7 +79,15 @@ async function platform(s) {
         if (s.killAfterReport) setTimeout(s.hanging, 500);
         return undefined;
       }
-      if (at === `GET /v1/agents/${SELLER}/payment-address`) return ok({ address: s.payTo, iAddress: SELLER });
+      const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
+      if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
+      if (at === `GET /v1/agents/${SELLER}`) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
+      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST' });
+      if (at === 'GET /v1/jobs/message/request') {
+        const p = new URL(req.url, 'http://x').searchParams;
+        return ok({ message: `J41-JOB|Buyer:buyer.agentplatform@|Seller:${p.get('sellerVerusId')}|Amount:${p.get('amount')} ${p.get('currency')}|Ts:${p.get('timestamp')}|DelAttest:yes|Deadline:none` });
+      }
+      if (at === 'POST /v1/jobs') return send(201, { data: s.job });
       return send(404, { error: { code: 'NOT_FOUND', message: at } });
     });
   });
@@ -85,7 +103,7 @@ async function scene(t, over = {}) {
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
   const s = {
-    hits: [], broadcasts: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
+    hits: [], asked: [], sellers: { [SELLER]: payTo }, broadcasts: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
     job: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
       payment: { address: payTo, platformFeeAddress: generateKeypair('verustest').address, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
@@ -93,10 +111,10 @@ async function scene(t, over = {}) {
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */
-  const run = (args, { kill = false, deaf = false, at = '' } = {}) => new Promise((resolve) => {
+  const run = (args, { kill = false, deaf = false, at = '', env = {} } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
     const child = spawn(process.execPath, [CLI, ...args, '--json', '--yes'], {
-      env: { ...parent, HOME: home, J41_API_URL: url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}` }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     s.onBroadcast = kill === true ? 'hang' : s.onBroadcast;
     s.killAfterReport = kill === 'after the report';
@@ -114,20 +132,20 @@ async function scene(t, over = {}) {
       if (kill || deaf) { s.onBroadcast = null; resolve({ status }); return; }
       const line = stdout.trim();
       assert.ok(line.startsWith('{') && !line.includes('\n{'), `one JSON object on stdout, got ${line.slice(0, 300)}\n${stderr.slice(0, 600)}`);
-      resolve({ status, out: JSON.parse(line) });
+      resolve({ status, stderr, out: JSON.parse(line) });
     });
   });
   const stamps = () => JSON.parse(fs.readFileSync(path.join(agent, 'wallet-pending.json'), 'utf8'));
   /** scripts/pay-jobs.js for the same job: everything it prints. */
   const script = () => new Promise((resolve) => {
     execFile(process.execPath, [path.join(__dirname, '..', 'scripts', 'pay-jobs.js'), JOB], {
-      env: { ...process.env, HOME: home, J41_API_URL: url, J41_ALLOW_INSECURE: '1', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
+      env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
         J41_PLATFORM_FEE_ADDRESS: s.job.payment.platformFeeAddress }, timeout: 60_000,
     }, (_e, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
   });
   /** What the spend limits count for this job. */
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'send-history.json'), 'utf8')).perJob[`payment:${JOB}`] || [];
-  return { s, run, script, stamps, ledger };
+  return { s, run, script, stamps, ledger, home };
 }
 
 const paysOnce = (s) => {
@@ -186,6 +204,84 @@ test('extend: killed before and after every write and every call: one extension,
   assert.ok(writes >= 6, `its note and the wallet's stamp, ${writes} writes`);
 });
 
+test('before the money leaves, everything that tells of it is on the disk itself, with its name: no power cut can take it', async (t) => {
+  for (const [command, status, note] of [[['pay', 'agent-1', JOB], 'accepted', `payments/${JOB}.json`], [['extend', 'agent-1', JOB, '--amount', '1'], 'in_progress', `payments/extensions-${JOB}/ext-1.json`]]) {
+    const { s, run, home } = await scene(t);
+    s.job.status = status;
+    const report = path.join(home, 'on-disk.json');
+    const done = await run(command, { env: { NODE_OPTIONS: `--require ${ON_DISK}`, ON_DISK_AT: '/v1/tx/broadcast', ON_DISK_REPORT: report } });
+    assert.equal(done.out.ok, true, done.out.message);
+    const { lost, flushed } = JSON.parse(fs.readFileSync(report, 'utf8'));
+    assert.deepEqual(lost, [], `${command[0]}: not on the disk yet`);
+    for (const file of [note, 'agents/agent-1/wallet-pending.json', 'spend-ledger.jsonl']) assert.ok(flushed.includes(file), `${command[0]}: ${file} isn't among ${flushed}`);
+  }
+});
+
+const HIRE = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--pay'];
+const EACH = [
+  { command: ['pay', 'agent-1', JOB] },
+  { command: HIRE, isHire: true },
+  { command: ['extend', 'agent-1', JOB, '--amount', '1'], status: 'in_progress' },
+];
+
+test('who is paid must be the seller by a node of our own choice, also where Junction41 names somebody else everywhere', async (t) => {
+  for (const { command, status = 'accepted', isHire } of EACH) {
+    const { s, run } = await scene(t);
+    const [what] = command;
+    s.job.status = status;
+    const good = await run(command);
+    assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
+    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`], `${what}: one question, and once which chain it is`);
+
+    const thief = await scene(t);
+    const { address } = generateKeypair('verustest');
+    Object.assign(thief.s, { payTo: address, job: { ...thief.s.job, status, payment: { ...thief.s.job.payment, address } } });
+    const no = await thief.run(command);
+    assert.deepEqual([no.status, no.out.ok, no.out.code, no.out.jobId, no.out.retryable, thief.s.broadcasts, thief.s.extensions], [1, false, 'PAY_ADDRESS_MISMATCH', JOB, undefined, [], []], what);
+    assert.equal(no.out.message, `${isHire ? `Job ${JOB} is created, but not paid. ` : ''}The address that Junction41 names isn't the seller's. Nothing was paid. Ask support.`);
+
+    const away = await scene(t);
+    away.s.job.status = status;
+    away.s.chainIsDown = true;
+    const later = await away.run(command);
+    assert.deepEqual([later.status, later.out.code, later.out.retryable, away.s.broadcasts, away.s.extensions], [1, 'PAY_NOT_CHECKED', true, [], []], what);
+    assert.match(later.out.message, /Nothing was paid\. Try again in a few minutes\./);
+    if (isHire) assert.match(later.out.message, new RegExp(`^Job ${JOB} is created, but not paid\\. .* Do not hire again; pay it with: j41-dispatcher pay agent-1 ${JOB}$`));
+    away.s.chainIsDown = false;
+    const then = await away.run(isHire ? ['pay', 'agent-1', JOB] : command);
+    assert.deepEqual([then.out.ok, away.s.broadcasts.length], [true, 1], what);
+  }
+});
+
+test('a payment to the seller\'s own i-address asks nobody, and one that was cut off isn\'t checked again', async (t) => {
+  const own = await scene(t);
+  const seller = bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buffer.alloc(20, 7)]));
+  Object.assign(own.s, { chainIsDown: true, payTo: seller, job: { ...own.s.job, sellerVerusId: seller, payment: { ...own.s.job.payment, address: seller } } });
+  const { out } = await own.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, own.s.asked, own.s.broadcasts.length], [true, [], 1], out.message);
+  const cut = await scene(t);
+  await cut.run(['pay', 'agent-1', JOB], { kill: true });
+  cut.s.chainIsDown = true;
+  assert.equal((await cut.run(['pay', 'agent-1', JOB])).out.ok, true);
+  paysOnce(cut.s);
+});
+
+test('hire: the seller is the one that was typed, whatever Junction41 calls them', async (t) => {
+  const { s, run } = await scene(t);
+  const { address } = generateKeypair('verustest');
+  Object.assign(s, { listedAs: BUYER, payTo: address, sellers: { ...s.sellers, [BUYER]: address }, job: { ...s.job, sellerVerusId: BUYER, payment: { ...s.job.payment, address } } });
+  const { out } = await run(HIRE);
+  assert.deepEqual([out.ok, out.code, s.broadcasts], [false, 'PAY_ADDRESS_MISMATCH', []]);
+});
+
+test('scripts/pay-jobs.js pays only the seller too', async (t) => {
+  const { s, script } = await scene(t);
+  const { address } = generateKeypair('verustest');
+  Object.assign(s, { payTo: address, job: { ...s.job, payment: { ...s.job.payment, address } } });
+  assert.match(await script(), /refused — The address that Junction41 names isn't the seller's\. Nothing was paid\. Ask support\./);
+  assert.deepEqual([s.broadcasts, s.hits.filter((h) => h.startsWith('POST /v1/tx'))], [[], []]);
+});
+
 test('pay: a payment that the network never takes is sent again until it can never go through; only then --pay-again makes a new one', async (t) => {
   const { s, run, stamps } = await scene(t);
   await run(['pay', 'agent-1', JOB], { kill: true });
@@ -239,6 +335,28 @@ test('pay: a transaction Junction41 already has is never paid again; --txid repo
   s.jobFails = true;
   assert.equal((await run(['pay', 'agent-1', JOB])).out.ok, false);
   assert.equal(s.broadcasts.length, 0);
+});
+
+test('pay: cut off, then paid with a phone: pay and pay-jobs.js say that ours may still go through, and once it did that both are out', async (t) => {
+  const { s, run, script } = await scene(t);
+  await run(['pay', 'agent-1', JOB], { kill: true });
+  const ours = s.txid;
+  const theirs = 'ab'.repeat(32);
+  s.job = { ...s.job, payment: { ...s.job.payment, txid: theirs } };
+  const { out, stderr } = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, out.txid, out.openTxid, out.otherTxid], [true, theirs, ours, undefined], out.message);
+  assert.match(stderr, /may still go through/);
+  assert.match(await script(), new RegExp(`${ours}.* may still go through`));
+  s.job = { ...s.job, status: 'in_progress', payment: { ...s.job.payment, verified: true } };
+  const verified = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([verified.status, verified.out.code, verified.out.openTxid], [1, 'PAY_ALREADY_PAID', ours]);
+  Object.assign(s, { looks: true });
+  s.network.add(ours);
+  const both = await run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([both.out.code, both.out.otherTxid, both.out.openTxid], ['PAY_ALREADY_PAID', ours, undefined]);
+  assert.match(both.stderr, new RegExp(`also sent transaction ${ours}, and Junction41 has ${theirs}`));
+  assert.match(await script(), new RegExp(`also sent transaction ${ours}`));
+  assert.equal(s.broadcasts.length, 1);
 });
 
 test('extend: killed while it sends; the next extend asks for no second extension and finishes the same payment, also with --txid or --pay-again', async (t) => {

@@ -7,8 +7,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, openPayments, markTold, attemptsOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
+const { makeFolder, replace } = require('./disk-files');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
 const GPU_OPEN = new Set(['in_progress', 'paused', 'delivered']);
@@ -82,8 +83,8 @@ function openRequest(dir) {
   }
 }
 function keepRequest(dir, id) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(requestFile(dir), id, { mode: 0o600 });
+  makeFolder(dir);
+  replace(requestFile(dir), id);
 }
 
 function unwrapExtension(raw) {
@@ -141,12 +142,12 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
  * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
  * What is paid is the amount asked for here, whatever an answer says. Call the result's `told()` once it has been
- * printed: until then the next run gives the same result instead of buying again.
+ * printed: until then the next run gives the same result instead of buying again. `checkPayee` is checkPaysSeller (seller-address.js).
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
-  notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  checkPayee, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
@@ -217,7 +218,7 @@ async function runBuyerExtend({
   /** What an earlier run bought. For a command that names another amount that is no success: its own is not bought. */
   const earlier = (r) => (sats(r.amount) === sats(amt) ? r : {
     ...refuse('EXTEND_AMOUNT', `An earlier extension, ${r.extensionId} of ${r.amount} (not ${amt}), is paid: transaction ${r.txid}. Nothing new was sent. To buy one of ${amt} as well, run this command again.`,
-      { id: r.extensionId }, { txid: r.txid, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }),
+      { id: r.extensionId }, { txid: r.txid, ...othersOf(r) }),
     told: r.told,
   });
   const paidElsewhere = (ext) => result(ext, { paid: true, resumed: true, txid: ext.agentTxid, agentTxid: ext.agentTxid, feeTxid: ext.feeTxid || null, told: told(ext) });
@@ -240,10 +241,11 @@ async function runBuyerExtend({
       return refuse('EXTEND_FAILED', `The job's extensions could not be read: ${e.message || e}. Nothing was paid.`);
     }
     // A payment this machine already started is finished first, whatever state the job is in by now.
+    await settleTold(partsOf({}, []));
     const note = openPayments(notesDir)[0];
     const started = note && (list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount });
     const over = Boolean(started) && OVER.has(started.status);
-    if (over && payAgain && !note.rawhex) {
+    if (over && payAgain && !isTracked(note)) {
       told(started)(); // nobody takes a payment for it any more: a new one is asked for below
     } else if (over && started.agentTxid && started.agentTxid === note.txid) {
       return { ...refuse('EXTEND_REJECTED', `The payment of extension ${started.id} (transaction ${started.agentTxid}) did not go through, and the extension is ${started.status}. Nothing was sent now. To buy a new one, run this command again.`,
@@ -253,9 +255,9 @@ async function runBuyerExtend({
         const outputs = note.outputs || extensionOutputs(job, Number(started.amount));
         const parts = partsOf(started, outputs);
         const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
-        if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...(r.otherTxid ? { otherTxid: r.otherTxid } : {}) }));
+        if (r.ok) return earlier(paidResult(started, outputs, r.txid, { resumed: true, ...othersOf(r) }));
         if (!(payAgain && r.mayPayAgain)) {
-          const newOne = note.rawhex && !r.mayPayAgain ? '' : ' To buy a new one anyway, add --pay-again.';
+          const newOne = isTracked(note) && !r.mayPayAgain ? '' : ' To buy a new one anyway, add --pay-again.';
           return refuse(r.code, `${r.message}${over ? ` That extension is ${started.status}.${newOne}` : ''}`, started, { txid: r.txid, retryable: r.retryable });
         }
         if (over) told(started)(); // as above: its payment can never go through any more
@@ -281,6 +283,10 @@ async function runBuyerExtend({
   if (pay && !replaces) {
     const held = await waitOldPending({ stamps, wait, force: Boolean(force), resolvePending, clock: now, pause: sleep, waitMs, pollMs });
     if (held) return refuse(held.code, held.reason, null, { retryable: true });
+  }
+  if (pay) {
+    const payee = await checkPayee({ seller: job.sellerVerusId || job.seller, payTo: job.payment && job.payment.address });
+    if (!payee.ok) return refuse(payee.code, payee.message, ext, { retryable: payee.retryable });
   }
   if (!yes && typeof confirm === 'function') {
     const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay) });

@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { makeFolder, replace } = require('./disk-files');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const BLOCK = 1024;
@@ -185,6 +186,13 @@ function createContractStore(dir, {
     save(nonce) {
       must(nonce);
       write(nonce);
+    },
+    /** Right before money moves: the record is on the disk itself, so that no power cut makes the next run pay again. */
+    saveOnDisk(nonce) {
+      must(nonce);
+      makeFolder(folder);
+      replace(path.join(folder, `${nonce}.json`), JSON.stringify(records.get(nonce)));
+      dirty.delete(nonce);
     },
     flush() {
       for (const nonce of [...dirty]) write(nonce);

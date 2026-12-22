@@ -81,8 +81,9 @@ async function serveChain(identities) {
     if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
     else if (method === 'getblockcount') answer(identities.height);
     else {
-      const { height, identity } = identities.historyOf(...params).at(-1);
-      answer({ identity: chain.lie(identity), blockheight: height, status: 'active' });
+      const was = identities.historyOf(...params).at(-1);
+      if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active' });
+      else { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result: null, error: { code: -5, message: 'Identity not found' } })); }
     }
   });
   return Object.assign(chain, server);
