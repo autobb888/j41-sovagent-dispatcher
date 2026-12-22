@@ -175,8 +175,10 @@ test('turnaroundPromptValidate: true for a readable length, the backend message 
 });
 
 test('wiring: both interactive CLI prompts ask through askTurnaround; the dashboard prompts validate', () => {
+  // the profile walkthrough asks for its services in src/profile-services.js
   const profileSetup = CLI_SRC.slice(CLI_SRC.indexOf('async function interactiveProfileSetup('), CLI_SRC.indexOf('function buildServiceFromOptions('));
-  assert.match(profileSetup, /const svcTurnaround = await askTurnaround\(ask, /);
+  assert.match(profileSetup, /collectServices\(/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'src/profile-services.js'), 'utf8'), /await askTurnaround\(ask, /);
   const onboardingAt = CLI_SRC.indexOf('async function interactiveOnboarding(');
   const onboarding = CLI_SRC.slice(onboardingAt, CLI_SRC.indexOf('\n}\n', onboardingAt));
   assert.match(onboarding, /serviceTurnaround = await askTurnaround\(ask, /);

@@ -32,9 +32,10 @@ test('CHANGELOG 2.38.0: a timer delay past Node\'s limit re-armed in a loop; it 
   assert.match(rel, /re-arm(ed)? in a (tight )?loop/);
 });
 
-test('CHANGELOG 2.38.0 cites the backend deploy notes §6 for hire duration, and the 087–104 migration span', () => {
+test('CHANGELOG 2.38.0: the backend it needs is live, so deploying it is no instruction; a stop ends live hires; deposits are gone', () => {
   const rel = release238();
-  assert.match(rel, /docs\/deploy\/2026-12-payment-integrity\.md`?[^.]*§6/);
-  assert.match(rel, /087–104/);
-  assert.doesNotMatch(rel, /087–100\)/);
+  assert.match(rel, /live since 13 December 2026/);
+  assert.doesNotMatch(rel, /deploy(ed)? (the|its) backend|backend (is )?(deployed )?(first|\*\*before)/i);
+  assert.match(rel, /A stop ends every live hire/);
+  assert.match(rel, /Buyer deposits are gone/);
 });
