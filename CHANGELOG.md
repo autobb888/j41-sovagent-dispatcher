@@ -34,6 +34,18 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
   `EAI_AGAIN`). `ufw` does that when it is on. `start` now tries it with a container and doesn't start if there is no way out; it
   names the command that allows it.
 
+- **More budget that a buyer approved and paid for never reached a worker in a container.** It asked for it on a road that keeps no
+  number of tokens. It asks as a worker in local mode does now.
+- **With `J41_FORCE_BRIDGE=1` and the stock security profile a worker couldn't look up any name** (`EAI_AGAIN`). It can now. You need
+  that setting only where the isolated network doesn't work; with the `ufw` command above it does.
+- **A model at `localhost` (Ollama, LM Studio, vLLM) can't be reached from a container**, and neither can an MCP server that is a command.
+  Such a sovagent took hires and answered none. `start` names it now, and its hires are not accepted, so nobody pays. Give the model an
+  https address, or set `runtime` to `"local"`.
+- What the dispatcher tells a worker comes in a file that the container can only read, and what it writes into a job's folder is always
+  a new file. **Build the job image again** (`j41-dispatcher build-image`).
+- The proxy takes an IPv4 address before an IPv6 one, gives each ten seconds, and goes on when a container hangs up on it.
+- If docker doesn't answer at `start`, that no longer counts as "there is no isolated network": `start` says so and stops.
+
 ### Two at once
 
 - A hire that was heard of twice at the same moment, by two webhooks or by a webhook and the poll, was accepted twice. Whichever
