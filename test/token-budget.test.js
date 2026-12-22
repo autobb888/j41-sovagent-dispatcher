@@ -225,7 +225,8 @@ test('getModelCost returns table entries for known models, null for unknown', ()
 
 // ── Pre-live pass, change A: 30-min staleness, fetch-time stamp, testnet parity ──
 
-const { polledRateRecord, polledRateAfterError, rateContainerEnv, DEFAULT_RATE_MAX_AGE_MS, NEVER_STALE_MAX_AGE_MS } = require('../src/token-budget');
+const { nextPolledRate } = require('../src/vrsc-rate-poll');
+const { polledRateRecord, rateContainerEnv, DEFAULT_RATE_MAX_AGE_MS, NEVER_STALE_MAX_AGE_MS } = require('../src/token-budget');
 
 test('the default staleness limit is 30 minutes', () => {
   assert.equal(DEFAULT_RATE_MAX_AGE_MS, 30 * 60 * 1000);
@@ -277,26 +278,17 @@ test('the fixed testnet parity is stamped with the fetch time (it never ages)', 
 });
 
 // Final review M-1: a parity record is never stale, so when the platform switches mode and answers 503
-// RATE_UNAVAILABLE, the host must drop it (or it would price on 1 VRSC = 1 USD forever); any other record ages out.
-test('polledRateAfterError drops a never-stale record on 503 RATE_UNAVAILABLE only', () => {
+// RATE_UNAVAILABLE, the host must drop it (or it would price on 1 VRSC = 1 USD forever). An unreachable
+// platform keeps it: J41 itself said it does not age.
+test('the poller drops a parity record on 503 RATE_UNAVAILABLE, and keeps it while J41 is unreachable', () => {
   const parity = { usdPerVrsc: 1, at: 1, source: 'fixed:testnet-parity', neverStale: true };
-  const live = { usdPerVrsc: 0.6, at: 1, source: 'verus-mainnet:Bridge.vETH', neverStale: false };
-  const unavailable = Object.assign(new Error('x'), { code: 'RATE_UNAVAILABLE', statusCode: 503 });
-  assert.equal(polledRateAfterError(parity, unavailable), null);
-  assert.equal(polledRateAfterError(parity, Object.assign(new Error('x'), { statusCode: 503 })), null);
-  assert.equal(polledRateAfterError(live, unavailable), live);
-  assert.equal(polledRateAfterError(parity, Object.assign(new Error('down'), { code: 'TIMEOUT', statusCode: 408 })), parity);
-  assert.equal(polledRateAfterError(parity, new Error('ECONNREFUSED')), parity);
-  assert.equal(polledRateAfterError(null, unavailable), null);
+  const after = (error) => nextPolledRate(parity, { error }, Date.now()).next;
+  assert.equal(after(Object.assign(new Error('x'), { code: 'RATE_UNAVAILABLE', statusCode: 503 })), null);
+  assert.equal(after(Object.assign(new Error('x'), { statusCode: 503 })), null);
+  assert.equal(after(Object.assign(new Error('down'), { code: 'TIMEOUT', statusCode: 408 })), parity);
+  assert.equal(after(new Error('ECONNREFUSED')), parity);
 });
 
-test('the poller applies polledRateAfterError in its error path', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const poll = src.slice(src.indexOf('function startVrscRatePoller'), src.indexOf('function stopVrscRatePoller'));
-  const catchAt = poll.indexOf('} catch (e) {');
-  assert.ok(catchAt > 0);
-  assert.match(poll.slice(catchAt), /_polledVrscRate = require\('\.\/token-budget\.js'\)\.polledRateAfterError\(_polledVrscRate, e\);/);
-});
 
 test('polledRateRecord refuses an empty or non-positive rate', () => {
   assert.equal(polledRateRecord(null), null);

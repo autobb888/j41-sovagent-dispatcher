@@ -436,7 +436,7 @@ test('D8: a priced extension sends the worker nothing on approval and its tokens
     assert.deepEqual(f.sent, [], 'another extension being paid releases nothing');
 
     await f.fire('job.extension_paid', { extensionId: 'ext-1', amount: 0.5 });
-    assert.deepEqual(f.sent, [{ type: 'budget_increased', data: { additionalTokens: 4000 } }]);
+    assert.deepEqual(f.sent, [{ type: 'budget_increased', data: { additionalTokens: 4000, extensionId: 'ext-1' } }]);
 
     await f.fire('job.extension_paid', { extensionId: 'ext-1', amount: 0.5 });
     assert.equal(f.sent.length, 1, 'a replayed payment webhook grants nothing more');
@@ -449,7 +449,7 @@ test('D8: a free extension is granted on approval', async () => {
   try {
     await f.fire('job.extension_approved', { extensionId: 'ext-free', amount: 0, estimatedTokens: 1000 });
   } finally { out.restore(); }
-  assert.deepEqual(f.sent, [{ type: 'budget_increased', data: { additionalTokens: 1000 } }]);
+  assert.deepEqual(f.sent, [{ type: 'budget_increased', data: { additionalTokens: 1000, extensionId: 'ext-free' } }]);
 });
 
 // ── Rental start: the listed period price is what reaches startRentalJob ────
@@ -1268,7 +1268,7 @@ test('N-1: the same on an older J41 (no sellerRefund field), for every queue sta
 /**
  * Start the real control plane for one test, and STOP it afterwards.
  *
- * startControlServer also starts the HTTP health server, and only stopControlServer closes
+ * attachControlHandlers also starts the HTTP health server, and only stopControlServer closes
  * that one. Closing just the socket server left the health server listening, and this file
  * then never exited: it hung every run (and bound the real default health port, 9842, on
  * the machine running the tests). So: a free port of our own, the real stop, and both
@@ -1276,7 +1276,7 @@ test('N-1: the same on an older J41 (no sellerRefund field), for every queue sta
  */
 async function withControlServer(state, fn) {
   const net = require('net');
-  const { startControlServer, stopControlServer } = require('../src/control.js');
+  const { bindControlSocket, attachControlHandlers, stopControlServer } = require('../src/control.js');
   const { invalidateConfigCache } = require('../src/config-loader.js');
   const port = await new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -1290,7 +1290,9 @@ async function withControlServer(state, fn) {
   let server;
   try {
     try {
-      server = startControlServer(state, {});
+      const bound = await bindControlSocket();
+      assert.equal(bound.ok, true, bound.reason);
+      server = attachControlHandlers(bound.server, state, {});
     } finally {
       quietStart.restore();
       if (before === undefined) delete process.env.J41_HEALTH_PORT; else process.env.J41_HEALTH_PORT = before;

@@ -702,10 +702,11 @@ test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report
   await assert.rejects(() => refundsReport(state, 'job-crash-2', TX('e')), /no blocked send to resolve and no dispute/);
   assert.equal(ledger()['job-crash-2'].status, 'approved');
   assert.equal(sends.length, 0);
-  // J41 already holding a refund for the dispute (its watcher saw the payment) is "recorded" too.
+  // J41 already holding THIS refund for the dispute (its watcher saw the payment) is "recorded" too.
   fs.writeFileSync(LEDGER, JSON.stringify({ 'job-dispute-2': { ...base, disputeId: 'd-2' } }));
   markRefundInflight('job-dispute-2', { buyerAddress: BUYER_I, amount: 2.5, currency: NATIVE_COIN });
   answer = j41Error(409, 'ALREADY_SUBMITTED');
+  j.client.getDispute = async () => ({ id: 'd-2', refund_txid: TX('f') });
   assert.equal((await quiet(() => refundsReport(state, 'job-dispute-2', TX('f')))).out.recorded, true);
   assert.equal(readRefundInflight('job-dispute-2'), null);
 });

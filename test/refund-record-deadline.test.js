@@ -3,9 +3,10 @@
  * Items 19 and 21 (Task 5b): a sent refund's platform record, and a refund send that hangs.
  *
  * 19: submitRefundTxid was tried once and the ledger entry was dropped either way, so a lost
- *     answer left the dispute open on the platform for good. Now the SAME txid is retried,
- *     409 ALREADY_SUBMITTED counts as recorded, and the entry stays until it is recorded. The
- *     next SDK names the txid of a broadcast whose outcome it cannot know (err.txid); the marker
+ *     answer left the dispute open on the platform for good. Now the SAME txid is retried, and it
+ *     waits in dispute-refund-reports.json (2.38.0: main's queue is the one record of a refund J41
+ *     has not recorded; the ledger entry goes once the send's books are written) for the dispute
+ *     sweep. 409 ALREADY_SUBMITTED counts as recorded when J41 names our txid. The next SDK names the txid of a broadcast whose outcome it cannot know (err.txid); the marker
  *     keeps it and the drain records the refund once the chain shows it.
  * 21: once the SDK resends a broadcast, a send can take ~95 s (~210 s through 429s). The drain
  *     stops waiting after a deadline, the send is ambiguous until it settles, and nothing pays the
@@ -37,7 +38,7 @@ fs.writeFileSync(path.join(j41Dir, 'financial-allowlist.json'), JSON.stringify({
 
 const {
   attemptPendingRefund, drainPendingRefunds, refundsApprove, readRefundInflight, clearRefundInflight,
-  markRefundInflight, _resetDispatcherRateLimit,
+  markRefundInflight, _resetDispatcherRateLimit, sweepDisputesForRefund, DISPUTE_REPORTS_PATH,
 } = require('../src/cli.js');
 
 // The refund paths console.log every step, and this file's late-settling sends log after their
@@ -56,12 +57,14 @@ const TX2 = 'cd'.repeat(32);
 
 const ledger = () => JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
 const refunded = () => (fs.existsSync(REFUNDED) ? JSON.parse(fs.readFileSync(REFUNDED, 'utf8')) : []);
+const waiting = () => (fs.existsSync(DISPUTE_REPORTS_PATH) ? JSON.parse(fs.readFileSync(DISPUTE_REPORTS_PATH, 'utf8')) : {});
 const tick = () => new Promise((r) => setImmediate(r));
 const httpErr = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
 
 function reset(entries) {
   _resetDispatcherRateLimit(false);
   fs.writeFileSync(REFUNDED, '[]');
+  fs.rmSync(DISPUTE_REPORTS_PATH, { force: true });
   fs.writeFileSync(LEDGER, JSON.stringify(entries, null, 2));
   for (const id of Object.keys(entries)) clearRefundInflight(id);
 }
@@ -107,6 +110,7 @@ function session({ send = async () => TX, submit = [], txStatus = null, dispute 
         return { id: 'disp-1', raised_by: 'iBuyerTest', action: 'pending', ...dispute };
       },
       resolveNames: async () => [],
+      request: async () => ({ data: [] }), // the dispute sweep's own list: no disputed jobs
     },
   };
   return s;
@@ -129,30 +133,30 @@ function hangingSend() {
 
 // ── item 19: the platform record ──
 
-test('19: a failed record is retried with the SAME txid; the entry goes only once it is recorded', async () => {
+test('19: a failed record is retried with the SAME txid, at once', async () => {
   reset({ 'job-r1': entry() });
   const sess = session({ submit: [httpErr(503, 'X'), httpErr(502, 'Y')] });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.equal(sess.calls.send, 1);
   assert.deepEqual(sess.calls.submit, [TX, TX, TX]);
   assert.equal(ledger()['job-r1'], undefined, 'recorded → dropped');
+  assert.deepEqual(waiting(), {}, 'and nothing waits');
 });
 
-test('19: a record that keeps failing keeps the entry; the next drain resubmits and never resends', async () => {
+test('19: a record that keeps failing leaves the txid waiting; the sweep submits it again and nothing is resent', async () => {
   reset({ 'job-r2': entry() });
   const down = session({ submit: [httpErr(503, 'A'), httpErr(503, 'B'), httpErr(503, 'C')] });
   await drainPendingRefunds(stateWith(down), { sendDeadlineMs: 5000 });
   assert.equal(down.calls.send, 1);
-  const kept = ledger()['job-r2'];
-  assert.ok(kept, 'not recorded → the entry stays');
-  assert.equal(kept.refundTxid, TX);
-  assert.equal(kept.status, 'approved');
+  assert.equal(waiting()['job-r2'].txid, TX, 'not recorded → it waits');
+  assert.ok(refunded().includes('job-r2'));
 
   const up = session({ send: async () => TX2 });
   await drainPendingRefunds(stateWith(up), { sendDeadlineMs: 5000 });
+  await sweepDisputesForRefund(stateWith(up));
   assert.equal(up.calls.send, 0, 'a sent refund is never sent again');
   assert.deepEqual(up.calls.submit, [TX], 'the same txid goes again');
-  assert.equal(ledger()['job-r2'], undefined);
+  assert.deepEqual(waiting(), {});
 });
 
 test('19/M6: 409 ALREADY_SUBMITTED counts as recorded when the dispute names OUR txid', async () => {
@@ -173,57 +177,57 @@ test('M6: 409 ALREADY_SUBMITTED with ANOTHER txid on the dispute is a conflict f
     await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
     assert.equal(sess.calls.send, 1);
   } finally { console.error = orig; }
-  const kept = ledger()['job-r3b'];
-  assert.equal(kept.status, 'record_conflict');
-  assert.equal(kept.refundTxid, TX);
-  assert.match(kept.refundRecordError, new RegExp(TX2));
+  const kept = waiting()['job-r3b'];
+  assert.ok(kept.refusedAt, 'kept as refused');
+  assert.equal(kept.txid, TX);
+  assert.match(JSON.stringify(kept), /RECORD_CONFLICT/);
+  assert.match(JSON.stringify(kept), new RegExp(TX2));
   assert.ok(errs.some((e) => e.includes(TX2)), 'the operator is told which txid the dispute holds');
   const next = session({ send: async () => TX2 });
   await drainPendingRefunds(stateWith(next), { sendDeadlineMs: 5000 });
+  await sweepDisputesForRefund(stateWith(next));
   assert.equal(next.calls.send, 0, 'a conflict is never paid again');
-  assert.equal(next.calls.submit.length, 0, 'and is out of the drain');
+  assert.equal(next.calls.submit.length, 0, 'and is not submitted again');
 });
 
-test('M6: 409 ALREADY_SUBMITTED when the dispute cannot be read: kept, asked again next drain', async () => {
+test('M6: 409 ALREADY_SUBMITTED when the dispute cannot be read: it waits, asked again next sweep', async () => {
   reset({ 'job-r3c': entry() });
   const sess = session({ submit: [httpErr(409, 'ALREADY_SUBMITTED')], dispute: httpErr(503, 'DOWN') });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
-  const kept = ledger()['job-r3c'];
-  assert.equal(kept.status, 'approved');
-  assert.equal(kept.refundTxid, TX);
-  assert.equal(kept.refundSubmitted, undefined);
+  assert.equal(waiting()['job-r3c'].txid, TX);
+  assert.equal(waiting()['job-r3c'].refusedAt, undefined);
   const next = session({ dispute: { refund_txid: TX } , submit: [httpErr(409, 'ALREADY_SUBMITTED')] });
-  await drainPendingRefunds(stateWith(next), { sendDeadlineMs: 5000 });
+  await sweepDisputesForRefund(stateWith(next));
   assert.equal(next.calls.send, 0);
-  assert.equal(ledger()['job-r3c'], undefined);
+  assert.deepEqual(waiting(), {});
 });
 
-test('I3: 400 REFUND_UNCONFIRMED is "once it confirms", never record_refused; asked once per drain, the same txid next drain', async () => {
+test('I3: 400 REFUND_UNCONFIRMED is "once it confirms", never a refusal; asked once, the same txid next sweep', async () => {
   reset({ 'job-r3d': entry() });
   const sess = session({ submit: [httpErr(400, 'REFUND_UNCONFIRMED')] });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.equal(sess.calls.send, 1);
   assert.deepEqual(sess.calls.submit, [TX], 'not asked again at once: it cannot have confirmed meanwhile');
-  const kept = ledger()['job-r3d'];
-  assert.equal(kept.status, 'approved', 'not record_refused');
-  assert.equal(kept.refundTxid, TX);
+  assert.equal(waiting()['job-r3d'].txid, TX);
+  assert.equal(waiting()['job-r3d'].refusedAt, undefined, 'not a refusal');
   const later = session({ send: async () => TX2 });
-  await drainPendingRefunds(stateWith(later), { sendDeadlineMs: 5000 });
+  await sweepDisputesForRefund(stateWith(later));
   assert.equal(later.calls.send, 0);
   assert.deepEqual(later.calls.submit, [TX]);
-  assert.equal(ledger()['job-r3d'], undefined);
+  assert.deepEqual(waiting(), {});
 });
 
-test('19: a permanent refusal is kept as record_refused and not retried', async () => {
+test('19: a permanent refusal is kept as refused and not retried', async () => {
   reset({ 'job-r4': entry() });
-  const sess = session({ submit: [httpErr(400, 'NO_REFUND_PENDING')] });
+  const sess = session({ submit: [httpErr(400, 'INSUFFICIENT_REFUND')] });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.deepEqual(sess.calls.submit, [TX], 'one try: the platform has decided');
-  assert.equal(ledger()['job-r4'].status, 'record_refused');
-  assert.equal(ledger()['job-r4'].refundTxid, TX);
+  assert.ok(waiting()['job-r4'].refusedAt);
+  assert.equal(waiting()['job-r4'].txid, TX);
 
   const again = session();
   await drainPendingRefunds(stateWith(again), { sendDeadlineMs: 5000 });
+  await sweepDisputesForRefund(stateWith(again));
   assert.equal(again.calls.send, 0);
   assert.equal(again.calls.submit.length, 0);
 });
@@ -235,6 +239,9 @@ test('19: a txid on the entry blocks a resend even when refunded-jobs.json reads
   const sess = session({ send: async () => TX2 });
   await drainPendingRefunds(stateWith(sess), { sendDeadlineMs: 5000 });
   assert.equal(sess.calls.send, 0);
+  assert.equal(waiting()['job-r5'].txid, TX, 'queued before the entry goes: J41 is still told');
+  assert.equal(ledger()['job-r5'], undefined);
+  await sweepDisputesForRefund(stateWith(sess));
   assert.deepEqual(sess.calls.submit, [TX]);
 });
 
@@ -264,10 +271,12 @@ test('19: next SDK: an ambiguous send keeps err.txid in the marker; the drain re
   assert.deepEqual(notYet.calls.txStatus, [TX2]);
   assert.ok(readRefundInflight('job-r7'));
 
-  // The chain shows it: finished, recorded by that txid, dropped.
+  // The chain shows it: finished, dropped, and J41 gets that txid from the sweep.
   const seen = session({ txStatus: (txid) => ({ txid, confirmations: 0 }) });
   await drainPendingRefunds(stateWith(seen), { sendDeadlineMs: 5000 });
   assert.equal(seen.calls.send, 0);
+  assert.equal(waiting()['job-r7'].txid, TX2);
+  await sweepDisputesForRefund(stateWith(seen));
   assert.deepEqual(seen.calls.submit, [TX2]);
   assert.equal(readRefundInflight('job-r7'), null);
   assert.ok(refunded().includes('job-r7'));
@@ -324,7 +333,10 @@ test('21: a send past the deadline: two drains, an approve and a stale-snapshot 
   assert.ok(refunded().includes('job-h1'));
   assert.equal(ledger()['job-h1'].refundTxid, TX);
 
+  assert.equal(waiting()['job-h1'].txid, TX, 'queued for J41 by the late settle itself');
+
   await drainPendingRefunds(state, { sendDeadlineMs: 50 });
+  await sweepDisputesForRefund(state);
   assert.equal(sess.calls.send, 1);
   assert.deepEqual(sess.calls.submit, [TX]);
   assert.equal(ledger()['job-h1'], undefined);

@@ -4034,7 +4034,7 @@ program
         if (onPlatform.includes(txid)) {
           dropMine();
           say(`✅ The platform already has payment ${txid.substring(0, 16)}… for this job (nothing sent).`);
-          if (options.json) console.log(JSON.stringify({ ok: true, jobId: job.id, txid, recorded: true }, null, 2));
+          if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid, recorded: true });
           return;
         }
         fail('PAY_ALREADY_SUBMITTED', `The platform already has payment ${onPlatform[0]} for this job, not ${txid}. Nothing was recorded.`, { jobId: job.id, txid: onPlatform[0] });
@@ -4084,7 +4084,7 @@ program
       }
       dropMine();
       say(`✅ Payment ${txid.substring(0, 16)}… recorded (found in the wallet; nothing sent)`);
-      if (options.json) console.log(JSON.stringify({ ok: true, jobId: job.id, txid, recorded: true }, null, 2));
+      if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid, recorded: true });
       return;
     }
     // Fix round 1, I6 (iv): the platform has a txid for this job's payment, verified or not. Not
@@ -4147,7 +4147,7 @@ program
           }
           dropMine();
           say(`✅ Payment ${String(mine.txid).substring(0, 16)}… recorded (the same txid resubmitted; nothing paid again)`);
-          if (options.json) console.log(JSON.stringify({ ok: true, jobId: job.id, txid: mine.txid, resubmitted: true }, null, 2));
+          if (options.json) emitBuyerJson({ ok: true, code: 'PAID', jobId: job.id, txid: mine.txid, resubmitted: true });
           return;
         }
         if (stored && unrecordedOwnerRunning(stored)) {
@@ -10810,9 +10810,9 @@ async function pollVrscRateOnce(client, nowMs = Date.now()) {
       console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} as of ${rate.asOf} (source: ${rate.source || 'platform'})`);
     } else if (r.status === 'stale') {
       if (!_vrscRateStaleWarned) {
-        const ageH = Math.floor((nowMs - r.next.at) / 3600000);
-        console.warn(`[Rate] Platform VRSC/USD rate is stale: set ${ageH}h ago (as of ${rate.asOf}), older than `
-          + `[budget].rate_max_age_ms (${Math.round(maxAge / 3600000)}h). Jobs use fallback budgets until the platform `
+        const span = (ms) => (ms < 2 * 3600000 ? `${Math.floor(ms / 60000)}min` : `${Math.floor(ms / 3600000)}h`);
+        console.warn(`[Rate] Platform VRSC/USD rate is stale: set ${span(nowMs - r.next.at)} ago (as of ${rate.asOf}), older than `
+          + `[budget].rate_max_age_ms (${span(maxAge)}). Jobs use fallback budgets until the platform `
           + 'updates it or [budget].vrsc_usd_rate is set.');
         _vrscRateStaleWarned = true;
       }
@@ -11275,7 +11275,7 @@ function sendToJobAgent(activeInfo, msg) {
 // does, keeping the work; a rental keeps its box but loses its credentials and its clock
 // freezes. Mined: resume. Conflicted/expired (status 'failed'): stop, revoke a rental, and
 // keep the job in the payment queue file until the backend shows it live again after a
-// confirmed retry. Dispatcher deposits are not touched here (M4 reconcile, plan S5).
+// confirmed retry.
 
 function paymentQueueOf(state) {
   if (!state.paymentQueue) state.paymentQueue = paySig.loadPaymentQueue(state.agents);
@@ -12943,13 +12943,6 @@ const REFUND_LOCK_STALE_MS = 120000;
 const STEAL_GATE_STALE_MS = 30000;
 
 /**
- * Acquire an inter-process send lock for a single jobId.
- * Returns true if the lock was acquired (caller owns it), false if another
- * process holds it. A held lock is taken over only when its owner is dead
- * (steal-gate.ownerAlive: pid, boot nonce, pid namespace); age decides only for
- * a lock naming no owner (REFUND_LOCK_STALE_MS by its timestamp).
- */
-/**
  * A refund key is a job id, or `stranded:<legId>` for a stranded payment (the
  * leg id has one more colon). The colon is the only character added to the old
  * alphabet; in the file name it becomes '+', which no key can contain, so two
@@ -12958,10 +12951,21 @@ const STEAL_GATE_STALE_MS = 30000;
 function refundLockKeyOk(jobId) {
   return typeof jobId === 'string' && !!jobId && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(jobId);
 }
+/** A key as the log names it: eight characters of a job id, a stranded key whole (they all start alike). */
+function refundKeyShort(jobId) {
+  return String(jobId).startsWith(STRANDED_PREFIX) ? String(jobId) : String(jobId).substring(0, 8);
+}
 function refundLockPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${jobId.replace(/:/g, '+')}.lock`);
 }
 
+/**
+ * Acquire an inter-process send lock for a single jobId.
+ * Returns true if the lock was acquired (caller owns it), false if another
+ * process holds it. A held lock is taken over only when its owner is dead
+ * (steal-gate.ownerAlive: pid, boot nonce, pid namespace); age decides only for
+ * a lock naming no owner (REFUND_LOCK_STALE_MS by its timestamp).
+ */
 function acquireSendLock(jobId) {
   // A lock is only a lock if it names one job. `undefined`/'' would stringify to
   // a single shared file, so unrelated sends would serialise against each other
@@ -12973,7 +12977,7 @@ function acquireSendLock(jobId) {
   }
   const sg = require('./steal-gate');
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
-  const lockPath = path.join(REFUND_LOCKS_DIR, `${jobId}.lock`);
+  const lockPath = refundLockPath(jobId);
   const token = sg.ownerToken();
   // Published complete or not at all (link), so no peer ever reads an empty lock of ours.
   if (sg.publishExclusive(lockPath, token)) return true;
@@ -13009,7 +13013,7 @@ function acquireSendLock(jobId) {
     raw = null; // unreadable: judged inside the gate
   }
   if (raw !== null && !holderStale(raw)) {
-    console.log(`  [refund] Lock held by another process for ${jobId.substring(0, 8)} — skipping (will retry next drain)`);
+    console.log(`  [refund] Lock held by another process for ${refundKeyShort(jobId)} — skipping (will retry next drain)`);
     for (const line of foreignHolderAdvice(jobId, sg.parseOwner(raw))) console.log(`           ${line}`);
     return false;
   }
@@ -13025,9 +13029,9 @@ function acquireSendLock(jobId) {
   // (never an unlink), and replaces a still-stale lock by rename, then reads back.
   return sg.takeOverStaleLock(lockPath, token, (cur) => {
     const stale = holderStale(cur);
-    if (stale && cur === '') console.warn(`  [refund] reclaiming a zero-length lock for ${jobId.substring(0, 8)} (crashed mid-write)`);
+    if (stale && cur === '') console.warn(`  [refund] reclaiming a zero-length lock for ${refundKeyShort(jobId)} (crashed mid-write)`);
     return stale;
-  }, { staleMs: STEAL_GATE_STALE_MS, label: `refund lock ${jobId.substring(0, 8)}` });
+  }, { staleMs: STEAL_GATE_STALE_MS, label: `refund send lock for job ${jobId}; nothing is sent for it meanwhile` });
 }
 
 /** Release our own send lock. A lock that is not ours (taken from us, or never ours) stays. */
@@ -13037,7 +13041,7 @@ function releaseSendLock(jobId) {
   let raw;
   try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { return; }
   if (!require('./steal-gate').ownedByMe(raw)) {
-    console.warn(`  [refund] not releasing the send lock for ${String(jobId).substring(0, 8)}: it is not this process's`);
+    console.warn(`  [refund] not releasing the send lock for ${refundKeyShort(jobId)}: it is not this process's`);
     return;
   }
   try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
@@ -13078,7 +13082,7 @@ const REFUND_RECORD_RETRY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
  * the next drain finishes this once the chain shows that txid. Returns true when cleared.
  */
 function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
-  const short = jobId.substring(0, 8);
+  const short = refundKeyShort(jobId);
   entry.refundTxid = txid;
   try {
     const cur = readRefundInflight(jobId);
@@ -13156,7 +13160,7 @@ async function tellBuyerRefunded(agent, key, entry, txid) {
  * in-flight marker kept every other attempt off this refund until now.
  */
 function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
-  const short = jobId.substring(0, 8);
+  const short = refundKeyShort(jobId);
   try {
     if (outcome.ok) {
       if (!isTxid(outcome.txid)) {
@@ -13204,13 +13208,13 @@ async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
   const named = st && typeof st.txid === 'string' && st.txid.toLowerCase() === marker.txid.toLowerCase();
   if (!named) return false;
   if (!finalizeRefundSent(jobId, entry, marker.txid, ledgerPath)) return false;
-  console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
+  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
   return true;
 }
 
 async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
   const { agentInfoId, orphan, refundAmount, refundPercent, buyerAddress } = entry;
-  const short = jobId.substring(0, 8);
+  const short = refundKeyShort(jobId);
   const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : 0;
 
   // Inter-process lock: prevents a concurrent `refunds approve` process and a
@@ -13360,8 +13364,8 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     if (!isTxid(txid)) {
       // 2.16.1 hands back JSON.stringify(body) for a 2xx without a txid: the daemon may have it.
       noteRefundInflightFailure(jobId, `send returned no txid: ${String(txid).slice(0, 120)}`);
-      console.error(`  [refund] ⛔ ${short}: the send returned no txid (${String(txid).slice(0, 80)}) — it may have broadcast. BLOCKED; verify the buyer address on-chain, then:`);
-      console.error(`  [refund]      j41-dispatcher refunds unblock ${jobId}   (after confirming it did NOT arrive)`);
+      console.error(`  [refund] ⛔ ${short}: the send returned no txid (${String(txid).slice(0, 80)}) — it may have broadcast. BLOCKED to avoid paying twice.`);
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ')) console.error(line);
       return false;
     }
     // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
@@ -13374,7 +13378,6 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     // sweeps submit the same txid until J41 has recorded it. Never sends money again.
     await reportSentRefund(agent, jobId, entry, txid, ledgerPath);
     await tellBuyerRefunded(agent, jobId, entry, txid);
-
 
     // Record final status on the in-memory entry (drain removes from ledger on success). A send whose
     // local record could not be written stays in the ledger, blocked by its marker.
@@ -13641,7 +13644,7 @@ async function sweepDisputesForRefund(state) {
             }
           }
         } catch (e) {
-          console.warn(`[DisputeSweep] ${agentInfo.id}: name resolution failed for ${jobId.substring(0, 8)}: ${e.message}`);
+          console.warn(`[DisputeSweep] ${agentInfo.id}: name resolution failed for ${refundKeyShort(jobId)}: ${e.message}`);
         }
 
         const ctx = {
@@ -13673,18 +13676,18 @@ async function sweepDisputesForRefund(state) {
               message: OUTAGE_APOLOGY,
             });
           } catch (e) {
-            console.error(`[DisputeSweep] ${agentInfo.id}: respondToDispute failed for ${jobId.substring(0, 8)}: ${e.message} — will retry next sweep`);
+            console.error(`[DisputeSweep] ${agentInfo.id}: respondToDispute failed for ${refundKeyShort(jobId)}: ${e.message} — will retry next sweep`);
             continue;
           }
         } else {
-          console.log(`[DisputeSweep] ${agentInfo.id}: ${jobId.substring(0, 8)} — seller already agreed to refund; queueing for owner approval without re-responding`);
+          console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — seller already agreed to refund; queueing for owner approval without re-responding`);
         }
 
         const entry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
         ledger[jobId] = entry;
         // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
         if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = entry; })) {
-          console.error(`[DisputeSweep] ${agentInfo.id}: could not queue the refund for ${jobId.substring(0, 8)} — will retry next sweep`);
+          console.error(`[DisputeSweep] ${agentInfo.id}: could not queue the refund for ${refundKeyShort(jobId)} — will retry next sweep`);
           continue;
         }
 
@@ -13699,9 +13702,9 @@ async function sweepDisputesForRefund(state) {
         });
 
         if (entry.status === 'needs_review') {
-          console.error(`\x1b[31m[DisputeSweep] ⚠️  needs_review: ${jobId.substring(0, 8)} → ${untrusted(entry.buyerAddress, 60) || '?'} — ${entry.reason}\x1b[0m`);
+          console.error(`\x1b[31m[DisputeSweep] ⚠️  needs_review: ${refundKeyShort(jobId)} → ${untrusted(entry.buyerAddress, 60) || '?'} — ${entry.reason}\x1b[0m`);
         } else {
-          console.log(`[DisputeSweep] ⏸️  Queued for owner approval: ${jobId.substring(0, 8)} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
+          console.log(`[DisputeSweep] ⏸️  Queued for owner approval: ${refundKeyShort(jobId)} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
         }
       }
 
@@ -13798,7 +13801,7 @@ function closeUnsentDisputeEntry(jobId, txid, ledgerPath) {
     if (!m[jobId] || isTxid(m[jobId].refundTxid)) return;
     Object.assign(m[jobId], { status: 'rejected', rejectedReason: `J41 has no refund pending on this job any more (reported transaction: ${txid})`, rejectedAt: new Date().toISOString() });
   }, ledgerPath);
-  console.error(`  [refund] ${jobId.substring(0, 8)}: taken out of the send queue — J41 lists nothing owed for it.`);
+  console.error(`  [refund] ${refundKeyShort(jobId)}: taken out of the send queue — J41 lists nothing owed for it.`);
 }
 
 /**
@@ -13890,18 +13893,18 @@ async function sendDisputeReport(agent, jobId, txid, ledgerPath, queued, { attem
     : { done: false, retry: true, code: 'TIMEOUT', message: answer.state === 'timeout' ? `no answer within ${REFUND_RECORD_DEADLINE_MS / 1000}s` : String((answer.error && answer.error.message) || answer.error) };
   if (out.done) {
     settleRefundRecorded(jobId, txid, ledgerPath);
-    console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: J41 recorded the refund (${txid})`);
+    console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: J41 recorded the refund (${txid})`);
     return true;
   }
   if (out.closed) {
     // J41's payment watcher recorded it and the job is resolved, or the dispute ended another way.
     closeUnsentDisputeEntry(jobId, txid, ledgerPath);
     try { settleDisputeReport(DISPUTE_REPORTS_PATH, jobId, null); } catch { /* asked again next sweep; same answer */ }
-    console.log(`  [refund] ${jobId.substring(0, 8)}: J41 has no refund pending on this job any more — ${txid} is not submitted again`);
+    console.log(`  [refund] ${refundKeyShort(jobId)}: J41 has no refund pending on this job any more — ${txid} is not submitted again`);
     return true;
   }
   if (out.retry) {
-    console.log(`  [refund] ⏳ ${jobId.substring(0, 8)}: J41 has not recorded the refund yet (${out.code}) — it is submitted again on the next dispute sweep`);
+    console.log(`  [refund] ⏳ ${refundKeyShort(jobId)}: J41 has not recorded the refund yet (${out.code}) — it is submitted again on the next dispute sweep`);
     if (queued && out.code === 'TX_NOT_FOUND' && !queued.staleWarnedAt && disputeReportAgeMs(queued) >= STALE_DISPUTE_REPORT_MS) {
       console.error(`\x1b[31m  [refund] ⚠️  ${jobId}: J41 still does not see the refund transaction ${txid}, ${Math.round(STALE_DISPUTE_REPORT_MS / 3600000)} hours after it was sent.\x1b[0m`);
       console.error('  [refund]    Look it up on-chain. Nothing is sent again by itself; the dispute deadline keeps running.');
@@ -13936,7 +13939,7 @@ async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
     try {
       await sendDisputeReport(agent, jobId, r.txid, ledgerPath, r);
     } catch (e) {
-      console.error(`[DisputeSweep] ${agentInfo.id}: could not re-submit the refund of ${jobId.substring(0, 8)} — ${e.message}`);
+      console.error(`[DisputeSweep] ${agentInfo.id}: could not re-submit the refund of ${refundKeyShort(jobId)} — ${e.message}`);
     }
   }
 }
@@ -14478,7 +14481,7 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   if (!updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath)) {
     throw new Error(`Could not record the rejection of ${jobId} in pending-refunds.json`);
   }
-  console.log(`[refunds] Rejected ${jobId.substring(0, 8)}: ${entry.rejectedReason}`);
+  console.log(`[refunds] Rejected ${refundKeyShort(jobId)}: ${entry.rejectedReason}`);
   return entry;
 }
 
@@ -14504,7 +14507,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   }, ledgerPath);
 
   if (entry.status === 'refunded' || entry.status === 'rejected') {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} already ${entry.status} — no action`);
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} already ${entry.status} — no action`);
     return entry;
   }
 
@@ -14521,7 +14524,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // early-return happened to block it; the fix removed the accident, not the risk.
   const _inflight = readRefundInflight(jobId);
   if (_inflight) {
-    console.error(`[refunds] ⛔ REFUSED: ${jobId.substring(0, 8)} has an unresolved in-flight send.`);
+    console.error(`[refunds] ⛔ REFUSED: ${refundKeyShort(jobId)} has an unresolved in-flight send.`);
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +
       `${_inflight.currency || 'VRSC'} reached ${_inflight.buyerAddress}.`);
     if (_inflight.lastError) console.error(`  Last error: ${_inflight.lastError}`);
@@ -14545,12 +14548,12 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // that only a running daemon's drain would ever send. Re-approving retries the
   // send; the re-verify, the allowlist add and the durable ledger all still gate it.
   if (entry.status === 'approved') {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} was approved but not yet sent — retrying the send`);
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} was approved but not yet sent — retrying the send`);
   }
 
   // needs_review: refuse — never attempt to send an address that failed verification
   if (entry.status === 'needs_review') {
-    console.error(`[refunds] ❌ REFUSED: ${jobId.substring(0, 8)} is needs_review — address unverifiable.`);
+    console.error(`[refunds] ❌ REFUSED: ${refundKeyShort(jobId)} is needs_review — address unverifiable.`);
     console.error('  Fix the underlying data or use "refunds reject" to close the entry.');
     if (entry.addressChecks) {
       for (const [check, result] of Object.entries(entry.addressChecks)) {
@@ -14602,7 +14605,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
 
     if (!target.confident) {
       const failing = Object.entries(target.checks).filter(([, v]) => !v).map(([k]) => k);
-      console.error(`[refunds] ❌ ABORT: Re-verify failed for ${jobId.substring(0, 8)} — ${failing.join(', ')}`);
+      console.error(`[refunds] ❌ ABORT: Re-verify failed for ${refundKeyShort(jobId)} — ${failing.join(', ')}`);
       entry.status = 'needs_review';
       entry.addressChecks = target.checks;
       setReviewState(entry);
@@ -14612,7 +14615,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     if (target.address !== entry.buyerAddress) {
       console.error(
         `[refunds] ❌ ABORT: Re-resolved address (${target.address}) differs from stored ` +
-        `buyerAddress (${entry.buyerAddress}) for ${jobId.substring(0, 8)}`
+        `buyerAddress (${entry.buyerAddress}) for ${refundKeyShort(jobId)}`
       );
       entry.status = 'needs_review';
       entry.addressChecks = { ...target.checks, addressChanged: false };
@@ -14659,14 +14662,14 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     // No i-address requirement here — do NOT run resolveRefundTarget.
     const addr = entry.buyerAddress;
     if (!addr) {
-      console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${jobId.substring(0, 8)}`);
+      console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${refundKeyShort(jobId)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: false };
       setReviewState(entry);
       return entry;
     }
     if (selfAddresses.has(addr)) {
-      console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${jobId.substring(0, 8)}`);
+      console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${refundKeyShort(jobId)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { notSelf: false };
       setReviewState(entry);
@@ -14679,7 +14682,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   if (!opts.yes) {
     const ok = opts.confirmFn ? await opts.confirmFn(entry, verifiedTarget) : true;
     if (!ok) {
-      console.log(`[refunds] Approval cancelled for ${jobId.substring(0, 8)} — no funds sent`);
+      console.log(`[refunds] Approval cancelled for ${refundKeyShort(jobId)} — no funds sent`);
       return entry; // status stays pending_approval
     }
   }
@@ -14703,11 +14706,11 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     Object.assign(entry, cur); // a refundTxid another process stored meanwhile comes along
   }, ledgerPath);
   if (changed) {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} is ${changed.is} — it changed while this approval ran; nothing sent`);
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} is ${changed.is} — it changed while this approval ran; nothing sent`);
     return changed.entry || entry;
   }
   if (!persisted) {
-    console.error(`[refunds] ❌ ${jobId.substring(0, 8)}: could not record the approval in pending-refunds.json — nothing sent.`);
+    console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: could not record the approval in pending-refunds.json — nothing sent.`);
     return entry;
   }
 
@@ -14719,7 +14722,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     entry.rejectedReason = 'not sent: the refund address was refused by the allowlist';
     entry.rejectedAt = new Date().toISOString();
     setReviewState(entry);
-    console.error(`[refunds] ❌ Nothing was sent for ${jobId.substring(0, 8)} — closed as rejected, not refunded.`);
+    console.error(`[refunds] ❌ Nothing was sent for ${refundKeyShort(jobId)} — closed as rejected, not refunded.`);
     return entry;
   }
   if (ok) {
@@ -14735,11 +14738,11 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       m[jobId].refundedAt = entry.refundedAt || new Date().toISOString();
     }, ledgerPath);
     entry.status = 'refunded';
-    if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid}`);
+    if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${entry.refundTxid}`);
   } else if (entry.refundTxid && entry.status === 'approved') {
     // Sent, but a local file could not be written (said above). The entry stays, blocked by its
     // in-flight marker; the daemon's drain finishes the record and never sends again.
-    console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid} — its local record is not complete; the drain finishes it.`);
+    console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${entry.refundTxid} — its local record is not complete; the drain finishes it.`);
   }
   return entry;
 }
@@ -14840,7 +14843,7 @@ async function promoteCrashRefunds(state) {
       const agent = await getAgentSession(state, agentInfo);
       job = await agent.client.getJob(jobId);
     } catch (e) {
-      console.warn(`[refund] needs_review ${jobId.substring(0, 8)}: ${e.message}`);
+      console.warn(`[refund] needs_review ${refundKeyShort(jobId)}: ${e.message}`);
       continue;
     }
     if (job && !shouldRefundOrphan(job)) {
@@ -16219,9 +16222,11 @@ async function handleWebhookEvent(state, agentId, payload) {
         break;
       }
       let modelWindow = false;
+      let agent = null;
+      let job = null;
       try {
-        const agent = await getAgentSession(state, agentInfo);
-        const job = await agent.client.getJob(jobId);
+        agent = await getAgentSession(state, agentInfo);
+        job = await agent.client.getJob(jobId);
         if (jobOwnsModelWindow(job)) {
           modelWindow = true;
           const allowUnpricedModel = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
@@ -16234,18 +16239,16 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        console.error(`[Webhook] model session open failed: ${e.message}`);
+        console.error(`[Webhook] job.started ${String(jobId).substring(0, 8)}: could not read the job or open its session: ${e.message}`);
       }
-      if (modelWindow) break;
+      if (modelWindow || !job) break; // not read: the next poll lists it and starts it
       if (state.active.has(jobId) || state.seen.has(jobId)) return;
-      // Round 4 (P-1): claimed HERE, before the start's first await. The job is read and started over
-      // several awaits without being marked seen; a poll that listed it in that gap started
+      // Round 4 (P-1): claimed HERE, with no await since the look at active/seen above. The start goes
+      // over several awaits without the job being marked seen; a poll that listed it in that gap started
       // it a second time. The claim is given back whatever happens (the finally below): a
       // start that was skipped or failed leaves the job unseen, and the next poll retries it.
       if (!claimJobStart(state, jobId)) return;
       try {
-        const agent = await getAgentSession(state, agentInfo);
-        const job = await agent.client.getJob(jobId);
         const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
         if (!jobPaymentReady(job, { allowUnpriced })) {
           console.log(`[Webhook] ⏳ Job ${jobId.substring(0, 8)} — awaiting payment (status: ${job.status})`);
@@ -20428,48 +20431,6 @@ function askTypedYes(question, { input = process.stdin, output = process.stdout 
     rl.on('close', () => { if (!answered) resolve(false); });
     rl.question(question, (a) => { answered = true; rl.close(); resolve(String(a).trim() === 'yes'); });
   });
-}
-
-/**
- * Final review I4: `deposit <buyer> <seller> --clear-unreported`. Removes the deposit to `seller`
- * on file (its report was never accepted, or its txid is not known), by hand, so a later deposit
- * may go out. Sends nothing. Asks at a terminal: no --yes, no --json (like --clear-refused).
- */
-async function clearUnreportedDeposit({ buyerAgentId, seller, options }) {
-  if (options.json) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--clear-unreported takes no --json: it asks you to confirm at a terminal. Nothing was cleared.');
-  if (options.yes) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--yes is not accepted for --clear-unreported: clearing lets a later deposit go out, so confirm it at a terminal. Nothing was cleared.');
-  if (!process.stdin.isTTY) buyerCliFail(options, 'CLEAR_NEEDS_TTY', '--clear-unreported needs a terminal to confirm (stdin is not a TTY). Nothing was cleared.');
-  const { depKey } = require('./buyer-deposit');
-  let store;
-  try { store = unrecordedPayments(buyerAgentId); } catch (e) { buyerCliFail(options, 'BUYER_NOT_FOUND', e.message); }
-  // Carried N2: the entry is keyed on the seller's resolved i-address, so the platform is asked.
-  const { agent } = await loadBuyerSession(buyerAgentId, options);
-  let listing = null;
-  try { listing = await agent.client.getAgent(seller); } catch { listing = null; }
-  const dest = await resolveDepositSeller({ client: agent.client, seller, listing });
-  if (!dest.ok) buyerCliFail(options, dest.code || 'DEPOSIT_NOT_SELLER', `${dest.reason}. Nothing was cleared.`);
-  const key = depKey(dest.iAddress);
-  let entry;
-  try { entry = store.get(key); } catch (e) {
-    buyerCliFail(options, 'DEPOSIT_PENDING', `${UNRECORDED_FILE} cannot be read (${e.message}). Nothing was cleared.`);
-  }
-  if (!entry) buyerCliFail(options, 'NOTHING_ON_FILE', `No deposit to ${seller} is on file. Nothing was cleared.`);
-  if (entry.txid == null && unrecordedOwnerRunning(entry)) {
-    buyerCliFail(options, 'DEPOSIT_IN_PROGRESS', `A deposit to ${seller} is being sent right now (process ${String(entry.owner).split(':')[0]}). Nothing was cleared.`);
-  }
-  console.log(`\n[deposit] Deposit to ${seller} on file, not accepted by the seller`);
-  console.log(`  txid:   ${entry.txid || 'not known (the send may have left)'}`);
-  console.log(`  amount: ${entry.amount}`);
-  console.log('  Clearing it lets the next `deposit` to this seller send again. Check the buyer wallet first:');
-  console.log('  a deposit that left and is cleared here is not reported by anything.');
-  const ok = await askTypedYes('  Type "yes" to clear it: ');
-  if (!ok) buyerCliFail(options, 'CLEAR_NOT_CONFIRMED', `Not confirmed. Nothing was cleared: the deposit stays on file.`);
-  let r;
-  try { r = store.cas(key, entry, null); } catch (e) {
-    buyerCliFail(options, 'DEPOSIT_PENDING', `${UNRECORDED_FILE} cannot be written (${e.message}). Nothing was cleared.`);
-  }
-  if (!r.ok) buyerCliFail(options, 'CLEAR_CHANGED', 'The deposit on file changed meanwhile. Nothing was cleared; run this again.');
-  console.log(`✅ Cleared the deposit on file for ${seller}${entry.txid ? ` (${entry.txid})` : ''}.`);
 }
 
 /**

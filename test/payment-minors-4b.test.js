@@ -979,9 +979,11 @@ const HOUR = 3600_000;
 
 test('item 9: nextPolledRate reports a rate older than the max age as stale (still its real asOf), fresh as ok', () => {
   const now = Date.parse('2026-12-06T12:00:00Z');
+  const parity = { rate: { usdPerVrsc: 1, asOf: new Date(now - 25 * HOUR).toISOString(), source: 'fixed:testnet-parity', maxAgeSeconds: null } };
+  assert.equal(nextPolledRate(null, parity, now, 24 * HOUR).status, 'ok', 'the fixed testnet parity never ages');
   const stale = nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 25 * HOUR).toISOString(), source: 'manual', ttlSeconds: 300 } }, now, 24 * HOUR);
   assert.equal(stale.status, 'stale');
-  assert.deepEqual(stale.next, { usdPerVrsc: 0.4, at: now - 25 * HOUR }, 'kept with its real age: the container refuses it by that age');
+  assert.deepEqual(stale.next, { usdPerVrsc: 0.4, at: now - 25 * HOUR, source: 'manual', neverStale: false }, 'kept with its real age: the container refuses it by that age');
   const edge = nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - 24 * HOUR).toISOString() } }, now, 24 * HOUR);
   assert.equal(edge.status, 'ok', 'exactly the max age is not stale (the container refuses only older)');
   assert.equal(nextPolledRate(null, { rate: { usdPerVrsc: 0.4, asOf: new Date(now - HOUR).toISOString() } }, now, 24 * HOUR).status, 'ok');
@@ -1005,7 +1007,7 @@ test('item 9: the poller warns ONCE while the rate is stale, never logs it healt
   const outage = await captureLogs(() => cli.pollVrscRateOnce(fake, now));
   assert.equal(outage.some((l) => /stale|current again/i.test(l)), false, outage.join('\n'));
   // The platform updates the rate: one recovery line, then the normal healthy line each poll.
-  body = { usdPerVrsc: 0.42, source: 'manual', asOf: at(1), ttlSeconds: 300 };
+  body = { usdPerVrsc: 0.42, source: 'manual', asOf: at(0.25), ttlSeconds: 300 };
   const fresh = await captureLogs(async () => { for (let i = 0; i < 3; i++) await cli.pollVrscRateOnce(fake, now); });
   assert.equal(fresh.filter((l) => /current again/i.test(l)).length, 1, fresh.join('\n'));
   assert.equal(fresh.filter((l) => /VRSC\/USD = 0\.42/.test(l)).length, 3);

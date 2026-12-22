@@ -121,10 +121,11 @@ test('R2: the txid is queued BEFORE the first submit (a crash in between loses n
   assert.deepEqual(queue(), {}, 'recorded at once: nothing left queued');
 });
 
-test('R3: ALREADY_SUBMITTED ends the queue; a network failure and a 503 keep it', async () => {
-  for (const [first, kept] of [[j41Error(409, 'ALREADY_SUBMITTED'), false], [new Error('fetch failed'), true], [j41Error(503, 'RETRY'), true], [j41Error(429, 'RATE_LIMITED'), true], [j41Error(401, 'UNAUTHORIZED'), true]]) {
+test('R3: ALREADY_SUBMITTED ends the queue only when J41 names this txid; a network failure and a 503 keep it', async () => {
+  for (const [first, kept, onFile] of [[j41Error(409, 'ALREADY_SUBMITTED'), false, TX('1')], [j41Error(409, 'ALREADY_SUBMITTED'), true, null], [new Error('fetch failed'), true], [j41Error(503, 'RETRY'), true], [j41Error(429, 'RATE_LIMITED'), true], [j41Error(401, 'UNAUTHORIZED'), true]]) {
     reset();
     const j = fakeJ41([first]);
+    if (onFile) j.client.getDispute = async () => ({ data: { id: 'disp-1', refund_txid: onFile } });
     const sends = []; const state = makeState(j, sends);
     fs.writeFileSync(LEDGER, JSON.stringify(approved(), null, 2));
     await quiet(() => drainPendingRefunds(state));

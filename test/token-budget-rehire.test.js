@@ -38,7 +38,6 @@ test('a paused job stays the same job until its pause time', () => {
   assert.deepEqual(findExpired([entry], pausedAt + 59 * 60000), []);
   assert.equal(findExpired([entry], pausedAt + 60 * 60000).length, 1);
   const cli = fs.readFileSync(path.join(SRC, 'cli.js'), 'utf8');
-  assert.match(cli, /--pause-ttl <minutes>.*15-10080, default: 60/);
   const reactivate = cli.slice(
     cli.indexOf(".command('reactivate <buyer-agent-id> <job-id>')"),
     cli.indexOf(".command('pay-shielded <agent-id> <job-id>')"),

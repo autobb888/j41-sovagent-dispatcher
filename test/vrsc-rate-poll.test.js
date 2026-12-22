@@ -15,7 +15,7 @@ const { getVrscUsdRate } = require('../src/token-budget');
 // real time the rate was set, and answers 503 RATE_UNAVAILABLE when that time is unknown. The
 // poller stamped every rate with its own poll time, so a rate set weeks ago looked fresh, and it
 // kept the last rate after the platform said it had none. The cache now carries the platform's
-// asOf (its age is what the container's 24h staleness check measures), and a 503 clears it.
+// asOf (its age is what the container's staleness check measures), and a 503 clears it.
 
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
 const SET_AT = '2026-12-06T08:00:00.000Z';
@@ -25,7 +25,7 @@ const http = (statusCode, code) => ({ error: Object.assign(new Error(`HTTP ${sta
 test('a good rate is cached with the platform asOf, not the poll time', () => {
   const r = nextPolledRate(null, ok(), NOW);
   assert.equal(r.status, 'ok');
-  assert.deepEqual(r.next, { usdPerVrsc: 0.47, at: Date.parse(SET_AT) });
+  assert.deepEqual(r.next, { usdPerVrsc: 0.47, at: Date.parse(SET_AT), source: 'manual', neverStale: false });
 });
 
 test('a 503 RATE_UNAVAILABLE clears the cached rate (the platform has no rate)', () => {
@@ -54,7 +54,7 @@ test('a rate with no usable asOf is not cached (unknown age fails closed)', () =
 
 test('an asOf in the future is refused; clock skew within a minute is clamped to now', () => {
   assert.equal(nextPolledRate(null, ok({ asOf: new Date(NOW + 10 * 60_000).toISOString() }), NOW).next, null);
-  assert.deepEqual(nextPolledRate(null, ok({ asOf: new Date(NOW + 30_000).toISOString() }), NOW).next, { usdPerVrsc: 0.47, at: NOW });
+  assert.deepEqual(nextPolledRate(null, ok({ asOf: new Date(NOW + 30_000).toISOString() }), NOW).next, { usdPerVrsc: 0.47, at: NOW, source: 'manual', neverStale: false });
 });
 
 test('an empty or non-positive rate is not cached', () => {
@@ -78,7 +78,7 @@ test('cli: a poll caches the platform asOf, judged at the poll\'s own clock, and
   const cli = require('../src/cli.js');
   cli._resetVrscRatePoll();
   const pollAt = Date.parse('2020-01-01T12:00:00.000Z'); // far from the wall clock on purpose
-  const asOf = '2020-01-01T11:00:00.000Z';
+  const asOf = '2020-01-01T11:45:00.000Z'; // inside the 30 min a live rate lasts
   let body = { usdPerVrsc: 0.42, asOf, source: 'manual', ttlSeconds: 120 };
   const fake = { async getVrscUsdRate() { if (body instanceof Error) throw body; return body; } };
   const lines = [];
@@ -88,7 +88,7 @@ test('cli: a poll caches the platform asOf, judged at the poll\'s own clock, and
   try { nextMs = await cli.pollVrscRateOnce(fake, pollAt); } finally { Object.assign(console, orig); }
   assert.equal(nextMs, 120_000, 'polls again after the platform ttl');
   assert.ok(lines.some((l) => /VRSC\/USD = 0\.42/.test(l)), lines.join('\n'));
-  assert.ok(!lines.some((l) => /stale/i.test(l)), 'an hour old at the poll\'s clock is current');
+  assert.ok(!lines.some((l) => /stale/i.test(l)), '15 minutes old at the poll\'s clock is current');
   const env = cli.buildContainerEnv({ id: 'job-rate' }, { id: 'agent-rate', identity: 'rate@' }, {}, 'canary', path.join(TEST_HOME, 'job'), path.join(TEST_HOME, 'keys.json'));
   assert.equal(env.J41_VRSC_USD_RATE, '0.42');
   assert.equal(env.J41_VRSC_USD_RATE_AT, String(Date.parse(asOf)), 'stamped with the platform asOf, not the poll time');

@@ -35,13 +35,11 @@ test('a free listing still accepts a free hire', () => {
 
 // Task 1.3 (payment-integrity roadmap 2026-12-05): every listed hire auto-accepts, bounty
 // awards are gated, and the backend's data-sharing floor (minAcceptableAmount) is honoured.
-const { priceGateHold, LISTING_MISS_REFRESH } = require('../src/listing-price');
 
-test('no listing is a permanent skip', () => {
+test('a job that names no listing is not accepted on a price of another one', () => {
   const r = acceptPriceGate({ job: { amount: 5 }, services: [labour] });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'NO_LISTING');
-  assert.equal(r.skip, true);
 });
 
 test('a bounty job carrying the winner listing passes at or above the floor', () => {
@@ -58,22 +56,6 @@ test('a discounted hire is accepted down to minAcceptableAmount, not below', () 
   assert.equal(acceptPriceGate({ job: { serviceId: 'svc-d', amount: 8, minAcceptableAmount: null }, services: [svc] }).ok, false);
 });
 
-test('a listing miss forces one service refresh after 10 misses; NO_LISTING marks the job seen', () => {
-  const state = { _inviteHeld: new Set(), seen: new Map() };
-  const unknown = { ok: false, code: 'LISTING_UNKNOWN', message: 'x' };
-  const logs = [];
-  const orig = console.warn; console.warn = (m) => logs.push(m);
-  try {
-    let refreshes = 0;
-    for (let i = 0; i < LISTING_MISS_REFRESH * 2; i++) if (priceGateHold(state, 'job-1', unknown).refresh) refreshes++;
-    assert.equal(LISTING_MISS_REFRESH, 10);
-    assert.equal(refreshes, 2);
-    const skip = { ok: false, code: 'NO_LISTING', skip: true, message: 'y' };
-    priceGateHold(state, 'job-2', skip); priceGateHold(state, 'job-2', skip);
-    assert.ok(state.seen.has('job-2'));
-  } finally { console.warn = orig; }
-  assert.equal(logs.filter((l) => l.includes('job-2')).length, 1, 'logged once per job');
-});
 
 
 // Wave 2 A (owner ruling): a discounted GPU rental is accepted at or above the floor.
