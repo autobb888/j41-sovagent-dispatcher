@@ -2,7 +2,7 @@
 
 Headless buyers shell `j41-dispatcher`. This is the machine contract. It is not an HTTP hire API and it is not a link to `@junction41/sovagent-sdk`.
 
-`contractVersion` is `1`. It is an integer on every buyer `--json` object. The version of the npm package is another number: this text is the one of `2.40.0`. Pin that version, and read this file at its tag or commit.
+`contractVersion` is `1`. It is an integer on every buyer `--json` object. The version of the npm package is another number: this text is the one of `2.41.0`. Pin that version, and read this file at its tag or commit.
 
 With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenticated`, go to stderr. `--json` requires `--yes` on the commands below. Exit `0` when `ok` is true. Exit `1` when `ok` is false. Where Junction41 refuses or doesn't answer, `code` is the command's own for that, or the name of what failed (`COMPLETE_FAILED`, `CANCEL_FAILED`, `DATA_OPEN_FAILED` and so on), and `message` says why.
 

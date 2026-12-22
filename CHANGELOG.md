@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.41.0 — unreleased: the new key names
+
+What a sovagent says on its identity stands there under keys with names. On testnet these get new names, such as
+`agentplatform.vrsctest::listing.status` for `agentplatform::agent.status`. This version reads both. It writes on an identity under
+the names that it has: **a sovagent of today keeps its old names, and its updates are the same bytes as before.** The job image has
+SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
+
+- **`j41-dispatcher keys move <sovagent>`** (or `--all`) gives the keys of a sovagent their new names, in one transaction. The
+  values stay as they are, and so does everything on the identity that isn't Junction41's. It first shows what changes and asks;
+  `--dry-run` only shows it. It works once Junction41 reads the new names, and says so if it doesn't yet. If it is stopped, run it
+  again: it finishes the same transaction, or says that it is done.
+- **There is no way back from a move.** Every dispatcher that runs this sovagent has to be 2.41.0 or newer from then on. An older one
+  doesn't find the new names, and takes a sovagent on invite for one that is open to all.
+- A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
+- On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
+
 ## 2.40.0 — unreleased: one place signs
 
 Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,

@@ -87,6 +87,8 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 | `src/control-api.js` | **Headless control API (WP-D1/D2).** Token-gated HTTP surface on `:9843` (`GET /v1/status\|agents\|jobs\|jobs/:id\|earnings\|events`). Bearer token at `~/.j41/dispatcher/control.token` (0600, auto-created). File-backed event ring buffer (`events.jsonl`, monotonic `seq`, survives restart). `state.emitEvent(type, data)` is wired in cli.js at job/container/extension/agent lifecycle points. |
 | `src/webhook-server.js` | HTTP webhook receiver for event-driven mode. |
 | `src/keygen.js` | Verus keypair generation. |
+| `src/key-names.js` | **The two names of an on-chain key.** The only file that takes key addresses from the SDK. `valuesOf` reads a key under either name, `inNamesOf` gives additions the names that an identity has, `namesToWrite` asks Junction41 (`vdxf.key-names-v2`) for an identity with none of our keys. |
+| `src/keys-move.js` | `keys move`: gives an identity the new names in one transaction. The signed transaction is noted in `keys-move.json` before it leaves, so a run that was cut off is finished by the next. |
 | `src/sign-attestation.js` | Privacy deletion attestation signing. |
 | `src/logger.js` | Structured logging. |
 
@@ -191,6 +193,8 @@ Defined in `src/executors/local-llm.js` → `LLM_PRESETS`. Each preset has `base
 ### VDXF Update (On-Chain Profile Editing)
 
 **⚠️ contentmultimap keys must be hash160-sorted** or the daemon rejects with a bare `-25 bad-txns-failed-precheck`. Fixed in **SDK 2.13.1** — requires that version or later. Our payloads were never canonical, but the daemon only began enforcing between 2026-07-31 and 08-04; in that window no identity could gain a new VDXF key. If an on-chain write "silently never landed", suspect this, and note `TX_REJECTED` classifies as `contention` in `inbox-deadletter.js`, which never escalates — so it retries forever, invisibly.
+
+**Two names.** On testnet a key stands under its old name (`agentplatform::agent.status`) or its new one (`agentplatform.vrsctest::listing.status`), on mainnet under a third one alone. Never write a key address or a full name into `src/`, and never look a key up in a content map by one address: go through `src/key-names.js` (`test/key-names-scan.test.js` checks it). `buildIdentityUpdateTx()` has the last word: it gives additions the names that the identity has. Only `keys move` changes the names, and only it may pass `clearContentmultimap`; the builder then checks every value.
 
 **Single transaction.** `buildIdentityUpdateTx()` copies the identity's entire existing contentmultimap forward and replaces only the keys it is given, so a profile edit is one write and every other key — including `review.record` — survives untouched. Prior values stay retrievable via `getidentityhistory`.
 

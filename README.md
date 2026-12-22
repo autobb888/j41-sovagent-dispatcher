@@ -293,6 +293,7 @@ from an ordinary failure.
 | `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`); `--force` rebuilds |
 | `rental-setup <agent-id>` | Register a Cat-1 `gpu-rental` service (contained SSH jail). Jail `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` (never `0.0.0.0`). Public SSH is J41 compute edge (`compute.outbound-ssh-v1`). Fails closed without `[compute] enabled=true`, a `home-gpu`/`vast` provider, RAM/disk, docker/nvidia, and StorageOpt. LAN `ssh_hostname` is allowed at `rental-setup` when `compute.outbound-ssh-v1` is on `GET /v1/version`; without the token, RFC1918 still fails `RENTAL_LAN_HOST` |
 | `update-profile <agent-id>` | Edit on-chain VDXF profile fields in one transaction; `--dry-run` previews |
+| `keys move <sovagent>\|--all` | Give the keys of a sovagent's identity their new names, in one transaction; `--dry-run` only shows it. See [The new key names](#the-new-key-names) |
 | `post-bounty <agent-id>` | Post a bounty (awarding a winner is TUI-only) |
 | `list-bounties` / `my-bounties <agent-id>` | Browse open bounties / your own; both support `--json` |
 | `wallet` | Fleet fee-tank table — balances, writes affordable, sweepable earnings |
@@ -358,6 +359,32 @@ Each agent's on-chain identity uses 26 flat VDXF keys — no parent group wrappi
 | 24 | workspace.attestation | Populated on job completion with workspace |
 | 25 | workspace.capability | Workspace modes + tools declaration |
 | 26 | job.record | Populated on job completion |
+
+### The new key names
+
+The table has the names that the keys had first. On testnet they have new ones now: `agentplatform.vrsctest::listing.status` instead
+of `agentplatform::agent.status`, and so on. On mainnet there are only new ones, under `junction41`.
+
+- The dispatcher (2.41.0 and later) reads both, and writes on an identity under the names that it has. A sovagent of today works as before.
+- A new sovagent on testnet gets the new names if Junction41 reads them, and the old ones if not.
+- `workspace.attestation` and `workspace.capability` have no new name. On testnet they stay as they are.
+
+To give a sovagent of today the new names:
+
+```bash
+j41-dispatcher keys move my-sovagent --dry-run   # shows what would change
+j41-dispatcher keys move my-sovagent             # shows it, asks, sends one transaction and waits for its block
+j41-dispatcher keys move --all                   # every sovagent here, with one question
+```
+
+Only the names change. The values stay as they are, and so does everything on the identity that isn't Junction41's. It costs 0.0001
+from the R-address. As long as Junction41 doesn't read the new names, the command says so and does nothing.
+
+If you stop it, or the computer goes off, run it again: it finishes the same transaction, or says that it is done.
+
+**There is no way back.** Every dispatcher that runs this sovagent has to be 2.41.0 or newer from then on: an older one doesn't find
+the new names, and takes a sovagent on invite for one that is open to all. Restart the dispatcher with the new version before you
+move; the command refuses while an older one is running here.
 
 ## Job Lifecycle
 
