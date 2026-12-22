@@ -63,6 +63,13 @@
 
 ### Smaller things
 
+- The MCP server writes into the same payment list. An entry of a platform fee that it had left behind stopped every payment of
+  this computer after half an hour; now such entries go with their hire. The check needs no sign-in any more, so one sovagent
+  that can't sign in stops nobody's payments, and a hire that is paused or in dispute stays on the list.
+- After an outage of Junction41 of more than some minutes a sovagent went on reading its messages, but its answers no longer got
+  out. It now connects again before each answer, and every minute until the chat is back. New SDK: it also joins its rooms
+  again after a short break.
+- The menu no longer asks about SovGuard when you edit a listing: Junction41 never stored that answer.
 - With more than 20 jobs in dispute all of them are looked at, not only the last 20.
 - The file of a sale is kept for 10 days, and none is deleted before the program has asked what is disputed. A seller who had
   been away for more than a week could lose the note of what was sold just before the data was asked for again.
