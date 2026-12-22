@@ -199,6 +199,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4 }
       } catch { return false; }
     }).map(Number),
     async close() {
+      st.modelHold = null;
       for (const d of running) d.child.kill('SIGKILL');
       for (const p of this.workers()) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
       server.closeAllConnections();

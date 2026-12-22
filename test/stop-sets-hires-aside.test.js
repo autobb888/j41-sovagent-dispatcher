@@ -103,8 +103,10 @@ test('kill -9 directly after the hires are on disk: the next start continues the
   assert.strictEqual(old.length, 1, 'its worker still waits for the model');
 
   s.buyerSays(A, 'and this one');
-  await s.start();
-  await until('the old worker to be gone', () => !s.workers().includes(old[0]));
+  const d2 = await s.start();
+  await until('the new worker to ask the model', () => s.st.prompts.filter((p) => p.asked === 'held').length === 2);
+  assert.ok(!s.workers().includes(old[0]), 'the old worker is gone: two would both answer');
+  assert.match(d2.out, /stopped the worker from before the stop/);
   s.st.modelHold = null;
   await answered(s, A, 'and this one');
   assert.strictEqual(answersTo(s, A, 'held'), 1);
@@ -235,16 +237,18 @@ test('a worker that is also sent SIGTERM while it leaves attests nothing and say
 test('the worker that continues a hire crashes: its next attempt still knows what was answered', async (t) => {
   const { s, d } = await live();
   t.after(() => s.close());
+  s.st.modelDelayMs = 3000;
   s.buyerSays(A, 'one');
-  await answered(s, A, 'one');
+  s.buyerSays(A, 'two'); // the answer to "one" stands after it in the chat
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'one'));
   await d.stop();
-  s.buyerSays(A, 'in the break');
+  s.st.modelDelayMs = 0;
   fs.writeFileSync(path.join(s.home, 'worker-dies'), '');
   const d2 = await s.start();
-  await answered(s, A, 'in the break');
+  await answered(s, A, 'two');
   assert.match(d2.out, /Retrying job/);
   await new Promise((r) => setTimeout(r, 9000));
-  for (const text of ['one', 'in the break', 'Write a haiku about rain']) assert.strictEqual(answersTo(s, A, text), 1, text);
+  for (const text of ['one', 'two', 'Write a haiku about rain']) assert.strictEqual(answersTo(s, A, text), 1, text);
   untouched(s, A);
 });
 

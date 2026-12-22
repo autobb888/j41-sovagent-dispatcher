@@ -270,6 +270,14 @@ test('no journal (an older worker): a message with work after it counts as answe
   assert.strictEqual(p.firstWorkDone, true);
 });
 
+test('the restart line is no work of the seller: a hire that has only that still gets its first piece of work', () => {
+  const { priorSellerWork, skipsFirstWork } = require('../src/job-agent.js');
+  const said = [msg('s1', SELLER, aj.SET_ASIDE_LINE, 5)];
+  assert.strictEqual(priorSellerWork(said, [SELLER]), false);
+  assert.strictEqual(skipsFirstWork({ status: 'in_progress', messages: said, speakerIds: [SELLER] }), false);
+  assert.strictEqual(priorSellerWork([msg('s2', SELLER, 'the haiku', 6)], [SELLER]), true);
+});
+
 test('a torn journal counts as none, and a folder that cannot be written costs only the memory', () => {
   const dir = jobDir();
   fs.writeFileSync(path.join(dir, aj.JOURNAL_NAME), '{"openedAt":1,"answ');
