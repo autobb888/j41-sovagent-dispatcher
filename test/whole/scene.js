@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildAgentContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { buildMultiPayment } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { until } = require('./rig');
 
 const DOOR = 8080;
@@ -53,8 +54,8 @@ function putFiles(seller, datasets) {
 
 /** `datasets publish`, and until Junction41 has read the catalog from the seller's door and found it on the chain. */
 async function publish(rig, seller, dbState = 'verified') {
-  const { code, out } = await seller.cli('datasets', 'publish', seller.who, '--yes');
-  if (code !== 0) throw new Error(`datasets publish ended with ${code}:\n${out.slice(-1500)}`);
+  const { code, out, err } = await seller.cli('datasets', 'publish', seller.who, '--yes');
+  if (code !== 0) throw new Error(`datasets publish ended with ${code}:\n${out.slice(-1500)}${err.slice(-1500)}`);
   rig.node.mine();
   return until('Junction41 to verify the catalog', async () => {
     const [row] = await rig.sql('SELECT c.* FROM dataset_catalogs c JOIN agents a ON a.id = c.agent_id WHERE a.verus_id = $1', [seller.iAddress]);
@@ -71,12 +72,37 @@ const untilStage = (rig, jobId, stage, ms) => until(`the sale to be ${stage}`, a
   return sale;
 }, ms);
 
-/** The JSON lines in a purchase's folder, or a file's bytes. */
-function savedIn(dir, name) {
-  const files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => fs.statSync(path.join(dir, f)).isFile());
-  const file = files.find((f) => (name ? f.endsWith(name) : f.endsWith('.jsonl')));
-  if (!file) throw new Error(`nothing saved in ${dir}: ${files.join(', ')}`);
-  return fs.readFileSync(path.join(dir, file));
+/** A command with --json that has to succeed: what it answered. */
+async function good(computer, ...args) {
+  const { code, json, err } = await computer.cli(...args, '--yes', '--json');
+  if (code !== 0 || !json.ok) throw new Error(`${args.join(' ')} ended with ${code}: ${JSON.stringify(json)}\n${err.slice(-800)}`);
+  return json;
 }
+const hire = (rig, buyer, seller, id, ...flags) => good(buyer, 'hire', buyer.who, seller.identity, '--dataset', id, ...flags);
+const pay = (buyer, jobId, ...flags) => good(buyer, 'pay', buyer.who, jobId, ...flags);
+const open = (buyer, jobId, ...flags) => good(buyer, 'data-open', buyer.who, jobId, ...flags);
+/**
+ * A payment as a phone makes it from the QR: the price and the fee in one transaction, from the buyer's own coins, without
+ * their dispatcher. Junction41 hears of it from the chain only.
+ */
+function payByPhone(rig, buyer, seller, { amount, fee }) {
+  const utxos = rig.node.methods.getaddressutxos({ addresses: [buyer.address] }).map((u) => ({ ...u, vout: u.outputIndex }));
+  const raw = buildMultiPayment({ wif: buyer.wif, network: 'verustest', utxos, outputs: [{ address: seller.iAddress, amount: Number(amount) }, { address: rig.fee.address, amount: Number(fee) }] });
+  return rig.node.methods.sendrawtransaction(raw);
+}
+/** Junction41, a seller with these datasets on sale whose dispatcher runs, and buyers with coins. */
+async function openShop(rig, datasets, ...buyers) {
+  await step('Junction41 starts', () => rig.j41.start());
+  const seller = dataSeller(rig, 'sue', datasets);
+  const people = buyers.map((who) => rig.createComputer(who));
+  await step('the seller is listed', () => seller.listed());
+  await step('the seller\'s dispatcher starts', () => seller.start());
+  await step('datasets publish, and Junction41 verifies the catalog', () => publish(rig, seller));
+  return [seller, ...people];
+}
+/** What Junction41 stores of a sale's data: the files' names. */
+const partsOf = (rig, jobId) => { try { return fs.readdirSync(path.join(rig.dataDir, 'data', 'sealed', jobId)); } catch { return []; } };
+/** The rows in a JSON Lines file. */
+const rowsIn = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
-module.exports = { DOOR, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, savedIn };
+module.exports = { DOOR, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, good, hire, pay, open, payByPhone, openShop, partsOf, rowsIn };

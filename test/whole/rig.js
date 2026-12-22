@@ -110,11 +110,12 @@ async function createDatabase(name) {
 // ── processes ───────────────────────────────────────────────────────────────
 
 /** A process of the rig. Its output goes to a file, and `said()` reads it. */
-function start(file, args, { cwd, env, log, stdin = 'ignore' }) {
+function start(file, args, { cwd, env, log, errors = log, stdin = 'ignore' }) {
   const from = fs.existsSync(log) ? fs.statSync(log).size : 0;
   const fd = fs.openSync(log, 'a', 0o600);
-  const child = spawn(process.execPath, [file, ...args], { cwd, env, stdio: [stdin, fd, fd] });
-  fs.closeSync(fd);
+  const fdErrors = errors === log ? fd : fs.openSync(errors, 'a', 0o600);
+  const child = spawn(process.execPath, [file, ...args], { cwd, env, stdio: [stdin, fd, fdErrors] });
+  for (const f of new Set([fd, fdErrors])) fs.closeSync(f);
   const p = { child, pid: child.pid, log, exited: null, said: () => fs.readFileSync(log).subarray(from).toString() };
   p.exit = new Promise((r) => { child.on('exit', (code, signal) => { p.exited = { code, signal }; r(p.exited); }); });
   /** Ends it, and waits until it is gone. */
@@ -241,21 +242,22 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       /** A command of its CLI, started. `out()` is what it said; it can be stopped. */
       command(...args) {
         const log = path.join(itsHome, `cli-${crypto.randomBytes(4).toString('hex')}.log`);
-        const p = start(path.join(code, 'src', 'cli.js'), args, { cwd: itsHome, env, log });
+        const p = start(path.join(code, 'src', 'cli.js'), args, { cwd: itsHome, env, log, errors: `${log}.err` });
         running.add(p);
         p.exit.then(() => running.delete(p));
-        return Object.assign(p, { out: p.said, name: `${who}: ${args.join(' ')}` });
+        return Object.assign(p, { out: p.said, err: () => fs.readFileSync(`${log}.err`, 'utf8'), name: `${who}: ${args.join(' ')}` });
       },
-      /** The same to its end. `json` is the last object that it printed, with --json. */
+      /** The same to its end. With --json, `json` is what it printed, which has to be one JSON object and nothing else. `err`: its stderr. */
       async cli(...args) {
         const p = c.command(...args);
         const timer = setTimeout(() => p.child.kill('SIGKILL'), 240_000);
-        const { code: status, signal } = await p.exit;
+        const { code, signal } = await p.exit;
         clearTimeout(timer);
-        const out = p.out();
-        let json = null;
-        for (let at = out.lastIndexOf('\n{'); !json && at >= -1; at = at < 0 ? -2 : out.lastIndexOf('\n{', at - 1)) { try { json = JSON.parse(out.slice(at + 1)); } catch { /* not from there */ } if (at === -1) break; }
-        return { code: status ?? signal, out, json };
+        const answer = { code: code ?? signal, out: p.out(), err: p.err(), json: null };
+        if (args.includes('--json')) {
+          try { answer.json = JSON.parse(answer.out); } catch { throw new Error(`${p.name} (${answer.code}) printed no JSON object alone: ${answer.out.slice(-800)}\n${answer.err.slice(-800)}`); }
+        }
+        return answer;
       },
       /** A client of the SDK that is signed in as this one, for what no command does. */
       async client() {
