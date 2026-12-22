@@ -50,6 +50,14 @@
 - `pay` and `pay-shielded` with `--yes` or `--json`, and `scripts/pay-jobs.js`, need `--amount` with what you agreed to, besides
   `--seller`, for a job that wasn't ordered on this computer. Without them a person sees the seller and the amount, and says yes.
 
+### Smaller things
+
+- Before you order a dataset, and before `datasets publish`, you read what is owed if the data turns out to be wrong.
+- `job-chat --wait` waits for the answer to your message: the seller's greeting and their first work for the order aren't taken
+  for it. If nothing else comes, you get that last line with `mayBeEarlier: true` and `timedOut: true`.
+- In local mode a job's own process no longer writes the job's record to the identity, where it collided with the review. The
+  dispatcher writes both, as it does with the signing broker.
+
 ### Data that was wrong comes a second time
 
 - When a buyer disputes the data of a sale and Junction41 finds it wrong, the seller's `start` sends it again by itself, once,
@@ -164,7 +172,8 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   - **Refunds that wait from before are checked too.** Orders from an older version have no note, so the node has to show who paid.
   - A buyer who paid from another wallet than their identity's is held: look at the payment, and decide.
 - **An access contract is signed only if its two addresses are right:** the seller's by the Verus node, also when you approved it,
-  and the platform fee's by this program. A wrong one ends it as `binding_mismatch` before anything is signed or paid.
+  and the platform fee's by this program. A wrong one ends it as `wrong_address` before anything is signed or paid, and
+  the owner reads which of the two it was. They aren't asked to approve "changed terms".
 - A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
 - A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. One that is missing is never replaced

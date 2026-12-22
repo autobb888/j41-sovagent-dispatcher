@@ -766,10 +766,17 @@ function createApprovals({
     const u = unconfirmedWith(known, r.seller);
     return u && u.text;
   }
-  /** Purchases that ended seller_unavailable in the last day for a payment of this buyer's: nothing to decide, only to say. */
+  /** Junction41 named an address that isn't whose it says. */
+  function wrongAddress(r) {
+    const { outcomeReason } = (buyer.listContracts() || []).find((c) => c.nonce === r.localId) || {};
+    return `Junction41 named an address ${outcomeReason === 'fee_address' ? 'for its fee that isn\'t the one this computer knows (fee_address under [platform] in config.toml)' : 'to pay this seller at that isn\'t the seller\'s, as the Verus node has it'}. `
+      + 'Nothing was signed or paid. Don\'t pay there in another way either, and tell Junction41\'s support.';
+  }
+  const NOTICES = { seller_unavailable: notPaidAgain, wrong_address: wrongAddress };
+  /** Purchases that ended in the last day for a payment of this buyer's, or for a wrong address: nothing to decide, only to say. */
   function notices() {
-    return [...reqs.values()].filter((r) => r.state === 'refused' && r.reason === 'seller_unavailable' && now() - Date.parse(r.updatedAt) < EXPIRE_MS)
-      .map((r) => ({ id: r.id, type: 'notice', harness: { id: r.harnessId, name: harnessName(r.harnessId) }, localId: r.localId, seller: r.seller, reason: r.reason, text: notPaidAgain(r) }))
+    return [...reqs.values()].filter((r) => r.state === 'refused' && Object.hasOwn(NOTICES, r.reason) && now() - Date.parse(r.updatedAt) < EXPIRE_MS)
+      .map((r) => ({ id: r.id, type: 'notice', harness: { id: r.harnessId, name: harnessName(r.harnessId) }, localId: r.localId, seller: r.seller, reason: r.reason, text: NOTICES[r.reason](r) }))
       .filter((n) => n.text);
   }
   function entry(r) {

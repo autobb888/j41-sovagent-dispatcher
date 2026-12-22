@@ -79,7 +79,7 @@ test('a failed check of the seller intake key → keycheck_failed, and no reques
 });
 
 for (const [name, opts] of [
-  ['Pay', { server: { pay: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ' } }],
+  ['Pay', { server: { pay: SELLER } }], // the seller's as well, but not the one that was approved
   ['termsHash in the text', { server: { termsHash: 'cd'.repeat(32) } }],
   ['termsHash in the catalog', { svc: { termsHash: 'cd'.repeat(32) } }],
 ]) {
@@ -96,10 +96,11 @@ for (const [name, opts] of [
 
 test('Junction41 names a thief\'s address from the start, or another one for its fee: nothing is signed or paid, whatever was approved', async () => {
   const THIEF = 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ';
-  for (const [server, binding, reason] of [[{ pay: THIEF }, { payAddress: THIEF }, 'pay_or_terms'], [{ feePay: THIEF }, {}, 'fee_address']]) {
+  // Not `binding_mismatch`: the seller's terms are as they were, and the owner isn't asked to approve them again.
+  for (const [server, binding, reason] of [[{ pay: THIEF }, { payAddress: THIEF }, 'pay_address'], [{ pay: THIEF }, {}, 'pay_address'], [{ feePay: THIEF }, {}, 'fee_address']]) {
     const t = await buyerWorld({ server });
     const { localId } = ask(t, { binding: { termsHash: TERMS_HASH, payAddress: PAY, ...binding } });
-    assert.equal(await t.engine.whenDone(localId), 'binding_mismatch');
+    assert.equal(await t.engine.whenDone(localId), 'wrong_address');
     assert.deepEqual([t.engine.listContracts()[0].outcomeReason, t.signed.length, t.posts.length, t.sends.length], [reason, 0, 0, 0]);
   }
 });
@@ -110,7 +111,7 @@ test('without a binding, the pay address must be the seller\'s own on chain', as
   assert.equal(await good.engine.whenDone(a.localId), 'active', 'the seller\'s primary address is its own');
   const bad = await buyerWorld({ server: { pay: 'RQ2bHbfnQBztrUEHC2ZY3s6bbBeBsTnFVZ' } });
   const b = ask(bad, { binding: undefined });
-  assert.equal(await bad.engine.whenDone(b.localId), 'binding_mismatch');
+  assert.equal(await bad.engine.whenDone(b.localId), 'wrong_address');
   assert.equal(bad.signed.length, 0);
 });
 

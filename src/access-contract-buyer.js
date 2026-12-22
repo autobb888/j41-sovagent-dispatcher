@@ -789,9 +789,8 @@ function createBuyerEngine({
   }
 
   // ── sign ───────────────────────────────────────────────────────────────────────────────────────────────────────
-  async function payAddressOk(rec, pay) {
-    if (rec.binding.payAddress && pay !== rec.binding.payAddress) return false;
-    // The approved address is one that Junction41 named, so it has to be the seller's by the Verus node all the same.
+  /** Is this address the seller's? The approved one is one that Junction41 named, so the Verus node is asked all the same. */
+  async function isSellers(rec, pay) {
     if (pay === rec.seller) return true;
     const who = chainAnswered(await keyChecker.checkIdentity(rec.seller));
     return who.ok === true && Array.isArray(who.state.primaryaddresses) && payableAddresses(rec.seller, who.state).includes(pay);
@@ -839,14 +838,14 @@ function createBuyerEngine({
       if (dataset && e && e.code === 'terms_unavailable') return finish(nonce, 'kind_not_available', 'terms_unavailable');
       throw e;
     }
-    if (!server || server.termsHash !== rec.binding.termsHash || !(await payAddressOk(rec, server.payAddress))) {
-      return finish(nonce, 'binding_mismatch', 'pay_or_terms');
-    }
+    if (!server || server.termsHash !== rec.binding.termsHash) return finish(nonce, 'binding_mismatch', 'pay_or_terms');
+    if (!(await isSellers(rec, server.payAddress))) return finish(nonce, 'wrong_address', 'pay_address');
+    if (rec.binding.payAddress && server.payAddress !== rec.binding.payAddress) return finish(nonce, 'binding_mismatch', 'pay_or_terms');
     // Every payment of this contract sends its fee there. The amount is worked out here (feeOf).
     const badFee = toSats(rec.fee) > 0n ? feeAddressProblem(server.feeAddress) : null;
     if (badFee) {
       log(`[contract] ${nonce.slice(0, 12)}… not signed: ${badFee}`);
-      return finish(nonce, 'binding_mismatch', 'fee_address');
+      return finish(nonce, 'wrong_address', 'fee_address');
     }
     let text;
     try {

@@ -13,6 +13,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
+const { REASONS } = require('../src/harness-events');
 const { defaultAlias, createApprovals, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS } = require('../src/harness-approvals');
 const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
 const { startControlApi } = require('../src/control-api');
@@ -174,6 +175,26 @@ test('a deny with a rule adds a deny rule; the next identical request is refused
   const b = await t.ap.submit('h1', ask());
   assert.deepEqual({ s: b.state, r: b.reason }, { s: 'refused', r: 'deny_rule' });
   assert.equal(t.buyer.calls.length, 0);
+});
+
+test('Junction41 named a wrong address: the owner reads that, and isn\'t asked to approve terms that haven\'t changed', async () => {
+  for (const [why, says] of [['pay_address', /isn't the seller's.*Nothing was signed or paid.*support/], ['fee_address', /for its fee.*Nothing was signed or paid.*support/]]) {
+    const t = setup();
+    const { requestId } = await t.ap.submit('h1', ask());
+    await t.ap.approve(requestId);
+    const { localId } = t.buyer.calls[0];
+    t.buyer.contracts = [{ nonce: localId, seller: SELLER, state: 'failed', outcome: 'wrong_address', outcomeReason: why, topups: [] }];
+    await t.buyer.finish(localId, 'wrong_address');
+    assert.deepEqual([t.ap.get(requestId).state, t.ap.get(requestId).reason], ['refused', 'wrong_address']);
+    assert.ok(t.events.some((e) => e.type === 'request.refused' && e.data.reason === 'wrong_address'));
+    assert.ok(REASONS.has('wrong_address'), 'a harness reads it too, and not `other`');
+    const [n, ...more] = t.ap.queue();
+    assert.deepEqual([n.type, n.id, more.length], ['notice', requestId, 0]);
+    assert.match(n.text, says);
+    assert.doesNotMatch(n.text, /terms/);
+    t.clock += EXPIRE_MS;
+    assert.deepEqual(t.ap.queue(), []);
+  }
 });
 
 test('each 1C outcome code reaches its request state; binding_mismatch returns the request to the queue with the new terms', async () => {
