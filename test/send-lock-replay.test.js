@@ -8,7 +8,8 @@
  *
  * The old reclaim renamed the gate away, checked what it had moved, and put a live peer's
  * gate back. While that gate was displaced the path was empty and a newcomer created its
- * own. Here each racer is a real process, and J41_TEST_GATE_PAUSE (read only under
+ * own. steal-gate.js never moves or removes a gate: an orphan stays, and its one successor
+ * path is raced for with O_EXCL. Here each racer is a real process, and J41_TEST_GATE_PAUSE (read only under
  * NODE_ENV=test) holds a chosen racer at a chosen point so the window is seconds wide.
  */
 const test = require('node:test');
@@ -16,8 +17,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { successorOf, DEFAULT_GATE_MAX_DEPTH } = require('../src/steal-gate.js');
 
 const RACER = path.join(__dirname, 'fixtures', 'lock-racer-gated.js');
 const DEAD_LOCK = () => `999999:${Date.now()}`;
@@ -34,12 +35,17 @@ function sandbox({ gate = DEAD_GATE } = {}) {
   return { home, locks, lockPath, gatePath };
 }
 
-/** The claim file name the dispatcher derives for the gate file now at gatePath. */
-function claimPathFor(gatePath) {
-  const st = fs.statSync(gatePath);
-  const raw = fs.readFileSync(gatePath, 'utf8');
-  const id = `${st.ino}:${st.mtimeMs}:${raw}`;
-  return `${gatePath}.reclaim.${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}`;
+/** `n` orphaned gates in a row (processes that died inside), as the takeover would leave them. */
+function orphanChain(root, n) {
+  const files = [];
+  let p = root;
+  for (let i = 0; i < n; i++) {
+    const raw = `${999900 + i}:${Date.now()}:orphan${i}`;
+    fs.writeFileSync(p, raw);
+    files.push(p);
+    p = successorOf(root, p, raw);
+  }
+  return files;
 }
 
 /**
@@ -128,9 +134,9 @@ async function runForced(expected, racers, { box: boxOpts, afterGo } = {}) {
 }
 
 test('replay: a contender that judged the orphan, then finds a LIVE gate there, stands down', async () => {
-  // A reclaims the orphan and sits in the section, having read the lock as stale.
+  // A goes past the orphan and sits in the section, having read the lock as stale.
   // B judged the same orphan dead before A moved, and acts on that judgement now: the
-  //   path holds A's live gate. B must touch nothing.
+  //   next path holds A's live gate. B must touch nothing.
   // D arrives while A is inside.
   // Before the fix B displaced A's gate, D created its own in the gap, and A and D both
   // took the lock.
@@ -142,33 +148,32 @@ test('replay: a contender that judged the orphan, then finds a LIVE gate there, 
   assert.deepEqual(r.result, { A: 'ACQUIRED', B: 'refused', D: 'refused' }, JSON.stringify(r));
   assert.equal(r.winners, 1);
   assert.equal(r.seen.lockPid, r.pids[0], 'the lock names the one winner');
-  assert.deepEqual(r.seen.files, ['job-race.lock'], 'no gate, claim or displaced-gate file is left behind');
+  assert.deepEqual(r.seen.files, ['job-race.lock', 'job-race.lock.steal'], 'only the lock and the orphan as it was: no gate of a racer is left');
 });
 
-test('replay: after removing the orphan, a newcomer that took the freed gate first keeps it', async () => {
-  // A removes the orphan and is held before creating its own gate. B takes the free path
+test('replay: a contender held after judging the orphan loses to a newcomer that took the next gate first', async () => {
+  // A judged the orphan and is held before creating its own gate. B takes that next path
   // with O_EXCL and sits in the section. A must not open B's gate; D must not get in.
   const r = await runForced('B', [
-    { name: 'A', delayMs: 0, pause: { 'after-unlink-orphan': 2400 } },
+    { name: 'A', delayMs: 0, pause: { 'after-judge': 2400 } },
     { name: 'B', delayMs: 1000, pause: { 'in-section': 3600 } },
     { name: 'D', delayMs: 3400 },
   ]);
   assert.deepEqual(r.result, { A: 'refused', B: 'ACQUIRED', D: 'refused' }, JSON.stringify(r));
   assert.equal(r.seen.lockPid, r.pids[1]);
-  assert.deepEqual(r.seen.files, ['job-race.lock']);
+  assert.deepEqual(r.seen.files, ['job-race.lock', 'job-race.lock.steal']);
 });
 
-test('replay: two contenders that both judged the orphan — only the claim holder reclaims it', async () => {
-  // A holds the claim (paused inside it). B reaches the claim while A has it: refused,
-  // and B must not have touched the orphan. D is refused too. A finishes and wins.
+test('replay: two contenders that both judged the orphan — only the one that made the next gate goes on', async () => {
+  // A has created the next gate and is held there. B and D meet a live gate: refused.
   const r = await runForced('A', [
-    { name: 'A', delayMs: 0, pause: { 'after-claim': 3000 } },
+    { name: 'A', delayMs: 0, pause: { 'gate-created': 3000 } },
     { name: 'B', delayMs: 1000 },
     { name: 'D', delayMs: 2000 },
   ]);
   assert.deepEqual(r.result, { A: 'ACQUIRED', B: 'refused', D: 'refused' }, JSON.stringify(r));
-  assert.deepEqual(r.seen.files, ['job-race.lock']);
-  assert.ok(!r.stderr[1].includes('LOCK BLOCKED'), 'a LIVE claim holder is not reported as a crash');
+  assert.deepEqual(r.seen.files, ['job-race.lock', 'job-race.lock.steal']);
+  assert.ok(!r.stderr[1].includes('LOCK BLOCKED'), 'a LIVE gate owner is not reported as a crash');
 });
 
 test('L-1 replay: a lock found ABSENT inside the gate is free, not stale — a plain acquirer that took it keeps it', async () => {
@@ -202,7 +207,7 @@ test('L-1: a lock found absent inside the gate, with nobody else there, is still
 
 test('stress: with every window widened, twelve staggered racers never produce two holders', async () => {
   // The pauses the re-review used to get 1 breach in 25 rounds on the old code.
-  const pause = { 'after-judge': 4, 'after-claim': 25, 'in-section': 40 };
+  const pause = { 'after-judge': 4, 'gate-created': 25, 'in-section': 40 };
   let roundsWithAWinner = 0;
   for (let round = 0; round < 8; round++) {
     const box = sandbox();
@@ -211,36 +216,29 @@ test('stress: with every window widened, twelve staggered racers never produce t
     assert.ok(r.winners <= 1, `round ${round + 1}: ${r.winners} processes believed they held the lock — LOCK BREACH ${JSON.stringify(r.result)}`);
     if (r.winners === 1) {
       roundsWithAWinner++;
-      assert.deepEqual(r.seen.files, ['job-race.lock'], `round ${round + 1}: leftover files`);
+      assert.deepEqual(r.seen.files, ['job-race.lock', 'job-race.lock.steal'], `round ${round + 1}: leftover files`);
     }
   }
   assert.ok(roundsWithAWinner > 0, 'no round produced a winner');
 });
 
-test('a process that died mid-claim blocks the lock, and says which files to remove', async () => {
-  // Fails closed: nobody may take over a dead claim (that would be unlink-then-create
-  // again). The operator is told the exact files and the command.
-  const box = sandbox();
-  const claimPath = claimPathFor(box.gatePath);
-  fs.writeFileSync(claimPath, '999997'); // a dead pid
-  const blocked = await run(box, [{ name: 'A' }, { name: 'B', delayMs: 300 }], () => ({
-    files: fs.readdirSync(box.locks).sort(),
-  }));
-  assert.equal(blocked.winners, 0, 'nothing is sent while the claim is unresolved');
-  assert.equal(blocked.seen.files.length, 3, 'the orphan, the claim and the stale lock are all left as found');
+test('too many orphaned gates in a row block the lock, and the report says which files to remove', async () => {
+  // Fails closed: nothing removes a gate it did not create. The operator is told the exact
+  // files and the command.
+  const box = sandbox({ gate: null });
+  const files = orphanChain(box.gatePath, DEFAULT_GATE_MAX_DEPTH);
+  const blocked = await run(box, [{ name: 'A' }, { name: 'B', delayMs: 300 }], () => fs.readdirSync(box.locks).length);
+  assert.equal(blocked.winners, 0, 'nothing is sent while the lock is blocked');
+  assert.equal(blocked.seen, DEFAULT_GATE_MAX_DEPTH + 1, 'the orphans and the stale lock are all left as found');
   const said = blocked.stderr[0];
   assert.match(said, /LOCK BLOCKED — refund send lock for job job-race/);
   assert.match(said, /nothing is sent for it meanwhile/);
-  assert.match(said, /pid 999997/);
-  assert.ok(said.includes(box.gatePath) && said.includes(claimPath), 'both file names are logged');
-  assert.ok(said.includes(`rm -f '${box.gatePath}' '${claimPath}'`), 'and the command that clears them');
+  assert.ok(files.every((f) => said.includes(f)), 'every file is named');
+  assert.ok(said.includes(`rm -f ${files.map((f) => `'${f}'`).join(' ')}`), 'and the command that clears them');
 
   // The operator runs that command: the lock is obtainable again.
-  const box2 = sandbox();
-  const claim2 = claimPathFor(box2.gatePath);
-  fs.writeFileSync(claim2, '999997');
-  fs.rmSync(box2.gatePath);
-  fs.rmSync(claim2);
+  const box2 = sandbox({ gate: null });
+  for (const f of orphanChain(box2.gatePath, DEFAULT_GATE_MAX_DEPTH)) fs.rmSync(f);
   const healed = await run(box2, [{ name: 'A' }, { name: 'B', delayMs: 50 }]);
   assert.equal(healed.winners, 1);
 });
@@ -248,7 +246,7 @@ test('a process that died mid-claim blocks the lock, and says which files to rem
 test('the pause hook does nothing outside NODE_ENV=test', () => {
   // The racer fixtures set NODE_ENV=test themselves, so prove the gate in this process:
   // with NODE_ENV unset and a 2-second pause requested, nothing waits.
-  const { testPause } = require('../src/gate-reclaim.js');
+  const { testPause } = require('../src/steal-gate.js');
   const prevEnv = process.env.NODE_ENV;
   const prevSpec = process.env.J41_TEST_GATE_PAUSE;
   process.env.J41_TEST_GATE_PAUSE = JSON.stringify({ here: 2000 });
@@ -272,5 +270,5 @@ test('the pause hook does nothing outside NODE_ENV=test', () => {
   const srcDir = path.join(__dirname, '../src');
   const readers = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js'))
     .filter((f) => fs.readFileSync(path.join(srcDir, f), 'utf8').includes('process.env.J41_TEST_GATE_PAUSE'));
-  assert.deepEqual(readers, ['gate-reclaim.js']);
+  assert.deepEqual(readers, ['steal-gate.js']);
 });

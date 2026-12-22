@@ -465,7 +465,7 @@ function takeOverStaleLock(lockPath, token, isStale, gateOpts = {}) {
     try {
       cur = String(fs.readFileSync(lockPath, 'utf8'));
     } catch (e) {
-      if (e && e.code === 'ENOENT') return publishExclusive(lockPath, token);
+      if (e && e.code === 'ENOENT') { testPause('in-section'); return publishExclusive(lockPath, token); }
       return false; // EACCES, EIO: doubt does not license a takeover
     }
     if (!isStale(cur)) return false;

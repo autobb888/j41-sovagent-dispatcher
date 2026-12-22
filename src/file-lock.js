@@ -28,7 +28,7 @@
  *
  * The takeover itself lives in steal-gate.js and is shared with `acquireSendLock`
  * and the send-history lock: three hand copies of it drifted apart, and all three
- * had the same gate-reclaim race (fix round 1). They still never share a lock
+ * had the same race around an orphaned gate (fix round 1). They still never share a lock
  * namespace: a bug in one money path must not be able to reach into another.
  */
 
