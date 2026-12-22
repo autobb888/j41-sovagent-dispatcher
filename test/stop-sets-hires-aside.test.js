@@ -247,3 +247,23 @@ test('the worker that continues a hire crashes: its next attempt still knows wha
   for (const text of ['one', 'in the break', 'Write a haiku about rain']) assert.strictEqual(answersTo(s, A, text), 1, text);
   untouched(s, A);
 });
+
+test('stopped in the middle of the first piece of work: the next worker does it, once, and greets nobody twice', async (t) => {
+  const s = await createStandin();
+  t.after(() => s.close());
+  s.st.modelHold = 'haiku';
+  s.addJob(A, { status: 'accepted' }); // Junction41 may say `accepted` through a whole hire
+  const d = await s.start();
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked.includes('haiku')), 45000);
+  assert.strictEqual((await d.stop()).code, 0); // the model does not answer within the bound
+  assert.match(d.out, /the next worker writes it/);
+  assert.strictEqual(answersTo(s, A, 'Write a haiku about rain'), 0);
+  s.st.modelHold = null;
+  await s.start();
+  await answered(s, A, 'Write a haiku about rain');
+  s.buyerSays(A, 'thanks');
+  await answered(s, A, 'thanks');
+  assert.strictEqual(answersTo(s, A, 'Write a haiku about rain'), 1);
+  assert.strictEqual(s.seller(A).filter((x) => /Introduce yourself/.test(x)).length, 1);
+  untouched(s, A);
+});

@@ -105,6 +105,7 @@ async function drainSetAside(state, deps) {
     const starting = state._startingJobs && state._startingJobs.size > 0 && now() < startingUntil;
     if (!leaving.length && !starting) break;
     for (const [jobId, a] of leaving) {
+      progress(jobId);
       let killed = false;
       try {
         if (!(await workerGone(jobId, a))) {
@@ -116,17 +117,20 @@ async function drainSetAside(state, deps) {
         await releaseWorker(jobId, a, { killed });
       } catch (e) {
         log.warn(`   ⚠️  ${id8(jobId)}: ${e.message}`);
-        if (!killed) continue;
+        if (!killed && now() < a._setAsideDeadline) continue;
       }
       (killed ? out.killed : out.left).push(jobId);
       if (state.active.get(jobId) === a) state.active.delete(jobId);
     }
-    progress(`${leaving.length} hire(s) being set aside`);
+    progress();
     await sleep(tickMs);
   }
   // Not written so far (a full disk may have room again): once more, and the rows of
   // active-jobs.json go only when the queue holds the jobs.
-  if (state._setAsideWritten === false) state._setAsideWritten = deps.persistQueue(state.reactivationQueue) === true;
+  if (state._setAsideWritten === false) {
+    state._setAsideWritten = deps.persistQueue(state.reactivationQueue) === true;
+    if (state._setAsideWritten) log.log('   The live hires are set aside on disk now, on the second try.');
+  }
   if (state._setAsideWritten !== false) persistActive();
   return out;
 }
