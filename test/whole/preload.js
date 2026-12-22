@@ -1,0 +1,77 @@
+'use strict';
+/**
+ * Loaded with `--require` into every process of the whole run: Junction41, both dispatchers, their workers and commands.
+ *
+ *  - The clock: `Date` runs J41_RIG_CLOCK's number of ms ahead of the computer's, and jumps when the rig writes another one.
+ *    Postgres does the same (rig.js), and the blocks of the stand-in node follow. Timers and performance.now() don't jump.
+ *  - No other computer: test/helpers/no-network.js.
+ *  - A seller's address is http://<name>.rig.test:8080 (a dispatcher refuses a listing on 127.0.0.1): those names are this
+ *    computer's. Junction41 in its test mode may fetch from 127.0.0.1:8080 and :3000 only, so J41_RIG_DOORS={"8080": <port>, …}
+ *    says where those lead, and each run has doors of its own.
+ *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it.
+ */
+const fs = require('node:fs');
+const Module = require('node:module');
+const net = require('node:net');
+
+require('../helpers/no-network');
+
+const { J41_RIG_CLOCK: clockFile, J41_RIG_DOORS: doorsText } = process.env;
+
+if (clockFile) {
+  const RealDate = Date;
+  const realNow = Date.now;
+  let ahead = 0;
+  let lookedAt = -Infinity;
+  const now = () => {
+    const at = performance.now();
+    if (at - lookedAt > 50) {
+      lookedAt = at;
+      try { ahead = Number(fs.readFileSync(clockFile, 'utf8')) || 0; } catch { /* being written */ }
+    }
+    return realNow() + ahead;
+  };
+  class RigDate extends RealDate {
+    constructor(...args) { if (args.length === 0) super(now()); else super(...args); }
+    static now() { return now(); }
+  }
+  // `Date()` without `new` gives a text.
+  globalThis.Date = new Proxy(RigDate, { apply: () => new RigDate().toString() });
+}
+
+const isRigName = (name) => /^[a-z0-9-]+\.rig\.test$/i.test(String(name));
+for (const dns of [require('node:dns').promises, require('node:dns/promises')]) {
+  const { resolve4, lookup } = dns;
+  dns.resolve4 = async (name, ...rest) => (isRigName(name) ? ['127.0.0.1'] : resolve4(name, ...rest));
+  dns.lookup = async (name, how, ...rest) => {
+    if (!isRigName(name)) return lookup(name, how, ...rest);
+    const found = { address: '127.0.0.1', family: 4 };
+    return how?.all ? [found] : found;
+  };
+}
+Module.syncBuiltinESMExports(); // for `import { resolve4 } from 'dns/promises'`
+
+if (doorsText) {
+  const doors = JSON.parse(doorsText);
+  const { connect } = net.Socket.prototype;
+  net.Socket.prototype.connect = function toDoor(...args) {
+    const o = Array.isArray(args[0]) ? args[0][0] : args[0];
+    if (o && typeof o === 'object') {
+      if (doors[o.port]) o.port = doors[o.port];
+      if (isRigName(o.host)) o.host = '127.0.0.1';
+    }
+    return connect.apply(this, args);
+  };
+}
+
+if (process.env.J41_RIG_DISPATCHER) {
+  const load = Module._load;
+  const fine = { success: true, passed: true, score: 10, mode: 'rig', log: [], checks: [] };
+  Module._load = function rigLoad(request, parent, isMain) {
+    if (request === '@junction41/secure-setup') return { setup: async () => fine, quickCheck: async () => fine };
+    if (request === 'dockerode') return function Docker() { throw new Error('the rig has no Docker'); };
+    const loaded = load.call(this, request, parent, isMain);
+    if (request !== 'child_process' && request !== 'node:child_process') return loaded;
+    return { ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)) };
+  };
+}
