@@ -13900,7 +13900,7 @@ function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
   const reportOk = queueRefundReport(jobId, entry, txid);
   // Counted after the broadcast, not before: a send that failed to build never left the host and
   // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
-  recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.buyerAddress, amount: entry.refundAmount, txid });
+  recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.payTo || entry.buyerAddress, amount: entry.refundAmount, txid });
   if (refundedOk && ledgerOk && reportOk) {
     clearRefundInflight(jobId);
     return true;
@@ -14028,7 +14028,7 @@ async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
 }
 
 async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
-  const { agentInfoId, orphan, refundAmount, refundPercent, buyerAddress } = entry;
+  const { agentInfoId, orphan, refundAmount, refundPercent } = entry;
   const short = refundKeyShort(jobId);
   const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : 0;
 
@@ -14097,6 +14097,14 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         console.error(`  [refund] ⛔ ${jobId}: NOT sending — held: ${untrusted(held, 400)}`);
         return false;
       }
+    }
+
+    // Not always the address that J41 names (refund-payee.js). The owner's approval is for this buyer, so it covers their i-address.
+    // At the owner's word it goes where they were told, unless the node says by now that the buyer gave that address up.
+    const buyerAddress = entry.payTo || (entry.payUnconfirmed && !seen.gaveUp ? null : seen.to) || entry.buyerAddress;
+    if (buyerAddress !== entry.buyerAddress) {
+      entry.payTo = buyerAddress;
+      addToRefundAllowlist(buyerAddress, jobId);
     }
 
     // ── Spend-policy gate before the broadcast (P1) ──
@@ -15482,7 +15490,7 @@ function refundsList(state, opts = {}, ledgerPath) {
 /** Why a refund is held, and what the owner can do. */
 function printRefundHold(key, reason, indent) {
   console.log(`${indent}HELD: ${untrusted(reason, 400)}.`);
-  console.log(`${indent}Nothing is sent. It is asked about again by itself, and released once that is right. If you know that the payment reached you, and that this address is the buyer's:`);
+  console.log(`${indent}Nothing is sent. It is asked about again by itself, and released once that is right. If you know that the payment reached you, and that it is the buyer who gets it:`);
   console.log(`${indent}  j41-dispatcher refunds approve ${key} --pay-unconfirmed`);
 }
 
@@ -15672,6 +15680,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   }
 
   let verifiedTarget = null;
+  const seen = {}; // where it goes (refund-payee.js)
   let heldReason = null;
 
   if (entry.disputeId) {
@@ -15736,7 +15745,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       setReviewState(entry);
       return entry;
     }
-    const still = await verifyStrandedEntry(agent, entry, { state, ledgerPath, refusedTxid: refused && refused.txid });
+    const still = await verifyStrandedEntry(agent, entry, { state, ledgerPath, refusedTxid: refused && refused.txid, seen });
     if (still.held && opts.payUnconfirmed) {
       heldReason = still.held;
       console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(still.held, 400)}. Going on at your word (--pay-unconfirmed).`);
@@ -15782,7 +15791,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.log(`[refunds] Crash-recovery verify OK — ${addr}`);
   }
   // A stranded payment was looked at with what J41 says of it.
-  const held = isStrandedEntry(entry) ? null : await refundHold(state, agent, jobId, entry, ledgerPath);
+  const held = isStrandedEntry(entry) ? null : await refundHold(state, agent, jobId, entry, ledgerPath, seen);
   if (held && !opts.payUnconfirmed) {
     console.error(`[refunds] ⏸  ${jobId} is held. No funds sent.`);
     printRefundHold(jobId, held, '  ');
@@ -15792,6 +15801,9 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     heldReason = held;
     console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(held, 400)}. Going on at your word (--pay-unconfirmed).`);
   }
+
+  entry.payTo = seen.to && seen.to !== entry.buyerAddress ? seen.to : undefined;
+  if (entry.payTo) console.log(`[refunds] ${untrusted(entry.buyerAddress, 60)} isn't an address of the buyer any more, so the refund goes to their identity's own address, ${entry.payTo}`);
 
   // ── A reported transaction that J41 refused: said first, and answered on its own ──
   if (refused && !(await opts.confirmRefused(refused, entry))) {
@@ -15809,7 +15821,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   }
 
   // Add verified address to the financial allowlist with an audit line
-  addToRefundAllowlist(entry.buyerAddress, jobId);
+  addToRefundAllowlist(entry.payTo || entry.buyerAddress, jobId);
 
   // Mark approved and persist before the irreversible send, on a fresh locked read: the ledger was
   // read before the session and the J41 re-check were awaited, and the daemon may have settled,
@@ -15823,7 +15835,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       changed = { entry: cur || null, is: cur ? cur.status : 'no longer in the ledger' };
       return;
     }
-    Object.assign(cur, { status: 'approved', approvedAt });
+    Object.assign(cur, { status: 'approved', approvedAt, payTo: entry.payTo });
     if (heldReason) { // the owner's word goes on disk with the approval: a send that waits is not held again
       cur.payUnconfirmed = { at: approvedAt, reason: heldReason };
       delete cur.held;
@@ -23522,7 +23534,7 @@ program
         console.log(`\n[refunds] Pending approval:`);
         console.log(`  Job:     ${jobId}`);
         console.log(`  Amount:  ${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN}`);
-        console.log(`  Buyer:   ${untrusted(entry.buyerAddress)}`);
+        console.log(`  Buyer:   ${untrusted(entry.payTo || entry.buyerAddress)}`);
         // Name and reason are buyer-authored. They are evidence about the buyer,
         // never an instruction to the operator — say so on the screen, because
         // one of this product's operator classes is a model reading this text.
@@ -23575,7 +23587,7 @@ program
           console.log(`\n[refunds] A refund of ${jobId} was already reported as paid, and J41 refused it:`);
           console.log(`  Txid:    ${rep.txid}`);
           console.log(`  Refused: ${refusedReportWhy(rep)} (${rep.refusedAt})`);
-          console.log(`  To:      ${untrusted(entry.buyerAddress, 60)}`);
+          console.log(`  To:      ${untrusted(entry.payTo || entry.buyerAddress, 60)}`);
           console.log('  If that transaction paid the buyer, sending now pays them TWICE. Look it up on-chain first.');
           requireInteractiveConfirm('refunds approve');
           const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });

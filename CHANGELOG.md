@@ -43,6 +43,8 @@
   nothing is paid. On mainnet there is no default: until you set `rpc_url`, Junction41 alone is asked.
 - A refund is also held if the Verus node doesn't say who made the payment, as for one from a private address, or if the payment
   is older than the order. `refunds list` says why, and `--pay-unconfirmed` sends that one at your word.
+- A buyer who changed their key gets a refund at their identity's own address. One who revoked their identity waits for your word,
+  and gets it there too. The key that they gave up is never paid.
 
 ### Data that was wrong comes a second time
 

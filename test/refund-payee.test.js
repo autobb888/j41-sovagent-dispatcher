@@ -67,13 +67,53 @@ test('it goes to the buyer whose order was taken, at their identity or at its ow
   assert.equal(await own.why(), null);
   assert.deepEqual(own.asked, [], 'their identity\'s own address is known without a question');
   assert.deepEqual(own.seen, { txids: [T1], got: 500000000n });
-  assert.equal(await scene({ entry: { buyerAddress: KEY_OF[BUYER] } }).why(), null);
-  assert.equal(await scene({ entry: { buyerAddress: KEY_OF[THIEF] } }).why(), `${KEY_OF[THIEF]} isn't an address of the buyer ${BUYER}, by ${NODE}`);
-  // An identity that takes two keys, or is revoked: none of them is paid.
-  for (const node of [{ minimumsignatures: 2 }, { revoked: true }]) {
-    assert.match(await scene({ node, entry: { buyerAddress: KEY_OF[BUYER] } }).why(), /isn't an address of the buyer/);
-    assert.equal(await scene({ node }).why(), null);
+  const theirKey = scene({ entry: { buyerAddress: KEY_OF[BUYER] } });
+  assert.deepEqual([await theirKey.why(), theirKey.seen.to], [null, KEY_OF[BUYER]]);
+  // Somebody else's address, or a key of theirs that can't spend alone: it goes to their identity's own address.
+  for (const [address, node] of [[KEY_OF[THIEF], {}], ['RKeyFromBefore', {}], [KEY_OF[BUYER], { minimumsignatures: 2 }]]) {
+    const s = scene({ node, entry: { buyerAddress: address } });
+    assert.deepEqual([await s.why(), s.seen.to], [null, BUYER], address);
   }
+  assert.equal(await scene({ node: { minimumsignatures: 2 } }).why(), null);
+});
+
+test('a buyer who revoked their identity: held, and at the seller\'s word it goes to the i-address, never to a key', async () => {
+  assert.equal(await scene({ node: { revoked: true } }).why(), null, 'their i-address is safe');
+  const s = scene({ node: { revoked: true }, entry: { buyerAddress: KEY_OF[BUYER] } });
+  assert.equal(await s.why(), `the buyer has revoked their identity, so somebody else may have the key of ${KEY_OF[BUYER]}. Only their i-address ${BUYER} is safe: they can spend what is there once they have recovered the identity. At your word it goes there`);
+  assert.equal(s.seen.to, BUYER);
+  // While nobody can say whose the address is, the seller's word sends it to the i-address too.
+  for (const source of [{ getIdentityNow: async () => { throw new Error('ECONNREFUSED'); } }, { getIdentityNow: undefined }]) {
+    const away = scene({ source, entry: { buyerAddress: KEY_OF[BUYER] } });
+    assert.ok(await away.why());
+    assert.equal(away.seen.to, BUYER);
+  }
+});
+
+test('a stranded payment is refunded where it came from, or Junction41 doesn\'t record it: held if that isn\'t the buyer\'s any more', async () => {
+  const of = (address, { then = KEY_OF[BUYER], ...more } = {}) => {
+    const s = scene({ entry: { legId: 'ext:1', strandedTxid: T2, refundAmount: 1, buyerAddress: address, orphan: { buyerVerusId: BUYER } }, key: 'stranded:ext:1', ...more });
+    s.o.entry.strandedJobId = s.id;
+    s.o.source.getIdentityAt = async (who, height) => { s.asked.push(height); return { primaryaddresses: [then] }; };
+    return s;
+  };
+  const good = of(KEY_OF[BUYER]);
+  assert.deepEqual([await good.why(), good.seen.to], [null, KEY_OF[BUYER]]);
+  // They had this key when they paid, and have another one now.
+  const changed = of('ROldKey', { then: 'ROldKey' });
+  assert.equal(await changed.why(), `the payment came from ROldKey, and that isn't the buyer's address any more. Only their i-address ${BUYER} is safe. At your word it goes there, but Junction41 doesn't record a refund of this payment at another address than it came from: show support its transaction`);
+  assert.deepEqual([changed.seen.to, changed.asked.includes(4981)], [BUYER, true], 'their keys at the payment\'s height');
+  const revoked = of(KEY_OF[BUYER], { node: { revoked: true } });
+  assert.match(await revoked.why(), /^the payment came from RBuyersKey, and the buyer has revoked their identity since, so somebody else may have that key\. Only their i-address/);
+  assert.equal(revoked.seen.to, BUYER);
+  // It came from a wallet that never was their identity's, as an exchange's: the seller asks them, and decides.
+  const wallet = of('RExchange');
+  assert.equal(await wallet.why(), `RExchange isn't an address of the buyer ${BUYER}, by ${NODE}`);
+  assert.deepEqual([wallet.seen.to, wallet.seen.gaveUp], [undefined, false], 'at their word it goes there');
+  // Nobody can say whether it was theirs: then it is treated as one that they gave up.
+  const unknown = of('RSomeKey', { source: { getTransaction: async () => null } });
+  assert.match(await unknown.why(), /^the payment came from RSomeKey, and that isn't the buyer's address any more/);
+  assert.equal(unknown.seen.to, BUYER);
 });
 
 test('Junction41 names another buyer than the one whose order was taken, or none', async () => {
@@ -262,8 +302,9 @@ async function quiet(fn) {
 
 test('refunds approve: the seller sees why it is held; --yes and --all send nothing, and only the word for that one refund does', async () => {
   const s = scene();
-  const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: KEY_OF[THIEF] }) });
-  const why = /isn't an address of the buyer/;
+  const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: THIEF }) });
+  s.job.buyerVerusId = THIEF;
+  const why = /names iThief\w+ as the buyer, and the order was taken from/;
   let asked = 0;
   const one = await quiet(() => cli.refundsApprove(state, s.id, { confirmFn: async () => { asked += 1; return true; } }));
   assert.match(one.text, why);
@@ -276,8 +317,47 @@ test('refunds approve: the seller sees why it is held; --yes and --all send noth
   const said = [];
   await quiet(() => cli.refundsApprove(state, s.id, { payUnconfirmed: true, confirmFn: async (entry) => { said.push(entry.held.reason); return true; } }));
   assert.match(said[0], why);
-  assert.deepEqual(sends, [[KEY_OF[THIEF], 5]]);
+  assert.deepEqual(sends, [[THIEF, 5]]);
   assert.equal(fs.readdirSync(path.join(DIR, 'paid-back')).length, 1, 'what the owner sends counts too');
+});
+
+test('a buyer who changed their key gets it at their i-address, whoever sends it and however often it is asked about', async () => {
+  const OLD = 'ROldKey';
+  const allowed = () => JSON.parse(fs.readFileSync(path.join(HOME, '.j41', 'financial-allowlist.json'), 'utf8')).permanent.map((e) => e.address);
+  const s = scene();
+  const one = program(s, { [s.id]: crash({ buyerAddress: OLD }) });
+  const shown = [];
+  const { text } = await quiet(() => cli.refundsApprove(one.state, s.id, { confirmFn: async (entry) => { shown.push(entry.payTo); return true; } }));
+  assert.match(text, /ROldKey isn't an address of the buyer any more, so the refund goes to their identity's own address, iC6b\w+/);
+  assert.deepEqual([one.sends, shown, read()[s.id].status], [[[BUYER, 5]], [BUYER], 'refunded']);
+  assert.ok(!allowed().includes(OLD), 'the old key is let through nowhere');
+
+  // They changed it after the approval, which was written by an older version.
+  const t = scene();
+  const later = program(t, { [t.id]: crash({ status: 'approved', buyerAddress: OLD }) });
+  fs.writeFileSync(path.join(HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: OLD, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
+  await quiet(() => cli.drainPendingRefunds(later.state));
+  assert.deepEqual([later.sends, read()], [[[BUYER, 5]], {}]);
+
+  // Revoked: only at the seller's word, and then to the i-address, also if the node is away by the time it is sent.
+  const u = scene({ node: { revoked: true } });
+  const gone = program(u, { [u.id]: crash({ buyerAddress: KEY_OF[BUYER] }) });
+  const held = await quiet(() => cli.refundsApprove(gone.state, u.id, { yes: true }));
+  assert.match(held.text, /revoked their identity/);
+  assert.deepEqual(gone.sends, []);
+  await quiet(() => cli.refundsApprove(gone.state, u.id, { payUnconfirmed: true, confirmFn: async () => { u.o.source.getIdentityNow = async () => { throw new Error('ECONNREFUSED'); }; return true; } }));
+  assert.deepEqual(gone.sends, [[BUYER, 5]]);
+
+  // At the seller's word for another reason, to a key that is theirs. By the time it is sent it isn't any more.
+  const v = scene();
+  v.txs[T1].confirmations = 5;
+  const last = program(v, { [v.id]: crash({ buyerAddress: KEY_OF[BUYER] }) });
+  await quiet(() => cli.refundsApprove(last.state, v.id, { payUnconfirmed: true, confirmFn: async (entry) => {
+    shown.push(entry.payTo);
+    v.o.source.getIdentityNow = async (who) => ({ iAddress: who, name: null, state: { primaryaddresses: ['RNewKey'], minimumsignatures: 1, revoked: false } });
+    return true;
+  } }));
+  assert.deepEqual([shown, last.sends], [[BUYER, undefined], [[BUYER, 5]]]);
 });
 
 test('an approved refund that the drain sends is looked at again: held while the node is away, and sent once it answers', async () => {
@@ -325,8 +405,9 @@ test('a payment for an access contract isn\'t returned for a job; and what can\'
 
 test('the sweep asks about refunds that nobody has looked at, so that `refunds list` shows it before anybody approves', async () => {
   const s = scene();
-  const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: KEY_OF[THIEF] }) });
+  const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: KEY_OF[BUYER] }) });
+  s.o.source.getIdentityNow = async (who) => ({ iAddress: who, name: null, state: { primaryaddresses: [KEY_OF[BUYER]], minimumsignatures: 1, revoked: true } });
   await quiet(() => cli.sweepStrandedRefunds(state));
-  assert.match(read()[s.id].held.reason, /isn't an address of the buyer/);
+  assert.match(read()[s.id].held.reason, /has revoked their identity/);
   assert.deepEqual(sends, []);
 });

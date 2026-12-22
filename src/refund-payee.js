@@ -5,7 +5,9 @@
  * (a refund of an access contract has a check of its own, contract-refund-check.js):
  *
  *  - the buyer is the one whose order was taken here. The program notes them before it signs for the order (`taken`, job-parties.js);
- *  - the address is theirs by the Verus node that this computer asks: their identity's own, or one that a single key of it controls;
+ *  - the address is theirs by the Verus node that this computer asks: their identity's own, or one that a single key of it controls.
+ *    Otherwise it goes to the identity's own, as payments do (seller-address.js): a key that the buyer gave up is never paid.
+ *    One who revoked their identity is held, and at the seller's word it goes there too;
  *  - that node shows the payment: to this seller, from this buyer, for no other job and no access contract, and made after the
  *    order was taken. A payment that doesn't say who made it, as one from a shielded note, is held too: that this buyer's order
  *    was taken here says nothing of who paid;
@@ -109,7 +111,8 @@ const paymentsOf = (job, extensions) => [...new Set([job.payment?.txid, ...exten
  * @param {(txid: string, since: number) => string|null} o.jobPaying - job-payment-notes.js
  * @param {(txid: string) => string|null} o.contractPaying - the access contract that a transaction paid for
  * @param {object} [o.run] - kept by the caller over many: that the node is away
- * @param {object} [o.seen] - gets the payments that this refund returns, for notePaidBack
+ * @param {object} [o.seen] - gets the payments that this refund returns, for notePaidBack, and `to`: the address that it goes to,
+ *   also at the seller's word (without one it is the address that Junction41 names). `gaveUp`: the other address isn't the buyer's any more
  * @returns {Promise<string|null>} why it is held, or null
  */
 async function refundPayeeHold({ dir, source, client, height, key, entry, own, jobPaying, contractPaying, run = {}, seen = {} }) {
@@ -135,6 +138,19 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     return found.state;
   }
 
+  /** Junction41 records the refund of a stranded payment only at the address that it came from. So it waits for the seller. */
+  async function holdLeg(to, buyer, state, txid) {
+    const safe = `Only their i-address ${buyer} is safe. At your word it goes there, but Junction41 doesn't record a refund of this payment at another address than it came from: show support its transaction`;
+    const hadIt = state.primaryaddresses.includes(to);
+    if (state.revoked && hadIt) hold(`the payment came from ${to}, and the buyer has revoked their identity since, so somebody else may have that key. ${safe}`);
+    const tx = !hadIt && txid && typeof source.getTransaction === 'function' ? await lookUp(txid) : null;
+    const confirmations = tx?.txid === txid ? Number(tx.confirmations) || 0 : 0;
+    const then = confirmations > 0 ? await ask(async () => source.getIdentityAt(buyer, await source.getHeight() - confirmations + 1)) : null;
+    if (!then || then.primaryaddresses.includes(to)) hold(`the payment came from ${to}, and that isn't the buyer's address any more. ${safe}`);
+    Object.assign(seen, { to: undefined, gaveUp: false }); // it never was a key of theirs, but another wallet that they paid from
+    hold(`${to} isn't an address of the buyer ${buyer}, by the Verus node that this computer asks`);
+  }
+
   async function lookUp(txid) {
     try { return await ask(() => source.getTransaction(txid)); } catch (e) {
       if (e instanceof Held) throw e;
@@ -157,8 +173,13 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
 
     const to = entry.buyerAddress;
     if (to !== buyer) {
+      seen.to = buyer; // until that node says that the other one is theirs
       if (typeof source.getIdentityNow !== 'function') hold(`whether ${to} is an address of the buyer ${buyer} can't be checked without a Verus node: set rpc_url under [chain] in config.toml`);
-      if (!payableAddresses(buyer, await stateOf(buyer)).includes(to)) hold(`${to} isn't an address of the buyer ${buyer}, by the Verus node that this computer asks`);
+      const state = await stateOf(buyer);
+      seen.gaveUp = !payableAddresses(buyer, state).includes(to);
+      if (!seen.gaveUp) seen.to = to;
+      else if (isLeg) await holdLeg(to, buyer, state, txids[0]);
+      else if (state.revoked) hold(`the buyer has revoked their identity, so somebody else may have the key of ${to}. Only their i-address ${buyer} is safe: they can spend what is there once they have recovered the identity. At your word it goes there`);
     }
 
     const sats = amountSats(entry.refundAmount);
