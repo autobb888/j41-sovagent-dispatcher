@@ -161,6 +161,7 @@ function wordsFor({ record, bought, price, notes }) {
     `To the seller: ${inCoins(price.amount)}`,
     ...(price.fee ? [`Junction41's fee: ${inCoins(price.fee)}`, `Total: ${inCoins(totalOf(price))}`] : []),
     ...warnings.map((note) => `Note: ${shown(note)}`),
+    ...(record.ifBad?.text ? [`If the data is wrong: ${printableText(record.ifBad.text, 1000)}`] : []),
   ];
 }
 

@@ -376,7 +376,7 @@ If something is in the way, such as a full disk or a Verus node that doesn't ans
 
 A buyer who paid too late, or twice, is owed that money. It appears in `j41-dispatcher refunds list`, like every other refund.
 
-**If a buyer complains about the data** within 7 days, they can let Junction41 check it. If it isn't what was sold, Junction41 asks for it once more, and your dispatcher answers by itself: it prepares the data again from the edition that was sold, and stores it. It has 24 hours for that, so keep it running, and don't delete `agents/<agentId>/datasets/`. If the right data doesn't come in time, or is wrong again, you owe the buyer the whole amount: `j41-dispatcher refunds list` shows it for you to approve, and you can't sell until it is returned. If nothing was found wrong, or nobody could check it, answer with `respond-dispute`, with `rejected` or `refund`. There is no `--action rework` for datasets, because all of that comes by itself.
+**If a buyer complains about the data** (`datasets publish` says it before you agree to it) within 7 days, they can let Junction41 check it. If it isn't what was sold, Junction41 asks for it once more, and your dispatcher answers by itself: it prepares the data again from the edition that was sold, and stores it. It has 24 hours for that, so keep it running, and don't delete `agents/<agentId>/datasets/`. If the right data doesn't come in time, or is wrong again, you owe the buyer the whole amount: `j41-dispatcher refunds list` shows it for you to approve, and you can't sell until it is returned. If nothing was found wrong, or nobody could check it, answer with `respond-dispute`, with `rejected` or `refund`. There is no `--action rework` for datasets, because all of that comes by itself.
 
 **Publishing a new edition doesn't disturb open orders.** `datasets publish` deletes old editions, but none that an open order needs, that was sold in the last 8 days, or that went off sale in the last 48 hours: it can be ordered for 24 hours more, and an order waits 24 hours for its answer.
 
@@ -393,7 +393,7 @@ j41-dispatcher hire <buyer-id> <seller> --dataset <id> --where color:eq:red --wh
 j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 ```
 
-1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, and are asked whether to order. Until then nothing is ordered.
+1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, what the seller owes you if the data is wrong, and are asked whether to order. Until then nothing is ordered.
 2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.
 3. **The data is ready** -- Now you have an hour to pay, with the command that `hire` names: `j41-dispatcher pay <buyer-id> <job-id>`. After that hour the order can still be completed for one more day. If the seller can't sell it, you read why and owe nothing.
 4. **The payment** -- First the command checks that what the seller stored is what you ordered, and that the seller signed for it. If not, nothing is paid. Then it pays the seller and the fee in one transaction, and waits until it is confirmed. From then on the data is yours.

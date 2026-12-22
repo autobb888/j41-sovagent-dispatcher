@@ -6089,7 +6089,7 @@ program
   .command('job-chat <buyer-agent-id> <job-id>')
   .description('Signed labour job chat (not model grant chat). POST { content, signature, timestamp } over J41-CHAT|.')
   .requiredOption('--message <text>', 'Chat message')
-  .option('--wait', 'Poll getChatMessages until a seller line (max 180s)')
+  .option('--wait', 'Poll getChatMessages until the seller answers (max 180s). Their greeting and their first work for the order don\'t count as the answer')
   .option('--rating <n>', '1-5. Submits a review when the job is already delivered. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout')
@@ -6112,8 +6112,9 @@ program
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
     say(`✅ Sent signed job-chat on ${result.jobId}`);
-    if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
-    else if (reply) say(reply);
+    if (reply) say(reply);
+    if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
+    else if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
     let review = null;
     try {
       const job = await agent.client.getJob(result.jobId);
@@ -7471,7 +7472,7 @@ datasetsCmd
   .option('--new-row-key', 'Only when datasets/row-salt.key is lost or damaged and there is no backup: make a new one. The rows of editions published before can then no longer be proved, so sales of them that are not delivered yet will fail, and every published rows dataset needs a higher "edition"')
   .option('--yes', 'Send the update')
   .action(async (agentId, options) => {
-    const { buildLocalCatalog, askJunction41, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
+    const { buildLocalCatalog, askJunction41, ifWrongLine, runDatasetsPublish, entryPricingFor, datasetLine, DEFAULT_ENTRY_NAME } = require('./datasets-cli');
     const agentDir = path.join(AGENTS_DIR, agentId);
     if (!fs.existsSync(agentDir)) {
       console.error(`❌ Agent directory not found: ${agentDir}`);
@@ -7524,9 +7525,12 @@ datasetsCmd
           return agent.client;
         },
       });
-      try { agent?.stop?.(); } catch {}
       if (refused) console.error(`❌ ${refused.code}: ${refused.message}`);
-      else console.log(unasked ? `  ⚠️  ${unasked}` : '  Junction41 would accept it');
+      else {
+        console.log(unasked ? `  ⚠️  ${unasked}` : '  Junction41 would accept it');
+        console.log(`  ${await ifWrongLine(unasked ? null : agent?.client)}`);
+      }
+      try { agent?.stop?.(); } catch {}
       process.exit(refused ? 1 : 0); // a sign-in that is still waiting would keep this running
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -7545,6 +7549,7 @@ datasetsCmd
     let failed = false;
     try {
       await agent.authenticate();
+      console.log(await ifWrongLine(agent.client));
       const { buildIdentityUpdateTx } = require('./identity-update.js');
       const r = await runDatasetsPublish({
         client: agent.client, wif: keys.wif, network: J41_NETWORK, verusId: keys.iAddress, agentDir,

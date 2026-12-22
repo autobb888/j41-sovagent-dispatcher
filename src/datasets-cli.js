@@ -412,6 +412,19 @@ async function askJunction41({ client = null, signIn = async () => client, bytes
   ].join('\n'), { refusals }) };
 }
 
+/** What this program does when Junction41 finds a seller's data wrong. Junction41 says it with its numbers, once a dataset is for sale. */
+const IF_WRONG = 'If a buyer disputes an order and Junction41\'s check shows that the data isn\'t what you sold, this program sends the right data, once, in the time that Junction41 gives. If it doesn\'t come, or is wrong again, you owe the buyer the whole price back, and can\'t sell until it is returned.';
+
+/** The line for a seller, before they publish: what they agree to if their data is wrong. As buyers read it, if Junction41 answers. */
+async function ifWrongLine(client, timeoutMs = CHECK_TIMEOUT_MS) {
+  let text = null;
+  try {
+    const { data } = await within(timeoutMs, async () => client.getDatasets({ limit: 20 }));
+    text = printableText(data.find((d) => d.ifBad?.text).ifBad.text, 1000);
+  } catch { /* no dataset is for sale yet, or no answer */ }
+  return `If the data is wrong: ${text || IF_WRONG}`;
+}
+
 /**
  * Publish the agent's dataset catalog (see the file comment). `entryName` names the dataset entry (default: the
  * identity's one dataset entry, else a new one named DEFAULT_ENTRY_NAME). A new entry is priced by entryPricingFor;
@@ -713,6 +726,6 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
 }
 
 module.exports = {
-  buildLocalCatalog, askJunction41, runDatasetsPublish, runDatasetsList, datasetsListLines, datasetLine, entryInTx, publishedRecordPath, entryPricingFor,
+  buildLocalCatalog, askJunction41, ifWrongLine, runDatasetsPublish, runDatasetsList, datasetsListLines, datasetLine, entryInTx, publishedRecordPath, entryPricingFor,
   DEFAULT_ENTRY_NAME,
 };

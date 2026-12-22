@@ -154,6 +154,11 @@ test('before it signs it says what is bought, and for how much', async (t) => {
     ...head.slice(0, 4), 'Buy: the whole dataset', 'Price: 0.5', 'Size: 56,789 bytes',
     'To the seller: 0.5 VRSCTEST', 'Junction41\'s fee: 0.025 VRSCTEST', 'Total: 0.525 VRSCTEST',
   ]);
+  // What is owed if the data is wrong, as Junction41 says it. An older one says nothing of it.
+  all.view.ifBad = { sendAgainHours: 24, refundPercent: 100, text: `If it is wrong,\u001b[31m the seller owes you.${' Really.'.repeat(60)}` };
+  assert.equal((await linesBefore(world, { whole: true })).at(-1), `If the data is wrong: If it is wrong,?[31m the seller owes you.${' Really.'.repeat(60)}`);
+  all.view.ifBad = null;
+  assert.equal((await linesBefore(world, { whole: true })).at(-1), 'Total: 0.525 VRSCTEST');
   all.view.sellerName = null;
   assert.equal((await linesBefore(world, { whole: true }))[0], `Seller: ${world.agent.iAddress}`);
 });

@@ -2456,7 +2456,7 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     const J41Agent = class {
       async authenticate() { if (said() === 'never') await new Promise(() => { setInterval(() => {}, 1000); }); }
       stop() {}
-      client = { checkMyDatasetCatalog: async (bytes) => ({ ...said(), bytes: bytes.length }), getIdentityRaw: async () => { throw new Error('the chain was asked'); } };
+      client = { checkMyDatasetCatalog: async (bytes) => ({ ...said(), bytes: bytes.length }), getDatasets: async () => ({ data: said().listed }), getIdentityRaw: async () => { throw new Error('the chain was asked'); } };
     };
     Module._load = function stubbed(name, ...rest) {
       const real = load.call(this, name, ...rest);
@@ -2478,6 +2478,8 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     assert.equal(nobody.status, 0, nobody.text);
     assert.match(nobody.text, /catalog sha256 [0-9a-f]{64}/);
     assert.match(nobody.text, /could not check.*not registered/);
+    const OWED = /If the data is wrong: .*you owe the buyer the whole price back/;
+    assert.match(nobody.text, OWED, 'before the first dataset is for sale anywhere, this program says it');
 
     const key = testKey();
     fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: key.wif, address: key.address, identity: 'orchard.agentplatform@', iAddress: SELLER, kind: 'data' }), { mode: 0o600 });
@@ -2485,6 +2487,11 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     assert.equal(fine.status, 0, fine.text);
     assert.match(fine.text, /Junction41 would accept it/);
     assert.doesNotMatch(fine.text, /could not check/);
+    assert.match(fine.text, OWED);
+    // As Junction41 says it to buyers, before anything is written to the chain.
+    const listed = [{ ifBad: null }, { ifBad: { sendAgainHours: 12, refundPercent: 50, text: 'Half of it is owed after 12 hours.' } }];
+    assert.match(run({ ok: true, listed }).text, /If the data is wrong: Half of it is owed after 12 hours\./);
+    assert.match(run({ ok: true, listed }, '--yes').text, /If the data is wrong: Half of it is owed after 12 hours\.[^]*the chain was asked/);
     for (const args of [[], ['--yes']]) {
       const refused = run({ ok: false, refusals: FAULTS.slice(0, 1) }, ...args);
       assert.equal(refused.status, 1, refused.text);
