@@ -18,6 +18,7 @@ class J41Agent {
     if (!o.keyHolder) throw new Error('a session without a key handle');
     const sent = { push: (hex) => fs.appendFileSync(process.env.SENT, `${hex}\n`) };
     this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES) }), {
+      getBaseUrl: () => o.apiUrl,
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
       getAgent: async () => ({ status: 'active' }), getAgentServices: async () => ({ data: [] }), checkMyDatasetCatalog: async () => ({ ok: true }),
     });

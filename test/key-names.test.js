@@ -77,16 +77,21 @@ test('the first write of a sovagent: new names from a Junction41 that reads them
   assert.equal(asked, 1, 'and nobody is asked for it, nor for mainnet');
 });
 
-test('the SDK itself picks new names for an identity with none of our keys; the door still asks', async () => {
-  const key = lightKey({ id: 'a', wif: g.goldenWif(), network: 'verustest', newNames: async () => false });
+test('the SDK asks too, for an identity with none of our keys; what the door hears counts', async (t) => {
   const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-  const sent = [];
-  const client = {
-    getIdentityRaw: async () => ({ data: realIdentityData({}, key) }), getUtxos: async () => utxosFor(key),
-    getChainInfo: async () => ({ blockHeight: 100 }), broadcast: async (hex) => { sent.push(hex); return { txid: 'ab' }; },
-  };
-  await removeAndRewriteVdxfFields({ keyHolder: key, agent: { client }, identityName: 'a@', fieldsToUpdate: { profileWebsite: 'https://example.com' } });
-  assert.deepEqual(Object.keys(contentOf(sent[0])), [VDXF_KEYS.agent.profileWebsite]);
+  const server = require('node:http').createServer((req, res) => res.end(JSON.stringify({ version: '1', features: ['vdxf.key-names-v2'] })));
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  for (const [url, isNew] of [[`http://127.0.0.1:${server.address().port}`, false], ['http://127.0.0.1:9', true]]) {
+    const key = lightKey({ id: 'a', wif: g.goldenWif(), network: 'verustest', newNames: async () => isNew });
+    const sent = [];
+    const client = {
+      getBaseUrl: () => url, getIdentityRaw: async () => ({ data: realIdentityData({}, key) }), getUtxos: async () => utxosFor(key),
+      getChainInfo: async () => ({ blockHeight: 100 }), broadcast: async (hex) => { sent.push(hex); return { txid: 'ab' }; },
+    };
+    await removeAndRewriteVdxfFields({ keyHolder: key, agent: { client }, identityName: 'a@', fieldsToUpdate: { profileWebsite: 'https://example.com' } });
+    assert.deepEqual(Object.keys(contentOf(sent[0])), [at('listing.profile.website', isNew ? 'new' : 'before')]);
+  }
 });
 
 test('no answer from Junction41, or one without the feature, is a no', async (t) => {
