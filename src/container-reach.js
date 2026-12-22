@@ -17,13 +17,13 @@ function whyNotInContainer(env) {
   const kind = String(env.J41_EXECUTOR || 'local-llm').toLowerCase();
   const at = (what, url) => {
     const own = loopback(url);
-    return own && `its ${what} (${own}) is on this computer itself, and a job container can't reach that. Give it an https address. (Or: j41-dispatcher config --runtime local, and jobs run without a container.)`;
+    return own && `its ${what} (${own}) is on this computer itself, and a job container can't reach that. Give it an https address.`;
   };
   const model = () => at('model', env.J41_LLM_BASE_URL);
   if (kind === 'local-llm') return model();
   if (kind !== 'mcp') return at('executor', env.J41_EXECUTOR_URL);
   if (env.J41_MCP_COMMAND && !/^node\s+\/app\//.test(env.J41_MCP_COMMAND.trim())) {
-    return 'its MCP server is a command, and that program isn\'t in the job container. Use an MCP server with an https address. (Or: j41-dispatcher config --runtime local, and jobs run without a container.)';
+    return 'its MCP server is a command, and that program isn\'t in the job container. Use an MCP server with an https address.';
   }
   return (env.J41_MCP_COMMAND ? null : at('MCP server', env.J41_MCP_URL)) || model();
 }

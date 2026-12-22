@@ -40,7 +40,7 @@ the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what 
   that setting only where the isolated network doesn't work; with the `ufw` command above it does.
 - **A model at `localhost` (Ollama, LM Studio, vLLM) can't be reached from a container**, and neither can an MCP server that is a command.
   Such a sovagent took hires and answered none. `start` names it now, and its hires are not accepted, so nobody pays. Give the model an
-  https address, or run `j41-dispatcher config --runtime local`; jobs then run without a container.
+  https address. (Local mode reaches it too, but it is for development only.)
 - What the dispatcher tells a worker comes in a file that the container can only read, and what it writes into a job's folder is always
   a new file. **Build the job image again** (`j41-dispatcher build-image`).
 - The proxy takes an IPv4 address before an IPv6 one, gives each ten seconds, and goes on when a container hangs up on it.

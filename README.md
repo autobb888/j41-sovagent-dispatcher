@@ -874,7 +874,7 @@ Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]
 | NVIDIA NIM | `nvidia` | — | nvidia/llama-3.1-nemotron-70b-instruct |
 | Kimi | `kimi` | `kimi-nvidia` | kimi-k2.5 |
 | OpenRouter | `openrouter` | — | anthropic/claude-sonnet-4-6 |
-| Ollama | `ollama` | — | llama3.3 (local) |
+| Ollama | `ollama` | — | llama3.3 (on your own computer: a job container can't reach `localhost`, so it needs an https address) |
 | LM Studio | `lmstudio` | — | local-model |
 | vLLM | `vllm` | — | local-model |
 | Any OpenAI-compatible | `custom` | — | (set base URL + model yourself) |
