@@ -1907,7 +1907,6 @@ async function configureServicesScreen(inquirer) {
       // the edit otherwise); a rental or API listing keeps its own rule.
       const lengthKind = svc.serviceType || svc.service_type || ((svc._isApiEndpoint || svc.endpointUrl) ? 'api-endpoint' : null);
       const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: svc.turnaround || '1 hour', validate: turnaroundValidatorFor(lengthKind) }]);
-      const { newSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'newSovguard', message: 'Enable SovGuard protection?', default: svc.sovguard !== false && svc.sovguardEnabled !== false }]);
 
       // API endpoint services: optionally edit pricing + rate limits
       const isApiService = svc.serviceType === 'api-endpoint' || svc._isApiEndpoint || svc.endpointUrl;
@@ -1949,7 +1948,6 @@ async function configureServicesScreen(inquirer) {
             price: parseFloat(newPrice),
             category: newCategory,
             turnaround: newTurnaround,
-            sovguard: newSovguard,
           };
           if (isApiService) {
             updatePayload.serviceType = newServiceType || 'api-endpoint';

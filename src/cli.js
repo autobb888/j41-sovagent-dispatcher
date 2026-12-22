@@ -598,93 +598,19 @@ const {
 } = _spendPolicy;
 
 // ── Dispatcher-side allowlist sweep timer ──
-let dispatcherApiOutageSince = null;
 const DISPATCHER_SWEEP_INTERVAL = 10 * 60 * 1000; // 10 minutes
 
-function startDispatcherSweep(state) {
-  const timer = setInterval(async () => {
-    try {
-      const list = loadFinancialAllowlist();
-      if (list.active_jobs.length === 0) {
-        // No active job to probe the platform with. "Nothing to check" is NOT
-        // evidence the platform is up — clearing here on that basis would lift the
-        // kill switch during a real outage simply because the fleet happened to be
-        // idle, which is the normal state during an outage.
-        //
-        // But the clear must also not depend on `dispatcherApiOutageSince`, which is
-        // process-local and null in a fresh process: gating on it meant an outage
-        // spanning a restart could NEVER be lifted, deferring every refund
-        // fleet-wide forever while the operator was told it "clears automatically".
-        //
-        // So: probe explicitly, and only when a suspension is actually in force.
-        if (isFinanciallySuspended()) {
-          // Sessionless: `getChainInfo` is a public endpoint, so asking it costs no
-          // credentials. Routing the probe through `getAgentSession(state.agents[0])`
-          // made the whole fleet's financial suspension depend on ONE agent being
-          // able to authenticate — a revoked identity or a corrupt key on agent-1
-          // would hold every refund forever behind a now-durable flag, while the
-          // operator was told it clears automatically.
-          try {
-            const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-            await new J41Client({ app: APP, apiUrl: J41_API_URL }).getChainInfo();
-            dispatcherApiOutageSince = null;
-            setFinancialSuspended(false);
-            console.log('[allowlist-sweep] API reachable — resuming financial operations');
-          } catch (e) {
-            console.warn('[allowlist-sweep] financial ops still suspended — platform probe failed ' +
-              `(${String(e.message || e).slice(0, 60)})`);
-          }
-        } else {
-          dispatcherApiOutageSince = null;
-        }
-        return;
-      }
-
-      let apiReachable = false;
-
-      for (const entry of [...list.active_jobs]) {
-        // Find an authenticated agent session to check the API
-        const agentInfo = state.agents?.[0];
-        if (!agentInfo) continue;
-
-        try {
-          const session = await getAgentSession(state, agentInfo);
-          const job = await session.client.getJob(entry.jobId);
-          apiReachable = true;
-
-          const activeStatuses = ['requested', 'accepted', 'in_progress', 'delivered', 'rework'];
-          if (!activeStatuses.includes(job.status)) {
-            removeActiveJobFromAllowlist(entry.jobId);
-            console.log(`[allowlist-sweep] Removed stale job ${entry.jobId} (${job.status})`);
-          }
-        } catch (err) {
-          console.error(`[allowlist-sweep] API check failed for ${entry.jobId}: ${err.message}`);
-        }
-      }
-
-      if (apiReachable) {
-        // Same reasoning as above: a reachable API is sufficient evidence to resume,
-        // whoever observed the outage and whenever it started.
-        if (dispatcherApiOutageSince || isFinanciallySuspended()) {
-          console.log('[allowlist-sweep] API restored — resuming financial operations');
-        }
-        dispatcherApiOutageSince = null;
-        setFinancialSuspended(false);
-      } else {
-        const now = Date.now();
-        if (!dispatcherApiOutageSince) dispatcherApiOutageSince = now;
-        if (now - dispatcherApiOutageSince >= 30 * 60 * 1000) {
-          if (!isFinanciallySuspended()) {
-            // Persisted, so a one-shot `refunds approve` in another process sees it
-            // too. Held only in memory, this suspended the daemon and nothing else.
-            setFinancialSuspended(true, now);
-            console.error('[allowlist-sweep] API outage >30min — ALL financial ops suspended (fleet-wide)');
-          }
-        }
-      }
-    } catch (err) {
-      console.error(`[allowlist-sweep] Unhandled error: ${err.message}`);
-    }
+function startDispatcherSweep() {
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const sweep = require('./payment-list-sweep').createPaymentListSweep({
+    load: loadFinancialAllowlist,
+    remove: removeActiveJobFromAllowlist,
+    isSuspended: isFinanciallySuspended,
+    suspend: setFinancialSuspended, // persisted, so a `refunds approve` in another process sees it too
+    client: new J41Client({ app: APP, apiUrl: J41_API_URL }),
+  });
+  const timer = setInterval(() => {
+    sweep().catch((err) => console.error(`[allowlist-sweep] Unhandled error: ${err.message}`));
   }, DISPATCHER_SWEEP_INTERVAL);
 
   timer.unref();
@@ -9493,7 +9419,7 @@ program
 
     // ── Common intervals (both modes) ──
     // Start financial allowlist sweep timer
-    startDispatcherSweep(state);
+    startDispatcherSweep();
 
     // Check for completed jobs
     safeInterval(() => cleanupCompletedJobs(state), 10000, 'Cleanup');
@@ -16348,7 +16274,7 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
  * Takes a hire: signs that it is accepted and tells Junction41. A hire is heard of more than once (the poll, `job.requested`,
  * `bounty.awarded`), and signing takes time: the first one takes it, and what comes meanwhile gets false and leaves it alone.
  * `keep` writes down that it is taken, before anybody else may look. When it fails, the hire is free again. `accepted` alone
- * doesn't say that it is taken: the poll writes that for a hire too whose accept Junction41 didn't answer.
+ * doesn't say that it is taken: the poll writes that too for a hire that Junction41 refused, so that it doesn't ask again.
  */
 async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true })) {
   const taking = (state._takingHires ??= new Set());
@@ -16610,6 +16536,7 @@ async function pollForJobs(state) {
               state.pendingPayment.set(job.id, { accepted: true, agentInfo });
             } else {
               console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
+              if (!refusedAccept(acceptErr)) continue; // nobody said no: the next poll tries it again
             }
           }
         }
@@ -17214,6 +17141,9 @@ function dataPurchasesOf(state) {
  * the buyer the data when it is paid. So nothing is ever accepted, awaited for payment, delivered or started for it here.
  */
 const isSale = (agentInfo, ...heard) => require('./dataset-sale-files').isSale(agentDirOf(agentInfo), ...heard);
+
+/** Junction41 said no to an accept, and will again. No answer, too many questions and a session that is over all pass. */
+const refusedAccept = (e) => e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode);
 
 /** The orders among `jobs` that this poll doesn't look at, so that those before them have their turn. The others cost no question. */
 function waitTheirTurn(state, agentInfo, jobs) {
@@ -23439,7 +23369,7 @@ if (process.env.NODE_ENV === 'test') {
     // Hire duration Task 2: listing length checks.
     buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError, mergeOnboardingAnswers,
     sessionHoldBeforeKillMs, sessionKillDelayMs, SESSION_KILL_SLACK_MS, withoutDeprecatedServiceFields,
-    contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, ensureContractRuntime, startJob, datasetSalesOf, agentClientProxy, createHarnessFrontDoor, agentContractWallet, guidedSources,
+    startDispatcherSweep, contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, ensureContractRuntime, startJob, datasetSalesOf, agentClientProxy, createHarnessFrontDoor, agentContractWallet, guidedSources,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
