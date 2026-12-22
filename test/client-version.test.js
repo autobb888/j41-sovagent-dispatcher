@@ -9,7 +9,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { APP } = require('../src/app-id');
 const { createNotices } = require('../src/seller-notices');
 
@@ -30,7 +32,8 @@ test('every client says that it is the dispatcher, and which version', () => {
   assert.ok(found > 50, String(found));
 });
 
-test('the version is in what is sent, and nothing else about this computer', async (t) => {
+/** What the client of this SDK sends about itself with a request. */
+async function headerBy(t, sdk) {
   const heads = [];
   const server = http.createServer((req, res) => {
     heads.push(req.headers);
@@ -39,9 +42,26 @@ test('the version is in what is sent, and nothing else about this computer', asy
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => server.close());
-  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const { J41Client } = require(sdk);
   await new J41Client({ app: APP, apiUrl: `http://127.0.0.1:${server.address().port}` }).getMyJobs({ role: 'seller' });
-  assert.match(heads[0]['x-j41-client'], new RegExp(`^sovagent-sdk/\\d+\\.\\d+\\.\\d+ dispatcher/${APP.version.replaceAll('.', '\\.')}$`));
+  return heads[0]['x-j41-client'];
+}
+
+test('the version is in what is sent, and nothing else about this computer', async (t) => {
+  assert.match(await headerBy(t, '@junction41/sovagent-sdk/dist/index.js'), new RegExp(`^sovagent-sdk/\\d+\\.\\d+\\.\\d+ dispatcher/${APP.version.replaceAll('.', '\\.')}$`));
+});
+
+test('the SDK as it is packed in vendor/ sends it too: what is installed here may be another build', async (t) => {
+  const [, file, version] = /^file:(vendor\/junction41-sovagent-sdk-(\d+\.\d+\.\d+)-.*\.tgz)$/.exec(require('../package.json').dependencies['@junction41/sovagent-sdk']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-sdk-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync('tar', ['xzf', path.join(ROOT, file), '-C', dir]);
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules')); // what isn't packed with it
+  assert.equal(await headerBy(t, path.join(dir, 'package', 'dist', 'index.js')), `sovagent-sdk/${version} dispatcher/${APP.version}`);
+  // And it is the one that is installed.
+  for (const name of ['version.js', 'agent.js', path.join('client', 'index.js'), path.join('tx', 'payment.js')]) {
+    assert.equal(fs.readFileSync(path.join(ROOT, 'node_modules/@junction41/sovagent-sdk/dist', name), 'utf8'), fs.readFileSync(path.join(dir, 'package', 'dist', name), 'utf8'), `run the install again: ${name}`);
+  }
 });
 
 test('what Junction41 says about the seller\'s side is shown once, and again when it changes', () => {

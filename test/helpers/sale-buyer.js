@@ -131,7 +131,7 @@ async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), as
     client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, jobId, parts, gate: null,
     checker: checkerOf(world, client),
     freeWallet: async () => { if (world.j41.network.txs.has(stamps.load()?.txid)) stamps.clear(); },
-    send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+    send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');

@@ -66,7 +66,7 @@ test('it goes to the buyer whose order was taken, at their identity or at its ow
   const own = scene();
   assert.equal(await own.why(), null);
   assert.deepEqual(own.asked, [], 'their identity\'s own address is known without a question');
-  assert.deepEqual(own.seen, { txids: [T1], got: 500000000n });
+  assert.deepEqual(own.seen, { jobId: own.id, txids: [T1], got: 500000000n });
   const theirKey = scene({ entry: { buyerAddress: KEY_OF[BUYER] } });
   assert.deepEqual([await theirKey.why(), theirKey.seen.to], [null, KEY_OF[BUYER]]);
   // Somebody else's address, or a key of theirs that can't spend alone: it goes to their identity's own address.
@@ -90,30 +90,27 @@ test('a buyer who revoked their identity: held, and at the seller\'s word it goe
   }
 });
 
-test('a stranded payment is refunded where it came from, or Junction41 doesn\'t record it: held if that isn\'t the buyer\'s any more', async () => {
-  const of = (address, { then = KEY_OF[BUYER], ...more } = {}) => {
+test('a stranded payment goes back like a job\'s refund: to the key it came from while that is the buyer\'s, else to their i-address', async () => {
+  const of = (address, more = {}) => {
     const s = scene({ entry: { legId: 'ext:1', strandedTxid: T2, refundAmount: 1, buyerAddress: address, orphan: { buyerVerusId: BUYER } }, key: 'stranded:ext:1', ...more });
     s.o.entry.strandedJobId = s.id;
-    s.o.source.getIdentityAt = async (who, height) => { s.asked.push(height); return { primaryaddresses: [then] }; };
     return s;
   };
   const good = of(KEY_OF[BUYER]);
   assert.deepEqual([await good.why(), good.seen.to], [null, KEY_OF[BUYER]]);
-  // They had this key when they paid, and have another one now.
-  const changed = of('ROldKey', { then: 'ROldKey' });
-  assert.equal(await changed.why(), `the payment came from ROldKey, and that isn't the buyer's address any more. Only their i-address ${BUYER} is safe. At your word it goes there, but Junction41 doesn't record a refund of this payment at another address than it came from: show support its transaction`);
-  assert.deepEqual([changed.seen.to, changed.asked.includes(4981)], [BUYER, true], 'their keys at the payment\'s height');
+  // They had this key when they paid, and have another one now. Junction41 records a refund at their i-address as well.
+  const changed = of('ROldKey');
+  changed.o.source.getIdentityAt = async () => ({ primaryaddresses: ['ROldKey'] });
+  changed.txs[T2] = paid(T2, 'ROldKey', 1e8);
+  assert.deepEqual([await changed.why(), changed.seen.to, changed.seen.gaveUp], [null, BUYER, true]);
   const revoked = of(KEY_OF[BUYER], { node: { revoked: true } });
-  assert.match(await revoked.why(), /^the payment came from RBuyersKey, and the buyer has revoked their identity since, so somebody else may have that key\. Only their i-address/);
+  assert.match(await revoked.why(), /^the buyer has revoked their identity, so somebody else may have the key of RBuyersKey\. Only their i-address/);
   assert.equal(revoked.seen.to, BUYER);
-  // It came from a wallet that never was their identity's, as an exchange's: the seller asks them, and decides.
+  // It came from a wallet that never was their identity's, as an exchange's: the seller is asked, and it never goes to that wallet.
   const wallet = of('RExchange');
-  assert.equal(await wallet.why(), `RExchange isn't an address of the buyer ${BUYER}, by ${NODE}`);
-  assert.deepEqual([wallet.seen.to, wallet.seen.gaveUp], [undefined, false], 'at their word it goes there');
-  // Nobody can say whether it was theirs: then it is treated as one that they gave up.
-  const unknown = of('RSomeKey', { source: { getTransaction: async () => null } });
-  assert.match(await unknown.why(), /^the payment came from RSomeKey, and that isn't the buyer's address any more/);
-  assert.equal(unknown.seen.to, BUYER);
+  wallet.txs[T2] = paid(T2, 'RExchange', 1e8);
+  assert.equal(await wallet.why(), `the payment ${T2} was not made by the buyer ${BUYER}`);
+  assert.deepEqual([wallet.seen.to, wallet.seen.gaveUp], [BUYER, true]);
 });
 
 test('Junction41 names another buyer than the one whose order was taken, or none', async () => {
@@ -226,6 +223,32 @@ test('a payment is given back once, whatever Junction41 calls the second time', 
   assert.match(await half.why(), /^it couldn't be checked/);
 });
 
+test('at the seller\'s word while Junction41 is silent: what goes back is noted under the job, and counts against its next refund', async () => {
+  const s = scene({ extensions: [{ id: 'x1', agentTxid: T2 }] });
+  const silent = { getJob: async () => { throw new Error('503'); } };
+  assert.equal(await s.why({ client: silent }), 'Junction41 did not answer (503)');
+  assert.equal(notePaidBack(s.o.dir, s.id, s.seen, 5, { isOwnersWord: true }), null);
+  assert.equal(await s.why(), null, 'the same refund, sent again after a failure, is no second one');
+  // 6 was paid for the job, and 5 of it went back. Another job isn't touched.
+  const leg = (refundAmount, legId = 'ext:1') => ({ key: `stranded:${legId}`, entry: { legId, strandedJobId: s.id, strandedTxid: T2, refundAmount, buyerAddress: BUYER, orphan: { buyerVerusId: BUYER } }, seen: {} });
+  const one = leg(1);
+  assert.equal(await s.why(one), null);
+  // A node that looks up nothing: nobody knows which payment that was, so no other one goes back by itself.
+  assert.equal(await s.why({ ...leg(1, 'ext:3'), source: { ...s.o.source, getTransaction: undefined } }), `the refund ${s.id} returns the same payment`);
+  assert.equal(notePaidBack(s.o.dir, one.key, one.seen, 1), null);
+  assert.match(await s.why(leg(1, 'ext:2')), /you received 6 for this job, and 6 of it is in another refund/);
+  // Both were looked at before either was sent: the second waits, and is looked at again.
+  const u = scene({ extensions: [{ id: 'x1', agentTxid: T2 }] });
+  const late = leg(1);
+  late.entry.strandedJobId = u.id;
+  assert.equal(await u.why(late), null);
+  assert.equal(notePaidBack(u.o.dir, u.id, { jobId: u.id }, 5, { isOwnersWord: true }), null);
+  assert.match(notePaidBack(u.o.dir, late.key, late.seen, 1), /5 of it is in another refund/);
+  const other = scene({ dir: s.o.dir, job: { payment: { txid: '33'.repeat(32) } } });
+  other.txs['33'.repeat(32)] = paid('33'.repeat(32), KEY_OF[BUYER], 5e8);
+  assert.equal(await other.why(), null, 'another job has nothing to do with it');
+});
+
 test('a stranded payment and the refund of its job: both are owed, in either order, and no more than was paid for both', async () => {
   const T3 = '33'.repeat(32);
   const extensions = [{ id: 'x1', agentTxid: T2 }];
@@ -237,7 +260,7 @@ test('a stranded payment and the refund of its job: both are owed, in either ord
   assert.equal(await s.why(job), null);
   assert.equal(note(job, 5), null);
   const one = leg();
-  assert.deepEqual([await s.why(one), one.seen], [null, { txids: [T2], all: [T2, T1], got: 600000000n }]);
+  assert.deepEqual([await s.why(one), one.seen], [null, { jobId: s.id, txids: [T2], all: [T2, T1], got: 600000000n }]);
   assert.equal(note(one, 1), null);
   assert.deepEqual(fs.readdirSync(path.join(s.o.dir, 'paid-back')).map((f) => f.slice(0, 2)).sort(), ['11', '22', '22'], 'it stands at its own payment alone');
   assert.equal(await s.why({ key: s.id, seen: {} }), null, 'the job\'s own still fits');
@@ -295,7 +318,7 @@ test('a node that looks up no transactions, or none at all: only an order that w
   const noLookup = { getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } };
   for (const source of [noLookup, { getTransaction: undefined, getIdentityNow: undefined }]) {
     const s = scene({ source });
-    assert.deepEqual([await s.why(), s.seen], [null, { txids: [T1], got: null }]);
+    assert.deepEqual([await s.why(), s.seen], [null, { jobId: s.id, txids: [T1], got: null }]);
     assert.equal(notePaidBack(s.o.dir, 'stranded:hire:1', s.seen, 1), null);
     assert.equal(await s.why(), 'the refund stranded:hire:1 returns the same payment');
     assert.match(await scene({ source, noted: null }).why(), /^this computer has no note of whose order this was, and no Verus node says who paid for it$/);
@@ -406,6 +429,25 @@ test('a buyer who changed their key gets it at their i-address, whoever sends it
     return true;
   } }));
   assert.deepEqual([shown, last.sends], [[BUYER, undefined], [[BUYER, 5]]]);
+});
+
+test('at the seller\'s word it goes where they were told, unless the node said that this isn\'t the buyer\'s address any more', async () => {
+  // The node is away, or there is none: nobody says that the buyer gave this address up.
+  for (const [how, source] of [['away', { getIdentityNow: async () => { throw new Error('ECONNREFUSED'); } }], ['none', { getIdentityNow: undefined }]]) {
+    const s = scene({ source });
+    const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: KEY_OF[BUYER] }) });
+    const shown = [];
+    const { text } = await quiet(() => cli.refundsApprove(state, s.id, { payUnconfirmed: true, confirmFn: async (entry) => { shown.push(entry.payTo); return true; } }));
+    assert.deepEqual([shown, sends], [[undefined], [[KEY_OF[BUYER], 5]]], how);
+    assert.doesNotMatch(text, /isn't an address of the buyer any more/, how);
+  }
+  // The node knows that it was given up, and the seller's word is for something else.
+  const s = scene();
+  s.txs[T1].confirmations = 5;
+  const { state, sends } = program(s, { [s.id]: crash({ buyerAddress: 'ROldKey' }) });
+  const { text } = await quiet(() => cli.refundsApprove(state, s.id, { payUnconfirmed: true, confirmFn: async () => true }));
+  assert.deepEqual(sends, [[BUYER, 5]]);
+  assert.match(text, /ROldKey isn't an address of the buyer any more, so the refund goes to their identity's own address/);
 });
 
 test('an approved refund that the drain sends is looked at again: held while the node is away, and sent once it answers', async () => {

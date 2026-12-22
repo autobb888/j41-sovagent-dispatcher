@@ -79,6 +79,15 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
 
 2.38.0 needs the J41 backend that is live since 13 December 2026; junction41.io runs it.
 
+**2.39.0 needs the J41 backend of the release with data sales.** With an older one hires of agents, models and GPUs go on, with
+their payments and refunds, but:
+
+- Data can't be bought or sold. `listings` says that datasets could not be listed, `hire --dataset` answers `DATASET_NOT_FOUND`,
+  and what `datasets publish` puts on chain isn't for sale.
+- One kind of refund isn't recorded: of a stranded payment (`stranded:…`) whose buyer has another key now than the one that they
+  paid with. It goes to their i-address, and the older one refuses to record it there (`INSUFFICIENT_REFUND`). The money was
+  sent: `refunds list` says so, and nothing is sent again. Once J41 is updated, `refunds report <id> <txid>` records it.
+
 **2.38.0 is the oldest dispatcher that runs a hire to its listed length.** An older dispatcher's
 worker still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
 reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
@@ -90,7 +99,7 @@ it. A command that finds one on file ends that payment instead of making another
 
 | On file | Where | Clear it with |
 |---|---|---|
-| What a buyer paid, or began to pay: a job, an extension or a rework | `~/.j41/dispatcher/payments/` | nothing to do: the same command again finishes that payment. `--txid <txid>` reports one that you found in the wallet; `--pay-again` pays anew, once the first one can never go through |
+| What a buyer paid, or began to pay: a job, an extension or a rework | `~/.j41/dispatcher/payments/` | nothing to do: the same command again finishes that payment. `--txid <txid>` reports one that you found in the wallet; `--pay-again` pays anew, once the first one is called dead. It spends a coin of the first one again, so that only one of the two can ever go through; if no such coin is left, nothing is sent, and the message says what to look at |
 | What 2.38.0 paid and J41 has not recorded | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | nothing to do: the same command again takes it over |
 | A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds report <job> <txid>` if it arrived; `refunds unblock <job>` only after confirming on-chain that it did not |
 | A refund that was sent and that J41 has not recorded yet | `~/.j41/dispatcher/dispute-refund-reports.json` (a stranded payment: `stranded-reports.json`) | nothing to do: it is submitted again every 5 minutes. `refunds list` shows it, and names one J41 refused |
@@ -378,9 +387,9 @@ A buyer who paid too late, or twice, is owed that money. It appears in `j41-disp
 
 **If a buyer complains about the data** (`datasets publish` says it before you agree to it) within 7 days, they can let Junction41 check it. If it isn't what was sold, Junction41 asks for it once more, and your dispatcher answers by itself: it prepares the data again from the edition that was sold, and stores it. It has 24 hours for that, so keep it running, and don't delete `agents/<agentId>/datasets/`. If the right data doesn't come in time, or is wrong again, you owe the buyer the whole amount: `j41-dispatcher refunds list` shows it for you to approve, and you can't sell until it is returned. If nothing was found wrong, or nobody could check it, answer with `respond-dispute`, with `rejected` or `refund`. There is no `--action rework` for datasets, because all of that comes by itself.
 
-**Publishing a new edition doesn't disturb open orders.** `datasets publish` deletes old editions, but none that an open order needs, that was sold in the last 8 days, or that went off sale in the last 48 hours: it can be ordered for 24 hours more, and an order waits 24 hours for its answer.
+**Publishing a new edition doesn't disturb open orders.** `datasets publish` deletes old editions, but none that an open order needs, that was sold in the last 10 days, or that went off sale in the last 48 hours: it can be ordered for 24 hours more, and an order waits 24 hours for its answer.
 
-**What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted about 9 days after the sale's last step, by the dispatcher while it runs. If one of these files can't be read, all of them stay, and the log names it. The prepared data itself is deleted as soon as Junction41 has it.
+**What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted about 10 days after the sale's last step, or after the buyer's complaint is over, by the dispatcher while it runs. If one of these files can't be read, all of them stay, and the log names it. The prepared data itself is deleted as soon as Junction41 has it.
 
 Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be made again. `j41-dispatcher doctor` says what it means to lose each, and whether the chain can be read that the buyers' signatures are checked on.
 
@@ -714,7 +723,7 @@ rpc_password = ""
 - **This node also says whether a payment is dead.** A payment can be mined up to a last block. A new one is possible only when
   this node is past that block, and neither the node nor Junction41 knows the transaction; if one of them doesn't answer, nothing
   is paid again. Junction41's word alone isn't enough: somebody who broke into it could call a payment dead, take a second one,
-  and send both. A node of your own needs its index of transactions for this (`txindex=1`).
+  and send both. For the same reason a new payment always spends a coin of the first one. A node of your own needs its index of transactions for this (`txindex=1`).
 - **A local verusd**: `rpc_url = "http://127.0.0.1:<rpcport>"` with `rpc_user` / `rpc_password` from its `.conf`
   (testnet's rpcport is 18843; mainnet's 27486). Plain `http` is accepted only for loopback by address (`127.0.0.1`
   or `[::1]`, not the name `localhost`); any other host must be `https`. Credentials go in `rpc_user` /
@@ -960,9 +969,8 @@ What doesn't fit reads `HELD` in `refunds list`, with the reason, and nothing se
 about again by itself, also when the node didn't answer. The refund of a buyer who paid from a wallet that isn't their
 identity's, from a private address, or before you took the order is held too: look at the payment, ask them about it, and decide.
 `refunds approve <id> --pay-unconfirmed` sends that one refund at your word. A buyer who revoked their identity is held as well,
-and at your word the refund goes to their i-address: it never goes to a key that the node says isn't theirs any more. The same
-for a stranded payment (`stranded:…`) that came from a key which the buyer gave up; Junction41 doesn't record a refund of that one
-at another address than it came from, so show support the transaction. A node that doesn't offer `getrawtransaction` can't show
+and at your word the refund goes to their i-address: it never goes to a key that the node says isn't theirs any more. While the
+node doesn't answer, your word sends it to the address that you were shown. A node that doesn't offer `getrawtransaction` can't show
 payments: then J41's word stands for the payment, but only for an order that the dispatcher took, and once for each payment. Set
 `rpc_url` on mainnet: there is no default there.
 

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { partyOf } = require('../src/job-parties');
+const { coinsOf } = require('../src/tx-coins');
 const { scene, idOf, pays, lies, JOB, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 
 const ON_DISK = path.join(__dirname, 'fixtures', 'on-disk.js');
@@ -348,6 +349,50 @@ test('pay: a payment that the network never takes is sent again until it can nev
   assert.deepEqual([out.ok, s.network.size, s.network.has(out.txid), out.txid === idOf(raw)], [true, 1, true, false], JSON.stringify(out));
   assert.deepEqual(s.reported, [out.txid]);
   assert.equal(stamps().txid, out.txid);
+});
+
+test('every command: a new payment spends a coin of the dead one, or isn\'t sent; --risk-paying-twice sends it all the same', async (t) => {
+  const script = (w) => async (_args, more) => {
+    const text = await w.script(...more);
+    return { out: { ok: /✅ [0-9a-f]{64}/.test(text), code: /❌ (\w+):/.exec(text)?.[1], message: text } };
+  };
+  const each = [
+    { command: ['pay', 'agent-1', JOB] },
+    { command: ['extend', 'agent-1', JOB, '--amount', '1'], prepare: (s) => { s.job.status = 'in_progress'; } },
+    // Its extension is closed by then, so another one is bought.
+    { command: ['extend', 'agent-1', JOB, '--amount', '1'], prepare: (s) => { s.job.status = 'in_progress'; }, then: (s) => { s.extensions[0].status = 'closed'; } },
+    { command: ['pay-rework', 'agent-1', JOB], prepare: askForRework },
+    { command: ['scripts/pay-jobs.js'], by: script },
+  ];
+  await Promise.all(each.flatMap((c) => ['it is there', 'it is spent'].map(async (coin) => {
+    const { command, prepare = () => {}, then = () => {}, by } = c;
+    const w = await scene(t);
+    const { s } = w;
+    const go = by ? by(w) : (args, more) => w.run([...args, ...more], { env: { J41_REFUND_COOLDOWN_MS: '0' } });
+    const what = `${command[0]}, ${coin}`;
+    prepare(s);
+    s.onBroadcast = 'lost';
+    await go(command, []);
+    const first = s.broadcasts[0];
+    s.onBroadcast = 'refused';
+    then(s);
+    for (const height of [1070, 1071, 1072]) { s.height = height; await go(command, []); }
+    s.onBroadcast = null;
+    assert.equal(new Set(s.broadcasts).size, 1, what);
+    fs.rmSync(path.join(w.home, '.j41/dispatcher/agents/agent-1/wallet-pending.json'), { force: true }); // two hours have passed since
+    // The wallet would take the greater one.
+    s.coins = [['88'.repeat(32), 9_900_000_000], ...(coin === 'it is there' ? s.coins : [])];
+    const { out } = await go(command, ['--pay-again']);
+    if (coin === 'it is there') {
+      assert.deepEqual([out.ok, new Set(s.broadcasts).size, coinsOf(s.broadcasts.at(-1))], [true, 2, coinsOf(first)], `${what}: ${out.message}`);
+      return;
+    }
+    assert.deepEqual([out.ok, out.code, new Set(s.broadcasts).size], [false, 'PAY_COINS_SPENT', 1], `${what}: ${out.message}`);
+    assert.match(out.message, /Most likely the first payment went through.* --pay-again --risk-paying-twice\. .*you pay twice/);
+    assert.equal((await go(command, ['--pay-again'])).out.code, 'PAY_COINS_SPENT', what);
+    const risky = await go(command, ['--pay-again', '--risk-paying-twice']);
+    assert.deepEqual([risky.out.ok, coinsOf(s.broadcasts.at(-1))], [true, [`${'88'.repeat(32)}:0`]], `${what}: ${risky.out.message}`);
+  })));
 });
 
 test('Junction41 lies about the chain and about the payment: no second one, whatever command is run and however often', async (t) => {

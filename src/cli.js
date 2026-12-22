@@ -3910,7 +3910,7 @@ program
           paid = await payJobOnce({
             ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
             outputs,
-            send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+            send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
             force: !!options.force,
           });
         } catch (e) {
@@ -4151,13 +4151,13 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
   const { client } = agent;
   const { ok, code, message, ...more } = await paySale({
     client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, jobId, say,
-    send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+    send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
     checker: keyCheckerFor(client),
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
     confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true, undone: 'nothing was paid' }),
-    txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
+    txid: options.txid, payAgain: !!options.payAgain, mayPayTwice: !!options.riskPayingTwice, force: !!options.force,
   });
   warnOfOthers(more);
   if (!ok) fail(code, message, more);
@@ -4185,6 +4185,7 @@ program
   .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', AMOUNT_OPTION)
@@ -4288,8 +4289,9 @@ program
       sent = await payJobOnce({
         ...parts,
         outputs,
-        send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+        send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
         again: replaces,
+        mayPayTwice: !!options.riskPayingTwice,
         force: !!options.force,
       });
     } catch (e) {
@@ -5265,6 +5267,7 @@ program
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for an extension of this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
@@ -5300,6 +5303,7 @@ program
       yes: !!options.yes,
       autonomous: !!(options.json || headlessMainnetPay),
       payAgain: !!options.payAgain,
+      mayPayTwice: !!options.riskPayingTwice,
       txid: options.txid,
       buyerAgentId,
       notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId),
@@ -5508,6 +5512,7 @@ program
   .description('Pay the seller\'s invoice for redoing a job that you accepted (rework-accept): the seller\'s part and the platform fee in one transaction, or only the part that is still open.')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for the rework can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
@@ -5535,6 +5540,7 @@ program
       yes: !!options.yes,
       autonomous: !!(options.json || headlessMainnetPay),
       payAgain: !!options.payAgain,
+      mayPayTwice: !!options.riskPayingTwice,
       force: !!options.force,
       txid: options.txid,
       notesDir: reworkNotes(PAYMENT_NOTES_DIR, jobId),
@@ -10849,6 +10855,7 @@ program
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', AMOUNT_OPTION)
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--lightwalletd <host:port>', 'Verus lightwalletd gRPC address')
   .option('--json', 'Print the result as JSON')
   .action(async (agentId, jobId, options) => {
@@ -10860,6 +10867,8 @@ program
       prepareShieldedHire,
       buildPreparedHire,
       shieldedParts,
+      notesFor,
+      noteId,
       sendBuilt,
       proveHireSpend,
       broadcastShieldedHex,
@@ -10948,7 +10957,7 @@ program
         askPlatform: () => paidByNow(agent.client, job.id),
         sign: (line) => signMessage(keys.wif, line, 'verustest'),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
-        more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '',
+        more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '', mayPayTwice: options.riskPayingTwice === true,
       });
       const ended = (r) => finish(r.ok ? { ...r, code: 'SHIELDED_HIRE_SUBMITTED' } : { ok: false, code: r.code, txid: r.txid || undefined, message: r.message });
       // One that was started before is finished first, as in `pay`: reported, or the same one is sent again.
@@ -10994,7 +11003,7 @@ program
         localHex: local.addressHex,
         job,
         qr: qrForSpend,
-        notes: scanned.notes,
+        notes: notesFor(scanned.notes, { dir: PAYMENT_NOTES_DIR, jobId }),
         changeAddress: local.changeAddress,
         networkName: network,
       });
@@ -11030,7 +11039,7 @@ program
       payee.keep();
       const { transparentOutputs: [labour, fee] } = prepared.plan;
       ended(await payJobOnce({
-        ...parts, again: Boolean(earlier), send: sendBuilt(built, broadcast),
+        ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast),
         outputs: [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }],
       }));
     } catch (error) {
@@ -13248,7 +13257,7 @@ function shouldReconcileJob(job, nowMs = Date.now(), opts = {}) {
  * idempotent and cheap: it respawns only for jobs with no live worker, and
  * `queueDisputedJobForRespawn` forwards rather than respawns when one exists.
  *
- * Scale notes: one `getMyJobs` call per agent per status, and the respawn path is
+ * Scale notes: one `getMyJobs` call per agent per status (more only for a list that is full), and the respawn path is
  * already gated on memory headroom (`hasMemoryHeadroom`) and the reactivation
  * queue, so a fleet with many simultaneous disputes degrades by queueing rather
  * than by exhausting the host. Failures are per-agent and never abort the sweep.
@@ -13263,7 +13272,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
   if (refundLedger === undefined) {
     try { refundLedger = loadPendingRefunds(); } catch { refundLedger = {}; }
   }
-  const summary = { checked: 0, orphaned: 0, respawned: 0, skipped: 0, deferred: 0, stuck: 0, failed: 0 };
+  const summary = { checked: 0, orphaned: 0, respawned: 0, skipped: 0, deferred: 0, stuck: 0, failed: 0, unheard: [] }; // unheard: the agents of whom not all is known
 
   for (const agentInfo of state.agents || []) {
     let jobs = [];
@@ -13272,17 +13281,19 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       for (const status of ORPHANABLE_STATUSES) {
         const res = await session.client.getMyJobs({ status, role: 'seller' });
         for (const j of (res?.data || [])) if (j?.id) jobs.push(j);
-        // The data of a sale has to be there again within a day, also behind a full list of others.
-        if (status === 'rework' && res?.data?.length >= 20) {
+        // A dispute has a deadline, and the data of a sale has to be there again within a day: also behind a full list of others.
+        if (res?.data?.length >= 20) {
           const { readPages } = require('./job-pages');
           const later = await readPages(async ({ limit, offset }) => (await session.client.getMyJobs({ status, role: 'seller', limit, offset }))?.data, { pageSize: 100, maxPages: 5 });
           const isListed = new Set(jobs.map((j) => j.id));
-          for (const j of later.jobs) if (!isListed.has(j.id) && isSale(agentInfo, j)) jobs.push(j);
+          for (const j of later.jobs) if (!isListed.has(j.id) && (status === 'disputed' || isSale(agentInfo, j))) jobs.push(j);
+          if (later.hasMore) summary.unheard.push(agentInfo.id);
         }
       }
     } catch (e) {
       // One unreachable agent must not stop the fleet-wide sweep.
       summary.failed++;
+      summary.unheard.push(agentInfo.id);
       console.error(`[DisputeReconcile] ${agentInfo.id}: could not list disputed/rework jobs: ${e.message}`);
       continue;
     }
@@ -14951,7 +14962,7 @@ async function sendStrandedReport(agent, key, legId, txid, ledgerPath) {
     settleStrandedReport(STRANDED_REPORTS_PATH, key, { refusedAt: new Date().toISOString(), refusedCode: out.code, refusedMessage: String(out.message || '').slice(0, 300) });
   } catch { /* the line below is the record */ }
   console.error(`\x1b[31m  [refund] ⛔ ${key}: J41 REFUSED the refund transaction ${txid} (${out.code}: ${out.message}).\x1b[0m`);
-  console.error('  [refund]    J41 still lists the stranded payment as owed. Do NOT approve it again;');
+  console.error('  [refund]    The money was sent with it, so you don\'t owe the buyer this any more. J41 still lists it as owed: do NOT approve it again;');
   console.error(`  [refund]    check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
   return false;
 }
@@ -15491,7 +15502,7 @@ function printStrandedReportBacklog(state) {
     const age = ageMs >= 3600000 ? `${Math.floor(ageMs / 3600000)}h` : `${Math.round(ageMs / 60000)}m`;
     console.log(`   ${key}  ${r.amount ?? '?'} ${r.currency || ''}  tx ${r.txid}  (${r.byHand ? 'reported by hand' : 'sent by this dispatcher'}, waiting ${age})`);
     if (r.refusedAt) {
-      console.log(`      J41 REFUSED it (${refusedReportWhy(r)}). ${r.byHand ? 'Nothing is sent by itself.' : 'Do NOT approve it again.'}`);
+      console.log(`      J41 REFUSED it (${refusedReportWhy(r)}). ${r.byHand ? 'Nothing is sent by itself.' : 'The money was sent, so you don\'t owe the buyer this any more. Do NOT approve it again.'}`);
       console.log(`      check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
       if (r.byHand) console.log(`      the buyer was NOT paid: j41-dispatcher refunds approve ${key}, at a terminal`);
     } else if (state && !known.has(r.agentInfoId)) {
@@ -15784,7 +15795,8 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(held, 400)}. Going on at your word (--pay-unconfirmed).`);
   }
 
-  entry.payTo = seen.to && seen.to !== entry.buyerAddress ? seen.to : undefined;
+  // Only the node can say that the buyer gave the address up. Without its answer the owner's word is for the address that they read.
+  entry.payTo = seen.gaveUp ? seen.to : undefined;
   if (entry.payTo) console.log(`[refunds] ${untrusted(entry.buyerAddress, 60)} isn't an address of the buyer any more, so the refund goes to their identity's own address, ${entry.payTo}`);
 
   // ── A reported transaction that J41 refused: said first, and answered on its own ──
@@ -17033,7 +17045,8 @@ async function pollForJobs(state) {
   // without it a dispute filed after the worker's post-delivery hold expired was
   // invisible to the whole dispatcher until its deadline lapsed.
   try {
-    await reconcileOrphanedDisputes(state);
+    const { unheard } = await reconcileOrphanedDisputes(state);
+    datasetSalesOf(state).tidy(new Set(unheard));
   } catch (e) {
     console.error(`[DisputeReconcile] sweep failed: ${e.message}`);
   }

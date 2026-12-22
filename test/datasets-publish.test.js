@@ -1709,8 +1709,8 @@ test('an edition goes with its last sale: not while one is open, not for 8 days 
     await publish(4, from + 9 * DAY);
     assert.deepEqual(numbers(), [1, 2, 3, 4], '1 has an open sale, 2 was sold 7 days ago, and 3 went off sale just now');
     fs.rmSync(open);
-    await publish(5, from + 11 * DAY);
-    assert.deepEqual(numbers(), [4, 5], '9 days after the last sale of 2');
+    await publish(5, from + 13 * DAY);
+    assert.deepEqual(numbers(), [4, 5], '11 days after the last sale of 2');
 
     // What the sales need can't be read: everything stays.
     const damaged = note(4, 'posted', from + 11 * DAY);

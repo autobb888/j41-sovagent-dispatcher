@@ -396,7 +396,7 @@ function release({ view }, now = Date.parse(view.sale.payBy)) {
  * change one. A job's `stored`: the list of its parts, if Junction41 has others than the manifest says.
  */
 function payRoutes(j41, identities, { refusal, viewOf }) {
-  const network = { txs: new Map(), broadcasts: [], confirmations: 1, refuses: () => false };
+  const network = { txs: new Map(), broadcasts: [], confirmations: 1, refuses: () => false, coins: ['77'.repeat(32)] };
   Object.assign(j41, { network, reports: [], invoiced: () => {} });
 
   function sealed(id) {
@@ -476,7 +476,7 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
       { maxAmountExclusive: 2, confirmations: 1 }, { minAmountInclusive: 2, maxAmountInclusive: 10, confirmations: 1 }, { minAmountExclusive: 10, confirmations: 6 },
     ] } } })],
     ['GET', /^\/v1\/version$/, 'version', () => ({ data: { features: ['jobs.shielded-hire-v1'] } })],
-    ['GET', /^\/v1\/tx\/utxos$/, 'coins', () => ({ data: { utxos: [{ txid: '77'.repeat(32), vout: 0, satoshis: 900_000_000_000, height: 10, address: j41.buyer.address }] } })],
+    ['GET', /^\/v1\/tx\/utxos$/, 'coins', () => ({ data: { utxos: network.coins.map((txid) => ({ txid, vout: 0, satoshis: 900_000_000_000, height: 10, address: j41.buyer.address })) } })],
     ['POST', /^\/v1\/tx\/broadcast$/, 'broadcast', broadcast],
     ['GET', /^\/v1\/tx\/status\/([^/]+)$/, 'look', (txid) => (network.txs.has(txid) ? { data: { txid, confirmations: network.txs.get(txid), confirmed: network.txs.get(txid) > 0 } } : refusal(404, 'TX_NOT_FOUND'))],
   ];

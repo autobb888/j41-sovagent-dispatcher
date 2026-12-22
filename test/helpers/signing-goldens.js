@@ -6,7 +6,7 @@
  * takes a key handle in place of `wif`, its call below changes. The file never does: if a stored signature no longer comes
  * out, the code is wrong.
  *
- * test/fixtures/sdk-signing-goldens.json is the SDK's own file (its test/fixtures/signing-goldens.json at a7f7463), unchanged.
+ * test/fixtures/sdk-signing-goldens.json is the SDK's own file (its test/fixtures/signing-goldens.json at 395371b), unchanged.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');

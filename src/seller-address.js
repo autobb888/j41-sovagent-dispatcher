@@ -39,11 +39,11 @@ function openChain() {
 
 /**
  * What a payment asks that node (hire-payment.js): how far the chain is, and what became of a transaction. Where no node is
- * named, which only mainnet allows, Junction41 (`client`) is all there is to ask. `refused`: why a named one isn't used.
+ * named, which only mainnet allows, Junction41 (`client`) is all there is to ask, and `isJunction41` says so. `refused`: why a named one isn't used.
  */
 function ownNode(client, chain = ownChain()) {
   const { state, reason } = chain.describe();
-  if (state === 'not_configured') return { refused: null, height: async () => (await client.getChainInfo()).blockHeight, lookup: (txid) => client.getTxStatus(txid) };
+  if (state === 'not_configured') return { refused: null, isJunction41: true, height: async () => (await client.getChainInfo()).blockHeight, lookup: (txid) => client.getTxStatus(txid) };
   return {
     refused: state === 'refused' ? reason : null,
     height: async () => chain.getHeight(),

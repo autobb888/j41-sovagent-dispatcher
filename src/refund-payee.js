@@ -52,6 +52,8 @@ function noteOlderBuyer(dir, jobId, buyer) {
 // ── what went back already ────────────────────────────────────────────────
 
 const backDir = (dir) => path.join(dir, 'paid-back');
+/** Stands for the payment in a note's name where nobody could say which one goes back: the owner's word while Junction41 is silent. */
+const unnamedOf = (jobId) => createHash('sha256').update(`job ${jobId}`).digest('hex');
 const keyHash = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16);
 
 /** The refunds that return one of these payments, sent or about to be, without `except`: {key, sats} each. Throws if a note can't be read. */
@@ -78,18 +80,18 @@ function whyTooMuch(others, sats, got) {
 /**
  * Notes a refund with the payments it returns, just before it is sent. Null, or why it can't be sent now. Each refund writes its
  * note first and then looks for others, so of two at the same moment both may wait, but never both go.
- * @param {{txids?: string[], all?: string[], got?: bigint|null}} seen - what refundPayeeHold found: the payments that it returns, and
- *   `all` that `got` was counted from, where those are more
+ * @param {{jobId?: string, txids?: string[], all?: string[], got?: bigint|null}} seen - what refundPayeeHold found: the payments that
+ *   it returns, and `all` that `got` was counted from, where those are more. Without any it is noted under the job
  */
-function notePaidBack(dir, key, { txids = [], all = txids, got = null }, amount, { isOwnersWord = false } = {}) {
+function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = null }, amount, { isOwnersWord = false } = {}) {
   try {
     const sats = BigInt(amountSats(amount));
-    if (txids.length) makeFolder(backDir(dir));
-    for (const txid of txids) {
-      const file = path.join(backDir(dir), `${txid}-${keyHash(key)}.json`);
+    makeFolder(backDir(dir));
+    for (const name of txids.length ? txids : [unnamedOf(jobId)]) {
+      const file = path.join(backDir(dir), `${name}-${keyHash(key)}.json`);
       replace(file, JSON.stringify({ key, sats: String(sats) }), { tmp: ownTmp(file) });
     }
-    return isOwnersWord ? null : whyTooMuch(wentBack(dir, all, key), sats, got);
+    return isOwnersWord ? null : whyTooMuch(wentBack(dir, [...all, unnamedOf(jobId)], key), sats, got);
   } catch (e) {
     return `what goes back couldn't be noted (${e.message})`;
   }
@@ -121,13 +123,15 @@ const paymentsOf = (job, extensions) => [...new Set([job.payment?.txid, ...exten
  * @param {(txid: string, since: number) => string|null} o.jobPaying - job-payment-notes.js
  * @param {(txid: string) => string|null} o.contractPaying - the access contract that a transaction paid for
  * @param {object} [o.run] - kept by the caller over many: that the node is away
- * @param {object} [o.seen] - gets the payments that this refund returns, for notePaidBack, and `to`: the address that it goes to,
- *   also at the seller's word (without one it is the address that Junction41 names). `gaveUp`: the other address isn't the buyer's any more
+ * @param {object} [o.seen] - gets the job and the payments that this refund returns, for notePaidBack, and `to`: the address that it goes to,
+ *   by all that is known. `gaveUp`: the node said that the address that Junction41 names isn't the buyer's any more.
+ *   Without that the seller's word sends it to that one
  * @returns {Promise<string|null>} why it is held, or null
  */
 async function refundPayeeHold({ dir, source, client, height, key, entry, own, jobPaying, contractPaying, run = {}, seen = {} }) {
   const isLeg = Boolean(entry.legId);
   const jobId = isLeg ? entry.strandedJobId : key;
+  seen.jobId = jobId;
   const ask = async (fn) => {
     if (run.down) hold(run.down);
     try { return await fn(); } catch (e) {
@@ -146,19 +150,6 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     if (!Number.isInteger(theirs)) hold('Junction41 didn\'t say how far the chain is');
     if (tip < theirs - TIP_SLACK) hold(`the Verus node that this computer asks is ${theirs - tip} blocks behind`);
     return found.state;
-  }
-
-  /** Junction41 records the refund of a stranded payment only at the address that it came from. So it waits for the seller. */
-  async function holdLeg(to, buyer, state, txid) {
-    const safe = `Only their i-address ${buyer} is safe. At your word it goes there, but Junction41 doesn't record a refund of this payment at another address than it came from: show support its transaction`;
-    const hadIt = state.primaryaddresses.includes(to);
-    if (state.revoked && hadIt) hold(`the payment came from ${to}, and the buyer has revoked their identity since, so somebody else may have that key. ${safe}`);
-    const tx = !hadIt && txid && typeof source.getTransaction === 'function' ? await lookUp(txid) : null;
-    const confirmations = tx?.txid === txid ? Number(tx.confirmations) || 0 : 0;
-    const then = confirmations > 0 ? await ask(async () => source.getIdentityAt(buyer, await source.getHeight() - confirmations + 1)) : null;
-    if (!then || then.primaryaddresses.includes(to)) hold(`the payment came from ${to}, and that isn't the buyer's address any more. ${safe}`);
-    Object.assign(seen, { to: undefined, gaveUp: false }); // it never was a key of theirs, but another wallet that they paid from
-    hold(`${to} isn't an address of the buyer ${buyer}, by the Verus node that this computer asks`);
   }
 
   async function lookUp(txid) {
@@ -186,7 +177,6 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
       const state = await stateOf(buyer);
       seen.gaveUp = !payableAddresses(buyer, state).includes(to);
       if (!seen.gaveUp) seen.to = to;
-      else if (isLeg) await holdLeg(to, buyer, state, txids[0]);
       else if (state.revoked) hold(`the buyer has revoked their identity, so somebody else may have the key of ${to}. Only their i-address ${buyer} is safe: they can spend what is there once they have recovered the identity. At your word it goes there`);
     }
 
@@ -202,7 +192,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     }
     if (got === null && !noted) hold('this computer has no note of whose order this was, and no Verus node says who paid for it');
     seen.got = got;
-    const others = wentBack(dir, txids, key);
+    const others = wentBack(dir, [...txids, unnamedOf(jobId)], key);
     if (!isLeg || got === null || !others.length) return whyTooMuch(others, BigInt(sats), got);
     if (BigInt(sats) > got) return whyTooMuch([], BigInt(sats), got); // more than its own payment
 
@@ -213,7 +203,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
         if (!(e instanceof Held) || run.down) throw e; // one that doesn't fit counts for nothing
       }
     }
-    return whyTooMuch(wentBack(dir, seen.all, key), BigInt(sats), seen.got);
+    return whyTooMuch(wentBack(dir, [...seen.all, unnamedOf(jobId)], key), BigInt(sats), seen.got);
   }
 
   /** The job by Junction41, and every transaction that it names as a payment for it. */

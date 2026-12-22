@@ -9,6 +9,7 @@
  *    computer's. Junction41 in its test mode may fetch from 127.0.0.1:8080 and :3000 only, so J41_RIG_DOORS={"8080": <port>, …}
  *    says where those lead, and each run has doors of its own.
  *  - A seller who cheats (cheat.js), for as long as `cheat` is in their home.
+ *  - With J41_RIG_OPENER=1, a buyer's dispatcher that is killed while it opens data (opener.js).
  *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it.
  */
 const fs = require('node:fs');
@@ -84,11 +85,12 @@ if (process.env.J41_RIG_DISPATCHER) {
       super(file, isSealing ? { ...options, execArgv: ['--require', path.join(__dirname, 'cheat.js')], workerData: { ...options.workerData, cheat } } : options);
     }
   }
+  const opener = process.env.J41_RIG_OPENER ? require('./opener') : (request, loaded) => loaded;
   const fine = { success: true, passed: true, score: 10, mode: 'rig', log: [], checks: [] };
   Module._load = function rigLoad(request, parent, isMain) {
     if (request === '@junction41/secure-setup') return { setup: async () => fine, quickCheck: async () => fine };
     if (request === 'dockerode') return function Docker() { throw new Error('the rig has no Docker'); };
-    const loaded = load.call(this, request, parent, isMain);
+    const loaded = opener(request, load.call(this, request, parent, isMain));
     if (request === 'node:worker_threads') return { ...loaded, Worker: CheatingWorker };
     if (request !== 'child_process' && request !== 'node:child_process') return loaded;
     return { ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)) };

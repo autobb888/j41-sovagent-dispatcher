@@ -40,30 +40,51 @@ function setUp(t) {
 
 test('the files of finished sales go by themselves: at the program\'s start, and every 6 hours', async (t) => {
   const w = setUp(t);
-  const old = w.put('posted', 9 * 24);
-  const young = w.put('posted', 8 * 24);
-  w.sales.tend();
+  const old = w.put('posted', 11 * 24);
+  const young = w.put('posted', 9.5 * 24);
+  w.sales.tidy();
   await w.sales.idle();
   assert.deepEqual(w.names(), [`${young}.json`], `${old} went`);
-  const another = w.put('declined', 9 * 24);
+  const another = w.put('declined', 11 * 24);
   w.clock.at += 5.9 * HOUR;
-  w.sales.tend();
+  w.sales.tidy();
   await w.sales.idle();
   assert.ok(w.names().includes(`${another}.json`), 'not with every poll: there may be 100,000');
   w.clock.at += 0.2 * HOUR;
-  w.sales.tend();
+  w.sales.tidy();
   await w.sales.idle();
   assert.deepEqual(w.names(), [`${young}.json`]);
   assert.deepEqual(w.said, []);
 });
 
-test('the clock was set back: the files are looked through all the same', async (t) => {
+test('the disputes are heard before anything is deleted: what the buyer complains about stays, and so does everything of an agent whose disputes nobody named', async (t) => {
   const w = setUp(t);
+  const [old, disputed] = [w.put('posted', 11 * 24), w.put('posted', 11 * 24)];
   w.sales.tend();
   await w.sales.idle();
+  assert.equal(w.names().length, 2, 'nothing goes before Junction41 has said what is disputed');
+  w.sales.tidy(new Set([AGENT.id]));
+  await w.sales.idle();
+  assert.equal(w.names().length, 2);
+  w.clock.at += 7 * HOUR;
+  w.sales.disputed(AGENT, disputed);
+  w.sales.tidy(new Set());
+  await w.sales.idle();
+  assert.deepEqual(w.names(), [`${disputed}.json`], `${old} went`);
+  // The complaint is over, and nobody names it any more.
+  w.clock.at += 7 * HOUR;
+  w.sales.tidy();
+  await w.sales.idle();
+  assert.deepEqual(w.names(), []);
+});
+
+test('the clock was set back: the files are looked through all the same', async (t) => {
+  const w = setUp(t);
+  w.sales.tidy();
+  await w.sales.idle();
   w.clock.at -= 30 * 24 * HOUR;
-  const old = w.put('posted', 9 * 24);
-  w.sales.tend();
+  const old = w.put('posted', 11 * 24);
+  w.sales.tidy();
   await w.sales.idle();
   assert.deepEqual(w.names(), [], old);
 });
@@ -81,9 +102,9 @@ test('an order that came only half is said once, until it came whole', async (t)
 
 test('a file that can\'t be read stops the deleting, and the seller reads it once, until it was good again', async (t) => {
   const w = setUp(t);
-  const old = w.put('posted', 9 * 24);
+  const old = w.put('posted', 11 * 24);
   const damaged = path.join(w.dir, `${crypto.randomUUID()}.json`);
-  const clean = async () => { w.clock.at += 7 * HOUR; w.sales.tend(); await w.sales.idle(); };
+  const clean = async () => { w.clock.at += 7 * HOUR; w.sales.tidy(); await w.sales.idle(); };
   const damage = () => { fs.writeFileSync(damaged, '{"v":1'); fs.utimesSync(damaged, new Date(w.clock.at), new Date(w.clock.at)); };
   damage();
   await clean();
@@ -107,7 +128,7 @@ test('for an agent that never sold a dataset no thread is started: a dispatcher 
   const count = () => { threads += 1; };
   process.on('worker', count);
   t.after(() => process.off('worker', count));
-  w.sales.tend();
+  w.sales.tidy();
   await w.sales.idle();
   assert.deepEqual([threads, w.said, fs.existsSync(path.join(w.agentDir, 'datasets'))], [0, [], false]);
 });

@@ -18,6 +18,7 @@ const {
 const { outputScriptFor, loadLibrary, readParams, lightwalletdTarget } = require('./shield-live');
 const { COIN_TYPE } = require('./shield-proof');
 const { FEE_RATE } = require('./platform-fee');
+const { noteOfPayment } = require('./hire-payment');
 
 /** A payment that isn't in a block by then never will be: after that a new one is possible. As the library does it by itself. */
 const EXPIRES_AFTER_BLOCKS = 40;
@@ -99,6 +100,17 @@ function txidOfRawHex(hex) {
   return Buffer.from(hash).reverse().toString('hex');
 }
 
+const noteId = (note) => `${note.txid}:${note.outputIndex}`;
+/**
+ * The notes that this payment may be taken from. One that takes the place of an earlier one spends the same note, so that only one
+ * of them can ever be mined. If that note isn't there, payJobOnce says what that means, and what the person can do.
+ */
+function notesFor(notes, { dir, jobId }) {
+  const from = noteOfPayment({ dir, jobId });
+  const same = from ? notes.filter((note) => noteId(note) === from) : [];
+  return same.length ? same : notes;
+}
+
 /** Proves the spend, and gives the signed transaction: {txid, rawhex, expiryHeight}. Nothing has left by then. */
 async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
   const { hex: rawhex, expiryHeight } = await buildSpend({ plan, note }) || {};
@@ -118,12 +130,12 @@ async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
  * @param {(hex: string) => Promise<*>} o.broadcast - hands a signed transaction to lightwalletd
  * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
  */
-function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '' }) {
+function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '', mayPayTwice = false }) {
   const labourSats = satsFromCoins(job.amount);
   const feeSats = satsFromCoins(Number(job.amount) * FEE_RATE);
   const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
   return {
-    dir, jobId: job.id, buyer, isShielded: true, amount: (labourSats + feeSats) / 1e8,
+    dir, jobId: job.id, buyer, isShielded: true, mayPayTwice, amount: (labourSats + feeSats) / 1e8,
     platformTxid: (job.payment && job.payment.txid) || null,
     stamps: { load: () => null, save: () => {}, clear: () => {} }, // it spends no output of the wallet
     askPlatform,
@@ -228,6 +240,8 @@ module.exports = {
   prepareShieldedHire,
   buildPreparedHire,
   shieldedParts,
+  notesFor,
+  noteId,
   sendBuilt,
   proveHireSpend,
   broadcastShieldedHex,

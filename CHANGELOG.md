@@ -4,8 +4,12 @@
 
 ### Upgrade from 2.38.0 (read first)
 
-- **Stop every dispatcher and command that uses this `~/.j41` first**, as for 2.38.0. Never run two versions on one `~/.j41`,
-  and don't go back to 2.38.0 while a payment is open: it doesn't know the notes of this version.
+- **Stop every dispatcher and command that uses this `~/.j41` first**, as for 2.38.0. Never run two versions on one `~/.j41`.
+- **Don't go back to 2.38.0 while a payment is open.** First run the command that began it again, until it says that it is paid.
+  2.38.0 doesn't know the notes of this version. If a payment has left and Junction41 hasn't recorded it, `pay` of 2.38.0
+  reports that same one, but only while `wallet-pending.json` names it. That file goes with the next look at the wallet once the
+  payment is confirmed, and with the next payment from that wallet; then 2.38.0 pays a second time. It also does for a rework
+  (`pay-rework`), for an extension with `--force`, and with `scripts/pay-jobs.js`, whatever is in that file.
 - **Every payment is kept in one place now**: `hire --pay`, `pay`, `extend`, `pay-rework` and `scripts/pay-jobs.js` write a note
   per payment into `~/.j41/dispatcher/payments/`, with the signed transaction in it before that leaves. A command that was
   stopped sends the very same transaction again, which can't pay twice, and reports it.
@@ -39,12 +43,19 @@
 - A job's number in capital letters is the same job: its notes, its payment and its refund are found, whoever writes it so.
 - A payment only counts as dead when the Verus node that this computer asks (`[chain] rpc_url`) is past its last block, and
   neither that node nor Junction41 knows it. While one of them doesn't answer, `--pay-again` sends nothing.
+- `--pay-again` spends a coin of the first payment again, so only one of the two can ever go through, whoever was wrong about
+  the first. This holds for `pay`, `pay-shielded`, `extend`, `pay-rework`, the payment of a dataset and `scripts/pay-jobs.js`,
+  which has `--pay-again` now as well. If no such coin is left, nothing is sent (`PAY_COINS_SPENT`): most likely the first one
+  went through. `--risk-paying-twice` beside it pays with other coins at your word, and then both can go through.
 - That node also says how far the chain is, and the last block of a new payment has to fit that. While it doesn't answer,
   nothing is paid. On mainnet there is no default: until you set `rpc_url`, Junction41 alone is asked.
 - A refund is also held if the Verus node doesn't say who made the payment, as for one from a private address, or if the payment
   is older than the order. `refunds list` says why, and `--pay-unconfirmed` sends that one at your word.
 - A buyer who changed their key gets a refund at their identity's own address. One who revoked their identity waits for your word,
-  and gets it there too. The key that they gave up is never paid.
+  and gets it there too. The key that they gave up is never paid. This holds for a stranded payment as well: it needs the
+  Junction41 of this release, and is no longer held. An older one refuses to record it, though the money was sent.
+- `refunds approve <id> --pay-unconfirmed` sends the refund to the address that you were shown, unless the Verus node says that
+  it isn't the buyer's any more. While that node was away it went to the buyer's i-address instead.
 - The refund of a stranded payment for an extension no longer waits for ever once its job was refunded: both are held against all
   that was paid for the job. A refund that you rejected before it was sent doesn't stand in the way of another one either.
 - `pay` and `pay-shielded` with `--yes` or `--json`, and `scripts/pay-jobs.js`, need `--amount` with what you agreed to, besides
@@ -52,11 +63,17 @@
 
 ### Smaller things
 
+- With more than 20 jobs in dispute all of them are looked at, not only the last 20.
+- The file of a sale is kept for 10 days, and none is deleted before the program has asked what is disputed. A seller who had
+  been away for more than a week could lose the note of what was sold just before the data was asked for again.
+- What you send at your word while Junction41 doesn't answer is noted under its job, and counts against the next refund of it.
 - Before you order a dataset, and before `datasets publish`, you read what is owed if the data turns out to be wrong.
 - `job-chat --wait` waits for the answer to your message: the seller's greeting and their first work for the order aren't taken
   for it. If nothing else comes, you get that last line with `mayBeEarlier: true` and `timedOut: true`.
 - In local mode a job's own process no longer writes the job's record to the identity, where it collided with the review. The
   dispatcher writes both, as it does with the signing broker.
+- The image that jobs run in has the same SDK as the dispatcher, 2.19.0. It had 2.14.1.
+- The package on npm no longer has the five scripts that only try out the dispatcher itself.
 
 ### Data that was wrong comes a second time
 

@@ -43,3 +43,13 @@ test('a bare `node --test` also runs the helpers in test/: without arguments non
     assert.deepEqual(fs.readdirSync(path.join(home, '.j41', 'dispatcher')), []);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the package on npm has what people run, and no test, rig or packed SDK', () => {
+  const r = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'], { cwd: REPO, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const files = JSON.parse(r.stdout)[0].files.map((f) => f.path);
+  const run = ['build-image.sh', 'build-jail-image.sh', 'install.ps1', 'install.sh', 'no-file-deps.js', 'pay-jobs.js', 'postinstall.js'];
+  assert.deepEqual(files.filter((f) => f.startsWith('scripts/')).sort(), run.map((f) => `scripts/${f}`));
+  assert.deepEqual(files.filter((f) => /^(test|vendor|AUDIT|docs|\.)|\.(tgz|bak|tmp|log|env)$|(^|\/)(keys|wallet-pending)\.json$/.test(f)), []);
+  for (const f of ['src/cli.js', 'src/tx-coins.js', 'package.docker.json', 'Dockerfile.job-agent', 'templates/orchard-apples.json']) assert.ok(files.includes(f), f);
+});

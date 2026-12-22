@@ -148,15 +148,26 @@ test('W1: a stranded leg is filed pending_approval under stranded:<legId>; nothi
   assert.equal(j.legs.get(LEG_A.legId).claimId, claimId);
 });
 
-test('W1b: a stranded payment that would go to somebody else than its buyer is held when it is filed, and told once', async () => {
+test('W1b: a stranded payment that somebody else than its buyer made is held when it is filed, and told once', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  state.chainSource = { ...nodeOf({ own: SELF_I, addresses: [PAYER_R] }), getIdentityAt: async () => ({ primaryaddresses: ['RAnotherKeyOfTheBuyer'], minimumsignatures: 1, revoked: false }) };
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.match(ledger()[KEY_A].held.reason, /was not made by the buyer/);
+  assert.deepEqual(state.events.map((e) => e.t), ['refund.held']);
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.deepEqual([sends, ledger()[KEY_A].status], [[], 'pending_approval']);
+});
+
+test('W1c: the buyer has another key than the one that they paid with: the refund goes to their i-address, and is recorded', async () => {
   reset();
   const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
   state.chainSource = nodeOf({ own: SELF_I, addresses: ['RAnotherKeyOfTheBuyer'] });
   await quiet(() => sweepStrandedRefunds(state));
-  assert.match(ledger()[KEY_A].held.reason, /isn't an address of the buyer/);
-  assert.deepEqual(state.events.map((e) => e.t), ['refund.held']);
-  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
-  assert.deepEqual([sends, ledger()[KEY_A].status], [[], 'pending_approval']);
+  assert.equal(ledger()[KEY_A].held, undefined);
+  const { text } = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.deepEqual(sends.map((s) => [s.addr, s.amt]), [[BUYER_I, 2.5]], text);
+  assert.equal(j.legs.get(LEG_A.legId).status, 'refunded');
 });
 
 test('W2: re-poll and restart file nothing more: one leg, one record', async () => {
@@ -339,6 +350,7 @@ test('W11: J41 refuses the transaction for good: kept as refused, shown by `refu
   j.reportAnswer = j41Error(400, 'INSUFFICIENT_REFUND', 'short');
   const r = await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
   assert.match(r.text, /J41 REFUSED the refund transaction/);
+  assert.match(r.text, /The money was sent with it, so you don't owe the buyer this any more/);
   assert.equal(reports()[KEY_A].refusedCode, 'INSUFFICIENT_REFUND');
   const before = j.calls.filter((c) => c.path.endsWith('/refund-txid')).length;
   _resetDispatcherRateLimit(false);
@@ -348,7 +360,7 @@ test('W11: J41 refuses the transaction for good: kept as refused, shown by `refu
   const listed = await quiet(() => refundsList(state, {}));
   assert.match(listed.text, /PAID and not yet recorded by J41/);
   assert.match(listed.text, /J41 REFUSED it \(INSUFFICIENT_REFUND: /);
-  assert.match(listed.text, /Do NOT approve it again/);
+  assert.match(listed.text, /The money was sent, so you don't owe the buyer this any more\. Do NOT approve it again/);
   // The owner checks and reports it by hand once J41 will take it.
   j.reportAnswer = null;
   const done = await quiet(() => refundsReport(state, KEY_A, TX('1')));

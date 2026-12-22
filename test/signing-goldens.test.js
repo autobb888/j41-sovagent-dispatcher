@@ -30,6 +30,7 @@ test('no kind is missing or stored twice', () => {
     'data-open', 'dataset hire', 'dataset notice', 'job chat', 'sale delivery', 'sale hire', 'seller contract', 'shielded receipt', 'status']);
   for (const list of Object.values(goldens).filter(Array.isArray)) assert.equal(new Set(list.map((e) => e.kind)).size, list.length);
   assert.deepEqual([goldens.texts.length, goldens.bound.length, goldens.payments.length, goldens.identities.length, goldens.shieldedInputs.length], [28, 2, 2, 3, 2]);
+  assert.equal(g.readSdkGoldens().transactions.filter((t) => t.params.spendOneOf).length, 2, 'a payment in place of an earlier one');
 });
 
 test('a stored text signature is one that a node accepts', () => {

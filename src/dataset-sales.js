@@ -41,13 +41,15 @@ function createSales({ firstTime, ...options }) {
   const halfOrders = new Set(); // likewise
   let cleanedAt = -Infinity;
   let cleaning = Promise.resolve();
+  let disputed = new Set(); // the sales that a complaint was heard of since the last cleaning
 
-  async function clean() {
+  async function clean(unheard, kept) {
     for (const agentInfo of agents()) {
       const dir = agentDir(agentInfo);
+      if (unheard.has(agentInfo.id)) continue;
       if (!fs.existsSync(salesDir(dir))) continue; // there may be a hundred agents that never sold a dataset
       try {
-        await inWorker('deletePast', { agentDir: dir, now: now().getTime() });
+        await inWorker('deletePast', { agentDir: dir, now: now().getTime(), disputed: kept });
         notCleaned.delete(agentInfo.id);
       } catch (e) {
         if (!notCleaned.has(agentInfo.id)) {
@@ -71,16 +73,25 @@ function createSales({ firstTime, ...options }) {
       log(`[Sale] ${jobId}: Junction41 says only a part of this order just now. Nothing is done for it, and the next poll asks again.`);
     },
     lookAgain: seller.lookAgain,
-    disputed: seller.disputed,
+    disputed(agentInfo, jobId, by) {
+      disputed.add(jobId);
+      seller.disputed(agentInfo, jobId, by);
+    },
     isOpen: seller.isOpen,
     waiting: seller.waiting,
-    /** For every poll: goes on with what an earlier program left, and deletes what is past its time. */
-    tend() {
-      seller.resume();
+    /** For every poll: goes on with what an earlier program left. */
+    tend: () => seller.resume(),
+    /**
+     * For every poll, once it has asked Junction41 what is disputed: deletes what is past its time. A complaint may have come
+     * while no program ran here, and the same data may be asked for once more.
+     * @param {Set<string>} [unheard] - the agents whose disputes couldn't be asked for: their files stay
+     */
+    tidy(unheard = new Set()) {
       const since = now().getTime() - cleanedAt;
       if (since >= 0 && since < CLEAN_EVERY_MS) return; // less than none: the clock was set back
       cleanedAt = now().getTime();
-      cleaning = clean();
+      cleaning = clean(unheard, [...disputed]);
+      disputed = new Set();
     },
     /** The buyer has paid, and has the data. Says it once, however often and from wherever it is heard: not for data that was sent again. */
     sold(agentInfo, jobId, { buyerVerusId, deliveryNumber, sale } = {}) {
