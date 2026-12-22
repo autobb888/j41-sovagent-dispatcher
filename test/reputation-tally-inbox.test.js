@@ -10,8 +10,8 @@ const { selectInboxWriteSet, BUYER_INBOX_TYPES } = require('../src/buyer-inbox')
 const { classifyInboxFailure } = require('../src/inbox-deadletter');
 const { keyOf } = require('./helpers/key-of');
 
-const note = JSON.parse(fs.readFileSync(
-  '/home/bigbox/code/junction41/src/validation/vdxf-keys.tally-note.json', 'utf8'));
+// a copy of Junction41's src/validation/vdxf-keys.tally-note.json
+const note = require('./fixtures/vdxf-keys.tally-note.json');
 const keys = { tally: note.tally.vdxfid, prose: note.prose.vdxfid };
 
 function hex(obj) {

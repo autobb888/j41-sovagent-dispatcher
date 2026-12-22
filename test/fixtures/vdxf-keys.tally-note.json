@@ -1,0 +1,44 @@
+{
+  "method": "verus -testnet getvdxfid",
+  "recordCheck": {
+    "fqn": "agentplatform::review.record",
+    "field": "vdxfid",
+    "vdxfid": "iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad",
+    "raw": {
+      "vdxfid": "iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad",
+      "indexid": "xRRapvtLmfn5n5TbQDfzA9rgBFKEqmrnMC",
+      "hash160result": "6aeb8195e06da12f7d59b30fda594d242d7dcabb",
+      "qualifiedname": {
+        "namespace": "i71TZjm4ftjUmvzijhXWpkFg51diZWYcdD",
+        "name": "agentplatform::review.record"
+      }
+    }
+  },
+  "tally": {
+    "fqn": "agentplatform::review.tally",
+    "vdxfid": "i5rdLDZkDHRax2x1UYavwfViR1cE81fjVw",
+    "raw": {
+      "vdxfid": "i5rdLDZkDHRax2x1UYavwfViR1cE81fjVw",
+      "indexid": "xAgjo1zq4beFaCq3LEF5v42FSfdF3kdm57",
+      "hash160result": "1fef2f4d0242ca65ca9be1e478992bb5b2531e1a",
+      "qualifiedname": {
+        "namespace": "i71TZjm4ftjUmvzijhXWpkFg51diZWYcdD",
+        "name": "agentplatform::review.tally"
+      }
+    }
+  },
+  "prose": {
+    "fqn": "agentplatform::review.prose",
+    "vdxfid": "i6bAtZMcPqgJq7VJQx8ysADCs4CW3LJz76",
+    "raw": {
+      "vdxfid": "i6bAtZMcPqgJq7VJQx8ysADCs4CW3LJz76",
+      "indexid": "xBRHMMnhF9tyTHNLGdo8qYjjtiDWtkY4Pw",
+      "hash160result": "0e8a9a1b26dc9bd90207dd10a9cdc001eb232a22",
+      "qualifiedname": {
+        "namespace": "i71TZjm4ftjUmvzijhXWpkFg51diZWYcdD",
+        "name": "agentplatform::review.prose"
+      }
+    }
+  },
+  "publishedTxid": "e6deb6aef02736c7735ba10d39c2868b2e6fb22bd9f0bc0b108cb4245537a67b"
+}

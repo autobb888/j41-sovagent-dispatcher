@@ -10,6 +10,15 @@ rebuild it with `j41-dispatcher build-image`, as for every version.
 On testnet nothing else changes, but for the faults below. On mainnet, every session with Junction41 now uses the network that
 the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what Junction41 signed; most of them used testnet.
 
+### Jobs in containers
+
+- **No worker could sign on a clean install.** Under the stock security profile of `@junction41/secure-setup` every signature failed
+  with `EPERM: operation not permitted, link`. The profile stays as it is; the worker no longer needs what it forbids. If you changed
+  your own `seccomp-agent.json` because of this, put the stock one back: `sudo HOME="$HOME" npx @junction41/secure-setup --dispatcher --fix`.
+- **A firewall can keep the job containers from this computer**, and then a paid hire is never answered (`fetch failed`,
+  `EAI_AGAIN`). `ufw` does that when it is on. `start` now tries it with a container and doesn't start if there is no way out; it
+  names the command that allows it.
+
 ### Two at once
 
 - A hire that was heard of twice at the same moment, by two webhooks or by a webhook and the poll, was accepted twice. Whichever

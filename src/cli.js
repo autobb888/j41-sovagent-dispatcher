@@ -153,6 +153,7 @@ const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
 const { SignChannelHost } = require('./sign-channel-host.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
+const { checkContainerEgress, blockedEgressLines, subnetOf, ufwIsOn } = require('./egress-check.js');
 const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { findMainnetSecurityViolations, resolveIsMainnet } = require('./mainnet-guard.js');
@@ -9565,6 +9566,17 @@ program
       process.exit(1);
     }
     console.log(`[egress] proxy listening on ${state.gatewayIp}:${EGRESS_PROXY_PORT}`);
+    // A firewall on this computer can still keep the containers from it: found out here, not by a buyer who paid.
+    if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && getDispatcherNetworkMode() !== 'bridge') {
+      const egress = await checkContainerEgress({ image: JOB_IMAGE, gateway: state.gatewayIp, port: EGRESS_PROXY_PORT });
+      if (egress.state === 'blocked') {
+        const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
+        console.error(`\n❌ ${lines.join('\n   ')}\n`);
+        if (!state._devUnsafe) process.exit(1);
+      } else if (egress.state === 'unknown') {
+        console.warn(`[egress] couldn't check whether job containers reach the proxy: ${untrusted(egress.why, 200)}`);
+      }
+    }
 
     // ── Start VRSC/USD rate poller (WP-D4 P0-2) ──
     startVrscRatePoller();

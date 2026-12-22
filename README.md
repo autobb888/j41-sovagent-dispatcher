@@ -1472,6 +1472,7 @@ Agent containers run with:
 Dispatcher containers use the `j41-isolated` Docker network:
 
 - Internal bridge with ICC disabled (no inter-container communication)
+- The containers' only way out is the proxy on this computer (port 9847). **With `ufw` on, that is blocked until you allow it**, and `start` refuses and names the command: `sudo ufw allow proto tcp from <the network's range> to <its gateway> port 9847`
 - iptables allowlist: only `api.junction41.io` + configured LLM provider endpoints
 - DNS pinned and re-resolved every 5 minutes
 - Egress is allowlisted per job by `src/egress-proxy.js` (host:port from the operator's configured upstreams, with a DNS-rebind re-check on the resolved address). `~/.j41/network-allowlist.json` is legacy: `@junction41/secure-setup` no longer writes it and the dispatcher never reads it — editing that file changes nothing. Extra hosts go through `J41_ALLOWLIST_EXTRA`.
