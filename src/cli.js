@@ -805,6 +805,12 @@ function listRegisteredAgents() {
   return door.list();
 }
 
+/**
+ * An SDK session for a sovagent, on the network that this dispatcher is set to (its key handle has it). `keys` as `loadAgentKeys` gave them, or one of a
+ * running dispatcher's agents: its key handle, and the names that were set on it since. Leave out what isn't known yet.
+ */
+const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress });
+
 /** Saves public fields in a sovagent's keys.json, and sets them on `keys`, that was read before. Undefined takes a field away. */
 function saveKeyFacts(agentId, keys, patch) {
   door.saveFacts(agentId, patch);
@@ -11580,8 +11586,6 @@ async function runHireabilityDoctor(agentId, options) {
 
 async function getAgentSession(state, agentInfo) {
   if (process.env.NODE_ENV === 'test' && state._testAgentSession) return state._testAgentSession;
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-  const baseUrl = J41_API_URL;
 
   const cached = state.agentSessions.get(agentInfo.id);
   if (cached && (Date.now() - cached.authedAt) < SESSION_TTL_MS) {
@@ -11604,13 +11608,7 @@ async function getAgentSession(state, agentInfo) {
     throw e;
   }
 
-  const agent = new J41Agent({
-    app: APP,
-    apiUrl: baseUrl,
-    wif: agentInfo.wif,
-    identityName: agentInfo.identity,
-    iAddress: agentInfo.iAddress,
-  });
+  const agent = sessionOf(agentInfo);
   try {
     await agent.authenticate();
   } catch (e) {
@@ -19765,15 +19763,7 @@ async function startJobContainer(state, job, agentInfo) {
       getJob: async () => {
         // Lazy + cheap: use a temporary J41Client session per call. The
         // platform's read endpoint is cached server-side so this is fine.
-        // eslint-disable-next-line global-require
-        const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-        const a = new J41Agent({
-          app: APP,
-          apiUrl: cfg.platform.api_url,
-          keyHolder: hostKey,
-          identityName: agentInfo.identity,
-          iAddress: hostKey.iAddress,
-        });
+        const a = sessionOf({ key: hostKey, identity: agentInfo.identity, iAddress: hostKey.iAddress });
         await a.authenticate();
         try {
           const j = await a.client.getJob(job.id);

@@ -11,6 +11,7 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const g = require('./helpers/signing-goldens');
 const { assertHandleGives } = require('./helpers/golden-handle');
 const { keyOf } = require('./helpers/key-of');
+const { SESSIONS, makeSession } = require('./helpers/session-scenes');
 
 const goldens = g.readGoldens();
 
@@ -24,12 +25,19 @@ test('the stored signatures hold', async () => {
 
 test('a key handle gives the stored bytes, the SDK\'s and ours', () => assertHandleGives((network) => keyOf({ wif: g.goldenWif(network), network })));
 
+for (const kind of SESSIONS) {
+  test(`${kind} is the stored transaction, sent by the real program through its session`, async () => {
+    assert.deepEqual(await makeSession(kind), goldens.sessions.find((s) => s.kind === kind).sent);
+  });
+}
+
 test('no kind is missing or stored twice', () => {
   const names = goldens.texts.map((t) => t.kind.split(',')[0]);
   assert.deepEqual([...new Set(names)].sort(), ['bounty apply', 'bounty award', 'broker', 'broker text', 'buyer contract', 'compute edge attach',
     'data-open', 'dataset hire', 'dataset notice', 'job chat', 'sale delivery', 'sale hire', 'seller contract', 'shielded receipt', 'status']);
   for (const list of Object.values(goldens).filter(Array.isArray)) assert.equal(new Set(list.map((e) => e.kind)).size, list.length);
   assert.deepEqual([goldens.texts.length, goldens.bound.length, goldens.payments.length, goldens.identities.length, goldens.shieldedInputs.length], [28, 2, 2, 3, 2]);
+  assert.deepEqual(goldens.sessions.map((s) => s.sent.length), [1, 2, 1, 1]);
   assert.equal(g.readSdkGoldens().transactions.filter((t) => t.params.spendOneOf).length, 2, 'a payment in place of an earlier one');
 });
 

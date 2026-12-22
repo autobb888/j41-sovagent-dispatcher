@@ -54,7 +54,7 @@ const OPEN = {
   'src/buyer-job-chat.js': 3,
   'src/buyer-review-session.js': 3,
   'src/buyer-review.js': 3,
-  'src/cli.js': 131,
+  'src/cli.js': 130,
   'src/dashboard.js': 23,
   'src/dataset-fetch.js': 2,
   'src/dataset-hire.js': 3,

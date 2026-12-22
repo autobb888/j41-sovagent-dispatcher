@@ -122,10 +122,11 @@ async function platform(s) {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-/** `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. */
-async function scene(t, { noted = SELLER, ...over } = {}) {
-  const me = generateKeypair('verustest');
-  const payTo = generateKeypair('verustest').address;
+/**
+ * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `me`,
+ * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones.
+ */
+async function scene(t, { noted = SELLER, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, ...over } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));
   const agent = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
@@ -133,7 +134,7 @@ async function scene(t, { noted = SELLER, ...over } = {}) {
   const s = {
     hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
     job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
-      payment: { address: payTo, platformFeeAddress: generateKeypair('verustest').address, feeAmount: 0.1, verified: false, txid: null } },
+      payment: { address: payTo, platformFeeAddress: feesTo, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
   };
   if (noted) keepSeller(path.join(home, '.j41', 'dispatcher'), JOB, { who: noted, name: NAME, amount: s.job.amount }); // as `hire` does

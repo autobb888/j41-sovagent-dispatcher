@@ -14,6 +14,7 @@ const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js
 const { buildAccessRequest, mintAccessEnvelope } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { serializeV4 } = require('../../src/sapling-sign');
 const g = require('../helpers/signing-goldens');
+const { SESSIONS, makeSession } = require('../helpers/session-scenes');
 
 const ID = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
 const OTHER_ID = 'iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z';
@@ -111,6 +112,7 @@ async function made() {
     payments: await list(payments, g.makePayment),
     identities: await list(identities, (_kind, args) => ({ rawhex: g.makeIdentity(args) })),
     shieldedInputs: await list(shieldedInputs, (_kind, args) => ({ signed: g.makeShielded(args).hex })),
+    sessions: await Promise.all(SESSIONS.map(async (kind) => ({ kind, sent: await makeSession(kind) }))),
   });
 }
 
