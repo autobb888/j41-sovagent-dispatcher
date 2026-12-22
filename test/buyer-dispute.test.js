@@ -142,6 +142,20 @@ test('unsigned / non-J41-DISPUTE payload is never sent', async () => {
   assert.equal(sent.length, 0);
 });
 
+test('the key of an order is in no answer, whatever Junction41 or a proxy repeats', async () => {
+  const saleKey = 'ab12'.repeat(16);
+  for (const code of ['SALE_KEY_DOES_NOT_FIT', undefined, 'BAD_GATEWAY']) {
+    const r = await disputeBuyerJob({
+      client: {
+        getJob: async () => ({ ...JOB, status: 'delivered' }),
+        disputeJob: async () => { throw Object.assign(new Error(`can't take {"saleKey":"${saleKey}"}, ${saleKey}`), { code }); },
+      },
+      keys: BUYER, jobId: JOB.id, reason: 'bad', signMessage: () => 'sig', buildDisputeMessage: () => 'J41-DISPUTE|x', now: 1, saleKey,
+    });
+    assert.deepEqual([r.ok, r.code, r.message], [false, code === 'SALE_KEY_DOES_NOT_FIT' ? code : 'DISPUTE_FAILED', 'can\'t take {"saleKey":"..."}, ...'], String(code));
+  }
+});
+
 test('empty reason never calls disputeJob', async () => {
   let called = 0;
   const r = await disputeBuyerJob({

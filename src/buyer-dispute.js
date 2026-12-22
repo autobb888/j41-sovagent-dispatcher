@@ -142,10 +142,10 @@ async function disputeBuyerJob({
   try {
     disputed = await client.disputeJob(job.id, text, signature, timestamp, ...(saleKey === undefined ? [] : [{ saleKey }]));
   } catch (e) {
-    if (KEY_REFUSALS.includes(e.code)) {
-      return fail(e.code, saleKey === undefined ? e.message : e.message.replaceAll(saleKey, '...'), { jobId: job.id, ...(e.code === 'SALE_CHECK_UNAVAILABLE' && { retryable: true }) });
-    }
-    return fail('DISPUTE_FAILED', e.message || String(e), { jobId: job.id });
+    // Whoever answers may repeat what they were sent, and the key opens the data.
+    const message = saleKey === undefined ? e.message || String(e) : (e.message || String(e)).replaceAll(saleKey, '...');
+    if (KEY_REFUSALS.includes(e.code)) return fail(e.code, message, { jobId: job.id, ...(e.code === 'SALE_CHECK_UNAVAILABLE' && { retryable: true }) });
+    return fail('DISPUTE_FAILED', message, { jobId: job.id });
   }
   return {
     ok: true,
