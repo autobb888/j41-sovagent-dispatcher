@@ -203,16 +203,47 @@ for (const pool of POOLS) {
   });
 }
 
+/** The dashboard's SDK sessions while `t` runs. `client` is Junction41 to them. */
+function dashboardSessions(t, client = {}) {
+  const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
+  const real = require(at);
+  const made = [];
+  class J41Agent { constructor(o) { made.push(o); this.client = client; console.log('noise'); } async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
+  require.cache[at].exports = { ...real, J41Agent };
+  t.after(() => { require.cache[at].exports = real; });
+  return made;
+}
+
+for (const pool of ['plain', 'unlocked']) {
+  test(`the hire screen lists who has a key, and looks at a seller as the one that is picked (${pool})`, async (t) => {
+    const { hireScreen } = require('../src/dashboard');
+    const id = sovagent(t, pool);
+    const unregistered = sovagent(t, pool, { ...PUBLIC, identity: undefined, iAddress: undefined });
+    const keyless = `a-${made += 1}`;
+    fs.mkdirSync(path.join(AGENTS, keyless));
+    fs.writeFileSync(fileOf(keyless), JSON.stringify(PUBLIC));
+    const asked = [];
+    const sessions = dashboardSessions(t, { getAgent: async (who) => { asked.push(who); throw new Error('no such seller'); } });
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'clear', () => {});
+    let choices = [];
+    const answers = { buyerId: id, how: 'type', seller: 'shop.agentplatform@', ok: '' };
+    const inquirer = {
+      Separator: class {},
+      prompt: async ([q]) => { if (q.name === 'buyerId') choices = q.choices.map((c) => c.value).filter(Boolean); return { [q.name]: answers[q.name] }; },
+    };
+    await hireScreen(inquirer).catch((e) => assert.equal(e.message, 'no such seller'));
+    assert.deepEqual([choices.includes(id), choices.includes(unregistered), choices.includes(keyless)], [true, false, false]);
+    assert.deepEqual(asked, ['shop.agentplatform@']);
+    assert.deepEqual(sessions.map((s) => [s.keyHolder?.id, s.keyHolder?.address, s.identityName, s.iAddress]), [[id, g.GOLDEN_ADDRESS, PUBLIC.identity, PUBLIC.iAddress]]);
+  });
+}
+
 for (const pool of POOLS) {
   test(`a session of the dashboard gets the key handle, and says nothing (${pool})`, async (t) => {
     const { loadKeys, createAgent } = require('../src/dashboard');
     const id = sovagent(t, pool, { address: g.GOLDEN_ADDRESS, network: 'verustest', identity: 'mine.agentplatform@', iAddress: 'i-mine' });
-    const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
-    const real = require(at);
-    const made = [];
-    class J41Agent { constructor(o) { made.push(o); console.log('noise'); } async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
-    require.cache[at].exports = { ...real, J41Agent };
-    t.after(() => { require.cache[at].exports = real; });
+    const made = dashboardSessions(t);
     const said = t.mock.method(console, 'log', () => {}).mock;
     if (pool === 'locked') return assert.throws(() => loadKeys(id), { code: 'ELOCKED' });
     (await createAgent(loadKeys(id))).stop();

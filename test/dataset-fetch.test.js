@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fetchDatasetPage } = require('../src/dataset-fetch');
+const { keyOf } = require('./helpers/key-of');
+const { goldenWif } = require('./helpers/signing-goldens');
 
 function scripted(routes) {
   return async (url, opts = {}) => {
@@ -17,10 +19,11 @@ function scripted(routes) {
   };
 }
 
-const keys = { wif: 'wif', identity: 'buyer@', address: 'R1', iAddress: 'i1' };
+const keys = { identity: 'buyer@', address: 'R1', iAddress: 'i1' };
+const key = keyOf({ wif: goldenWif() });
 
 test('a missing seller website is DATA_URL_MISSING', async () => {
-  const page = await fetchDatasetPage({ origin: '', jobId: 'job', keys, signMessage: () => 'sig' });
+  const page = await fetchDatasetPage({ origin: '', jobId: 'job', keys, key });
   assert.equal(page.ok, false);
   assert.equal(page.code, 'DATA_URL_MISSING');
 });
@@ -33,9 +36,8 @@ test('a refused open is DATA_OPEN_DENIED and does not fetch rows', async () => {
     origin: 'https://seller.example',
     jobId: 'job-1',
     keys,
-    network: 'verustest',
+    key,
     fetchImpl,
-    signMessage: () => 'sig',
   });
   assert.equal(page.code, 'DATA_OPEN_DENIED');
 });
@@ -49,14 +51,14 @@ test('a paid page returns rows and keeps the bearer off the row list', async () 
     origin: 'https://seller.example',
     jobId: 'job-1',
     keys,
-    network: 'verustest',
     offset: 0,
     fetchImpl,
-    signMessage: (wif, message) => {
-      assert.equal(wif, 'wif');
-      assert.match(message, /J41-DATA-OPEN\|Job:job-1/);
-      return 'sig';
-    },
+    key: keyOf({ wif: goldenWif() }, {
+      signMessage: async (message) => {
+        assert.match(message, /J41-DATA-OPEN\|Job:job-1/);
+        return key.signMessage(message);
+      },
+    }),
   });
   assert.equal(page.ok, true);
   assert.equal(page.items[0].color, 'red');

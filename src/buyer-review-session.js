@@ -12,16 +12,6 @@ function fail(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
 }
 
-function resolveFn(injected, loader) {
-  if (typeof injected === 'function') return injected;
-  return loader();
-}
-
-function loadSignMessage() {
-  const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-  return signMessage;
-}
-
 function buyerVerusId(keys) {
   if (keys && keys.identity) {
     return keys.identity.endsWith('@') ? keys.identity : `${keys.identity}@`;
@@ -87,6 +77,7 @@ function canonicalNotBound(message, sessionId, rating, seller) {
 async function submitBuyerApiSessionReview({
   client,
   keys,
+  key,
   seller,
   rating: ratingRaw,
   message,
@@ -94,16 +85,14 @@ async function submitBuyerApiSessionReview({
   grant,
   agentsDir,
   buyerId,
-  signMessage: signFn,
   getReviewMessage,
-  network,
   now,
 } = {}) {
   const rating = parseRating(ratingRaw);
   if (rating == null) {
     return fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
   }
-  if (!keys || !keys.wif) {
+  if (!keys || !key) {
     return fail('BUYER_NOT_REGISTERED', 'Buyer WIF is required to sign a session review.');
   }
   if (!client || typeof client.submitApiSessionReview !== 'function') {
@@ -166,7 +155,7 @@ async function submitBuyerApiSessionReview({
 
   let signature;
   try {
-    signature = await resolveFn(signFn, loadSignMessage)(keys.wif, toSign, network);
+    signature = await key.signMessage(toSign);
   } catch (e) {
     return fail('REVIEW_FAILED', e.message || String(e), { seller, sessionId: sid });
   }

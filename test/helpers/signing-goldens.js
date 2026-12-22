@@ -22,7 +22,10 @@ const { keyOf } = require('./key-of');
 const { expectedStatusMessage } = require('../../src/availability');
 const { buildBountyApplyMessage } = require('../../src/bounty-apply');
 const { buildBountyAwardMessage } = require('../../src/bounty-award');
-const { buildJobChatMessage } = require('../../src/buyer-job-chat');
+const { acceptBuyerRework, disputeBuyerJob } = require('../../src/buyer-dispute');
+const { buildJobChatMessage, sendBuyerJobChat } = require('../../src/buyer-job-chat');
+const { submitBuyerJobReview } = require('../../src/buyer-review');
+const { submitBuyerApiSessionReview } = require('../../src/buyer-review-session');
 const { buildAttachMessage } = require('../../src/compute-edge');
 const { fetchDatasetPage } = require('../../src/dataset-fetch');
 const { createDatasetHire, hireLine } = require('../../src/dataset-hire');
@@ -60,6 +63,36 @@ async function atTime(seconds, fn) {
 /** Junction41's answers to a buyer that orders: the line to sign, and nothing else. */
 const jobLine = (o) => `J41-JOB|To:${o.sellerVerusId}|Desc:${o.description}|Amt:${Number(o.amount).toFixed(4)} ${o.currency}|Fee:0.0025 ${o.currency}|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:${o.timestamp}|I request this job and agree to pay upfront before work begins.`;
 
+/** What a buyer does with a job that is there, by the code of the commands. `client` is Junction41. */
+const buyerActions = {
+  chat: (o, { content }) => sendBuyerJobChat({ ...o, content }),
+  'job review': (o, { rating, message }) => submitBuyerJobReview({ ...o, rating, message }),
+  'session review': (o, { seller, sessionId, rating, message }) => submitBuyerApiSessionReview({ ...o, seller, sessionId, rating, message }),
+  dispute: (o, { reason, saleKey }) => disputeBuyerJob({ ...o, reason, saleKey }),
+  rework: (o) => acceptBuyerRework(o),
+};
+
+/** Junction41 for a buyer with one job: it says what to sign for a review, and hands what comes signed to `take`. */
+function junction41For({ jobHash, seller, buyer, timestamp }, take) {
+  const job = { id: 'job-41', jobHash, sellerVerusId: seller, buyerVerusId: buyer, status: 'delivered' };
+  const reviewLine = (q) => (q.get('sessionId')
+    ? `J41-REVIEW-SESSION|Agent:${q.get('agentVerusId')}|Session:${q.get('sessionId')}|Rating:${q.get('rating')}|Msg:${q.get('message')}|Ts:${timestamp}|I submit this review for a session.`
+    : `J41-REVIEW|Agent:${q.get('agentVerusId')}|Job:${q.get('jobHash')}|Rating:${q.get('rating')}|Msg:${q.get('message')}|Ts:${timestamp}|I submit this review for a completed job.`);
+  return {
+    getJob: async () => job,
+    request: async (method, url, body) => {
+      if (method === 'GET') return { data: { message: reviewLine(new URL(url, 'http://j41').searchParams), timestamp } };
+      take(body);
+      return { data: { id: 'm-1' } };
+    },
+    submitReview: async (o) => { take(o); return { id: 'r-1' }; },
+    submitApiSessionReview: async (o) => { take(o); return { id: 'r-2' }; },
+    getInbox: async () => ({ data: [] }),
+    disputeJob: async (_id, reason, signature, ts, more) => { take({ reason, signature, timestamp: ts, ...more }); return { status: 'disputed' }; },
+    acceptRework: async (_id, o) => { take(o); return { status: 'rework' }; },
+  };
+}
+
 const BROKERED = ['accept', 'deliver', 'dispute_respond'];
 const plainTexts = {
   'status': (a) => expectedStatusMessage(a),
@@ -73,6 +106,33 @@ const plainTexts = {
   'bounty award': (a) => buildBountyAwardMessage(...a),
 };
 
+const BUYERS = ['buyer', 'data-open', 'dataset hire'];
+
+/** What a buyer sends in a stored entry, by the code of the commands, with `key`: { sent: the body or null, answer }. */
+async function buyerAct(kind, args, key, onSend = () => {}) {
+  const what = kind.split(',')[0];
+  let sent = null;
+  const take = (o) => { sent = o; onSend(o); };
+  const { identity, iAddress } = args;
+  const keys = { address: GOLDEN_ADDRESS, identity, iAddress };
+  if (what === 'buyer') {
+    const { action, identity: _i, iAddress: _a, timestamp, ...more } = args;
+    const answer = await buyerActions[action]({ client: junction41For({ ...args, buyer: iAddress }, take), keys, key, jobId: 'job-41', now: timestamp }, more);
+    return { sent, answer };
+  }
+  if (what === 'data-open') {
+    const fetchImpl = async (_url, { body }) => {
+      if (body) take(JSON.parse(body));
+      return { ok: true, status: 200, headers: new Headers(), json: async () => (body ? { token: 't' } : { items: [] }) };
+    };
+    const answer = await atTime(args.timestamp, () => fetchDatasetPage({ origin: 'http://127.0.0.1:1', jobId: args.jobId, keys, key, fetchImpl }));
+    return { sent, answer };
+  }
+  const client = { getJobRequestMessage: async (o) => ({ message: jobLine(o) }), createJob: async (o) => { take(o); return { id: 'job-41' }; } };
+  const answer = await createDatasetHire({ agent: { client }, key, ...args.order, serviceId: 's-41', terms: args.terms, now: () => args.timestamp * 1000 });
+  return { sent, answer };
+}
+
 /** The text of an entry and what is signed for it, by the code that does it in earnest. The name before a comma says which. */
 async function makeText(kind, args) {
   const what = kind.split(',')[0];
@@ -80,23 +140,11 @@ async function makeText(kind, args) {
     const text = await plainTexts[what](args);
     return { text, signature: sign(text) };
   }
-  let text = null;
-  const spy = (_wif, line) => { text = line; return sign(line); };
-  if (what === 'data-open') {
-    let sent;
-    const fetchImpl = async (_url, { body }) => {
-      if (body) sent = JSON.parse(body);
-      return { ok: true, status: 200, headers: new Headers(), json: async () => (body ? { token: 't' } : { items: [] }) };
-    };
-    const keys = { wif: goldenWif(), address: GOLDEN_ADDRESS, identity: args.identity, iAddress: args.iAddress };
-    await atTime(args.timestamp, () => fetchDatasetPage({ origin: 'http://127.0.0.1:1', jobId: args.jobId, keys, network: 'verustest', fetchImpl, signMessage: spy }));
-    return { text, signature: sent.signature };
-  }
-  if (what === 'dataset hire') {
-    let sent;
-    const client = { getJobRequestMessage: async (o) => ({ message: jobLine(o) }), createJob: async (o) => { sent = o; return { id: 'job-41' }; } };
-    await createDatasetHire({ agent: { client }, wif: goldenWif(), network: 'verustest', ...args.order, serviceId: 's-41', terms: args.terms, sign: spy, now: () => args.timestamp * 1000 });
-    return { text, signature: sent.signature };
+  if (BUYERS.includes(what)) {
+    const heard = [];
+    const key = keyOf({ wif: goldenWif() });
+    const { sent } = await buyerAct(kind, args, keyOf({ wif: goldenWif() }, { signMessage: (line) => { heard.push(line); return key.signMessage(line); } }));
+    return { text: heard.join(' and then '), signature: sent.signature };
   }
   if (what === 'broker') {
     const r = await broker.signBrokeredRequest({ job: args.job, request: args.request, key: keyOf({ wif: goldenWif() }), now: args.timestamp });
@@ -155,5 +203,5 @@ const makeShielded = ({ hex, prevouts }) => signTransparentInputs({ hex, prevout
 
 module.exports = {
   BROKERED, EPHEMERAL_KEY, GOLDENS_FILE, GOLDEN_ADDRESS, GOLDEN_KEY, atTime, goldenWif, hashes, identityParams, makeBound,
-  makeIdentity, makePayment, makeShielded, makeText, prevoutsOf, readGoldens, readSdkGoldens,
+  buyerAct, makeIdentity, makePayment, makeShielded, makeText, prevoutsOf, readGoldens, readSdkGoldens,
 };

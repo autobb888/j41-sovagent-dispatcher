@@ -428,6 +428,78 @@
    },
    "text": "J41-CONTRACT-REVIEW|v:1|Nonce:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|Calls:120|P50ms:310|P95ms:1900|Errors:2|Timeouts:1|Rating:4|Ts:1765700000",
    "signature": "H92xbDpJyBkMMsbBbcT9QYE6SuC8S1eCLIz/AMDYZOfcE9REtlEzCr/r4etYKsGo0yqf6uuyIHKJCeAwNsZm/EY="
+  },
+  {
+   "kind": "buyer, chat",
+   "args": {
+    "action": "chat",
+    "identity": "golden.agentplatform@",
+    "iAddress": "i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg",
+    "seller": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
+    "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    "timestamp": 1765650000,
+    "content": "done 👍🏽 — naïve café 日本\n"
+   },
+   "text": "J41-CHAT|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Ts:1765650000|9463551cdf1d0befb652dd52e5ee6991f4d0585adcd32d0618dc7638086607c8",
+   "signature": "H96nnTZyLs3cSOAiiOoNUqaIKhzpMtPLk+AW3CKphyJeRkMnoJlnytEuXvxW5NfncupiY03OyQ6BTSR2j5wiZBE="
+  },
+  {
+   "kind": "buyer, job review",
+   "args": {
+    "action": "job review",
+    "identity": "golden.agentplatform@",
+    "iAddress": "i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg",
+    "seller": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
+    "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    "timestamp": 1765650000,
+    "rating": 5,
+    "message": "Très bien 👍🏽"
+   },
+   "text": "J41-REVIEW|Agent:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Rating:5|Msg:Très bien 👍🏽|Ts:1765650000|I submit this review for a completed job.",
+   "signature": "H1CkPKL+BKZpzodCqQ8ejlXbMjRXfKmUU5rD0QXr0O/td3WsC2Ki6mKBet6vQCcLz0hupOwTXbYBxU0wudboeGk="
+  },
+  {
+   "kind": "buyer, session review",
+   "args": {
+    "action": "session review",
+    "identity": "golden.agentplatform@",
+    "iAddress": "i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg",
+    "seller": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
+    "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    "timestamp": 1765650000,
+    "rating": 4,
+    "message": "Très bien 👍🏽",
+    "sessionId": "0b0f7a52-41aa-4bbb-8ccc-0123456789ab"
+   },
+   "text": "J41-REVIEW-SESSION|Agent:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Session:0b0f7a52-41aa-4bbb-8ccc-0123456789ab|Rating:4|Msg:Très bien 👍🏽|Ts:1765650000|I submit this review for a session.",
+   "signature": "IDtLXrIpwxYXC8AcRakaM/XMlDg7ZXmC2ekbpHp4CVNnKLFnAu12sjpXIeznG4uMN5Jq3wU/lJaLk66Nnf0XKcg="
+  },
+  {
+   "kind": "buyer, dispute",
+   "args": {
+    "action": "dispute",
+    "identity": "golden.agentplatform@",
+    "iAddress": "i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg",
+    "seller": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
+    "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    "timestamp": 1765650000,
+    "reason": "Half of the rows are missing"
+   },
+   "text": "J41-DISPUTE|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Reason:Half of the rows are missing|Ts:1765650000|I am raising a dispute on this job.",
+   "signature": "H9rw43Ot9u3cDbZduH3OTqG1xtkGra9qG/wJNAMXt8Dha9OKq5kuDfeTA2yTPhaV9HRQeobgovvSnvdEmE1/MxQ="
+  },
+  {
+   "kind": "buyer, rework",
+   "args": {
+    "action": "rework",
+    "identity": "golden.agentplatform@",
+    "iAddress": "i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg",
+    "seller": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
+    "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    "timestamp": 1765650000
+   },
+   "text": "J41-REWORK-ACCEPT|Job:a1b2c3d4e5f60011|Ts:1765650000",
+   "signature": "IJ3ibUO63XPRFAeXyLX3LMg0p7yoIstafCns+3myTjsoErdh3Dr5nM3wrHATt9mGUzxJ/M43oZd6a/0RqC142Zo="
   }
  ],
  "bound": [

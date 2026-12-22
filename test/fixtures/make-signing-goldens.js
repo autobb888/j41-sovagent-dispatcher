@@ -51,6 +51,13 @@ const texts = [
   ['broker, dispute_respond', { job, request: { type: 'dispute_respond', jobId: 'job-41', action: 'refund' }, timestamp: TS }],
   ['broker text', { text: 'b3'.repeat(32) }],
   ...['buildContractAcceptText', 'buildContractFullText', 'buildContractEndText', 'buildContractDisputeAnswerText'].map(seller),
+  ...Object.entries({
+    chat: { content: 'done 👍🏽 — naïve café 日本\n' },
+    'job review': { rating: 5, message: 'Très bien 👍🏽' },
+    'session review': { rating: 4, message: 'Très bien 👍🏽', sessionId: '0b0f7a52-41aa-4bbb-8ccc-0123456789ab' },
+    dispute: { reason: 'Half of the rows are missing' },
+    rework: {},
+  }).map(([action, more]) => [`buyer, ${action}`, { action, identity: 'golden.agentplatform@', iAddress: ID, seller: OTHER_ID, jobHash: JOB, timestamp: TS, ...more }]),
   buyer('buildContractText', contractOfData),
   buyer('buildContractEndText', { ...sdkArgs('buildContractEndText'), by: 'buyer', reason: 'buyer' }),
   ...['buildContractTopupText', 'buildContractPauseText', 'buildContractDisputeText', 'buildContractDisputeWithdrawText', 'buildContractReviewText'].map((b) => buyer(b)),

@@ -16,6 +16,7 @@ const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
 const { planDatasetHire } = require('../../src/dataset-hire');
 const { saleKey } = require('../../src/sale-key');
+const { keyOf } = require('./key-of');
 const { createWorld, publish, shelve, rowsTo, idOf, sha256, deliverData, deliverBytes, release, sentAgain, NETWORK } = require('./sale-world');
 
 process.env.J41_ALLOW_INSECURE = '1'; // the SDK's agent takes no http without it, and everything here is on this computer
@@ -73,7 +74,7 @@ async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(RE
   let clock = start;
   world.j41.now = () => clock;
   const result = await buyData({
-    client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, ...plan, currency: 'VRSCTEST',
+    client, keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');

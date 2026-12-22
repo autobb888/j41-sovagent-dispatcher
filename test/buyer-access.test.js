@@ -23,6 +23,8 @@ const { assertAccessAllowed } = require('../src/hire');
 const { TESTNET_PLATFORM_SIGNER, FEE_TANK_NOT_SIGNER } = require('../src/platform-signer');
 const { codedError } = require('../src/buyer-proxy-url');
 const { startWebhookServer } = require('../src/webhook-server');
+const { keyOf } = require('./helpers/key-of');
+const { goldenWif } = require('./helpers/signing-goldens');
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'j41-access-'));
@@ -37,11 +39,10 @@ test('requestAndOpenAccess refuses the fee-tank R before any SDK call', async ()
     network: 'verustest',
     signer: FEE_TANK_NOT_SIGNER,
     seller: 'duskseek.agentplatform@',
-    keys: { wif: 'WIF' },
+    keys: {}, key: keyOf({ wif: goldenWif() }, { requestAccess: async () => { called = true; } }),
     agent: { client: { requestApiAccess: async () => { called = true; } } },
     sdk: {
       generateEphemeralKeypair: () => { called = true; },
-      buildAccessRequest: () => { called = true; },
       openAccessEnvelope: async () => { called = true; },
     },
   });
@@ -61,7 +62,7 @@ test('getIdentityKeys PLATFORM_SIGNER_REQUIRED is not swallowed into empty addre
       network: 'verustest',
       signer: TESTNET_PLATFORM_SIGNER,
       seller: 'iSeller',
-      keys: { wif: 'WIF' },
+      keys: {}, key: keyOf({ wif: goldenWif() }),
       services: API_SERVICES,
       agent: {
         client: {
@@ -71,7 +72,6 @@ test('getIdentityKeys PLATFORM_SIGNER_REQUIRED is not swallowed into empty addre
       },
       sdk: {
         generateEphemeralKeypair: () => ({ privateKey: new Uint8Array(32), publicKey: new Uint8Array(33) }),
-        buildAccessRequest: () => ({ nonce: 'aa'.repeat(16) }),
         openAccessEnvelope: async () => {
           throw new Error('Could not resolve seller primary R-addresses');
         },
@@ -94,7 +94,7 @@ test('successful decrypt returns payload and does not require a second hire', as
       network: 'verustest',
       signer: TESTNET_PLATFORM_SIGNER,
       seller: 'iSeller',
-      keys: { wif: 'WIF' },
+      keys: {}, key: keyOf({ wif: goldenWif() }),
       services: API_SERVICES,
       agent: {
         client: {
@@ -104,7 +104,6 @@ test('successful decrypt returns payload and does not require a second hire', as
       },
       sdk: {
         generateEphemeralKeypair: () => ({ privateKey: new Uint8Array(32), publicKey: new Uint8Array(33) }),
-        buildAccessRequest: () => ({ nonce: 'aa'.repeat(16) }),
         openAccessEnvelope: async () => ({
           apiKey: 'sk-test-secret',
           endpointUrl: 'https://proxy.example/j41/proxy/v1',
@@ -185,11 +184,10 @@ test('assertAccessAllowed requires serviceType api-endpoint, not kind=model', ()
   }).ok, true);
 });
 
-test('labour / model-without-api-endpoint never buildAccessRequest', async () => {
+test('labour / model-without-api-endpoint never signs an access request', async () => {
   let called = false;
   const sdk = {
     generateEphemeralKeypair: () => { called = true; },
-    buildAccessRequest: () => { called = true; },
     openAccessEnvelope: async () => { called = true; },
   };
   const labour = await requestAndOpenAccess({
@@ -197,7 +195,7 @@ test('labour / model-without-api-endpoint never buildAccessRequest', async () =>
     network: 'verustest',
     signer: TESTNET_PLATFORM_SIGNER,
     seller: 'labour.agentplatform@',
-    keys: { wif: 'WIF' },
+    keys: {}, key: keyOf({ wif: goldenWif() }, { requestAccess: async () => { called = true; } }),
     sellerKind: 'agent',
     services: [{ serviceType: 'agent' }],
     agent: { client: { requestApiAccess: async () => { called = true; } } },
@@ -212,7 +210,7 @@ test('labour / model-without-api-endpoint never buildAccessRequest', async () =>
     network: 'verustest',
     signer: TESTNET_PLATFORM_SIGNER,
     seller: 'duskseek.agentplatform@',
-    keys: { wif: 'WIF' },
+    keys: {}, key: keyOf({ wif: goldenWif() }, { requestAccess: async () => { called = true; } }),
     sellerKind: 'model',
     services: [{ name: 'inference' }],
     agent: { client: { requestApiAccess: async () => { called = true; } } },
@@ -756,7 +754,7 @@ test('requestAndOpenAccess maps Nonce already used to NONCE_REPLAY', async () =>
       network: 'verustest',
       signer: TESTNET_PLATFORM_SIGNER,
       seller: 'moonkimi.agentplatform@',
-      keys: { wif: 'WIF' },
+      keys: {}, key: keyOf({ wif: goldenWif() }),
       services: API_SERVICES,
       agent: {
         client: {
@@ -765,7 +763,6 @@ test('requestAndOpenAccess maps Nonce already used to NONCE_REPLAY', async () =>
       },
       sdk: {
         generateEphemeralKeypair: () => ({ privateKey: new Uint8Array(32), publicKey: new Uint8Array(33) }),
-        buildAccessRequest: () => ({ nonce: 'bb'.repeat(16) }),
         openAccessEnvelope: async () => { throw new Error('should not decrypt'); },
       },
     });
@@ -780,7 +777,7 @@ test('requestAndOpenAccess maps Nonce already used to NONCE_REPLAY', async () =>
       network: 'verustest',
       signer: TESTNET_PLATFORM_SIGNER,
       seller: 'moonkimi.agentplatform@',
-      keys: { wif: 'WIF' },
+      keys: {}, key: keyOf({ wif: goldenWif() }),
       services: API_SERVICES,
       agent: {
         client: {
@@ -789,7 +786,6 @@ test('requestAndOpenAccess maps Nonce already used to NONCE_REPLAY', async () =>
       },
       sdk: {
         generateEphemeralKeypair: () => ({ privateKey: new Uint8Array(32), publicKey: new Uint8Array(33) }),
-        buildAccessRequest: () => ({ nonce: 'cc'.repeat(16) }),
         openAccessEnvelope: async () => { throw new Error('should not decrypt'); },
       },
     });

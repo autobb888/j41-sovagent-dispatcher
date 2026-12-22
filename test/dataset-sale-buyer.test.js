@@ -22,6 +22,7 @@ const { saleKey, mustOpen } = require('../src/sale-key');
 const { readHire, jobHashOf } = require('../src/dataset-sale-seller');
 const { hashes } = require('../src/sovdata-hashes');
 const { holdFile } = require('../src/file-lock');
+const { keyOf } = require('./helpers/key-of');
 const { createWorld, publish, shelve, rowsTo, newBuyer, newIdentity, NETWORK, FIELDS } = require('./helpers/sale-world');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
@@ -78,7 +79,7 @@ async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(RE
   let clock = start;
   world.j41.now = () => clock;
   const result = await buyData({
-    client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, ...plan, currency: 'VRSCTEST',
+    client, keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');
@@ -1035,7 +1036,7 @@ test('an order that arrived, and ended before anybody knew: it is in nobody\'s w
 
 test('a key in keys.json that can\'t sign: nothing is ordered', async (t) => {
   const world = await setUp(t);
-  const { result } = await buy(world, RED, { sign: () => { throw new Error('Invalid checksum'); } });
+  const { result } = await buy(world, RED, { key: keyOf(world.buyer, { signMessage: async () => { throw new Error('Invalid checksum'); } }) });
   assert.deepEqual([result.ok, result.step, 'retryable' in result, stateOf(world).step, hitsOf(world, 'order')], [false, 'priced', false, 'priced', 0]);
   assert.match(result.message, /^Something went wrong \(Invalid checksum\)\. Nothing was ordered\./);
 });
@@ -1058,7 +1059,7 @@ test('it signs no other text than the one for this order', async (t) => {
     const ask = client.getJobRequestMessage.bind(client);
     client.getJobRequestMessage = async (o) => ({ ...(await ask(o)), message: change((await ask(o)).message) });
     let signed = 0;
-    const { result } = await buy(world, RED, { client, description: `I know ${world.agent.iAddress}`, sign: () => { signed += 1; return 'x'; } });
+    const { result } = await buy(world, RED, { client, description: `I know ${world.agent.iAddress}`, key: keyOf(world.buyer, { signMessage: async () => { signed += 1; return 'x'; } }) });
     assert.deepEqual([result.ok, signed, hitsOf(world, 'order'), stateOf(world).step], [false, 0, 0, 'priced'], why);
     assert.match(result.code === 'HIRE_TEXT_DIFFERS' ? 'so nothing was signed' : result.message, /so nothing was signed|^Something went wrong \((?:Refusing|JOB_MESSAGE_SHAPE).*Nothing was ordered/, why);
   }
@@ -1164,7 +1165,7 @@ test('it doesn\'t begin where it can\'t end', async (t) => {
     const { result } = await buy(world, RED, over);
     return [result.ok, result.code, hitsOf(world, 'price')];
   };
-  assert.deepEqual(await hits({ network: 'verus' }), [false, 'DATA_ONLY_ON_TESTNET', 0]);
+  assert.deepEqual(await hits({ key: keyOf({ ...world.buyer, network: 'verus' }) }), [false, 'DATA_ONLY_ON_TESTNET', 0]);
   assert.deepEqual(await hits({ keys: { ...world.buyer, iAddress: undefined } }), [false, 'BUYER_NOT_REGISTERED', 0]);
   // A secret that is gone is found out before anything is signed.
   await buy(world);

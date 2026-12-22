@@ -1,5 +1,6 @@
 'use strict';
 
+const { assertSignature } = require('@junction41/sovagent-sdk/dist/index.js');
 const { datasetDoorOrigin, fetchHonouringRetryAfter } = require('./dataset-quote');
 
 /** Where the rows of a `default` dataset are. Data of a catalog is opened by dataset-sale-open.js. */
@@ -11,13 +12,13 @@ function rowsUrl(origin, offset) {
 
 /**
  * POST /j41/datasets/open: the buyer signs J41-DATA-OPEN|Job|Ts|Buyer now (the door refuses a Ts more than five
- * minutes from its clock) and gets the bearer for the job's rows. { ok, token } or a refusal.
+ * minutes from its clock) and gets the bearer for the job's rows. { ok, token } or a refusal. `key` is the buyer's key handle.
  */
-async function openDataset({ origin, jobId, keys, network, fetchImpl, signMessage } = {}) {
+async function openDataset({ origin, jobId, keys, key, fetchImpl } = {}) {
   if (!origin) {
     return { ok: false, code: 'DATA_URL_MISSING', message: 'Seller listing has no website to open the dataset.', jobId };
   }
-  if (!keys || !keys.wif || !keys.identity || typeof signMessage !== 'function') {
+  if (!keys || !key || !keys.identity) {
     return { ok: false, code: 'DATA_OPEN_DENIED', message: 'Dataset open needs the buyer key.', jobId };
   }
   const doFetch = fetchImpl || globalThis.fetch;
@@ -27,7 +28,8 @@ async function openDataset({ origin, jobId, keys, network, fetchImpl, signMessag
   const buyer = String(keys.identity).endsWith('@') ? keys.identity : `${keys.identity}@`;
   const timestamp = Math.floor(Date.now() / 1000);
   const message = `J41-DATA-OPEN|Job:${jobId}|Ts:${timestamp}|Buyer:${buyer}`;
-  const signature = signMessage(keys.wif, message, network);
+  const signature = await key.signMessage(message);
+  assertSignature(signature, 'POST /j41/datasets/open');
   let res;
   try {
     res = await doFetch(`${origin}/j41/datasets/open`, {

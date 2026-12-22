@@ -72,13 +72,6 @@ async function defaultSleep(ms) {
   await new Promise((r) => setTimeout(r, n));
 }
 
-function resolveSignMessage(signFn) {
-  if (typeof signFn === 'function') return signFn;
-  // Lazy SDK load — tests inject signMessage so this path is CLI-only.
-  const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-  return signMessage;
-}
-
 function unwrapRequestData(res) {
   if (res && typeof res === 'object' && res.data !== undefined) return res.data;
   return res;
@@ -99,10 +92,9 @@ async function postSignedJobChat(client, jobId, body) {
 async function sendBuyerJobChat({
   client,
   keys,
+  key,
   jobId,
   content,
-  signMessage: signFn,
-  network,
   now,
   wait = false,
   waitMs = DEFAULT_WAIT_MS,
@@ -118,7 +110,7 @@ async function sendBuyerJobChat({
   if (!client || typeof client.getJob !== 'function' || !canPost) {
     return { ok: false, code: 'JOB_CHAT_CLIENT_MISSING', message: 'Authenticated client is required (POST { content, signature, timestamp }).' };
   }
-  if (!keys || !keys.wif) {
+  if (!keys || !key) {
     return { ok: false, code: 'BUYER_NOT_REGISTERED', message: 'Buyer WIF is required to sign job-chat.' };
   }
 
@@ -165,7 +157,7 @@ async function sendBuyerJobChat({
 
   let signature;
   try {
-    signature = await resolveSignMessage(signFn)(keys.wif, payload, network);
+    signature = await key.signMessage(payload);
   } catch (e) {
     return { ok: false, code: 'JOB_CHAT_FAILED', message: e.message || String(e) };
   }

@@ -8,6 +8,7 @@ const {
   submitBuyerApiSessionReview,
   persistGrantSession,
 } = require('../src/buyer-review-session');
+const { keyOf } = require('./helpers/key-of');
 const { saveAccessGrant, loadAccessGrant } = require('../src/buyer-access');
 
 const BUYER = {
@@ -79,16 +80,17 @@ test('submitBuyerApiSessionReview signs GET J41-REVIEW-SESSION| and POSTs sessio
     sessionId: SESSION_ID,
     rating: 5,
     message: 'good model',
-    network: 'verustest',
     now: 1_700_000_222,
     getReviewMessage: async (params) => {
       got.push(params);
       return { message: canonical, timestamp: 1_700_000_222 };
     },
-    signMessage: (wif, message, network) => {
-      signed.push({ message, network, wifLen: String(wif || '').length });
-      return 'sig-from-buyer-wif';
-    },
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        signed.push({ message });
+        return 'sig-from-buyer-wif';
+      },
+    }),
   });
   assert.equal(r.ok, true);
   assert.equal(got.length, 1);
@@ -97,7 +99,6 @@ test('submitBuyerApiSessionReview signs GET J41-REVIEW-SESSION| and POSTs sessio
   assert.equal(signed[0].message, canonical);
   assert.ok(signed[0].message.startsWith('J41-REVIEW-SESSION|'));
   assert.match(signed[0].message, /Msg:good model/);
-  assert.equal(signed[0].network, 'verustest');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].sessionId, SESSION_ID);
   assert.equal(sent[0].rating, 5);
@@ -127,10 +128,9 @@ test('grant sessionId after chat is enough — no extra --session-id required', 
     seller: SELLER,
     grant: { sessionId: SESSION_ID, models: ['duskseek'] },
     rating: 4,
-    network: 'verustest',
     now: 1_700_000_333,
     getReviewMessage: async () => ({ message: canonical, timestamp: 1_700_000_333 }),
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, true);
   assert.equal(sent[0].sessionId, SESSION_ID);
@@ -147,7 +147,7 @@ test('missing sessionId is REVIEW_SESSION_NO_SESSION and never submits', async (
     keys: BUYER,
     seller: SELLER,
     rating: 5,
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_SESSION_NO_SESSION');
@@ -165,9 +165,8 @@ test('no GET / missing reviews.j41-review-v2 is REVIEW_SESSION_UNSUPPORTED and n
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 5,
-    network: 'verustest',
     now: 1_700_000_444,
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_SESSION_UNSUPPORTED');
@@ -186,10 +185,9 @@ test('404 on /v1/reviews/api-session is REVIEW_SESSION_UNSUPPORTED', async () =>
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 5,
-    network: 'verustest',
     now: 1_700_000_444,
     getReviewMessage: async () => ({ message: canonical, timestamp: 1_700_000_444 }),
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_SESSION_UNSUPPORTED');
@@ -212,7 +210,7 @@ test('live Junction41 API Session Review / homemade J41-REVIEW|Session: never su
       sessionId: SESSION_ID,
       rating: 5,
       getReviewMessage: async () => ({ message, timestamp: 1700000555 }),
-      signMessage: () => { signed += 1; return 'sig'; },
+      key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
     assert.equal(r.ok, false);
     assert.equal(r.code, 'REVIEW_SESSION_UNSUPPORTED');
@@ -238,10 +236,12 @@ test('platform J41-REVIEW-SESSION| bytes that bind sessionId+rating are signed a
     sessionId: SESSION_ID,
     rating: 3,
     getReviewMessage: async () => ({ message: canonical, timestamp: 1700000666 }),
-    signMessage: (wif, message) => {
-      signed.push(message);
-      return 'sig-canonical';
-    },
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        signed.push(message);
+        return 'sig-canonical';
+      },
+    }),
   });
   assert.equal(r.ok, true);
   assert.equal(signed[0], canonical);
@@ -257,7 +257,7 @@ test('--rating must be an integer 1-5', async () => {
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 9,
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_BAD_RATING');
@@ -277,7 +277,7 @@ test('session Rating:5 does not bind rating 1 via timestamp substring', async ()
     sessionId: SESSION_ID,
     rating: 1,
     getReviewMessage: async () => ({ message, timestamp: 1700000001 }),
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_NOT_CANONICAL');
@@ -302,7 +302,7 @@ test('missing Agent:/wrong seller is REVIEW_NOT_CANONICAL and never signs or POS
       sessionId: SESSION_ID,
       rating: 5,
       getReviewMessage: async () => ({ message, timestamp: 1700000000 }),
-      signMessage: () => { signed += 1; return 'sig'; },
+      key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
     assert.equal(r.ok, false, message);
     assert.equal(r.code, 'REVIEW_NOT_CANONICAL', message);
@@ -325,7 +325,7 @@ test('2xx session POST + throwing getInbox still { ok: true, inboxWarning }', as
       message: sessionCanonical({ rating: 5, ts: 1700000666 }),
       timestamp: 1700000666,
     }),
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, true);
   assert.equal(r.inboxWarning, 'BUYER_INBOX_READ_FAILED');
@@ -340,7 +340,7 @@ test('--rating 1.5 is REVIEW_BAD_RATING', async () => {
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 1.5,
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_BAD_RATING');

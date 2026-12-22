@@ -2073,12 +2073,12 @@ async function configureServicesScreen(inquirer) {
               const result = await submitBuyerApiSessionReview({
                 client: agent.client,
                 keys: buyerKeys,
+                key: buyerKeys.key,
                 seller: sellerId,
                 rating,
                 message: message || '',
                 agentsDir: AGENTS_DIR,
                 buyerId: localBuyer.id,
-                network: loadCfg().platform.network,
               });
               if (!result.ok) {
                 console.log(`\n  ❌ ${result.code}: ${result.message}\n`);
@@ -2361,9 +2361,7 @@ async function hireScreen(inquirer) {
   console.log('  This fleet identity is the BUYER. Labour, a GPU, and a priced model use hire.');
   console.log('  Data is listed here, and bought with a command.\n');
 
-  const agents = getAgents()
-    .map(a => ({ ...a, ...readKeysFile(path.join(AGENTS_DIR, a.id, 'keys.json'), { allowLocked: true }) }))
-    .filter(a => a.identity && a.iAddress && a.wif);
+  const agents = getAgents().filter(a => a.identity && a.iAddress && a.hasKey);
   if (agents.length === 0) {
     console.log('  No registered identities to hire as.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -2392,7 +2390,7 @@ async function hireScreen(inquirer) {
   }]);
   if (!how || how === '__back') return;
 
-  const buyer = agents.find(a => a.id === buyerId);
+  const buyer = { ...agents.find(a => a.id === buyerId), key: door.key(buyerId) };
   let listing;
   let services = [];
   let sellerId = '';
@@ -4453,5 +4451,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent,
+  loadKeys, createAgent, hireScreen,
 };

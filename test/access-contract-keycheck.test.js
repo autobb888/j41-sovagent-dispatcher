@@ -246,8 +246,8 @@ test('sticky v2: once a seller\'s v2 binding has passed, the legacy grant path r
   const c = kc.createKeyChecker({ ...sources(stateOf([sel.key.address])), client: { getKeyBinding: async () => body }, state, network: 'verustest', now: () => T0 + 60 });
   assert.equal((await c.checkSellerIntake(SELLER)).ok, true);
   assert.equal(kc.createKeyCheckState(dir).isV2(SELLER), true, 'recorded on disk');
-  const legacy = (seller) => requestAndOpenAccess({ agent: { client: { requestApiAccess: async () => { throw new Error('must not request'); } } }, keys: { wif: 'x' },
-    seller, apiUrl: 'https://api.junction41.io', signer: 'platform', sdk: { generateEphemeralKeypair() {}, buildAccessRequest() {}, openAccessEnvelope() {} },
+  const legacy = (seller) => requestAndOpenAccess({ agent: { client: { requestApiAccess: async () => { throw new Error('must not request'); } } }, keys: {}, key: keyOf({ wif: 'x' }),
+    seller, apiUrl: 'https://api.junction41.io', signer: 'platform', sdk: { generateEphemeralKeypair() {}, openAccessEnvelope() {} },
     keyState: kc.createKeyCheckState(dir) });
   const refused = await legacy(SELLER);
   assert.equal(refused.ok, false);

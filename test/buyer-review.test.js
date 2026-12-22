@@ -9,6 +9,7 @@ const {
   getJobReviewMessage,
   reviewNotOpenMessage,
 } = require('../src/buyer-review');
+const { keyOf } = require('./helpers/key-of');
 
 const BUYER = {
   identity: 'alice.agentplatform@',
@@ -71,10 +72,9 @@ test('a delivered job can be reviewed and a requested job cannot', async () => {
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
-    network: 'verustest',
     now: 1_700_000_222,
     getReviewMessage: async () => ({ message: jobCanonical(), timestamp: 1_700_000_222 }),
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(delivered.ok, true);
   assert.equal(posted, 1);
@@ -88,7 +88,7 @@ test('a delivered job can be reviewed and a requested job cannot', async () => {
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(early.ok, false);
   assert.equal(early.code, 'REVIEW_NOT_COMPLETED');
@@ -129,7 +129,7 @@ test('Junction41 Review is REVIEW_NOT_CANONICAL, never signs or POSTs', async ()
       message: 'Junction41 Review\nPlease sign this human block',
       timestamp: 1700000000,
     }),
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_NOT_CANONICAL');
@@ -158,16 +158,17 @@ test('canonical lock line with hash+5 signs those exact bytes; POST timestamp = 
     jobId: JOB.id,
     rating: 5,
     message: 'great work',
-    network: 'verustest',
     now: 1_700_000_222,
     getReviewMessage: async (params) => {
       got.push(params);
       return { message: canonical, timestamp: 1_700_000_222 };
     },
-    signMessage: (wif, message, network) => {
-      signed.push({ message, network, wifLen: String(wif || '').length });
-      return 'sig-from-buyer-wif';
-    },
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        signed.push({ message });
+        return 'sig-from-buyer-wif';
+      },
+    }),
   });
   assert.equal(r.ok, true);
   assert.equal(got.length, 1);
@@ -178,7 +179,6 @@ test('canonical lock line with hash+5 signs those exact bytes; POST timestamp = 
   assert.ok(signed[0].message.startsWith('J41-REVIEW|'));
   assert.match(signed[0].message, /Job:abc123/);
   assert.match(signed[0].message, /Rating:5/);
-  assert.equal(signed[0].network, 'verustest');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jobHash, JOB.jobHash);
   assert.equal(sent[0].rating, 5);
@@ -208,7 +208,7 @@ test('J41-COMPLETE|Job:<hash>| containing rating is REVIEW_NOT_CANONICAL', async
     jobId: JOB.id,
     rating: 5,
     getReviewMessage: async () => ({ message: complete, timestamp: 1700000000 }),
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_NOT_CANONICAL');
@@ -228,7 +228,7 @@ test('Rating:5 does not bind rating 1 via timestamp substring', async () => {
     jobId: JOB.id,
     rating: 1,
     getReviewMessage: async () => ({ message, timestamp: 1700000001 }),
-    signMessage: () => { signed += 1; return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'REVIEW_NOT_CANONICAL');
@@ -249,7 +249,7 @@ test('canonical J41-REVIEW| with Junction41 Review in Msg: is still signed', asy
     rating: 5,
     message: 'mentions Junction41 Review',
     getReviewMessage: async () => ({ message: canonical, timestamp: 1700000888 }),
-    signMessage: (_wif, message) => { signed.push(message); return 'sig'; },
+    key: keyOf(BUYER, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
   });
   assert.equal(r.ok, true);
   assert.equal(signed[0], canonical);
@@ -273,7 +273,7 @@ test('unbound hash/rating/missing Agent:/wrong seller is REVIEW_NOT_CANONICAL', 
       jobId: JOB.id,
       rating: 5,
       getReviewMessage: async () => ({ message, timestamp: 1700000000 }),
-      signMessage: () => { signed += 1; return 'sig'; },
+      key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
     assert.equal(r.ok, false, message);
     assert.equal(r.code, 'REVIEW_NOT_CANONICAL', message);
@@ -293,7 +293,7 @@ test('parseRating 1.5 / 9 is REVIEW_BAD_RATING', async () => {
       keys: BUYER,
       jobId: JOB.id,
       rating,
-      signMessage: () => { called += 1; return 'sig'; },
+      key: keyOf(BUYER, { signMessage: async () => { called += 1; return 'sig'; } }),
     });
     assert.equal(r.ok, false);
     assert.equal(r.code, 'REVIEW_BAD_RATING');
@@ -314,7 +314,7 @@ test('2xx POST + throwing getInbox still { ok: true, inboxWarning }', async () =
       message: jobCanonical({ rating: 5, ts: 1700000666 }),
       timestamp: 1700000666,
     }),
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, true);
   assert.equal(r.inboxWarning, 'BUYER_INBOX_READ_FAILED');
@@ -334,7 +334,7 @@ test('2xx POST + empty getInbox is ok with BUYER_INBOX_EMPTY', async () => {
       message: jobCanonical({ rating: 5, ts: 1700000777 }),
       timestamp: 1700000777,
     }),
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, true);
   assert.equal(r.inboxWarning, 'BUYER_INBOX_EMPTY');

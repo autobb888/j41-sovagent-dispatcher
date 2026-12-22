@@ -8,6 +8,7 @@ const {
   buildJobChatMessage,
   sendBuyerJobChat,
 } = require('../src/buyer-job-chat');
+const { keyOf } = require('./helpers/key-of');
 
 const BUYER = {
   identity: 'alice.agentplatform@',
@@ -61,11 +62,12 @@ test('sendBuyerJobChat signs J41-CHAT| and POSTs { content, signature, timestamp
     keys: BUYER,
     jobId: JOB.id,
     content: 'hello seller',
-    signMessage: (wif, message, network) => {
-      signed.push({ message, network, wifLen: String(wif || '').length });
-      return 'sig-from-buyer-wif';
-    },
-    network: 'verustest',
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        signed.push({ message });
+        return 'sig-from-buyer-wif';
+      },
+    }),
     now: 1_700_000_111,
   });
   assert.equal(r.ok, true);
@@ -75,7 +77,6 @@ test('sendBuyerJobChat signs J41-CHAT| and POSTs { content, signature, timestamp
     signed[0].message,
     `J41-CHAT|Job:${JOB.jobHash}|Ts:1700000111|${contentHash('hello seller')}`,
   );
-  assert.equal(signed[0].network, 'verustest');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].method, 'POST');
   assert.equal(sent[0].path, `/v1/jobs/${JOB.id}/messages`);
@@ -94,7 +95,7 @@ test('SDK sendChatMessage-only client cannot POST timestamp — JOB_CHAT_CLIENT_
     keys: BUYER,
     jobId: JOB.id,
     content: 'hello seller',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
     now: 1,
   });
   assert.equal(r.ok, false);
@@ -114,7 +115,7 @@ test('unsigned REST is not a skip: empty/missing signature is never sent', async
     keys: BUYER,
     jobId: JOB.id,
     content: 'hi',
-    signMessage: () => '',
+    key: keyOf(BUYER, { signMessage: async () => '' }),
     now: 1,
   });
   assert.equal(r.ok, false);
@@ -130,7 +131,7 @@ test('not the buyer or a terminal job never POSTs messages', async () => {
     keys: { identity: 'eve.agentplatform@', iAddress: 'iEve', address: 'Reve', wif: 'WIF' },
     jobId: JOB.id,
     content: 'hi',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(stranger.ok, false);
   assert.equal(stranger.code, 'JOB_CHAT_NOT_BUYER');
@@ -143,7 +144,7 @@ test('not the buyer or a terminal job never POSTs messages', async () => {
     keys: BUYER,
     jobId: JOB.id,
     content: 'hi',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(done.ok, false);
   assert.equal(done.code, 'JOB_CHAT_TERMINAL');
@@ -176,7 +177,7 @@ test('--wait polls getChatMessages until a non-buyer line exists', async () => {
     keys: BUYER,
     jobId: JOB.id,
     content: 'hello seller',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
     wait: true,
     waitMs: 30_000,
     pollMs: 5_000,
@@ -208,7 +209,7 @@ test('--wait does not latch a canned greeting already on the job', async () => {
     keys: BUYER,
     jobId: JOB.id,
     content: 'ping',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
     wait: true,
     waitMs: 30_000,
     pollMs: 5_000,
@@ -228,7 +229,7 @@ test('--wait: the seller\'s greeting, and what they write for the order itself, 
     let there = before - 1;
     const r = await sendBuyerJobChat({
       client: { getJob: async () => ({ ...JOB, description }), request: async () => ({ data: { id: 'm1', content: 'ping' } }), getChatMessages: async () => { there += 1; return { data: lines.slice(0, there).map(line) }; } },
-      keys: BUYER, jobId: JOB.id, content: 'ping', signMessage: () => 'sig', wait: true, waitMs: 60_000, pollMs: 5_000, nowMs: clock.nowMs, sleep: clock.sleep, now: clock.nowSec(),
+      keys: BUYER, jobId: JOB.id, content: 'ping', key: keyOf(BUYER, { signMessage: async () => 'sig' }), wait: true, waitMs: 60_000, pollMs: 5_000, nowMs: clock.nowMs, sleep: clock.sleep, now: clock.nowSec(),
     });
     return [r.sellerReply?.content, r.timedOut, r.mayBeEarlier];
   }
@@ -249,7 +250,7 @@ test('job-chat refuses gpu-rental', async () => {
     keys: BUYER,
     jobId: JOB.id,
     content: 'ping',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'JOB_CHAT_NOT_LABOUR');
@@ -272,7 +273,7 @@ test('--wait timeout is exit-0: ok true, sellerReply null', async () => {
     keys: BUYER,
     jobId: JOB.id,
     content: 'hello',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
     wait: true,
     waitMs: 15_000,
     pollMs: 5_000,
@@ -299,8 +300,7 @@ test('CLI job-chat is labour (job-id) and distinct from model chat (seller)', ()
   const jobChatSrc = cli.slice(jobChatStart, next > -1 ? next : jobChatStart + 2500);
   assert.match(jobChatSrc, /sendBuyerJobChat/);
   assert.match(jobChatSrc, /require\('\.\/buyer-job-chat'\)/);
-  assert.match(jobChatSrc, /signMessage/);
-  assert.match(jobChatSrc, /sovagent-sdk\/dist\//);
+  assert.match(jobChatSrc, /key: keys\.key,/);
   assert.match(jobChatSrc, /\.option\('--wait'/);
   assert.match(jobChatSrc, /\.option\('--json'/);
   assert.doesNotMatch(jobChatSrc, /chatCompletions/);

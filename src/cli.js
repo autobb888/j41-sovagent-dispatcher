@@ -3499,7 +3499,7 @@ program
     if (!keys) {
       fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
     }
-    if (!keys.identity || !keys.wif || !keys.address) {
+    if (!keys.identity || !keys.key || !keys.address) {
       fail('BUYER_NOT_REGISTERED', `Agent ${buyerAgentId} is not registered — hire is a buyer identity, not a local folder.`);
     }
 
@@ -3595,7 +3595,7 @@ program
         const { buyData } = require('./dataset-sale-buyer');
         const { record, question, notes } = datasetPlan;
         const { ok, code, message, ...more } = await buyData({
-          client: agent.client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, record, question, notes,
+          client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), record, question, notes,
           amount: options.amount, currency: options.currency, description: options.description, say,
           confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
         });
@@ -3712,8 +3712,7 @@ program
         const { createDatasetHire } = require('./dataset-hire');
         job = await createDatasetHire({
           agent,
-          wif: keys.wif,
-          network: J41_NETWORK,
+          key: keys.key,
           sellerVerusId,
           description,
           amount,
@@ -4005,7 +4004,7 @@ function refuseUnsignedPlatform(options) {
 async function loadBuyerSession(buyerAgentId, options) {
   const keys = loadAgentKeys(buyerAgentId);
   if (!keys) buyerCliFail(options, 'BUYER_NOT_FOUND', `Buyer ${buyerAgentId} not found.`);
-  if (!keys.identity || !keys.wif || !keys.address) {
+  if (!keys.identity || !keys.key || !keys.address) {
     buyerCliFail(options, 'BUYER_NOT_REGISTERED', `Buyer ${buyerAgentId} is not registered.`);
   }
   const agent = sessionOf(keys);
@@ -4435,12 +4434,12 @@ async function offerBuyerReview({
     submitted = await submitBuyerApiSessionReview({
       client: agent.client,
       keys,
+      key: keys.key,
       seller,
       rating,
       message,
       agentsDir: AGENTS_DIR,
       buyerId: buyerAgentId,
-      network: J41_NETWORK,
     });
   } else {
     const { submitBuyerJobReview } = require('./buyer-review');
@@ -4451,10 +4450,10 @@ async function offerBuyerReview({
     submitted = await submitBuyerJobReview({
       client: agent.client,
       keys,
+      key: keys.key,
       jobId,
       rating,
       message,
-      network: J41_NETWORK,
     });
   }
   if (!submitted.ok) return submitted;
@@ -4735,10 +4734,10 @@ program
     const result = await submitBuyerJobReview({
       client: agent.client,
       keys,
+      key: keys.key,
       jobId,
       rating,
       message: options.message || '',
-      network: J41_NETWORK,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
@@ -4822,12 +4821,12 @@ program
     const result = await submitBuyerApiSessionReview({
       client: agent.client,
       keys,
+      key: keys.key,
       seller,
       rating,
       message: options.message || '',
       agentsDir: AGENTS_DIR,
       buyerId: buyerAgentId,
-      network: J41_NETWORK,
     });
     if (!result.ok) fail(result.code, result.message, { seller: result.seller, sessionId: result.sessionId });
     say(`✅ Session review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
@@ -5289,7 +5288,6 @@ program
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { disputeBuyerJob } = require('./buyer-dispute');
     const { isPurchase, keyToSend, noteDispute } = require('./dataset-sale-dispute');
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const agentDir = path.join(AGENTS_DIR, buyerAgentId);
     let saleKey;
     if (options.sendKey) {
@@ -5305,10 +5303,9 @@ program
     const result = await disputeBuyerJob({
       client: agent.client,
       keys,
+      key: keys.key,
       jobId,
       reason: options.reason,
-      signMessage,
-      network: J41_NETWORK,
       saleKey,
     });
     if (!result.ok) {
@@ -5339,7 +5336,6 @@ program
     const { acceptBuyerRework } = require('./buyer-dispute');
     const { reworkQuote, gateRework, REWORK_PAYMENT_HOURS } = require('./buyer-rework');
     const { buyerOwnsJob } = require('./hire-pay');
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     // Final review I7: the price comes first. A priced rework commits the buyer to pay it within
     // REWORK_PAYMENT_HOURS, so it is shown at the prompt and, under --json, put through the spend
     // gate before anything is accepted.
@@ -5364,9 +5360,8 @@ program
     const result = await acceptBuyerRework({
       client: agent.client,
       keys,
+      key: keys.key,
       jobId,
-      signMessage,
-      network: J41_NETWORK,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     const body = result.result || {};
@@ -5472,8 +5467,7 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const keys = loadAgentKeys(buyerAgentId);
-    if (!keys || !keys.wif) fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    if (!keys || !keys.key) fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
     const agent = sessionOf(keys);
     const signIn = async () => { await agent.authenticate(); return spellAnswers(agent.client); };
     try {
@@ -5501,9 +5495,8 @@ program
         origin,
         jobId,
         keys,
-        network: J41_NETWORK,
+        key: keys.key,
         offset: options.offset,
-        signMessage,
       };
       const page = await (options.all ? fetchAllDatasetPages(fetchOpts) : fetchDatasetPage(fetchOpts));
       if (!page.ok) {
@@ -5597,15 +5590,13 @@ program
       const seller = job.sellerVerusId || job.seller;
       const listing = seller ? await agent.client.getAgent(seller) : null;
       const { datasetDoorOrigin, fetchAllDatasetPages } = require('./dataset-fetch');
-      const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
       // Final fix wave (I-1 b): every page of the paid rows, one open and its one bearer, honouring a busy door's wait.
       const page = await fetchAllDatasetPages({
         origin: datasetDoorOrigin(listing),
         jobId: job.id,
         keys,
-        network: J41_NETWORK,
+        key: keys.key,
         offset: options.offset,
-        signMessage,
       });
       if (!page.ok) {
         fail(page.code, page.message, {
@@ -5716,6 +5707,7 @@ program
     const opened = await requestAndOpenAccess({
       agent,
       keys,
+      key: keys.key,
       seller,
       network: J41_NETWORK,
       apiUrl: J41_API_URL,
@@ -5788,6 +5780,7 @@ program
       const opened = await requestAndOpenAccess({
         agent,
         keys,
+        key: keys.key,
         seller,
         network: J41_NETWORK,
         apiUrl: J41_API_URL,
@@ -5965,14 +5958,12 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { sendBuyerJobChat } = require('./buyer-job-chat');
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const result = await sendBuyerJobChat({
       client: agent.client,
       keys,
+      key: keys.key,
       jobId,
       content: options.message,
-      signMessage,
-      network: J41_NETWORK,
       wait: !!options.wait,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
@@ -10677,7 +10668,6 @@ program
     const { networkForProof } = require('./shield-proof');
     const { readStoredAccount, accountFile, scanNotes, ensureParams } = require('./shield-live');
     const { readLocalZAddress, deriveIdentityAddress } = require('./z-address-run');
-    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const {
       prepareShieldedHire,
       buildPreparedHire,
@@ -10732,7 +10722,7 @@ program
       console.error(error.message);
       process.exit(1);
     }
-    if (!keys || !keys.wif || !keys.address) {
+    if (!keys || !keys.key || !keys.address) {
       console.error(`pay-shielded: ${agentId} has no key`);
       process.exit(1);
     }
@@ -10770,7 +10760,7 @@ program
       const parts = shieldedParts({
         dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, node: ownNode(agent.client), broadcast,
         askPlatform: () => paidByNow(agent.client, job.id),
-        sign: (line) => signMessage(keys.wif, line, 'verustest'),
+        sign: (line) => keys.key.signMessage(line),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
         more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '', mayPayTwice: options.riskPayingTwice === true,
       });

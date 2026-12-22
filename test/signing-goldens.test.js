@@ -33,10 +33,10 @@ for (const kind of SESSIONS) {
 
 test('no kind is missing or stored twice', () => {
   const names = goldens.texts.map((t) => t.kind.split(',')[0]);
-  assert.deepEqual([...new Set(names)].sort(), ['bounty apply', 'bounty award', 'broker', 'broker text', 'buyer contract', 'compute edge attach',
+  assert.deepEqual([...new Set(names)].sort(), ['bounty apply', 'bounty award', 'broker', 'broker text', 'buyer', 'buyer contract', 'compute edge attach',
     'data-open', 'dataset hire', 'dataset notice', 'job chat', 'sale delivery', 'sale hire', 'seller contract', 'shielded receipt', 'status']);
   for (const list of Object.values(goldens).filter(Array.isArray)) assert.equal(new Set(list.map((e) => e.kind)).size, list.length);
-  assert.deepEqual([goldens.texts.length, goldens.bound.length, goldens.payments.length, goldens.identities.length, goldens.shieldedInputs.length], [28, 2, 2, 3, 2]);
+  assert.deepEqual([goldens.texts.length, goldens.bound.length, goldens.payments.length, goldens.identities.length, goldens.shieldedInputs.length], [33, 2, 2, 3, 2]);
   assert.deepEqual(goldens.sessions.map((s) => s.sent.length), [1, 2, 1, 1]);
   assert.equal(g.readSdkGoldens().transactions.filter((t) => t.params.spendOneOf).length, 2, 'a payment in place of an earlier one');
 });

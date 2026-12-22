@@ -19,7 +19,6 @@ const path = require('node:path');
 const {
   canonicalJson, questionHash, saleAmount, saleLines, saleTerms, toHex, units,
 } = require('@junction41/sovagent-sdk/sovdata');
-const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
@@ -353,7 +352,7 @@ async function placeOrder(o, offer) {
       && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp)
       && says.feeCurrency === order.currency && isRounded(says.fee, price.fee) && Object.keys(CONDITIONS).every((name) => says[name] === CONDITIONS[name]);
     if (!isOurs) throw refuse('HIRE_TEXT_DIFFERS', 'The text that Junction41 gave to sign isn\'t the one for this order, so nothing was signed. Try again later. If it happens again, tell support.');
-    const signature = o.sign(o.keys.wif, message, o.network);
+    const signature = await o.key.signMessage(message);
     const before = state;
     state = save(o, { ...state, step: 'keyed', record, price, terms: made.terms, termsHash: made.hash, message });
     let job;
@@ -504,7 +503,8 @@ function factsOf(state) {
 /**
  * @param {object} o
  * @param {object} o.client - signed in as the buyer
- * @param {{iAddress: string, wif: string}} o.keys
+ * @param {{iAddress: string, address: string}} o.keys
+ * @param {object} o.key - the buyer's key handle (src/signer/light.js)
  * @param {string} o.buyerId - the buyer's name on this computer, for the commands to go on with
  * @param {object} o.record - the dataset as Junction41 lists it; with `question` and `notes` from planDatasetHire
  * @param {string} [o.amount] - what the buyer expects to pay to the seller
@@ -515,11 +515,11 @@ function factsOf(state) {
  * @param {number} [o.lockWaitMs] - how long another program may be at the same order: longer than one takes whose answers are slow
  * @returns {Promise<object>} never throws: {ok, code, message, step, ..., next?}
  */
-async function buyData({ sign = signMessage, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {
-  const o = { ...options, sign, now, sleep, lockWaitMs, asked: askedOf(options) };
+async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {
+  const o = { ...options, now, sleep, lockWaitMs, asked: askedOf(options) };
   const end = ({ message, ...more }) => ({ message: printableText(message, 1000), ...more });
   try {
-    if (o.network !== SEAL_NETWORK) throw refuse('DATA_ONLY_ON_TESTNET', 'Data is sold on the test network only, for now.');
+    if (o.key.network !== SEAL_NETWORK) throw refuse('DATA_ONLY_ON_TESTNET', 'Data is sold on the test network only, for now.');
     if (!o.keys.iAddress) throw refuse('BUYER_NOT_REGISTERED', `${o.buyerId} has no i-address in its keys.json, and the key for the data is made from it.`);
     let found = await locked(o, () => findOrder(o));
     o.state ??= null;

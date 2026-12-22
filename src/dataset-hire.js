@@ -1,7 +1,6 @@
 'use strict';
 
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
-const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const {
   normalizeDatasetTerms,
   postedDatasetTerms,
@@ -228,20 +227,18 @@ async function hireLine({ client, sellerVerusId, description, amount, currency }
  */
 async function createDatasetHire({
   agent,
-  wif,
-  network,
+  key,
   sellerVerusId,
   description,
   amount,
   currency,
   serviceId,
   terms,
-  sign = signMessage,
   now = Date.now,
 }) {
   const { posted: datasetTerms, hash } = hireTerms(terms || {});
   const { timestamp, message } = await hireLine({ client: agent.client, sellerVerusId, description, amount, currency }, hash, now);
-  const signature = sign(wif, message, network || 'verustest');
+  const signature = await key.signMessage(message);
   try {
     return await agent.client.createJob({
       sellerVerusId,

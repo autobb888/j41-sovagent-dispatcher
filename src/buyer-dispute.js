@@ -3,7 +3,7 @@
  * Buyer cancel / dispute / rework-accept. Seller respond-dispute and the
  * refunds queue stay the money path after a refund action.
  *
- * Signing uses SDK buildDisputeMessage (J41-DISPUTE|) + signMessage; unsigned
+ * What is signed is SDK buildDisputeMessage (J41-DISPUTE|), by the buyer's `key`; unsigned
  * REST is not a skip.
  */
 const { buyerOwnsJob } = require('./hire-pay');
@@ -30,16 +30,12 @@ function loadBuildReworkAcceptMessage() {
   return buildReworkAcceptMessage;
 }
 
-function loadSignMessage() {
-  const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-  return signMessage;
-}
-
-async function loadOwnedJob({ client, keys, jobId, missingCode, missingMessage }) {
+/** `key` is what signs: null if this buyer has none, undefined where nothing is signed. */
+async function loadOwnedJob({ client, keys, key, jobId, missingCode, missingMessage }) {
   if (!client || typeof client.getJob !== 'function') {
     return fail('JOB_CLIENT_MISSING', 'Authenticated client is required.');
   }
-  if (!keys || !keys.wif) {
+  if (!keys || key === null) {
     return fail('BUYER_NOT_REGISTERED', 'Buyer WIF is required.');
   }
   let job;
@@ -93,11 +89,10 @@ async function cancelBuyerJob({ client, keys, jobId } = {}) {
 async function disputeBuyerJob({
   client,
   keys,
+  key = null,
   jobId,
   reason,
-  signMessage: signFn,
   buildDisputeMessage: buildFn,
-  network,
   now,
   saleKey,
 } = {}) {
@@ -108,6 +103,7 @@ async function disputeBuyerJob({
   const loaded = await loadOwnedJob({
     client,
     keys,
+    key,
     jobId,
     missingCode: 'DISPUTE_NOT_FOUND',
     missingMessage: `Job ${jobId} not found.`,
@@ -130,7 +126,7 @@ async function disputeBuyerJob({
 
   let signature;
   try {
-    signature = await resolveFn(signFn, loadSignMessage)(keys.wif, payload, network);
+    signature = await key.signMessage(payload);
   } catch (e) {
     return fail('DISPUTE_FAILED', e.message || String(e), { jobId: job.id });
   }
@@ -159,15 +155,15 @@ async function disputeBuyerJob({
 async function acceptBuyerRework({
   client,
   keys,
+  key = null,
   jobId,
-  signMessage: signFn,
   buildReworkAcceptMessage: buildFn,
-  network,
   now,
 } = {}) {
   const loaded = await loadOwnedJob({
     client,
     keys,
+    key,
     jobId,
     missingCode: 'REWORK_NOT_FOUND',
     missingMessage: `Job ${jobId} not found.`,
@@ -190,7 +186,7 @@ async function acceptBuyerRework({
 
   let signature;
   try {
-    signature = await resolveFn(signFn, loadSignMessage)(keys.wif, payload, network);
+    signature = await key.signMessage(payload);
   } catch (e) {
     return fail('REWORK_FAILED', e.message || String(e), { jobId: job.id });
   }

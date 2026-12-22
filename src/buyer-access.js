@@ -157,6 +157,7 @@ async function refreshGrantFromListing({
 async function requestAndOpenAccess({
   agent,
   keys,
+  key,
   seller,
   network = 'verustest',
   apiUrl,
@@ -182,17 +183,15 @@ async function requestAndOpenAccess({
   }
 
   const generateEphemeralKeypair = sdk && sdk.generateEphemeralKeypair;
-  const buildAccessRequest = sdk && sdk.buildAccessRequest;
   const openAccessEnvelope = sdk && sdk.openAccessEnvelope;
   if (typeof generateEphemeralKeypair !== 'function'
-      || typeof buildAccessRequest !== 'function'
       || typeof openAccessEnvelope !== 'function') {
     return { ok: false, code: 'ACCESS_SDK_MISSING', message: 'SDK access helpers are not loaded.' };
   }
   if (!agent || !agent.client || typeof agent.client.requestApiAccess !== 'function') {
     return { ok: false, code: 'ACCESS_CLIENT_MISSING', message: 'Authenticated client is required.' };
   }
-  if (!keys || !keys.wif) {
+  if (!keys || !key) {
     return { ok: false, code: 'BUYER_NOT_REGISTERED', message: 'Buyer WIF is required to sign the access request.' };
   }
 
@@ -200,7 +199,7 @@ async function requestAndOpenAccess({
   if (!gate.ok) return gate;
 
   const eph = generateEphemeralKeypair();
-  const request = buildAccessRequest(keys.wif, seller, eph.publicKey, network);
+  const request = await key.requestAccess({ sellerVerusId: seller, ephPub: eph.publicKey });
 
   let envelope;
   try {

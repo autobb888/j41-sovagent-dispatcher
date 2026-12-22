@@ -19,6 +19,8 @@ const {
 } = require('../src/dataset-hire');
 const { fetchDatasetQuote, datasetQuoteUrl, fetchHonouringRetryAfter } = require('../src/dataset-quote');
 const { fetchDatasetPage } = require('../src/dataset-fetch');
+const { keyOf } = require('./helpers/key-of');
+const { goldenWif } = require('./helpers/signing-goldens');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const ORIGIN = 'https://seller.example';
@@ -128,13 +130,13 @@ test('the hire of `default`: the platform\'s line with DataFilter in it is signe
   };
   const plan = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, ...golden.datasetTerms });
   const job = await createDatasetHire({
-    agent, wif: 'wif', network: 'verustest', sellerVerusId: p.sellerVerusId, description: p.description,
+    agent, sellerVerusId: p.sellerVerusId, description: p.description,
     amount: p.amount, currency: p.currency, serviceId: 'svc-default', terms: plan.terms,
     now: () => p.timestamp * 1000,
-    sign: (wif, message, network) => { signed.push({ wif, message, network }); return 'sig'; },
+    key: keyOf({ wif: 'wif' }, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
   });
   assert.equal(job.id, 'job-1');
-  assert.deepEqual(signed, [{ wif: 'wif', message: golden.line, network: 'verustest' }]);
+  assert.deepEqual(signed, [golden.line]);
   assert.deepEqual(posted, [{
     sellerVerusId: p.sellerVerusId, description: p.description, amount: p.amount, currency: p.currency, serviceId: 'svc-default',
     timestamp: p.timestamp, signature: 'sig', datasetTerms: golden.datasetTerms,
@@ -148,7 +150,7 @@ test('the hire of `default` signs no line that isn\'t a hire of this seller at t
   for (const message of [undefined, base.replace('J41-JOB', 'J41-ACCEPT'), base.replace(p.sellerVerusId, 'iSomebodyElse'), base.replace(String(p.timestamp), '1')]) {
     const client = { getJobRequestMessage: async () => ({ message }), createJob: () => assert.fail('it was sent') };
     await assert.rejects(createDatasetHire({
-      agent: { client }, wif: 'wif', network: 'verustest', ...p, terms: golden.datasetTerms, now: () => p.timestamp * 1000, sign: () => assert.fail('it was signed'),
+      agent: { client }, ...p, terms: golden.datasetTerms, now: () => p.timestamp * 1000, key: keyOf({ wif: 'wif' }, { signMessage: () => assert.fail('it was signed') }),
     }), /Refusing to sign/, message);
   }
 });
@@ -414,7 +416,8 @@ test('a busy answer that is not JSON keeps its wait in the refusal', async () =>
 
 // ── the paid pages ─────────────────────────────────────────────────────────────
 
-const KEYS = { wif: 'wif', identity: 'buyer@', address: 'R1', iAddress: 'iBuyer' };
+const KEYS = { identity: 'buyer@', address: 'R1', iAddress: 'iBuyer' };
+const KEY = keyOf({ wif: goldenWif() });
 
 function door(routes) {
   const seen = [];
@@ -435,7 +438,7 @@ test('the `default` dataset\'s paid pages stay on the legacy path', async () => 
   ]);
   for (const [offset, query] of [[undefined, ''], [100, '?offset=100']]) {
     d.seen.length = 0;
-    const page = await fetchDatasetPage({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', offset });
+    const page = await fetchDatasetPage({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: d.fetchImpl, offset });
     assert.equal(page.ok, true, page.message);
     assert.equal(d.seen[1].url, `${ORIGIN}/j41/datasets/orchard-apples.json${query}`);
     assert.equal(d.seen[1].opts.headers.Authorization, 'Bearer bearer-1');
@@ -449,7 +452,7 @@ test('paid-page refusals keep their code: 402 nothing bought; a busy door is ask
       { match: `/j41/datasets/orchard-apples.json`, replies },
     ]);
     const page = await fetchDatasetPage({
-      origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig',
+      origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: d.fetchImpl,
       sleep: async (ms) => { sleeps.push(ms); },
     });
     return { page, d };
@@ -516,7 +519,7 @@ test('I-1(b): fetchAllDatasetPages opens once and reads every page with that bea
     ] },
   ]);
   const all = await fetchAllDatasetPages({
-    origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig',
+    origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: d.fetchImpl,
     sleep: async (ms) => { sleeps.push(ms); },
   });
   assert.equal(all.ok, true, all.message);
@@ -539,7 +542,7 @@ test('I-1(b): a page that fails stops the pull with its code and the rows fetche
     { match: '/j41/datasets/open', reply: reply(200, { token: 'bearer-1' }) },
     { match: `/j41/datasets/orchard-apples.json`, replies: [pageReply(0, 100, 250), reply(402, { error: 'PAYMENT_SHORT', message: 'short' })] },
   ]);
-  const all = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: d.fetchImpl, signMessage: () => 'sig', sleep: async () => {} });
+  const all = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: d.fetchImpl, sleep: async () => {} });
   assert.equal(all.ok, false);
   assert.equal(all.code, 'PAYMENT_SHORT');
   assert.equal(all.items, undefined);
@@ -552,13 +555,13 @@ test('I-1(b): a page that fails stops the pull with its code and the rows fetche
     { match: `/j41/datasets/orchard-apples.json?offset=100`, reply: pageReply(100, 100, 250, { nextOffset: 100 }) },
     { match: `/j41/datasets/orchard-apples.json`, reply: pageReply(0, 100, 250) },
   ]);
-  const stuck = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: loop.fetchImpl, signMessage: () => 'sig', sleep: async () => {} });
+  const stuck = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: loop.fetchImpl, sleep: async () => {} });
   assert.equal(stuck.ok, false);
   assert.equal(stuck.code, 'DATA_ROWS_DENIED');
   assert.equal(loop.seen.length, 3, 'the open and two pages, then it stops');
   // A refused open is the open's refusal, with no page read.
   const shut = door([{ match: '/j41/datasets/open', reply: reply(403, { error: 'DATA_OPEN_STALE', message: 'clock' }) }]);
-  const refused = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, network: 'verustest', fetchImpl: shut.fetchImpl, signMessage: () => 'sig' });
+  const refused = await fetchAllDatasetPages({ origin: ORIGIN, jobId: 'job-1', keys: KEYS, key: KEY, fetchImpl: shut.fetchImpl });
   assert.equal(refused.code, 'DATA_OPEN_STALE');
   assert.equal(shut.seen.length, 1);
 });

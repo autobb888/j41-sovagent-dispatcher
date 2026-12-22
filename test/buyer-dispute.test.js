@@ -9,6 +9,7 @@ const {
   acceptBuyerRework,
   inspectBuyerJob,
 } = require('../src/buyer-dispute');
+const { keyOf } = require('./helpers/key-of');
 
 const BUYER = {
   identity: 'alice.agentplatform@',
@@ -101,19 +102,19 @@ test('dispute signs J41-DISPUTE| and calls disputeJob(jobId, reason, signature, 
     keys: BUYER,
     jobId: JOB.id,
     reason,
-    network: 'verustest',
     now: 1_700_000_111,
-    signMessage: (wif, message, network) => {
-      signed.push({ message, network, wifLen: String(wif || '').length });
-      return 'sig-from-buyer-wif';
-    },
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        signed.push({ message });
+        return 'sig-from-buyer-wif';
+      },
+    }),
     buildDisputeMessage: (jobHash, why, ts) => `J41-DISPUTE|Job:${jobHash}|Reason:${why}|Ts:${ts}|I am raising a dispute on this job.`,
   });
   assert.equal(r.ok, true);
   assert.equal(signed.length, 1);
   assert.ok(signed[0].message.startsWith('J41-DISPUTE|'));
   assert.match(signed[0].message, /^J41-DISPUTE\|Job:abc123def4567890ffff\|Reason:delivery incomplete\|Ts:1700000111\|/);
-  assert.equal(signed[0].network, 'verustest');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jobId, JOB.id);
   assert.equal(sent[0].why, reason);
@@ -133,7 +134,7 @@ test('unsigned / non-J41-DISPUTE payload is never sent', async () => {
     keys: BUYER,
     jobId: JOB.id,
     reason: 'bad',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
     buildDisputeMessage: () => 'not-a-j41-prefix',
     now: 1,
   });
@@ -150,7 +151,7 @@ test('the key of an order is in no answer, whatever Junction41 or a proxy repeat
         getJob: async () => ({ ...JOB, status: 'delivered' }),
         disputeJob: async () => { throw Object.assign(new Error(`can't take {"saleKey":"${saleKey}"}, ${saleKey}`), { code }); },
       },
-      keys: BUYER, jobId: JOB.id, reason: 'bad', signMessage: () => 'sig', buildDisputeMessage: () => 'J41-DISPUTE|x', now: 1, saleKey,
+      keys: BUYER, jobId: JOB.id, reason: 'bad', key: keyOf(BUYER, { signMessage: async () => 'sig' }), buildDisputeMessage: () => 'J41-DISPUTE|x', now: 1, saleKey,
     });
     assert.deepEqual([r.ok, r.code, r.message], [false, code === 'SALE_KEY_DOES_NOT_FIT' ? code : 'DISPUTE_FAILED', 'can\'t take {"saleKey":"..."}, ...'], String(code));
   }
@@ -166,7 +167,7 @@ test('empty reason never calls disputeJob', async () => {
     keys: BUYER,
     jobId: JOB.id,
     reason: '   ',
-    signMessage: () => 'sig',
+    key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'DISPUTE_NO_REASON');
@@ -185,13 +186,13 @@ test('rework-accept signs and calls acceptRework with timestamp + signature', as
     },
     keys: BUYER,
     jobId: JOB.id,
-    network: 'verustest',
     now: 1_700_000_222,
-    signMessage: (wif, message) => {
-      assert.ok(message.startsWith('J41-REWORK-ACCEPT|'));
-      assert.equal(stringifyNoWif({ wif }).includes('WIF-MUST-NOT-PRINT'), true);
-      return 'rework-sig';
-    },
+    key: keyOf(BUYER, {
+      signMessage: async (message) => {
+        assert.ok(message.startsWith('J41-REWORK-ACCEPT|'));
+        return 'rework-sig';
+      },
+    }),
     buildReworkAcceptMessage: ({ jobHash, timestamp }) => `J41-REWORK-ACCEPT|Job:${jobHash.slice(0, 16)}|Ts:${timestamp}`,
   });
   assert.equal(r.ok, true);
@@ -240,7 +241,7 @@ test('CLI cancel/dispute/rework-accept are a thin rind over buyer-dispute', () =
   assert.match(rind, /disputeBuyerJob/);
   assert.match(rind, /acceptBuyerRework/);
   assert.match(rind, /\.requiredOption\('--reason/);
-  assert.match(rind, /sovagent-sdk\/dist\//);
+  for (const act of ['disputeBuyerJob', 'acceptBuyerRework']) assert.match(rind, new RegExp(`${act}\\(\\{[^}]*\\n\\s+key: keys\\.key,\\n`), `${act} gets the key handle`);
   assert.doesNotMatch(rind, /client\.cancelJob\(/);
   assert.doesNotMatch(rind, /client\.disputeJob\(/);
   assert.doesNotMatch(rind, /console\.(log|error|info).*wif/i);
